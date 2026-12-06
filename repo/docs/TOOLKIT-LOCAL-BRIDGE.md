@@ -415,6 +415,8 @@ node repo/scripts/validate-toolkit.cjs
 node --test repo/tests/toolkit-local-bridge-hook-light.test.cjs
 ```
 
+   `validate-toolkit.cjs` includes the instruction sync check, so it also fails when the managed checkout holds any file or link under `.agents/rules/`; a failed validation stops the update with `validation-failed` before the hub sync. A clean `main` checkout holds none.
+
 9. Checks the running host's native plugin cache state against the configured repo source. When Codex is the running host and `codex_plugin_auto_refresh_enabled` is true, the trusted `main` hook refreshes only the Codex Toolkit plugin cache through `repo/scripts/setup-codex-toolkit-plugin.cjs --write --json --repo-root <repo_path>` after repo validation and before the delegated hub sync completes, so a stale Codex cache can still be refreshed when that later step fails safely. Claude Code hooks run the Claude Code install check instead (see Claude Code Install Check) and do not mutate Codex or Claude plugin caches from the opposite host.
 10. Delegates the hub sync to the freshly updated repo script with `--skip-repo-auto-update`, so the hub records the updated bridge version.
 

@@ -165,7 +165,12 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 //     or Codex session and mentions merge (branch upkeep wording aside: `git merge`, merge commits,
 //     merge conflicts and merge-base; the approval reader skips, by the same definition, a line
 //     whose only merge wording is upkeep, such as "git merge 5" or "update #5 with a merge commit";
-//     that only ever removes a line), or that sets or clears TOOLKIT_HOST_SESSION (assignment,
+//     that only ever removes a line) in a way that would approve or run a merge: a line the approval
+//     reader counts (read as typed and as the shell's words), a merge command (gh pr merge, a merge
+//     API path or tool name, gh repo sync), or anything the shell may reshape before the new session
+//     reads it (an expansion, a pipe or redirect, a line continuation). A brief that only talks about
+//     merging (merge rules, merge trains, an issue title with the word) starts. Or a command that
+//     sets or clears TOOLKIT_HOST_SESSION (assignment,
 //     unset, env -u, Remove-Item Env:\, export -n, declare +x, SetEnvironmentVariable, or an empty
 //     environment on a host launch through env -i, --ignore-environment or a bare -), names
 //     Toolkit's user-state folder or runs where it could reach it (ToolkitFolders: anything inside
@@ -279,6 +284,14 @@ const LIST_TAIL = '(?:(?:\\s*(?:,|&|\\band\\b)\\s*|\\s+)\\d{1,6}\\b(?!\\s*(?!and
 const COUNT_WORD = '(?!\\s*(?:commits?|branch(?:es)?|prs?|pull requests?|files?|issues?|changes?|conflicts?|lines?|times?|ways?|steps?)\\b)';
 const AFTER_MERGE = new RegExp(`\\bmerge\\s+(?:pr\\s+|pull request\\s+)?(\\d{1,6}\\b${COUNT_WORD}${LIST_TAIL})`, 'gi');
 const BEFORE_MERGE = new RegExp(`(?<![.:])\\b(\\d{1,6})\\s+merge\\b(?!\\s*[A-Za-z0-9#])`, 'gi');
+// A link or named target stands in the line as a tag ("#qa", "#qb", ...): no digits, so the number
+// rules above never read it, and a "#", so a number before "merge" is not read through it. The merge
+// word's own targets are the tags in a chain right after it (with "pr", "pull request" or "the PR
+// at" between, and bare numbers in the list) or the tag right before it.
+function targetTag(index) { return `#q${index.toString(26).split('').map(digit => String.fromCharCode(97 + parseInt(digit, 26))).join('')}`; }
+const TAG = /#q[a-z]+/g;
+const MERGE_CHAIN = /\bmerge\s+(?:(?:the\s+)?(?:pr|pull request)\s+(?:at\s+)?)?(?:#q[a-z]+|\d{1,6}\b)(?:(?:\s*(?:,|&|\band\b)\s*|\s+)(?:#q[a-z]+|\d{1,6}\b))*/gi;
+const TAG_BEFORE_MERGE = /(#q[a-z]+)\s+merge\b(?!\s*[A-Za-z0-9#])/gi;
 
 const GH_PR_MERGE = /\bgh(?:\.exe)?\s+pr\s+((?:(?:-R|--repo)(?:=|\s+)\S+\s+)*)merge\b([^\n;&|]*)/gi;
 const GH_API = /\bgh(?:\.exe)?\s+api\b([^\n;&|]*)/gi;
@@ -948,10 +961,11 @@ function normalise(text) {
 const UPKEEP_MERGE = /\bgit[ \t]+merge(?:-base)?\b|\bmerge[- ](?:commits?|conflicts?|base)\b/gi;
 function withoutUpkeep(text) { return normalise(text).replace(UPKEEP_MERGE, ' '); }
 // The one definition of "this text talks about merging" for the launch rule and the approval
-// reader. The launch rule refuses a launch whose text has it. The reader reads every line exactly
-// as it did before this definition existed and then drops a line that lacks it, so the definition
-// can only take approvals away, never add one. Invariant: a launch the hold lets through carries
-// no text the reader counts, because none of its lines has merge wording.
+// reader. The reader drops a line that lacks it, so the definition can only take approvals away,
+// never add one. The launch rule only looks closer at a launch whose text has it: it refuses one
+// whose text holds a merge command, shell reshaping, or a line the reader counts (read whole, word
+// by word and with backslashes undone). Invariant: a launch the hold lets through carries no line
+// the reader counts, so a brief that only talks about merging starts and still approves nothing.
 function mergeWording(text) { return /\bmerge\b/i.test(withoutUpkeep(text)); }
 const PROMPT_LINES = /\r\n|[\n\r\v\f\x1c-\x1e\u0085\u2028\u2029]/;
 
@@ -1010,12 +1024,14 @@ function approvalsIn(prompt) {
     // to skip a line, tested where the other reasons are, so fences, hold words, the quote rule
     // and the targets all read the line as typed and nothing that was held before counts now.
     if (line.length > MAX_APPROVAL_LINE || !/\bmerge\b/i.test(words) || !mergeWording(typed[index]) || HOLD_WORDS.test(words) || QUESTION.test(line) || QUOTED.test(raw.trim()) || QUOTED.test(line)) continue;
-    const items = [...line.matchAll(APPROVAL_URL)].map(match => ({ repository: match[1], pr: Number(match[2]) }));
-    let rest = line.replace(APPROVAL_URL, ' # ');
+    // Each link and named target becomes a tag (letters only, so no number rule reads it), kept
+    // only when it is the merge word's own target (below).
+    const named = [];
+    const tag = (repository, pr) => { named.push({ repository, pr: Number(pr) }); return ` ${targetTag(named.length - 1)} `; };
+    let rest = line.replace(APPROVAL_URL, (match, repository, pr) => tag(repository, pr));
     // Repository identifiers may contain dates, digits and SHA-like words. Remove the complete
     // named targets before looking for separately typed head pins or unexplained long numbers.
-    for (const match of rest.matchAll(NAMED)) items.push({ repository: match[1] || null, pr: Number(match[2]) });
-    rest = rest.replace(NAMED, ' # ');
+    rest = rest.replace(NAMED, (match, repository, pr) => tag(repository || null, pr));
     const shas = [...rest.matchAll(APPROVAL_SHA)].map(match => match[0].toLowerCase());
     rest = rest.replace(APPROVAL_SHA, ' ');
     // A short SHA can be all digits ("at 7384901"); right after "at" it is read as one, since a pull
@@ -1025,6 +1041,14 @@ function approvalsIn(prompt) {
     // A longer bare number is neither a pull request nor a SHA, so the line is unclear.
     if (/\d{7,}/.test(rest) || shas.length > 1) continue;
     const bare = rest;
+    // A link or #N counts only as the merge word's own target: right after it ("merge #5", "merge
+    // PR owner/a#5", in a list such as "merge #5, #6 and 7") or right before it ("#5 merge"). One
+    // elsewhere on the line is prose about merging ("Task #1409: merge-guard rules"), not the
+    // owner's typed merge form, so it approves nothing, here and in a brief alike.
+    const targeted = new Set();
+    for (const match of bare.matchAll(MERGE_CHAIN)) for (const at of match[0].matchAll(TAG)) targeted.add(at[0]);
+    for (const match of bare.matchAll(TAG_BEFORE_MERGE)) targeted.add(match[1]);
+    const items = named.filter((item, index) => targeted.has(targetTag(index)));
     for (const match of bare.matchAll(AFTER_MERGE)) for (const number of match[1].match(/\d+/g)) items.push({ repository: null, pr: Number(number) });
     for (const match of bare.matchAll(BEFORE_MERGE)) items.push({ repository: null, pr: Number(match[1]) });
     const sha = items.length === 1 ? shas[0] || null : null;
@@ -1721,8 +1745,8 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   for (const words of parts) {
     let index = 0;
     while (index < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]) || /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start)$/i.test(words[index]) || (words[index].startsWith('-') && index > 0))) index += 1;
-    if (words.slice(0, index + 1).some(word => HOST_WORD.test(path.basename(word))) && mergeWording(text)) {
-      return refuse('a session an agent starts must not approve a merge, so starting another coding-agent session with a command that mentions merging is refused. Ask the user.');
+    if (words.slice(0, index + 1).some(word => HOST_WORD.test(path.basename(word))) && launchMerges(text)) {
+      return refuse('a session an agent starts must not approve a merge or run one, so starting another coding-agent session with a command whose text holds a merge approval line (merge and a pull request number), a merge command, or merge wording the shell may reshape (a variable, substitution, pipe, redirect or line continuation) is refused. Keep the pull request number away from the word merge, or ask the user.');
     }
   }
   if (GH_ALIAS_MERGE.test(text)) return refuse('a gh alias would hide a merge from Toolkit\'s check, so it is refused.');
@@ -2488,6 +2512,23 @@ function lineApproves(line, cut) {
   const head = line.slice(0, MAX_APPROVAL_LINE + 64);
   for (let at = head.indexOf(' '); at > 0; at = head.indexOf(' ', at + 1)) if (approvalsIn(head.slice(0, at)).length > 0) return true;
   return approvalsIn(head).length > 0;
+}
+
+// Whether a command that starts another coding-agent session would approve or run a merge. Default
+// deny for merge wording: refused unless the text is read as the new session reads it (no expansion,
+// pipe, redirect or line continuation) and no line of it, as typed or as the shell's words, is one
+// the approval reader counts, and it names no merge command. Text without merge wording starts, as
+// before. The failure this prevents: a gate brief that only discussed merge-guard rules next to an
+// issue number (#827) was refused, and the advice to reword it read as dodging a guard (2 Dec 2026).
+const LAUNCH_RESHAPES = /[$`|<>]|%[A-Za-z_][A-Za-z0-9_]*%|[\\^]\r?\n/;
+const LAUNCH_RUNS_MERGE = new RegExp(`${GH_PR_MERGE.source}|${PULL_MERGE_PATH.source}|${ALWAYS_REFUSED_API.source}|${GH_REPO_SYNC.source}|merge[_-]?pull[_-]?request|${AUTO_MERGE_NAME}`, 'i');
+function launchMerges(text) {
+  if (!mergeWording(text)) return false;
+  if (LAUNCH_RESHAPES.test(text) || LAUNCH_RUNS_MERGE.test(text)) return true;
+  const cut = text.length > CUT_RISK_CHARS;
+  // The text as typed, each of the shell's words, and each word with its escapes undone.
+  const pieces = [text, ...wordsOf(text).flatMap(word => [word, word.replace(/\\(.)/gs, '$1')])];
+  return pieces.some(piece => normalise(piece).split(PROMPT_LINES).some(line => lineApproves(line, cut)));
 }
 
 // PreToolUse: { deny } for a prompt-delivering call that would plant an approval, else null.

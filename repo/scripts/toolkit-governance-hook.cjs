@@ -441,17 +441,22 @@ function failed(event, input, gate, error, options = {}) {
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `Toolkit: the governance check failed, so nothing runs in this repository until it works again. ${NEVER_OWNER}` } };
 }
 
-function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'utf8')) {
+// The hosts stop this hook 10 s after starting its process. As a command, its one deadline counts from
+// that start (performance.now() is time since the process started), so a computer slow to load the
+// scripts leaves less time for GitHub reads, never an answer the host has already stopped.
+const PROCESS_DEADLINE_MS = 7500;
+
+function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'utf8'), options = {}) {
   const index = argv.indexOf('--event');
   const event = index >= 0 ? argv[index + 1] : null;
   let input = {};
   try { input = readInput(stdin()); } catch { input = {}; }
   // An unknown event name is a broken install: hold as a prompt would be held.
-  const output = EVENTS.includes(event) ? respond(event, input) : failed('UserPromptSubmit', input, null);
+  const output = EVENTS.includes(event) ? respond(event, input, options) : failed('UserPromptSubmit', input, null);
   process.stdout.write(`${JSON.stringify(output)}\n`);
   return 0;
 }
 
-if (require.main === module) process.exitCode = main();
+if (require.main === module) process.exitCode = main(undefined, undefined, { deadline: PROCESS_DEADLINE_MS });
 
 module.exports = Object.freeze({ EVENTS, ASKING_LINE, CLOUD_LINE, NEVER_OWNER, STATE_CHANGING_TOOLS, TREE_MOVING, exportHostSession, hostAllow, respond, main });

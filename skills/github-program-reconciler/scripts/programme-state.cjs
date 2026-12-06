@@ -3814,9 +3814,10 @@ function agentUatProgress(outcome, child) {
 // True when a task in progress has only proof left: its tracked task PR merged, no task PR is open
 // or draft, no blocker is listed and no gate is still at it (none, or its gate RETIRED; an assigned,
 // active, submitted, owner-waiting or interrupted gate keeps the task in progress). The issue stays
-// open until its proof (an owed UAT, a closing check) lands, so the row reads NOW · CLOSE
-// CHECK, not a gate that has already returned. A task the controller set back to planned after a
-// merge has had its close check (its next slice waits), so it is not due again.
+// open until its proof (an owed UAT, a closing check) lands; its row reads the band taskBand gives it
+// (NOW · AWAITING SIGN-OFF once every row is done), never a gate that has already returned. A task the
+// controller set back to planned after a merge has had its close check (its next slice waits), so it
+// is not due again.
 function closeCheckDue(outcome, child) {
   return graphClass(outcome, child) === 'NOW' && child.lifecycle !== 'PLANNED' && child.pr?.state === 'MERGED' && !child.blockers?.length
     && (!child.gate?.role || child.gate.state === 'RETIRED')
