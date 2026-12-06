@@ -62,9 +62,30 @@ class Upstream9b553f6Tests(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertNotEqual(self.generate(query)["pattern"]["name"], APP_SHELL)
 
+    def test_public_sites_with_a_weak_tool_word_keep_their_pattern(self):
+        # "console", "dispatch" and "operations" also name products and topics; next to a shop,
+        # newsletter or blog word they do not make an internal tool.
+        for query in ("video game console online store", "Xbox console accessories store", "news dispatch newsletter",
+                      "restaurant operations blog", "operations magazine", "console shop for retro games",
+                      "retro game console e-commerce shop", "The Dispatch magazine"):
+            with self.subTest(query=query):
+                self.assertFalse(self.design_system._query_wants_app_shell(query))
+                self.assertNotEqual(self.generate(query)["pattern"]["name"], APP_SHELL)
+
+    def test_tool_words_still_win_where_the_tool_is_internal(self):
+        # A strong word always counts; a weak word counts beside a shop word when a second weak
+        # word or a staff word says the tool is for the business itself.
+        for query in ("store operations console for staff", "admin panel for an online store",
+                      "dispatch console for delivery drivers", "warehouse operations dashboard",
+                      "news dispatch console for editors and staff", "operations console", "ERP for a shoe shop"):
+            with self.subTest(query=query):
+                self.assertTrue(self.design_system._query_wants_app_shell(query))
+                self.assertEqual(self.generate(query)["pattern"]["name"], APP_SHELL)
+
     def test_blur_heavy_style_check_reads_the_style_row(self):
         heavy = self.design_system._style_is_blur_heavy
         self.assertTrue(heavy({"Style Category": "Glassmorphism"}))
+        self.assertTrue(heavy({"Style Category": "Soft Surfaces", "Style ID": "glassmorphism"}), "upstream reads Style ID too")
         self.assertTrue(heavy({"Style Category": "Soft UI", "Effects & Animation": "backdrop-filter, backdrop blur 10px"}))
         self.assertFalse(heavy({"Style Category": "Data-Dense Dashboard", "Keywords": "tables, KPIs"}))
         self.assertFalse(heavy({}))

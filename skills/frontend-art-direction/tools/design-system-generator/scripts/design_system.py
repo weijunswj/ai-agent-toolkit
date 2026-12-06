@@ -20,11 +20,18 @@ SEARCH_CONFIG = {
 
 # Dense internal tools (upstream #633): an app-shell layout instead of a marketing landing
 # pattern, and no glass or blur-heavy style over data tables.
-_INTERNAL_TOOL_QUERY_MARKERS = (
-    "admin", "back-office", "back office", "backoffice", "operations",
-    "dispatch", "erp", "internal tool", "console", "workbench",
-    "control panel",
+# Upstream's internal-tool words, split in two (a Toolkit change): strong words always mean an
+# internal tool; weak words also name products and topics ("game console store", "news dispatch
+# newsletter"), so beside a public-site word they count only with a second weak word or a staff word.
+_STRONG_INTERNAL_TOOL_MARKERS = (
+    "admin", "back-office", "back office", "backoffice", "erp",
+    "internal tool", "workbench", "control panel",
 )
+_WEAK_INTERNAL_TOOL_MARKERS = ("operations", "dispatch", "console")
+_PUBLIC_SITE_MARKERS = (
+    "store", "shop", "e-commerce", "ecommerce", "newsletter", "magazine", "blog", "news",
+)
+_STAFF_MARKERS = ("staff", "employee", "employees", "internal")
 _LANDING_QUERY_MARKERS = (
     "landing", "landing page", "marketing", "homepage", "home page",
     "waitlist", "coming soon",
@@ -58,16 +65,28 @@ _APP_SHELL_PATTERN = {
 }
 
 
-def _matches_phrase(text, markers):
+def _matched_phrases(text, markers):
     lower = (text or "").lower()
-    return any(re.search(r"\b" + re.escape(marker) + r"\b", lower) for marker in markers)
+    return [marker for marker in markers if re.search(r"\b" + re.escape(marker) + r"\b", lower)]
+
+
+def _matches_phrase(text, markers):
+    return bool(_matched_phrases(text, markers))
 
 
 def _query_wants_app_shell(query):
     """True when the query names an internal tool and does not ask for a landing page."""
     if _matches_phrase(query, _LANDING_QUERY_MARKERS):
         return False
-    return _matches_phrase(query, _INTERNAL_TOOL_QUERY_MARKERS)
+    if _matches_phrase(query, _STRONG_INTERNAL_TOOL_MARKERS):
+        return True
+    weak = _matched_phrases(query, _WEAK_INTERNAL_TOOL_MARKERS)
+    if not weak:
+        return False
+    plural_public = tuple(f"{marker}s" for marker in _PUBLIC_SITE_MARKERS)
+    if not _matches_phrase(query, _PUBLIC_SITE_MARKERS + plural_public):
+        return True
+    return len(weak) > 1 or _matches_phrase(query, _STAFF_MARKERS)
 
 
 def _style_is_blur_heavy(style):
@@ -76,7 +95,7 @@ def _style_is_blur_heavy(style):
         return False
     haystack = " ".join(
         str(style.get(field, "") or "")
-        for field in ("Style Category", "Keywords", "Effects & Animation")
+        for field in ("Style Category", "Style ID", "Keywords", "Effects & Animation")
     ).lower()
     return any(marker in haystack for marker in _BLUR_HEAVY_STYLE_MARKERS)
 
