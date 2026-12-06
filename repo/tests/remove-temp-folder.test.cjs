@@ -88,3 +88,19 @@ test('a script removal passes its own file system and options, names what it rem
   assert.throws(() => removeHeld(missing, { force: false }), { code: 'ENOENT' });
   assert.ok(Date.now() - started < 1000, 'a missing path is not retried');
 });
+
+// CI runs Node 22, where rmSync's own maxRetries still outlasts the short holds the tests use, so a
+// script going back to it would pass every held-file test there and fail only on Node 24.
+test('no script removes with fs.rmSync maxRetries again (it gives up on a held file at once on Node 24)', () => {
+  const scripts = path.join(__dirname, '..', 'scripts');
+  const found = [];
+  for (const entry of fs.readdirSync(scripts, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const file = path.join(entry.parentPath ?? entry.path, entry.name);
+    fs.readFileSync(file, 'utf8').split(/\r?\n/).forEach((line, index) => {
+      if (/maxRetries\s*:/.test(line)) found.push(`${path.relative(scripts, file).replace(/\\/g, '/')}:${index + 1}`);
+    });
+  }
+  assert.ok(fs.existsSync(path.join(scripts, 'toolkit-held-remove.cjs')), 'the shared removal is where this test looks');
+  assert.deepEqual(found, [], `use removeHeld from repo/scripts/toolkit-held-remove.cjs instead of maxRetries in: ${found.join(', ')}`);
+});
