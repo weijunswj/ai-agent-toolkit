@@ -1,7 +1,7 @@
-# AI-AGENT-TOOLKIT:secure-ci-cd:WORKFLOW personal-data-guard sha256=802e35311876
+# AI-AGENT-TOOLKIT:secure-ci-cd:WORKFLOW personal-data-guard sha256=afc9025239ff
 name: Personal data guard
 
-# Fails when a pull request or a push adds an email address, a phone number or a WhatsApp number
+# Fails when a pull request or a push to main adds an email address, a phone number or a WhatsApp number
 # link: in file content, file names, commit and tag messages, branch names, or the pull request
 # title and body. The pull request title and body are also checked for real home-folder paths and
 # AI attribution, and the check runs again when they are edited. Every commit is checked, not only
@@ -10,13 +10,16 @@ name: Personal data guard
 #
 # The pull request title and body are read from the event file by the guard, never written into
 # this script. Any error that stops a complete scan fails the job.
+#
+# It runs once per commit: on the pull request, and on the push that lands it on main. Pushes to other
+# branches and tags are scanned by personal-data-push.yml, under a check name no rule requires, so they
+# never add a second run of this required check to the same commit.
 
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize]
   push:
-    branches: ['**']
-    tags: ['**']
+    branches: [main]
 
 permissions:
   contents: read

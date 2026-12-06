@@ -1,0 +1,40 @@
+# AI-AGENT-TOOLKIT:secure-ci-cd:WORKFLOW personal-data-push sha256=0fcd98023fb4
+name: Personal data push scan
+
+# Scans each push to a branch other than main, and each tag, for what the Personal data guard looks
+# for: an email address, a phone number or a WhatsApp number link in file content, file names, commit
+# and tag messages and branch names. It runs the same guard copy as the guard, with the same settings,
+# and checks only the commits the push added. The output names the place and class only, never the
+# value.
+#
+# It is its own workflow with its own job name, personal-data-push, so its runs never count as the
+# required personal-data check: that one runs once per commit, on the pull request and on the push to
+# main. This scan is an early warning that does not block merging; the pull request's own check does.
+# In a repository whose default branch is not main, it also scans pushes to that branch.
+
+on:
+  push:
+    branches-ignore: [main]
+    tags: ['**']
+
+permissions:
+  contents: read
+
+jobs:
+  personal-data-push:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Check for personal data
+        run: node .github/scripts/personal-data-guard.cjs ci
