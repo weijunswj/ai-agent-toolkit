@@ -1,0 +1,10 @@
+### Added
+
+- **Merge train carries a member inside another member's head:** a listed pull request whose head a boarded member's head holds (listed after it, or ejected for a conflict while a later member carries it) now boards as carried by that member, under a new manifest list `carried`. GitHub marks such a pull request merged with the train, so the train now counts it: its bump level, tier, table row ("carried by #m"), link lines, UAT and Agent UAT lines and pack changes, and `land` checks it live like a member. Before, a train listed a minor member as ejected while another member carried it, and said `Bump: patch` with that member's Refs and UAT lines missing.
+- **Merge train refuses unlisted pull requests inside it:** `build`, `join` and `land` read the open pull requests and refuse while one the train does not list has its head inside a member's head and not on main (or the train it stacks on), naming it and the `find --pr` line with it added. An unreadable list refuses too, so `build --separate` no longer skips the read.
+
+### Changed
+
+- **Built on an ejected member:** `build` ejects, and `verify` refuses, a pull request that holds the head of a member ejected from an earlier train without that eject revert (it would land without the change it was built on); a branch made from main after the landing still boards. A member that holds a listed pull request refused this way is ejected too.
+- **Clearer leave reasons:** a member already on main is ejected as "already on main" (still "already landed; record it and drop it"), and one already on the train a stacked train builds on as "already on the train this one stacks on". `join` drops a joiner already on main the same way. `verify` refuses a member or carried pull request already on main, a carried one its carrier's head does not hold, and an ejected one a member's head holds.
+- **Eject and carried members:** `eject` refuses a carried pull request and a member that carries one: a carried pull request leaves only with its carrier, by a rebuild. `split` sends each carried pull request with its carrier.
