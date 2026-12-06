@@ -203,6 +203,9 @@ test('an owner UAT ask needs one visible Agent UAT: PASSED line with evidence fi
     // G2 on PR 1814 (checked with GitHub's renderer): a line right after a quote line, with no blank line
     // between, renders inside the quote; the template's `<evidence>` renders as `PASSED ()`. Red on c427345.
     ['> Agent UAT is owed until A1 runs\nAgent UAT: PASSED (lazy)', /\(has 0\)/],
+    // A quote marker indented one to three spaces is still a quote on GitHub (G2 of PR 1814, L12).
+    [' > Agent UAT is owed until A1 runs\nAgent UAT: PASSED (lazy)', /\(has 0\)/],
+    ['   > Agent UAT is owed until A1 runs\nAgent UAT: PASSED (lazy)', /\(has 0\)/],
     ['Agent UAT: PASSED (<evidence>)', /PASSED with no evidence/],
     ['Agent UAT: PASSED (<b> </b>)', /PASSED with no evidence/],
   ];
