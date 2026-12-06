@@ -456,8 +456,9 @@ function agentUatVerdict(body) {
   const lines = typeof body === 'string' ? [...unquoted(body.replace(/\r\n?/g, '\n').replace(HIDDEN, '')).matchAll(AGENT_UAT)] : [];
   if (lines.length !== 1) return { passed: false, count: lines.length, state: null, evidence: null, line: null, has: lines.length ? String(lines.length) : 'none' };
   const [, state, bracket] = lines[0];
-  // `[^<>]` keeps the tag strip linear on a body of many unclosed `<`.
-  const evidence = bracket && bracket.replace(/<[^<>]*>/g, '').trim() ? bracket.trim() : null;
+  // Whether any text shows between the tags (a test, not a clean-up: the line keeps its text as written);
+  // `[^<>]` keeps it linear on a body of many unclosed `<`.
+  const evidence = bracket && bracket.split(/<[^<>]*>/).some(part => part.trim()) ? bracket.trim() : null;
   return { passed: state === 'PASSED' && evidence !== null, count: 1, state, evidence,
     line: evidence === null ? `Agent UAT: ${state}` : `Agent UAT: ${state} (${evidence})`, has: `Agent UAT: ${state}${evidence === null ? ' with no evidence' : ''}` };
 }
