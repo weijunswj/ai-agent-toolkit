@@ -431,7 +431,8 @@ test('both GraphQL PR reads ask for no commit time, and the PR they return carri
   assert.equal('head_committed_at' in batched(SHA_A).pullRequests([7]).get(7), false);
   for (const query of queries) assert.doesNotMatch(query, /committedDate/);
   const rest = { 'pulls/7': { number: 7, title: 't', body: '', state: 'open', draft: false, merged: false, head: { sha: SHA_A }, base: { ref: 'main', repo: { default_branch: 'main' } }, mergeable: true },
-    [`commits/${SHA_A}/check-runs?per_page=100`]: { total_count: 0, check_runs: [] }, [`commits/${SHA_A}/status`]: { total_count: 0, statuses: [] } };
+    [`commits/${SHA_A}/check-runs?per_page=100`]: { total_count: 0, check_runs: [] }, [`actions/runs?head_sha=${SHA_A}&per_page=100`]: { total_count: 0, workflow_runs: [] },
+    [`commits/${SHA_A}/status`]: { total_count: 0, statuses: [] } };
   const fallback = new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { request: (method, apiPath) => ({ status: 200, json: rest[apiPath.replace('repos/example.test/app/', '')] }) } });
   assert.equal('head_committed_at' in fallback.restPullRequest(7), false, 'nor does the REST fallback');
 });
