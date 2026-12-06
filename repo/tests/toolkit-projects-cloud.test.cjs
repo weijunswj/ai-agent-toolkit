@@ -43,8 +43,9 @@ function tapWake({ question, label = 'Merge', reason = 'decision-chosen', from =
 `;
 }
 
-// The text of a thread's opening transcript entry: the host's session context, then the spawn wake
-// and the coordinator's relay.
+// The text of a thread's opening transcript entry, as a cloud Projects thread's own transcript showed
+// it (15 November 2026): the host's session context, then the spawn wake with the host's initiator
+// line, then the coordinator's spawn relay.
 function firstPrompt(lines, { relay = '', close = true, files = [], after = '' } = {}) {
   return `<session-context nonce="abc123def456">
 Below is context describing the project this thread is working in.
@@ -59,8 +60,16 @@ ${files.join('\n')}
 ${after}
 ${close ? '</session-context nonce="abc123def456">' : ''}
 
-<wake reason="spawn" current-time="2026-11-13T13:13:34Z"></wake>
-<relay from="coordinator">${relay}</relay>`;
+<wake reason="spawn" current-time="2026-11-13T13:13:34Z">
+  <project id="chan_example" name="P" type="project">
+    <thread ts="cmsg_thread">
+      <message trigger="true" from="system" trust="principal" role="initiator">You are a thread session.</message>
+    </thread>
+  </project>
+</wake>
+<relay from="coordinator" session="s" current-time="2026-11-13T13:13:34Z" reason="spawn">
+  <note>${relay}</note>
+</relay>`;
 }
 
 // A session transcript in the shape a cloud Projects thread's host writes (checked in a Projects
