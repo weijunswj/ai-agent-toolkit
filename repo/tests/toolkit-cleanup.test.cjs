@@ -553,12 +553,13 @@ test('a scrap with a file another process holds open is removed once the hold en
   const folder = path.join(w.main, '.tmp', 'run-held');
   fs.mkdirSync(folder);
   fs.writeFileSync(path.join(folder, 'a.txt'), 'x');
+  fs.writeFileSync(path.join(folder, 'held.bin'), 'held'); // there before cleanup looks, as a held file is
   const seen = holdOnRemove(t, folder);
   let done;
   try { done = w.apply({ paths: [folder] }); } finally { await seen.hold?.released; }
   assert.equal(seen.target, folder, 'the scrap was removed while held');
   assert.equal(byPath(done, folder).action, 'removed');
-  assert.deepEqual([done.failed, done.cleaned], [[], { worktrees: 0, files: 1, folders: 1, branches: 0 }]);
+  assert.deepEqual([done.failed, done.cleaned], [[], { worktrees: 0, files: 2, folders: 1, branches: 0 }]);
   assert.equal(fs.existsSync(folder), false);
 });
 
@@ -571,11 +572,85 @@ test('a scrap still held when the wait ends is reported failed with its error an
   const stuck = new Proxy(fs, { get: (target, key) => (key === 'rmSync'
     ? (item, options) => { if (path.resolve(item) !== folder) return target.rmSync(item, options); tries += 1; throw Object.assign(new Error(`EPERM: operation not permitted, rmdir '${item}'`), { code: 'EPERM' }); }
     : target[key]) });
+  // Each retry first checks the scrap again (a few Git reads), so the wait leaves room for three.
   const started = Date.now();
-  const done = w.apply({ paths: [folder] }, { fs: stuck, heldWaitMs: 300 });
-  assert.ok(Date.now() - started >= 300, 'it waited for the hold to end');
+  const done = w.apply({ paths: [folder] }, { fs: stuck, heldWaitMs: 1500 });
+  assert.ok(Date.now() - started >= 1500, 'it waited for the hold to end');
   assert.ok(tries >= 3, `tried ${tries} times`);
   assert.deepEqual([byPath(done, folder).action, byPath(done, folder).reason], ['failed', 'EPERM']);
   assert.deepEqual([done.failed, done.cleaned], [[folder], { worktrees: 0, files: 0, folders: 0, branches: 0 }]);
   assert.equal(fs.existsSync(path.join(folder, 'a.txt')), true);
+});
+
+// While cleanup waits out a held file, something else can write into the scrap. The scrap is checked
+// again before each retry, so one that changed is kept with what is left in it, never removed with it.
+// The first try of each case fails as a held file does, after `during` runs (the other writer, or
+// the part of the scrap that try removed); later tries remove for real.
+function heldOnce(folder, during) {
+  let tries = 0;
+  const files = new Proxy(fs, { get: (target, key) => (key === 'rmSync'
+    ? (item, options) => {
+      if (path.resolve(item) !== folder) return target.rmSync(item, options);
+      tries += 1;
+      if (tries > 1) return target.rmSync(item, options);
+      during();
+      throw Object.assign(new Error(`EPERM: operation not permitted, rmdir '${item}'`), { code: 'EPERM' });
+    }
+    : target[key]) });
+  return { files, tries: () => tries };
+}
+
+for (const [name, during, reason] of [
+  ['a new file', folder => fs.writeFileSync(path.join(folder, 'new.txt'), 'written while held\n'), /changed while cleanup waited/],
+  ['a new folder', folder => fs.mkdirSync(path.join(folder, 'more')), /changed while cleanup waited/],
+  ['a changed file', folder => fs.writeFileSync(path.join(folder, 'a.txt'), 'edited while held, now longer\n'), /changed while cleanup waited/],
+  ['a link', folder => { const away = `${folder}-away`; fs.mkdirSync(away); fs.symlinkSync(away, path.join(folder, 'away'), 'junction'); }, /it holds a link/],
+]) {
+  test(`a held scrap that gets ${name} before the retry is kept, not removed`, t => {
+    const w = world(t);
+    const folder = path.join(w.main, '.tmp', 'run-changed');
+    fs.mkdirSync(folder);
+    fs.writeFileSync(path.join(folder, 'a.txt'), 'x');
+    const held = heldOnce(folder, () => during(folder));
+    const done = w.apply({ paths: [folder] }, { fs: held.files, heldWaitMs: 2000 });
+    assert.equal(held.tries(), 1, 'no retry after the change');
+    assert.equal(byPath(done, folder).action, 'keep');
+    assert.match(byPath(done, folder).reason, reason);
+    assert.deepEqual([done.failed, done.cleaned], [[], { worktrees: 0, files: 0, folders: 0, branches: 0 }]);
+    assert.equal(fs.existsSync(folder), true, 'the scrap and what was written into it are kept');
+  });
+}
+
+test('a held scrap that only lost what the first try removed is still removed on the retry', t => {
+  const w = world(t);
+  const folder = path.join(w.main, '.tmp', 'run-partial');
+  fs.mkdirSync(path.join(folder, 'sub'), { recursive: true });
+  for (const name of ['a.txt', 'b.txt', path.join('sub', 'c.txt')]) fs.writeFileSync(path.join(folder, name), name);
+  const held = heldOnce(folder, () => fs.rmSync(path.join(folder, 'sub'), { recursive: true }));
+  const done = w.apply({ paths: [folder] }, { fs: held.files, heldWaitMs: 2000 });
+  assert.equal(held.tries(), 2);
+  assert.equal(byPath(done, folder).action, 'removed');
+  assert.deepEqual([done.failed, done.cleaned], [[], { worktrees: 0, files: 3, folders: 1, branches: 0 }]);
+  assert.equal(fs.existsSync(folder), false);
+});
+
+test('a held single-file scrap that is edited before the retry is kept', t => {
+  const w = world(t);
+  const file = path.join(w.main, '.tmp', 'held.log');
+  fs.writeFileSync(file, 'x');
+  let tries = 0;
+  const files = new Proxy(fs, { get: (target, key) => (key === 'rmSync'
+    ? (item, options) => {
+      if (path.resolve(item) !== file) return target.rmSync(item, options);
+      tries += 1;
+      if (tries > 1) return target.rmSync(item, options);
+      fs.appendFileSync(file, 'more written while held\n');
+      throw Object.assign(new Error(`EBUSY: resource busy or locked, unlink '${item}'`), { code: 'EBUSY' });
+    }
+    : target[key]) });
+  const done = w.apply({ paths: [file] }, { fs: files, heldWaitMs: 2000 });
+  assert.equal(tries, 1);
+  assert.deepEqual([byPath(done, file).action, byPath(done, file).kind], ['keep', 'file']);
+  assert.match(byPath(done, file).reason, /changed while cleanup waited/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'xmore written while held\n');
 });

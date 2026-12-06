@@ -89,6 +89,44 @@ test('a script removal passes its own file system and options, names what it rem
   assert.ok(Date.now() - started < 1000, 'a missing path is not retried');
 });
 
+test('a check run before each retry can stop the retries, and is not run before the first try', (t) => {
+  const calls = failingRm(t, ['EBUSY', 'EBUSY', 'EBUSY', null]);
+  let checks = 0;
+  const changed = new Error('it changed');
+  assert.throws(() => removeHeld('a-scrap', { beforeRetry: () => { checks += 1; if (checks === 2) throw changed; } }), (error) => error === changed);
+  assert.deepEqual([calls.length, checks], [2, 2], 'stopped before the third try');
+  t.mock.restoreAll();
+  const done = failingRm(t, ['EBUSY', null]);
+  checks = 0;
+  removeHeld('a-scrap', { beforeRetry: () => { checks += 1; } });
+  assert.deepEqual([done.length, checks], [2, 1], 'one check, before the one retry');
+});
+
+// The lines of a script's code (comments left out) that name maxRetries: a key, quoted or not, the
+// shorthand `{ maxRetries }` and a computed key, on one line or across lines. A `//` inside a string
+// ends the line's code here too, so a use after one on the same line is not seen (no script has one).
+function maxRetriesUses(source) {
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, (block) => block.replace(/[^\n]/g, ' ')).replace(/\/\/.*$/gm, '');
+  return code.split(/\r?\n/).flatMap((line, index) => (/\bmaxRetries\b/.test(line) ? [index + 1] : []));
+}
+
+test('the maxRetries check finds every form of the option and skips comments', () => {
+  for (const [name, source] of [
+    ['a plain key', 'fs.rmSync(dir, { recursive: true, maxRetries: 5 });'],
+    ['a quoted key', "fs.rmSync(dir, { recursive: true, 'maxRetries': 5 });"],
+    ['a double-quoted key with a space', 'fs.rmSync(dir, { "maxRetries" : 5 });'],
+    ['the shorthand', 'const maxRetries = 5;\nfs.rmSync(dir, { recursive: true, maxRetries });'],
+    ['the shorthand across lines', 'fs.rmSync(dir, {\n  recursive: true,\n  maxRetries,\n});'],
+    ['a computed key', "fs.rmSync(dir, { ['maxRetries']: 5 });"],
+  ]) assert.notDeepEqual(maxRetriesUses(source), [], name);
+  for (const [name, source] of [
+    ['a line comment', "// rmSync's maxRetries gives up at once on Node 24\nremoveHeld(dir);"],
+    ['a trailing comment', 'removeHeld(dir); // not maxRetries: 5'],
+    ['a block comment', '/* the wait maxRetries: 10 x 200 ms gave\n   on Node 22 */\nremoveHeld(dir);'],
+  ]) assert.deepEqual(maxRetriesUses(source), [], name);
+  assert.deepEqual(maxRetriesUses('a;\n/* x\n y */ b({ maxRetries });'), [3], 'line numbers survive a block comment');
+});
+
 // CI runs Node 22, where rmSync's own maxRetries still outlasts the short holds the tests use, so a
 // script going back to it would pass every held-file test there and fail only on Node 24.
 test('no script removes with fs.rmSync maxRetries again (it gives up on a held file at once on Node 24)', () => {
@@ -97,9 +135,7 @@ test('no script removes with fs.rmSync maxRetries again (it gives up on a held f
   for (const entry of fs.readdirSync(scripts, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile()) continue;
     const file = path.join(entry.parentPath ?? entry.path, entry.name);
-    fs.readFileSync(file, 'utf8').split(/\r?\n/).forEach((line, index) => {
-      if (/maxRetries\s*:/.test(line)) found.push(`${path.relative(scripts, file).replace(/\\/g, '/')}:${index + 1}`);
-    });
+    for (const line of maxRetriesUses(fs.readFileSync(file, 'utf8'))) found.push(`${path.relative(scripts, file).replace(/\\/g, '/')}:${line}`);
   }
   assert.ok(fs.existsSync(path.join(scripts, 'toolkit-held-remove.cjs')), 'the shared removal is where this test looks');
   assert.deepEqual(found, [], `use removeHeld from repo/scripts/toolkit-held-remove.cjs instead of maxRetries in: ${found.join(', ')}`);
