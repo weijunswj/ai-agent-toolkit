@@ -179,7 +179,7 @@ function findFacts(f, number, head, runs, statuses) {
   fs.writeFileSync(file, JSON.stringify({
     default_branch: 'main',
     pulls: [{ number, draft: false, base: { ref: 'main' }, head: { sha: head }, body: `Change.\n\n${G1}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #1` }],
-    comments: { [number]: [{ body: `Toolkit-G2: PASS ${head} tier=NORMAL\n${G2}`, author_association: 'OWNER', created_at: '2026-12-06T08:00:00Z' }] },
+    comments: { [number]: [{ body: `Toolkit-G2: PASS ${head} tier=NORMAL\n${G2}\nLows: 0\nMediums: 0`, author_association: 'OWNER', created_at: '2026-12-06T08:00:00Z' }] },
     files: { [number]: ['b.txt'] },
     ...facts.live(head, runs, statuses), ...facts.live(null, runs, statuses), main_committed_at: '2026-12-01T00:00:00Z',
   }));
@@ -253,4 +253,71 @@ test('train land refuses unless the train pull request\'s own required checks ar
   // With no required check listed, nothing shows the train passes CI.
   f.governed(null, { required_checks: [] });
   assert.match(trainProblem(land([{ id: 1 }]))[0] || '', /lists no required check/);
+});
+
+// One run family per head. A required check's workflow runs on pull requests and on pushes to main only:
+// a push to any other branch or a tag lands on a pull request's head (or main's) as a second producer of
+// the same name, which GitHub calls ambiguous and the reader above must then read twice. Branch and tag
+// pushes are scanned by the push scan workflow, under its own job name that no rule requires.
+// Red on the parent: plain-text and personal-data also ran on push to every branch, and personal-data on
+// every tag.
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const TEMPLATES = path.join(REPO_ROOT, 'skills', 'secure-ci-cd', 'templates', 'github-actions');
+// The `on:` block of a workflow as { event: { filter: [values] } }; a line it cannot place throws, so a
+// trigger written another way is read, not passed.
+function triggersOf(text) {
+  const block = /^on:[ \t]*\n((?:[ \t]+[^\n]*\n|\n)*)/m.exec(text.replace(/\r\n/g, '\n'));
+  assert.ok(block, 'the workflow has an on: block');
+  const values = raw => raw.replace(/^\[|\]$/g, '').split(',').map(value => value.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
+  const out = {};
+  let event = null, filter = null;
+  for (const line of block[1].split('\n')) {
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    let match;
+    if ((match = /^ {2}([\w-]+):[ \t]*$/.exec(line))) { event = match[1]; filter = null; out[event] = {}; }
+    else if (event && (match = /^ {4}([\w-]+):[ \t]*(.*)$/.exec(line))) { filter = match[1]; out[event][filter] = values(match[2]); }
+    else if (filter && (match = /^ {6}- (.+)$/.exec(line))) out[event][filter].push(...values(match[1]));
+    else assert.fail(`unread trigger line: ${line}`);
+  }
+  return out;
+}
+const jobNames = text => [...(text.replace(/\r\n/g, '\n').split(/^jobs:[ \t]*$/m)[1] || '').matchAll(/^ {2}([\w-]+):[ \t]*$/gm)].map(match => match[1]);
+const ONCE_PER_HEAD = event => {
+  const { pull_request: pullRequest, push, ...other } = event;
+  assert.deepEqual(Object.keys(other), [], 'no trigger but pull_request and push to main');
+  assert.ok(pullRequest, 'runs on pull requests');
+  assert.deepEqual(Object.keys(pullRequest).filter(filter => filter !== 'types'), [], 'every pull request, any branch');
+  assert.deepEqual(push, { branches: ['main'] }, 'push to main only: no other branch, no tag');
+};
+
+test('each required check runs once per head: on pull requests and on pushes to main only', () => {
+  const binding = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, '.github', 'toolkit-programme.json'), 'utf8'));
+  const dir = path.join(REPO_ROOT, '.github', 'workflows');
+  const workflows = fs.readdirSync(dir).filter(file => /\.ya?ml$/.test(file)).map(file => ({ file, text: fs.readFileSync(path.join(dir, file), 'utf8') }));
+  assert.deepEqual([...binding.required_checks].sort(), ['personal-data', 'plain-text', 'validate']);
+  for (const name of binding.required_checks) {
+    const owners = workflows.filter(entry => jobNames(entry.text).includes(name));
+    assert.equal(owners.length, 1, `${name} is a job in one workflow`);
+    ONCE_PER_HEAD(triggersOf(owners[0].text));
+  }
+  // The shipped templates every governed repository copies carry the same triggers.
+  for (const file of ['plain-text.yml', 'personal-data-guard.yml']) ONCE_PER_HEAD(triggersOf(fs.readFileSync(path.join(TEMPLATES, file), 'utf8')));
+});
+
+test('the push scan workflow scans other branches and every tag under a name no rule requires', () => {
+  const binding = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, '.github', 'toolkit-programme.json'), 'utf8'));
+  const text = fs.readFileSync(path.join(TEMPLATES, 'personal-data-push.yml'), 'utf8').replace(/\r\n/g, '\n');
+  assert.deepEqual(triggersOf(text), { push: { 'branches-ignore': ['main'], tags: ['**'] } });
+  assert.deepEqual(jobNames(text), ['personal-data-push']);
+  for (const name of binding.required_checks) assert.ok(!jobNames(text).includes(name), `${name} is not a job here`);
+  assert.match(text, /^permissions:\n {2}contents: read\n/m);
+  assert.match(text, /run: node \.github\/scripts\/personal-data-guard\.cjs ci\n$/);
+  // The guard template and this one run the same steps with the same pins; only the triggers and the
+  // job's name differ.
+  const steps = body => body.replace(/\r\n/g, '\n').split(/^ {4}steps:$/m)[1];
+  assert.equal(steps(text), steps(fs.readFileSync(path.join(TEMPLATES, 'personal-data-guard.yml'), 'utf8')));
+  // This repository carries it as a managed copy, as any governed repository does.
+  const installer = require('../../skills/secure-ci-cd/scripts/install-personal-data-guard.cjs');
+  assert.equal(installer.workflowState(fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'personal-data-push.yml'), 'utf8'), 'personal-data-push').state, 'current');
+  assert.ok(installer.WORKFLOWS.includes('personal-data-push'));
 });

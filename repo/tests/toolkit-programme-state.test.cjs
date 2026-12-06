@@ -565,7 +565,7 @@ test('the Programme Graph has five columns, works out the NOW bands and QUEUED (
   assert.equal(body.includes('Roadmap') || body.includes('<details>'), false, 'one table, nothing else');
 });
 
-test('the Programme Graph sorts by status band (NOW · IN PROGRESS, NOW · PAUSED, NOW · BLOCKED, QUEUED, COMPLETED, RETIRED); tasks marked last and optional tasks close the queue', () => {
+test('the Programme Graph sorts by status band (NOW · IN PROGRESS, NOW · LANE HELD, NOW · BLOCKED, QUEUED, COMPLETED, RETIRED); tasks marked last and optional tasks close the queue', () => {
   const outcomes = [
     { issue: 2, class: 'COMMITTED', parent: 7, order: 0 },
     { issue: 3, class: 'COMMITTED', parent: 7, order: 1 },
@@ -591,7 +591,7 @@ test('the Programme Graph sorts by status band (NOW · IN PROGRESS, NOW · PAUSE
   assert.deepEqual(table, [
     '#4 NOW · IN PROGRESS',
     '#3 NOW · IN PROGRESS',
-    '#2 NOW · PAUSED',
+    '#2 NOW · LANE HELD',
     '#5 NOW · BLOCKED',
     '#6 QUEUED',
     '#8 QUEUED',
@@ -600,7 +600,7 @@ test('the Programme Graph sorts by status band (NOW · IN PROGRESS, NOW · PAUSE
     '#11 COMPLETED',
     '#12 RETIRED',
   ], 'tasks in flight lead, then started tasks nobody is on (a note only: PAUSED; a readable blocker: BLOCKED), each band by order (last places only queued tasks); the queue puts tasks marked last and optional tasks last, by order');
-  const bands = ['NOW · IN PROGRESS', 'NOW · PAUSED', 'NOW · BLOCKED', 'QUEUED', 'COMPLETED', 'RETIRED'];
+  const bands = ['NOW · IN PROGRESS', 'NOW · LANE HELD', 'NOW · BLOCKED', 'QUEUED', 'COMPLETED', 'RETIRED'];
   const ranks = rows.map(row => bands.indexOf(row[2]));
   assert.ok(ranks.every((rank, at) => rank >= 0 && (at === 0 || rank >= ranks[at - 1])), `the Status column never steps back a band: ${table.join(', ')}`);
 });
@@ -683,7 +683,7 @@ test('a queued outcome marked last sorts in the last step with optional ones, af
   const current = body => state.renderCurrentBlockBody(body, new Map(), new Map(), BOARD_NOW, null, factsFor(body, new Map()));
   const body = graphOf(parent);
   assert.deepEqual(rows(body), [2, 5, 8, 3, 4, 6], 'other work first, then tasks marked last and optional tasks together by order, then finished rows');
-  assert.match(body, /Order: NOW · IN PROGRESS, NOW · AWAITING SIGN-OFF, NOW · PAUSED, NOW · BLOCKED \(each most recently updated first\), then QUEUED \(tasks not started\) in work order \(priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for, and one waiting on another keeps its place\), then the latest 10 COMPLETED/);
+  assert.match(body, /Order: NOW · IN PROGRESS, NOW · AWAITING SIGN-OFF, NOW · LANE HELD, NOW · PAUSED, NOW · BLOCKED \(each most recently updated first\), then QUEUED \(tasks not started\) in work order \(priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for, and one waiting on another keeps its place\), then the latest 10 COMPLETED/);
   assert.equal(rows(body)[0], 2, 'the top unpinned task leads, so it starts next');
   assert.doesNotMatch(current(parent), /Start next/, 'CURRENT leaves what starts next to the graph');
   // A task added later takes the next order and still lands before the pinned one.

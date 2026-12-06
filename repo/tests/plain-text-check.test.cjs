@@ -552,6 +552,11 @@ test('the CI template reads only, pins its actions to the guard template\'s SHAs
     assert.equal(pin.exec(template)[1], pin.exec(guard)[1], action);
   }
   assert.match(template, /run: node \.github\/scripts\/plain-text-check\.cjs$/m);
+  // Once per commit: the pull request, and the push that lands it on main; never a second run of the
+  // required check from a push to another branch.
+  const lf = text => text.replace(/\r\n/g, '\n');
+  assert.match(lf(template), /^on:\n {2}pull_request:\n {2}push:\n {4}branches: \[main\]\n\n/m);
+  assert.equal(lf(fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'plain-text.yml'), 'utf8')), lf(template), 'this repository runs the template as it ships');
 });
 
 test('unused kept wording also applies when the text is explained elsewhere', t => {

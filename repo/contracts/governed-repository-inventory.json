@@ -22,11 +22,11 @@
     {
       "id": "R2",
       "side": "repository",
-      "part": "Copied files: the personal data guard (its check and sweep workflows, its script, and its settings while missing) and the dependency auto-merge workflow",
+      "part": "Copied files: the personal data guard (its check, push scan and sweep workflows, its script, and its settings while missing) and the dependency auto-merge workflow",
       "follows": "refresh",
       "how": "Copied as they are, so every Toolkit change to them makes the copy older; missing, edited or older copies are named at session start and by the cloud sweep. The guard's settings file is the owner's once it exists.",
       "workflows": ["personal-data-guard", "dependency-auto-merge"],
-      "files": [".github/workflows/personal-data-guard.yml", ".github/workflows/personal-data-sweep.yml", ".github/scripts/personal-data-guard.cjs", ".github/personal-data-guard.json", ".github/workflows/dependency-auto-merge.yml"],
+      "files": [".github/workflows/personal-data-guard.yml", ".github/workflows/personal-data-push.yml", ".github/workflows/personal-data-sweep.yml", ".github/scripts/personal-data-guard.cjs", ".github/personal-data-guard.json", ".github/workflows/dependency-auto-merge.yml"],
       "findings": ["CLOUD_WORKFLOW_OUTDATED", "CLOUD_WORKFLOW_DRIFT"]
     },
     {

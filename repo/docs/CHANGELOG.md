@@ -1,5 +1,51 @@
 # Toolkit Changelog
 
+## 3.255.0
+
+### Added
+
+- **G2 findings block:** a `Toolkit-G2:` verdict now carries `Lows: <n>`, `Mediums: <n>` and one `Finding: <L|M><1-99> kind=<real|rare-tested|rare-untested> family=<name> [fix=<where>]` line per finding before its first blank line, at every round. The review hook refuses a verdict posted without valid count lines, with a count that does not match its Finding lines, or with a Finding line that does not read (hidden characters, an unknown kind, a `fix=` on anything but a rare-tested finding), and names the format in its refusal.
+- **Round cap in code:** one shared reader (`review-cap.cjs`) counts each pull request's G2 rounds and decides landing for the merge train finder, the landing sweep, the board and the turn-end owed check. Round 1's Lows and Mediums still owe the builder a fix. From round 2 there is no fix round: the pull request lands once each finding in the block is a DONE WHEN row starting `**PR <n> G2 <id> (` (or `G2d` for a delta) on a task the pull request names, and until then the board reads `Rows due` and the owed check asks the controller to add the rows, never the builder to fix.
+
+### Changed
+
+- **A verdict with no count lines is no longer clean:** a PASS without `Lows:` and `Mediums:` lines, a round-2 PASS that counts findings with no Finding lines, or one that reuses an earlier round's finding id cannot land; the board reads `Review held` and the owed check asks for the verdict to be posted again. A PASS at an older head carried forward by its file list is judged the same way, so its Lows still owe a fix after a main merge.
+- **The landing sweep reads the Agent UAT line:** a pull request whose `UAT:` line owes an owner test is not ready to board until its Agent UAT line passes, as the train finder already required.
+- **Gate rules and the controller's verdict format** describe the findings block, the fix-in-round-1-only rule and the task rows that replace a later fix round.
+- **Lanes stay on their task:** a lane keeps a started task until every row is done. CI, a review, a merge, a fix and owner waits never free it; only a prerequisite on another task or another task's pull request does, and the task leads the pick order again once that clears. A blocker naming the task's own pull request is such a wait: the task shows as held, not blocked. The board shows such a task as `NOW · LANE HELD` (on hold, set back to planned, or every row done still reads `NOW · PAUSED`), each held task takes its lane in the lane count, and a pending owner merge keeps its lane. `programme.cjs show --queue` lists the held tasks with this computer's live lanes, and it and the turn-end owed check flag a lane-hop: a new task started while every lane holds a task, or more held tasks than lanes. The delivery contract states the rule and the lane split (one lane for the main release and its chain, the rest for quick wins until they are finished).
+
+## 3.254.1
+
+### Fixed
+
+- **Codex sees `refresh governance` in the setup skill listing:** the toolkit-setup description now names `refresh governance` right after `toolkit governance`, inside the part of the description Codex shows (about the first 195 characters). Before, it sat at character 215, so Codex might not route the command Toolkit's own messages tell users to type. The `remove toolkit` note is shorter and still points at `toolkit-remove.cjs plan`, never the app uninstall alone.
+- **Routing check reads typed commands:** the skill routing test now also checks every phrase Toolkit matches when typed, not only the commands on the printed list, so a typed command pushed past the shown part fails CI.
+- **Store push known limits written down:** the shell guard's notes and the Bridge doc now list the rare raw store-push shapes the guard does not read: a `GIT_DIR` or `GIT_COMMON_DIR` set by an earlier statement (`export`, `$env:`), a `GIT_COMMON_DIR=` prefix on the same command, `--work-tree` with a relative `--git-dir` (either order), a remote set only in `config.worktree` or in an included config file, and a `url.<store>.pushInsteadOf` rewrite. No behaviour change.
+
+## 3.254.0
+
+### Added
+
+- **Merge train carries a member inside another member's head:** a listed pull request whose head a boarded member's head holds (listed after it, or ejected for a conflict while a later member carries it) now boards as carried by that member, under a new manifest list `carried`. A joiner is carried only inside another joiner: `join` refuses one inside a member that boarded before the join (that member's bump did not count it), and says to rebuild the train with it listed. GitHub marks such a pull request merged with the train, so the train now counts it: its bump level, tier, table row ("carried by #m"), link lines, UAT and Agent UAT lines and pack changes, and `land` checks it live like a member. Before, a train listed a minor member as ejected while another member carried it, and said `Bump: patch` with that member's Refs and UAT lines missing.
+- **Merge train refuses unlisted pull requests inside it:** `build`, `join` and `land` read the open pull requests and refuse while one the train does not list has its head inside a member's head and not on main (or the train it stacks on), naming it and the `find --pr` line with it added. `land` also counts the commits of a member ejected after boarding, which stay in the train under the eject revert, and `build` counts a row its input lists as ejected as unlisted, so a rebuild never leaves it uncounted. An unreadable list refuses too, so `build --separate` no longer skips the read.
+
+### Changed
+
+- **Built on an ejected member:** `build` ejects, and `verify` refuses, a pull request that holds the head of a member ejected from an earlier train without that eject revert (it would land without the change it was built on); a branch made from main after the landing still boards, and so does one built on the ejected head once main holds the change again (the ejected pull request landed its revert of the eject revert). A member that holds a listed pull request refused this way is ejected too.
+- **Clearer leave reasons:** a member already on main is ejected as "already on main" (still "already landed; record it and drop it"), and one already on the train a stacked train builds on as "already on the train this one stacks on". `join` drops a joiner already on main the same way. `verify` refuses a member or carried pull request already on main, a carried one its carrier's head does not hold, and an ejected one a member's head holds.
+- **Eject and carried members:** `eject` refuses a carried pull request and a member that carries one: a carried pull request leaves only with its carrier, by a rebuild. `split` sends each carried pull request with its carrier.
+
+## 3.253.0
+
+### Changed
+
+- **Each required check runs once per commit:** the plain-text check and the personal data guard now run on pull requests and on pushes to main only, here and in the templates every governed repository copies. Before, a push to any branch (and, for the guard, any tag) added a second run of the same required check to a pull request's commit, which GitHub calls ambiguous. A repository whose default branch is not main runs them on pull requests only.
+- **Refresh updates an older plain-text workflow:** the refresh pull request now brings a `.github/workflows/plain-text.yml` that is exactly an earlier Toolkit template (action pins aside) to the current one, so governed repositories drop the old push trigger. A copy changed by hand stays as it is.
+
+### Added
+
+- **Personal data push scan:** a new copied workflow, `.github/workflows/personal-data-push.yml`, scans every push to a branch other than main, and every tag, with the same guard and settings, under its own job name `personal-data-push`. No rule requires it, so it warns early without blocking a merge; the pull request's own `personal-data` check still does. Governed repositories get it through the refresh pull request, and `install-personal-data-guard.cjs --workflow` adds it.
+
 ## 3.252.0
 
 ### Changed

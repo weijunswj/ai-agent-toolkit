@@ -142,7 +142,7 @@ test('the Mediums line: read like Lows, and it never changes the verdict or its 
 
 // FIX_DUE's verdict side: which open pull request heads owe their builder a fix, from what verdict and
 // since when. Where the builder's idleness and messages are read waits for the owner's answer on hosts.
-test('FIX_DUE verdict side: a FAIL, or a PASS that lists Lows, at the PR head owes the newest recorded builder a fix', () => {
+test('FIX_DUE verdict side: a FAIL, or a round-1 PASS that lists findings, at the PR head owes the newest recorded builder a fix', () => {
   const doc = {
     issue: 5, pr: { number: 50, state: 'OPEN', head: HEAD }, review: { state: null, verdicts: [] },
     private: { gate_sessions: [session('g1-4', 'G1', 1), session('g2-5', 'G2', 2), session('g1-5', 'G1', 3)] },
@@ -151,14 +151,17 @@ test('FIX_DUE verdict side: a FAIL, or a PASS that lists Lows, at the PR head ow
   const owed = state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'FAIL', lows: null, at }]);
   assert.deepEqual(owed, { issue: 5, pr: 50, head: HEAD, verdict: 'FAIL', lows: null, mediums: null, at,
     builder: { assignment: 'g1-5', host: 'claude-code', session: 'local_00000000-0000-4000-8000-000000000003' } });
-  assert.equal(state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', lows: 2, at }]).lows, 2);
-  assert.equal(state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', lows: 0, at }]), null, 'a clean PASS owes nothing');
-  assert.equal(state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', lows: null, at }]), null, 'no Lows line: none known');
-  // #1467 S2: open Mediums owe a fix like Lows; zero or no line owes nothing.
-  const medium = state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', lows: 0, mediums: 1, at }]);
+  // #1467 S2 round cap: a PASS owes a fix only when its landing read says 'fix' (round 1 with findings).
+  assert.equal(state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', state: 'fix', lows: 2, at }]).lows, 2);
+  assert.equal(state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', state: 'ready', lows: 0, at }]), null, 'a clean PASS owes nothing');
+  assert.equal(state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', state: 'invalid', lows: null, at }]), null, 'no count lines: the verdict is reposted, not fixed');
+  assert.equal(state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', state: 'rows', round: 2, lows: 2, at }]), null, 'round 2 on: rows, no fix round');
+  assert.equal(state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', lows: 2, at }]), null, 'no landing state read: nothing known to owe');
+  // #1467 S2: open Mediums owe a fix like Lows; zero owes nothing.
+  const medium = state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', state: 'fix', lows: 0, mediums: 1, at }]);
   assert.deepEqual([medium?.verdict, medium?.lows, medium?.mediums], ['PASS', 0, 1], 'an open Medium owes a fix');
-  assert.equal(state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', lows: null, mediums: 2, at }])?.mediums, 2);
-  assert.equal(state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', lows: 0, mediums: 0, at }]), null, 'Mediums: 0 owes nothing');
+  assert.equal(state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', state: 'fix', lows: 0, mediums: 2, at }])?.mediums, 2);
+  assert.equal(state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', state: 'ready', lows: 0, mediums: 0, at }]), null, 'Mediums: 0 owes nothing');
   assert.equal(state.fixDueOf(doc, [{ number: 50, head: sha('6'), verdict: 'FAIL', lows: null, at }]), null, 'a verdict for an older head');
   assert.equal(state.fixDueOf({ ...doc, review: { state: 'FAILED', verdicts: [{ reviewer: 'g2-5', head: HEAD, verdict: 'FAILED' }] } }).verdict, 'FAIL', 'a FAIL recorded in state');
   assert.equal(state.fixDueOf({ ...doc, pr: { ...doc.pr, state: 'MERGED' } }, [{ number: 50, head: HEAD, verdict: 'FAIL', lows: null, at }]), null, 'a merged PR owes nothing');

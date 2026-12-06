@@ -19,8 +19,8 @@ const temps = [];
 test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
 
 // `tasks` are outcome fields plus `lifecycle` (default PLANNED, so the task is queued).
-function fixture(tasks) {
-  const github = new FakeGitHub({ repository: 'example.test/app', store: 'example.test/store' });
+function fixture(tasks, { repository = 'example.test/app' } = {}) {
+  const github = new FakeGitHub({ repository, store: 'example.test/store' });
   const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 1, record_prefix: 'TEST-', writer_prefix: 'TEST-',
     store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'] };
   const outcomes = tasks.map(({ lifecycle: _lifecycle, ...task }, i) => ({ label: `Task ${task.issue}`, class: 'COMMITTED', parent: 1, order: i + 1, ...task }));
@@ -63,7 +63,7 @@ test('red-first: the queue runs priority (small first), quick wins, other work w
   f.run();
   assert.deepEqual(f.rows().map(([issue, status]) => `${issue} ${status}`), ['#3 QUEUED', '#2 QUEUED', '#4 QUEUED', '#9 QUEUED', '#8 QUEUED', '#5 QUEUED', '#6 QUEUED', '#7 QUEUED']);
   assert.deepEqual(f.github.issues.get(1).subs, [3, 2, 4, 9, 8, 5, 6, 7], 'native sub-issues follow the queue');
-  assert.match(f.github.issues.get(1).body, /Order: NOW · IN PROGRESS, NOW · AWAITING SIGN-OFF, NOW · PAUSED, NOW · BLOCKED \(each most recently updated first\), then QUEUED \(tasks not started\) in work order \(priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for, and one waiting on another keeps its place\)/);
+  assert.match(f.github.issues.get(1).body, /Order: NOW · IN PROGRESS, NOW · AWAITING SIGN-OFF, NOW · LANE HELD, NOW · PAUSED, NOW · BLOCKED \(each most recently updated first\), then QUEUED \(tasks not started\) in work order \(priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for, and one waiting on another keeps its place\)/);
   assert.equal(f.pass().plan().effects.filter(effect => effect.kind === 'reorder').length, 0, 'a second pass plans no reorder');
 });
 
@@ -74,11 +74,11 @@ test('P0 leads P1 and size breaks ties inside the priority step; order and then 
   assert.match(f.pass().plan().findings.find(entry => entry.code === 'ORDER_TIE').detail, /^#5, #6 share order 9 in the quick step of the queue/);
 });
 
-test('no new fields: started tasks never queue (NOW · PAUSED, with a note or not); planned rows queue by order, then issue', () => {
+test('no new fields: started tasks never queue (NOW · LANE HELD, with a note or not); planned rows queue by order, then issue', () => {
   const f = fixture([{ issue: 2, order: 5 }, { issue: 3, order: 2, lifecycle: 'ACTIVE' }, { issue: 4, order: 3 }, { issue: 5, order: 1, lifecycle: 'ACTIVE' }, { issue: 6, order: 3 }]);
   f.mutate(5, () => ({ blockers: ['Laptop offline'] }));
   f.run();
-  assert.deepEqual(f.rows(), [['#5', 'NOW · PAUSED', 'Note: Laptop offline (replace with a readable blocker)'], ['#3', 'NOW · PAUSED', 'Nobody on it'], ['#4', 'QUEUED', '-'], ['#6', 'QUEUED', '-'], ['#2', 'QUEUED', '-']]);
+  assert.deepEqual(f.rows(), [['#5', 'NOW · LANE HELD', 'Note: Laptop offline (replace with a readable blocker)'], ['#3', 'NOW · LANE HELD', 'Nobody on it'], ['#4', 'QUEUED', '-'], ['#6', 'QUEUED', '-'], ['#2', 'QUEUED', '-']]);
 });
 
 test('started tasks stay above the queue: a gate starting over a note, a sign-off, the agent\'s owed UAT and a readable blocker; CURRENT lists only work in flight', () => {
@@ -112,18 +112,18 @@ test('the same state always gives the same bytes, whatever order the catalogue l
 
 // INT-TK421-1473 (replacing "blocked sorts after ready"): a queued task waiting on another keeps its
 // priority place, marked with what it waits on; the pick skips it and takes it once that task closes.
-// Started work nobody is on (NOW · PAUSED) is picked before any queued task (INT-TK421-1507). Shaped like
+// Started work nobody is on (NOW · LANE HELD) is picked before any queued task (INT-TK421-1507). Shaped like
 // #1296 on 2 Dec 2026: a P0 task ordered after a started task (#1678).
 const boardOf = f => { const parent = f.parent(); const children = new Map(parent.outcomes.map(outcome => [outcome.issue, f.child(outcome.issue)])); return { parent, children, facts: state.boardFacts(parent, children, { now: epoch }) }; };
 test('red-first: a queued task waiting on another keeps its place, marked; the pick skips it, takes paused work first, and takes it once the other closes', () => {
   const f = fixture([{ issue: 2, priority: 'P0', size: 'S', after: [9] }, { issue: 3, priority: 'P0', size: 'M' }, { issue: 4, size: 'S' }, { issue: 5, after: [2] }, { issue: 6 }, { issue: 9, lifecycle: 'ACTIVE' }]);
   f.run();
   assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`),
-    ['#9 NOW · PAUSED Nobody on it', '#2 QUEUED waits on #9', '#3 QUEUED -', '#4 QUEUED -', '#5 QUEUED waits on #2', '#6 QUEUED -'], 'the waiting P0 keeps its place at the top of the queue');
+    ['#9 NOW · LANE HELD Nobody on it', '#2 QUEUED waits on #9', '#3 QUEUED -', '#4 QUEUED -', '#5 QUEUED waits on #2', '#6 QUEUED -'], 'the waiting P0 keeps its place at the top of the queue');
   const { parent, children, facts } = boardOf(f);
   const queue = state.explainQueue(parent, children, facts);
   assert.deepEqual(queue.rows.map(row => [row.place, row.issue, row.band, row.waits]),
-    [[1, 9, 'NOW · PAUSED', false], [2, 2, 'QUEUED', true], [3, 3, 'QUEUED', false], [4, 4, 'QUEUED', false], [5, 5, 'QUEUED', true], [6, 6, 'QUEUED', false]]);
+    [[1, 9, 'NOW · LANE HELD', false], [2, 2, 'QUEUED', true], [3, 3, 'QUEUED', false], [4, 4, 'QUEUED', false], [5, 5, 'QUEUED', true], [6, 6, 'QUEUED', false]]);
   assert.equal(queue.next, 9, 'paused work is picked first');
   assert.equal(queue.rows[1].why, 'priority P0, size S, order 1, after #9, waits (waits on #9), skipped by the pick');
   // Once #9 closes, #2 is the next pick from the place it kept.
@@ -148,7 +148,7 @@ test('red-first: a paused task whose next step is a controller chore keeps its p
   const { parent, children, facts } = boardOf(f);
   const queue = state.explainQueue(parent, children, facts);
   assert.deepEqual(queue.rows.map(row => [row.issue, row.band, row.chore]),
-    [[2, 'NOW · PAUSED', 'merge'], [3, 'NOW · PAUSED', 'note'], [4, 'NOW · PAUSED', 'rows'], [5, 'NOW · PAUSED', null], [6, 'QUEUED', null]]);
+    [[2, 'NOW · LANE HELD', 'merge'], [3, 'NOW · LANE HELD', 'note'], [4, 'NOW · LANE HELD', 'rows'], [5, 'NOW · LANE HELD', null], [6, 'QUEUED', null]]);
   assert.equal(queue.next, 5, 'the first lane work, past the three chores');
   assert.match(queue.rows[0].why, /, controller's to-do now \(merge due\), skipped by the pick$/);
   assert.deepEqual(queue.chores, [{ issue: 2, kind: 'merge', step: state.CONTROLLER_CHORES.merge }, { issue: 3, kind: 'note', step: state.CONTROLLER_CHORES.note }, { issue: 4, kind: 'rows', step: state.CONTROLLER_CHORES.rows }]);
@@ -225,6 +225,42 @@ test('the validator refuses bad work-order fields with a named error', () => {
   assert.match(errors({ after: '3' }).join('\n'), /outcome 2: after must be a list of issue numbers/);
 });
 
+// INT-TK421-1603, -1604: a lane stays on its task until every row is done, so show --queue lists the tasks
+// their lanes hold and flags a lane-hop against this computer's live lanes: more held tasks than lanes (a
+// lane already left a task with open rows), or a next pick that is a new task while every lane holds one.
+// Red on 6fb81c3: the queue printed neither.
+test('show --queue lists the tasks their lanes hold and flags a lane-hop against this computer\'s live lanes', () => {
+  const settings = require(path.join(ROOT, 'repo/scripts/toolkit-controller-settings.cjs'));
+  // A settings file names its repository as owner/name, so this fixture uses one it accepts.
+  const f = fixture([{ issue: 2, lifecycle: 'ACTIVE' }, { issue: 3, lifecycle: 'ACTIVE' }, { issue: 4 }], { repository: 'example-test/app' });
+  // Both started tasks wait on a note, a controller chore, so the next pick is the queued #4.
+  for (const n of [2, 3]) f.mutate(n, () => ({ blockers: ['waits for the laptop to come back online'] }));
+  f.run();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-lanes-')); temps.push(dir);
+  const home = { repositoryId: 'queue-lanes-id', registryOptions: { testOnly: true, stateDirectory: dir } };
+  const quiet = { write: () => true };
+  const show = (live, json = false) => {
+    if (live) {
+      const made = settings.localSettings({ ...home, repository: f.binding.repository });
+      assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', String(live), '--owner-said', 'lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
+    }
+    let out = '';
+    const deps = { transport: f.github, binding: f.binding, originUrl: 'https://github.com/example-test/app.git', repoRoot: dir, toolkitVersion: '3.55.1',
+      lockFile: path.join(dir, 'pass.lock'), attentionDir: path.join(dir, 'attention'), stateCheckpointDir: path.join(dir, 'checkpoints'), settingsHome: live ? home : null,
+      environment: {}, now: () => new Date(epoch).toISOString(), stdout: { write: text => { out += text; } } };
+    assert.equal(cli.main(['show', '--queue', ...(json ? ['--json'] : [])], deps), 0);
+    return json ? JSON.parse(out) : out;
+  };
+  assert.deepEqual(show(2, true).lanes, { held: [2, 3], live: 2, hop: { kind: 'next', held: 2, live: 2, next: 4 } });
+  const next = show(2);
+  assert.match(next, /^1\. #2 · held · /m);
+  assert.match(next, /^Held by their lanes \(open rows, no prerequisite block\): #2, #3; live lanes: 2\.$/m);
+  assert.match(next, /^Lane-hop: every lane holds a task \(2 of 2\), so starting #4 now would leave a task with open rows\. Go back to a held task, or record its prerequisite block\.$/m);
+  assert.match(show(1), /^Lane-hop: 2 tasks are held for 1 lanes, so a new task started while a lane's task still had open rows\. Finish a held task before starting another\.$/m);
+  assert.doesNotMatch(show(3), /Lane-hop/, 'a free lane may start a new task');
+  assert.match(show(null), /^Held by their lanes \(open rows, no prerequisite block\): #2, #3; live lanes: unknown on this computer, so lane-hops were not checked\.$/m);
+});
+
 test('show --queue explains each queued row and writes nothing', () => {
   const f = fixture(WORK_ORDER);
   f.run();
@@ -244,7 +280,7 @@ test('show --queue explains each queued row and writes nothing', () => {
   assert.equal(result.queue.rows[7].why, 'optional, order 8');
   out = '';
   assert.equal(cli.main(['show', '--queue'], deps), 0);
-  assert.match(out, /^Pick order of #1 \(state revision \d+\): NOW · PAUSED tasks first \(prerequisites met first\), then QUEUED tasks in work order/);
+  assert.match(out, /^Pick order of #1 \(state revision \d+\): NOW · LANE HELD tasks first \(a lane stays on its task until every row is done\), then NOW · PAUSED tasks \(in each, prerequisites met first\), then QUEUED tasks in work order/);
   assert.match(out, /Next: #3\.$/m);
   assert.match(out, /^5\. #8 · queued · other · order 4, after #9, moved after #9$/m);
   assert.equal(writes(), before, 'read-only');
