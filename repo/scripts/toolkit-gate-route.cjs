@@ -116,12 +116,11 @@ const NONCE_OPEN = '<session-context nonce="';
 const NONCE_CLOSE = '</session-context nonce="';
 const BARE_OPEN = '<session-context>';
 const BARE_CLOSE = '</session-context>';
-const ALNUM = /[A-Za-z0-9]/;
 
 // The end of the nonce at `from` when it is followed by `">`: the whole run of letters and digits.
 function nonceEnd(text, from) {
   let end = from;
-  while (end < text.length && ALNUM.test(text[end])) end++;
+  while (end < text.length && ((text[end] >= '0' && text[end] <= '9') || (text[end] >= 'A' && text[end] <= 'Z') || (text[end] >= 'a' && text[end] <= 'z'))) end++;
   return text.startsWith('">', end) ? end : -1;
 }
 
@@ -159,6 +158,19 @@ function contextBlocks(text) {
     at = text.indexOf(CONTEXT_TAG, close ? close.end : at + 1);
   }
   return blocks;
+}
+
+// The host's own session context: the closed blocks the message opens with (only white space before
+// each). A block that starts later is quoted text, so it never hides the host's relay.
+function leadingContexts(text, blocks) {
+  const out = [];
+  let from = 0;
+  for (const block of blocks) {
+    if (text.slice(from, block[0]).trim()) break;
+    out.push(block);
+    from = block[1];
+  }
+  return out;
 }
 
 // A text with its closed session context blocks removed.
@@ -245,10 +257,11 @@ function beforeRelay(text, at) {
 function parseBrief(text) {
   const out = { gate: null, route: null, override: null, assignment: null, agentUat: null, wording: false, relay: false };
   if (typeof text !== 'string') return out;
-  // The host puts its own relay after the session context, so a spawn relay written inside a closed
-  // context block (project instructions, a shared file) is never the opening's relay while one follows the
-  // context. A message whose only spawn relays are inside a block quotes them, and is read as below.
-  const spawn = spawnRelay(text, contextBlocks(text)) || spawnRelay(text);
+  // The host puts its own relay after the session context it opens the message with, so a spawn relay
+  // written inside one of those leading blocks (project instructions, a shared file) is never the opening's
+  // relay while one follows them. A message whose only spawn relays are inside them quotes them, and is
+  // read as below.
+  const spawn = spawnRelay(text, leadingContexts(text, contextBlocks(text))) || spawnRelay(text);
   if (!spawn) return { ...out, ...briefFields(text.split(/\r?\n/)) };
   // A genuine Projects spawn relay: nothing but the host's session context comes before it. Then only the
   // coordinator's note decides, read from <note> to the last </note>, with any relay it quotes removed, so
