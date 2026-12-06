@@ -858,12 +858,13 @@ class Fixture {
 
   // What the live landing read (programme-state.cjs landingDue) finds: `ready` is one open pull request,
   // #2, with a G2 PASS for its head and green checks while main's checks are done (so it should merge
-  // alone now); `ready_held` is the same; `fail` has a FAIL there; `pass_mediums` a PASS listing
-  // `Lows: 0` and `Mediums: 1` (a fix owed, so not ready to land); `unreadable` answers nothing, so
+  // alone now); `ready_held` is the same; `fail` has a FAIL there; `pass_mediums` a round-1 PASS listing
+  // `Lows: 0`, `Mediums: 1` and its Finding line (a fix owed, so not ready to land); `unreadable` answers nothing, so
   // the open list read fails.
   #landingFixture(spec) {
     if (!['ready', 'ready_held', 'fail', 'pass_mediums'].includes(spec.landing)) return {};
-    const extra = spec.landing === 'pass_mediums' ? '\nLows: 0\nMediums: 1' : '';
+    // Every verdict carries its count lines and findings block (review-cap.cjs reads a count-less one as invalid).
+    const extra = spec.landing === 'pass_mediums' ? '\nLows: 0\nMediums: 1\nFinding: M1 kind=real family=fixture' : '\nLows: 0\nMediums: 0';
     const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
     const head = 'a'.repeat(40);
     // A GitHub Actions run of validate.yml, as the strict check reader needs it: run id, app and the

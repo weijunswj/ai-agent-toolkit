@@ -41,7 +41,7 @@ test('graph columns: the task name, its child number, one status, what it waits 
     const issue = Number(/^#(\d+)$/.exec(cells[1])[1]);
     const child = f.children.get(issue);
     const status = child.lifecycle === 'DONE' ? 'COMPLETED' : child.lifecycle === 'RETIRED' ? 'RETIRED'
-      : child.lifecycle === 'ACTIVE' ? 'NOW · PAUSED' : 'QUEUED';
+      : child.lifecycle === 'ACTIVE' ? 'NOW · LANE HELD' : 'QUEUED';
     assert.equal(cells[2], status, row);
     assert.match(cells[0], /^Programme task \d+/, 'the Task cell is the name alone; the number has its own column');
     for (const pr of [child.pr, ...child.prs]) assert.ok(!row.includes(`#${pr.number}`), `${row} names no PR`);
@@ -308,7 +308,7 @@ test('bands sort IN PROGRESS, AWAITING SIGN-OFF, PAUSED, BLOCKED, then QUEUED, a
   const ranks = order.map(issue => bands.indexOf(statusOf(issue)));
   assert.ok(ranks.every(rank => rank >= 0) && ranks.every((rank, i) => i === 0 || rank >= ranks[i - 1]), `bands in order: ${order.map(statusOf).join(', ')}`);
   assert.equal(statusOf(503), 'NOW · BLOCKED');
-  assert.match(t.graph(), /Order: NOW · IN PROGRESS, NOW · AWAITING SIGN-OFF, NOW · PAUSED, NOW · BLOCKED \(each most recently updated first\), then QUEUED \(tasks not started\) in work order/);
+  assert.match(t.graph(), /Order: NOW · IN PROGRESS, NOW · AWAITING SIGN-OFF, NOW · LANE HELD, NOW · PAUSED, NOW · BLOCKED \(each most recently updated first\), then QUEUED \(tasks not started\) in work order/);
 });
 
 test('CURRENT agrees with the graph: a merged task waiting for its sign-off is a hold, not work in progress', () => {
@@ -353,8 +353,8 @@ test('a gate still at the task keeps it in progress while its session checkpoint
   for (const [gateState, live, quiet] of [
     ['ASSIGNED', 'NOW · IN PROGRESS | Progress: 1/2, G1', 'NOW · IN PROGRESS | Progress: 1/2, G1 quiet since 2026-11-06 08:00 SGT, controller to confirm'],
     ['ACTIVE', 'NOW · IN PROGRESS | Progress: 1/2, G1', 'NOW · IN PROGRESS | Progress: 1/2, G1 quiet since 2026-11-06 08:00 SGT, controller to confirm'],
-    ['SUBMITTED', 'NOW · IN PROGRESS | Progress: 1/2, G1 returned, controller\'s step', 'NOW · PAUSED | Progress: 1/2, G1 returned, controller\'s step'],
-    ['INTERRUPTED', 'NOW · PAUSED | Progress: 1/2, G1 interrupted', 'NOW · PAUSED | Progress: 1/2, G1 interrupted'],
+    ['SUBMITTED', 'NOW · IN PROGRESS | Progress: 1/2, G1 returned, controller\'s step', 'NOW · LANE HELD | Progress: 1/2, G1 returned, controller\'s step'],
+    ['INTERRUPTED', 'NOW · LANE HELD | Progress: 1/2, G1 interrupted', 'NOW · LANE HELD | Progress: 1/2, G1 interrupted'],
     ['WAITING_OWNER', 'NOW · IN PROGRESS | Progress: 1/2, G1, then Owner: decision', 'NOW · BLOCKED | Progress: 1/2, Owner: decision']]) {
     const t = mergedFixture();
     const child = t.merge(500);
@@ -365,19 +365,19 @@ test('a gate still at the task keeps it in progress while its session checkpoint
   }
 });
 
-test('a task whose tracked PR closed unmerged or that has no PR, with its gate retired, reads NOW · PAUSED', () => {
+test('a task whose tracked PR closed unmerged or that has no PR, with its gate retired, reads NOW · LANE HELD', () => {
   const t = mergedFixture();
   Object.assign(t.merge(500).pr, { state: 'CLOSED', merge_sha: null });
   Object.assign(t.f.children.get(501).gate, { role: 'G2', state: 'RETIRED' });
   t.f.children.get(501).pr = { ...t.f.children.get(501).pr, number: null, state: null };
   t.f.children.get(501).prs = [];
-  assert.equal(t.board(500), 'NOW · PAUSED | Nobody on it');
-  assert.equal(t.board(501), 'NOW · PAUSED | Nobody on it');
+  assert.equal(t.board(500), 'NOW · LANE HELD | Nobody on it');
+  assert.equal(t.board(501), 'NOW · LANE HELD | Nobody on it');
 });
 
 test('rows with no merged task PR draw no sign-off', () => {
   const t = mergedFixture();
-  assert.equal(t.board(500), 'NOW · PAUSED | Nobody on it');
+  assert.equal(t.board(500), 'NOW · LANE HELD | Nobody on it');
   assert.equal(t.board(510), 'QUEUED | -');
   assert.equal(t.board(520), 'COMPLETED | -');
   assert.ok(!rowsOf(t.graph()).some(line => cellsOf(line)[2] === SIGN_OFF), 'the fixture draws no sign-off row until a PR merges');

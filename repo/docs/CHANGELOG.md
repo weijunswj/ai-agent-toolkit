@@ -1,5 +1,27 @@
 # Toolkit Changelog
 
+## 3.255.0
+
+### Added
+
+- **G2 findings block:** a `Toolkit-G2:` verdict now carries `Lows: <n>`, `Mediums: <n>` and one `Finding: <L|M><1-99> kind=<real|rare-tested|rare-untested> family=<name> [fix=<where>]` line per finding before its first blank line, at every round. The review hook refuses a verdict posted without valid count lines, with a count that does not match its Finding lines, or with a Finding line that does not read (hidden characters, an unknown kind, a `fix=` on anything but a rare-tested finding), and names the format in its refusal.
+- **Round cap in code:** one shared reader (`review-cap.cjs`) counts each pull request's G2 rounds and decides landing for the merge train finder, the landing sweep, the board and the turn-end owed check. Round 1's Lows and Mediums still owe the builder a fix. From round 2 there is no fix round: the pull request lands once each finding in the block is a DONE WHEN row starting `**PR <n> G2 <id> (` (or `G2d` for a delta) on a task the pull request names, and until then the board reads `Rows due` and the owed check asks the controller to add the rows, never the builder to fix.
+
+### Changed
+
+- **A verdict with no count lines is no longer clean:** a PASS without `Lows:` and `Mediums:` lines, a round-2 PASS that counts findings with no Finding lines, or one that reuses an earlier round's finding id cannot land; the board reads `Review held` and the owed check asks for the verdict to be posted again. A PASS at an older head carried forward by its file list is judged the same way, so its Lows still owe a fix after a main merge.
+- **The landing sweep reads the Agent UAT line:** a pull request whose `UAT:` line owes an owner test is not ready to board until its Agent UAT line passes, as the train finder already required.
+- **Gate rules and the controller's verdict format** describe the findings block, the fix-in-round-1-only rule and the task rows that replace a later fix round.
+- **Lanes stay on their task:** a lane keeps a started task until every row is done. CI, a review, a merge, a fix and owner waits never free it; only a prerequisite on another task or another task's pull request does, and the task leads the pick order again once that clears. A blocker naming the task's own pull request is such a wait: the task shows as held, not blocked. The board shows such a task as `NOW · LANE HELD` (on hold, set back to planned, or every row done still reads `NOW · PAUSED`), each held task takes its lane in the lane count, and a pending owner merge keeps its lane. `programme.cjs show --queue` lists the held tasks with this computer's live lanes, and it and the turn-end owed check flag a lane-hop: a new task started while every lane holds a task, or more held tasks than lanes. The delivery contract states the rule and the lane split (one lane for the main release and its chain, the rest for quick wins until they are finished).
+
+## 3.254.1
+
+### Fixed
+
+- **Codex sees `refresh governance` in the setup skill listing:** the toolkit-setup description now names `refresh governance` right after `toolkit governance`, inside the part of the description Codex shows (about the first 195 characters). Before, it sat at character 215, so Codex might not route the command Toolkit's own messages tell users to type. The `remove toolkit` note is shorter and still points at `toolkit-remove.cjs plan`, never the app uninstall alone.
+- **Routing check reads typed commands:** the skill routing test now also checks every phrase Toolkit matches when typed, not only the commands on the printed list, so a typed command pushed past the shown part fails CI.
+- **Store push known limits written down:** the shell guard's notes and the Bridge doc now list the rare raw store-push shapes the guard does not read: a `GIT_DIR` or `GIT_COMMON_DIR` set by an earlier statement (`export`, `$env:`), a `GIT_COMMON_DIR=` prefix on the same command, `--work-tree` with a relative `--git-dir` (either order), a remote set only in `config.worktree` or in an included config file, and a `url.<store>.pushInsteadOf` rewrite. No behaviour change.
+
 ## 3.254.0
 
 ### Added

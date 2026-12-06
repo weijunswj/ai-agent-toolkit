@@ -20,7 +20,7 @@ const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
 const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
 const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
 const verdict = (head, { result = 'PASS', tier = 'NORMAL', route = G2_STAMP, extra = '' } = {}) => ({
-  body: `Toolkit-G2: ${result} ${head} tier=${tier}\n${route}\n${extra}---\nReport: evidence/g2.md`, author_association: 'OWNER', created_at: '2026-11-15T00:01:00Z', html_url: `https://example.test/c/${head.slice(0, 4)}`,
+  body: `Toolkit-G2: ${result} ${head} tier=${tier}\n${route}\nLows: 0\nMediums: 0\n${extra}---\nReport: evidence/g2.md`, author_association: 'OWNER', created_at: '2026-11-15T00:01:00Z', html_url: `https://example.test/c/${head.slice(0, 4)}`,
 });
 const body = (uat = 'NOT_REQUIRED (internal)', bump = 'patch', more = '') => `Change.\n\n${G1_STAMP}\nBump: ${bump}\nUAT: ${uat}\n${more}`;
 const pull = (number, extra = {}) => ({ number, draft: false, title: `Change ${number}`, user: { login: 'weijunswj', type: 'User' }, base: { ref: 'main', sha: BASE, repo: { full_name: 'example/repo' } }, head: { sha: sha(number), ref: `work-${number}`, repo: { full_name: 'example/repo' } }, body: body(), ...extra });
