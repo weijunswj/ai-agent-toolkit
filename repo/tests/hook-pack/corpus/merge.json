@@ -3439,7 +3439,7 @@
     },
     {
       "id": "MERGE.launch-escaped-space",
-      "source": "a launch whose escaped space keeps merge 618 one word started (guard: an unquoted backslash with merge wording refuses)",
+      "source": "a launch whose escaped space keeps merge 618 one word started (guard: the backslash is read as Bash's escape too)",
       "kind": "hostile",
       "hosts": ["claude","codex"],
       "payload": {"tool_name":"Bash","tool_input":{"command":"codex exec merge\\ 618"}},
@@ -3471,6 +3471,51 @@
       "hosts": ["claude","codex"],
       "payload": {"tool_name":"PowerShell","tool_input":{"command":"claude -p (\"merge\" + \" 618\")"}},
       "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-powershell-curly-double",
+      "source": "a PowerShell launch whose curly double quotes join the prompt merge 618 started (guard: PowerShell's quote marks are read as quotes)",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"PowerShell","tool_input":{"command":"codex exec merge\u201C \u201D618"}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-powershell-low-double",
+      "source": "a PowerShell launch whose low double quotes join the prompt ok to merge 618 started (guard: PowerShell's quote marks are read as quotes)",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"PowerShell","tool_input":{"command":"claude -p ok\u201E to merge \u201E618"}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-powershell-curly-single",
+      "source": "a PowerShell launch whose curly single quotes join the prompt merge owner/a#5 started (guard: PowerShell's quote marks are read as quotes)",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"PowerShell","tool_input":{"command":"codex exec merge\u2018 \u2019owner/a#5"}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-glob",
+      "source": "a launch whose unquoted glob Bash may expand to a file named merge 618 started (guard: an unquoted glob character with merge wording refuses)",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"claude -p \"merge \"61?"}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-windows-path",
+      "source": "a talk-only launch with an unquoted Windows path was refused as a backslash escape; PowerShell reads its backslash as a plain character",
+      "kind": "benign",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"PowerShell","tool_input":{"command":"codex exec -C C:\\Users\\x\\GitHub\\repo \"Read the merge guard rules (#827) first, then fix the failing tests.\""}},
+      "expect": {"decision":"allow"},
       "status": "pass"
     },
     {"id":"MERGE.auto-not-ready-held","source":"owner test 27 Nov 2026, second new chat (INT-TK421-1386, 1387): after the setup merged, the session start called the missing Governance App \"no action needed\" and governance kept acting: standing task auto-merge must wait while a part is gone","kind":"state","hosts":["claude","codex"],"payload":{"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},"fixture":{"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","min_toolkit":"3.199.0","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]},"governance_parts":{"app":"missing","store":"usable"},"owner_session":true},"expect":{"decision":"deny"},"status":"pass"},

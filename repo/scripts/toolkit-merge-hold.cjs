@@ -1746,7 +1746,7 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
     let index = 0;
     while (index < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]) || /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start)$/i.test(words[index]) || (words[index].startsWith('-') && index > 0))) index += 1;
     if (words.slice(0, index + 1).some(word => HOST_WORD.test(path.basename(word))) && launchMerges(text)) {
-      return refuse('a session an agent starts must not approve a merge or run one, so starting another coding-agent session with a command whose text holds a merge approval line (merge and a pull request number), a merge command, or merge wording the shell may reshape (a variable, substitution, pipe, redirect, line continuation, or an unquoted brace, bracket, caret or backslash) is refused. Keep the pull request number away from the word merge, or ask the user.');
+      return refuse('a session an agent starts must not approve a merge or run one, so starting another coding-agent session with a command whose text holds a merge approval line (merge and a pull request number), a merge command, or merge wording the shell may reshape (a variable, substitution, pipe, redirect, line continuation, or an unquoted brace, bracket, glob character or caret) is refused. Keep the pull request number away from the word merge, or ask the user.');
     }
   }
   if (GH_ALIAS_MERGE.test(text)) return refuse('a gh alias would hide a merge from Toolkit\'s check, so it is refused.');
@@ -2516,7 +2516,7 @@ function lineApproves(line, cut) {
 
 // Whether a command that starts another coding-agent session would approve or run a merge. Default
 // deny for merge wording: refused unless the text is read as the new session reads it (no expansion,
-// pipe, redirect, line continuation, unquoted brace, bracket, caret or backslash) and no line of it,
+// pipe, redirect, line continuation, unquoted brace, bracket, glob character or caret) and no line of it,
 // as typed or as the shell joins its words, is one the approval reader counts, and it names no merge
 // command. Text without merge wording starts, as before. The failure this prevents: a gate brief that
 // only discussed merge-guard rules next to an issue number (#827) was refused, and the advice to reword
@@ -2524,10 +2524,10 @@ function lineApproves(line, cut) {
 const LAUNCH_RESHAPES = /[$`|<>]|%[A-Za-z_][A-Za-z0-9_]*%|[\\^]\r?\n/;
 const LAUNCH_RUNS_MERGE = new RegExp(`${GH_PR_MERGE.source}|${PULL_MERGE_PATH.source}|${ALWAYS_REFUSED_API.source}|${GH_REPO_SYNC.source}|merge[_-]?pull[_-]?request|${AUTO_MERGE_NAME}`, 'i');
 // The words as the shell joins them: quoted and unquoted parts that touch make one word ("merge "618
-// is the word `merge 618`), and a backslash inside double quotes keeps the next character. null when an
-// unquoted character may reshape the words in some shell (brace expansion, a PowerShell expression, a
-// cmd caret or a backslash escape), so the launch is refused.
-function joinedWords(text) {
+// is the word `merge 618`). A backslash keeps the next character (Bash), or with literalBackslash is a
+// plain character (PowerShell). null when an unquoted character may reshape the words in some shell
+// (brace expansion, a glob, a PowerShell expression or a cmd caret), so the launch is refused.
+function joinedWords(text, literalBackslash = false) {
   const words = [];
   let word = null;
   let quote = null;
@@ -2536,29 +2536,41 @@ function joinedWords(text) {
     if (quote === "'") { if (char === "'") quote = null; else word += char; continue; }
     if (quote === '"') {
       if (char === '"') quote = null;
-      else if (char === '\\' && at + 1 < text.length) { at += 1; word += text[at]; }
+      else if (char === '\\' && !literalBackslash && at + 1 < text.length) { at += 1; word += text[at]; }
       else word += char;
       continue;
     }
     if (/\s/.test(char)) { if (word !== null) words.push(word); word = null; continue; }
-    if (/[{}()^\\]/.test(char)) return null;
+    if (/[{}()^*?[\]]/.test(char)) return null;
     if (word === null) word = '';
     if (char === "'" || char === '"') quote = char;
+    else if (char === '\\' && !literalBackslash && at + 1 < text.length) { at += 1; word += text[at]; }
     else word += char;
   }
   if (word !== null) words.push(word);
   return words;
 }
+// PowerShell also reads the typographic quotes as quote marks: ‘ ’ ‚ ‛ as single
+// quotes and “ ” „ as double quotes, any of them closing any of its kind.
+function powerShellQuotes(text) { return text.replace(/[‘’‚‛]/g, "'").replace(/[“”„]/g, '"'); }
 function launchMerges(text) {
   if (!mergeWording(text)) return false;
   if (LAUNCH_RESHAPES.test(text) || LAUNCH_RUNS_MERGE.test(text)) return true;
-  const joined = joinedWords(text);
-  if (joined === null) return true;
   const cut = text.length > CUT_RISK_CHARS;
-  // The text as typed, each joined word, all of them joined (a host may join separate arguments into
-  // one prompt), and each quoted part alone with its escapes undone.
-  const pieces = [text, ...joined, joined.join(' '), ...wordsOf(text).flatMap(word => [word, word.replace(/\\(.)/gs, '$1')])];
-  return pieces.some(piece => normalise(piece).split(PROMPT_LINES).some(line => lineApproves(line, cut)));
+  // Read as typed and with PowerShell's quote marks; each reading as typed, its quoted parts alone and
+  // joined (with escapes undone), and its words as Bash and as PowerShell join them, each word alone
+  // and all of them joined (a host may join separate arguments into one prompt).
+  for (const reading of new Set([text, powerShellQuotes(text)])) {
+    const parts = wordsOf(reading);
+    const pieces = [reading, parts.join(' '), ...parts.flatMap(word => [word, word.replace(/\\(.)/gs, '$1')])];
+    for (const literalBackslash of [false, true]) {
+      const joined = joinedWords(reading, literalBackslash);
+      if (joined === null) return true;
+      pieces.push(...joined, joined.join(' '));
+    }
+    if (pieces.some(piece => normalise(piece).split(PROMPT_LINES).some(line => lineApproves(line, cut)))) return true;
+  }
+  return false;
 }
 
 // PreToolUse: { deny } for a prompt-delivering call that would plant an approval, else null.
