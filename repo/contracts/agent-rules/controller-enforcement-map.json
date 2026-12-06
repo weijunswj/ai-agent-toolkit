@@ -275,7 +275,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Gates](controller/gates.md)",
-      "rule_sha": "dcd59ae766ff",
+      "rule_sha": "7d5ef836d6a1",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
