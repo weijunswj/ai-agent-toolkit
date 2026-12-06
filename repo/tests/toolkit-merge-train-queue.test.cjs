@@ -33,7 +33,7 @@ function facts(f, { ready = [], trains = [], main = [], committedAt = undefined 
   const file = path.join(f.root, `facts-${Math.random().toString(16).slice(2)}.json`);
   fs.writeFileSync(file, JSON.stringify({
     default_branch: 'main', pulls, ...checkFacts.live(null, main), ...(committedAt ? { main_committed_at: committedAt } : {}),
-    comments: Object.fromEntries(ready.map(([number, head]) => [number, [{ body: `Toolkit-G2: PASS ${head} tier=NORMAL\n${G2_STAMP}`, author_association: 'OWNER', created_at: at(1) }]])),
+    comments: Object.fromEntries(ready.map(([number, head]) => [number, [{ body: `Toolkit-G2: PASS ${head} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0`, author_association: 'OWNER', created_at: at(1) }]])),
     ...checkFacts.liveAll(ready.map(([, head]) => [head, green])),
     files: Object.fromEntries(ready.map(([number]) => [number, [`f${number}.txt`]])),
   }));

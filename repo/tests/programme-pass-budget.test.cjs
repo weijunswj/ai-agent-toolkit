@@ -793,7 +793,7 @@ test('reads: open pull requests cost one store list a pass, one check batch per 
   const f = readFixture(t, { count: 4, groups: ['NOW'] });
   assert.equal(f.run().code, 0);
   // The boarding read (comments and checks of every open pull request, for TRAIN_BOARD_DUE) is counted apart.
-  const boarding = call => (call.body?.query || '').includes('comments(last:20)');
+  const boarding = call => (call.body?.query || '').includes('toolkitMarker');
   const reads = calls => [f.gets(calls, /^repos\/example\.test\/store\/pulls\?state=open/), calls.filter(call => /p9\d{3}: pullRequest/.test(call.body?.query || '') && !boarding(call)).length, calls.filter(boarding).length];
   const open = (number, body = '') => f.github.addPr(number, { head: 'c'.repeat(40), body });
   const settled = f.run();

@@ -132,13 +132,6 @@ function describe(entry) {
 // The `list` command as the agent runs it, from this copy of Toolkit.
 const listCommand = () => `node "${__filename}" list`;
 
-// Whether a turn is under way at the end of `rows` (a transcript's newest entries, oldest first), so a
-// message arriving now joins it instead of opening a turn (F5 of the #1467 G0 plan: the app queues it into
-// the running turn). Walking back past this message's own rows (user rows that are not tool results,
-// attachments) and rows that are not messages, the newest message row decides: a tool call or tool result
-// is a turn under way; a reply with no tool call, or a turn-end summary, is a turn that ended, unless a
-// Stop hook blocked that end (its blocking error carries the summary's id), which makes the turn go on.
-// Nothing to read is no turn.
 // Claude Code's own interrupt marker, as a whole user message: plain text or one text part.
 const INTERRUPT = /^\[Request interrupted by user(?: for tool use)?\]$/;
 function interrupted(content) {
@@ -146,6 +139,13 @@ function interrupted(content) {
   return Array.isArray(content) && content.length === 1 && content[0]?.type === 'text' && INTERRUPT.test(String(content[0].text).trim());
 }
 
+// Whether a turn is under way at the end of `rows` (a transcript's newest entries, oldest first), so a
+// message arriving now joins it instead of opening a turn (F5 of the #1467 G0 plan: the app queues it into
+// the running turn). Walking back past this message's own rows (user rows that are not tool results,
+// attachments) and rows that are not messages, the newest message row decides: a tool call or tool result
+// is a turn under way; a reply with no tool call, or a turn-end summary, is a turn that ended, unless a
+// Stop hook blocked that end (its blocking error carries the summary's id), which makes the turn go on.
+// Nothing to read is no turn.
 function turnUnderWay(rows) {
   let summary = null;
   for (let index = (rows || []).length - 1; index >= 0; index -= 1) {

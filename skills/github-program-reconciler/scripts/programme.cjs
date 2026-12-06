@@ -594,24 +594,52 @@ function parentOf(issue) {
 // documents as they stand now, and the open pull requests' G2 verdicts read live, as the sweep's board
 // reads them (a PASS at a task's head that lists fixes is the builder's fix, not the controller's merge).
 // Read-only: nothing is written. Verdicts that could not be read leave a waiting task's merge as the
-// chore, and the result says so (`verdicts_unread`).
+// chore, and the result says so (`verdicts_unread`). `lanes` holds the tasks their lanes hold
+// (state.heldTasks) and this computer's live lanes (toolkit-controller-settings.cjs), or null where it
+// keeps none, for the lane-hop flag (laneHop).
 function queueOf(context, deps = {}) {
   const parentDoc = readParent(context);
   const snapshot = context.store.readSnapshot();
   const children = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
   const read = state.readBoardVerdicts({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), binding: context.binding, now: nowText(deps) });
   const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), verdicts: read.verdicts, verdictsUnread: read.unread }).facts(parentDoc, children);
-  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue: state.explainQueue(parentDoc, children, facts),
+  const queue = state.explainQueue(parentDoc, children, facts);
+  const held = state.heldTasks(parentDoc, children, facts);
+  const live = context.settingsHome ? require('../../../repo/scripts/toolkit-controller-settings.cjs').liveLanes({ ...context.settingsHome, repository: context.repository }) : null;
+  const lanes = { held, live: Number.isSafeInteger(live) ? live : null };
+  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue, lanes: { ...lanes, hop: laneHop(lanes, queue.next) },
     ...(read.unread ? { verdicts_unread: read.unread } : {}) };
+}
+
+// The lane-hop flag (INT-TK421-1603, -1604): a lane stays on its task until every row is done, so a new
+// task starts only while fewer tasks are held than there are live lanes. More held tasks than lanes means
+// a lane already left a task with open rows (`over`); as many means the next pick, if it is not a held
+// task, would (`next`). Null when nothing hops or the live lanes are unknown.
+function laneHop({ held, live }, next) {
+  if (live === null) return null;
+  if (held.length > live) return { kind: 'over', held: held.length, live };
+  if (held.length >= live && next !== null && next !== undefined && !held.includes(next)) return { kind: 'next', held: held.length, live, next };
+  return null;
 }
 
 function formatQueue(result) {
   const { rows, cycles } = result.queue;
-  const lines = [`Pick order of #${result.parent_issue} (state revision ${result.revision}): NOW · PAUSED tasks first (prerequisites met first), then QUEUED tasks in work order (priority, then quick wins (size S), then other work, then tasks marked last; a task follows the tasks it waits for (after)); a task that waits keeps its place and is skipped. Next: ${result.queue.next ? `#${result.queue.next}` : 'none'}.`,
-    ...(rows.length ? rows.map(row => `${row.place}. #${row.issue} · ${row.band === 'QUEUED' ? 'queued' : 'paused'} · ${row.step} · ${row.why}`) : ['No paused or queued tasks.']),
+  const lines = [`Pick order of #${result.parent_issue} (state revision ${result.revision}): NOW · LANE HELD tasks first (a lane stays on its task until every row is done), then NOW · PAUSED tasks (in each, prerequisites met first), then QUEUED tasks in work order (priority, then quick wins (size S), then other work, then tasks marked last; a task follows the tasks it waits for (after)); a task that waits keeps its place and is skipped. Next: ${result.queue.next ? `#${result.queue.next}` : 'none'}.`,
+    ...(rows.length ? rows.map(row => `${row.place}. #${row.issue} · ${row.band === 'QUEUED' ? 'queued' : row.band === 'NOW · LANE HELD' ? 'held' : 'paused'} · ${row.step} · ${row.why}`) : ['No paused or queued tasks.']),
     ...cycles.map(loop => `Loop (after set aside, DEPENDENCY_CYCLE): ${loop.map(number => `#${number}`).join(', ')}`),
-    ...(result.verdicts_unread ? [`G2 verdicts not read (${result.verdicts_unread}): a merge due here may be a builder's fix due.`] : [])];
+    ...(result.verdicts_unread ? [`G2 verdicts not read (${result.verdicts_unread}): a merge due here may be a builder's fix due.`] : []),
+    ...laneLines(result.lanes)];
   return `${lines.join('\n')}\n`;
+}
+
+// The held tasks and the lane-hop flag under the pick order.
+function laneLines(lanes) {
+  if (!lanes) return [];
+  const named = lanes.held.length ? lanes.held.map(number => `#${number}`).join(', ') : 'none';
+  const lines = [`Held by their lanes (open rows, no prerequisite block): ${named}; live lanes: ${lanes.live === null ? 'unknown on this computer, so lane-hops were not checked' : lanes.live}.`];
+  if (lanes.hop?.kind === 'over') lines.push(`Lane-hop: ${lanes.hop.held} tasks are held for ${lanes.hop.live} lanes, so a new task started while a lane's task still had open rows. Finish a held task before starting another.`);
+  if (lanes.hop?.kind === 'next') lines.push(`Lane-hop: every lane holds a task (${lanes.hop.held} of ${lanes.hop.live}), so starting #${lanes.hop.next} now would leave a task with open rows. Go back to a held task, or record its prerequisite block.`);
+  return lines;
 }
 
 // The tasks waiting on the owner (state.ownerWaits), from the children's documents as they stand
@@ -760,7 +788,7 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   attentionCache.writeCache(context.repository, { complete, net, ...owner, holder, heldLandings }, deps);
 }
 
-// The lanes in use, the next tasks a free lane takes and the controller's chores, for the turn-end check's free-lane half
+// The lanes in use, the next tasks a free lane takes, the controller's chores and the held tasks, for the turn-end check's free-lane and lane-hop halves
 // (INT-TK421-1526): { lanes } or { lanes: null, lanesUnknown }. The board facts read the live gates'
 // checkpoint journals from the store. Accepted gap: a native blocked-by is not read here (it needs a
 // GitHub read per task), so a pick blocked only that way is named; the controller's start reads the
@@ -775,7 +803,8 @@ function laneFacts(context, parentDoc, docs, deps) {
       const pr = docs.get(next)?.pr;
       picks.push({ issue: next, pr: pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null });
     }
-    return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks, chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }) } };
+    return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks, chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
+      held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT) } };
   } catch (error) {
     if (!error.code) throw error;
     return { lanes: null, lanesUnknown: /^[A-Z][A-Z0-9_]{0,39}$/.test(String(error.code)) ? error.code : 'LANES_UNREAD' };

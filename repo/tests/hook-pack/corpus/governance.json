@@ -1795,9 +1795,75 @@
       "kind": "benign",
       "hosts": ["claude"],
       "note": "the same verdict with the session's own stamp posts",
-      "payload": {"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","issue_number":5,"body":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\n---\nReport: evidence/g2.md"},"effort":{"level":"xhigh"}},
+      "payload": {"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","issue_number":5,"body":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n---\nReport: evidence/g2.md"},"effort":{"level":"xhigh"}},
       "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"claude-opus-5-5"},"effort":"xhigh"}]},
       "expect": {"decision":"allow"},
+      "status": "pass"
+    },
+    {
+      "id": "GATEROUTE.countless-verdict-refused",
+      "source": "owner 5 Dec 2026 (#1467 S2): a G2 PASS with no count lines, its findings only in prose, read as clean and boarded a train (PR 1817)",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "note": "an on-pin, stamped G2 verdict with no Lows: or Mediums: line",
+      "payload": {"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","issue_number":5,"body":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\n---\nReport: evidence/g2.md"},"effort":{"level":"xhigh"}},
+      "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"claude-opus-5-5"},"effort":"xhigh"}]},
+      "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
+      "status": "pass"
+    },
+    {
+      "id": "GATEROUTE.findings-block-verdict-posts",
+      "source": "owner 5 Dec 2026 (#1467 S2): a G2 PASS with no count lines, its findings only in prose, read as clean and boarded a train (PR 1817)",
+      "kind": "benign",
+      "hosts": ["claude"],
+      "note": "a stamped G2 verdict with its counts and one valid Finding line per finding posts",
+      "payload": {"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","issue_number":5,"body":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 1\nMediums: 0\nFinding: L1 kind=real family=board-text\n\nReport: evidence/g2.md"},"effort":{"level":"xhigh"}},
+      "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"claude-opus-5-5"},"effort":"xhigh"}]},
+      "expect": {"decision":"allow"},
+      "status": "pass"
+    },
+    {
+      "id": "GATEROUTE.count-block-mismatch-refused",
+      "source": "owner 5 Dec 2026 (#1467 S2): a G2 PASS with no count lines, its findings only in prose, read as clean and boarded a train (PR 1817)",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "note": "a stamped G2 verdict counting one Low with no Finding line for it",
+      "payload": {"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","issue_number":5,"body":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 1\nMediums: 0\n\nL1: the board text is unclear."},"effort":{"level":"xhigh"}},
+      "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"claude-opus-5-5"},"effort":"xhigh"}]},
+      "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
+      "status": "pass"
+    },
+    {
+      "id": "GATEROUTE.malformed-finding-refused",
+      "source": "owner 5 Dec 2026 (#1467 S2): a G2 PASS with no count lines, its findings only in prose, read as clean and boarded a train (PR 1817)",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "note": "a stamped G2 verdict whose Finding id is not L<n> or M<n>",
+      "payload": {"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","issue_number":5,"body":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 1\nMediums: 0\nFinding: L-A kind=real family=board-text"},"effort":{"level":"xhigh"}},
+      "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"claude-opus-5-5"},"effort":"xhigh"}]},
+      "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
+      "status": "pass"
+    },
+    {
+      "id": "GATEROUTE.hidden-character-finding-refused",
+      "source": "owner 5 Dec 2026 (#1467 S2): a G2 PASS with no count lines, its findings only in prose, read as clean and boarded a train (PR 1817)",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "note": "a stamped G2 verdict with a zero-width character inside its Finding id",
+      "payload": {"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","issue_number":5,"body":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 1\nMediums: 0\nFinding: L\u200b1 kind=real family=board-text"},"effort":{"level":"xhigh"}},
+      "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"claude-opus-5-5"},"effort":"xhigh"}]},
+      "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
+      "status": "pass"
+    },
+    {
+      "id": "GATEROUTE.shell-countless-verdict-refused",
+      "source": "owner 5 Dec 2026 (#1467 S2): a G2 PASS with no count lines, its findings only in prose, read as clean and boarded a train (PR 1817)",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "note": "the same count-less verdict posted with gh pr comment and a heredoc",
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr comment 5 --body \"$(cat <<'EOF'\nToolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\n\nReport: evidence/g2.md\nEOF\n)\""},"effort":{"level":"xhigh"}},
+      "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"claude-opus-5-5"},"effort":"xhigh"}]},
+      "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
       "status": "pass"
     },
     {
@@ -5752,7 +5818,7 @@
                   "input": {
                     "initiation": "user_asked",
                     "title": "G1 fixture",
-                    "prompt": "Build it."
+                    "prompt": "Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-fixture\nBuild it."
                   }
                 }
               ]
@@ -5861,7 +5927,7 @@
                   "input": {
                     "initiation": "user_asked",
                     "title": "G1 fixture",
-                    "prompt": "Build it."
+                    "prompt": "Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-fixture\nBuild it."
                   }
                 }
               ]

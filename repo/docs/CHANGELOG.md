@@ -1,5 +1,26 @@
 # Toolkit Changelog
 
+## 3.255.1
+
+### Fixed
+
+- **Design-system generator: ordinary sites no longer get the internal-tool layout from one word:** the generator now reads what a query names (its last word before a comma, "for", "about", "of" and similar, after trailing design words such as "UI" or "template") instead of single words, so "game console retailer", "Columbus Dispatch newspaper", "woodworking workbench store", "ERP consulting firm" and "game console shop app" keep their own pattern.
+- **Design-system generator: internal tools for a shop or newsroom get the app shell again:** a dashboard, panel, board or tool beside an operations, dispatch, admin, ERP or workbench word gets the sidebar and data-table layout even when the query also says store, shop or news, or ends in a design word ("store operations dashboard", "machine shop dispatch board", "admin dashboard UI", "ERP platform").
+
+## 3.255.0
+
+### Added
+
+- **G2 findings block:** a `Toolkit-G2:` verdict now carries `Lows: <n>`, `Mediums: <n>` and one `Finding: <L|M><1-99> kind=<real|rare-tested|rare-untested> family=<name> [fix=<where>]` line per finding before its first blank line, at every round. The review hook refuses a verdict posted without valid count lines, with a count that does not match its Finding lines, or with a Finding line that does not read (hidden characters, an unknown kind, a `fix=` on anything but a rare-tested finding), and names the format in its refusal.
+- **Round cap in code:** one shared reader (`review-cap.cjs`) counts each pull request's G2 rounds and decides landing for the merge train finder, the landing sweep, the board and the turn-end owed check. Round 1's Lows and Mediums still owe the builder a fix. From round 2 there is no fix round: the pull request lands once each finding in the block is a DONE WHEN row starting `**PR <n> G2 <id> (` (or `G2d` for a delta) on a task the pull request names, and until then the board reads `Rows due` and the owed check asks the controller to add the rows, never the builder to fix.
+
+### Changed
+
+- **A verdict with no count lines is no longer clean:** a PASS without `Lows:` and `Mediums:` lines, a round-2 PASS that counts findings with no Finding lines, or one that reuses an earlier round's finding id cannot land; the board reads `Review held` and the owed check asks for the verdict to be posted again. A PASS at an older head carried forward by its file list is judged the same way, so its Lows still owe a fix after a main merge.
+- **The landing sweep reads the Agent UAT line:** a pull request whose `UAT:` line owes an owner test is not ready to board until its Agent UAT line passes, as the train finder already required.
+- **Gate rules and the controller's verdict format** describe the findings block, the fix-in-round-1-only rule and the task rows that replace a later fix round.
+- **Lanes stay on their task:** a lane keeps a started task until every row is done. CI, a review, a merge, a fix and owner waits never free it; only a prerequisite on another task or another task's pull request does, and the task leads the pick order again once that clears. A blocker naming the task's own pull request is such a wait: the task shows as held, not blocked. The board shows such a task as `NOW · LANE HELD` (on hold, set back to planned, or every row done still reads `NOW · PAUSED`), each held task takes its lane in the lane count, and a pending owner merge keeps its lane. `programme.cjs show --queue` lists the held tasks with this computer's live lanes, and it and the turn-end owed check flag a lane-hop: a new task started while every lane holds a task, or more held tasks than lanes. The delivery contract states the rule and the lane split (one lane for the main release and its chain, the rest for quick wins until they are finished).
+
 ## 3.254.1
 
 ### Fixed

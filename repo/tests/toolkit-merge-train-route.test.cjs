@@ -40,7 +40,7 @@ function facts(f, { ready = [], lone = [], trains = [], main = green }) {
   const file = path.join(f.root, `facts-${Math.random().toString(16).slice(2)}.json`);
   fs.writeFileSync(file, JSON.stringify({
     default_branch: 'main', pulls, ...checkFacts.live(null, main),
-    comments: Object.fromEntries(ready.map(number => [number, [{ body: `Toolkit-G2: PASS ${sha(number)} tier=NORMAL\n${G2_STAMP}`, author_association: 'OWNER', created_at: '2026-11-30T00:01:00Z' }]])),
+    comments: Object.fromEntries(ready.map(number => [number, [{ body: `Toolkit-G2: PASS ${sha(number)} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0`, author_association: 'OWNER', created_at: '2026-11-30T00:01:00Z' }]])),
     ...checkFacts.liveAll([...ready.map(number => [sha(number), green]), ...lone.map(([number, checks]) => [sha(number), checks])]),
     files: Object.fromEntries([...ready.map(number => [number, [`f${number}.txt`]]), ...lone.map(([number]) => [number, [VERSION_FILE, `f${number}.txt`]])]),
   }));
