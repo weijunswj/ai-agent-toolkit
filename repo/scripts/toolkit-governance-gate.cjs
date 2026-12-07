@@ -288,6 +288,31 @@ class GovernanceGate {
 
 // ---- session epochs ---------------------------------------------------------------------------
 
+// Why a continuation gave no mark: the earlier session it names has no readable mark, or the host's
+// record of the continuation could not be trusted. The merge hold names each.
+const CONTINUATION_PARENT_UNMARKED = 'continuation-parent-unmarked';
+const CONTINUATION_UNREADABLE = 'continuation-record-unreadable';
+const CONTINUATION_REFUSALS = Object.freeze([CONTINUATION_PARENT_UNMARKED, CONTINUATION_UNREADABLE]);
+
+// The provenance a continued session takes: the earlier mark's, exactly (origin, start record and
+// every restriction), marked resumed and continued, with this run's own restrictions added. Never a
+// looser origin than the earlier one's.
+function continued(inherit, current) {
+  const origin = current.automation || current.resumedFromSessionShell ? 'automation'
+    : ['user-started', 'automation'].includes(inherit.origin) ? inherit.origin : 'unknown';
+  const startRecord = ['missing', 'unreadable'].includes(inherit.startRecord) ? inherit.startRecord : null;
+  return {
+    origin,
+    resumeHostSessionPresent: inherit.resumeHostSessionPresent === true || current.resumeHostSessionPresent,
+    resumedFromSessionShell: inherit.resumedFromSessionShell === true || current.resumedFromSessionShell,
+    resumeNeedsTypedMerge: inherit.resumeNeedsTypedMerge === true || current.resumeNeedsTypedMerge,
+    ...(startRecord ? { startRecord } : {}),
+    resumed: true,
+    ...(inherit.forked === true || current.forked ? { forked: true } : {}),
+    continued: true,
+  };
+}
+
 // Random marks written by the session-start hook (both hosts run it in headless runs too) and kept
 // in private operational state, one small file each: one per host session and one per repository. Starting,
 // resuming or forking a session gives it a new session mark. The repository mark is created once,
@@ -297,15 +322,25 @@ class GovernanceGate {
 // A session with no mark (it started before the hook could record one) cannot answer in chat at
 // all. Neither host's hook input says whether a run is headless or who is typing, so this is the
 // signal; one process an agent feeds several messages is the known limit.
+//
+// A host may move a chat onto a new session id and run no session-start hook for it (the Claude
+// desktop app's Rewind). The host's own entry can pass `continuation`, a function given a session
+// id that returns { ancestors: [id, ...] } (nearest first) when the host's own record proves that
+// session continues those earlier ones in the same chat, { refused: reason } when that record cannot
+// be trusted, or null. An unmarked session (or one whose mark only says its start record was
+// missing) then takes the nearest earlier session's mark exactly, restrictions included, as a new
+// mark (continueFrom, and start for its own later resume, compaction or clear). Nothing typed is
+// read; a session nothing proves keeps no mark.
 class SessionEpochs {
-  #folder; #now; #registryOptions; #environment; #host;
+  #folder; #now; #registryOptions; #environment; #host; #continuation;
 
-  constructor({ registryOptions = {}, now = () => new Date(), environment = process.env, host = null } = {}) {
+  constructor({ registryOptions = {}, now = () => new Date(), environment = process.env, host = null, continuation = null } = {}) {
     this.#folder = path.join(governance.userStateDirectory(registryOptions), SESSIONS_FOLDER);
     this.#now = now;
     this.#registryOptions = registryOptions;
     this.#environment = environment;
     this.#host = normaliseHost(host);
+    this.#continuation = typeof continuation === 'function' ? continuation : null;
   }
 
   static #valid(key) { return typeof key === 'string' && key !== ''; }
@@ -330,8 +365,47 @@ class SessionEpochs {
       || mark.resumedFromSessionShell === true || mark.resumeNeedsTypedMerge === true);
   }
 
+  // A mark that only says a later start of its session found no earlier mark: nothing in it shows who
+  // started the chat, and nothing else in it restricts the session. A continuation may replace it.
+  static #lost(mark) {
+    return !['user-started', 'automation'].includes(mark.origin) && mark.startRecord === 'missing'
+      && mark.resumedFromSessionShell !== true && mark.resumeNeedsTypedMerge !== true && mark.forked !== true;
+  }
+
+  // The earlier session's mark this session continues, or { refused } or null (see the class note).
+  // Only for a session with no mark file, or one whose mark is lost; an unreadable mark file is left.
+  #inherited(sessionId) {
+    if (!this.#continuation) return null;
+    const own = this.#record('s', sessionId);
+    if (own ? !SessionEpochs.#lost(own) : fs.existsSync(this.#file('s', sessionId))) return null;
+    let proof;
+    try { proof = this.#continuation(sessionId); } catch { return { refused: CONTINUATION_UNREADABLE }; }
+    if (!proof || typeof proof !== 'object') return null;
+    if (typeof proof.refused === 'string') return { refused: CONTINUATION_REFUSALS.includes(proof.refused) ? proof.refused : CONTINUATION_UNREADABLE };
+    if (!Array.isArray(proof.ancestors) || proof.ancestors.length === 0) return null;
+    for (const ancestor of proof.ancestors) {
+      if (!SessionEpochs.#valid(ancestor) || ancestor === sessionId) return { refused: CONTINUATION_UNREADABLE };
+      const mark = this.#record('s', ancestor);
+      if (mark && !SessionEpochs.#lost(mark)) return { mark };
+      // An earlier mark that is there but cannot be read stops the walk: it may hold a restriction.
+      if (!mark && fs.existsSync(this.#file('s', ancestor))) return { refused: CONTINUATION_PARENT_UNMARKED };
+    }
+    return { refused: CONTINUATION_PARENT_UNMARKED };
+  }
+
+  // For the merge hold's read: an unmarked or lost session that a continuation proves takes the
+  // earlier session's mark now, once. { epoch } when it did, { refused } when the continuation was
+  // there but no mark could come of it, null otherwise.
+  continueFrom(sessionId) {
+    if (!SessionEpochs.#valid(sessionId)) return null;
+    const inherited = this.#inherited(sessionId);
+    if (!inherited || inherited.refused) return inherited;
+    try { return { epoch: this.#write('s', sessionId, null, inherited.mark) }; } catch { return { refused: CONTINUATION_UNREADABLE }; }
+  }
+
   // A session mark notes whether the run was a resume or a fork, which another process may have started.
-  #write(kind, key, source = null) {
+  // `inherit` is the earlier session's mark a continuation carries over (see the class note).
+  #write(kind, key, source = null, inherit = null) {
     const epoch = crypto.randomBytes(16).toString('hex');
     fs.mkdirSync(this.#folder, { recursive: true });
     const file = this.#file(kind, key);
@@ -361,10 +435,11 @@ class SessionEpochs {
         // say exactly why the reopened chat cannot approve. A fresh startup or fork has no mark yet.
         const startRecord = previous ? (previous.startRecord === 'missing' || previous.startRecord === 'unreadable' ? previous.startRecord : null)
           : existing ? 'unreadable' : ['resume', 'compact', 'clear'].includes(source) ? 'missing' : null;
-        provenance = { origin, resumeHostSessionPresent, resumedFromSessionShell, resumeNeedsTypedMerge,
-          ...(startRecord ? { startRecord } : {}),
-          ...(RESUMED_SOURCES.includes(source) || previous?.resumed === true ? { resumed: true } : {}),
-          ...(source === 'fork' || previous?.forked === true ? { forked: true } : {}) };
+        provenance = inherit ? continued(inherit, { resumeHostSessionPresent, resumedFromSessionShell, resumeNeedsTypedMerge, automation: launched || mismatch, forked: source === 'fork' })
+          : { origin, resumeHostSessionPresent, resumedFromSessionShell, resumeNeedsTypedMerge,
+            ...(startRecord ? { startRecord } : {}),
+            ...(RESUMED_SOURCES.includes(source) || previous?.resumed === true ? { resumed: true } : {}),
+            ...(source === 'fork' || previous?.forked === true ? { forked: true } : {}) };
       }
       fs.writeFileSync(temp, `${JSON.stringify({ schema: SESSION_SCHEMA, epoch, at: this.#now().toISOString(), ...provenance })}\n`, { mode: 0o600 });
       fs.renameSync(temp, file);
@@ -437,7 +512,10 @@ class SessionEpochs {
     }
     let epoch = null;
     const stuck = { session: null, repository: null };
-    try { epoch = this.#write('s', sessionId, source); } catch {
+    // A resume, compaction or clear of a session that a continuation proves (it has no mark yet)
+    // carries the earlier session's mark instead of starting with a missing start record.
+    const inherited = ['resume', 'compact', 'clear'].includes(source) && !fs.existsSync(this.#file('s', sessionId)) ? this.#inherited(sessionId) : null;
+    try { epoch = this.#write('s', sessionId, source, inherited?.mark || null); } catch {
       if (this.#restricted(sessionId) || !this.#drop('s', sessionId)) stuck.session = sessionId;
     }
     if (!kept && SessionEpochs.#valid(repositoryId)) {
@@ -484,7 +562,8 @@ class SessionEpochs {
 // repository's default branch (bounded; offline keeps the last read). Never throws. `refreshBinding`
 // is for tests; a test registry or test run never reaches the network (refreshMergedBinding).
 // `onRefresh` receives that refresh's result (the session-start catch-up uses its fresh read).
-function startSession(input, { registryOptions = {}, now, environment = process.env, host = null, refreshBinding = null, proposalTransport = null, programmeDeps = {}, onRefresh = null } = {}) {
+// `continuation` is the host entry's own proof that a session continues an earlier one (SessionEpochs).
+function startSession(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, refreshBinding = null, proposalTransport = null, programmeDeps = {}, onRefresh = null } = {}) {
   try {
     let repositoryId = null;
     if (input && typeof input.cwd === 'string' && input.cwd && input.source !== 'clear' && input.source !== 'compact') {
@@ -511,7 +590,7 @@ function startSession(input, { registryOptions = {}, now, environment = process.
     }
     // Messages an earlier version held are never delivered again, so their file is removed.
     try { fs.rmSync(path.join(governance.userStateDirectory(registryOptions), RETIRED_HELD_BASENAME), { force: true }); } catch { /* housekeeping only */ }
-    return new SessionEpochs({ registryOptions, now, environment, host }).start(sessionIdOf(input), input && input.source, repositoryId);
+    return new SessionEpochs({ registryOptions, now, environment, host, continuation }).start(sessionIdOf(input), input && input.source, repositoryId);
   } catch { return null; }
 }
 
@@ -1840,6 +1919,8 @@ module.exports = Object.freeze({
   LAUNCHER_MARKERS,
   normaliseHost,
   SessionEpochs,
+  CONTINUATION_PARENT_UNMARKED,
+  CONTINUATION_UNREADABLE,
   NOT_NOW_BASENAME,
   ReplyTickets,
   TICKETS_BASENAME,

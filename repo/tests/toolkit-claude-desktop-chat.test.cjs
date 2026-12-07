@@ -1,0 +1,133 @@
+'use strict';
+
+// The Claude desktop app's record reader (toolkit-claude-desktop-chat.cjs): which session a Rewind
+// proves this one continues. Default deny, table-driven from the #1807 S2 invariant model. Every
+// record is a fixture written into a temporary folder; no real app folder is read.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+
+const desktop = require('../scripts/toolkit-claude-desktop-chat.cjs');
+const hostile = require('./support/hostile-inputs.cjs');
+
+const CHAT = 'local_11111111-1111-4111-8111-111111111111';
+const OTHER_CHAT = 'local_22222222-2222-4222-8222-222222222222';
+const id = digit => `${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${digit.repeat(12)}`;
+const [P, S1, S, A, B, C] = ['a', 'b', 'c', 'd', 'e', 'f'].map(id);
+const edge = (parent, child) => ({ parent, child, at: '2026-12-04T00:52:17.000Z' });
+const record = (fields = {}) => ({ sessionId: CHAT, cliSessionId: S, priorCliSessionIds: [P], rewindEdges: [edge(P, S)], isArchived: false, ...fields });
+
+function world(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-claude-desktop-chat-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const folder = (account = 'claude_fixture') => {
+    const dir = path.join(root, 'Claude-Data', account, 'claude-code-sessions', 'a', 'b');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  };
+  return {
+    deps: { localAppData: root },
+    write(content, { chat = CHAT, account } = {}) {
+      fs.writeFileSync(path.join(folder(account), `${chat}.json`), typeof content === 'string' ? content : JSON.stringify(content));
+    },
+    folder,
+  };
+}
+
+const ENV = { CLAUDE_CODE_HOST_SESSION_ID: CHAT };
+
+// [name, environment, files ([content, options]), session, expected]
+const ROWS = [
+  ['a Rewind the record proves', ENV, [[record()]], S, { ancestors: [P] }],
+  ['a chain of Rewinds, nearest first', ENV, [[record({ rewindEdges: [edge(P, S1), edge(S1, S)] })]], S, { ancestors: [S1, P] }],
+  ['a chain longer than four stops at four', ENV, [[record({ rewindEdges: [edge(C, B), edge(B, A), edge(A, P), edge(P, S1), edge(S1, S)] })]], S, { ancestors: [S1, P, A, B] }],
+  ['the host-session variable naming this session', { ...ENV, TOOLKIT_HOST_SESSION: S }, [[record()]], S, { ancestors: [P] }],
+  ['no desktop chat id (a terminal or IDE chat)', {}, [[record()]], S, null],
+  ['a chat id not in the app form', { CLAUDE_CODE_HOST_SESSION_ID: CHAT.toUpperCase() }, [[record()]], S, null],
+  ['a chat id with a suffix', { CLAUDE_CODE_HOST_SESSION_ID: `${CHAT}x` }, [[record()]], S, null],
+  ['a Toolkit launcher marker', { ...ENV, TOOLKIT_GATE_ROLE: 'G1' }, [[record()]], S, null],
+  ['the host-session variable naming another session (an agent\'s own fork)', { ...ENV, TOOLKIT_HOST_SESSION: P }, [[record()]], S, null],
+  ['an empty host-session variable', { ...ENV, TOOLKIT_HOST_SESSION: '' }, [[record()]], S, null],
+  ['no record for the chat', ENV, [], S, null],
+  ['only another chat\'s record names this session', ENV, [[record({ sessionId: OTHER_CHAT }), { chat: OTHER_CHAT }]], S, null],
+  ['a record whose sessionId is another chat\'s', ENV, [[record({ sessionId: OTHER_CHAT })]], S, { refused: 'continuation-record-unreadable' }],
+  ['a record run by another session (an agent\'s headless fork inheriting the chat id)', ENV, [[record({ cliSessionId: P })]], S, null],
+  ['a record with no rewindEdges', ENV, [[record({ rewindEdges: undefined })]], S, null],
+  ['a Rewind edge for another session only', ENV, [[record({ rewindEdges: [edge(A, B)] })]], S, null],
+  ['an empty rewindEdges list', ENV, [[record({ rewindEdges: [] })]], S, null],
+  ['rewindEdges not a list', ENV, [[record({ rewindEdges: { parent: P, child: S } })]], S, { refused: 'continuation-record-unreadable' }],
+  ['over 256 edges', ENV, [[record({ rewindEdges: [...Array.from({ length: 256 }, () => edge(A, B)).map((item, index) => ({ ...item, child: `${index.toString(16).padStart(8, '0')}-0000-4000-8000-000000000000` })), edge(P, S)] })]], S, { refused: 'continuation-record-unreadable' }],
+  ['an edge with no child', ENV, [[record({ rewindEdges: [{ parent: P }, edge(P, S)] })]], S, { refused: 'continuation-record-unreadable' }],
+  ['an edge whose parent is not a session id', ENV, [[record({ rewindEdges: [edge('not-a-session', S)] })]], S, { refused: 'continuation-record-unreadable' }],
+  ['an edge that is a list', ENV, [[record({ rewindEdges: [[P, S]] })]], S, { refused: 'continuation-record-unreadable' }],
+  ['a session rewound from itself', ENV, [[record({ rewindEdges: [edge(S, S)] })]], S, { refused: 'continuation-record-unreadable' }],
+  ['two parents for this session', ENV, [[record({ rewindEdges: [edge(P, S), edge(A, S)] })]], S, { refused: 'continuation-record-unreadable' }],
+  ['a cycle', ENV, [[record({ rewindEdges: [edge(P, S), edge(S, P)] })]], S, { refused: 'continuation-record-unreadable' }],
+  ['a longer cycle', ENV, [[record({ rewindEdges: [edge(P, S), edge(A, P), edge(S, A)] })]], S, { refused: 'continuation-record-unreadable' }],
+  ['a record that is not JSON', ENV, [['{"sessionId":']], S, { refused: 'continuation-record-unreadable' }],
+  ['a record that is a JSON list', ENV, [[[record()]]], S, { refused: 'continuation-record-unreadable' }],
+  ['a record that is JSON null', ENV, [['null']], S, { refused: 'continuation-record-unreadable' }],
+  ['a record over 4 MB', ENV, [[JSON.stringify({ ...record(), padding: 'x'.repeat(desktop.MAX_RECORD_BYTES) })]], S, { refused: 'continuation-record-unreadable' }],
+  ['the chat\'s record in two accounts', ENV, [[record()], [record(), { account: 'claude_second' }]], S, { refused: 'continuation-record-unreadable' }],
+  ['a session id that is not a Claude Code session id', ENV, [[record({ cliSessionId: 'hook-pack' })]], 'hook-pack', null],
+];
+
+test('the Rewind proof reader follows the S2 invariant model, row by row', t => {
+  for (const [name, environment, files, session, expected] of ROWS) {
+    const w = world(t);
+    for (const [content, options] of files) w.write(content, options);
+    assert.deepEqual(desktop.rewindAncestors(session, environment, w.deps), expected, name);
+  }
+});
+
+test('a folder or a non-file named like the chat\'s record proves nothing', t => {
+  const w = world(t);
+  fs.mkdirSync(path.join(w.folder(), `${CHAT}.json`));
+  assert.equal(desktop.rewindAncestors(S, ENV, w.deps), null);
+});
+
+test('a reader failure is a refusal, never a proof', () => {
+  const environment = { get CLAUDE_CODE_HOST_SESSION_ID() { throw new Error('fixture failure'); } };
+  assert.deepEqual(desktop.continuation(environment, {})(S), { refused: 'continuation-record-unreadable' });
+  assert.equal(desktop.continuation({}, {})(S), null);
+});
+
+test('session files lists only the app\'s local_ files under claude_ accounts', t => {
+  const w = world(t);
+  w.write(record());
+  w.write(record({ sessionId: OTHER_CHAT }), { chat: OTHER_CHAT, account: 'claude_second' });
+  fs.writeFileSync(path.join(w.folder(), 'notes.json'), '{}');
+  fs.mkdirSync(path.join(w.deps.localAppData, 'Claude-Data', 'other_account', 'claude-code-sessions', 'a', 'b'), { recursive: true });
+  fs.writeFileSync(path.join(w.deps.localAppData, 'Claude-Data', 'other_account', 'claude-code-sessions', 'a', 'b', `${CHAT}.json`), '{}');
+  assert.deepEqual(desktop.sessionFiles({}, w.deps).map(file => path.basename(file)).sort(), [`${CHAT}.json`, `${OTHER_CHAT}.json`]);
+});
+
+// Every shared hostile shape, put into each field the proof reads, proves nothing.
+test('hostile ids in the record or the environment never prove a Rewind', t => {
+  const list = hostile.cases(hostile.FAMILIES).filter(shape => typeof shape.text === 'string');
+  // In the record, as parsed (the file reading is covered by the rows above).
+  const inRecord = [
+    text => record({ rewindEdges: [edge(text, S)] }),
+    text => record({ rewindEdges: [edge(P, `${S}${text}`)] }),
+    text => record({ rewindEdges: [edge(text, S1), edge(S1, S)] }),
+    text => record({ cliSessionId: `${S}${text}` }),
+    text => record({ sessionId: `${CHAT}${text}` }),
+  ];
+  assert.deepEqual(desktop.recordProof(record(), CHAT, S), { ancestors: [P] }, 'control: the plain record proves it');
+  for (const build of inRecord) {
+    hostile.expectDefaultDeny(assert, text => Boolean(desktop.recordProof(build(text), CHAT, S)?.ancestors), list);
+  }
+  for (const [chat, session] of [[CHAT, null], [null, S]]) {
+    hostile.expectDefaultDeny(assert, text => Boolean(desktop.recordProof(record(), chat ?? `${CHAT}${text}`, session ?? `${S}${text}`)?.ancestors), list);
+  }
+  // In the environment, beside a record that would prove a Rewind.
+  const w = world(t);
+  w.write(record());
+  assert.deepEqual(desktop.rewindAncestors(S, ENV, w.deps), { ancestors: [P] }, 'control: the plain record proves it');
+  for (const environment of [text => ({ CLAUDE_CODE_HOST_SESSION_ID: `${CHAT}${text}` }), text => ({ ...ENV, TOOLKIT_HOST_SESSION: `${S}${text}` })]) {
+    hostile.expectDefaultDeny(assert, text => Boolean(desktop.rewindAncestors(S, environment(text), w.deps)?.ancestors), list);
+  }
+});
