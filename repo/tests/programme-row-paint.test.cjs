@@ -1,0 +1,520 @@
+'use strict';
+
+// Draw on write: a controller write shows on the board in the same command, without a full pass. The
+// row painter (programme-row-paint.cjs) draws the task's STATE block and its PROGRAMME GRAPH row from
+// the stored documents alone; every page writer (the painter, the computer's refresh, the cloud sweep
+// and the nightly audit) follows one rule (pageWriteDecision): only a holder draws, a frozen page is
+// never drawn by the painter, a broken block is the pass's to report, and no writer draws a page from
+// an older store revision than the page shows. Rows follow the invariant model's closure matrix.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
+const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+
+const PARENT = 421;
+const LIVE = 423;
+const TASK = 424;
+const LANE = 425;
+const VERSION = '3.9.0';
+const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
+const lane = { session: 'lane-1', prefix: 'INT-TK422-' };
+const temps = [];
+const tmp = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-paint-')); temps.push(dir); return dir; };
+test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
+
+// A board drawn once by a full pass: #423 under a live G1 gate, #424 queued, #425 delegated to a lane.
+function fixture() {
+  const repository = 'acme/app';
+  const github = new FakeGitHub({ repository, store: 'acme/state-store' });
+  const catalogue = [
+    { issue: LIVE, class: 'COMMITTED', parent: PARENT, order: 1 },
+    { issue: TASK, class: 'COMMITTED', parent: PARENT, order: 2 },
+    { issue: LANE, class: 'COMMITTED', parent: PARENT, order: 3, owner_prefix: lane.prefix },
+  ];
+  const binding = state.validateBinding({
+    schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: PARENT, record_prefix: 'INT-TK421-' }],
+    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
+  });
+  github.addIssue(PARENT, { body: '## CURRENT\n' });
+  for (const outcome of catalogue) github.addIssue(outcome.issue, { title: `Task ${outcome.issue}`, parent: PARENT, body: `Task ${outcome.issue}.\n` });
+  const store = new state.StateStore({ transport: github, store: binding.store, now: () => new Date(github.clock).toISOString(), toolkitVersion: VERSION });
+  store.write('parent', PARENT, state.claimDocument(state.newParent({ repository, parentIssue: PARENT, outcomes: catalogue }), controller, {}), { sha: null, previous: null });
+  const live = state.newChild({ repository, outcome: catalogue[0] });
+  Object.assign(live, { lifecycle: 'ACTIVE', next_action: 'Executor: build slice one' });
+  store.write('child', LIVE, live, { sha: null, previous: null });
+  store.write('child', TASK, state.newChild({ repository, outcome: catalogue[1] }), { sha: null, previous: null });
+  store.write('child', LANE, state.newChild({ repository, outcome: catalogue[2] }), { sha: null, previous: null });
+  const fx = { github, store, binding, output: '', errors: '' };
+  fx.parent = () => store.read('parent', PARENT).doc;
+  fx.child = n => store.read('child', n).doc;
+  fx.page = n => github.issues.get(n).body;
+  fx.patch = value => { const file = path.join(tmp(), 'patch.json'); fs.writeFileSync(file, JSON.stringify(value)); return file; };
+  fx.run = (argv, as = controller) => {
+    fx.output = '';
+    const deps = { transport: github, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: tmp(), toolkitVersion: VERSION, lockFile: path.join(tmp(), 'pass.lock'),
+      environment: {}, localAppData: tmp(), now: () => new Date(github.clock).toISOString(), stdout: { write: text => { fx.output += text; } }, stderr: { write: text => { fx.errors += text; } } };
+    const session = as ? ['--session', as.session, ...(as.prefix !== controller.prefix ? ['--prefix', as.prefix] : []), '--controller'] : [];
+    cli.main([...argv, ...session, '--json'], deps);
+    return JSON.parse(fx.output.split(/\n(?=\{)/).at(-1));
+  };
+  // A full pass, as the parent's holder runs it; `pageWriter` names which pass it stands for.
+  fx.pass = (pageWriter = 'refresh') => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
+    binding, writer: controller, toolkitVersion: VERSION, now: () => new Date(github.clock).toISOString(), pageWriter }).run({ apply: true });
+  const first = fx.pass();
+  assert.equal(first.holds.length, 0, JSON.stringify(first.holds));
+  return fx;
+}
+
+// The calls a command made after its own state write: every call after the last one to the task's
+// stored document (its write's read-back), up to the handover refresh every write already ends with
+// (it starts by reading the parent document, then the task's, again; the painter's own read of the
+// parent's fence is followed by its edits).
+function afterWrite(fx, before, issue) {
+  const calls = fx.github.calls.slice(before);
+  const write = calls.findIndex(call => call.method === 'PUT' && call.path.endsWith(`issue-${issue}.json`));
+  const start = calls.findIndex((call, at) => at > write && call.path.includes(`issue-${issue}.json`)) + 1;
+  const end = calls.findIndex((call, at) => at >= start && call.path.includes(`parent-${PARENT}.json`) && calls[at + 1]?.path.includes(`issue-${issue}.json`));
+  return calls.slice(start, end === -1 ? calls.length : end);
+}
+const edits = (calls, issue) => calls.filter(call => call.method === 'PATCH' && call.path === `repos/acme/app/issues/${issue}`);
+// The revisions a page shows, read from its own markers (the line each drawing carries).
+const shownTask = body => Number(/<!-- programme-state child=\d+@(\d+) -->/.exec(body)?.[1] ?? NaN);
+const shownRow = (body, issue) => Number(new RegExp(`<!-- programme-state parent=\\d+@\\d+ children=(?:[\\d:]+,)*${issue}:(\\d+)`).exec(body)?.[1] ?? NaN);
+const shownCurrent = body => Number(/_Generated from the programme state \(revision (\d+)\)\./.exec(body)?.[1] ?? NaN);
+const rowOf = (body, issue) => body.split('\n').find(line => line.startsWith('|') && line.includes(`|#${issue}|`));
+// GitHub fact reads the painter never makes: pull requests, comments, sub-issue lists, timelines, searches.
+const FACT_READ = /\/(?:pulls|comments|sub_issues|timeline|events|search)\b|^search\/|closedByPullRequestsReferences|timelineItems/;
+
+
+test('update draws the task block and its row in the same command, with at most 6 requests and no fact reads', () => {
+  const fx = fixture();
+  const untouched = rowOf(fx.page(PARENT), LIVE);
+  const before = fx.github.calls.length;
+  const result = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' })]);
+  const revision = fx.child(TASK).revision;
+  assert.equal(result.paint?.task?.outcome, 'DONE', JSON.stringify(result.paint));
+  assert.equal(result.paint.parent.outcome, 'DONE', JSON.stringify(result.paint));
+  assert.equal(shownTask(fx.page(TASK)), revision, 'the task page shows the revision just written');
+  assert.equal(shownRow(fx.page(PARENT), TASK), revision, 'the programme page names the revision its row was drawn from');
+  assert.match(rowOf(fx.page(PARENT), TASK), /\|NOW · /, 'the row shows the started task');
+  assert.equal(rowOf(fx.page(PARENT), LIVE), untouched, 'the other rows stay as drawn');
+  const calls = afterWrite(fx, before, TASK);
+  assert.ok(calls.length <= 6, `${calls.length} requests: ${calls.map(call => `${call.method} ${call.path}`).join(', ')}`);
+  assert.deepEqual(calls.filter(call => FACT_READ.test(call.path) || FACT_READ.test(String(call.body?.query || ''))), [], 'no GitHub fact reads');
+  assert.equal(edits(calls, TASK).length + edits(calls, PARENT).length, 2, 'two edits, both counted');
+  // The painter draws what a full pass draws: the next pass draws the same block and row (its own
+  // revision aside, since a pass records what it read in the task's document).
+  const stateText = body => state.findStateBlock(body).block.body.split(/\r?\n/).filter(line => !/programme-state child=|State revision/.test(line));
+  const drawn = [stateText(fx.page(TASK)), rowOf(fx.page(PARENT), TASK)];
+  fx.pass();
+  assert.deepEqual([stateText(fx.page(TASK)), rowOf(fx.page(PARENT), TASK)], drawn);
+});
+
+test('a live gate adds one store read for its checkpoint time and stays within 6 requests', () => {
+  const fx = fixture();
+  fx.run(['assign', '--issue', String(LIVE), '--assignment', 'g1-423-a', '--role', 'G1']);
+  const before = fx.github.calls.length;
+  const result = fx.run(['update', '--issue', String(LIVE), '--patch', fx.patch({ next_action: 'Executor: build slice two' })]);
+  assert.equal(result.paint.task.outcome, 'DONE', JSON.stringify(result.paint));
+  const calls = afterWrite(fx, before, LIVE);
+  assert.ok(calls.length <= 6, `${calls.length} requests: ${calls.map(call => `${call.method} ${call.path}`).join(', ')}`);
+  assert.equal(calls.filter(call => String(call.body?.query || '').includes('journalTimes')).length, 1, 'one journal read');
+});
+
+test('a row whose text is unchanged sends no edit', () => {
+  const fx = fixture();
+  const patch = fx.patch({ lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' });
+  fx.run(['update', '--issue', String(TASK), '--patch', patch]);
+  const drawn = [fx.page(TASK), fx.page(PARENT)];
+  const before = fx.github.calls.length;
+  const again = fx.run(['update', '--issue', String(TASK), '--patch', patch]);
+  assert.equal(again.outcome, 'NOOP');
+  assert.deepEqual([again.paint?.task?.outcome, again.paint?.parent?.outcome], ['UNCHANGED', 'UNCHANGED'], JSON.stringify(again.paint));
+  const calls = fx.github.calls.slice(before);
+  assert.equal(edits(calls, TASK).length + edits(calls, PARENT).length, 0);
+  assert.deepEqual([fx.page(TASK), fx.page(PARENT)], drawn);
+});
+
+for (const writer of ['refresh', 'sweep', 'audit']) {
+  test(`a ${writer} pass holding an older snapshot skips the page a later write drew, and the next pass draws it`, () => {
+    const fx = fixture();
+    // The store moves on without the painter, so the next pass has pages to draw.
+    fx.store.mutate('child', TASK, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' }) });
+    let armed = false, fired = false, newer = null;
+    fx.github.intercept((call, github) => {
+      if (fired) return undefined;
+      // The pass has drawn the programme page; it reads the task page next.
+      if (call.method === 'PATCH' && call.path === `repos/acme/app/issues/${PARENT}`) armed = true;
+      if (armed && call.method === 'GET' && call.path === `repos/acme/app/issues/${TASK}`) {
+        fired = true;
+        // A controller write lands now, and its page shows the newer revision (as the painter draws it).
+        const { doc } = fx.store.mutate('child', TASK, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, next_action: 'Controller: assign G1' }) });
+        newer = doc.revision;
+        const issue = github.issues.get(TASK);
+        const { block } = state.findStateBlock(issue.body);
+        const outcome = fx.parent().outcomes.find(entry => entry.issue === TASK);
+        issue.body = `${issue.body.slice(0, block.start)}${state.renderBlock(state.renderChildBlockBody(doc, outcome), VERSION)}${issue.body.slice(block.end)}`;
+      }
+      return undefined;
+    });
+    const report = fx.pass(writer);
+    assert.ok(fired, 'the write landed mid-pass');
+    assert.equal(shownTask(fx.page(TASK)), newer, 'the pass did not draw its older snapshot over the newer page');
+    const skipped = report.results.filter(entry => entry.target?.issue === TASK && entry.kind === 'replace_block');
+    assert.ok(skipped.some(entry => entry.outcome === 'SKIPPED' && /newer than this pass read/.test(entry.detail || '')), JSON.stringify(skipped));
+    assert.equal(report.holds.length, 0, 'a skipped newer page holds nothing');
+    fx.pass(writer);
+    assert.equal(shownTask(fx.page(TASK)), fx.child(TASK).revision);
+  });
+}
+
+// A busy board: a controller write lands during every pass. The programme page shows every task's row,
+// so each write puts it ahead of the pass's snapshot; the pass draws it from the newer stored documents
+// instead of skipping it, so what only a pass reads (here CURRENT's attention line, raised by a broken
+// block on #423) reaches the page while the controller is busy. `at` is where in the pass the write
+// lands: before the pass reads the page, or while its write intent is recorded, before the re-read.
+const ATTENTION_LINE = fx => (state.findStateBlock(fx.page(PARENT), state.CURRENT_BLOCK_NAME).block?.body || '').split('\n').find(line => line.includes(' · Holds: ')) || '';
+// The store moves on before each pass (`arm`), so the pass has the programme page to draw; with
+// `every`, a write lands on each re-read of the page after `after`, not only the first.
+function busyBoard(fx, after, every = false) {
+  let armed = false, firing = false, writes = 0;
+  fx.github.intercept(call => {
+    if (firing || !armed) return undefined;
+    if (call.method === after.method && call.path.includes(after.path)) { armed = 'due'; return undefined; }
+    if (armed === 'due' && call.method === 'GET' && call.path === `repos/acme/app/issues/${PARENT}`) {
+      firing = true; armed = every;
+      fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: `Controller: step ${writes += 1}` })]);
+      firing = false;
+    }
+    return undefined;
+  });
+  const arm = () => {
+    fx.store.mutate('child', TASK, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE', next_action: `Controller: pass step ${writes}` }) });
+    armed = true;
+  };
+  return { arm, writes: () => writes };
+}
+// The page phase reads the parent's stored fence just before it reads the page, and records its write
+// intent in the parent's document just before it reads the page again to write it.
+const WRITE_LANDS = { 'before the pass reads the page': { method: 'GET', path: `parent-${PARENT}.json` }, 'while the pass records its write': { method: 'PUT', path: `parent-${PARENT}.json` } };
+for (const [at, after] of Object.entries(WRITE_LANDS)) {
+  test(`busy board, a write landing ${at}: every pass draws the programme page from the newer stored documents`, () => {
+    const fx = fixture();
+    breakBlock(fx, LIVE);
+    const busy = busyBoard(fx, after);
+    for (let pass = 1; pass <= 3; pass += 1) {
+      fx.github.clock += 600000;
+      busy.arm();
+      const report = fx.pass('sweep');
+      assert.equal(busy.writes(), pass, 'a controller write landed during the pass');
+      const effects = report.results.filter(entry => entry.kind === 'replace_block' && entry.target?.issue === PARENT);
+      assert.ok(effects.every(entry => entry.outcome !== 'SKIPPED'), `pass ${pass}: ${JSON.stringify(effects)}`);
+      assert.ok(ATTENTION_LINE(fx).includes(state.attentionLine(fx.parent().attention, new Date(fx.github.clock).toISOString())), `pass ${pass}: ${ATTENTION_LINE(fx)}`);
+      assert.equal(shownRow(fx.page(PARENT), TASK), fx.child(TASK).revision, `pass ${pass}: the newer row stays`);
+    }
+  });
+}
+
+test('busy board, the page moving again under the second drawing is skipped once, never drawn over', () => {
+  const fx = fixture();
+  const busy = busyBoard(fx, WRITE_LANDS['while the pass records its write'], true);
+  busy.arm();
+  fx.github.clock += 600000;
+  const report = fx.pass('sweep');
+  // Under the first write (caught up), before the second drawing's read (caught up there) and under its write.
+  assert.equal(busy.writes(), 3);
+  const effects = report.results.filter(entry => entry.kind === 'replace_block' && entry.target?.issue === PARENT);
+  assert.deepEqual(effects.map(entry => entry.outcome), ['SKIPPED'], JSON.stringify(effects));
+  assert.equal(report.holds.length, 0);
+  assert.equal(shownRow(fx.page(PARENT), TASK), fx.child(TASK).revision, 'the newest row stays');
+  assert.equal(fx.parent().pending_effects.length, 0, 'no write intent is left open');
+});
+
+test('a concurrent edit of the programme page is drawn once more, then marked redraw-due for the next pass', () => {
+  const fx = fixture();
+  // Another writer puts back the programme page as it was (an older drawing plus a note) right after
+  // each of the painter's edits, until `reverts` runs out.
+  let reverts = 0, pending = null;
+  const note = '\nA note the owner added.\n';
+  fx.github.intercept((call, github) => {
+    const issue = github.issues.get(PARENT);
+    if (call.method === 'PATCH' && call.path === `repos/acme/app/issues/${PARENT}` && reverts > 0) { reverts -= 1; pending = issue.body; }
+    if (call.path === 'graphql' && String(call.body?.query).includes('paintPages') && pending !== null) {
+      issue.body = pending.includes(note) ? pending : `${pending}${note}`;
+      pending = null;
+    }
+    return undefined;
+  });
+  // Once: the painter reads the page back, draws its row again over the other writer's page and keeps the note.
+  reverts = 1;
+  let before = fx.github.calls.length;
+  const once = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' })]);
+  assert.equal(once.paint.parent.outcome, 'DONE', JSON.stringify(once.paint));
+  assert.equal(edits(fx.github.calls.slice(before), PARENT).length, 2, 'drawn, then drawn once more');
+  assert.ok(fx.page(PARENT).includes('A note the owner added.'), 'the other writer\'s text is kept');
+  assert.equal(shownRow(fx.page(PARENT), TASK), fx.child(TASK).revision);
+  assert.deepEqual(fx.child(TASK).pending_effects, []);
+  // Every time: one retry, then the mark.
+  reverts = 2;
+  before = fx.github.calls.length;
+  const twice = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ next_action: 'Controller: assign G1' })]);
+  assert.equal(twice.paint.parent.outcome, 'NOT_DONE', JSON.stringify(twice.paint));
+  assert.equal(twice.paint.parent.marked, true);
+  assert.equal(edits(fx.github.calls.slice(before), PARENT).length, 2, 'drawn once, retried once, then left');
+  assert.notEqual(shownRow(fx.page(PARENT), TASK), fx.child(TASK).revision, 'the row is behind');
+  const marks = fx.child(TASK).pending_effects.filter(effect => effect.kind === 'replace_block' && effect.target.issue === PARENT);
+  assert.equal(marks.length, 1, JSON.stringify(fx.child(TASK).pending_effects));
+  // The next pass reads the marked task, draws the row and clears the mark.
+  const pass = fx.pass('sweep');
+  assert.equal(pass.holds.length, 0, JSON.stringify(pass.holds));
+  assert.deepEqual(fx.child(TASK).pending_effects, []);
+  assert.equal(shownRow(fx.page(PARENT), TASK), fx.child(TASK).revision);
+  assert.ok(fx.page(PARENT).includes('A note the owner added.'));
+});
+
+test('a takeover between the command write and its edits leaves both pages to the new holder', () => {
+  const fx = fixture();
+  const other = { session: 'controller-2', prefix: controller.prefix };
+  let fired = false;
+  // The takeover lands as the painter reads the pages, after the command's own state write.
+  fx.github.intercept(call => {
+    if (fired || call.path !== 'graphql' || !String(call.body?.query || '').includes('paintPages')) return undefined;
+    fired = true;
+    const read = fx.store.read('parent', PARENT);
+    fx.store.write('parent', PARENT, { ...read.doc, fence: { ...read.doc.fence, epoch: read.doc.fence.epoch + 1, holder_session: other.session } }, { sha: read.sha, previous: read.doc });
+    return undefined;
+  });
+  const drawn = [fx.page(TASK), fx.page(PARENT)];
+  const before = fx.github.calls.length;
+  const result = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' })]);
+  assert.ok(fired, 'the takeover landed');
+  const calls = fx.github.calls.slice(before);
+  assert.equal(edits(calls, TASK).length + edits(calls, PARENT).length, 0, 'no edit from a session that no longer holds the parent');
+  assert.deepEqual([result.paint?.task?.outcome, result.paint?.parent?.outcome], ['NOT_DRAWN', 'NOT_DRAWN'], JSON.stringify(result.paint));
+  assert.deepEqual([fx.page(TASK), fx.page(PARENT)], drawn);
+});
+
+for (const status of [403, 429]) {
+  test(`an edit GitHub refuses with ${status} is not retried: the command sends no more edits and marks both pages`, () => {
+    const fx = fixture();
+    const before = fx.github.calls.length;
+    fx.github.intercept(call => (call.method === 'PATCH' && call.path === `repos/acme/app/issues/${TASK}` ? { status, json: { message: 'You have exceeded a secondary rate limit.' } } : undefined));
+    const result = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' })]);
+    const calls = fx.github.calls.slice(before);
+    assert.equal(edits(calls, TASK).length, 1, 'the refused edit is sent once');
+    assert.equal(edits(calls, PARENT).length, 0, 'no edit after a refusal');
+    assert.deepEqual([result.paint?.task?.outcome, result.paint?.parent?.outcome], ['NOT_DONE', 'NOT_DONE'], JSON.stringify(result.paint));
+    assert.deepEqual([result.paint.task.marked, result.paint.parent.marked], [true, true], 'both pages are marked for the next pass');
+    assert.ok(result.paint.task.detail.includes(`refused the edit (${status})`), result.paint.task.detail);
+  });
+}
+
+test('a frozen task page is never drawn by the painter', () => {
+  const fx = fixture();
+  fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'DONE' })]);
+  const issue = fx.github.issues.get(TASK);
+  issue.state = 'closed'; issue.closed_at = new Date(fx.github.clock).toISOString();
+  fx.pass();
+  const frozen = fx.page(TASK);
+  const before = fx.github.calls.length;
+  const result = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ next_action: 'Owner: read the closing story' })]);
+  assert.equal(result.paint.task.outcome, 'SKIPPED', JSON.stringify(result.paint));
+  assert.equal(edits(fx.github.calls.slice(before), TASK).length, 0);
+  assert.equal(fx.page(TASK), frozen);
+});
+
+test('a command from a session that does not hold the parent draws nothing', () => {
+  const fx = fixture();
+  const pages = [fx.page(LANE), fx.page(PARENT)];
+  const before = fx.github.calls.length;
+  const result = fx.run(['claim', '--issue', String(LANE), '--lane'], lane);
+  assert.equal(result.outcome, 'WRITTEN', JSON.stringify(result));
+  assert.deepEqual([result.paint?.task?.outcome, result.paint?.parent?.outcome], ['NOT_DRAWN', 'NOT_DRAWN'], JSON.stringify(result.paint));
+  const calls = fx.github.calls.slice(before);
+  assert.deepEqual(calls.filter(call => call.path === 'graphql' && String(call.body?.query).includes('paintPages')), [], 'not even a page read');
+  assert.equal(edits(calls, LANE).length + edits(calls, PARENT).length, 0);
+  assert.deepEqual([fx.page(LANE), fx.page(PARENT)], pages);
+});
+
+test('ack and dispose draw the attention line of CURRENT only', () => {
+  const fx = fixture();
+  // A broken block on #423: the pass raises a finding for the controller to answer.
+  const issue = fx.github.issues.get(LIVE);
+  issue.body = issue.body.replace(/<!-- AI-AGENT-TOOLKIT:programme-state:END STATE -->\n?/, '');
+  fx.pass();
+  const finding = fx.parent().attention.find(entry => entry.code === 'MANAGED_BLOCK_BROKEN' && !entry.resolved_at);
+  assert.ok(finding, JSON.stringify(fx.parent().attention));
+  const graph = state.findStateBlock(fx.page(PARENT)).block.body;
+  const now = () => new Date(fx.github.clock).toISOString();
+  for (const argv of [['ack', '--finding', finding.id, '--next', 'repair the page', '--due', new Date(fx.github.clock + 3600000).toISOString()],
+    ['dispose', '--finding', finding.id, '--reason', 'the page is repaired by hand']]) {
+    const before = fx.github.calls.length;
+    const result = fx.run(argv);
+    assert.equal(result.paint?.current?.outcome, 'DONE', `${argv[0]}: ${JSON.stringify(result.paint)}`);
+    const current = state.findStateBlock(fx.page(PARENT), state.CURRENT_BLOCK_NAME).block.body;
+    assert.ok(current.includes(`**${state.attentionLine(fx.parent().attention, now())}**`), current);
+    assert.equal(shownCurrent(fx.page(PARENT)), fx.parent().revision);
+    assert.equal(state.findStateBlock(fx.page(PARENT)).block.body, graph, 'the graph stays as drawn');
+    assert.equal(edits(fx.github.calls.slice(before), PARENT).length, 1, argv[0]);
+    assert.equal(edits(fx.github.calls.slice(before), LIVE).length, 0, argv[0]);
+  }
+});
+
+// The invariant model's closure matrix: {each writer} x {page older, equal or newer than the writer's
+// snapshot; frozen; broken} x {holder, not holder}, each cell write, skip or refuse.
+const MATRIX = [];
+const WRITERS = ['painter', 'refresh', 'sweep', 'audit'];
+for (const writer of WRITERS) {
+  for (const page of ['older', 'equal', 'newer', 'frozen', 'broken']) {
+    for (const holder of [true, false]) {
+      const expected = !holder ? 'refuse' : page === 'frozen' || page === 'newer' ? 'skip' : page === 'broken' ? (writer === 'painter' ? 'skip' : 'refuse') : 'write';
+      MATRIX.push({ writer, page, holder, expected });
+    }
+  }
+}
+
+test('the closure matrix: every writer, page state and holding gives its one cell', () => {
+  assert.deepEqual(state.PAGE_WRITERS, WRITERS, 'every page writer is in the matrix');
+  assert.equal(MATRIX.length, 40);
+  for (const cell of MATRIX) {
+    const got = state.pageWriteDecision({ writer: cell.writer, holder: cell.holder, frozen: cell.page === 'frozen', broken: cell.page === 'broken', ahead: cell.page === 'newer' });
+    assert.equal(got, cell.expected, JSON.stringify(cell));
+  }
+  assert.throws(() => state.pageWriteDecision({ writer: 'someone', holder: true }), /page writer/);
+});
+
+// Draw a task page's STATE block showing `revision`, with a hand-made next action so a writer has text to change.
+function drawShown(fx, issue, revision) {
+  const page = fx.github.issues.get(issue);
+  const { block } = state.findStateBlock(page.body);
+  const outcome = fx.parent().outcomes.find(entry => entry.issue === issue);
+  page.body = `${page.body.slice(0, block.start)}${state.renderBlock(state.renderChildBlockBody({ ...fx.child(issue), revision, next_action: 'Drawn by hand' }, outcome), VERSION)}${page.body.slice(block.end)}`;
+}
+const breakBlock = (fx, issue) => { const page = fx.github.issues.get(issue); page.body = page.body.replace(/<!-- AI-AGENT-TOOLKIT:programme-state:END STATE -->\n?/, ''); };
+
+// The painter's cells, run against a real page in each state. The parent's holder writes #424; a lane
+// controller, holding only its delegated #425, writes that one. Both run assign, which moves the
+// revision on by one, so `equal` is the revision the command writes.
+for (const page of ['older', 'equal', 'newer', 'frozen', 'broken']) {
+  for (const holder of [true, false]) {
+    const cell = MATRIX.find(entry => entry.writer === 'painter' && entry.page === page && entry.holder === holder);
+    test(`painter, page ${page}, ${holder ? 'holder' : 'not holder'}: ${cell.expected}`, () => {
+      const fx = fixture();
+      const issue = holder ? TASK : LANE;
+      const as = holder ? controller : lane;
+      if (!holder) fx.run(['claim', '--issue', String(LANE), '--lane'], lane);
+      if (page === 'frozen') {
+        fx.store.mutate('child', issue, { writer: as, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'DONE' }) });
+        fx.pass();
+        Object.assign(fx.github.issues.get(issue), { state: 'closed', closed_at: new Date(fx.github.clock).toISOString() });
+        fx.pass();
+      }
+      const revision = fx.child(issue).revision;
+      if (page === 'broken') breakBlock(fx, issue);
+      else if (page !== 'frozen') drawShown(fx, issue, { older: revision, equal: revision + 1, newer: revision + 5 }[page]);
+      const drawn = fx.page(issue);
+      const before = fx.github.calls.length;
+      const result = fx.run(['assign', '--issue', String(issue), '--role', 'G0', '--assignment', `g0-${issue}-${page}`], as);
+      assert.equal(result.outcome, 'WRITTEN', JSON.stringify(result));
+      const wrote = edits(fx.github.calls.slice(before), issue).length > 0;
+      if (cell.expected === 'write') {
+        assert.equal(wrote, true, JSON.stringify(result.paint));
+        assert.equal(result.paint.task.outcome, 'DONE', JSON.stringify(result.paint));
+        assert.equal(shownTask(fx.page(issue)), fx.child(issue).revision);
+      } else {
+        assert.equal(wrote, false, JSON.stringify(result.paint));
+        assert.equal(fx.page(issue), drawn);
+        assert.equal(result.paint?.task?.outcome, cell.expected === 'refuse' ? 'NOT_DRAWN' : 'SKIPPED', JSON.stringify(result.paint));
+      }
+    });
+  }
+}
+
+// A pass's own cells: an older or equal page is drawn; a frozen page is skipped; a broken block is
+// refused and reported. A page newer than the pass's snapshot is skipped when the store has caught up
+// (the older-snapshot tests above); a page ahead of the store itself is drawn from the store, which is
+// the truth (a restored store).
+for (const writer of ['refresh', 'sweep', 'audit']) {
+  for (const page of ['older', 'equal', 'ahead of the store', 'frozen', 'broken']) {
+    test(`${writer} pass, page ${page}, holder`, () => {
+      const fx = fixture();
+      fx.store.mutate('child', TASK, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: page === 'frozen' ? 'DONE' : 'ACTIVE', next_action: 'Controller: assign G0' }) });
+      if (page === 'frozen') {
+        fx.pass(writer);
+        Object.assign(fx.github.issues.get(TASK), { state: 'closed', closed_at: new Date(fx.github.clock).toISOString() });
+        fx.pass(writer);
+      }
+      const revision = fx.child(TASK).revision;
+      if (page === 'broken') breakBlock(fx, TASK);
+      else if (page !== 'frozen') drawShown(fx, TASK, { older: revision - 1, equal: revision, 'ahead of the store': revision + 5 }[page]);
+      const drawn = fx.page(TASK);
+      const report = fx.pass(writer);
+      const effects = report.results.filter(entry => entry.target?.issue === TASK && entry.kind === 'replace_block');
+      if (page === 'frozen' || page === 'broken') {
+        assert.equal(fx.page(TASK), drawn, JSON.stringify(effects));
+        // Refused and reported: the controller is asked to repair the block.
+        if (page === 'broken') assert.ok(fx.parent().attention.some(entry => entry.code === 'MANAGED_BLOCK_BROKEN' && entry.issue === TASK && !entry.resolved_at), JSON.stringify(fx.parent().attention));
+      } else {
+        assert.equal(shownTask(fx.page(TASK)), fx.child(TASK).revision, JSON.stringify(effects));
+        assert.doesNotMatch(fx.page(TASK), /Drawn by hand/);
+      }
+    });
+  }
+}
+
+test('a pass that does not hold the parent writes no page', () => {
+  const fx = fixture();
+  fx.store.mutate('child', TASK, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE' }) });
+  const pages = [fx.page(TASK), fx.page(PARENT)];
+  const before = fx.github.calls.length;
+  assert.throws(() => new state.Reconciler({ store: fx.store, reader: new state.ProgrammeGraphReader({ transport: fx.github, repository: 'acme/app' }), mutator: new state.GitHubMutator({ transport: fx.github, repository: 'acme/app' }),
+    binding: fx.binding, writer: { session: 'not-the-holder', prefix: controller.prefix }, toolkitVersion: VERSION, now: () => new Date(fx.github.clock).toISOString(), pageWriter: 'sweep' }).run({ apply: true }), /STALE_WRITER|held by|holder/);
+  assert.equal(edits(fx.github.calls.slice(before), TASK).length + edits(fx.github.calls.slice(before), PARENT).length, 0);
+  assert.deepEqual([fx.page(TASK), fx.page(PARENT)], pages);
+});
+
+test('the after-turn refresh is not started by a programme.cjs command, so the painter\'s own edits start no refresh', () => {
+  const trigger = require('../../skills/github-program-reconciler/scripts/programme-refresh-trigger.cjs');
+  const marks = trigger.githubWrite;
+  assert.equal(typeof marks, 'function', Object.keys(trigger).join(', '));
+  assert.equal(Boolean(marks({ tool_name: 'Bash', tool_input: { command: 'node skills/github-program-reconciler/scripts/programme.cjs update --issue 424 --patch p.json --session s --controller' } })), false);
+  assert.equal(Boolean(marks({ tool_name: 'Bash', tool_input: { command: 'gh issue edit 424 --body-file b.md' } })), true);
+});
+
+test('the nightly scheduled sweep is the drift audit: refresh --scheduled --full, and only then', () => {
+  const action = require('../scripts/toolkit-programme-sweep-action.cjs');
+  const argsFor = env => {
+    const seen = [];
+    action.runRefresh({ root: tmp(), env, spawn: (file, args) => { seen.push(args); return { status: 0, stdout: '{}', stderr: '' }; } });
+    return seen[0];
+  };
+  assert.ok(argsFor({ GITHUB_EVENT_NAME: 'schedule' }).includes('--full'), 'the nightly run reads every task');
+  for (const event of ['push', 'workflow_dispatch', undefined]) assert.ok(!argsFor({ GITHUB_EVENT_NAME: event }).includes('--full'), String(event));
+  const template = fs.readFileSync(path.join(__dirname, '../../skills/github-program-reconciler/templates/toolkit-programme-sweep.yml'), 'utf8');
+  assert.match(template, /^on:\r?\n(?: .*\r?\n)*? {2}schedule:\r?\n {4}- cron: '\d+ \d+ \* \* \*'\r?\n/m, 'once a day');
+  // A scheduled run's payload may name no repository, so the default-branch check falls back to the
+  // run's own branch for that event only; without it every nightly run would skip as off the default branch.
+  assert.match(template, /DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \|\| \(github\.event_name == 'schedule' && github\.ref_name\) \|\| '' \}\}/);
+  assert.equal(cli.parseArgs(['refresh', '--scheduled', '--full']).full, true);
+  assert.throws(() => cli.parseArgs(['refresh', '--full']), /--full goes with refresh --scheduled/);
+});
+
+test('the nightly audit pass reads every task, whatever changed', () => {
+  const fx = fixture();
+  // Scheduled passes an hour apart: once the sweep has a start time, a quiet board reads no task.
+  const scheduled = (extra = []) => { fx.github.clock += 3600000; return fx.run(['refresh', '--scheduled', ...extra], null); };
+  scheduled();
+  const quiet = scheduled();
+  assert.equal(quiet.sweep?.complete, true, JSON.stringify(quiet.sweep));
+  assert.ok(quiet.sweep.read < 3, `a quiet scheduled pass read ${quiet.sweep.read} tasks`);
+  // The audit reads all three again, and leaves the next scheduled pass reading only what changed.
+  const audit = scheduled(['--full']);
+  assert.equal(audit.sweep?.complete, true, JSON.stringify(audit.sweep));
+  assert.equal(audit.sweep.read, 3, JSON.stringify(audit.sweep));
+  assert.ok(scheduled().sweep.read < 3);
+});

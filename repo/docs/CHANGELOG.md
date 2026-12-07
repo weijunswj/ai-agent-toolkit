@@ -1,5 +1,31 @@
 # Toolkit Changelog
 
+## 3.256.0
+
+### Added
+
+- **A controller write shows on the board as it is made:** `update`, `assign`, `return`, `reopen`, `interrupt`, `claim` and `gate-session` now redraw that task's state block and its programme row from the stored documents in the same command, and `ack` and `dispose` redraw the attention line of CURRENT. It takes about five requests and no pull request, comment or timeline reads; untouched rows stay as drawn, and unchanged text sends no edit. A session that does not hold the parent draws nothing, nor does one whose hold was taken over after its write. An edit GitHub refuses under its rate limits (403 or 429) is not retried: the command sends no more edits and leaves the pages for the next pass.
+- **Nightly drift audit:** the Toolkit Programme Sweep workflow also runs once a night on its own schedule as `refresh --scheduled --full`, a full pass that reads every task again and redraws any page a write left behind. `refresh --full` goes only with `--scheduled`. The cloud jobs list in the governance check names this second schedule. A nightly run that stops at GitHub's hourly App limit holds no paid runner waiting for the reset, since its start does not say whether the repository is private.
+
+### Fixed
+
+- **No pass draws an older snapshot over a newer page:** every page writer (a controller write, the computer's refresh, the cloud sweep and the nightly audit) follows one rule. A pass that meets a task page showing a newer store revision than it read skips that page and leaves it to the next pass; the programme page, which every write touches, is drawn again from the newer stored documents instead, so CURRENT and the facts only a pass reads still reach it while the controller is busy (it is skipped only if it moves again under that second drawing). A page ahead of the store itself is drawn from the store. A row a write could not draw (another writer changed the page twice, or the row needs facts only a full pass reads) is marked redraw-due on its task, so the next pass reads that task and draws it.
+
+## 3.255.6
+
+### Fixed
+
+- **Only the opening session-context block is the host's:** the gate route check now treats just the one closed session-context block a message opens with as the host's context. Before, every closed block that followed it with only white space between counted too, so in the bare context form, project instructions that closed the context early and opened a nonce block right after it, with that block's close in the coordinator's note, could stretch over the host's relay and let a relay the note quotes decide the gate. The earlier note that a later context tag never hides the host's relay held only for the nonce form; it now holds for both forms. Trade-off, bare form only: a block the project instructions reopen after such an early close is no longer skipped, so a relay quoted in it is read again; on a 200,000-opening differential the host's reading is lost in 59 openings and gained in 23, and when the first block quotes a relay too, 3 of those read a gate neither earlier rule read. A narrower rule, skipping a later block's relay only when the relay ends inside it, keeps those readings but hides the host's relay again when the coordinator's note writes a literal `</note>` before the block's close (4 openings), so it was not adopted.
+
+## 3.255.5
+
+### Fixed
+
+- **Design-system generator: a word after a tool phrase no longer drops the app shell:** "admin dashboard sidebar", "admin panel Bootstrap", "operations dashboard v2", "admin console navigation", "admin panel product catalog" and "admin panel job queue" get the sidebar and data-table layout again, while a site or business word after the phrase, or a shop, product or similar word ending the query, still names a site ("admin dashboard theme shop", "admin panel plugin store").
+- **Design-system generator: guides, comparisons and sales about tools keep their own pattern:** a single content or sale piece ending the query, such as "admin dashboard buying guide", "ERP dashboard comparison" or "admin panel theme sale", is no longer read as an internal tool; plural, or followed by other words, these stay what a tool manages ("admin panel guides", "admin dashboard sales").
+- **Design-system generator: game console tools and apps keep their own pattern:** a console right before an app counts only with another tool word or a staff or workplace word, and away from the tool noun only with a staff or workplace word and never for an app, so "game console app", "console warranty lookup tool" and "esports team console gaming app" are no longer read as internal tools.
+- **Design-system generator: internal tools always get the app shell and a non-glass style:** an internal tool no longer keeps a scroll-journey page structure the search found, and glass and blur styles are dropped before the top style results are taken, so glass styles ranked first cannot decide the style.
+
 ## 3.255.4
 
 ### Fixed
