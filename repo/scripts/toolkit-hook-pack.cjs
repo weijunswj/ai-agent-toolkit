@@ -16,12 +16,14 @@
 //     hook's onFailure setting) and checks it, and that no fixture file changed, against the row.
 // A row with status `known-bad` records a bug its lane has not fixed yet: the runner expects it to
 // still fail and reports it when it starts passing, so its lane flips it to `pass` in the fix.
-// One older than 30 days without an `issue` number fails the run (agedKnownBad).
+// One older than 30 days without an `issue` number fails the run (agedKnownBad); one whose issue is
+// closed fails `check-issues` (closedIssueRows), which CI runs with its own token.
 //
 // Usage:
 //   node repo/scripts/toolkit-hook-pack.cjs run [--suite <kind>] [--family <name>[,<name>...]] (or <name>+<name>) [--rows <id,...>]
 //        [--host claude|codex] [--against <commit>] [--budget-seconds <n>] [--concurrency <n>]
 //   node repo/scripts/toolkit-hook-pack.cjs check-expectations [--base <ref>] [--body-file <file>]
+//   node repo/scripts/toolkit-hook-pack.cjs check-issues [--repo <owner/name>] (else GITHUB_REPOSITORY)
 //   node repo/scripts/toolkit-hook-pack.cjs validate
 // `--against <commit>` is the revert proof: it runs rows against the plugin as it was at that commit
 // (by default the rows that commit's corpus does not have) and passes only when every one fails there.
@@ -66,12 +68,11 @@ const ID = /^[A-Z][A-Za-z0-9._-]*$/;
 const PLUGIN_PATHS = Object.freeze(['.claude-plugin', '.codex-plugin', 'repo/scripts', 'repo/contracts', 'skills', 'package.json']);
 const HOOKS_JSON = Object.freeze({ claude: '.claude-plugin/hooks/hooks.json', codex: '.codex-plugin/hooks/hooks.json' });
 const ROOT_VARIABLE = Object.freeze({ claude: '${CLAUDE_PLUGIN_ROOT}', codex: '${PLUGIN_ROOT}' });
-// Each hook keeps its own timeout (60 s when it names none), as the hosts do. A stall-module row
-// waits at most 10 s, the shortest timeout a Toolkit hook names, so every hook that does not load
-// the stalled module still finishes in its own time, and the host would stop the stalled one at its
-// own timeout and decide the same.
+// Each hook keeps its own timeout (60 s when it names none), as the hosts do, on a stall-module row
+// too: a hook that runs a module as its own timed process (the push check) answers within its own
+// timeout, so a shorter wait would stop it before it decides.
 const DEFAULT_TIMEOUT_SECONDS = 60;
-const STALL_TIMEOUT_MS = 10000;
+const hookTimeoutMs = hook => (hook.timeout || DEFAULT_TIMEOUT_SECONDS) * 1000;
 // The pack runs in its own CI job; a few rows at a time keeps each hook near its real speed.
 const DEFAULT_CONCURRENCY = Math.max(1, Math.min(6, Math.floor(os.availableParallelism() / 2)));
 // Built from pieces at run time, so no credential-shaped text sits in the repository.
@@ -279,6 +280,52 @@ function agedKnownBad(rows, now = Date.now()) {
     && now - Date.parse(`${row.added}T00:00:00Z`) > KNOWN_BAD_DAYS * 86400000)
     .map(row => `row ${row.id} has been known-bad since ${row.added} (over ${KNOWN_BAD_DAYS} days; lane: ${row.lane}): fix it, or name the issue that tracks it in "issue"`);
 }
+
+// A named issue keeps a known-bad row past its 30 days only while it is open: once it is closed (the
+// fix landed, or the task was folded or dropped) the row is fixed, or names the issue that tracks it
+// now. One problem per such row, and per row whose issue is a pull request or cannot be read; each
+// issue is read once. `readIssue(number)` returns { state, pullRequest } or throws.
+function closedIssueRows(rows, readIssue) {
+  const answers = new Map();
+  const problems = [];
+  for (const row of rows) {
+    if (row.status !== 'known-bad' || row.issue === undefined) continue;
+    if (!answers.has(row.issue)) {
+      let answer;
+      try { answer = readIssue(row.issue) || {}; } catch (error) { answer = { error: error.message }; }
+      answers.set(row.issue, answer);
+    }
+    const answer = answers.get(row.issue);
+    if (answer.error) problems.push(`row ${row.id} names issue ${row.issue}, which could not be read (${answer.error})`);
+    else if (answer.pullRequest) problems.push(`row ${row.id} names ${row.issue}, which is a pull request, not an issue: name the issue that tracks the row`);
+    else if (answer.state === 'closed') problems.push(`row ${row.id} names issue ${row.issue}, which is closed: fix the row, or name the open issue that tracks it now`);
+    else if (answer.state !== 'open') problems.push(`row ${row.id} names issue ${row.issue}, which could not be read (state ${answer.state})`);
+  }
+  return problems;
+}
+
+// Reads an issue of `repository` through gh (GH_TOKEN in CI): { state, pullRequest }, or throws.
+function githubIssue(number, repository) {
+  const { GitHubTransport } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+  const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
+  const response = new GitHubTransport({ ghPath: resolveExecutable('gh', { cwd: ROOT }), timeoutMs: 30000 }).request('GET', `repos/${repository}/issues/${number}`);
+  if (response.status !== 200) throw new Error(`GitHub answered ${response.status}`);
+  return { state: response.json?.state, pullRequest: Boolean(response.json?.pull_request) };
+}
+
+function checkIssues(options, out = process.stdout, readIssue = githubIssue) {
+  const corpus = loadCorpus();
+  if (corpus.errors.length) { out.write(`Hook pack corpus problems:\n${corpus.errors.map(error => `  ${error}`).join('\n')}\n`); return 1; }
+  const repository = options.repo || process.env.GITHUB_REPOSITORY || '';
+  if (!REPOSITORY.test(repository)) throw new UsageError('--repo is owner/name (or set GITHUB_REPOSITORY).');
+  const named = corpus.rows.filter(row => row.status === 'known-bad' && row.issue !== undefined);
+  if (!named.length) { out.write('Hook pack: no known-bad row names an issue.\n'); return 0; }
+  const problems = closedIssueRows(named, number => readIssue(number, repository));
+  if (!problems.length) { out.write(`Hook pack: every known-bad row that names an issue names an open one (${named.length} row(s)).\n`); return 0; }
+  out.write(`Hook pack known-bad rows whose issue is not open:\n${problems.map(problem => `  ${problem}`).join('\n')}\n`);
+  return 1;
+}
+const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 // The corpus as it was at a commit (no rows when the commit has no pack yet).
 function corpusAt(commit, root = ROOT) {
@@ -1179,9 +1226,7 @@ async function runOnHost(row, host, fixture, roots) {
   const decisions = [];
   const contexts = [];
   for (const hook of hooks) {
-    const own = (hook.timeout || DEFAULT_TIMEOUT_SECONDS) * 1000;
-    const timeout = row.fault?.type === 'stall-module' ? Math.min(own, STALL_TIMEOUT_MS) : own;
-    const result = await startProcess({ file: shell.file, args: shell.args(hostCommand(host, hook, pluginRoot)), input, env, cwd: fixture.work, timeout });
+    const result = await startProcess({ file: shell.file, args: shell.args(hostCommand(host, hook, pluginRoot)), input, env, cwd: fixture.work, timeout: hookTimeoutMs(hook) });
     decisions.push(hookDecision(host, hook, result));
     contexts.push(hookContext(host, event, result));
   }
@@ -1396,11 +1441,11 @@ function checkExpectations(options, out = process.stdout) {
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
-  if (!['run', 'check-expectations', 'validate'].includes(command)) throw new UsageError('Usage: toolkit-hook-pack.cjs run|check-expectations|validate [options]');
+  if (!['run', 'check-expectations', 'check-issues', 'validate'].includes(command)) throw new UsageError('Usage: toolkit-hook-pack.cjs run|check-expectations|check-issues|validate [options]');
   const options = { command };
   const verboseAt = rest.indexOf('--verbose');
   if (verboseAt !== -1) { options.verbose = true; rest.splice(verboseAt, 1); }
-  const valued = { '--suite': 'suite', '--family': 'family', '--rows': 'rows', '--host': 'host', '--against': 'against', '--budget-seconds': 'budgetSeconds', '--concurrency': 'concurrency', '--base': 'base', '--body-file': 'bodyFile' };
+  const valued = { '--suite': 'suite', '--family': 'family', '--rows': 'rows', '--host': 'host', '--against': 'against', '--budget-seconds': 'budgetSeconds', '--concurrency': 'concurrency', '--base': 'base', '--body-file': 'bodyFile', '--repo': 'repo' };
   for (let index = 0; index < rest.length; index += 1) {
     const key = valued[rest[index]];
     if (!key || index + 1 >= rest.length) throw new UsageError(`Unknown or incomplete option ${rest[index]}.`);
@@ -1419,7 +1464,7 @@ function parseArgs(argv) {
   return options;
 }
 
-async function main(argv = process.argv.slice(2), out = process.stdout, { now } = {}) {
+async function main(argv = process.argv.slice(2), out = process.stdout, { now, readIssue } = {}) {
   let options;
   try { options = parseArgs(argv); } catch (error) { out.write(`${error.message}\n`); return 2; }
   if (now !== undefined) options.now = now;
@@ -1430,6 +1475,7 @@ async function main(argv = process.argv.slice(2), out = process.stdout, { now } 
       return corpus.errors.length ? 1 : 0;
     }
     if (options.command === 'check-expectations') return checkExpectations(options, out);
+    if (options.command === 'check-issues') return checkIssues(options, out, readIssue);
     return await run(options, out);
   } catch (error) {
     out.write(`${error instanceof UsageError ? '' : 'The hook pack could not run: '}${error.message}\n`);
@@ -1441,5 +1487,5 @@ if (require.main === module) main().then(code => { process.exitCode = code; });
 
 module.exports = Object.freeze({
   CORPUS_REL, FAULTS, HOSTS, KINDS, KNOWN_BAD_DAYS, SCHEMA,
-  Fixture, agedKnownBad, expectationChanges, selectRows, explainedRows, combineDecisions, hookDecision, hookContext, contextProblems, failureKind, hostCommand, loadCorpus, main, matches, meets, parseArgs, parseCorpusFile, rowErrors, selectHooks,
+  Fixture, agedKnownBad, closedIssueRows, expectationChanges, hookTimeoutMs, selectRows, explainedRows, combineDecisions, hookDecision, hookContext, contextProblems, failureKind, hostCommand, loadCorpus, main, matches, meets, parseArgs, parseCorpusFile, rowErrors, selectHooks,
 });
