@@ -5,10 +5,12 @@ marketing landing pattern, and never a glass or blur-heavy style. Landing-page a
 dashboards and ordinary sites that only mention a tool word keep their old result.
 """
 
+import csv
 import importlib
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 sys.dont_write_bytecode = True
@@ -181,6 +183,111 @@ class Upstream9b553f6Tests(unittest.TestCase):
     def test_plural_internal_tools_always_count(self):
         # "internal tools" names no tool word or noun the head reading counts.
         self.assert_reading(("internal tools for a bakery",), internal=True)
+
+    def test_other_words_after_a_tool_phrase_keep_the_app_shell(self):
+        # A framework, part, screen or version name after the tool phrase is not what the query
+        # names ("admin dashboard sidebar" is a dashboard); plural tool nouns before it count too.
+        self.assert_reading((
+            "admin dashboard sidebar", "admin panel Bootstrap", "admin panel components", "operations dashboard v2",
+            "ERP dashboard Tailwind", "admin dashboard screens", "admin dashboard wireframe screens",
+            "ERP backend tables", "admin dashboards navigation",
+        ), internal=True)
+
+    def test_a_site_word_after_a_tool_phrase_keeps_the_site(self):
+        # A shop, company, blog or review site about admin dashboards is not an internal tool.
+        self.assert_reading((
+            "admin dashboard theme shop", "admin panel software company", "admin panel plugin store",
+            "ERP dashboard vendor reviews", "console panel discussion podcast", "admin panel template marketplace",
+            "admin dashboard theme shops", "ERP dashboard consultancies", "admin panel classes",
+        ), internal=False)
+
+    def test_a_console_with_a_second_tool_word_ends_a_tool_phrase(self):
+        # "admin console" is a tool phrase like "admin dashboard"; a console with no second tool word
+        # before it is still a game console ("game console controller grips").
+        self.assert_reading(("admin console layout grid", "ERP operations KPIs"), internal=True)
+        self.assert_reading(("game console controller grips", "admin console deals shop"), internal=False)
+
+    def test_an_internal_tool_never_keeps_a_page_structure(self):
+        # "navigation" and "scroll" find the "Horizontal Scroll Journey" row, which has no landing word.
+        self.assert_reading(("admin panel for scroll navigation", "ops admin panel navigation"), internal=True)
+
+    def test_platform_and_hub_need_a_tool_word_right_before_them(self):
+        # A course platform or a tournament hub that mentions a tool word stays a site.
+        self.assert_reading(("ERP certification course platform", "ERP careers hub"), internal=False)
+        self.assert_reading(("ERP platform", "ERP hub"), internal=True)
+
+    def test_a_staff_word_alone_does_not_make_an_app_internal(self):
+        # The staff word needs a tool word too: a tips app for drivers is a consumer app.
+        self.assert_reading(("delivery driver tips app",), internal=False)
+
+    def test_suite_and_workspace_are_tool_nouns(self):
+        # Beside a tool word anywhere in the query, like dashboard or module.
+        self.assert_reading(("ERP reporting suite", "admin workspace", "operations planning workspace for managers"), internal=True)
+
+    def test_a_console_away_from_the_tool_noun_needs_a_staff_word(self):
+        # "console" also names a game console: a lookup tool or a gaming app for one is a consumer
+        # product, even with a team word, while a console tool for operators is internal.
+        self.assert_reading((
+            "console warranty lookup tool", "game console price comparison tool", "esports team console gaming app",
+            "cloud gaming console store app",
+        ), internal=False)
+        self.assert_reading((
+            "console log viewer tool for developers", "admin console export tool", "console app for server operators",
+        ), internal=True)
+
+    def test_a_site_word_used_as_the_tools_object_keeps_the_app_shell(self):
+        # A product, job, store or service the tool manages is not what the query names; a site word
+        # names the query only as its last word ("admin dashboard theme shop").
+        self.assert_reading((
+            "admin panel product catalog", "admin panel job queue", "admin dashboard store settings",
+            "operations dashboard service health", "admin console service accounts", "ERP dashboard vendor invoices",
+        ), internal=True)
+        self.assert_reading(("admin panel product", "ERP dashboard vendor", "admin console store"), internal=False)
+
+    def test_a_content_piece_ending_the_query_keeps_the_page(self):
+        # A guide, comparison, sale or freelancer about admin dashboards is not an internal tool; plural,
+        # or followed by other words, the same words are what a tool manages.
+        self.assert_reading((
+            "admin dashboard buying guide", "ERP dashboard comparison", "admin panel theme sale",
+            "admin dashboard freelancer", "ERP dashboard cheat sheet", "admin dashboard UI kit bundle",
+        ), internal=False)
+        self.assert_reading((
+            "admin panel guides", "admin panel article editor", "admin dashboard sales", "ERP dashboard deals pipeline",
+        ), internal=True)
+
+    def test_a_console_right_before_an_app_needs_another_tool_word_or_a_staff_word(self):
+        # A game console app is a consumer app; an admin console app or one for staff is internal.
+        self.assert_reading(("game console app", "console app for gamers", "retro console app download"), internal=False)
+        self.assert_reading((
+            "admin console app", "console app for admins", "ops console app", "support console app for agents",
+        ), internal=True)
+
+    def test_glass_styles_ranked_first_do_not_fill_the_style_shortlist(self):
+        # The style is picked from the top 3 results; if the data ever ranks glass styles first, an
+        # internal tool must still get a non-blur style. No query reaches that order on the current data,
+        # so the style search is wrapped to rank every blur-heavy style first.
+        design_system = self.design_system
+        real_search = design_system.search
+        with open(TOOL_ROOT / "data" / "styles.csv", encoding="utf-8", newline="") as handle:
+            rows = [{key: value for key, value in row.items() if key and value} for row in csv.DictReader(handle)]
+        glass = [row for row in rows if design_system._style_is_blur_heavy(row)]
+        self.assertGreaterEqual(len(glass), 6)
+        glass_names = {row.get("Style Category") for row in glass}
+
+        def glass_first(query, domain=None, max_results=3):
+            if domain != "style":
+                return real_search(query, domain=domain, max_results=max_results)
+            found = real_search(query, domain="style", max_results=1000)
+            rest = [row for row in found["results"] if row.get("Style Category") not in glass_names]
+            return {**found, "results": (glass + rest)[:max_results]}
+
+        with mock.patch.object(design_system, "search", glass_first):
+            result = self.generate("liquid glass frosted glass spatial admin dashboard")
+            shortlist = design_system._search_styles_without_blur("admin dashboard data dense flat minimal", 3)["results"]
+        self.assertEqual(result["pattern"]["name"], APP_SHELL)
+        self.assert_no_blur(result)
+        self.assertEqual(len(shortlist), 3)
+        self.assertFalse(any(map(design_system._style_is_blur_heavy, shortlist)))
 
     def test_blur_heavy_style_check_reads_the_style_row(self):
         heavy = self.design_system._style_is_blur_heavy

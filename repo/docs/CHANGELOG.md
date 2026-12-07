@@ -1,5 +1,14 @@
 # Toolkit Changelog
 
+## 3.255.5
+
+### Fixed
+
+- **Design-system generator: a word after a tool phrase no longer drops the app shell:** "admin dashboard sidebar", "admin panel Bootstrap", "operations dashboard v2", "admin console navigation", "admin panel product catalog" and "admin panel job queue" get the sidebar and data-table layout again, while a site or business word after the phrase, or a shop, product or similar word ending the query, still names a site ("admin dashboard theme shop", "admin panel plugin store").
+- **Design-system generator: guides, comparisons and sales about tools keep their own pattern:** a single content or sale piece ending the query, such as "admin dashboard buying guide", "ERP dashboard comparison" or "admin panel theme sale", is no longer read as an internal tool; plural, or followed by other words, these stay what a tool manages ("admin panel guides", "admin dashboard sales").
+- **Design-system generator: game console tools and apps keep their own pattern:** a console right before an app counts only with another tool word or a staff or workplace word, and away from the tool noun only with a staff or workplace word and never for an app, so "game console app", "console warranty lookup tool" and "esports team console gaming app" are no longer read as internal tools.
+- **Design-system generator: internal tools always get the app shell and a non-glass style:** an internal tool no longer keeps a scroll-journey page structure the search found, and glass and blur styles are dropped before the top style results are taken, so glass styles ranked first cannot decide the style.
+
 ## 3.255.4
 
 ### Fixed
