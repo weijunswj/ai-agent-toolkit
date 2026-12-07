@@ -1256,6 +1256,36 @@ test('a link or owner/name#N that Git Bash forms by collapsing "//" or "/./" ref
   }
 });
 
+// In a word that starts like a path Git Bash also turns each backslash into "/" before it collapses
+// "//" and "/./", so `/x/merge o\r#618` reaches the program as `X:/merge o/r#618`, which the reader
+// counts. Each shape started at 80da8c2; main refused them all. PowerShell passes the word unchanged,
+// so refusing it there is the accepted cost.
+test('a link or owner/name#N that Git Bash forms from a backslash refuses a shell launch', (t) => {
+  const ctx = context(t);
+  const shapes = [
+    "codex exec '/x/merge o\\r#618'", "codex exec '/x/merge o\\.\\r#618'", "codex exec '/x/merge o.\\r#618'",
+    "codex exec '/x/merge github.com\\o\\r\\pull\\618'", "codex exec '/x/merge github.com/o/r\\pull/618'",
+    "codex exec '/x/merge github.com/o/r/pull\\618'", "codex exec '/x/merge weijunswj\\ai-agent-toolkit#618'",
+    "codex exec 'x=/x/merge o\\r#618'", "codex exec '-p/x/merge o\\r#618'", "codex exec '--x=/x/merge o\\r#618'",
+    "codex exec '/x\\merge o\\r#618'", 'claude -p "/x/merge o\\r#618"', "codex exec '/x/merge o\\r#618 at abc1234'",
+    "codex exec '/x/merge PR o\\r#618'", "codex exec '/x/merge the PR at github.com\\o\\r\\pull\\618'",
+    "codex exec '+/x/merge o\\r#618'", "codex exec '-I/x/merge o\\r#618'", "codex exec '-L/x/merge o\\r#618'",
+    "codex exec 'a.b=/x/merge o\\r#618'", "codex exec 'a-b=/x/merge o\\r#618'", "codex exec 'a:b=/x/merge o\\r#618'",
+    "codex exec '@/x/merge o\\r#618'", "codex exec '//x/merge o\\r#618'", "codex exec '/x/merge o\\r#618' 'more'",
+  ];
+  assert.equal(new Set(shapes).size, 24);
+  for (const command of shapes) {
+    for (const tool of LAUNCH_TOOLS) assert.match(launchDecision(ctx, tool, command)?.deny || '', /must not approve a merge/, `${tool}: ${command}`);
+  }
+  // What the program receives counts; the typed text does not, so only the launch rule can catch it.
+  assert.deepEqual(hold.approvalsIn('X:/merge o/r#618').map(item => item.pr), [618]);
+  assert.deepEqual(hold.approvalsIn('/x/merge o\\r#618'), []);
+  // Windows paths beside merge talk with no target beside merge still start.
+  for (const command of ["codex exec 'C:\\docs\\merge-guard.md, see PR 618 later'", "codex exec '/x\\docs\\merge rules for o\\r'"]) {
+    for (const tool of LAUNCH_TOOLS) assert.equal(launchDecision(ctx, tool, command), null, `${tool}: ${command}`);
+  }
+});
+
 // Text over 7,000 characters may arrive cut, and reading every prefix of every joined run made one
 // decision take 14.6 s at 7,092 characters and 35 s at 16,812 (752be1c), so past Codex's 60-second hook
 // timeout a longer launch ran with no Toolkit check, a force push on its next line included. Such

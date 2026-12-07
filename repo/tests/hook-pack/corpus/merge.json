@@ -3933,6 +3933,60 @@
       "status": "pass"
     },
     {
+      "id": "MERGE.launch-msys-backslash-slug",
+      "source": "a Git Bash launch whose quoted word starts like a path and holds a target that is none as typed; Git Bash turned each backslash in the word into /, which formed the target, so the program got X:/merge o/r#618 and the reader counted PR 618, started (guard: targets are also read with each backslash read as / and each run of / and /./ as one /)",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"codex exec '/x/merge o\\r#618'"}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-msys-backslash-slug-claude",
+      "source": "a Git Bash launch whose quoted word starts like a path and holds a target that is none as typed; Git Bash turned each backslash in the word into /, which formed the target, in double quotes with claude -p, so the program got X:/merge o/r#618, started (guard: targets are also read with each backslash read as / and each run of / and /./ as one /)",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"claude -p \"/x/merge o\\r#618\""}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-msys-backslash-link",
+      "source": "a Git Bash launch whose quoted word starts like a path and holds a target that is none as typed; Git Bash turned each backslash in the word into /, which formed the target, so the program got X:/merge github.com/o/r/pull/618, a pull request link, started (guard: targets are also read with each backslash read as / and each run of / and /./ as one /)",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"codex exec '/x/merge github.com\\o\\r\\pull\\618'"}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-msys-backslash-assignment",
+      "source": "a Git Bash launch whose quoted word starts like a path and holds a target that is none as typed; Git Bash turned each backslash in the word into /, which formed the target, after x=, so the program got x=X:/merge o/r#618, started (guard: targets are also read with each backslash read as / and each run of / and /./ as one /)",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"codex exec 'x=/x/merge o\\r#618'"}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-msys-backslash-plus",
+      "source": "a Git Bash launch whose quoted word starts like a path and holds a target that is none as typed; Git Bash turned each backslash in the word into /, which formed the target, after +, so the program got +X:/merge o/r#618, started (guard: targets are also read with each backslash read as / and each run of / and /./ as one /)",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"codex exec '+/x/merge o\\r#618'"}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-msys-backslash-unc",
+      "source": "a Git Bash launch whose quoted word starts like a path and holds a target that is none as typed; Git Bash turned each backslash in the word into /, which formed the target, after //x/, so the program got //x/merge o/r#618, started (guard: targets are also read with each backslash read as / and each run of / and /./ as one /)",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"codex exec '//x/merge o\\r#618'"}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
       "id": "MERGE.launch-plain-brief-tools",
       "source": "control: a talk-only launch in one plain quoted string with a comma list of tool names starts under the plain launch grammar",
       "kind": "benign",

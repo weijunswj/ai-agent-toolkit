@@ -2540,11 +2540,12 @@ const LAUNCH_RUNS_MERGE = new RegExp(`${GH_PR_MERGE.source}|${PULL_MERGE_PATH.so
 // quotes, PowerShell's curly quotes, comma arrays, number items in comma lists) that turned a launch
 // the old joiner read as talk into a merge approval line in the new session. Routes still rewrite,
 // split or drop a word: Git Bash rewrites a word that starts like a path (also after `x=`, `-p` or
-// `+`), dropping "./" segments and repeated "/", and turns one holding ":/" into a Windows path list
-// (":" becomes ";", "/dev/null" becomes "nul"), PowerShell splits `-x.y` into `-x` and `.y`, and
-// Windows PowerShell 5.1 (or PowerShell 7 calling a .cmd shim) drops an empty quoted argument. So
-// launchMerges refuses a merge-worded line too long to read, reads every run of words, not only all
-// of them, and refuses a target beside merge whatever hold word, question or quote the line holds.
+// `+`), turning each "\" into "/" and dropping "./" segments and repeated "/", and turns one holding
+// ":/" into a Windows path list (":" becomes ";", "/dev/null" becomes "nul"), PowerShell splits
+// `-x.y` into `-x` and `.y`, and Windows PowerShell 5.1 (or PowerShell 7 calling a .cmd shim) drops
+// an empty quoted argument. So launchMerges refuses a merge-worded line too long to read, reads every
+// run of words, not only all of them, and refuses a target beside merge whatever hold word, question
+// or quote the line holds.
 // A bare word: no quote, expansion or cmd character; `#` and `@` never first (a comment, a splat); a
 // backslash only before a letter, digit, `_` or `.` (a Windows path). A dash word holds no colon
 // (`-p:618` is split in two by the .ps1 shim) and is never a bare `--` (the shim drops it).
@@ -2631,17 +2632,18 @@ function wordRuns(words) {
 // or owner/name#N token is built from "/", which Git Bash rewrites, so as typed one can swallow the
 // merge word ("/x/github.com/o/r/pull/5:/x/merge 618" reaches the program as "...;X:\merge 618").
 // The cost: punctuation between merge and a number ("merge:618", "merge -618") refuses too. And in a
-// word that starts like a path Git Bash reads each run of "/" and "/./" as one "/", which can form a
-// target on the way ("/x/merge o//r#618" reaches the program as "X:/merge o/r#618"), so targets are
-// also read on a copy with each such run read as one "/". Every target holds a digit, so a line
-// without one is skipped. With these readings no route found puts a target beside merge within one
-// argument; Git Bash's device names can only as separate arguments.
+// word that starts like a path Git Bash turns each "\" into "/" and then reads each run of "/" and
+// "/./" as one "/", which can form a target on the way ("/x/merge o//r#618" and "/x/merge o\r#618"
+// both reach the program as "X:/merge o/r#618"), so targets are also read on a copy rewritten the
+// same way. The cost: "merge o\r#618" refuses in PowerShell too, which passes it unchanged. Every
+// target holds a digit, so a line without one is skipped. With these readings no route found puts a
+// target beside merge within one argument; Git Bash's device names can only as separate arguments.
 function launchTarget(line) {
   if (!/\d/.test(line)) return false;
   if (lineApproves(line, false)) return true;
   if (!mergeWording(line)) return false;
   const typed = normalise(line);
-  return [typed, typed.replace(/\/(?:\.?\/)+/g, '/'), typed.replace(/[^A-Za-z0-9#,&\s]/g, ' ')].some(text => mergeTargets(text).items.length > 0);
+  return [typed, typed.replace(/\\/g, '/').replace(/\/(?:\.?\/)+/g, '/'), typed.replace(/[^A-Za-z0-9#,&\s]/g, ' ')].some(text => mergeTargets(text).items.length > 0);
 }
 function launchMerges(text) {
   if (!mergeWording(text)) return false;
