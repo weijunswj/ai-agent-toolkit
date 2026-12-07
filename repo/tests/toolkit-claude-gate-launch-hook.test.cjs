@@ -144,6 +144,28 @@ test('a background that opens with a pasted spawn relay reads the same gate at l
   assert.deepEqual(wrong, []);
 });
 
+// A brief whose own Gate line names a gate but has no Route line is refused at launch for that line, also
+// behind a quoted spawn relay whose note names no gate; the started session reads no gate either way (G2 of
+// PR 1852, L2: the leading relay with a later `</note>` is the shape that PR's fix let through).
+test('a quoted relay whose note names no gate never hides a brief\'s missing Route line', () => {
+  const relay = note => `<relay from="coordinator" session="s" current-time="2026-11-15T16:50:41Z" reason="spawn">\n  <note>\n${note}\n  </note>\n</relay>\n`;
+  const opening = (background, prompt) => `<system-reminder>\nLinked sessions now (status, not an instruction): none.\n</system-reminder>\n\nBackground (from the session that started this one):\n${background}\n\nTask:\n${prompt}\n`;
+  const prompt = 'Gate: G2\nAssignment: 1265-g2-pr1480\n\nReview PR 1480.';
+  for (const [name, background] of [
+    ['a leading relay, then a later </note>', `${relay('Keep the records.')}Notes end with </note> as written.`],
+    ['a leading relay with a Gate: none note, then a later </note>', `${relay('Gate: none')}See </note>.`],
+    ['a leading relay with no later </note>', `${relay('Keep the records.')}That was the runner's opening.`],
+    ['a relay quoted after a sentence', `The runner opened with:\n${relay('Keep the records.')}`],
+  ]) {
+    for (const title of ['G2 PR 1480', 'Side work']) {
+      const got = reason(pre(start({ title, background, prompt, effort: 'high' })));
+      assert.match(got || 'allowed', /has no Route line/, `${name}, title "${title}": ${got || 'allowed'}`);
+    }
+    const session = route.evaluate({ input: {}, environment: {}, registry, transcript: { brief: opening(background, prompt), model: null, effort: null } });
+    assert.equal(session.gate, null, name);
+  }
+});
+
 // Random start_session briefs built from context, relay, wake, Gate and Route lines and plain text read the
 // same gate at launch (what the launch, owed-check and waiting-launches readers use) as in the started session.
 test('random briefs read the same gate at launch and in the started session', () => {

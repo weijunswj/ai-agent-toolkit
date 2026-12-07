@@ -318,7 +318,11 @@ function parseBrief(text, { opening = true } = {}) {
   const after = text.slice(spawn.end).replace(/^[\s\S]*?<\/relay>/, '');
   const own = briefFields(withoutContexts(`${text.slice(0, spawn.index)}\n${after}`).split(/\r?\n/));
   if (typeof own.gate === 'string' && own.gate !== 'none' && own.route !== null) return { ...out, ...own };
-  return { ...out, ...briefFields(spawn.note.split(/\r?\n/)), relay: true };
+  const quoted = briefFields(spawn.note.split(/\r?\n/));
+  // A brief whose own Gate line names a gate but has no Route line keeps it when the quoted note declares
+  // no gate: no gate either way, and the launch check still asks for the Route line.
+  if (typeof own.gate === 'string' && own.gate !== 'none' && !declaredGate({ ...quoted, relay: true })) return { ...out, ...own };
+  return { ...out, ...quoted, relay: true };
 }
 
 // The brief's fields from its lines, each from the first such line, except Gate: the first Gate line
