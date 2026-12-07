@@ -1,4 +1,4 @@
-# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED programme-sweep toolkit=5bc9d7ef8d35841f2cd5cba6ba5ffdb35dbdb8f5 sha256=016476dddbed layout=1
+# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED programme-sweep toolkit=5bc9d7ef8d35841f2cd5cba6ba5ffdb35dbdb8f5 sha256=3cabf9ab120e layout=1
 # A copy of the Toolkit's own workflow, rendered at the Toolkit commit above. It runs Toolkit main, or the commit this repository's TOOLKIT_REF variable pins. Do not edit it here: refresh the repository rules to update it.
 # Toolkit Programme Sweep: the programme refresh, run on GitHub instead of a computer.
 #
@@ -7,7 +7,9 @@
 # repository: it reads what changed on GitHub, saves the programme state and redraws the parent and
 # task pages. The gate runs hourly and on issue, comment and pull request activity with only the
 # built-in token, and starts this workflow on main only when there is work, so a quiet hour costs
-# seconds.
+# seconds. A controller's own write already shows on its task page and programme row as it is
+# made; once a night this workflow also runs on its own schedule as the drift audit, a full pass
+# that reads every task again and redraws any page those writes left behind.
 # It runs the Toolkit's `programme.cjs refresh` (from this run's commit in the Toolkit; a governed
 # repository's copy checks out Toolkit main, or the commit its TOOLKIT_REF variable pins) under the
 # governance GitHub App:
@@ -52,6 +54,9 @@ name: Toolkit Programme Sweep
 on:
   push:
     branches: [main]
+  # The nightly drift audit (refresh --full), on the default branch.
+  schedule:
+    - cron: '23 19 * * *'
   workflow_dispatch:
     inputs:
       footer_since:
