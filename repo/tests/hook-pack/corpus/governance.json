@@ -9452,6 +9452,65 @@
       },
       "expect": {"decision": "allow", "context_excludes": ["Toolkit: this repository has no GitHub governance decision yet, so it counts as off."]},
       "status": "pass"
+    },
+    {
+      "id": "GOV.keep-this-compact-controller",
+      "source": "task 1698 S1: a compacted controller chat lost its lane, owner-step and held-merge lists from context (one compaction kept 5 of 28 issue and PR numbers); the session start after a compaction re-adds them from this computer's records",
+      "kind": "state",
+      "hosts": ["claude"],
+      "event": "SessionStart",
+      "payload": {"source":"compact"},
+      "fixture": {"repo":{"governance":"enabled"},"attention_owner_steps":[{"issue":1701,"kind":"decision"},{"issue":1702,"kind":"uat","pr":1852,"needs":"3.257.0"}]},
+      "expect": {"decision":"allow","context_contains":["Toolkit governance: ENABLED for this repository.","Kept through compaction (Toolkit, from this computer's records as of ","- Waiting on the owner: #1701 decision, #1702 UAT (PR #1852, needs 3.257.0)."]},
+      "note": "Claude Code only: Codex's session start adds the block in its own slice of the task.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.keep-this-startup-none",
+      "source": "task 1698 S1: only a session start after a compaction re-adds the kept facts; a fresh start reads its state live",
+      "kind": "benign",
+      "hosts": ["claude"],
+      "event": "SessionStart",
+      "payload": {"source":"startup"},
+      "fixture": {"repo":{"governance":"enabled"},"attention_owner_steps":[{"issue":1701,"kind":"decision"}]},
+      "expect": {"decision":"allow","context_contains":["Toolkit governance: ENABLED for this repository."],"context_excludes":["Kept through compaction","Waiting on the owner"]},
+      "note": "Claude Code only: Codex's session start adds the block in its own slice of the task.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.keep-this-compact-gate",
+      "source": "task 1698 S1: a compacted gate chat keeps its own job (gate, task, assignment) from its gate-session record, and never the controller's lists",
+      "kind": "state",
+      "hosts": ["claude"],
+      "event": "SessionStart",
+      "payload": {"source":"compact"},
+      "fixture": {"repo":{"governance":"enabled"},"attention_owner_steps":[{"issue":1701,"kind":"decision"}],"gate_records":[{"issue":1698,"assignment":"g1-1698-s1","session":"local_00000000-0000-4000-8000-000000000001"}],"desktop_self":{"spawnedFrom":{"sessionId":"local_00000000-0000-4000-8000-0000000000ff","title":"Fixture controller"}}},
+      "expect": {"decision":"allow","context_contains":["Kept through compaction (Toolkit, from this computer's records as of ","- This chat: G1 on #1698 (assignment g1-1698-s1)","handover --issue 1698"],"context_excludes":["Waiting on the owner"]},
+      "note": "Claude Code only: Codex's session start adds the block in its own slice of the task.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.keep-this-compact-disabled",
+      "source": "task 1698 S1: a repository with GitHub governance off gets nothing more after a compaction",
+      "kind": "benign",
+      "hosts": ["claude"],
+      "event": "SessionStart",
+      "payload": {"source":"compact"},
+      "fixture": {"repo":{"governance":"disabled"}},
+      "expect": {"decision":"allow","context_excludes":["Kept through compaction","Toolkit could not read this computer's records"]},
+      "note": "Claude Code only: Codex's session start adds the block in its own slice of the task.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.keep-this-compact-plain",
+      "source": "task 1698 S1: a plain folder gets nothing more after a compaction",
+      "kind": "benign",
+      "hosts": ["claude"],
+      "event": "SessionStart",
+      "payload": {"source":"compact"},
+      "expect": {"decision":"allow","context_excludes":["Kept through compaction","Toolkit could not read this computer's records"]},
+      "note": "Claude Code only: Codex's session start adds the block in its own slice of the task.",
+      "status": "pass"
     }
   ]
 }

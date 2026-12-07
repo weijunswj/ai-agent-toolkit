@@ -33,7 +33,7 @@
       "script": "repo/scripts/toolkit-governance-hook.cjs",
       "rules": ["merge-hold", "push-floor", "issue-closure", "owner-only", "gate-routes"],
       "events": {
-        "SessionStart": "Session start: this chat needs governance on or off, the governed rules and (in the desktop app) how to ask the owner before its first step, and again after compaction erases them.",
+        "SessionStart": "Session start: this chat needs governance on or off, the governed rules and (in the desktop app) how to ask the owner before its first step, and again after compaction erases them, with the facts this computer's records keep for the chat (its gate job, or the controller's lanes, owner steps and held merges).",
         "UserPromptSubmit": "Turn start: only the owner's own message carries a merge approval, a governance answer or a typed command, and only a turn it opens can start the session starts the app refused earlier, so they are listed then, before any other tool call.",
         "PreToolUse": "Before the tool runs: a merge, push, closure, owner-only answer, user-state edit or off-route gate write is refused before it happens.",
         "PostToolUse": "Right after AskUserQuestion returns: the owner's tap on a Toolkit card is recorded from that card's own answer."
@@ -132,6 +132,7 @@
     { "kind": "library", "reason": "Toolkit plumbing: version, paths, user state, update markers, managed blocks, and permission blocks.", "paths": ["repo/scripts/toolkit-version.cjs", "repo/scripts/toolkit-user-state.cjs", "repo/scripts/toolkit-update-marker.cjs", "repo/scripts/toolkit-governance-unavailable.cjs","repo/scripts/toolkit-managed-block.cjs", "repo/scripts/agent-host-markers.cjs", "repo/scripts/toolkit-permissions.cjs", "skills/secure-ci-cd/scripts/plain-text-check.cjs"] },
     { "kind": "library", "reason": "Reads a session transcript's first lines; its Claude Code reading moves to the Claude dialect in #1474 S2 (the vocabulary check cannot see a transcript format).", "path": "repo/scripts/toolkit-transcript-head.cjs" },
     { "kind": "library", "reason": "The daily slow-CI record and its line, the same for every harness; each hook decides where the line goes.", "path": "repo/scripts/toolkit-slow-ci.cjs" },
+    { "kind": "library", "reason": "The facts a chat keeps through compaction, read from this computer's records, the same for every harness; each host's session start decides when to add them.", "path": "repo/scripts/toolkit-keep-this.cjs" },
     { "kind": "library", "reason": "Finds and starts the Claude CLI for setup and review runs; no hook decision reads it.", "path": "repo/scripts/claude-process-launch.cjs" },
     { "kind": "library", "reason": "Installers of the vendored plain-text and personal-data checks, read to compare a governed copy with its source.", "paths": ["skills/secure-ci-cd/scripts/install-plain-text-check.cjs", "skills/secure-ci-cd/scripts/install-personal-data-guard.cjs", "skills/secure-ci-cd/scripts/personal-data-guard.cjs"] }
   ],
