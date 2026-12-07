@@ -898,6 +898,12 @@ test('release UAT: changed source SHA or artefact after UAT holds', async (t) =>
   }
 });
 
+test('release UAT: a rollback to the last live revision needs no UAT and reads that revision back', () => {
+  const result = run(livePlan({ action: 'rollback', revision: { ...REVISION, last_live: true }, release_uat: undefined }));
+  assert.equal(result.verdict, 'ALLOW', JSON.stringify(result.reasons));
+  assert.ok(result.required_read_back.some((line) => line.includes(SOURCE) && /running/.test(line)), JSON.stringify(result.required_read_back));
+});
+
 test('release UAT: a rebuild from the same source SHA allows with a notice', () => {
   const rebuild = { source_sha: SOURCE, artefact: null, rebuilds_from_source: true };
   const result = run(livePlan({ revision: rebuild }));

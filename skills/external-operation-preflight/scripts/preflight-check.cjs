@@ -550,9 +550,12 @@ function checkReleaseUat(plan, reasons, notices, result, now) {
   const rollback = requested.some((request) => request.action === 'rollback');
   const lastLive = isObject(revision) && revision.last_live === true;
   const newRevision = coupled || revisionVerb || (revision !== undefined && !lastLive) || (rollback && !lastLive);
-  if (!newRevision) return;
-
   const readBack = (rev) => `after the action: read back the running revision from the provider; it must be ${revisionText(rev)}`;
+  if (!newRevision) {
+    if (lastLive) result.required_read_back.push(readBack(revision));
+    return;
+  }
+
   if (op.uat_waiver !== undefined) {
     const waiver = op.uat_waiver;
     const missing = [];
