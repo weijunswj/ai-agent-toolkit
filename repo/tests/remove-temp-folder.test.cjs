@@ -107,15 +107,20 @@ test('a check run before each retry can stop the retries, and is not run before 
 // template at any depth, the code in a template's `${}` or a regex literal (a glob such as '/**', a
 // URL, /^refs\/heads\//) is not taken for a comment, and a quote or backtick inside a regex starts
 // nothing. A `/` starts a regex where a value may start: at the start, after an operator, an opening
-// bracket, a `}` or a keyword such as return; after a name (`of`, and a keyword-spelled one after `.`
-// or `#` such as `res.delete` or `this.#in`, included), a number, `)`, `]`, a string or a regex it is
-// a division. A line comment also ends at U+2028 or U+2029, and `<!--`, or `-->` first on a line,
-// starts one, as in a script.
-// Known gap: a regex right after `)` (`if (x) /a/.test(y)`) or right after for-of's `of` (a regex
-// cannot be iterated), or a division right after `}`, a postfix `++` or `--`, or `await` or `yield`
-// used as a plain name, is read the other way, so a `//` or `/*` in it can still hide the rest of that
-// line, or a backtick in it the comments after it. No script has one today.
-const KEYWORDS_BEFORE_A_VALUE = new Set(['return', 'typeof', 'instanceof', 'case', 'do', 'else', 'in', 'void', 'new', 'delete', 'throw', 'yield', 'await']);
+// bracket, a `}`, a keyword such as return, or a for-of's own `of`; after a name (`of` used as a plain
+// name, and a keyword-spelled one after `.` or `#` such as `res.delete` or `this.#in`, included), a
+// number, `)`, `]`, a string or a regex it is a division. A line comment also ends at U+2028 or
+// U+2029, and `<!--`, or `-->` first on a line, starts one, as in a script.
+// Known gap: a regex right after `)` (`if (x) /a/.test(y)`), or a division right after `}`, a postfix
+// `++` or `--`, or `await` or `yield` used as a plain name, is read the other way, so a `//` in it can
+// hide the rest of that line, a `/*` everything up to the next `*/`, and a backtick the comments after
+// it, or code after a later template holding `//`. No script has one today.
+// `of` is a keyword only as a for-of's own: at the top level of a `for (` or `for await (` head,
+// right after its binding (a name, `]` or `}`), as in `for (const p of /,/[Symbol.split](s))`.
+// Anywhere else it is a plain name. FOR_OF stands for that keyword; no name can be spelled so.
+const FOR_OF = 'for-of';
+const KEYWORDS_BEFORE_A_VALUE = new Set(['return', 'typeof', 'instanceof', 'case', 'do', 'else', 'in', 'void', 'new', 'delete', 'throw', 'yield', 'await', FOR_OF]);
+const DECLARATIONS = new Set(['const', 'let', 'var']);
 const NAME_CHAR = /[\p{ID_Continue}$]/u;
 const LINE_ENDS = new Set(['\n', '\r', String.fromCodePoint(0x2028), String.fromCodePoint(0x2029)]);
 function codeOnly(source) {
@@ -137,6 +142,8 @@ function codeOnly(source) {
   let last = ''; // the last code token: '' at the start, a name, a punctuator, or 'value' after a string, template or regex
   let newLine = true; // a line break since the last code token, so `-->` here starts a comment
   const open = []; // one entry per open template ('template') or `${}` (the depth of `{` inside it)
+  const brackets = []; // one entry per open `(`, `[` or `{` in code: 'for' for a for head still before its `of`
+  const bindingEnds = () => last === 'value' || last === ']' || last === '}' || (NAME_CHAR.test(last[0]) && !KEYWORDS_BEFORE_A_VALUE.has(last) && !DECLARATIONS.has(last));
   for (let at = 0; at < source.length;) {
     const c = source[at];
     const inside = open[open.length - 1];
@@ -170,12 +177,16 @@ function codeOnly(source) {
       end = at;
       while (end < source.length && NAME_CHAR.test(source[end])) end += 1;
       const name = source.slice(at, end);
-      last = last === '.' || last === '#' ? 'value' : name; // a property or private name is a value, even one spelled like a keyword
+      if (last === '.' || last === '#') last = 'value'; // a property or private name is a value, even one spelled like a keyword
+      else if (name === 'of' && brackets[brackets.length - 1] === 'for' && bindingEnds()) { brackets[brackets.length - 1] = null; last = FOR_OF; }
+      else if (!(name === 'await' && last === 'for')) last = name; // `for await (` opens a for head too
       out += name; at = end;
       continue;
     }
     if (typeof inside === 'number' && c === '{') open[open.length - 1] += 1;
     if (typeof inside === 'number' && c === '}') { if (inside === 0) { open.pop(); out += c; at += 1; continue; } open[open.length - 1] -= 1; }
+    if (c === '(' || c === '[' || c === '{') brackets.push(c === '(' && last === 'for' ? 'for' : null);
+    else if (c === ')' || c === ']' || c === '}') brackets.pop();
     last = c;
     out += c; at += 1;
   }
@@ -214,6 +225,11 @@ test('the maxRetries check finds every form of the option and skips comments', (
     ['a division after a property named like a keyword', "const q = res.delete / 2; const s = '/'; const t = '//'; fs.rmSync(dir, { recursive: true, maxRetries: 5 });"],
     ['a division after a private name spelled like a keyword', "const q = this.#delete / 2; const s = '/'; const t = '//'; fs.rmSync(dir, { recursive: true, maxRetries: 5 });"],
     ['a division after of used as a plain name', "const q = n / of / 2; const s = '/'; const t = '//'; fs.rmSync(dir, { recursive: true, maxRetries: 5 });"],
+    ["a regex holding a backtick right after for-of's of, then a URL template", "for (const p of /`/[Symbol.split]('x')) use(p);\nconst u = `https://h`; fs.rmSync(d, { maxRetries: 5 });"],
+    ["a regex holding /* right after for-of's of, then the next line", "for (const p of /a\\/*b/[Symbol.split]('x')) use(p);\nfs.rmSync(d, { maxRetries: 5 });\n/* end */"],
+    ["the same after a destructured binding and in for await", "async function f(s) { for await (const [a] of /`/g[Symbol.matchAll](s)) use(a); }\nconst u = `https://h`; fs.rmSync(d, { maxRetries: 5 });"],
+    ['a division after of named in a for-of head and used in its body', "for (const of of list) { const q = of / 2; const s = '/'; const t = '//'; fs.rmSync(dir, { maxRetries: 5 }); }"],
+    ['a division after of used as a name inside a for head', "for (let i = of / 2; i < 3; i++) { const s = '/'; const t = '//'; fs.rmSync(dir, { maxRetries: 5 }); }"],
     ['a line comment ended by U+2028', `// note${String.fromCodePoint(0x2028)}fs.rmSync(dir, { maxRetries: 5 });`],
     ['a line comment ended by U+2029', `const a = 1; // note${String.fromCodePoint(0x2029)}fs.rmSync(dir, { maxRetries: 5 });`],
     ['a --> inside a line is code', 'while (i-->0) fs.rmSync(dir, { maxRetries: 5 });'],
@@ -230,6 +246,8 @@ test('the maxRetries check finds every form of the option and skips comments', (
     ['a comment after a division by a property named like a keyword', 'const q = range.in / 2; // a /`b\nconst x = 1; // maxRetries: 5\nconst y = `z`;'],
     ['a comment after a division by a private name spelled like a keyword', 'const q = this.#in / 2; // a /`b\nconst x = 1; // maxRetries: 5\nconst y = `z`;'],
     ['a comment after a division by of used as a plain name', 'const q = n / of / 2; // a /`b\nconst x = 1; // maxRetries: 5\nconst y = `z`;'],
+    ["a comment after a regex holding a backtick right after for-of's of", "for (const p of /`/[Symbol.split]('x')) use(p);\n// maxRetries: 5\nconst u = `y`;"],
+    ['a comment after a division by of named in a for-in head', 'for (const of in o) { const q = of / 2; } // a /`b\nconst x = 1; // maxRetries: 5\nconst y = `z`;'],
     ['an HTML-like open comment', 'removeHeld(dir); <!-- maxRetries: 5\nconst y = 1;'],
     ['an HTML-like close comment first on a line', 'removeHeld(dir);\n--> maxRetries: 5\nconst y = 1;'],
     ['an HTML-like close comment after a block comment', 'removeHeld(dir); /* a\n */ --> maxRetries: 5'],

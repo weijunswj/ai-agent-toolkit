@@ -119,6 +119,18 @@ test('a held scrap that something else removes while cleanup waits is reported g
   assert.equal(said.out, 'cleaned: nothing (evidence store read back)\n', 'not listed as kept or failed');
 });
 
+test('a held scrap that something else removes with the whole scratch root while cleanup waits is reported gone, not kept', t => {
+  const w = world(t);
+  const folder = path.join(w.main, '.tmp', 'run-taken');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, 'a.txt'), 'x');
+  const held = heldOnce(folder, () => fs.rmSync(path.join(w.main, '.tmp'), { recursive: true }));
+  const said = w.cli(['apply', '--path', folder, '--store', w.storeDir], { fs: held.files, heldWaitMs: 2000 });
+  assert.equal(held.tries(), 1, 'no retry once it is gone');
+  assert.equal(said.code, 0, said.err);
+  assert.equal(said.out, 'cleaned: nothing (evidence store read back)\n', 'not listed as kept or failed');
+});
+
 test('a held scrap that something else removes with a folder above it while cleanup waits is reported gone, not kept', t => {
   const w = world(t);
   const outer = path.join(w.main, '.tmp', 'outer');

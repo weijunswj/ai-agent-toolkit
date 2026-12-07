@@ -161,6 +161,20 @@ test('after the plan, a scrap taken with its folder is gone, one that grew is co
     .plan({ paths: [path.join(w.main, '.tmp', 'gone-folder', 'scrap.txt'), behindLink], branches: ['merged'] });
   assert.deepEqual(planned.items.map(item => [item.action, item.reason]), [['gone', 'already gone'], ['refuse', 'part of its path is a link; Toolkit never deletes through a link']]);
   assert.deepEqual([planned.branches[0].action, planned.branches[0].reason], ['keep', 'it could not be read (git show-ref failed)']);
+  // A scratch root that is missing itself (no user-state folder yet) takes the path with it too.
+  const stateScrap = path.join(w.home, '.ai-agent-toolkit', 'user-state', 'tmp', 'scrap.txt');
+  assert.deepEqual(w.cleaner().plan({ paths: [stateScrap] }).items.map(item => [item.action, item.reason]), [['gone', 'already gone']]);
+  // Only a missing folder is gone: one whose entry cannot be read (EPERM) may still be there. And
+  // only show-ref's exit 1 is gone: one that could not run at all (a time-out) keeps the branch.
+  const denied = path.join(w.main, '.tmp', 'denied'); fs.mkdirSync(denied);
+  const fail = target => { throw Object.assign(new Error(`EPERM: operation not permitted, lstat '${target}'`), { code: 'EPERM' }); };
+  const deny = (call, target, rest) => (path.resolve(target) === denied ? fail(target) : call(target, ...rest));
+  const realpathSync = Object.assign((target, ...rest) => deny(fs.realpathSync, target, rest), { native: (target, ...rest) => deny(fs.realpathSync.native, target, rest) });
+  const files = new Proxy(fs, { get: (target, key) => (key === 'realpathSync' ? realpathSync : key === 'lstatSync' ? (item, ...rest) => deny(target.lstatSync, item, rest) : target[key]) });
+  const timedOut = (cmd, args, options) => (args.includes('show-ref') ? { status: null, error: new Error('spawnSync git ETIMEDOUT'), stdout: '', stderr: '' } : w.run(cmd, args, options));
+  const unread = w.cleaner({ fs: files, run: timedOut }).plan({ paths: [path.join(denied, 'scrap.txt')], branches: ['merged'] });
+  assert.deepEqual(unread.items.map(item => [item.action, item.reason]), [['refuse', 'its folder could not be resolved']]);
+  assert.deepEqual([unread.branches[0].action, unread.branches[0].reason], ['keep', 'it could not be read (git show-ref failed)']);
 });
 
 test('a local branch goes only when it is fully in the default branch on the remote', t => {

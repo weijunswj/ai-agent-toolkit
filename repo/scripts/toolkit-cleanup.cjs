@@ -134,10 +134,11 @@ class ScratchCleaner {
     }
     const realRoot = this.#real(root.dir);
     const realParent = this.#real(path.dirname(target));
-    if (realRoot && !realParent) {
-      // A folder above the scrap that is missing took the scrap with it: gone, unless a link in its
-      // path is why it cannot be resolved.
-      for (let dir = path.dirname(target); within(root.dir, dir, { strict: true }); dir = path.dirname(dir)) {
+    if (!realParent) {
+      // A folder above the scrap that is missing, the scratch root included, took the scrap with it:
+      // gone, unless a link in its path is why it cannot be resolved. The root's own entry is checked
+      // here only when it cannot be resolved; a root that is a link is refused above.
+      for (let dir = path.dirname(target); within(root.dir, dir, { strict: Boolean(realRoot) }); dir = path.dirname(dir)) {
         if (this.#lstat(dir)?.isSymbolicLink()) return { refuse: 'part of its path is a link; Toolkit never deletes through a link' };
       }
       try { this.#fs.lstatSync(path.dirname(target)); } catch (error) { if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return { gone: true }; }
