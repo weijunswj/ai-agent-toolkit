@@ -187,7 +187,9 @@ function runRefresh({ root, env, budgetMs, toolkitRoot = TOOLKIT_ROOT, spawn = s
   let result;
   try {
     const budget = Number.isSafeInteger(budgetMs) && budgetMs > 0 ? ['--budget-ms', String(budgetMs)] : [];
-    result = spawn(process.execPath, [path.join(toolkitRoot, 'skills', 'github-program-reconciler', 'scripts', 'programme.cjs'), 'refresh', '--scheduled', '--json', ...budget],
+    // The nightly scheduled run is the drift audit: it reads every task again (refresh --full).
+    const full = env.GITHUB_EVENT_NAME === 'schedule' ? ['--full'] : [];
+    result = spawn(process.execPath, [path.join(toolkitRoot, 'skills', 'github-program-reconciler', 'scripts', 'programme.cjs'), 'refresh', '--scheduled', '--json', ...full, ...budget],
       { cwd: root, env: child, encoding: 'utf8', windowsHide: true, timeout: budget.length ? budgetMs + KILL_SLACK_MS : RUN_TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES, shell: false });
   } catch { return { code: 'EXEC_FAILED', report: null, status: 1 }; }
   if (!result || result.error) return { code: 'EXEC_FAILED', report: null, status: 1 };
