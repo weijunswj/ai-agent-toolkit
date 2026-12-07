@@ -275,7 +275,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now()) {
     const start = /(?:^|__)start_session$/.test(name);
     // The brief as the started session reads it.
     const brief = start ? [input.context === 'fork' ? null : input.background, input.prompt].filter(text => typeof text === 'string').join('\n\n') : '';
-    const gate = start ? declaredGate(parseBrief(brief)) : null;
+    const gate = start ? declaredGate(parseBrief(brief, { opening: false })) : null;
     if (start) {
       // Every start of this chat's own, refused or not, for the waiting launches (#1430 S4).
       out.starts.calls.push(call);
@@ -296,7 +296,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now()) {
       const started = /\(session_id: (local_[0-9a-f-]{36})(?:, name: ([^)\n]+))?/.exec(results.get(call.id) || '');
       if (!gate || !started) continue;
       out.controller = true;
-      if (CLAUDE_SESSION.test(started[1])) out.launches.push({ session: started[1], gate, title: oneLine(input.title), names: [started[1], started[2], input.title].filter(Boolean), held: heldBrief(brief), age, assignment: parseBrief(brief).assignment });
+      if (CLAUDE_SESSION.test(started[1])) out.launches.push({ session: started[1], gate, title: oneLine(input.title), names: [started[1], started[2], input.title].filter(Boolean), held: heldBrief(brief), age, assignment: parseBrief(brief, { opening: false }).assignment });
     } else if (/(?:^|__)(?:SendMessage|send_message)$/.test(name)) {
       if (/^\s*\{"success":\s*false/.test(results.get(call.id) || '')) continue;
       const target = messageTarget(name, input);
