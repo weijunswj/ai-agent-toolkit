@@ -396,7 +396,10 @@ test('the nightly scheduled sweep is the drift audit: refresh --scheduled --full
   assert.ok(argsFor({ GITHUB_EVENT_NAME: 'schedule' }).includes('--full'), 'the nightly run reads every task');
   for (const event of ['push', 'workflow_dispatch', undefined]) assert.ok(!argsFor({ GITHUB_EVENT_NAME: event }).includes('--full'), String(event));
   const template = fs.readFileSync(path.join(__dirname, '../../skills/github-program-reconciler/templates/toolkit-programme-sweep.yml'), 'utf8');
-  assert.match(template, /^on:\n(?: .*\n)*? {2}schedule:\n {4}- cron: '\d+ \d+ \* \* \*'\n/m, 'once a day');
+  assert.match(template, /^on:\r?\n(?: .*\r?\n)*? {2}schedule:\r?\n {4}- cron: '\d+ \d+ \* \* \*'\r?\n/m, 'once a day');
+  // A scheduled run's payload may name no repository, so the default-branch check falls back to the
+  // run's own branch for that event only; without it every nightly run would skip as off the default branch.
+  assert.match(template, /DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \|\| \(github\.event_name == 'schedule' && github\.ref_name\) \|\| '' \}\}/);
   assert.equal(cli.parseArgs(['refresh', '--scheduled', '--full']).full, true);
   assert.throws(() => cli.parseArgs(['refresh', '--full']), /--full goes with refresh --scheduled/);
 });

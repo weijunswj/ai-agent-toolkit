@@ -25,10 +25,11 @@ const step = name => {
   return text.slice(at, end === Infinity ? undefined : end);
 };
 
-test('workflow: after each push to main and by hand only (the gate and the follow-up start it by hand), read-only built-in token, no saved credentials, one run at a time, stopped at 58 minutes', () => {
+test('workflow: after each push to main, once a night as the drift audit, and by hand (the gate and the follow-up start it by hand), read-only built-in token, no saved credentials, one run at a time, stopped at 58 minutes', () => {
   const text = workflow();
-  assert.match(text, /^on:\r?\n  push:\r?\n    branches: \[main\]\r?\n  workflow_dispatch:\s*$/m);
-  assert.doesNotMatch(text, /^\s+(schedule|issues|issue_comment):/m, 'the gate holds the hourly start and the activity triggers');
+  assert.match(text, /^on:\r?\n  push:\r?\n    branches: \[main\]\r?\n(?:  #[^\n]*\r?\n)?  schedule:\r?\n    - cron: '\d{1,2} \d{1,2} \* \* \*'\r?\n  workflow_dispatch:\s*$/m, 'push, one daily start (the nightly audit) and by hand');
+  assert.equal((text.match(/- cron:/g) || []).length, 1, 'one nightly start; the gate holds the hourly start');
+  assert.doesNotMatch(text, /^\s+(issues|issue_comment):/m, 'the gate holds the activity triggers');
   assert.doesNotMatch(text, /^\s+(pull_request|pull_request_target|workflow_run|repository_dispatch):/m, 'never started by pull requests, forks or other workflows');
   assert.equal((text.match(/^\s+push:/gm) || []).length, 1, 'one push trigger');
   assert.doesNotMatch(text, /tags:|branches-ignore:|'\*\*'/, 'pushes to main only');
