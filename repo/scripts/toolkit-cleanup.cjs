@@ -116,7 +116,7 @@ class ScratchCleaner {
     ];
   }
 
-  // The scratch root a path belongs to, by text and then with links resolved. { root } or { refuse }.
+  // The scratch root a path belongs to, by text and then with links resolved. { root }, { gone } or { refuse }.
   #rootOf(target, roots) {
     const root = roots.find(candidate => within(candidate.dir, target, { strict: true }));
     if (!root) return { refuse: 'it is outside every scratch root' };
@@ -134,6 +134,15 @@ class ScratchCleaner {
     }
     const realRoot = this.#real(root.dir);
     const realParent = this.#real(path.dirname(target));
+    if (!realParent) {
+      // A folder above the scrap that is missing, the scratch root included, took the scrap with it:
+      // gone, unless a link in its path is why it cannot be resolved. The root's own entry is checked
+      // here only when it cannot be resolved; a root that is a link is refused above.
+      for (let dir = path.dirname(target); within(root.dir, dir, { strict: Boolean(realRoot) }); dir = path.dirname(dir)) {
+        if (this.#lstat(dir)?.isSymbolicLink()) return { refuse: 'part of its path is a link; Toolkit never deletes through a link' };
+      }
+      try { this.#fs.lstatSync(path.dirname(target)); } catch (error) { if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return { gone: true }; }
+    }
     if (!realRoot || !realParent) return { refuse: 'its folder could not be resolved' };
     // The target's own name is resolved too (a short name is not its real name), unless it is a
     // link, which is judged as a link later and never followed.
@@ -261,6 +270,7 @@ class ScratchCleaner {
     const target = path.resolve(input);
     const item = { path: target, action: 'keep', kind: 'file', reason: null, files: 0 };
     const placed = this.#rootOf(target, roots);
+    if (placed.gone) return { ...item, action: 'gone', reason: 'already gone' };
     if (placed.refuse) return { ...item, action: 'refuse', reason: placed.refuse };
     // Only a missing path is gone; one whose entry cannot be read may still be there, so it is kept.
     let stat;
@@ -350,7 +360,9 @@ class ScratchCleaner {
     const item = { branch: name, action: 'keep', kind: 'branch', reason: null };
     if (!BRANCH.test(name) || name.includes('..')) return { ...item, action: 'refuse', reason: 'that is not a plain branch name' };
     if (!main) return { ...item, action: 'refuse', reason: 'this folder is not inside a repository' };
-    if (!this.#git(main, ['show-ref', '--verify', '--quiet', `refs/heads/${name}`]).ok) return { ...item, action: 'gone', reason: 'already gone' };
+    // Only exit 1 (no such ref) is gone; any other failure may leave the branch there, so it is kept.
+    const ref = this.#git(main, ['show-ref', '--verify', '--quiet', `refs/heads/${name}`]);
+    if (!ref.ok) return ref.status === 1 ? { ...item, action: 'gone', reason: 'already gone' } : { ...item, reason: 'it could not be read (git show-ref failed)' };
     const head = this.#git(main, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']);
     const base = head.ok ? head.out.trim() : null;
     if (!base) return { ...item, reason: 'the default branch on the remote is not known here (run git remote set-head origin --auto)' };
@@ -424,6 +436,8 @@ class ScratchCleaner {
       const fresh = this.classify(item.path, context);
       if (fresh.action === 'gone') { Object.assign(item, { action: 'gone', reason: fresh.reason }); continue; }
       if (fresh.action !== 'remove' || fresh.kind !== item.kind) { Object.assign(item, { action: 'keep', reason: fresh.reason || 'it changed while cleanup ran' }); continue; }
+      // Counted as the pre-delete check found it, which is what is removed.
+      item.files = fresh.files;
       const before = item.kind === 'worktree' ? null : this.#contents(item.path);
       try {
         if (item.kind === 'worktree') {
