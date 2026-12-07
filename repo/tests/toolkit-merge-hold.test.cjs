@@ -890,12 +890,12 @@ test('a launch that only mentions branch upkeep passes; one that would approve o
     'codex exec "resolve the merge conflicts, then gh pr merge 5 --merge"',
   ];
   for (const command of guarded) assert.match(decide(ctx, bash(ctx.repo, command))?.deny || '', /must not approve a merge/, command);
-  // Merge wording the reader counts as no approval starts (#1525 row; was refused before): no pull
-  // request, or a hold word ("then", "main") that holds the line in the new session too.
-  for (const prompt of ['approve the merge', 'merge the pull request', 'git merge origin/main then merge 618']) {
-    assert.deepEqual(hold.approvalsIn(prompt), [], prompt);
-    assert.equal(decide(ctx, bash(ctx.repo, `claude -p "${prompt}"`)), null, prompt);
-  }
+  // Merge wording with no pull request beside it starts (#1525 row; was refused before). A line with
+  // one beside merge is refused as a launch even when a hold word ("then", "main") keeps the reader
+  // from counting it, since a route may drop the hold word (the strict launch rule's accepted cost).
+  for (const prompt of ['approve the merge', 'merge the pull request', 'git merge origin/main then merge 618']) assert.deepEqual(hold.approvalsIn(prompt), [], prompt);
+  for (const prompt of ['approve the merge', 'merge the pull request']) assert.equal(decide(ctx, bash(ctx.repo, `claude -p "${prompt}"`)), null, prompt);
+  assert.match(decide(ctx, bash(ctx.repo, 'claude -p "git merge origin/main then merge 618"'))?.deny || '', /must not approve a merge/);
 });
 
 // #1585 P8 and #1525's row: a brief that only talks about merging (merge rules, merge trains, an issue
@@ -910,12 +910,19 @@ const RULES_BRIEF = [
   'merge trains (#1600) board each PR at its reviewed head',
   'Never merge #1409 yourself; the controller lands it.',
 ].join('\n');
+// The same brief for a shell launch: the strict launch rule refuses a pull request number beside merge
+// even in a "never" line (a route may drop the hold word), so that line keeps the number away from it.
+const SHELL_BRIEF = RULES_BRIEF.replace('Never merge #1409 yourself;', '#1409: never merge it yourself;');
 test('a brief that only talks about merging starts; one that would approve or run a merge is refused', (t) => {
   const ctx = context(t);
   // The reader counts none of it: no line is the owner's typed merge form.
   assert.deepEqual(hold.approvalsIn(RULES_BRIEF), []);
   for (const tool of Object.keys(PROMPT_CALLS)) assert.equal(decide(ctx, prompted(ctx, tool, RULES_BRIEF)), null, tool);
-  for (const host of ['claude -p', 'codex exec']) assert.equal(decide(ctx, bash(ctx.repo, `${host} '${RULES_BRIEF}'`)), null, host);
+  for (const host of ['claude -p', 'codex exec']) {
+    assert.equal(decide(ctx, bash(ctx.repo, `${host} '${SHELL_BRIEF}'`)), null, host);
+    // The accepted cost: the brief's "Never merge #1409 yourself" line refuses a shell launch.
+    assert.match(decide(ctx, bash(ctx.repo, `${host} '${RULES_BRIEF}'`))?.deny || '', /must not approve a merge/, host);
+  }
   // Still refused: an approval line beside the same prose, a merge command, or text the shell reshapes.
   const approving = [`${RULES_BRIEF}\nmerge 618`, `${RULES_BRIEF}\nok to merge #618`, `${RULES_BRIEF}\nmerge owner/a#5`, `${RULES_BRIEF}\n618 merge`, `${RULES_BRIEF}\nmerge the PR at https://github.com/owner/a/pull/5`];
   for (const text of approving) {
@@ -970,7 +977,7 @@ test('a launch whose prompt the shell joins into an approval line is refused', (
     }
   }
   // Talk about merging still starts when the joined words hold no approval line.
-  for (const command of ['claude -p "Task #1409: merge-guard rules"', 'claude -p "merge trains (#1600) board each PR"', 'claude -p "approve the merge"', 'claude -p "Read the merge guard rules (#827) first, then fix the failing tests."', `codex exec '${RULES_BRIEF}'`]) {
+  for (const command of ['claude -p "Task #1409: merge-guard rules"', 'claude -p "merge trains (#1600) board each PR"', 'claude -p "approve the merge"', 'claude -p "Read the merge guard rules (#827) first, then fix the failing tests."', `codex exec '${SHELL_BRIEF}'`]) {
     assert.equal(decide(ctx, bash(ctx.repo, command)), null, command);
   }
 });
@@ -1099,7 +1106,7 @@ test('every launch shape the review rounds found is refused, talk-only launches 
     "claude -p 'Work in C:\\Users\\x\\GitHub\\repo and read the merge rules first.'", 'codex exec "Review the merge hold in C:\\Users\\x\\GitHub\\repo, then report."',
     "claude -p 'Gate: G2 Review\nRoute: owner-claude\nRead the merge hold section (#827), then stop.'", "codex exec 'Do not merge anything; PR 1818 is under review.'",
     "codex exec 'Review the merge hold, see C:\\Users\\x\\file.md'", 'claude -p "Read the merge rules" --allowedTools Read,Grep', 'claude -p merge,abc',
-    `claude -p '${RULES_BRIEF}'`,
+    `claude -p '${SHELL_BRIEF}'`,
   ];
   for (const command of talk) {
     for (const tool of LAUNCH_TOOLS) assert.equal(launchDecision(ctx, tool, command), null, `${tool}: ${command}`);
@@ -1149,6 +1156,40 @@ test('a merge-worded line a route could shorten, or a run of words that joins in
   }
   // More than 400 blank quoted words in a row are refused rather than read slowly.
   for (const tool of LAUNCH_TOOLS) assert.match(launchDecision(ctx, tool, `codex exec 'Review the merge rules' ${"' ' ".repeat(402)}x`)?.deny || '', /must not approve a merge/, tool);
+});
+
+// Git Bash turns a word that starts like a path and holds ":/" into a Windows path list, and maps a
+// device path to a new name: `/x/merge 618:/dev/null` reaches the program as `X:\merge 618;nul`, so
+// the hold word "dev" that held the line is gone and the reader counts PR 618. The launch rule now
+// refuses any target beside merge, whatever hold word, question or quote the line holds. Each shape
+// started at 752be1c; main refused them all. The last two (separate arguments a host may join) too.
+test('a target beside merge refuses a shell launch whatever hold word, question or quote the line holds', (t) => {
+  const ctx = context(t);
+  const devices = ['null', './null', '/null', 'clipboard', 'fd/0', 'null:/dev/null', 'random', 'stderr', 'stdout', 'zero'];
+  const shapes = [
+    'claude -p "/x/merge 618:/dev/null"', "codex exec '+/x/merge 618:/dev/null'", "codex exec '-p/x/merge 618:/dev/null'",
+    "codex exec '/dev/null:/x/merge 618'", "codex exec '/x/please merge 618:/dev/null'", "codex exec 'x=/x/merge 618:/dev/null'",
+    ...devices.map(device => `codex exec '/x/merge 618:/dev/${device}'`),
+    `claude -p merge 618 /x/${'./'.repeat(100)}`, 'codex exec merge 618 /dev/null',
+    // Lines the reader holds, each read past its hold word, question or quote.
+    "codex exec 'Never merge #1409 yourself.'", "claude -p 'Can we merge 618?'", 'codex exec "Do not merge owner/a#5 yet"',
+    "claude -p 'merge https://github.com/owner/a/pull/5...'", "codex exec 'merge 618 on main'",
+  ];
+  assert.equal(shapes.length, 23);
+  for (const line of ['Never merge #1409 yourself.', 'Can we merge 618?', 'Do not merge owner/a#5 yet', 'merge https://github.com/owner/a/pull/5...', 'merge 618 on main']) {
+    assert.deepEqual(hold.approvalsIn(line), [], line);
+  }
+  for (const command of shapes) {
+    for (const tool of LAUNCH_TOOLS) assert.match(launchDecision(ctx, tool, command)?.deny || '', /must not approve a merge/, `${tool}: ${command.slice(0, 60)}`);
+  }
+  // Talk with no target beside merge still starts, a number elsewhere on the line included.
+  const talk = [
+    "codex exec '/x/merge rules:/dev/null'", "claude -p 'Task #1409: merge-guard rules'", "codex exec '#1409: never merge it yourself.'",
+    "claude -p 'Can we merge the train after PR 618 lands?'", "codex exec 'merge trains (#1600) board each PR'", "claude -p 'git merge 618 is branch upkeep'",
+  ];
+  for (const command of talk) {
+    for (const tool of LAUNCH_TOOLS) assert.equal(launchDecision(ctx, tool, command), null, `${tool}: ${command}`);
+  }
 });
 
 // Text over 7,000 characters may arrive cut, and reading every prefix of every joined run made one
@@ -1221,15 +1262,16 @@ test('merge wording beside upkeep still refuses the launch, and the reader still
     assert.deepEqual(hold.approvalsIn(prompt).map(item => item.pr), numbers, JSON.stringify(prompt));
     for (const host of ['claude -p', 'codex exec']) {
       const command = `${host} '${prompt}'`;
-      // A line the reader counts refuses the launch; a held line approves nothing, so it starts (#1525 row).
-      if (numbers.length) assert.match(decide(ctx, bash(ctx.repo, command))?.deny || '', /must not approve a merge/, JSON.stringify(command));
-      else assert.equal(decide(ctx, bash(ctx.repo, command)), null, JSON.stringify(command));
+      // Each line puts a target beside merge, so each launch is refused, a held one too: a route may
+      // drop the hold word on the way (the strict launch rule's accepted cost).
+      assert.match(decide(ctx, bash(ctx.repo, command))?.deny || '', /must not approve a merge/, JSON.stringify(command));
     }
   }
-  // A merge command still refuses the launch.
+  // A merge command still refuses the launch, and so does a held line with a target beside merge.
   assert.match(decide(ctx, bash(ctx.repo, "codex exec 'git merge origin/main then gh pr merge 5 --merge'"))?.deny || '', /must not approve a merge/);
+  assert.match(decide(ctx, bash(ctx.repo, "codex exec 'merge commits only; do not merge 5'"))?.deny || '', /must not approve a merge/);
   // Merge wording that is no approval and runs no merge starts (#1525 row; these were refused before).
-  for (const prompt of ['approve the merge', 'merge the pull request', 'merge commits only; do not merge 5', 'merged? then merge',
+  for (const prompt of ['approve the merge', 'merge the pull request', 'merge commits only; do not merge it', 'merged? then merge',
     'merge\ncommit 5', 'merge  commit merge', 'mergecommit merge', 'merge commit merge']) {
     assert.equal(decide(ctx, bash(ctx.repo, `codex exec '${prompt}'`)), null, JSON.stringify(prompt));
   }
