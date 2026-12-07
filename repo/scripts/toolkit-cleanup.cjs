@@ -422,6 +422,7 @@ class ScratchCleaner {
       // again before each retry of a held file in it.
       const context = { main: planned.main, roots, worktrees };
       const fresh = this.classify(item.path, context);
+      if (fresh.action === 'gone') { Object.assign(item, { action: 'gone', reason: fresh.reason }); continue; }
       if (fresh.action !== 'remove' || fresh.kind !== item.kind) { Object.assign(item, { action: 'keep', reason: fresh.reason || 'it changed while cleanup ran' }); continue; }
       const before = item.kind === 'worktree' ? null : this.#contents(item.path);
       try {
@@ -445,7 +446,7 @@ class ScratchCleaner {
     const after = planned.main ? this.#worktrees(planned.main) : null;
     for (const item of planned.branches.filter(entry => entry.action === 'remove')) {
       const fresh = this.classifyBranch(item.branch, { main: planned.main, worktrees: after });
-      if (fresh.action !== 'remove') { Object.assign(item, { action: 'keep', reason: fresh.reason }); continue; }
+      if (fresh.action !== 'remove') { Object.assign(item, { action: fresh.action === 'gone' ? 'gone' : 'keep', reason: fresh.reason }); continue; }
       const removed = this.#git(planned.main, ['branch', '-d', '--', item.branch]);
       if (removed.ok) { item.action = 'removed'; result.cleaned.branches += 1; } else { item.action = 'failed'; item.reason = removed.err || 'git refused'; result.failed.push(item.branch); }
     }

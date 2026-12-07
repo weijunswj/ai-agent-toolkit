@@ -107,15 +107,19 @@ test('a check run before each retry can stop the retries, and is not run before 
 // template at any depth, the code in a template's `${}` or a regex literal (a glob such as '/**', a
 // URL, /^refs\/heads\//) is not taken for a comment, and a quote or backtick inside a regex starts
 // nothing. A `/` starts a regex where a value may start: at the start, after an operator, an opening
-// bracket, a `}` or a keyword such as return; after a name, a number, `)`, `]`, a string or a regex
-// it is a division. Known gap: a regex right after `)` (`if (x) /a/.test(y)`), or a division right
-// after `}` or a postfix `++` or `--`, is read the other way, so a `//` or `/*` in it can still hide
-// the rest of that line, or a backtick in it the comments after it. No script has one today.
+// bracket, a `}` or a keyword such as return; after a name (a keyword-spelled one after `.`, such as
+// `res.delete`, included), a number, `)`, `]`, a string or a regex it is a division. A line comment
+// also ends at U+2028 or U+2029, and `<!--`, or `-->` first on a line, starts one, as in a script.
+// Known gap: a regex right after `)` (`if (x) /a/.test(y)`), or a division right after `}`, a postfix
+// `++` or `--`, or `await` or `yield` used as a plain name, is read the other way, so a `//` or `/*`
+// in it can still hide the rest of that line, or a backtick in it the comments after it. No script
+// has one today.
 const KEYWORDS_BEFORE_A_VALUE = new Set(['return', 'typeof', 'instanceof', 'case', 'do', 'else', 'in', 'of', 'void', 'new', 'delete', 'throw', 'yield', 'await']);
-const NAME_CHAR = /[\p{ID_Continue}$‌‍]/u;
+const NAME_CHAR = /[\p{ID_Continue}$]/u;
+const LINE_ENDS = new Set(['\n', '\r', String.fromCodePoint(0x2028), String.fromCodePoint(0x2029)]);
 function codeOnly(source) {
   const blank = (text) => text.replace(/[^\r\n]/g, ' ');
-  const lineEnd = (from) => { let at = from; while (at < source.length && source[at] !== '\n' && source[at] !== '\r') at += 1; return at; };
+  const lineEnd = (from) => { let at = from; while (at < source.length && !LINE_ENDS.has(source[at])) at += 1; return at; };
   // The end of a regex literal that starts at `from`, or -1 when none closes on this line.
   const regexEnd = (from) => {
     let inClass = false;
@@ -130,6 +134,7 @@ function codeOnly(source) {
   };
   let out = '';
   let last = ''; // the last code token: '' at the start, a name, a punctuator, or 'value' after a string, template or regex
+  let newLine = true; // a line break since the last code token, so `-->` here starts a comment
   const open = []; // one entry per open template ('template') or `${}` (the depth of `{` inside it)
   for (let at = 0; at < source.length;) {
     const c = source[at];
@@ -139,8 +144,17 @@ function codeOnly(source) {
       continue;
     }
     let end = -1;
-    if ((c === '/' && source[at + 1] === '/') || (at === 0 && source.startsWith('#!'))) { end = lineEnd(at); out += blank(source.slice(at, end)); at = end; continue; }
-    if (c === '/' && source[at + 1] === '*') { const close = source.indexOf('*/', at + 2); end = close < 0 ? source.length : close + 2; out += blank(source.slice(at, end)); at = end; continue; }
+    const lineComment = (c === '/' && source[at + 1] === '/') || (at === 0 && source.startsWith('#!')) || source.startsWith('<!--', at) || (newLine && source.startsWith('-->', at));
+    if (lineComment) { end = lineEnd(at); out += blank(source.slice(at, end)); at = end; continue; }
+    if (c === '/' && source[at + 1] === '*') {
+      const close = source.indexOf('*/', at + 2);
+      end = close < 0 ? source.length : close + 2;
+      if ([...source.slice(at, end)].some(char => LINE_ENDS.has(char))) newLine = true;
+      out += blank(source.slice(at, end)); at = end;
+      continue;
+    }
+    if (/\s/.test(c)) { if (LINE_ENDS.has(c)) newLine = true; out += c; at += 1; continue; }
+    newLine = false;
     if (c === "'" || c === '"') {
       end = at + 1;
       while (end < source.length && source[end] !== c && source[end] !== '\n' && source[end] !== '\r') end += source[end] !== '\\' ? 1 : source.startsWith('\r\n', end + 1) ? 3 : 2;
@@ -151,10 +165,17 @@ function codeOnly(source) {
     if (c === '`') { out += c; at += 1; open.push('template'); continue; }
     const valueMayStart = last === '' || KEYWORDS_BEFORE_A_VALUE.has(last) || (!NAME_CHAR.test(last[0]) && last !== ')' && last !== ']');
     if (c === '/' && valueMayStart && (end = regexEnd(at)) > 0) { out += source.slice(at, end); at = end; last = 'value'; continue; }
-    if (NAME_CHAR.test(c)) { end = at; while (end < source.length && NAME_CHAR.test(source[end])) end += 1; last = source.slice(at, end); out += last; at = end; continue; }
+    if (NAME_CHAR.test(c)) {
+      end = at;
+      while (end < source.length && NAME_CHAR.test(source[end])) end += 1;
+      const name = source.slice(at, end);
+      last = last === '.' ? 'value' : name; // a property name is a value, even one spelled like a keyword
+      out += name; at = end;
+      continue;
+    }
     if (typeof inside === 'number' && c === '{') open[open.length - 1] += 1;
     if (typeof inside === 'number' && c === '}') { if (inside === 0) { open.pop(); out += c; at += 1; continue; } open[open.length - 1] -= 1; }
-    if (!/\s/.test(c)) last = c;
+    last = c;
     out += c; at += 1;
   }
   return out;
@@ -189,6 +210,10 @@ test('the maxRetries check finds every form of the option and skips comments', (
     ['a template two deep, // in the middle one', 'const s = `a ${`b // ${`c`} d`} e`; fs.rmSync(dir, { maxRetries: 5 });'],
     ['a regex holding a backtick inside ${}, then a URL template', "const s = `a ${t.replace(/`/g, '')} b`; const u = `https://${h}`; fs.rmSync(dir, { maxRetries: 5 });"],
     ['a division, then a trailing comment', 'const h = a / b; fs.rmSync(dir, { maxRetries: 5 }); // c / d'],
+    ['a division after a property named like a keyword', "const q = res.delete / 2; const s = '/'; const t = '//'; fs.rmSync(dir, { recursive: true, maxRetries: 5 });"],
+    ['a line comment ended by U+2028', `// note${String.fromCodePoint(0x2028)}fs.rmSync(dir, { maxRetries: 5 });`],
+    ['a line comment ended by U+2029', `const a = 1; // note${String.fromCodePoint(0x2029)}fs.rmSync(dir, { maxRetries: 5 });`],
+    ['a --> inside a line is code', 'while (i-->0) fs.rmSync(dir, { maxRetries: 5 });'],
   ]) assert.notDeepEqual(maxRetriesUses(source), [], name);
   for (const [name, source] of [
     ['a line comment', "// rmSync's maxRetries gives up at once on Node 24\nremoveHeld(dir);"],
@@ -199,6 +224,10 @@ test('the maxRetries check finds every form of the option and skips comments', (
     ['a comment after a regex holding a backtick inside ${}', "const s = `a ${t.replace(/`/g, '')} b`;\n// maxRetries: 5\nconst u = `x`;"],
     ['a comment after a regex holding a quote', "x.replace(/'/g, ''); // it's not maxRetries: 5"],
     ['a comment after a division', 'const h = (a) / 2; // maxRetries: 5'],
+    ['a comment after a division by a property named like a keyword', 'const q = range.in / 2; // a /`b\nconst x = 1; // maxRetries: 5\nconst y = `z`;'],
+    ['an HTML-like open comment', 'removeHeld(dir); <!-- maxRetries: 5\nconst y = 1;'],
+    ['an HTML-like close comment first on a line', 'removeHeld(dir);\n--> maxRetries: 5\nconst y = 1;'],
+    ['an HTML-like close comment after a block comment', 'removeHeld(dir); /* a\n */ --> maxRetries: 5'],
   ]) assert.deepEqual(maxRetriesUses(source), [], name);
   assert.deepEqual(maxRetriesUses('a;\n/* x\n y */ b({ maxRetries });'), [3], 'line numbers survive a block comment');
 });
