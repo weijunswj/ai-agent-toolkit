@@ -45,8 +45,9 @@ function holdFile(file, holdMs = 1000) {
 }
 
 // Watches fs.rmSync for the test: the first removal of a folder `match` names (a path, or a test of
-// the path) puts held.bin in it and holds that file for `holdMs` from another process before the real
-// removal runs, as Windows can hold a file just as a script removes its folder. Returns { target, hold }
+// the path) holds held.bin in it (written then, unless the test put one there first, as a removal that
+// checks what the folder holds needs) for `holdMs` from another process before the real removal runs,
+// as Windows can hold a file just as a script removes its folder. Returns { target, hold }
 // once that removal has started (target null before); await hold.released before the test ends.
 function holdOnRemove(t, match, holdMs = 300) {
   const path = require('node:path');
@@ -56,7 +57,7 @@ function holdOnRemove(t, match, holdMs = 300) {
   t.mock.method(fs, 'rmSync', (target, options) => {
     if (!seen.hold && wanted(target)) {
       const file = path.join(target, 'held.bin');
-      fs.writeFileSync(file, 'held');
+      if (!fs.existsSync(file)) fs.writeFileSync(file, 'held');
       seen.target = target;
       seen.hold = holdFile(file, holdMs);
     }

@@ -68,6 +68,9 @@ class CleanupError extends Error {
   constructor(stopped, next, exitCode = 1) { super(`Stopped: ${stopped} Next: ${next}`); this.exitCode = exitCode; }
 }
 
+// A held scrap that changed while cleanup waited to retry it; its message is the reason it is kept.
+class ScrapChanged extends Error {}
+
 // True when `child` is `parent` or inside it, by path text alone.
 function within(parent, child, { strict = false } = {}) {
   const relative = path.relative(parent, child);
@@ -184,6 +187,36 @@ class ScratchCleaner {
       }
     }
     return { files, reason: null };
+  }
+
+  // What a scrap holds, path by path: each file's size and modified time (mtimeMs), and each folder.
+  // Null when part of it cannot be read or it holds more entries than the walk allows.
+  #contents(target) {
+    const found = new Map();
+    const stack = [target];
+    while (stack.length) {
+      const current = stack.pop();
+      const stat = this.#lstat(current);
+      if (!stat || found.size > WALK_LIMIT) return null;
+      if (!stat.isDirectory() || stat.isSymbolicLink()) { found.set(current, `${stat.size}:${stat.mtimeMs}`); continue; }
+      found.set(current, 'folder');
+      let names;
+      try { names = this.#fs.readdirSync(current); } catch { return null; }
+      for (const name of names) stack.push(path.join(current, name));
+    }
+    return found;
+  }
+
+  // Run before each retry of a held scrap: it is checked again as just before the delete, and it
+  // may only have lost what the tries removed. Anything new or changed in it throws, so it is kept;
+  // so does anything in it that cannot be read, which errs toward keeping it. A scrap something else
+  // removed meanwhile ends the retries as gone.
+  #recheck(item, before, context) {
+    const fresh = this.classify(item.path, context);
+    if (fresh.action === 'gone') throw Object.assign(new ScrapChanged(fresh.reason), { gone: true });
+    if (fresh.action !== 'remove' || fresh.kind !== item.kind) throw new ScrapChanged(fresh.reason || 'it changed while cleanup waited for a held file in it, so it was kept');
+    const now = before && this.#contents(item.path);
+    if (!now || [...now].some(([place, mark]) => before.get(place) !== mark)) throw new ScrapChanged('it changed while cleanup waited for a held file in it, so it was kept with what is left in it');
   }
 
   #newest(target, stat) {
@@ -381,21 +414,25 @@ class ScratchCleaner {
     const worktrees = planned.main ? this.#worktrees(planned.main) : null;
     const roots = this.roots(planned.main);
     for (const item of planned.items.filter(entry => entry.action === 'remove')) {
-      // Checked again just before the delete, so a scrap that changed since the plan is kept.
-      const fresh = this.classify(item.path, { main: planned.main, roots, worktrees });
+      // Checked again just before the delete, so a scrap that changed since the plan is kept, and
+      // again before each retry of a held file in it.
+      const context = { main: planned.main, roots, worktrees };
+      const fresh = this.classify(item.path, context);
       if (fresh.action !== 'remove' || fresh.kind !== item.kind) { Object.assign(item, { action: 'keep', reason: fresh.reason || 'it changed while cleanup ran' }); continue; }
+      const before = item.kind === 'worktree' ? null : this.#contents(item.path);
       try {
         if (item.kind === 'worktree') {
           const removed = this.#git(planned.main, ['worktree', 'remove', '--', item.path]);
           if (!removed.ok) throw new Error(removed.err || 'git refused to remove the worktree');
           result.cleaned.worktrees += 1;
         } else {
-          removeHeld(item.path, { fs: this.#fs, recursive: item.kind === 'folder', force: false, timeoutMs: this.#heldWaitMs, what: 'the scrap' });
+          removeHeld(item.path, { fs: this.#fs, recursive: item.kind === 'folder', force: false, timeoutMs: this.#heldWaitMs, what: 'the scrap', beforeRetry: () => this.#recheck(item, before, context) });
           result.cleaned.files += item.files;
           if (item.kind === 'folder') result.cleaned.folders += 1;
         }
         item.action = 'removed';
       } catch (error) {
+        if (error instanceof ScrapChanged) { Object.assign(item, { action: error.gone ? 'gone' : 'keep', reason: error.message }); continue; }
         item.action = 'failed'; item.reason = String(error.code || error.message).slice(0, 200);
         result.failed.push(item.path);
       }
