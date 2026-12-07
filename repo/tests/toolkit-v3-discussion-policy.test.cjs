@@ -195,3 +195,72 @@ test('the contract keeps the three-role workflow current and leaves dated histor
   assert.deepEqual(directive.match(/\bpackets?\b/gi), ['packet'], 'the only packet mention is the rule that there is none');
   assert.match(section(directive, 7), /There is no handover packet/);
 });
+
+// No chat rotates because it compacted (owner, 8 Dec 2026): not gate chats, controllers, non-gate workers
+// or the Projects scheduled home threads. Milestone, age and run-out-of-context rebuilds stay.
+const REPO = path.join(__dirname, '..', '..');
+const ROTATE = /\brotat|\brenew|\brebuild|RESET DUE|fresh (?:thread|chat|session)|new home/i;
+const COMPACTED = /\bcompact(?:ed|ion|s)?\b|\bsummari[sz](?:ed|es)\b|\d+\s?% of the (?:context )?window|context use/i;
+const ALLOWED = [/A Toolkit release or compaction never rotates a chat\./, /A compaction alone never rotates a thread: it carries on with its summary\./];
+
+function ruleFiles() {
+  const files = ['AGENTS.md', 'repo/docs/TOOLKIT-DELIVERY.md', 'repo/docs/HOST-CONTRACT.md'];
+  const walk = rel => {
+    for (const entry of fs.readdirSync(path.join(REPO, rel), { withFileTypes: true })) {
+      const child = `${rel}/${entry.name}`;
+      if (entry.isDirectory()) { if (child !== 'repo/contracts/third-party') walk(child); } else if (entry.name.endsWith('.md')) files.push(child);
+    }
+  };
+  for (const root of ['skills', 'repo/contracts', 'repo/docs/agent-playbooks']) walk(root);
+  return files;
+}
+
+function compactionRotations(read) {
+  const found = [];
+  for (const file of ruleFiles()) {
+    read(file).replace(/\r\n/g, '\n').split('\n').forEach((line, index) => {
+      if (!ROTATE.test(line) || !COMPACTED.test(line)) return;
+      if (ALLOWED.some(allowed => allowed.test(line)) && !COMPACTED.test(ALLOWED.reduce((rest, allowed) => rest.replace(allowed, ''), line))) return;
+      found.push(`${file}:${index + 1}`);
+    });
+  }
+  return found;
+}
+
+const readRule = file => fs.readFileSync(path.join(REPO, file), 'utf8');
+
+test('no rule or contract rotates or rebuilds a chat because it compacted', () => {
+  const files = ruleFiles();
+  for (const watched of ['skills/agent-cost-control/SKILL.md', 'repo/contracts/agent-rules/gate-rules.md',
+    'repo/contracts/claude-projects/web-controller-projects/SKILL.md', 'repo/contracts/claude-projects/web-controller-projects/reference/periodic-runs.md',
+    'repo/contracts/claude-projects/web-controller-projects/tasks/hourly-nudge.md', 'repo/contracts/claude-projects/web-controller-projects/tasks/run-setup.md']) {
+    assert.ok(files.includes(watched), `scanned: ${watched}`);
+  }
+  assert.deepEqual(compactionRotations(readRule), []);
+  // The non-gate triggers that stay: milestones, age, and a home thread that ran out of context.
+  const cost = readRule('skills/agent-cost-control/SKILL.md');
+  assert.match(cost, /\*\*Rotate long-lived workers automatically\*\* \(integrators, review runners, record keepers\): after each milestone \(a merge, a release, a finished review round\)\. A compaction alone never rotates a thread: it carries on with its summary\./);
+  const projects = 'repo/contracts/claude-projects/web-controller-projects';
+  assert.match(readRule(`${projects}/SKILL.md`), /and at the latest at 15 PRs, records or review rounds or a day old:/);
+  assert.match(readRule(`${projects}/tasks/hourly-nudge.md`), /have handled 15 or more PRs, records or review rounds or started over a day ago, with the count or age as evidence;/);
+  assert.match(readRule(`${projects}/tasks/run-setup.md`), /If a step could not finish for lack of context, write \{\{report_dir\}\}\/handoff\.md/);
+  assert.match(readRule(`${projects}/reference/periodic-runs.md`), /`CONTEXT RESET DUE` from the nudge \(out of context or `\(age\)`\):/);
+  assert.match(readRule(`${projects}/tasks/hourly-nudge.md`), /7\. Age rebuild:/);
+});
+
+test('the compaction-rotation guard catches each trigger coming back', () => {
+  for (const [file, line] of [
+    ['skills/agent-cost-control/SKILL.md', '- Rotate a worker when the thread shows its context was summarised.'],
+    ['skills/agent-cost-control/SKILL.md', '- Rotate a worker where the host reports context use, past about 40% of the window.'],
+    ['repo/contracts/claude-projects/web-controller-projects/SKILL.md', '- Rotate every standing thread at a day old or summarised context.'],
+    ['repo/contracts/claude-projects/web-controller-projects/tasks/run-setup.md', 'If earlier context was compacted, start the first line with "CONTEXT RESET DUE | ".'],
+    ['repo/contracts/claude-projects/web-controller-projects/reference/periodic-runs.md', '- `CONTEXT RESET DUE` from the nudge (compacted): rebuild it this turn.'],
+    ['repo/contracts/agent-rules/gate-rules.md', 'A Toolkit release or compaction never rotates a chat. A chat rotates after forced compaction.'],
+    ['skills/agent-cost-control/SKILL.md', '- A compaction alone never rotates a thread: it carries on with its summary. Rotate it at its second compaction.'],
+    ['repo/docs/agent-playbooks/INDEX.md', '- A controller renews its chat at its second compaction.']
+  ]) {
+    const found = compactionRotations(name => name === file ? `${readRule(name)}\n${line}\n` : readRule(name));
+    assert.equal(found.length, 1, `caught: ${line}`);
+    assert.ok(found[0].startsWith(`${file}:`), found[0]);
+  }
+});
