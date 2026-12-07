@@ -230,7 +230,18 @@ function resolveTarget(reader, absolute) {
   return target ? { target } : { problem: 'finds no file' };
 }
 
-const shown = (tokens, from) => tokens.slice(from, from + 6).map(t => t.value).join('');
+// The text of one argument or list item from tokens[from], up to six tokens, for a finding.
+function shown(tokens, from) {
+  let depth = 0;
+  const out = [];
+  for (let k = from; k < tokens.length && out.length < 6; k += 1) {
+    const value = tokens[k].value;
+    if (tokens[k].type === 'punct' && ['(', '[', '{'].includes(value)) depth += 1;
+    else if (tokens[k].type === 'punct' && [')', ']', '}', ','].includes(value)) { if (depth === 0) break; if (value !== ',') depth -= 1; }
+    out.push(tokens[k].type === 'string' ? `'${value}'` : value);
+  }
+  return out.join('');
+}
 
 // What one script loads: the repository scripts it requires (`loads`), the other files it requires
 // (`data`), the scripts it starts as node child processes (`spawned`), and what cannot be followed
@@ -270,7 +281,7 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
       // Only a node child process: process.execPath as the program.
       if (!(tokens[at]?.value === 'process' && tokens[at + 1]?.value === '.' && tokens[at + 2]?.value === 'execPath')) continue;
       at += 3;
-      if (tokens[at]?.value !== ',' || tokens[at + 1]?.value !== '[') { unresolvedSpawns.push(`${token.value}(process.execPath${shown(tokens, at)}...) has no literal argument list`); continue; }
+      if (tokens[at]?.value !== ',' || tokens[at + 1]?.value !== '[') { unresolvedSpawns.push(`${token.value}(process.execPath, ${shown(tokens, at + 1)}) has no literal argument list`); continue; }
       at += 2;
       while (tokens[at] && tokens[at].value !== ']') {
         if (tokens[at].value === '...') break;
@@ -279,14 +290,14 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
         if (!item.value.startsWith('-')) { script = item.value; break; }
         at = tokens[item.end].value === ',' ? item.end + 1 : item.end;
       }
-      if (script === null) { unresolvedSpawns.push(`${token.value}(process.execPath, [${shown(tokens, at)}...]) names no script the check can follow`); continue; }
+      if (script === null) { unresolvedSpawns.push(`${token.value}(process.execPath, [${shown(tokens, at)}]) names no script the check can follow`); continue; }
     } else {
       const item = evaluate(tokens, at, context);
       if (!item || ![',', ')'].includes(tokens[item.end]?.value)) {
         // A method or function named fork, not a call: fork(x) { ... }.
         const end = closing(tokens, k + 1);
         if (end > 0 && tokens[end]?.value === '{') continue;
-        unresolvedSpawns.push(`fork(${shown(tokens, at)}...) names no script the check can follow`);
+        unresolvedSpawns.push(`fork(${shown(tokens, at)}) names no script the check can follow`);
         continue;
       }
       script = item.value;
@@ -394,7 +405,8 @@ class TreeReader {
 // tree listed once, and file text read by blob id into one cache, so the second end reads only what
 // changed. `prefetch` reads every candidate file of several commits in one `git cat-file --batch`
 // (a git process costs most of the time on Windows); a file outside it is read when asked. Any git
-// failure, or the deadline (a Date.now() time) passing, throws a GraphError.
+// failure, or the deadline (a performance.now() time, the merge hold's clock) passing, throws a
+// GraphError.
 class GitBlobs {
   #cwd;
   #deadline;
@@ -406,10 +418,10 @@ class GitBlobs {
     this.#deadline = deadline;
   }
   #git(args, input) {
-    const left = this.#deadline - Date.now();
+    const left = this.#deadline - globalThis.performance.now();
     if (left <= 0) throw new GraphError('it ran out of time');
     const run = spawnSync('git', args, { cwd: this.#cwd, input, windowsHide: true, maxBuffer: 512 * 1024 * 1024, ...(Number.isFinite(left) ? { timeout: Math.ceil(left) } : {}) });
-    if (run.error?.code === 'ETIMEDOUT' || (run.signal && Date.now() >= this.#deadline)) throw new GraphError('it ran out of time');
+    if (run.error?.code === 'ETIMEDOUT' || (run.signal && globalThis.performance.now() >= this.#deadline)) throw new GraphError('it ran out of time');
     if (run.error || run.status !== 0) throw new GraphError(`git ${args[0]} failed`);
     return run.stdout;
   }
@@ -447,7 +459,7 @@ class GitBlobs {
   // Map rel -> text, or null where the commit has no such file. Checks the deadline even when every
   // text is cached, so a long walk stops in time.
   textsAt(commit, rels) {
-    if (Date.now() >= this.#deadline) throw new GraphError('it ran out of time');
+    if (globalThis.performance.now() >= this.#deadline) throw new GraphError('it ran out of time');
     const tree = this.tree(commit);
     this.#read(rels.map(rel => tree.get(rel)));
     return new Map(rels.map(rel => [rel, tree.has(rel) ? (this.#texts.get(tree.get(rel)) ?? null) : null]));

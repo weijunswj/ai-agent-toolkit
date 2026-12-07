@@ -1,0 +1,4 @@
+### Fixed
+
+- **Modules a hook loads now wait for the owner's merge:** in the Toolkit repository the task auto-merge check finds every file a host hook entry loads or starts (static requires, declared dynamic loads, the updater's own modules and node scripts a hook starts as a child process) at both ends of the pull request, and a change to any of them waits for the owner like the hook entry itself. A load graph the check cannot follow, or one that runs past the merge hold's time, makes the pull request wait too. A version-stamp-only change and a file no hook reaches still land under task auto-merge.
+- **The hook scope check follows child processes:** `check-hook-scope.cjs` and the merge check share one load-graph reader (`repo/scripts/toolkit-hook-graph.cjs`); a require or node child process the reader cannot follow, anywhere a hook reaches, fails CI until the hook scope file declares it (`dynamic_requires` or the new `dynamic_spawns` list).

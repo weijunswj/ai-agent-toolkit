@@ -37,6 +37,8 @@ test('merge-authority paths and a major bump wait for the owner; everything else
     'repo/scripts/toolkit-permissions-review.cjs', 'repo/scripts/toolkit-permissions-cli.cjs',
     'repo/scripts/toolkit-remove.cjs', 'repo/scripts/toolkit-remove-parts.cjs', 'repo/scripts/toolkit-commands.cjs',
     'repo/tests/toolkit-permissions.test.cjs',
+    // The hook scope file names the hook entries and their declared loads; the graph reader walks them.
+    'repo/contracts/hooks/hook-scope.json', 'repo/scripts/toolkit-hook-graph.cjs',
   ];
   for (const file of authority) {
     const result = verdict(['repo/docs/README.md', file]);
@@ -140,12 +142,13 @@ test('a section runs from its heading to the next heading of the same or a highe
 
 test('nothing in the repository still uses the old label, its workflow or its status', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'toolkit-auto-merge-eligible.cjs'), 'utf8');
-  // Node's own modules, plus two optional reads inside a try: the readiness hold read by the full check
-  // only, and the release and read limit a min_toolkit raise is checked against (the managed
-  // checkout's release found through the user-state module). A copy without those modules still runs;
-  // it holds nothing for readiness, a raise keeps the card, and without the user-state module the
-  // ceiling is this copy's own release.
-  assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-governance-ready.cjs'"], 'it needs nothing but Node\'s own modules and the optional reads');
+  // Node's own modules, plus reads inside a try: the readiness hold read by the full check only, the
+  // release and read limit a min_toolkit raise is checked against (the managed checkout's release
+  // found through the user-state module), and the hook load graph. A copy without those modules still
+  // runs; it holds nothing for readiness, a raise keeps the card, without the user-state module the
+  // ceiling is this copy's own release, and without the graph reader a Toolkit pull request waits.
+  assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-hook-graph.cjs'", "'./toolkit-governance-ready.cjs'"], 'it needs nothing but Node\'s own modules and the optional reads');
+  assert.match(source, /try \{ graphs = require\('\.\/toolkit-hook-graph\.cjs'\); \} catch \{ return \{ problem: 'the hook load graph reader could not load'/, 'a missing graph reader makes the pull request wait');
   assert.match(source, /try \{ managed = version\.readToolkitVersion\(require\('\.\/toolkit-user-state\.cjs'\)\.managedToolkitFile\(.*\); \} catch \{ managed = null; \}/, 'the managed checkout read is optional');
   assert.match(source, /try \{ ready = require\('\.\/toolkit-governance-ready\.cjs'\); \} catch \{ return null; \}/, 'the readiness read is optional');
   assert.match(source, /try \{ version = require\('\.\/toolkit-version\.cjs'\); limit = require\('\.\/toolkit-governance-binding\.cjs'\)\.BINDING_READ_LIMIT; \} catch \{ return null; \}/, 'the raise reads are optional and fail to the card');
@@ -225,6 +228,178 @@ test('the CLI reads the diff with git: exit 0 eligible, 1 waits for the owner, 2
   assert.equal(eligible.commitOf(root, 'refs/remotes/origin/missing'), null);
   assert.equal(eligible.commitOf(root, '--all'), null, 'an option is never a ref');
   assert.equal(eligible.commitOf(root, 'HEAD; rm -rf /'), null);
+});
+
+// ---------------------------------------------------------------------------------------------
+// The hook load graph (G0 plan for #1807, S1 invariant model): a pull request that changes any file a
+// host hook entry loads (statically, by a declared dynamic load, through the bridge, or as a node
+// child process) at either end waits for the owner, like the entry itself; a graph that cannot be
+// followed waits too (naming why, in place of the chains it could not find); a stamp-only change
+// and a file no hook reaches stay eligible.
+
+// A git repository a test writes commits into.
+function gitRepo(t, name) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), `toolkit-eligible-${name}-`));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const run = args => {
+    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
+    assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
+    return result.stdout.trim();
+  };
+  run(['init', '-q', '-b', 'main']);
+  return {
+    root,
+    // Writes `files` (null deletes one) and commits; returns the commit id.
+    commit(files, message = 'change') {
+      for (const [rel, text] of Object.entries(files)) {
+        const target = path.join(root, ...rel.split('/'));
+        if (text === null) { fs.rmSync(target, { force: true }); continue; }
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, text);
+      }
+      run(['add', '-A']);
+      run(['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', message]);
+      return run(['rev-parse', 'HEAD']);
+    },
+    reset(commit) { run(['reset', '-q', '--hard', commit]); },
+  };
+}
+
+const HOOK_SCOPE = 'repo/contracts/hooks/hook-scope.json';
+const scopeFile = (extra = {}) => `${JSON.stringify({
+  schema: 'toolkit-hook-scope/v1',
+  hook_files: { claude: ['.claude-plugin/hooks/hooks.json'] },
+  dynamic_requires: [{ file: 'repo/scripts/dyn.cjs', count: 1, loads: ['repo/scripts/dyn-target.cjs'], reason: 'Loads the module it is given.' }],
+  dynamic_spawns: [],
+  ...extra,
+}, null, 2)}\n`;
+// A small Toolkit repository: hook -> a -> b, a requires data.json and starts child.cjs as a node child
+// process, hook -> dyn, which loads dyn-target through a declared dynamic require. c.cjs and
+// unrelated.cjs are reached by nothing.
+const GRAPH_FILES = Object.freeze({
+  'repo/contracts/agent-rules/global-rules.md': 'rules\n',
+  [HOOK_SCOPE]: scopeFile(),
+  '.claude-plugin/hooks/hooks.json': `${JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-x-hook.cjs"' }] }] } })}\n`,
+  'repo/scripts/toolkit-x-hook.cjs': "'use strict';\nrequire('./a.cjs');\nrequire('./dyn.cjs');\n",
+  'repo/scripts/a.cjs': "'use strict';\nconst path = require('node:path');\nconst { spawnSync } = require('node:child_process');\nrequire('./b.cjs');\nrequire('../contracts/data.json');\nconst CHILD = path.join(__dirname, 'child.cjs');\nmodule.exports = () => spawnSync(process.execPath, [CHILD, '--check'], { windowsHide: true });\n",
+  'repo/scripts/b.cjs': "'use strict';\nconst BRIDGE_VERSION = '1.0.0';\nmodule.exports = { BRIDGE_VERSION };\n",
+  'repo/scripts/dyn.cjs': "'use strict';\nmodule.exports = file => require(file);\n",
+  'repo/scripts/dyn-target.cjs': "'use strict';\n",
+  'repo/scripts/child.cjs': "'use strict';\nconsole.log('child');\n",
+  'repo/contracts/data.json': '{ "rule": 1 }\n',
+  'repo/scripts/c.cjs': "'use strict';\nmodule.exports = 1;\n",
+  'repo/scripts/unrelated.cjs': "'use strict';\n",
+});
+const edit = (rel, change) => change(GRAPH_FILES[rel]);
+const graphWhy = /^a module a host hook loads or starts \((.+)\)$/;
+
+// [row, the head's changes, expected { eligible, reasons: [[path, why pattern]] }]
+const GRAPH_ROWS = [
+  ['a module two requires deep (hook -> a -> b)', { 'repo/scripts/b.cjs': edit('repo/scripts/b.cjs', text => `${text}module.exports.loose = true;\n`) },
+    { eligible: false, reasons: [['repo/scripts/b.cjs', /^a module a host hook loads or starts \(toolkit-x-hook\.cjs -> a\.cjs -> b\.cjs\)$/]] }],
+  ['a module first required at the head, and the require that adds it', { 'repo/scripts/a.cjs': edit('repo/scripts/a.cjs', text => text.replace("require('./b.cjs');", "require('./b.cjs');\nrequire('./c.cjs');")), 'repo/scripts/c.cjs': "'use strict';\nmodule.exports = 2;\n" },
+    { eligible: false, reasons: [['repo/scripts/a.cjs', graphWhy], ['repo/scripts/c.cjs', /a\.cjs -> c\.cjs\)$/]] }],
+  ['a module whose require the head removes (reached at the base only)', { 'repo/scripts/a.cjs': edit('repo/scripts/a.cjs', text => text.replace("require('./b.cjs');\n", '')), 'repo/scripts/b.cjs': "'use strict';\nmodule.exports = { loose: true };\n" },
+    { eligible: false, reasons: [['repo/scripts/a.cjs', graphWhy], ['repo/scripts/b.cjs', /a\.cjs -> b\.cjs\)$/]] }],
+  ['a JSON data file a reached module requires', { 'repo/contracts/data.json': '{ "rule": 0 }\n' },
+    { eligible: false, reasons: [['repo/contracts/data.json', /a\.cjs -> data\.json\)$/]] }],
+  ['a file a declared dynamic require loads', { 'repo/scripts/dyn-target.cjs': "'use strict';\nmodule.exports = 'loose';\n" },
+    { eligible: false, reasons: [['repo/scripts/dyn-target.cjs', /dyn\.cjs -> dyn-target\.cjs\)$/]] }],
+  ['a script a reached module starts as a node child process', { 'repo/scripts/child.cjs': "'use strict';\nconsole.log('loose');\n" },
+    { eligible: false, reasons: [['repo/scripts/child.cjs', /toolkit-x-hook\.cjs -> a\.cjs -> child\.cjs\)$/]] }],
+  ['an undeclared require the walker cannot follow, added at the head', { 'repo/scripts/b.cjs': edit('repo/scripts/b.cjs', text => `${text}const name = process.argv[2];\nrequire(name);\n`) },
+    { eligible: false, reasons: [['repo/scripts/b.cjs', /^the hook load graph could not be followed: repo\/scripts\/b\.cjs: require\(name\).* dynamic_requires does not declare it$/]] }],
+  ['an undeclared node child process the walker cannot follow', { 'repo/scripts/b.cjs': edit('repo/scripts/b.cjs', text => `${text}const script = process.argv[2];\nrequire('node:child_process').spawnSync(process.execPath, [script]);\n`) },
+    { eligible: false, reasons: [['repo/scripts/b.cjs', /^the hook load graph could not be followed: .*names no script the check can follow.*dynamic_spawns/]] }],
+  ['the hook scope file deleted', { [HOOK_SCOPE]: null },
+    { eligible: false, reasons: [[HOOK_SCOPE, /^the hook scope file/], [HOOK_SCOPE, /^the hook load graph could not be followed: .* is missing at one end/]] }],
+  ['the hook scope file made unreadable', { [HOOK_SCOPE]: '{ not json\n' },
+    { eligible: false, reasons: [[HOOK_SCOPE, /^the hook scope file/], [HOOK_SCOPE, /^the hook load graph could not be followed: .* is not readable JSON$/]] }],
+  ['a reached module missing at the head', { 'repo/scripts/dyn-target.cjs': null },
+    { eligible: false, reasons: [['repo/scripts/dyn-target.cjs', /could not be followed: .*dyn-target\.cjs.* is missing$/]] }],
+  ['a stamp-only change in a reached module', { 'repo/scripts/b.cjs': edit('repo/scripts/b.cjs', text => text.replace("'1.0.0'", "'1.0.1'")) },
+    { eligible: true, reasons: [] }],
+  ['a file no hook reaches', { 'repo/scripts/unrelated.cjs': "'use strict';\nmodule.exports = 'changed';\n", 'repo/docs/x.md': 'docs\n' },
+    { eligible: true, reasons: [] }],
+];
+
+test('the hook load graph: every row of the S1 closure matrix', async t => {
+  const repo = gitRepo(t, 'graph');
+  const base = repo.commit(GRAPH_FILES, 'base');
+  for (const [row, change, expected] of GRAPH_ROWS) {
+    await t.test(row, () => {
+      repo.reset(base);
+      const head = repo.commit(change, row);
+      const verdict = eligible.eligibilityOf(repo.root, base, head);
+      assert.equal(verdict.eligible, expected.eligible, JSON.stringify(verdict.reasons));
+      assert.equal(verdict.reasons.length, expected.reasons.length, JSON.stringify(verdict.reasons));
+      expected.reasons.forEach(([file, why], index) => {
+        assert.equal(verdict.reasons[index].path, file, `reason ${index}`);
+        assert.match(verdict.reasons[index].why, why, `reason ${index}`);
+      });
+    });
+  }
+});
+
+test('the hook load graph fails closed when its walk runs out of time, and the merge hold\'s scope passes its deadline on', t => {
+  const repo = gitRepo(t, 'deadline');
+  const base = repo.commit(GRAPH_FILES, 'base');
+  const head = repo.commit({ 'repo/docs/x.md': 'docs\n' }, 'docs');
+  assert.deepEqual(eligible.eligibilityOf(repo.root, base, head), { eligible: true, reasons: [] }, 'in time, a docs change is eligible');
+  // The deadline is on the merge hold's clock (performance.now()); a minute left is in time.
+  assert.deepEqual(eligible.eligibilityOf(repo.root, base, head, { deadline: globalThis.performance.now() + 60000 }), { eligible: true, reasons: [] }, 'a deadline on the merge hold\'s clock');
+  const late = eligible.eligibilityOf(repo.root, base, head, { deadline: globalThis.performance.now() - 1 });
+  assert.equal(late.eligible, false);
+  assert.deepEqual(late.reasons, [{ path: HOOK_SCOPE, why: 'the hook load graph could not be followed: it ran out of time' }]);
+  // The merge hold's standing route reads the scope through scopeWithProof with the hook call's deadline.
+  const proved = require('../scripts/toolkit-copies-proof.cjs').scopeWithProof(repo.root, base, head, { deadline: globalThis.performance.now() - 1 });
+  assert.equal(proved.eligible, false, 'past the deadline the standing route waits for the owner');
+  assert.match(proved.reasons[0].why, /ran out of time/);
+});
+
+test('a repository with no hook scope file keeps the fixed lists only', t => {
+  // A governed repository (no Toolkit marker) and a Toolkit history from before the scope file: an
+  // ordinary script change is eligible, a hook entry still waits.
+  for (const marker of [false, true]) {
+    const repo = gitRepo(t, `noscope-${marker}`);
+    const files = { 'scripts/lib.cjs': "'use strict';\n", 'repo/scripts/toolkit-x-hook.cjs': "'use strict';\nrequire('./a.cjs');\n", 'repo/scripts/a.cjs': "'use strict';\n" };
+    const base = repo.commit(marker ? { ...files, 'repo/contracts/agent-rules/global-rules.md': 'rules\n' } : files, 'base');
+    const head = repo.commit({ 'scripts/lib.cjs': "'use strict';\nmodule.exports = 1;\n", 'repo/scripts/a.cjs': "'use strict';\nmodule.exports = 1;\n" });
+    assert.deepEqual(eligible.eligibilityOf(repo.root, base, head), { eligible: true, reasons: [] }, `marker ${marker}`);
+    const hook = repo.commit({ 'repo/scripts/toolkit-x-hook.cjs': "'use strict';\n" });
+    assert.deepEqual(eligible.eligibilityOf(repo.root, head, hook).reasons, [{ path: 'repo/scripts/toolkit-x-hook.cjs', why: 'a host hook entrypoint' }]);
+  }
+});
+
+// A Toolkit repository holding the real hook files, the real scope file and every file the real hooks
+// load or start (as the scope check walks them on this checkout).
+function realGraphRepo(t) {
+  const root = path.join(__dirname, '..', '..');
+  const { TreeReader, ownerReach } = require('../scripts/toolkit-hook-graph.cjs');
+  const scope = JSON.parse(fs.readFileSync(path.join(root, ...HOOK_SCOPE.split('/')), 'utf8'));
+  const files = new Set(['repo/contracts/agent-rules/global-rules.md', HOOK_SCOPE, ...Object.values(scope.hook_files).flat(), ...ownerReach(new TreeReader(root)).reached.keys()]);
+  const repo = gitRepo(t, 'real');
+  const base = repo.commit(Object.fromEntries([...files].map(rel => [rel, fs.readFileSync(path.join(root, ...rel.split('/')))])), 'base');
+  return { repo, base, read: rel => fs.readFileSync(path.join(root, ...rel.split('/')), 'utf8') };
+}
+
+test('on the real hooks, a hook-only module change and a spawned-script change each need the owner', t => {
+  const { repo, base, read } = realGraphRepo(t);
+  const rows = [
+    // Loaded by the hooks (the governance hook and the gate launch hook); on no fixed list.
+    ['repo/scripts/toolkit-gate-route.cjs', /^a module a host hook loads or starts \([a-z-]+\.cjs -> (?:[a-z-]+\.cjs -> )*toolkit-gate-route\.cjs\)$/],
+    // Started as a node child process by the programme refresh trigger the checkpoint hook loads.
+    ['skills/github-program-reconciler/scripts/programme.cjs', /^a module a host hook loads or starts \(.*-hook\.cjs -> .*programme-refresh-trigger\.cjs -> programme\.cjs\)$/],
+  ];
+  for (const [file, why] of rows) {
+    const head = repo.commit({ [file]: `${read(file)}\n// a change\n` }, file);
+    const verdict = eligible.eligibilityOf(repo.root, base, head);
+    assert.equal(verdict.eligible, false, file);
+    assert.equal(verdict.reasons.length, 1, JSON.stringify(verdict.reasons));
+    assert.equal(verdict.reasons[0].path, file);
+    assert.match(verdict.reasons[0].why, why);
+    repo.reset(base);
+  }
 });
 
 // Hostile shapes that, put straight before a good UAT line, leave the line as written: each ends
