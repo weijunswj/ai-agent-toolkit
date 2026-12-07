@@ -1118,6 +1118,17 @@
       ]
     }
   ],
+  "design_system_cases": [
+    {
+      "id": "design-system-plain-ask-positive",
+      "kind": "positive",
+      "prompt": "give me a design system for a web map dashboard",
+      "expected": [
+        "frontend-art-direction"
+      ],
+      "excluded": []
+    }
+  ],
   "shipping_law_cases": [
     {
       "id": "cosmetic-spacing",

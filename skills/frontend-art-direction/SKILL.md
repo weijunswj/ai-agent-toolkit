@@ -1,6 +1,6 @@
 ---
 name: frontend-art-direction
-description: Create or materially redesign frontend interfaces with deliberate art direction, distinct visual worlds, first-viewport composition, typography, imagery and material direction, justified motion, desktop/mobile recomposition, accessibility, performance, and buildability. Implement an already approved design directly, and keep tiny well-specified fixes narrow.
+description: Design systems, art direction and frontend interfaces. Use for any design-system ask (palette, type, layout, UX, web map and GIS rules), alongside the app's own design-system type. Create or materially redesign frontend interfaces with deliberate art direction, distinct visual worlds, first-viewport composition, typography, imagery and material direction, justified motion, desktop/mobile recomposition, accessibility, performance, and buildability. Implement an already approved design directly, and keep tiny well-specified fixes narrow.
 ---
 
 # Frontend Art Direction
@@ -12,6 +12,8 @@ Use this instruction-first skill for material frontend design work that benefits
 If the user already approved a design, implement it faithfully without mandatory exploration. For a tiny component fix, one-line copy change, or other well-specified narrow adjustment, stay direct and preserve the existing visual language. There is no theme-mode input in the current product contract; any future explicit mode requires a new contract.
 
 This skill also includes a local-only design-system generator under `tools/design-system-generator/`. Treat the generator as a normal available design aid when creating or revising design systems, page designs, component plans, or generator-backed recommendations. The user does not need to ask for it by name. Do not run it during installation or for pure review/copy-edit tasks that do not need new design direction.
+
+When the host has its own design-system or artifact type, keep using it: never replace or skip it. Run the generator for a design-system ask and feed its output (product type, colours, typography, layout pattern, UX rules and, for maps, the map and GIS rules) into that type.
 
 ## Read First
 

@@ -218,7 +218,7 @@ const ABSENT = [
 ];
 
 // The skill's description (its routing trigger) must stay byte for byte as it is.
-const DESCRIPTION = 'Create or materially redesign frontend interfaces with deliberate art direction, distinct visual worlds, first-viewport composition, typography, imagery and material direction, justified motion, desktop/mobile recomposition, accessibility, performance, and buildability. Implement an already approved design directly, and keep tiny well-specified fixes narrow.';
+const DESCRIPTION = "Design systems, art direction and frontend interfaces. Use for any design-system ask (palette, type, layout, UX, web map and GIS rules), alongside the app's own design-system type. Create or materially redesign frontend interfaces with deliberate art direction, distinct visual worlds, first-viewport composition, typography, imagery and material direction, justified motion, desktop/mobile recomposition, accessibility, performance, and buildability. Implement an already approved design directly, and keep tiny well-specified fixes narrow.";
 
 function failedRules(root) {
   const texts = Object.fromEntries(FILES.map((relPath) => [relPath, readText(root, relPath)]));
