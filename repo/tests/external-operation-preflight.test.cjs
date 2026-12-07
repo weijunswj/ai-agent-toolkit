@@ -79,11 +79,16 @@ const ARTEFACT = `image:sha256:${'c'.repeat(64)}`;
 const OTHER_ARTEFACT = `image:sha256:${'e'.repeat(64)}`;
 const REVISION = { source_sha: SOURCE, artefact: ARTEFACT };
 // The spec's lists, written out here so the test fails on a checker that lacks them.
-const SPEC_REVISION_ACTIONS = ['deploy', 'promote', 'release', 'publish', 'activate', 'upgrade', 'migrate'];
+// create and restore can start code that is not live yet (a new app at a commit, an older snapshot),
+// so they count as new revisions; a create or restore that starts no code goes through the owner's waiver.
+const SPEC_REVISION_ACTIONS = ['deploy', 'promote', 'release', 'publish', 'activate', 'upgrade', 'migrate', 'create', 'restore'];
+// Actions that put no new code live: bind, rename, delete, resize and deactivate change wiring, names,
+// size or state of what already runs.
 const SPEC_OTHER_PRODUCTION_ACTIONS = [
-  'rollback', 'restart', 'pause_trigger', 'resume_trigger', 'merge', 'push', 'create', 'bind', 'rename', 'delete', 'restore', 'resize',
-  'env_change', 'deactivate'
+  'rollback', 'restart', 'pause_trigger', 'resume_trigger', 'merge', 'push', 'bind', 'rename', 'delete', 'resize', 'env_change', 'deactivate'
 ];
+// Actions that may start no code at all; only these may be waived with no operation.revision.
+const SPEC_NO_REVISION_WAIVABLE = ['create', 'restore'];
 const RELEASE_CODES = { missing: 'RELEASE_UAT_MISSING', stale: 'RELEASE_UAT_STALE', unguarded: 'TEST_APP_UNGUARDED' };
 
 function testAppSummary(extra = {}) {
@@ -103,7 +108,9 @@ function releaseUat(overrides = {}) {
   };
 }
 
-const WAIVER = { granted_by: 'owner', reason: 'checkout outage hotfix', reference: 'owner chat, 25 Oct: skip the test app', recorded_at: '2026-10-25' };
+const WAIVER = {
+  granted_by: 'owner', reason: 'checkout outage hotfix', reference: 'owner chat, 25 Oct: skip the test app', recorded_at: '2026-10-25', revision: REVISION
+};
 
 function livePlan(operation = {}, extra = {}) {
   const action = operation.action || 'deploy';
@@ -839,6 +846,11 @@ test('skill text stays within its budget and names every reason the checker can 
     assert.ok(release.includes('`' + word + '`'), 'release-uat.md should name ' + word);
   }
   assert.ok(skill.includes('(references/release-uat.md)'), 'SKILL.md should link the release UAT reference');
+  assert.ok(skill.includes('(references/live-change-rules.md)'), 'SKILL.md should link the live-change rules');
+  const rules = fs.readFileSync(path.join(skillRoot, 'references', 'live-change-rules.md'), 'utf8');
+  for (const claim of ['**Pausing a trigger**', '**Host resizes**', '`ssh` with the owner\'s own keys comes first', 'No SSH broker']) {
+    assert.ok(rules.includes(claim), `live-change-rules.md should keep "${claim}"`);
+  }
   const contract = fs.readFileSync(path.join(skillRoot, 'references', 'backup-and-recovery.md'), 'utf8');
   for (const claim of ['configured', 'local copy made', 'uploaded', 'retrievable', 'database recoverable', 'fully recoverable', 'unlimited']) {
     assert.ok(contract.includes(claim), `backup contract should state the "${claim}" level`);
@@ -923,13 +935,26 @@ test('release UAT: the owner typed waiver allows with a notice; an incomplete on
     ...['granted_by', 'reason', 'reference', 'recorded_at'].map((key) => [`waiver missing ${key}`, withoutKey(WAIVER, key)]),
     ['waiver granted by an agent', { ...WAIVER, granted_by: 'agent' }],
     ['waiver with a blank reason', { ...WAIVER, reason: '  ' }],
-    ['waiver with an impossible date', { ...WAIVER, recorded_at: '2026-02-30' }]
+    ['waiver with an impossible date', { ...WAIVER, recorded_at: '2026-02-30' }],
+    ['waiver dated after the check', { ...WAIVER, recorded_at: '2026-10-26' }],
+    ['waiver with no revision', withoutKey(WAIVER, 'revision')],
+    ['waiver for another source SHA', { ...WAIVER, revision: { ...REVISION, source_sha: OTHER_SOURCE } }],
+    ['waiver for another artefact', { ...WAIVER, revision: { ...REVISION, artefact: OTHER_ARTEFACT } }],
+    ['waiver whose revision is not an object', { ...WAIVER, revision: SOURCE }]
   ];
   for (const [name, waiver] of rows) {
     await t.test(name, () => {
       assert.deepEqual(codes(run(livePlan({ release_uat: undefined, uat_waiver: waiver }))), [RELEASE_CODES.missing]);
     });
   }
+  await t.test('a deploy with no operation.revision cannot be waived', () => {
+    assert.deepEqual(codes(run(livePlan({ revision: undefined, release_uat: undefined, uat_waiver: withoutKey(WAIVER, 'revision') }))), [RELEASE_CODES.missing]);
+  });
+  await t.test('a create that starts no code is waived with no revision; a waiver naming a revision then holds', () => {
+    const create = (waiver) => livePlan({ action: 'create', revision: undefined, release_uat: undefined, uat_waiver: waiver });
+    assert.equal(run(create(withoutKey(WAIVER, 'revision'))).verdict, 'ALLOW_WITH_NOTICE');
+    assert.deepEqual(codes(run(create(WAIVER))), [RELEASE_CODES.missing]);
+  });
   await t.test('a waiver and a release UAT block together are refused', () => {
     assert.deepEqual(codes(run(livePlan({ uat_waiver: WAIVER }))), [REASONS.PLAN_INVALID]);
   });
@@ -1095,12 +1120,95 @@ test('release UAT: secrets in the release UAT block refuse without echo', async 
   });
 });
 
+test('release UAT: create and restore on production hold without UAT, with or without operation.revision', async (t) => {
+  for (const action of SPEC_NO_REVISION_WAIVABLE) {
+    for (const [name, revision] of [['no revision', undefined], ['a revision', REVISION], ['the last live revision', { ...REVISION, last_live: true }]]) {
+      await t.test(`${action} with ${name}`, () => {
+        const result = run(livePlan({ action, revision, release_uat: undefined }));
+        assert.equal(result.verdict, 'HOLD', JSON.stringify(result));
+        assert.deepEqual(codes(result), [RELEASE_CODES.missing]);
+      });
+    }
+    await t.test(`${action} with a passed UAT at its revision`, () => {
+      assert.equal(run(livePlan({ action })).verdict, 'ALLOW');
+    });
+  }
+  await t.test('an agent-set marker does not exempt a create', () => {
+    const result = run(livePlan({ action: 'create', revision: undefined, release_uat: undefined, starts_no_code: true }));
+    assert.deepEqual(codes(result), [RELEASE_CODES.missing]);
+  });
+});
+
+test('release UAT: a moving tag is not an exact build', async (t) => {
+  const held = [
+    ['image tag latest', 'image:registry.example.test/app:latest'],
+    ['image with a version tag only', 'image:registry.example.test/app:1.4.2'],
+    ['image digest that is too short', 'image:sha256:abc123'],
+    ['container tag', 'container:registry.example.test/app:main'],
+    ['build named latest', 'build:latest'],
+    ['package on a moving channel', 'package:app@next'],
+    ['upper-case moving tag', 'build:LATEST']
+  ];
+  for (const [name, artefact] of held) {
+    await t.test(`${name} on the live revision`, () => {
+      const revision = { source_sha: SOURCE, artefact };
+      const release = releaseUat({
+        test_app: testAppSummary({ revision }),
+        agent_uat: { ...releaseUat().agent_uat, revision },
+        owner_uat: { ...releaseUat().owner_uat, revision }
+      });
+      const result = run(livePlan({ revision, release_uat: release }));
+      assert.equal(result.verdict, 'HOLD', JSON.stringify(result));
+      assert.deepEqual(codes(result), [REASONS.PLAN_INVALID]);
+    });
+  }
+  const allowed = [
+    ['image by digest', `image:registry.example.test/app@sha256:${'d'.repeat(64)}`],
+    ['image digest alone', `image:sha256:${'d'.repeat(64)}`],
+    ['build number', 'build:20261025.3'],
+    ['package version', 'package:app@1.4.2'],
+    ['workflow export hash', `export:sha256:${'d'.repeat(64)}`]
+  ];
+  for (const [name, artefact] of allowed) {
+    await t.test(`${name} on every side allows`, () => {
+      const revision = { source_sha: SOURCE, artefact };
+      const release = releaseUat({
+        test_app: testAppSummary({ revision }),
+        agent_uat: { ...releaseUat().agent_uat, revision },
+        owner_uat: { ...releaseUat().owner_uat, revision }
+      });
+      const result = run(livePlan({ revision, release_uat: release }));
+      assert.equal(result.verdict, 'ALLOW', JSON.stringify(result.reasons));
+    });
+  }
+  await t.test('a UAT part at a moving tag while live names a digest is stale', () => {
+    const release = releaseUat({ agent_uat: { ...releaseUat().agent_uat, revision: { source_sha: SOURCE, artefact: 'image:registry.example.test/app:latest' } } });
+    assert.deepEqual(codes(run(livePlan({ release_uat: release }))), [RELEASE_CODES.stale]);
+  });
+});
+
+test('release UAT: the test app id differs from every live target and resource id', async (t) => {
+  for (const id of ['app', 'db', 'bucket']) {
+    await t.test(`test app named ${id}`, () => {
+      const result = run(livePlan({ release_uat: releaseUat({ test_app: testAppSummary({ id }) }) }));
+      assert.deepEqual(codes(result), [RELEASE_CODES.missing], JSON.stringify(result.reasons));
+    });
+  }
+});
+
+test('release UAT: an owner UAT dated after the check holds', () => {
+  const result = run(livePlan({ release_uat: releaseUat({ owner_uat: { ...releaseUat().owner_uat, recorded_at: '2026-10-26T09:00:00Z' } }) }));
+  assert.deepEqual(codes(result), [RELEASE_CODES.missing]);
+});
+
 // The closure matrix of the G0 plan (action x trigger x environment x UAT state). needsUat is the
 // spec: true where a new revision goes live on production.
 const UAT_STATES = {
   absent: (operation) => ({ ...operation, release_uat: undefined }),
   passed: (operation) => operation,
-  waiver: (operation) => ({ ...operation, release_uat: undefined, uat_waiver: WAIVER }),
+  waiver: (operation) => ({
+    ...operation, release_uat: undefined, uat_waiver: operation.revision ? { ...WAIVER, revision: operation.revision } : withoutKey(WAIVER, 'revision')
+  }),
   stale_source: (operation) => ({ ...operation, release_uat: releaseUat({ owner_uat: { ...releaseUat().owner_uat, revision: { ...REVISION, source_sha: OTHER_SOURCE } } }) }),
   stale_artefact: (operation) => ({ ...operation, release_uat: releaseUat({ agent_uat: { ...releaseUat().agent_uat, revision: { ...REVISION, artefact: OTHER_ARTEFACT } } }) }),
   owner_failed: (operation) => ({ ...operation, release_uat: releaseUat({ owner_uat: { ...releaseUat().owner_uat, result: 'failed' } }) })
@@ -1123,8 +1231,12 @@ const MATRIX_ACTIONS = [
   { name: 'rollback to the last live revision', action: 'rollback', revision: { ...REVISION, last_live: true }, needsUat: false },
   { name: 'rollback with no last-live revision', action: 'rollback', revision: REVISION, needsUat: true },
   { name: 'rollback naming no revision', action: 'rollback', revision: undefined, needsUat: true },
-  ...['restart', 'pause_trigger', 'resume_trigger', 'env_change', 'create', 'bind', 'rename', 'delete', 'restore', 'resize', 'deactivate']
+  ...['restart', 'pause_trigger', 'resume_trigger', 'env_change', 'bind', 'rename', 'delete', 'resize', 'deactivate']
     .map((action) => ({ name: action, action, revision: undefined, needsUat: false })),
+  ...SPEC_NO_REVISION_WAIVABLE.flatMap((action) => [
+    { name: `${action} naming no revision`, action, revision: undefined, needsUat: true },
+    { name: `${action} of the last live revision`, action, revision: { ...REVISION, last_live: true }, needsUat: true }
+  ]),
   { name: 'restart carrying a revision', action: 'restart', revision: REVISION, needsUat: true },
   { name: 'deploy marked last live is still a deploy', action: 'deploy', revision: { ...REVISION, last_live: true }, needsUat: true },
   ...['merge', 'push'].flatMap((action) => [
@@ -1150,6 +1262,7 @@ test('release UAT: closure matrix', async (t) => {
         if (row.fixed) expected = row.fixed;
         else if (production && row.fixedProduction) expected = row.fixedProduction;
         else if (!production || !row.needsUat) expected = { verdict: 'ALLOW', codes: [] };
+        else if (row.revision === undefined && state === 'waiver' && !SPEC_NO_REVISION_WAIVABLE.includes(row.action)) expected = { verdict: 'HOLD', codes: [RELEASE_CODES.missing] };
         else if (row.revision === undefined && state !== 'absent' && state !== 'waiver') expected = { verdict: 'HOLD', codes: [RELEASE_CODES.missing] };
         else expected = uatExpected(state);
         await t.test(`${environment} | ${row.name} | ${state}`, () => {
@@ -1177,6 +1290,7 @@ test('release UAT: the checker action lists match the spec', () => {
   const checker = require(checkerPath);
   assert.deepEqual(checker.REVISION_ACTIONS, SPEC_REVISION_ACTIONS);
   assert.deepEqual(checker.OTHER_PRODUCTION_ACTIONS, SPEC_OTHER_PRODUCTION_ACTIONS);
+  assert.deepEqual(checker.NO_REVISION_WAIVABLE, SPEC_NO_REVISION_WAIVABLE);
 });
 
 test('release UAT: example test-app and live plans allow, and the live plan cites the test-app plan hash', () => {

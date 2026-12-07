@@ -48,19 +48,29 @@ const BACKUP_LEVELS = Object.freeze([
 ]);
 const MIN_BACKUP_LEVEL = 'retrievable';
 // Production actions that put a new revision live (references/release-uat.md). Each needs a passed
-// agent and owner UAT on a test app at the same revision, or the owner's typed waiver.
-const REVISION_ACTIONS = Object.freeze(['deploy', 'promote', 'release', 'publish', 'activate', 'upgrade', 'migrate']);
-// Every other action a production plan may name. The list is closed: an unlisted action holds. A
-// rollback counts as a new revision unless operation.revision marks the last live one.
+// agent and owner UAT on a test app at the same revision, or the owner's typed waiver. create and
+// restore count: they can start code that is not live (a new app at a commit, an older snapshot).
+const REVISION_ACTIONS = Object.freeze(['deploy', 'promote', 'release', 'publish', 'activate', 'upgrade', 'migrate', 'create', 'restore']);
+// Every other action a production plan may name; none of them starts code that is not already live.
+// The list is closed: an unlisted action holds. A rollback counts as a new revision unless
+// operation.revision marks the last live one.
 const OTHER_PRODUCTION_ACTIONS = Object.freeze([
-  'rollback', 'restart', 'pause_trigger', 'resume_trigger', 'merge', 'push', 'create', 'bind', 'rename', 'delete', 'restore', 'resize',
-  'env_change', 'deactivate'
+  'rollback', 'restart', 'pause_trigger', 'resume_trigger', 'merge', 'push', 'bind', 'rename', 'delete', 'resize', 'env_change', 'deactivate'
 ]);
+// The only new-revision actions that may start no code at all, so the only ones the owner may waive
+// with no operation.revision. Every other waiver names the revision it covers.
+const NO_REVISION_WAIVABLE = Object.freeze(['create', 'restore']);
 // Who can open a test app, and what data it may hold.
 const ACCESS_LIMITS = Object.freeze(['platform_auth', 'ip_allowlist', 'private_network']);
 const DATA_RULES = Object.freeze(['synthetic', 'schema_only', 'live_copy']);
 const SOURCE_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const ARTEFACT_ID = /^[a-z][a-z0-9_.-]*:\S+$/;
+// An artefact must name one exact build. Images are named by digest; these names move between builds.
+const IMAGE_KINDS = Object.freeze(['image', 'container', 'oci', 'docker']);
+const IMAGE_DIGEST = /(?:^|@)sha256:[0-9a-f]{64}$/;
+const MOVING_NAMES = Object.freeze([
+  'latest', 'next', 'main', 'master', 'stable', 'edge', 'nightly', 'canary', 'dev', 'beta', 'staging', 'production', 'prod', 'current', 'head'
+]);
 const SHA256 = /^[0-9a-f]{64}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -312,8 +322,18 @@ function revisionProblems(revision) {
     }
   } else if (typeof revision.artefact !== 'string' || !ARTEFACT_ID.test(revision.artefact)) {
     problems.push('operation.revision.artefact must be <kind>:<id>, or null with rebuilds_from_source: true');
+  } else if (movingArtefact(revision.artefact)) {
+    problems.push('operation.revision.artefact must name one exact build: an image by its sha256 digest, and never a moving name such as latest');
   }
   return problems;
+}
+
+function movingArtefact(artefact) {
+  const split = artefact.indexOf(':');
+  const kind = artefact.slice(0, split);
+  const id = artefact.slice(split + 1);
+  if (IMAGE_KINDS.includes(kind) && !IMAGE_DIGEST.test(id)) return true;
+  return MOVING_NAMES.includes(id.split(/[:@/]/).pop().toLowerCase());
 }
 
 function exceptionCovers(exception, resourceId, environment, now) {
@@ -562,7 +582,19 @@ function checkReleaseUat(plan, reasons, notices, result, now) {
     if (waiver.granted_by !== 'owner') missing.push('granted_by: owner');
     if (!text(waiver.reason)) missing.push('a reason');
     if (!text(waiver.reference)) missing.push('a reference to where the owner typed it');
-    if (parseDate(waiver.recorded_at) === null) missing.push('the date it was given (recorded_at)');
+    const given = parseDate(waiver.recorded_at);
+    if (given === null || given > now) missing.push('the date it was given (recorded_at), not after this check');
+    if (isObject(revision)) {
+      // A waiver covers one revision: a copy on a later commit or build is not the owner's waiver.
+      if (!isObject(waiver.revision) || typeof waiver.revision.source_sha !== 'string' || sameRevision(waiver.revision, revision)) {
+        missing.push('the revision it covers (revision equal to operation.revision)');
+      }
+    } else {
+      const codeFree = !coupled && !rollback &&
+        requested.every((request) => !REVISION_ACTIONS.includes(request.action) || NO_REVISION_WAIVABLE.includes(request.action));
+      if (!codeFree) missing.push('operation.revision, so the waiver names the revision it covers');
+      else if (waiver.revision !== undefined) missing.push('no revision, since operation.revision names none');
+    }
     if (missing.length) {
       hold(reasons, REASONS.RELEASE_UAT_MISSING, `the release UAT waiver needs ${missing.join(', ')}`);
       return;
@@ -600,7 +632,9 @@ function checkReleaseUat(plan, reasons, notices, result, now) {
   if (!isObject(app)) missing.push('test_app');
   else {
     if (!text(app.id)) missing.push('test_app.id');
-    else if (plan.targets.some((target) => target.id === app.id)) missing.push('a test app other than the live target');
+    else if ([...plan.targets, ...plan.resources].some((item) => item.id === app.id)) {
+      missing.push('a test app id that is not a target or resource of the live plan');
+    }
     if (!envName(app.environment) || envName(app.environment) !== envName(app.provider_environment)) {
       missing.push('test_app environment equal to its provider read-back');
     } else if (isProduction(app.environment)) missing.push('a test app outside production');
@@ -615,7 +649,10 @@ function checkReleaseUat(plan, reasons, notices, result, now) {
     }
     if (part.result !== 'passed') missing.push(`${label}.result: passed`);
     if (!text(part[extra])) missing.push(`${label}.${extra}`);
-    if (label === 'owner_uat' && parseDate(part.recorded_at) === null) missing.push('owner_uat.recorded_at');
+    if (label === 'owner_uat') {
+      const given = parseDate(part.recorded_at);
+      if (given === null || given > now) missing.push('owner_uat.recorded_at, not after this check');
+    }
     compare(label, part.revision);
   }
   if (missing.length) hold(reasons, REASONS.RELEASE_UAT_MISSING, `release_uat needs ${missing.join(', ')}`);
@@ -756,5 +793,5 @@ if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
 module.exports = {
   ACCESS_LIMITS, BACKUP_LEVELS, DATA_RULES, NON_PRODUCTION_WORDS, OTHER_PRODUCTION_ACTIONS, PLAN_SCHEMA, PRODUCTION_WORDS, REASONS,
-  REVISION_ACTIONS, ROUTES, TEMPORARY_WORDS, TRIGGERS, checkPlan, findSecrets, parseDate, planHash
+  NO_REVISION_WAIVABLE, REVISION_ACTIONS, ROUTES, TEMPORARY_WORDS, TRIGGERS, checkPlan, findSecrets, parseDate, planHash
 };

@@ -36,16 +36,17 @@ A running copy of the app outside production, reachable only by the owner and ag
 
 ## Which actions need it
 
-- **A new revision** on production needs release UAT: `deploy`, `promote`, `release`, `publish`, `activate`, `upgrade`, `migrate`; a merge or push whose automatic deployment is accepted; a `rollback` not marked as the last live revision; and any action that carries `operation.revision`.
-- **No UAT:** `rollback` to the last live revision (`operation.revision.last_live: true`), `restart`, `pause_trigger`, `resume_trigger`, a `merge` or `push` that deploys nothing or whose trigger is paused with a read-back, `create`, `bind`, `rename`, `delete`, `restore`, `resize`, `env_change` and `deactivate`.
+- **A new revision** is any production action that builds or serves code not already live. It needs release UAT: `deploy`, `promote`, `release`, `publish`, `activate`, `upgrade`, `migrate`, `create` (a new app may start at any commit) and `restore` (an older snapshot may hold code no longer live), with or without `operation.revision`; a merge or push whose automatic deployment is accepted; a `rollback` not marked as the last live revision; and any action that carries `operation.revision`. A `create` or `restore` that truly starts no code goes through the owner's waiver; no plan field exempts it.
+- **No UAT, as the owner chose:** `rollback` to the last live revision (`operation.revision.last_live: true`), `restart`, `pause_trigger` and `resume_trigger`. A `merge` or `push` that deploys nothing, or whose trigger is paused with a read-back, puts nothing live.
+- **No UAT, because no new code goes live:** `bind` and `rename` change wiring and names, `delete` and `deactivate` take something away, `resize` changes capacity, and `env_change` changes settings, all of code that already runs.
 - **Anything else** on production holds as `PLAN_INVALID`: the list is closed so a new verb cannot slip past.
 - **Merges that auto-deploy:** by default, pause the trigger for the merge and put live the tested artefact as its own promote plan, so merges never wait for UAT. Accepting the coupled deployment instead needs `release_uat` like any deploy.
 
 ## The plan fields
 
-- **`operation.revision`:** `source_sha` (the full commit SHA) and `artefact` (`<kind>:<id>`, such as `image:sha256:<digest>`). When the platform rebuilds from source instead of promoting one build, set `artefact: null` and `rebuilds_from_source: true`; the source commit is then the binding and the plan carries a notice that live is a rebuild.
-- **`operation.release_uat`:** `test_app_plan_sha256`; `test_app` with `id`, `environment`, `provider_environment`, `revision`, `access_limit`, `data_rule` and `temporary`; `agent_uat` with `result: passed`, `revision` and `checklist` (its path); `owner_uat` with `result: passed`, `revision`, `reference` (where the owner said pass) and `recorded_at`. Every revision must equal `operation.revision`, or the plan holds as `RELEASE_UAT_STALE` until UAT runs again.
-- **`operation.uat_waiver`:** for an emergency, only the owner skips the test app, by typing it: `granted_by: owner`, `reason`, `reference` and `recorded_at`. The plan shows it as a notice. A rollback to the last live revision needs no waiver.
+- **`operation.revision`:** `source_sha` (the full commit SHA) and `artefact` (`<kind>:<id>`, such as `image:sha256:<digest>`). The artefact names one exact build: an image (`image`, `container`, `oci`, `docker`) by its sha256 digest, and never a moving name such as `latest`, `main` or `next`, which can point at another build by the time it goes live. When the platform rebuilds from source instead of promoting one build, set `artefact: null` and `rebuilds_from_source: true`; the source commit is then the binding and the plan carries a notice that live is a rebuild.
+- **`operation.release_uat`:** `test_app_plan_sha256`; `test_app` with `id`, `environment`, `provider_environment`, `revision`, `access_limit`, `data_rule` and `temporary`; `agent_uat` with `result: passed`, `revision` and `checklist` (its path); `owner_uat` with `result: passed`, `revision`, `reference` (where the owner said pass) and `recorded_at` (not after the check). The test app id differs from every target and resource id of the live plan. Every revision must equal `operation.revision`, or the plan holds as `RELEASE_UAT_STALE` until UAT runs again.
+- **`operation.uat_waiver`:** for an emergency, only the owner skips the test app, by typing it: `granted_by: owner`, `reason`, `reference`, `recorded_at` (not after the check) and `revision`, equal to `operation.revision`, so a waiver never carries over to another commit or build. Only a `create` or `restore` with no `operation.revision` is waived with no revision. The plan shows the waiver as a notice. A rollback to the last live revision needs no waiver.
 - The [live deploy example](../templates/live-deploy-plan.example.json) cites the hash of the [test-app example](../templates/test-app-plan.example.json).
 
 ## What the checker cannot prove
@@ -54,7 +55,4 @@ It checks what the plan says. The owner's pass is quoted with its time and place
 
 ## Other live-change rules
 
-- **Pausing a trigger** is its own live change, with before and after read-back.
-- **Host resizes** read capacity before and after; new headroom stays unassigned.
-- **SSH:** for work inside a host, `ssh` with the owner's own keys comes first; an app-connected remote session only when SSH cannot do the job, recording the route it uses. No SSH broker.
-- **Backups and restores** follow [the backup and recovery contract](backup-and-recovery.md).
+Trigger pauses, host resizes, SSH and backups follow [the live-change rules](live-change-rules.md).
