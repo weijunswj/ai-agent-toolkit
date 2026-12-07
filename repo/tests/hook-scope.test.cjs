@@ -298,9 +298,9 @@ test('a node child process the check cannot follow fails closed unless declared,
   has(runReal(copy), /toolkit-gate-route\.cjs: spawnSync\(process\.execPath, \[name\]\) names no script the check can follow/);
 });
 
-test('node child-process edges: process.execPath and fork with a script path, not other programs', t => {
+test('node child-process edges: node with a script path through any call, fork and workers, not other programs', t => {
   const root = tempRoot(t, 'spawn');
-  for (const rel of ['repo/scripts/a.cjs', 'repo/scripts/b.cjs', 'repo/scripts/c.cjs', 'repo/scripts/d.cjs', 'repo/scripts/e.cjs']) write(root, rel, "'use strict';\n");
+  for (const rel of ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map(name => `repo/scripts/${name}.cjs`)) write(root, rel, "'use strict';\n");
   const edges = source => edgesOf(new TreeReader(root), 'repo/scripts/a.cjs', source);
   const source = [
     "const path = require('node:path');",
@@ -313,9 +313,19 @@ test('node child-process edges: process.execPath and fork with a script path, no
     "cp.spawnSync('git', ['status']);",
     "cp.execFile('gh', [path.join(__dirname, 'e.cjs')]);",
     "class Runner { fork(name) { return name; } }",
+    // A launch helper of the file's own, given node as process.execPath or by name.
+    'const run = (program, list) => cp.spawnSync(program, list);',
+    "run(process.execPath, [path.join(__dirname, 'f.cjs')]);",
+    "run('node', ['--no-warnings', path.join(__dirname, 'g.cjs')]);",
+    "const { Worker } = require('node:worker_threads');",
+    "new Worker(path.join(__dirname, 'h.cjs'));",
+    // Node's own folder, a lookup by name and a message are not launches.
+    'const home = path.dirname(process.execPath);',
+    "which('node');",
+    "console.log('node a.cjs');",
   ].join('\n');
   const found = edges(source);
-  assert.deepEqual(found.spawned, ['repo/scripts/a.cjs', 'repo/scripts/b.cjs', 'repo/scripts/c.cjs', 'repo/scripts/d.cjs']);
+  assert.deepEqual(found.spawned, ['a', 'b', 'c', 'd', 'f', 'g', 'h'].map(name => `repo/scripts/${name}.cjs`));
   assert.deepEqual(found.unresolvedSpawns, []);
   assert.deepEqual(found.loads, [], 'a child process is not a require');
   const bad = edges([
@@ -327,10 +337,24 @@ test('node child-process edges: process.execPath and fork with a script path, no
     "cp.spawnSync(process.execPath, [path.join(__dirname, 'missing.cjs')]);",
     "cp.spawnSync(process.execPath, [path.join(__dirname, '..', '..', '..', 'outside.cjs')]);",
     'cp.fork(script);',
+    // Node held as a value, launched through a helper with no list, by name with no list, a shell
+    // command line, and a worker named by a variable.
+    'const spec = { command: process.execPath, args: [] };',
+    'run(process.execPath, list);',
+    "run('node', list);",
+    "cp.execSync('node tool.cjs --check');",
+    'cp.exec(`node ${tool}`);',
+    'new Worker(file);',
   ].join('\n'));
   assert.deepEqual(bad.spawned, []);
-  assert.equal(bad.unresolvedSpawns.length, 6, bad.unresolvedSpawns.join('\n'));
-  assert.match(bad.unresolvedSpawns.join('\n'), /has no literal argument list[\s\S]*names no script[\s\S]*relative to the working folder[\s\S]*finds no file[\s\S]*leaves the repository[\s\S]*fork\(script/);
+  const said = bad.unresolvedSpawns.join('\n');
+  assert.equal(bad.unresolvedSpawns.length, 12, said);
+  for (const pattern of [
+    /spawnSync\(process\.execPath, args\) has no literal argument list/, /spawnSync\(process\.execPath, \[\.\.\.args\]\) names no script/,
+    /spawnSync\('relative\.cjs'\) is relative to the working folder/, /missing\.cjs'\) finds no file/, /outside\.cjs'\) leaves the repository/, /fork\(script\) names no script/,
+    /process\.execPath held as a value \(\{command:process\.execPath\)/, /run\(process\.execPath, list\) has no literal argument list/, /run\('node', list\) has no literal argument list/,
+    /execSync\('node tool\.cjs --check\.\.\.'\) is a shell command line/, /exec\('node \.\.\.'\) is a shell command line/, /new Worker\(file\) names no script/,
+  ]) assert.match(said, pattern);
 });
 
 test('a boundary is not walked, and a tracked hooks.json no harness lists fails', t => {

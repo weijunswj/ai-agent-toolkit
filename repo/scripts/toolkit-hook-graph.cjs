@@ -11,13 +11,16 @@
 //     same file to such a value, or path.join / path.resolve (or bare join / resolve) of those; a
 //     required file that is not a script (a JSON file) is reached but not read;
 //   - a require the scope file declares (`dynamic_requires`: the files it loads);
-//   - a node child process: spawn, spawnSync, execFile or execFileSync with `process.execPath` as the
-//     program and, as the first item of a literal argument list that is not a node flag, a script path
-//     the same evaluation reaches; fork with such a path;
+//   - a node child process, through any call (spawn, a launch helper): `process.execPath` or the string
+//     'node' as the call's first argument and, as the first item of a literal argument list that is
+//     not a node flag, a script path the same evaluation reaches; fork or new Worker with such a path;
 //   - a child process the scope file declares (`dynamic_spawns`: the scripts it starts).
 // What cannot be followed is listed per file: `unresolved` (requires, and a missing file) and
-// `unresolvedSpawns`. Accepted gap: a node launch whose program is a variable or a `node` string is
-// not seen as one.
+// `unresolvedSpawns`: a node launch with no literal list or no script the evaluation reaches,
+// `process.execPath` held as a value (a variable, a launch spec, a template) rather than passed to a
+// call, and a shell command line starting node given to a child_process function. Accepted gap: a
+// node program reached only through a variable that never held `process.execPath` (a path from a
+// setting), or a shell command line built elsewhere and passed to a helper.
 //
 // Failure: ownerReach throws a GraphError (with the file it stopped at) when the scope file, a hooks
 // file or a reached module cannot be read or followed, or the deadline passes; callers treat that as
@@ -30,7 +33,10 @@ const { spawnSync } = require('node:child_process');
 const SCOPE = 'repo/contracts/hooks/hook-scope.json';
 const SCRIPT_EXTENSIONS = Object.freeze(['.cjs', '.js', '.mjs']);
 const KEYWORDS_BEFORE_REGEX = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
-const PROGRAM_STARTERS = new Set(['spawn', 'spawnSync', 'execFile', 'execFileSync']);
+const PROCESS_RUNNERS = new Set(['exec', 'execSync', 'spawn', 'spawnSync', 'execFile', 'execFileSync']);
+const NOT_CALLS = new Set(['if', 'while', 'for', 'switch', 'catch', 'with', 'return', 'typeof', 'await', 'function']);
+const NODE_PROGRAM = /^node(?:\.exe)?$/i;
+const NODE_COMMAND = /^\s*"?node(?:\.exe)?"?\s/i;
 // A commit's files are read through a path root nothing on disk shares; only path arithmetic uses it.
 const VIRTUAL_ROOT = path.resolve(path.sep, 'toolkit-hook-graph-commit');
 
@@ -273,41 +279,79 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
       else data.add(found.target);
       continue;
     }
-    const starter = PROGRAM_STARTERS.has(token.value);
-    if (!starter && token.value !== 'fork') continue;
-    let at = k + 2;
-    let script = null;
-    if (starter) {
-      // Only a node child process: process.execPath as the program.
-      if (!(tokens[at]?.value === 'process' && tokens[at + 1]?.value === '.' && tokens[at + 2]?.value === 'execPath')) continue;
-      at += 3;
-      if (tokens[at]?.value !== ',' || tokens[at + 1]?.value !== '[') { unresolvedSpawns.push(`${token.value}(process.execPath, ${shown(tokens, at + 1)}) has no literal argument list`); continue; }
-      at += 2;
-      while (tokens[at] && tokens[at].value !== ']') {
-        if (tokens[at].value === '...') break;
-        const item = evaluate(tokens, at, context);
-        if (!item || ![',', ']'].includes(tokens[item.end]?.value)) break;
-        if (!item.value.startsWith('-')) { script = item.value; break; }
-        at = tokens[item.end].value === ',' ? item.end + 1 : item.end;
-      }
-      if (script === null) { unresolvedSpawns.push(`${token.value}(process.execPath, [${shown(tokens, at)}]) names no script the check can follow`); continue; }
-    } else {
-      const item = evaluate(tokens, at, context);
+    if (token.value === 'fork') {
+      const item = evaluate(tokens, k + 2, context);
       if (!item || ![',', ')'].includes(tokens[item.end]?.value)) {
         // A method or function named fork, not a call: fork(x) { ... }.
         const end = closing(tokens, k + 1);
         if (end > 0 && tokens[end]?.value === '{') continue;
-        unresolvedSpawns.push(`fork(${shown(tokens, at)}) names no script the check can follow`);
+        unresolvedSpawns.push(`fork(${shown(tokens, k + 2)}) names no script the check can follow`);
         continue;
       }
-      script = item.value;
+      started('fork', item.value);
+      continue;
     }
-    if (!path.isAbsolute(script)) { unresolvedSpawns.push(`${token.value}('${script}') is relative to the working folder`); continue; }
-    const found = resolveTarget(reader, script);
-    if (found.problem) { unresolvedSpawns.push(`${token.value}('${posix(path.relative(context.dir, script))}') ${found.problem}`); continue; }
-    spawned.add(found.target);
+    if (token.value === 'Worker' && tokens[k - 1]?.value === 'new') {
+      const item = evaluate(tokens, k + 2, context);
+      if (!item || ![',', ')'].includes(tokens[item.end]?.value)) unresolvedSpawns.push(`new Worker(${shown(tokens, k + 2)}) names no script the check can follow`);
+      else started('new Worker', item.value);
+    }
+  }
+  // Node programs, wherever they appear, whatever calls them (a launch helper as much as spawn):
+  // `process.execPath` and the string 'node' as a call's first argument, with a literal argument list,
+  // start the script that list names; `process.execPath` passed alone (path.dirname(process.execPath))
+  // is a path, not a launch; held anywhere else (a variable, a launch spec, a template) it is a node
+  // program the check cannot follow. A shell command line that starts node, given to a child_process
+  // function, cannot be followed either.
+  for (let k = 0; k < tokens.length; k += 1) {
+    const token = tokens[k];
+    const execPath = token.type === 'ident' && token.value === 'process' && !['.', '?.'].includes(tokens[k - 1]?.value) && tokens[k + 1]?.value === '.' && tokens[k + 2]?.value === 'execPath';
+    const nodeName = token.type === 'string' && NODE_PROGRAM.test(token.value);
+    if (execPath || nodeName) {
+      const program = execPath ? 'process.execPath' : `'${token.value}'`;
+      const after = tokens[k + (execPath ? 3 : 1)];
+      const callee = calleeOf(tokens, k);
+      if (callee && after?.value === ')') continue;
+      if (callee && after?.value === ',') { launched(callee, program, k + (execPath ? 4 : 2)); continue; }
+      if (execPath) unresolvedSpawns.push(`process.execPath ${callee ? `in ${callee}(...) with no argument list` : `held as a value (${shown(tokens, Math.max(0, k - 3))})`} starts node with a script the check cannot follow`);
+      continue;
+    }
+    if ((token.type === 'string' || token.type === 'template') && NODE_COMMAND.test(token.value) && PROCESS_RUNNERS.has(calleeOf(tokens, k))) {
+      unresolvedSpawns.push(`${calleeOf(tokens, k)}('${token.value.slice(0, 40)}...') is a shell command line the check cannot follow`);
+    }
   }
   return { loads: [...loads].sort(), data: [...data].sort(), spawned: [...spawned].sort(), unresolved, unresolvedSpawns };
+
+  // A node launch `callee(program, [...])`: the first list item that is not a node flag is the script.
+  function launched(callee, program, at) {
+    if (tokens[at]?.value !== '[') { unresolvedSpawns.push(`${callee}(${program}, ${shown(tokens, at)}) has no literal argument list`); return; }
+    at += 1;
+    while (tokens[at] && tokens[at].value !== ']') {
+      if (tokens[at].value === '...') break;
+      const item = evaluate(tokens, at, context);
+      if (!item || ![',', ']'].includes(tokens[item.end]?.value)) break;
+      if (!item.value.startsWith('-')) { started(callee, item.value); return; }
+      at = tokens[item.end].value === ',' ? item.end + 1 : item.end;
+    }
+    unresolvedSpawns.push(`${callee}(${program}, [${shown(tokens, at)}]) names no script the check can follow`);
+  }
+  function started(callee, script) {
+    if (!path.isAbsolute(script)) { unresolvedSpawns.push(`${callee}('${script}') is relative to the working folder`); return; }
+    const found = resolveTarget(reader, script);
+    if (found.problem) { unresolvedSpawns.push(`${callee}('${posix(path.relative(context.dir, script))}') ${found.problem}`); return; }
+    spawned.add(found.target);
+  }
+}
+
+// The name of the call whose first argument starts at tokens[k] (a template's own `${...}` tokens
+// come before it), or null.
+function calleeOf(tokens, k) {
+  let start = k;
+  while (start > 0 && tokens[start - 1].at > tokens[k].at) start -= 1;
+  const open = tokens[start - 1];
+  const callee = tokens[start - 2];
+  if (open?.value !== '(' || callee?.type !== 'ident' || NOT_CALLS.has(callee.value)) return null;
+  return callee.value;
 }
 
 // Every repository script reachable from the entries, with what each loads, level by level (each

@@ -8,7 +8,7 @@
 // the pull request's commits through git, so the controller runs it on the merge head before a merge
 // and the merge hold (toolkit-merge-hold.cjs) runs the scope half on this computer before letting a
 // merge with no typed approval through. In the Toolkit repository the scope half also walks the hook
-// load graph (toolkit-hook-graph.cjs) at both ends; the full check also reads whether the repository's
+// load graph (toolkit-hook-graph.cjs) at the merge base, the base tip and the head; the full check also reads whether the repository's
 // governance setup is complete (toolkit-governance-ready.cjs) and waits while it is not.
 //
 //   node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit> --head <commit> --body-file <file|-> [--json]
@@ -278,10 +278,10 @@ function versionAt(cwd, commit, file) {
 
 const HOOK_SCOPE = 'repo/contracts/hooks/hook-scope.json';
 
-// Every file a host hook entry loads or starts at either commit (toolkit-hook-graph.cjs ownerReach),
-// as { reached: Map path -> chain text } (empty when neither commit has the hook scope file, as in a
-// governed repository), or { problem, path } when the graph could not be followed: fail closed. Both
-// trees are listed and their likely files read in one batch (toolkit-hook-graph.cjs GitBlobs), whose
+// Every file a host hook entry loads or starts at any of the commits (toolkit-hook-graph.cjs
+// ownerReach), as { reached: Map path -> chain text } (empty when no commit has the hook scope file, as
+// in a governed repository), or { problem, path } when the graph could not be followed: fail closed.
+// The trees are listed and their likely files read in one batch (toolkit-hook-graph.cjs GitBlobs), whose
 // texts the stamp-only comparison reuses (`blobs`). `deadline` is a performance.now() time (the merge
 // hold's clock) after which the walk stops and the scope is unknown.
 function hookReach(cwd, commits, deadline = Infinity) {
@@ -295,7 +295,7 @@ function hookReach(cwd, commits, deadline = Infinity) {
     for (const commit of commits) ends.push(graphs.ownerReach(new graphs.CommitReader({ blobs, commit })));
   } catch (error) { return { problem: error instanceof graphs.GraphError ? error.message : 'the walk failed unexpectedly', path: error?.file || HOOK_SCOPE }; }
   if (ends.every(end => end === null)) return { reached: new Map(), blobs };
-  if (ends.some(end => end === null)) return { problem: `${HOOK_SCOPE} is missing at one end of the pull request`, path: HOOK_SCOPE };
+  if (ends.some(end => end === null)) return { problem: `${HOOK_SCOPE} is missing at one end of the pull request or at its base tip`, path: HOOK_SCOPE };
   const reached = new Map();
   const short = chain => chain.map(rel => rel.slice(rel.lastIndexOf('/') + 1)).join(' -> ');
   // The head's chain first: it is what merges.
@@ -320,7 +320,10 @@ function eligibilityOf(cwd, base, head, { userHome, deadline = Infinity } = {}) 
   // its listed section always counts as changed.
   const from = (git(cwd, ['merge-base', base, head]) || '').trim();
   const based = /^[0-9a-f]{40,64}$/.test(from);
-  const reach = toolkit ? hookReach(cwd, [based ? from : base, head], deadline) : { reached: new Map() };
+  // The graph at the merge base, the base branch tip and the head: a pull request behind its base
+  // still waits on a module the base branch has since started loading from a hook.
+  const graphEnds = based && !from.startsWith(String(base).toLowerCase()) ? [from, base, head] : [based ? from : base, head];
+  const reach = toolkit ? hookReach(cwd, graphEnds, deadline) : { reached: new Map() };
   const hookModules = reach.reached ? Object.fromEntries(files.filter(file => reach.reached.has(file)).map(file => [file, reach.reached.get(file)])) : {};
   // The hook walk's texts where it has them (no git process for a script it read), else git show.
   const at = (commit, file) => {

@@ -273,15 +273,35 @@ const scopeFile = (extra = {}) => `${JSON.stringify({
   dynamic_spawns: [],
   ...extra,
 }, null, 2)}\n`;
-// A small Toolkit repository: hook -> a -> b, a requires data.json and starts child.cjs as a node child
-// process, hook -> dyn, which loads dyn-target through a declared dynamic require. c.cjs and
-// unrelated.cjs are reached by nothing.
+// A small Toolkit repository: hook -> a -> b, a requires data.json and starts node child processes
+// (child.cjs through spawnSync, helper-child.cjs through its own launch helper, node-child.cjs as
+// 'node', worker.cjs as a worker thread), hook -> dyn, which loads dyn-target through a declared
+// dynamic require. c.cjs and unrelated.cjs are reached by nothing.
 const GRAPH_FILES = Object.freeze({
   'repo/contracts/agent-rules/global-rules.md': 'rules\n',
   [HOOK_SCOPE]: scopeFile(),
   '.claude-plugin/hooks/hooks.json': `${JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-x-hook.cjs"' }] }] } })}\n`,
   'repo/scripts/toolkit-x-hook.cjs': "'use strict';\nrequire('./a.cjs');\nrequire('./dyn.cjs');\n",
-  'repo/scripts/a.cjs': "'use strict';\nconst path = require('node:path');\nconst { spawnSync } = require('node:child_process');\nrequire('./b.cjs');\nrequire('../contracts/data.json');\nconst CHILD = path.join(__dirname, 'child.cjs');\nmodule.exports = () => spawnSync(process.execPath, [CHILD, '--check'], { windowsHide: true });\n",
+  'repo/scripts/a.cjs': [
+    "'use strict';",
+    "const path = require('node:path');",
+    "const { spawnSync } = require('node:child_process');",
+    "const { Worker } = require('node:worker_threads');",
+    "require('./b.cjs');",
+    "require('../contracts/data.json');",
+    "const CHILD = path.join(__dirname, 'child.cjs');",
+    "const run = (program, args) => spawnSync(program, args, { windowsHide: true });",
+    'module.exports = () => [',
+    "  spawnSync(process.execPath, [CHILD, '--check'], { windowsHide: true }),",
+    "  run(process.execPath, ['--no-warnings', path.join(__dirname, 'helper-child.cjs')]),",
+    "  run('node', [path.join(__dirname, 'node-child.cjs')]),",
+    "  new Worker(path.join(__dirname, 'worker.cjs')),",
+    '];',
+    '',
+  ].join('\n'),
+  'repo/scripts/helper-child.cjs': "'use strict';\n",
+  'repo/scripts/node-child.cjs': "'use strict';\n",
+  'repo/scripts/worker.cjs': "'use strict';\n",
   'repo/scripts/b.cjs': "'use strict';\nconst BRIDGE_VERSION = '1.0.0';\nmodule.exports = { BRIDGE_VERSION };\n",
   'repo/scripts/dyn.cjs': "'use strict';\nmodule.exports = file => require(file);\n",
   'repo/scripts/dyn-target.cjs': "'use strict';\n",
@@ -307,6 +327,18 @@ const GRAPH_ROWS = [
     { eligible: false, reasons: [['repo/scripts/dyn-target.cjs', /dyn\.cjs -> dyn-target\.cjs\)$/]] }],
   ['a script a reached module starts as a node child process', { 'repo/scripts/child.cjs': "'use strict';\nconsole.log('loose');\n" },
     { eligible: false, reasons: [['repo/scripts/child.cjs', /toolkit-x-hook\.cjs -> a\.cjs -> child\.cjs\)$/]] }],
+  ['a script a reached module starts through its own launch helper', { 'repo/scripts/helper-child.cjs': "'use strict';\nconsole.log('loose');\n" },
+    { eligible: false, reasons: [['repo/scripts/helper-child.cjs', /a\.cjs -> helper-child\.cjs\)$/]] }],
+  ['a script a reached module starts as node by name', { 'repo/scripts/node-child.cjs': "'use strict';\nconsole.log('loose');\n" },
+    { eligible: false, reasons: [['repo/scripts/node-child.cjs', /a\.cjs -> node-child\.cjs\)$/]] }],
+  ['a script a reached module starts as a worker thread', { 'repo/scripts/worker.cjs': "'use strict';\nconsole.log('loose');\n" },
+    { eligible: false, reasons: [['repo/scripts/worker.cjs', /a\.cjs -> worker\.cjs\)$/]] }],
+  ['process.execPath held in an undeclared launch spec', { 'repo/scripts/b.cjs': edit('repo/scripts/b.cjs', text => `${text}module.exports.launch = { command: process.execPath };\n`) },
+    { eligible: false, reasons: [['repo/scripts/b.cjs', /^the hook load graph could not be followed: repo\/scripts\/b\.cjs: process\.execPath held as a value .*dynamic_spawns does not declare it$/]] }],
+  ['an undeclared shell command line that starts node', { 'repo/scripts/b.cjs': edit('repo/scripts/b.cjs', text => `${text}module.exports.run = () => require('node:child_process').execSync('node tool.cjs');\n`) },
+    { eligible: false, reasons: [['repo/scripts/b.cjs', /^the hook load graph could not be followed: .*execSync\('node tool\.cjs.*shell command line.*dynamic_spawns does not declare it$/]] }],
+  ['a reached module that only reads the folder node runs from (no launch)', { 'repo/scripts/b.cjs': edit('repo/scripts/b.cjs', text => `${text}module.exports.home = require('node:path').dirname(process.execPath);\n`) },
+    { eligible: false, reasons: [['repo/scripts/b.cjs', /^a module a host hook loads or starts \(toolkit-x-hook\.cjs -> a\.cjs -> b\.cjs\)$/]] }],
   ['an undeclared require the walker cannot follow, added at the head', { 'repo/scripts/b.cjs': edit('repo/scripts/b.cjs', text => `${text}const name = process.argv[2];\nrequire(name);\n`) },
     { eligible: false, reasons: [['repo/scripts/b.cjs', /^the hook load graph could not be followed: repo\/scripts\/b\.cjs: require\(name\).* dynamic_requires does not declare it$/]] }],
   ['an undeclared node child process the walker cannot follow', { 'repo/scripts/b.cjs': edit('repo/scripts/b.cjs', text => `${text}const script = process.argv[2];\nrequire('node:child_process').spawnSync(process.execPath, [script]);\n`) },
@@ -339,6 +371,25 @@ test('the hook load graph: every row of the S1 closure matrix', async t => {
       });
     });
   }
+});
+
+// A pull request behind its base branch changes only a module the base tip has since started loading
+// from a hook: the graph is walked at the base tip too, so it waits; a docs change on the same behind
+// branch stays eligible.
+test('the hook load graph is walked at the base tip too, so a pull request behind its base still waits', t => {
+  const repo = gitRepo(t, 'behind');
+  const start = repo.commit(GRAPH_FILES, 'base');
+  const tip = repo.commit({ 'repo/scripts/a.cjs': edit('repo/scripts/a.cjs', text => text.replace("require('./b.cjs');", "require('./b.cjs');\nrequire('./c.cjs');")) }, 'the base starts loading c');
+  repo.reset(start);
+  const head = repo.commit({ 'repo/scripts/c.cjs': "'use strict';\nmodule.exports = 2;\n" }, 'behind');
+  const verdict = eligible.eligibilityOf(repo.root, tip, head);
+  assert.equal(verdict.eligible, false, JSON.stringify(verdict.reasons));
+  assert.equal(verdict.reasons.length, 1, JSON.stringify(verdict.reasons));
+  assert.equal(verdict.reasons[0].path, 'repo/scripts/c.cjs');
+  assert.match(verdict.reasons[0].why, /^a module a host hook loads or starts \(toolkit-x-hook\.cjs -> a\.cjs -> c\.cjs\)$/);
+  repo.reset(start);
+  const docs = repo.commit({ 'repo/docs/x.md': 'docs\n' }, 'docs');
+  assert.deepEqual(eligible.eligibilityOf(repo.root, tip, docs), { eligible: true, reasons: [] });
 });
 
 test('the hook load graph fails closed when its walk runs out of time, and the merge hold\'s scope passes its deadline on', t => {
@@ -390,6 +441,11 @@ test('on the real hooks, a hook-only module change and a spawned-script change e
     ['repo/scripts/toolkit-gate-route.cjs', /^a module a host hook loads or starts \([a-z-]+\.cjs -> (?:[a-z-]+\.cjs -> )*toolkit-gate-route\.cjs\)$/],
     // Started as a node child process by the programme refresh trigger the checkpoint hook loads.
     ['skills/github-program-reconciler/scripts/programme.cjs', /^a module a host hook loads or starts \(.*-hook\.cjs -> .*programme-refresh-trigger\.cjs -> programme\.cjs\)$/],
+    // Started by the updater's own launch helper at session start, and a module only it loads.
+    ['repo/scripts/toolkit-install-health.cjs', /^a module a host hook loads or starts \(.*toolkit-local-bridge\.cjs -> toolkit-install-health\.cjs\)$/],
+    ['repo/scripts/toolkit-env-store.cjs', /^a module a host hook loads or starts \(.*toolkit-install-health\.cjs -> .*toolkit-env-store\.cjs\)$/],
+    // Started by the updater's validation after an update.
+    ['repo/scripts/validate-toolkit.cjs', /^a module a host hook loads or starts \(.*toolkit-local-bridge\.cjs -> validate-toolkit\.cjs\)$/],
   ];
   for (const [file, why] of rows) {
     const head = repo.commit({ [file]: `${read(file)}\n// a change\n` }, file);
