@@ -262,8 +262,12 @@ class ScratchCleaner {
     const item = { path: target, action: 'keep', kind: 'file', reason: null, files: 0 };
     const placed = this.#rootOf(target, roots);
     if (placed.refuse) return { ...item, action: 'refuse', reason: placed.refuse };
-    const stat = this.#lstat(target);
-    if (!stat) return { ...item, action: 'gone', reason: 'already gone' };
+    // Only a missing path is gone; one whose entry cannot be read may still be there, so it is kept.
+    let stat;
+    try { stat = this.#fs.lstatSync(target); } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return { ...item, action: 'gone', reason: 'already gone' };
+      return { ...item, reason: `it could not be read (${String(error.code || 'unknown error').slice(0, 40)})` };
+    }
     if (stat.isSymbolicLink()) return { ...item, reason: 'it is a link; Toolkit never deletes through or around a link' };
     if (within(target, path.resolve(this.#cwd))) return { ...item, reason: 'this session is working inside it' };
     // A scrap inside a worktree or a clone looks ignored and untracked from the main checkout, yet
@@ -418,6 +422,7 @@ class ScratchCleaner {
       // again before each retry of a held file in it.
       const context = { main: planned.main, roots, worktrees };
       const fresh = this.classify(item.path, context);
+      if (fresh.action === 'gone') { Object.assign(item, { action: 'gone', reason: fresh.reason }); continue; }
       if (fresh.action !== 'remove' || fresh.kind !== item.kind) { Object.assign(item, { action: 'keep', reason: fresh.reason || 'it changed while cleanup ran' }); continue; }
       const before = item.kind === 'worktree' ? null : this.#contents(item.path);
       try {
@@ -441,7 +446,7 @@ class ScratchCleaner {
     const after = planned.main ? this.#worktrees(planned.main) : null;
     for (const item of planned.branches.filter(entry => entry.action === 'remove')) {
       const fresh = this.classifyBranch(item.branch, { main: planned.main, worktrees: after });
-      if (fresh.action !== 'remove') { Object.assign(item, { action: 'keep', reason: fresh.reason }); continue; }
+      if (fresh.action !== 'remove') { Object.assign(item, { action: fresh.action === 'gone' ? 'gone' : 'keep', reason: fresh.reason }); continue; }
       const removed = this.#git(planned.main, ['branch', '-d', '--', item.branch]);
       if (removed.ok) { item.action = 'removed'; result.cleaned.branches += 1; } else { item.action = 'failed'; item.reason = removed.err || 'git refused'; result.failed.push(item.branch); }
     }
