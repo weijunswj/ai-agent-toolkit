@@ -68,13 +68,14 @@ function slugFor(root) {
 
 // What Toolkit's own ruleset fixes on the default branch (a defaultBranchProtection verdict): a
 // binding check that is not required, squash or rebase allowed, branches not required up to date, or
-// an unpinned check in Toolkit's own ruleset.
+// a check in Toolkit's own ruleset not pinned to GitHub Actions (by ruleset id, never by its words:
+// "ruleset 17" holds the text "ruleset 1").
 function rulesetFixes(result) {
   if (!result || result.status !== 'drift') return false;
   const { P1, P2, P5, P6 } = result.checks;
-  const own = result.toolkit_ruleset ? `ruleset ${result.toolkit_ruleset.id}` : null;
+  const own = result.toolkit_ruleset ? result.toolkit_ruleset.id : null;
   return Boolean((P1 && P1.status === 'drift' && P1.missing.length > 0) || (P5 && P5.status === 'drift') || (P6 && P6.status === 'drift')
-    || (own && P2 && P2.status === 'drift' && P2.details.some(detail => detail.includes(own))));
+    || (Number.isInteger(own) && P2 && P2.status === 'drift' && Array.isArray(P2.rulesets) && P2.rulesets.includes(own)));
 }
 
 // Whether Toolkit's ruleset is offered for a default-branch verdict, read only: { fixes, offered,
@@ -91,10 +92,11 @@ function protectionOffer(result) {
 }
 
 // The problems in the repository's own workflow files that a required check depends on (P3: a check
-// no job produces; P4: a job that can be skipped or never reports), each one line naming the check
-// and its file, said once (an unreadable workflow file is named under both). They are fixed in a pull
-// request by the repository's controller, never on GitHub.
-const workflowChecks = result => ['P3', 'P4'].map(id => result?.checks?.[id]).filter(check => check && ['drift', 'unverified'].includes(check.status));
+// no job produces; P4: a job that can be skipped or never reports; P7: a trigger that can run it twice
+// on one commit), each one line naming the check and its file, said once (an unreadable workflow file
+// is named under each). They are fixed in a pull request by the repository's controller, never on GitHub.
+const WORKFLOW_CHECKS = Object.freeze(['P3', 'P4', 'P7']);
+const workflowChecks = result => WORKFLOW_CHECKS.map(id => result?.checks?.[id]).filter(check => check && ['drift', 'unverified'].includes(check.status));
 function workflowNotes(result) {
   return [...new Set(workflowChecks(result).flatMap(check => check.details))];
 }
@@ -502,7 +504,7 @@ class GovernanceMaintenance {
   // What is left after a read: GitHub settings by hand, workflow files for the repository's controller.
   #byHand(row, result) {
     const settings = protection.SETTINGS_CHECKS.flatMap(id => (result.checks[id]?.status === 'drift' ? result.checks[id].details : []));
-    const workflows = ['P3', 'P4'].flatMap(id => (result.checks[id]?.status === 'drift' ? result.checks[id].details : []));
+    const workflows = WORKFLOW_CHECKS.flatMap(id => (result.checks[id]?.status === 'drift' ? result.checks[id].details : []));
     if (settings.length) this.#say([`${row.slug}: change by hand on GitHub:`, ...settings.map(note => `  - ${note}`)]);
     if (workflows.length) this.#say([`${row.slug}: for the repository's controller, in a pull request:`, ...workflows.map(note => `  - ${note}`)]);
   }
@@ -543,8 +545,11 @@ class GovernanceMaintenance {
         results.push({ repository_id: row.state.repository_id, result: 'failed', reason: written && written.reason ? written.reason : 'unknown' });
         continue;
       }
+      // Read back: nothing left for Toolkit's ruleset to fix, the settings read, and Toolkit's ruleset
+      // itself requiring every binding check pinned to GitHub Actions.
       const after = this.#protectionFor(row).result;
-      const fixed = !rulesetFixes(after) && ['P1', 'P5'].every(id => after.checks[id] && after.checks[id].status !== 'unverified');
+      const fixed = !rulesetFixes(after) && ['P1', 'P5'].every(id => after.checks[id] && after.checks[id].status !== 'unverified')
+        && Array.isArray(after.toolkit_ruleset_left) && after.toolkit_ruleset_left.length === 0;
       this.#say(`- ${row.slug}: ruleset ${existing ? 'updated' : 'added'}${fixed ? ' and read back' : ', but reading it back still shows drift'}.`);
       if (after.status === 'drift') this.#byHand(row, after);
       results.push({ repository_id: row.state.repository_id, result: fixed ? (existing ? 'updated' : 'added') : 'failed', ...(fixed ? {} : { written: true }) });

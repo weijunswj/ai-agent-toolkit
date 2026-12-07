@@ -68,7 +68,7 @@ const STORE_STEP = Object.freeze({ missing: `sign in to GitHub on this computer 
 const SETTINGS = Object.freeze({
   RULESET_NO_FORCE_PUSH_MISSING: ['no ruleset blocks force pushes', 'migrate'],
   PROTECTION_CHECKS_MISMATCH: ['the required checks differ from the programme file', 'migrate'],
-  PROTECTION_CHECK_UNPINNED: ['a required check is not pinned to an app', 'migrate'],
+  PROTECTION_CHECK_UNPINNED: ['a required check is not pinned to GitHub Actions', 'migrate'],
   PROTECTION_MERGE_METHODS: ['merge methods other than merge commits are allowed', 'migrate'],
   PROTECTION_UP_TO_DATE: ['branches need not be up to date before merging', 'migrate'],
   SECURITY_DEPENDABOT_ALERTS: ['Dependabot alerts are off', 'security'],
