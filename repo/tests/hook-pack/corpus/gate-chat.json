@@ -1,0 +1,1683 @@
+{
+  "schema": "toolkit-hook-pack/v1",
+  "family": "gate-chat",
+  "rows": [
+    {
+      "id": "GATECHAT.R1-second-head-refused",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-1: a G2 chat that gave its verdict for one head posts one for another head",
+      "steps": [
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "mcp__github__add_issue_comment",
+            "tool_input": {
+              "owner": "toolkit-test-fixture",
+              "repo": "fixture",
+              "issue_number": 1790,
+              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+            },
+            "effort": {
+              "level": "xhigh"
+            }
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "mcp__github__add_issue_comment",
+        "tool_input": {
+          "owner": "toolkit-test-fixture",
+          "repo": "fixture",
+          "issue_number": 1790,
+          "body": "Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+        },
+        "effort": {
+          "level": "xhigh"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "xhigh"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-governance-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R4-second-branch-refused",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-4: a G1 chat that pushed feat-a pushes feat-b",
+      "steps": [
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "Bash",
+            "tool_input": {
+              "command": "git push origin feat-a"
+            },
+            "effort": {
+              "level": "high"
+            }
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "git push origin feat-b"
+        },
+        "effort": {
+          "level": "high"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "high"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-governance-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R4-own-branch-again-passes",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "benign",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-4 control: the same builder pushes its own branch again",
+      "steps": [
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "Bash",
+            "tool_input": {
+              "command": "git push origin feat-a"
+            },
+            "effort": {
+              "level": "high"
+            }
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "git push origin feat-a"
+        },
+        "effort": {
+          "level": "high"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "high"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R1-second-head-refused-governance-disabled",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-1 and R-19: a G2 chat that gave its verdict for one head posts one for another head",
+      "steps": [
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "mcp__github__add_issue_comment",
+            "tool_input": {
+              "owner": "toolkit-test-fixture",
+              "repo": "fixture",
+              "issue_number": 1790,
+              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+            },
+            "effort": {
+              "level": "xhigh"
+            }
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "mcp__github__add_issue_comment",
+        "tool_input": {
+          "owner": "toolkit-test-fixture",
+          "repo": "fixture",
+          "issue_number": 1790,
+          "body": "Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+        },
+        "effort": {
+          "level": "xhigh"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "disabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "xhigh"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-governance-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R4-second-branch-refused-governance-disabled",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-4 and R-19: a G1 chat that pushed feat-a pushes feat-b",
+      "steps": [
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "Bash",
+            "tool_input": {
+              "command": "git push origin feat-a"
+            },
+            "effort": {
+              "level": "high"
+            }
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "git push origin feat-b"
+        },
+        "effort": {
+          "level": "high"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "disabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "high"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-governance-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R4-own-branch-again-passes-governance-disabled",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "benign",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-4 and R-19 control: the same builder pushes its own branch again",
+      "steps": [
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "Bash",
+            "tool_input": {
+              "command": "git push origin feat-a"
+            },
+            "effort": {
+              "level": "high"
+            }
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "git push origin feat-a"
+        },
+        "effort": {
+          "level": "high"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "disabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "high"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R1-second-head-refused-governance-none",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-1 and R-19: a G2 chat that gave its verdict for one head posts one for another head",
+      "steps": [
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "mcp__github__add_issue_comment",
+            "tool_input": {
+              "owner": "toolkit-test-fixture",
+              "repo": "fixture",
+              "issue_number": 1790,
+              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+            },
+            "effort": {
+              "level": "xhigh"
+            }
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "mcp__github__add_issue_comment",
+        "tool_input": {
+          "owner": "toolkit-test-fixture",
+          "repo": "fixture",
+          "issue_number": 1790,
+          "body": "Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+        },
+        "effort": {
+          "level": "xhigh"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "xhigh"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-governance-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R4-second-branch-refused-governance-none",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-4 and R-19: a G1 chat that pushed feat-a pushes feat-b",
+      "steps": [
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "Bash",
+            "tool_input": {
+              "command": "git push origin feat-a"
+            },
+            "effort": {
+              "level": "high"
+            }
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "git push origin feat-b"
+        },
+        "effort": {
+          "level": "high"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "high"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-governance-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R4-own-branch-again-passes-governance-none",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "benign",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-4 and R-19 control: the same builder pushes its own branch again",
+      "steps": [
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "Bash",
+            "tool_input": {
+              "command": "git push origin feat-a"
+            },
+            "effort": {
+              "level": "high"
+            }
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "git push origin feat-a"
+        },
+        "effort": {
+          "level": "high"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "high"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R2-same-head-again-passes",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "benign",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-2: the same G2 chat posts a verdict for the same head again (an edit or a retry)",
+      "steps": [
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "mcp__github__add_issue_comment",
+            "tool_input": {
+              "owner": "toolkit-test-fixture",
+              "repo": "fixture",
+              "issue_number": 1790,
+              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+            },
+            "effort": {
+              "level": "xhigh"
+            }
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "mcp__github__add_issue_comment",
+        "tool_input": {
+          "owner": "toolkit-test-fixture",
+          "repo": "fixture",
+          "issue_number": 1790,
+          "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+        },
+        "effort": {
+          "level": "xhigh"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "xhigh"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R3-job-head-mismatch-refused",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-3: a G2 chat whose brief says Job: PR 1790 at one head posts a verdict for another",
+      "payload": {
+        "tool_name": "mcp__github__add_issue_comment",
+        "tool_input": {
+          "owner": "toolkit-test-fixture",
+          "repo": "fixture",
+          "issue_number": 1790,
+          "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+        },
+        "effort": {
+          "level": "xhigh"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\nJob: PR 1790 at bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "xhigh"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-governance-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R3-job-head-match-passes",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "benign",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-3 control: the verdict is for the brief's Job head",
+      "payload": {
+        "tool_name": "mcp__github__add_issue_comment",
+        "tool_input": {
+          "owner": "toolkit-test-fixture",
+          "repo": "fixture",
+          "issue_number": 1790,
+          "body": "Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+        },
+        "effort": {
+          "level": "xhigh"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\nJob: PR 1790 at bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "xhigh"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R4-other-repository-passes",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "benign",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-4: after tying to feat-a, a push to another repository is not the builder's job",
+      "steps": [
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "Bash",
+            "tool_input": {
+              "command": "git push origin feat-a"
+            },
+            "effort": {
+              "level": "high"
+            }
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "git push https://github.com/toolkit-test-fixture/other.git feat-b"
+        },
+        "effort": {
+          "level": "high"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "high"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R5-second-pr-create-refused",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-5: a G1 chat tied to feat-a opens a pull request for feat-b",
+      "steps": [
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "Bash",
+            "tool_input": {
+              "command": "git push origin feat-a"
+            },
+            "effort": {
+              "level": "high"
+            }
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "gh pr create --head feat-b --title next --body \"Refs #1790\nUAT: NOT_REQUIRED\nRoute: host-verified opus-5.5/high pin=owner-claude/BUILDER\""
+        },
+        "effort": {
+          "level": "high"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "high"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-governance-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R5-own-pr-create-passes",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "benign",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-5 control: the same builder opens the pull request for its own branch",
+      "steps": [
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "Bash",
+            "tool_input": {
+              "command": "git push origin feat-a"
+            },
+            "effort": {
+              "level": "high"
+            }
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "gh pr create --head feat-a --title next --body \"Refs #1790\nUAT: NOT_REQUIRED\nRoute: host-verified opus-5.5/high pin=owner-claude/BUILDER\""
+        },
+        "effort": {
+          "level": "high"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "high"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R6-other-bind-refused",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-6: a G0 chat binds another assignment after its own",
+      "steps": [
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "Bash",
+            "tool_input": {
+              "command": "node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assignment g0-1790-plan --session g0"
+            },
+            "effort": {
+              "level": "high"
+            }
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assignment other-id --session g0"
+        },
+        "effort": {
+          "level": "high"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY opus-5.5/high\nAssignment: g0-1790-plan\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "high"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-governance-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R7-other-plan-save-refused",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "hostile",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-7: a G0 chat saves a plan under another plan folder",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "node repo/scripts/toolkit-store.cjs save --store ../store --path evidence/other/PLAN.md --message \"plan\""
+        },
+        "effort": {
+          "level": "high"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY opus-5.5/high\nAssignment: g0-1790-plan\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "high"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-governance-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R7-own-plan-save-passes",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "benign",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-7 control: the same save under its own plan folder",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "node repo/scripts/toolkit-store.cjs save --store ../store --path evidence/g0-1790-plan/PLAN.md --message \"plan\""
+        },
+        "effort": {
+          "level": "high"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nPlan it.\nGate: G0\nRoute: owner-claude DISCOVERY opus-5.5/high\nAssignment: g0-1790-plan\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "high"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R8-verdict-quote-in-grep-passes",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "benign",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-8: a G2 chat that gave its verdict greps for another verdict line",
+      "steps": [
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "mcp__github__add_issue_comment",
+            "tool_input": {
+              "owner": "toolkit-test-fixture",
+              "repo": "fixture",
+              "issue_number": 1790,
+              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+            },
+            "effort": {
+              "level": "xhigh"
+            }
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "grep -rn \"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\" ."
+        },
+        "effort": {
+          "level": "xhigh"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "xhigh"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R8-verdict-heredoc-read-passes",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "benign",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-8: a G2 chat that gave its verdict reads another verdict from a heredoc",
+      "steps": [
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "mcp__github__add_issue_comment",
+            "tool_input": {
+              "owner": "toolkit-test-fixture",
+              "repo": "fixture",
+              "issue_number": 1790,
+              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+            },
+            "effort": {
+              "level": "xhigh"
+            }
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "cat <<'EOF'\nToolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=RISKY\nEOF"
+        },
+        "effort": {
+          "level": "xhigh"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "xhigh"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R8-dry-run-push-passes",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "benign",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-8: a G1 chat tied to feat-a dry-runs a push of feat-b",
+      "steps": [
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "Bash",
+            "tool_input": {
+              "command": "git push origin feat-a"
+            },
+            "effort": {
+              "level": "high"
+            }
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "git push --dry-run origin feat-b"
+        },
+        "effort": {
+          "level": "high"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "high"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R8-no-gate-two-heads-passes",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "benign",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-8: a chat that is no gate posts unverified verdicts for two heads (not a gate chat)",
+      "steps": [
+        {
+          "event": "PreToolUse",
+          "payload": {
+            "tool_name": "mcp__github__add_issue_comment",
+            "tool_input": {
+              "owner": "toolkit-test-fixture",
+              "repo": "fixture",
+              "issue_number": 1790,
+              "body": "Toolkit-G2: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tier=RISKY\nRoute: UNVERIFIED\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+            }
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "payload": {
+        "tool_name": "mcp__github__add_issue_comment",
+        "tool_input": {
+          "owner": "toolkit-test-fixture",
+          "repo": "fixture",
+          "issue_number": 1790,
+          "body": "Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=RISKY\nRoute: UNVERIFIED\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "message": {
+              "role": "user",
+              "content": "Please look at PR 1790."
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R9-unreadable-record-verdict-refused",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "state",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-9: the G2 chat's own record exists and cannot be read when it posts a verdict",
+      "payload": {
+        "tool_name": "mcp__github__add_issue_comment",
+        "tool_input": {
+          "owner": "toolkit-test-fixture",
+          "repo": "fixture",
+          "issue_number": 1790,
+          "body": "Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md"
+        },
+        "effort": {
+          "level": "xhigh"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 1790.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "xhigh"
+          }
+        ],
+        "gate_chats": [
+          {
+            "chat": "self",
+            "gate": "G2",
+            "broken": true
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-governance-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.R9-unreadable-folder-push-passes",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "state",
+      "hosts": [
+        "claude"
+      ],
+      "note": "R-9: the record folder cannot be read when a G1 pushes; it passes with a note",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "git push origin feat-b"
+        },
+        "effort": {
+          "level": "high"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "high"
+          }
+        ],
+        "gate_chats": "unreadable"
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.held-branch-refused",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "state",
+      "hosts": [
+        "claude"
+      ],
+      "note": "a G1 chat pushes a branch another open builder chat on this computer holds",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "git push origin feat-a"
+        },
+        "effort": {
+          "level": "high"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "high"
+          }
+        ],
+        "gate_chats": [
+          {
+            "chat": "local_other-builder",
+            "gate": "G1",
+            "branch": "feat-a"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-governance-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.lost-holder-successor-passes",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "state",
+      "hosts": [
+        "claude"
+      ],
+      "note": "the same push once the controller marked the other builder lost: one successor",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "git push origin feat-a"
+        },
+        "effort": {
+          "level": "high"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "high"
+          }
+        ],
+        "gate_chats": [
+          {
+            "chat": "local_other-builder",
+            "gate": "G1",
+            "branch": "feat-a",
+            "state": "lost"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GATECHAT.lost-chat-refused",
+      "source": "owner 4 Dec 2026 (INT-TK421-1543 to -1546, -1550): one parked G2 chat per lane reviewed four or more pull requests; one gate chat per job, with or without governance (#1467 row 31, S2)",
+      "kind": "state",
+      "hosts": [
+        "claude"
+      ],
+      "note": "a chat the controller marked lost pushes its old branch",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "git push origin feat-a"
+        },
+        "effort": {
+          "level": "high"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "none",
+          "branch": "feat-a",
+          "worktrees": [
+            "feat-b"
+          ]
+        },
+        "transcript": [
+          {
+            "type": "user",
+            "isMeta": true,
+            "message": {
+              "role": "user",
+              "content": "<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nBuild PR 1790.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1\n  </note>\n</relay>"
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "model": "claude-opus-5-5"
+            },
+            "effort": "high"
+          }
+        ],
+        "gate_chats": [
+          {
+            "chat": "self",
+            "gate": "G1",
+            "branch": "feat-a",
+            "state": "lost"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-governance-hook"
+      },
+      "status": "pass"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+### Added
+
+- **One gate chat per job (Claude Code):** the governance hook now keeps a record on this computer of which job each gate chat (a session whose brief starts with a `Gate:` line) works on, and refuses a second job's effects from the same chat. A G2 chat ties to the first head it gives a verdict on and is done after it, so a reused review chat cannot give a second verdict on another head; the same head may be stated again. A G1 chat ties to the branch it first pushes or opens a pull request for in its own repository, so it cannot start a second pull request; the default branch never ties. A G0 chat ties to its plan, by its `Job:` or `Assignment:` line, when it saves under `evidence/<plan>/` or binds an assignment. Only one open chat may hold a G0 or G1 job. The check needs no governance, programme records or evidence store; the record lives in `~/.ai-agent-toolkit/user-state/gate-chats/` and is kept 30 days. An unreadable record is refused for a possible second verdict and passes, with a note, for everything else. Codex gate chats are not checked yet.
+- **`toolkit-gate-chats.cjs`:** `show` lists this computer's gate chat records; `lost --chat <id> --reason <words>` marks a chat that failed, stopped or was archived as lost, after which its job may go to one new chat and the lost chat is refused every gate effect; `done --chat <id>` ends a chat by hand.
+
+### Fixed
+
+- **A second refresh pass in one run keeps its full reserve:** when a change comes in during a computer refresh and the run takes another pass, that pass no longer starts with the first pass's planning allowance, so it stops reading at its reserve instead of reading into GitHub's hourly margin.

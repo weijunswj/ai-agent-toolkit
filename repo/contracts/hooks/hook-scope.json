@@ -31,11 +31,11 @@
     {
       "harness": "claude",
       "script": "repo/scripts/toolkit-governance-hook.cjs",
-      "rules": ["merge-hold", "push-floor", "issue-closure", "owner-only", "gate-routes"],
+      "rules": ["merge-hold", "push-floor", "issue-closure", "owner-only", "gate-routes", "gate-chat-per-job"],
       "events": {
         "SessionStart": "Session start: this chat needs governance on or off, the governed rules and (in the desktop app) how to ask the owner before its first step, and again after compaction erases them.",
         "UserPromptSubmit": "Turn start: only the owner's own message carries a merge approval, a governance answer or a typed command, and only a turn it opens can start the session starts the app refused earlier, so they are listed then, before any other tool call.",
-        "PreToolUse": "Before the tool runs: a merge, push, closure, owner-only answer, user-state edit or off-route gate write is refused before it happens.",
+        "PreToolUse": "Before the tool runs: a merge, push, closure, owner-only answer, user-state edit, off-route gate write or a gate chat's verdict, branch or plan for another job is refused before it happens.",
         "PostToolUse": "Right after AskUserQuestion returns: the owner's tap on a Toolkit card is recorded from that card's own answer."
       }
     },
@@ -123,6 +123,7 @@
     { "kind": "policy", "rules": ["owner-only"], "reason": "Owner-only answers, user-state edits and the governance question.", "path": "repo/scripts/toolkit-governance-gate.cjs" },
     { "kind": "policy", "rules": ["issue-closure"], "reason": "Closing references and UAT before a close.", "paths": ["repo/scripts/toolkit-issue-closure.cjs", "skills/github-program-reconciler/scripts/issue-closure.cjs"] },
     { "kind": "policy", "rules": ["push-floor"], "reason": "Force push, evidence-store push and credential checks, and the credential formats they scan for.", "paths": ["repo/scripts/toolkit-attribution-guard.cjs", "repo/scripts/toolkit-push-check.cjs", "skills/secure-ci-cd/scripts/secret-patterns.cjs"] },
+    { "kind": "policy", "rules": ["gate-chat-per-job"], "reason": "This computer's record of which gate chat holds which job, and the receiver-side decision on a chat's verdict, branch or plan.", "path": "repo/scripts/toolkit-gate-chats.cjs" },
     { "kind": "policy", "rules": ["helper-admission"], "reason": "Helper launch admission: the Codex spawn vocabulary, the qualification task session and the gate contract it compiles.", "paths": ["repo/scripts/toolkit-v3-native-helper-adapter-codex.cjs", "repo/scripts/toolkit-gate-contract-compiler.cjs", "repo/scripts/toolkit-stack-selection.cjs", "repo/scripts/toolkit-governed-repo.cjs"] },
     { "kind": "library", "reason": "Reads a shell call or a typed command into plain words for the policy modules.", "paths": ["repo/scripts/toolkit-shell-call.cjs", "repo/scripts/toolkit-commands.cjs"] },
     { "kind": "library", "reason": "Workflow YAML reader; `shell` here is the workflow step key, not a tool.", "path": "repo/scripts/toolkit-governance-protection.cjs", "not_vocabulary": { "shell": "The `shell` key of a workflow step, not a tool name." } },

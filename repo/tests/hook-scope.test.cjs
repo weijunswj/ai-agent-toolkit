@@ -308,4 +308,10 @@ test('the scope file lists every hook entry with an event reason, and the playbo
   const unenforced = scope.hard_rules.map(rule => rule.id).filter(id => !enforced.has(id)).map(id => named[id]).sort();
   const note = playbook.match(/Not yet enforced by any module or hook: ([^.]*)\./)?.[1];
   assert.deepEqual(note === undefined ? [] : note.split(', ').map(item => item.replace(/^and /, '')).sort(), unenforced, 'the playbook names exactly the hard rules no hook or module enforces yet');
+  // A rule hooks enforce with no policy module row is named as such, so "lives in one shared policy module"
+  // stays true of the rest (review of the one-chat-per-job rule: coding gate routes had hooks and no row).
+  const inPolicy = new Set(scope.modules.filter(item => item.kind === 'policy').flatMap(item => item.rules));
+  const hookOnly = scope.hard_rules.map(rule => rule.id).filter(id => enforced.has(id) && !inPolicy.has(id)).map(id => named[id]).sort();
+  const hookNote = playbook.match(/Checked only in one harness's own hook code so far, with no shared policy module yet: ([^.]*)\./)?.[1];
+  assert.deepEqual(hookNote === undefined ? [] : hookNote.split(', ').map(item => item.replace(/^and /, '')).sort(), hookOnly, 'the playbook names exactly the hard rules hooks check with no policy module row');
 });
