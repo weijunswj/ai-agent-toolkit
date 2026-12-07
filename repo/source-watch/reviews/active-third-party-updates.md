@@ -31,6 +31,27 @@ If meaningful host-harness drift is found, open a separate PR with evidence, rat
 
 ## Active Third-Party Updates
 
+### repo/source-watch/provenance/google-design-md
+
+- Source repo: `google-labs-code/design.md`
+- Source ref: `main`
+- Adopted commit: `db977b3c1d1f309269f43d5d17ae828d54bd6ae3`
+- Reviewed-through commit: `db977b3c1d1f309269f43d5d17ae828d54bd6ae3`
+- Latest observed commit: `a99ad1464276ee11fdf0ee875db579304eeed0e5`
+- Why a new review is required: The latest observed upstream commit differs from the human-reviewed-through commit.
+- Prior disposition: `NO_ACTION`
+- Tracker at last review (history; find the current owner at triage): `#1320`
+- Update policy: `manual_review_required`
+- Public attribution required: `true`
+
+Tracked files:
+- `adapted` `docs/spec.md` -> `skills/frontend-art-direction/references/design-md-contract.md` @ fd9ba1d140a789f1e82230b286e4b539cc2ce679 - Adapted into a concise, Toolkit-local DESIGN.md contract reference for the UI/UX skill. The Toolkit does not vendor or execute upstream package tooling.
+- `excluded` `LICENSE` -> `(excluded)` - Apache-2.0 license is summarized in the co-located Toolkit third-party notes; the full upstream license text is not vendored here.
+- `excluded` `README.md` -> `(excluded)` - Reviewed for orientation and CLI references, but not copied. Toolkit guidance is re-authored locally and avoids upstream package or CLI execution.
+- `excluded` `package.json` -> `(excluded)` - Excluded because Toolkit support is documentation/reference only and must not add the upstream package as a default dependency.
+- `excluded` `packages/cli/package.json` -> `(excluded)` - Excluded because the Toolkit does not vendor, install, wrap, or execute the upstream CLI.
+- `excluded` `bun.lock` -> `(excluded)` - Excluded because upstream package lockfiles and dependency state are outside the Toolkit local-only reference scope.
+
 ### repo/source-watch/provenance/ui-ux-pro-max
 
 - Source repo: `nextlevelbuilder/ui-ux-pro-max-skill`
