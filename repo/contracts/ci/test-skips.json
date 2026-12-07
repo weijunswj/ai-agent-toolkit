@@ -4,7 +4,7 @@
   "skips": [
     {
       "file": "repo/tests/agent-instruction-shims.test.cjs",
-      "test": "the sync check refuses a linked rule folder or rule file without following it",
+      "test": "the sync check refuses a linked rule file without following it",
       "systems": [
         "windows"
       ],

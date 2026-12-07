@@ -1,5 +1,26 @@
 # Toolkit Changelog
 
+## 3.257.2
+
+### Fixed
+
+- **A cloud thread with no spawn relay is no longer read as a gate:** when no host spawn relay follows the session context a message opens with (a cloud Projects thread opened by a mention or by a person), the gate route check now reads only the text after that context, and a context the host left open declares nothing. Before, `Gate:` and `Route:` lines in the project instructions, or a spawn relay quoted there, were read as the thread's own brief, so its tools were refused as an off-pin gate and its verdict stamps read as a gate's. A cloud gate whose opening the check does not recognise now declares nothing and stamps `Route: UNVERIFIED`, which the merge train finder refuses on a RISKY pull request. A launcher's brief (a start_session background and prompt) has no host context, so the gate launch check, the owed-check start scan and the waiting-launches reader read a session-context tag at its start as plain text, the same way the started session does.
+- **A reopened bare session context is the host's again:** in the bare context form, a block the project instructions open right after an early `</session-context>` counts as the host's context again while no bare close lies inside it before its own close, so a relay quoted in it no longer decides when the coordinator's note names no gate. On the same 200,000 test openings the host's relay is never skipped, 25 more hook decisions read right and 1 reads wrong; that one needs the bare form plus raw tags in both the wake and the note, which no recorded host sends.
+- **The side-session opening Claude desktop sends today has test cases:** system-reminder blocks, then the launcher's background, then its task, with Gate and Route lines in either part. A G2 on its pin runs and one at medium is refused.
+- **Correction to the 3.255.6 note:** the narrower rule it did not adopt hides the host's relay again when the coordinator's note writes a `</note>` (a relay it quotes, or literal text) before the block's close, not only a literal `</note>`.
+- **Merge hold, session briefs:** a brief sent through the app (a session start, a message to another session or a scheduled prompt) that only talks about merging (rule names, task titles, an issue number near the word merge) now starts. Only a line the owner would type to approve a merge counts as an approval: the pull request right beside the word merge, such as `merge 618` or `merge owner/repo#618`. "Merge it: <link>" no longer approves; type "merge <link>". A coding-agent launch from the shell that mentions merging is still refused, as before, since Git Bash and PowerShell can rewrite its words on the way.
+- **Governance hook deadline:** its one deadline now counts from when the hook's process started, so on a slow computer it answers before the app stops it at 10 seconds instead of failing.
+- **Refresh governance, dependency auto-merge:** when default-branch protection waits only for the controller's workflow fix, the summary and the result after a yes show the dependency auto-merge line as held for the controller, never as the owner's to change by hand.
+- **`remove toolkit`:** the agent step names why the Toolkit folder was kept (another app's plugin, permission lines left, or a permission settings file that could not be read), and the code comment says the folder waits for permission lines too.
+- **Session-start note and leftover scan:** both read Toolkit markers with the same reader, so an indented marker, trailing spaces, a short digest, lone carriage-return line endings or a missing space before `-->` is a broken marker for both, never a leftover for one and broken for the other.
+- **`toolkit governance`:** loading it no longer reads the Toolkit version file; the cleanup reads it only when it runs.
+- **Wording:** setup's AGENTS.md question names `settings.json` once; the setup skill says broken Toolkit markers are fixed by hand (Clean up and the scan only report them); the controller takeover playbook no longer asks for a question-and-pick line after a card; the bridge doc says the managed checkout's validation includes the instruction sync check.
+- **Correction to 3.213.1:** it is the weaknesses the governance summary lists that only the code printing the summary (`show()`) files as tasks, never a read of the view; the summary itself is not filed.
+
+### Changed
+
+- **Release smoke adds a cloud G2 spawn:** the release-batch real-host smoke now runs one cloud Projects G2 spawn whose note quotes a builder relay, a `</note>` and a `</session-context>`, and stores the tag outline and escape counts of the thread's first transcript entry, with its session context's nonce length and character classes, never its text or the nonce.
+
 ## 3.257.1
 
 ### Fixed

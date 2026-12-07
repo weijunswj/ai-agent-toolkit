@@ -97,7 +97,7 @@ function waitingLaunches({ calls = [], results = new Map(), errors = new Set(), 
     if (kind === 'unknown') { unknown += 1; continue; }
     if (kind === 'known' || !Number.isFinite(call.at) || nowMs - call.at > WINDOW_MS) continue;
     const brief = briefOf(input);
-    const parsed = route().parseBrief(brief);
+    const parsed = route().parseBrief(brief, { opening: false });
     byTitle.delete(title);
     byTitle.set(title, { id: call.id, title, kind, at: call.at, fallback: kind === 'desktop' && ownerTurnRefusal(call.at, turns, blocks),
       gate: route().declaredGate(parsed) || null, assignment: parsed.assignment, agentUat: parsed.agentUat, brief });

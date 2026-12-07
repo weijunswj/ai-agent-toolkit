@@ -62,7 +62,7 @@ Show the checklist once. Each step is verified with evidence, supplied by user w
 
 No controller actions until the journey and harness extras are verified done: no gates, merges, closes or programme writes except step 7's record and immediately following claim. User-supplied evidence is visibly labelled and never becomes independent verification or gate/merge authority.
 
-Questions follow the global rules' question shape. If the owner answers where the conversation keeps no trail (such as a card the harness showed), immediately write one short question and "You picked: <chosen option>"; no other options. A relayed tap never supplies an owner-only decision or typed merge approval.
+Questions follow the global rules' question shape. A relayed tap never supplies an owner-only decision or typed merge approval.
 
 ### 1. The capability check
 

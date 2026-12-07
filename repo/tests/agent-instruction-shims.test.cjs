@@ -543,20 +543,31 @@ test('the sync check refuses any file under .agents/rules/, in any letter case, 
 });
 
 // A linked rule folder or rule file is reported by its own path and never followed, so a link that
-// points outside the workspace cannot hide a rule copy or leak the target's file names.
-test('the sync check refuses a linked rule folder or rule file without following it', { skip: process.platform === 'win32' && 'symlinks need extra rights on Windows' }, t => {
+// points outside the workspace cannot hide a rule copy or leak the target's file names. The folder link
+// is a junction on Windows, which needs no extra rights there (elsewhere the type is ignored and it is
+// a folder symlink), so the folder case runs on every system.
+test('the sync check refuses a linked rule folder, a Windows junction included, without following it', t => {
   const { dir, sync } = syncWorkspace(t);
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-rules-outside-'));
   t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
   fs.writeFileSync(path.join(outside, 'hidden.md'), '# Rules\n');
   fs.mkdirSync(path.join(dir, '.agents'));
-  fs.symlinkSync(outside, path.join(dir, '.agents/rules'), 'dir');
-  const folder = sync();
-  assert.equal(folder.status, 1, folder.stderr);
-  assert.match(folder.stderr, /FAIL: \.agents\/rules is not allowed/);
-  assert.doesNotMatch(folder.stderr, /hidden\.md/);
-  fs.rmSync(path.join(dir, '.agents/rules'));
-  fs.mkdirSync(path.join(dir, '.agents/rules'));
+  fs.symlinkSync(outside, path.join(dir, '.agents/rules'), 'junction');
+  for (const args of [[], ['--write']]) {
+    const folder = sync(...args);
+    assert.equal(folder.status, 1, folder.stderr);
+    assert.match(folder.stderr, /FAIL: \.agents\/rules is not allowed/);
+    assert.doesNotMatch(folder.stderr, /hidden\.md/);
+  }
+  assert.deepEqual(fs.readdirSync(outside), ['hidden.md'], 'nothing is written through the link');
+});
+
+test('the sync check refuses a linked rule file without following it', { skip: process.platform === 'win32' && 'file symlinks need extra rights on Windows' }, t => {
+  const { dir, sync } = syncWorkspace(t);
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-rules-outside-'));
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(outside, 'hidden.md'), '# Rules\n');
+  fs.mkdirSync(path.join(dir, '.agents/rules'), { recursive: true });
   fs.symlinkSync(path.join(outside, 'hidden.md'), path.join(dir, '.agents/rules/linked.md'));
   const file = sync('--write');
   assert.equal(file.status, 1, file.stderr);

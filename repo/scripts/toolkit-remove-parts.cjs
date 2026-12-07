@@ -646,10 +646,10 @@ class ToolkitFolderPart {
     const fresh = gathered.result === 'saved';
     if (!removes) return fresh ? [gathered] : [];
     const installed = Object.entries(this.#plugins()).filter(([, on]) => on).map(([host]) => PLUGIN_STEPS[host].app);
-    if (installed.length) return [...(fresh ? [gathered] : []), { what: display(this.#home, this.#root), result: 'kept', reason: `the ${installed.join(' and ')} plugin is still installed and reads its records there` }];
+    if (installed.length) return [...(fresh ? [gathered] : []), { what: display(this.#home, this.#root), result: 'kept', wait: 'plugin', reason: `the ${installed.join(' and ')} plugin is still installed and reads its records there` }];
     let left;
     try { left = this.#linesLeft(); } catch { left = null; }
-    if (left === null || left.length) return [...(fresh ? [gathered] : []), { what: display(this.#home, this.#root), result: 'kept', reason: left === null ? 'the permission settings could not be read, so Toolkit\'s permission lines may still point at it' : 'Toolkit\'s permission lines are still in your settings; run the toolkit permissions --remove command given below the plan first, then say remove toolkit again' }];
+    if (left === null || left.length) return [...(fresh ? [gathered] : []), { what: display(this.#home, this.#root), result: 'kept', wait: left === null ? 'unreadable' : 'lines', reason: left === null ? 'the permission settings could not be read, so Toolkit\'s permission lines may still point at it' : 'Toolkit\'s permission lines are still in your settings; run the toolkit permissions --remove command given below the plan first, then say remove toolkit again' }];
     // A process whose folder is inside what goes could not remove it on Windows.
     const cwd = process.cwd();
     const inside = path.relative(this.#root, cwd);
