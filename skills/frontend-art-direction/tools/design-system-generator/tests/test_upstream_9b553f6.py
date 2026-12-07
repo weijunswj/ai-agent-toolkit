@@ -322,6 +322,15 @@ class Upstream9b553f6Tests(unittest.TestCase):
             "courier app for Dispatch and Gazette readers",
         ), internal=False)
 
+    def test_a_first_tool_word_is_no_name_even_beside_a_capitalised_word(self):
+        self.assert_reading(("Operations North app for drivers",), internal=True)
+
+    def test_a_capitalised_console_is_never_a_name(self):
+        self.assert_reading(("admin approval app for managers of the Console",), internal=True)
+
+    def test_a_title_case_and_is_no_capitalised_neighbour(self):
+        self.assert_reading(("Approval App For Operations And Finance Managers",), internal=True)
+
     def test_an_all_caps_or_first_tool_word_is_no_name(self):
         # "ERP" in capitals and a tool word that starts the query are not publication names.
         self.assert_reading((
@@ -354,6 +363,14 @@ class Upstream9b553f6Tests(unittest.TestCase):
         ), internal=False)
         self.assert_reading(("Genesis billing console app", "NES energy console app"), internal=True)
 
+    def test_psp_and_3ds_are_gaming_words_only_right_before_console(self):
+        # "PSP" and "3DS" also name a payment service provider, 3-D Secure and 3ds Max (G2 finding on PR 1851).
+        self.assert_reading((
+            "PSP routing console app", "PSP reconciliation console app", "3DS challenge console app",
+            "3DS authentication console app for merchants", "3ds Max render farm console app",
+        ), internal=True)
+        self.assert_reading(("PSP console app", "3DS console app", "3DS XL console app"), internal=False)
+
     def test_only_the_word_right_after_a_name_makes_it_a_department(self):
         # A staff word later in the query does not make "the Dispatch" a department.
         self.assert_reading(("commuter app by the Dispatch for drivers",), internal=False)
@@ -368,8 +385,18 @@ class Upstream9b553f6Tests(unittest.TestCase):
         # "on-call", "in-house" and "to-do" open the query; the phrase ends at a later "on", "in" or "to".
         self.assert_reading((
             "on-call admin panel", "in-house admin dashboard", "to-do admin dashboard", "on-call ERP dashboard",
+            "on call admin panel",
         ), internal=True)
         self.assert_reading(("on-call dashboard for gamers", "to-do app"), internal=False)
+
+    def test_on_in_or_to_inside_a_hyphenated_word_never_ends_the_phrase(self):
+        # "in-house", "on-call", "to-do", "clock-in" and "sign-in" are single words, wherever they stand.
+        self.assert_reading((
+            "an in-house admin dashboard", "simple on-call admin panel", "modern in-house ERP dashboard",
+            "our to-do admin dashboard", "clock-in app for drivers assigned to Dispatch",
+            "sign-in app for technicians visiting the Operations office",
+        ), internal=True)
+        self.assert_reading(("check-in app for hotel guests",), internal=False)
 
     def test_a_site_word_before_records_is_what_the_tool_manages(self):
         # Blog posts, newsletter campaigns and webinar attendees are records an admin tool keeps; a site

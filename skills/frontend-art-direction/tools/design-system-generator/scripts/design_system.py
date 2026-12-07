@@ -93,11 +93,13 @@ _STAFF_AND_WORKPLACE_MARKERS = (
 _GAMING_WORDS = (
     "game", "games", "gaming", "gamer", "gamers", "retro", "handheld", "xbox", "playstation",
     "ps4", "ps5", "nintendo", "esports", "arcade", "wii", "gamecube", "gameboy", "videogame",
-    "videogames", "sega", "atari", "steam deck", "play station", "psp", "ps vita", "3ds", "n64",
+    "videogames", "sega", "atari", "steam deck", "play station", "ps vita", "n64",
     "snes", "dreamcast", "ouya", "neo geo",
     "black ops", "spec ops", "black-ops", "spec-ops", "blackops", "specops",
 )
 # "retro" or "arcade" describing the look is a design word, not a game ("console app with a retro look").
+# "PSP" and "3DS" also name a payment service provider and 3-D Secure: gaming only right before console.
+_GAMING_BEFORE_CONSOLE = re.compile(r"\b(?:psp|3ds)(?: xl)?[ -]console\b")
 _GAMING_LOOK = re.compile(r"\b(?:retro|arcade)[ -](?:look|style|styled|theme|themed|feel|aesthetic|vibe)s?\b")
 # Staff and department words after a name-cased tool word say it is a department ("the Operations team",
 # "the Dispatch office").
@@ -176,10 +178,15 @@ def _singular(word):
 def _main_phrase_words(query):
     """The query's words before the first comma, "for", "about" and similar, without trailing design
     words: "ERP for a shoe shop" -> ["erp"], "admin dashboard UI" -> ["admin", "dashboard"]."""
-    words = _words((query or "").split(",", 1)[0])
-    # A first word never ends the phrase: "on-call admin panel" and "in-house admin dashboard" are tools.
+    words, joined = [], set()
+    for chunk in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", (query or "").split(",", 1)[0].lower()):
+        parts = chunk.split("-")
+        if len(parts) > 1:
+            joined.update(range(len(words), len(words) + len(parts)))
+        words.extend(parts)
+    # A first word, or one inside a hyphenated word, never ends the phrase ("an in-house admin dashboard").
     for index, word in enumerate(words):
-        if index > 0 and word in _MAIN_PHRASE_ENDS:
+        if index > 0 and index not in joined and word in _MAIN_PHRASE_ENDS:
             words = words[:index]
             break
     while words and words[-1] in _TRAILING_DESIGN_WORDS:
@@ -247,7 +254,8 @@ def _phrase_names_a_tool(words, query):
         while words[before] in _ADJACENT_SKIP_WORDS:
             before -= 1
         if head in _APP_HEAD_WORDS and _singular(words[before]) == "console":
-            if not _matches_phrase(_GAMING_LOOK.sub(" ", (query or "").lower()), _GAMING_WORDS):
+            unlooked = _GAMING_LOOK.sub(" ", (query or "").lower())
+            if not (_matches_phrase(unlooked, _GAMING_WORDS) or _GAMING_BEFORE_CONSOLE.search(unlooked)):
                 return True
             # A game title holds "ops" ("Black Ops console app"): it is no staff word there.
             unplayed = re.sub(r"\b(?:black|spec)[ -]ops\b", " ", (query or "").lower())
