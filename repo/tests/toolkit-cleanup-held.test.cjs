@@ -119,6 +119,31 @@ test('a held scrap that something else removes while cleanup waits is reported g
   assert.equal(said.out, 'cleaned: nothing (evidence store read back)\n', 'not listed as kept or failed');
 });
 
+test('a held scrap that something else removes with the whole scratch root while cleanup waits is reported gone, not kept', t => {
+  const w = world(t);
+  const folder = path.join(w.main, '.tmp', 'run-taken');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, 'a.txt'), 'x');
+  const held = heldOnce(folder, () => fs.rmSync(path.join(w.main, '.tmp'), { recursive: true }));
+  const said = w.cli(['apply', '--path', folder, '--store', w.storeDir], { fs: held.files, heldWaitMs: 2000 });
+  assert.equal(held.tries(), 1, 'no retry once it is gone');
+  assert.equal(said.code, 0, said.err);
+  assert.equal(said.out, 'cleaned: nothing (evidence store read back)\n', 'not listed as kept or failed');
+});
+
+test('a held scrap that something else removes with a folder above it while cleanup waits is reported gone, not kept', t => {
+  const w = world(t);
+  const outer = path.join(w.main, '.tmp', 'outer');
+  const folder = path.join(outer, 'run-taken');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'a.txt'), 'x');
+  const held = heldOnce(folder, () => fs.rmSync(outer, { recursive: true }));
+  const said = w.cli(['apply', '--path', folder, '--store', w.storeDir], { fs: held.files, heldWaitMs: 2000 });
+  assert.equal(held.tries(), 1, 'no retry once it is gone');
+  assert.equal(said.code, 0, said.err);
+  assert.equal(said.out, 'cleaned: nothing (evidence store read back)\n', 'not listed as kept or failed');
+});
+
 // Only a missing path is gone. A scrap whose own entry cannot be read while cleanup waits (lstat
 // fails with a permission error) may still be on disk, so it is kept and listed with why.
 for (const [code, gone] of [['EPERM', false], ['EACCES', false], ['ENOTDIR', true]]) {
