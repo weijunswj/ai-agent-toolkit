@@ -1,4 +1,4 @@
-# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED programme-sweep toolkit=5bc9d7ef8d35841f2cd5cba6ba5ffdb35dbdb8f5 sha256=c541969c0320 layout=1
+# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED programme-sweep toolkit=5bc9d7ef8d35841f2cd5cba6ba5ffdb35dbdb8f5 sha256=84980490a81d layout=1
 # A copy of the Toolkit's own workflow, rendered at the Toolkit commit above. It runs Toolkit main, or the commit this repository's TOOLKIT_REF variable pins. Do not edit it here: refresh the repository rules to update it.
 # Toolkit Programme Sweep: the programme refresh, run on GitHub instead of a computer.
 #
@@ -103,8 +103,8 @@ jobs:
 
       - name: Read the evidence store from the binding
         id: binding
+        # A scheduled run's payload may name no repository; GitHub runs it only on the default branch.
         env:
-          # A scheduled run's payload may name no repository; GitHub runs it only on the default branch.
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch || (github.event_name == 'schedule' && github.ref_name) || '' }}
         run: node .toolkit/repo/scripts/toolkit-programme-sweep-action.cjs store
 
