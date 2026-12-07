@@ -291,7 +291,9 @@ test('the Claude Code hook refuses with exit 2 and a deny decision, and passes e
   assert.equal(allowed.stdout, '');
   const powershell = spawnSync(process.execPath, [hook], { input: JSON.stringify({ tool_name: 'PowerShell', cwd: os.tmpdir(), tool_input: { command: `git commit -m "x" -m "${trailer}"` } }), encoding: 'utf8' });
   assert.equal(powershell.status, 2);
-  const unreadable = spawnSync(process.execPath, [hook], { input: 'not json', encoding: 'utf8' });
+  // Input that is not JSON passes in a plain folder; in governed work it is refused (toolkit-claude-attribution-hook.test.cjs).
+  const plain = { ...process.env }; for (const name of ['TOOLKIT_GATE_ROLE', 'TOOLKIT_NATIVE_HELPER_BINDING', 'TOOLKIT_CLAUDE_TASK_PROFILE_SHA256']) delete plain[name];
+  const unreadable = spawnSync(process.execPath, [hook], { input: 'not json', encoding: 'utf8', cwd: os.tmpdir(), env: plain });
   assert.equal(unreadable.status, 0);
 });
 

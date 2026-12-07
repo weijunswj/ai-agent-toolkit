@@ -692,7 +692,7 @@ const PUSH_BUDGET_MS = 30000;
 // The time the push check's own process gets beyond its budget to start and load.
 const PUSH_START_MS = 5000;
 const PUSH_CHILD_FLAG = '--push-check-child';
-const UNCHECKED_WAY = 'Fix that cause, then retry: for a check that took too long or read too much, push fewer new commits at a time (an older commit first, for example `git push origin <older commit>:<branch>`); with no base branch found, run `git fetch origin` or name `--base`; for an unreadable setting, fix the file it names; when git was not found or could not run, or the check could not start, load, answer or finish, run `setup toolkit` to repair the Toolkit plugin.';
+const UNCHECKED_WAY = 'Fix that cause, then retry: for a check that took too long or read too much, push fewer new commits at a time (an older commit first, for example `git push origin <older commit>:<branch>`); with no base branch found, run `git fetch origin` or name `--base`; for an unreadable setting, fix the file it names; when git was not found or could not run, run `setup toolkit`, as also when the check could not start, load, answer or finish (it repairs the Toolkit plugin).';
 const uncheckedRefusal = (cause) => `Toolkit could not check this push or pull request for credentials (${cause}), so it refused it.\n${UNCHECKED_WAY}`;
 
 // The push check of each target, in order, sharing one deadline that starts at the first check;
