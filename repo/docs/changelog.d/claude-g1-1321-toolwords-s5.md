@@ -1,0 +1,5 @@
+### Fixed
+
+- **Capitalised departments keep the app layout:** for an app, a capitalised tool word now reads as a publication or brand name only when "the" comes before it, a capitalised word stands beside it or a publication word such as "newspaper" or "readers" follows it, so "roster app for drivers in the Dispatch office", "timesheet app for Admin and Finance staff", "Driver App for Dispatch" and "approval app for managers in Operations" get the sidebar and data table again, while "courier tracking app for the Dispatch newspaper" and "Columbus Dispatch delivery app for couriers" keep their own pattern. Trade-off: a name with none of those beside it, such as "courier app for Dispatch fans", now gets the app shell.
+- **More consoles read as game consoles:** PSP, PS Vita, 3DS, N64, SNES, Dreamcast, Ouya and Neo Geo console apps keep their own pattern; "Genesis billing console app" still gets the app shell.
+- **Queries that start with on, in or to:** "on-call admin panel", "in-house admin dashboard" and "to-do admin dashboard" now get the app shell; the first word no longer ends the phrase the generator reads.
