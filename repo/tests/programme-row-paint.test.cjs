@@ -385,3 +385,33 @@ test('the after-turn refresh is not started by a programme.cjs command, so the p
   assert.equal(Boolean(marks({ tool_name: 'Bash', tool_input: { command: 'node skills/github-program-reconciler/scripts/programme.cjs update --issue 424 --patch p.json --session s --controller' } })), false);
   assert.equal(Boolean(marks({ tool_name: 'Bash', tool_input: { command: 'gh issue edit 424 --body-file b.md' } })), true);
 });
+
+test('the nightly scheduled sweep is the drift audit: refresh --scheduled --full, and only then', () => {
+  const action = require('../scripts/toolkit-programme-sweep-action.cjs');
+  const argsFor = env => {
+    const seen = [];
+    action.runRefresh({ root: tmp(), env, spawn: (file, args) => { seen.push(args); return { status: 0, stdout: '{}', stderr: '' }; } });
+    return seen[0];
+  };
+  assert.ok(argsFor({ GITHUB_EVENT_NAME: 'schedule' }).includes('--full'), 'the nightly run reads every task');
+  for (const event of ['push', 'workflow_dispatch', undefined]) assert.ok(!argsFor({ GITHUB_EVENT_NAME: event }).includes('--full'), String(event));
+  const template = fs.readFileSync(path.join(__dirname, '../../skills/github-program-reconciler/templates/toolkit-programme-sweep.yml'), 'utf8');
+  assert.match(template, /^on:\n(?: .*\n)*? {2}schedule:\n {4}- cron: '\d+ \d+ \* \* \*'\n/m, 'once a day');
+  assert.equal(cli.parseArgs(['refresh', '--scheduled', '--full']).full, true);
+  assert.throws(() => cli.parseArgs(['refresh', '--full']), /--full goes with refresh --scheduled/);
+});
+
+test('the nightly audit pass reads every task, whatever changed', () => {
+  const fx = fixture();
+  // Scheduled passes an hour apart: once the sweep has a start time, a quiet board reads no task.
+  const scheduled = (extra = []) => { fx.github.clock += 3600000; return fx.run(['refresh', '--scheduled', ...extra], null); };
+  scheduled();
+  const quiet = scheduled();
+  assert.equal(quiet.sweep?.complete, true, JSON.stringify(quiet.sweep));
+  assert.ok(quiet.sweep.read < 3, `a quiet scheduled pass read ${quiet.sweep.read} tasks`);
+  // The audit reads all three again, and leaves the next scheduled pass reading only what changed.
+  const audit = scheduled(['--full']);
+  assert.equal(audit.sweep?.complete, true, JSON.stringify(audit.sweep));
+  assert.equal(audit.sweep.read, 3, JSON.stringify(audit.sweep));
+  assert.ok(scheduled().sweep.read < 3);
+});
