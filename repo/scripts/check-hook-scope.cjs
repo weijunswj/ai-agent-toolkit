@@ -12,13 +12,17 @@
 //     by another harness's entry;
 //   - a module that two harnesses' entries load (the static require graph; a require it cannot
 //     resolve fails closed) has no `policy` or `library` row;
+//   - a require or node child process anywhere a hook reaches (the owner-merge graph, through
+//     boundaries, that toolkit-auto-merge-eligible.cjs walks at merge time) cannot be followed and is
+//     not declared in `dynamic_requires` or `dynamic_spawns` with the matching count;
 //   - a `policy` or `library` module holds a harness's vocabulary: a tool name as a whole string
 //     literal or regular-expression word, a CLAUDE_ or CODEX_ name, a hook output field, or a
 //     comparison with `host`;
 //   - a `known_open` item is already clean, lists a term no longer found or misses one now found, or
 //     is new since the base (the list only shrinks; the base is DIFF_BASE in CI, else where HEAD left
 //     origin/main).
-// Comments are not read. It runs only in this repository's own CI and writes nothing.
+// Comments are not read. The tokenizer and walker are toolkit-hook-graph.cjs. It runs only in this
+// repository's own CI and writes nothing.
 //
 // Usage: node repo/scripts/check-hook-scope.cjs [--root <dir>] [--inventory]
 //   --inventory prints the hook graph (entries, shared modules, the vocabulary each shared module
@@ -28,236 +32,17 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { SCOPE, TreeReader, graph, hookEntriesOf, tokenize } = require('./toolkit-hook-graph.cjs');
 
-const SCOPE = 'repo/contracts/hooks/hook-scope.json';
 const SCHEMA = 'toolkit-hook-scope/v1';
 const MODULE_KINDS = Object.freeze(['policy', 'library']);
-const SCRIPT_EXTENSIONS = Object.freeze(['.cjs', '.js', '.mjs']);
-const KEYWORDS_BEFORE_REGEX = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
 // A tool name inside a regular expression counts as a whole alternative or a whole word:
 // /^(?:Bash|Monitor)$/, /^Bash\b/, /\bBash\b/.
 const REGEX_ITEM = /(?<=^|[(|:^]|\\b)([A-Za-z_][A-Za-z0-9_]*)(?=$|[|)$]|\\b)/g;
 const MEMBER = new Set(['.', '?.']);
 
-const posix = rel => rel.split(path.sep).join('/');
 const isText = value => typeof value === 'string' && value.trim() !== '';
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-
-// ---------------------------------------------------------------------------------------------
-// A small JavaScript tokenizer: identifiers, punctuators, numbers, strings, template literals and
-// regular expressions, with comments and white space dropped. Enough to find requires and literals
-// without running the code.
-
-const PUNCTUATORS = ['>>>=', '...', '===', '!==', '**=', '<<=', '>>=', '>>>', '&&=', '||=', '??=', '=>', '==', '!=', '<=', '>=', '&&', '||', '??', '?.', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '**', '<<', '>>'];
-
-function tokenize(src) {
-  const tokens = [];
-  let i = 0;
-  const regexAllowed = () => {
-    const prev = tokens[tokens.length - 1];
-    if (!prev) return true;
-    if (prev.type === 'punct') return ![')', ']', '}'].includes(prev.value);
-    if (prev.type === 'ident') return KEYWORDS_BEFORE_REGEX.has(prev.value);
-    return false;
-  };
-  // Reads a template literal from the opening backtick; `${...}` parts are tokenized in place.
-  const template = () => {
-    const start = i;
-    let value = '';
-    let expressions = false;
-    i += 1;
-    while (i < src.length && src[i] !== '`') {
-      if (src[i] === '\\') { value += src.slice(i, i + 2); i += 2; continue; }
-      if (src[i] === '$' && src[i + 1] === '{') {
-        expressions = true;
-        i += 2;
-        let depth = 0;
-        while (i < src.length) {
-          const before = tokens.length;
-          if (step(true)) {
-            const last = tokens[tokens.length - 1];
-            if (tokens.length > before && last.type === 'punct' && last.value === '{') depth += 1;
-            if (tokens.length > before && last.type === 'punct' && last.value === '}') {
-              if (depth === 0) { tokens.pop(); break; }
-              depth -= 1;
-            }
-          }
-        }
-        continue;
-      }
-      value += src[i];
-      i += 1;
-    }
-    i += 1;
-    tokens.push({ type: 'template', value, expressions, at: start });
-  };
-  const quoted = quote => {
-    const start = i;
-    let value = '';
-    i += 1;
-    while (i < src.length && src[i] !== quote && src[i] !== '\n') {
-      if (src[i] === '\\') {
-        const next = src[i + 1];
-        value += next === 'n' ? '\n' : next === 't' ? '\t' : next;
-        i += 2;
-        continue;
-      }
-      value += src[i];
-      i += 1;
-    }
-    i += 1;
-    tokens.push({ type: 'string', value, at: start });
-  };
-  const regex = () => {
-    const start = i;
-    let source = '';
-    let inClass = false;
-    i += 1;
-    while (i < src.length && src[i] !== '\n') {
-      const c = src[i];
-      if (c === '\\') { source += src.slice(i, i + 2); i += 2; continue; }
-      if (c === '[') inClass = true;
-      else if (c === ']') inClass = false;
-      else if (c === '/' && !inClass) break;
-      source += c;
-      i += 1;
-    }
-    i += 1;
-    while (i < src.length && /[a-z]/i.test(src[i])) i += 1;
-    tokens.push({ type: 'regex', value: source, at: start });
-  };
-  // One step: skip space or a comment, or read one token. Returns true when a token was read.
-  function step() {
-    const c = src[i];
-    if (/\s/.test(c)) { i += 1; return false; }
-    if (c === '/' && src[i + 1] === '/') { while (i < src.length && src[i] !== '\n') i += 1; return false; }
-    if (c === '/' && src[i + 1] === '*') { const end = src.indexOf('*/', i + 2); i = end < 0 ? src.length : end + 2; return false; }
-    if (c === '#' && src[i + 1] === '!' && i === 0) { while (i < src.length && src[i] !== '\n') i += 1; return false; }
-    if (c === '"' || c === "'") { quoted(c); return true; }
-    if (c === '`') { template(); return true; }
-    if (c === '/' && regexAllowed()) { regex(); return true; }
-    if (/[A-Za-z_$]/.test(c)) {
-      let j = i + 1;
-      while (j < src.length && /[\w$]/.test(src[j])) j += 1;
-      tokens.push({ type: 'ident', value: src.slice(i, j), at: i });
-      i = j;
-      return true;
-    }
-    if (/[0-9]/.test(c)) {
-      let j = i + 1;
-      while (j < src.length && /[\w.]/.test(src[j])) j += 1;
-      tokens.push({ type: 'number', value: src.slice(i, j), at: i });
-      i = j;
-      return true;
-    }
-    const punct = PUNCTUATORS.find(p => src.startsWith(p, i)) || c;
-    tokens.push({ type: 'punct', value: punct, at: i });
-    i += punct.length;
-    return true;
-  }
-  while (i < src.length) step();
-  return tokens;
-}
-
-// ---------------------------------------------------------------------------------------------
-// The static require graph. A require argument may be a string, `__dirname`, a `const` bound in the
-// same file to such a value, or path.join / path.resolve (or bare join / resolve) of those.
-
-function constBindings(tokens) {
-  const bindings = new Map();
-  for (let k = 0; k + 3 < tokens.length; k += 1) {
-    if (tokens[k].type === 'ident' && tokens[k].value === 'const' && tokens[k + 1].type === 'ident' && tokens[k + 2].value === '=') {
-      if (!bindings.has(tokens[k + 1].value)) bindings.set(tokens[k + 1].value, k + 3);
-    }
-  }
-  return bindings;
-}
-
-// Evaluates a path expression starting at tokens[k]; returns { value, end } or null.
-function evaluate(tokens, k, context, depth = 0) {
-  if (depth > 8) return null;
-  const token = tokens[k];
-  if (!token) return null;
-  if (token.type === 'string' || (token.type === 'template' && !token.expressions)) return { value: token.value, end: k + 1 };
-  if (token.type !== 'ident') return null;
-  let name = token.value;
-  let next = k + 1;
-  if (name === 'path' && tokens[next]?.value === '.' && tokens[next + 1]?.type === 'ident') { name = tokens[next + 1].value; next += 2; }
-  else if (name === '__dirname' && tokens[next]?.value !== '(') return { value: context.dir, end: next };
-  if ((name === 'join' || name === 'resolve') && tokens[next]?.value === '(') {
-    const parts = [];
-    let at = next + 1;
-    while (tokens[at] && tokens[at].value !== ')') {
-      const part = evaluate(tokens, at, context, depth + 1);
-      if (!part) return null;
-      parts.push(part.value);
-      at = part.end;
-      if (tokens[at]?.value === ',') at += 1;
-      else if (tokens[at]?.value !== ')') return null;
-    }
-    if (!tokens[at]) return null;
-    return { value: name === 'join' ? path.join(...parts) : path.resolve(...parts), end: at + 1 };
-  }
-  if (next === k + 1 && context.bindings.has(name)) {
-    const bound = evaluate(tokens, context.bindings.get(name), context, depth + 1);
-    return bound ? { value: bound.value, end: next } : null;
-  }
-  return null;
-}
-
-function resolveFile(candidate) {
-  const tries = [candidate, ...SCRIPT_EXTENSIONS.map(ext => candidate + ext)];
-  return tries.find(file => fs.existsSync(file) && fs.statSync(file).isFile()) || null;
-}
-
-// The repository scripts a script requires, the data files (JSON) it requires, and the requires it
-// could not resolve.
-function requiresOf(root, rel, source = fs.readFileSync(path.join(root, rel), 'utf8')) {
-  const tokens = tokenize(source);
-  const context = { dir: path.dirname(path.join(root, rel)), bindings: constBindings(tokens) };
-  const loads = new Set();
-  const data = new Set();
-  const unresolved = [];
-  for (let k = 0; k + 1 < tokens.length; k += 1) {
-    const token = tokens[k];
-    if (token.type !== 'ident' || token.value !== 'require' || tokens[k + 1].value !== '(') continue;
-    if (tokens[k - 1]?.value === '.' || tokens[k - 1]?.value === 'function') continue;
-    const argument = evaluate(tokens, k + 2, context);
-    if (!argument || tokens[argument.end]?.value !== ')') {
-      unresolved.push(`require(${tokens.slice(k + 2, k + 8).map(t => t.value).join('')}...)`);
-      continue;
-    }
-    const spec = argument.value;
-    const local = path.isAbsolute(spec) || spec.startsWith('./') || spec.startsWith('../');
-    if (!local) continue;
-    const file = resolveFile(path.isAbsolute(spec) ? spec : path.resolve(context.dir, spec));
-    if (!file) { unresolved.push(`require('${spec}') finds no file`); continue; }
-    const target = posix(path.relative(root, file));
-    if (target.startsWith('../') || path.isAbsolute(target)) { unresolved.push(`require('${spec}') leaves the repository`); continue; }
-    if (SCRIPT_EXTENSIONS.includes(path.extname(target))) loads.add(target);
-    else data.add(target);
-  }
-  return { loads: [...loads].sort(), data: [...data].sort(), unresolved };
-}
-
-// Every repository script reachable from the entries, with what each loads. A boundary (`boundaries`)
-// is a whole subsystem with its own reason, such as the updater; its requires are not followed.
-// A declared dynamic require (`dynamic_requires`) adds the files it names as edges.
-function graph(root, entries, stops = new Set(), dynamic = new Map()) {
-  const nodes = new Map();
-  const queue = [...entries];
-  while (queue.length) {
-    const rel = queue.shift();
-    if (nodes.has(rel)) continue;
-    const node = !fs.existsSync(path.join(root, rel)) ? { loads: [], unresolved: ['the file is missing'] }
-      : stops.has(rel) ? { loads: [], unresolved: [] } : requiresOf(root, rel);
-    const declared = dynamic.get(rel);
-    if (declared && Array.isArray(declared.loads)) node.loads = [...new Set([...node.loads, ...declared.loads])];
-    nodes.set(rel, node);
-    queue.push(...node.loads.filter(next => !nodes.has(next)));
-  }
-  return nodes;
-}
 
 // ---------------------------------------------------------------------------------------------
 // Vocabulary: the harness facts a policy or library module must not hold.
@@ -293,26 +78,10 @@ function vocabularyOf(source, vocabulary) {
 // hooks.json reading.
 
 function hookEntries(root, rel) {
-  const errors = [];
-  const entries = [];
-  let parsed;
-  try { parsed = JSON.parse(fs.readFileSync(path.join(root, rel), 'utf8')); }
-  catch (error) { return { errors: [`${rel} is not readable JSON (${error.message})`], entries }; }
-  if (!isRecord(parsed?.hooks)) return { errors: [`${rel} has no "hooks" object`], entries };
-  for (const [event, groups] of Object.entries(parsed.hooks)) {
-    for (const group of Array.isArray(groups) ? groups : []) {
-      for (const hook of Array.isArray(group?.hooks) ? group.hooks : []) {
-        const command = String(hook?.command ?? '');
-        // One node script under the plugin root, then only plain argument words: a second command
-        // (&&, ;, |, $(...), a backtick, a redirect) would run something no row names.
-        const match = /^node\s+"\$\{[A-Z_]+\}\/([^"\s]+)"((?:\s+[A-Za-z0-9_.,:=/@+-]+)*)\s*$/.exec(command);
-        const script = match ? path.posix.normalize(match[1]) : '';
-        if (!match || !/^(?:repo|skills)\//.test(script)) { errors.push(`${rel} ${event}: "${command}" is not a node script in the repository, so it has no scope row`); continue; }
-        entries.push({ event, script, file: rel });
-      }
-    }
-  }
-  return { errors, entries };
+  let text;
+  try { text = fs.readFileSync(path.join(root, rel), 'utf8'); }
+  catch (error) { return { errors: [`${rel} is not readable JSON (${error.message})`], entries: [] }; }
+  return hookEntriesOf(rel, text);
 }
 
 function trackedHookFiles(root) {
@@ -332,7 +101,7 @@ function readScope(text) {
   if (!isRecord(scope?.hook_files)) errors.push(`${SCOPE} needs "hook_files": { harness: [hooks.json paths] }`);
   const v = scope?.vocabulary;
   if (!isRecord(v) || !['tool_names', 'env_prefixes', 'output_fields', 'harness_names'].every(key => Array.isArray(v[key]))) errors.push(`${SCOPE} needs "vocabulary" with tool_names, env_prefixes, output_fields and harness_names lists`);
-  for (const key of ['dynamic_requires', 'boundaries']) if (!Array.isArray(scope?.[key] ?? [])) errors.push(`${SCOPE} "${key}" is a list`);
+  for (const key of ['dynamic_requires', 'dynamic_spawns', 'boundaries']) if (!Array.isArray(scope?.[key] ?? [])) errors.push(`${SCOPE} "${key}" is a list`);
   return { scope, errors };
 }
 
@@ -356,10 +125,21 @@ function inventory(root, scope) {
   const scripts = new Map(harnesses.map(h => [h, [...new Set(entriesByHarness.get(h).map(e => e.script))].sort()]));
   const stops = new Set((scope.boundaries || []).filter(b => isText(b?.path)).map(b => b.path));
   const dynamic = new Map((scope.dynamic_requires || []).filter(d => isText(d?.file)).map(d => [d.file, d]));
-  const graphs = new Map(harnesses.map(h => [h, graph(root, scripts.get(h), stops, dynamic)]));
+  const reader = new TreeReader(root);
+  const graphs = new Map(harnesses.map(h => [h, graph(reader, scripts.get(h), { stops, dynamic })]));
   const reach = new Map();
   for (const [harness, nodes] of graphs) for (const rel of nodes.keys()) reach.set(rel, [...(reach.get(rel) || []), harness]);
   return { errors, harnesses, entriesByHarness, scripts, graphs, reach };
+}
+
+// The owner-merge graph (toolkit-hook-graph.cjs ownerReach walks the same one at a commit): every
+// entry of every harness, through the boundaries, with node child processes and the declared dynamic
+// requires and spawns. Every edge in it must be followed or declared, or the merge scope check finds
+// the graph unknown and every pull request waits for the owner.
+function ownerGraph(root, scope, inv = inventory(root, scope)) {
+  const declared = key => new Map((scope[key] || []).filter(d => isText(d?.file)).map(d => [d.file, d]));
+  const entries = [...new Set([...inv.scripts.values()].flat())].sort();
+  return graph(new TreeReader(root), entries, { dynamic: declared('dynamic_requires'), dynamicSpawns: declared('dynamic_spawns'), spawns: true });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -432,22 +212,32 @@ function check(root, { baseScope = null, trackedFiles } = {}) {
     else if (loadedBy.length) finding(`two-harnesses:${script}`, `${script} is a ${harnesses[0]} hook entry that the ${loadedBy.join(' and ')} entries also load; move what they share into a policy or library module`);
   }
 
-  // Unresolvable requires fail closed for anything a hook loads, unless declared with what they load.
+  // Requires and node child processes the check cannot follow fail closed for anything a hook loads
+  // or starts (the owner-merge graph, through boundaries), unless declared with what they load.
+  const owner = ownerGraph(root, scope, inv);
   const unresolved = new Map();
-  for (const nodes of inv.graphs.values()) for (const [rel, node] of nodes) if (node.unresolved.length) unresolved.set(rel, node.unresolved);
+  const unresolvedSpawns = new Map();
+  for (const [rel, node] of owner) {
+    if (node.unresolved.length) unresolved.set(rel, node.unresolved);
+    if (node.unresolvedSpawns.length) unresolvedSpawns.set(rel, node.unresolvedSpawns);
+  }
   const declared = new Map();
-  for (const item of scope.dynamic_requires || []) {
-    if (!isText(item?.file) || !Number.isInteger(item?.count) || !Array.isArray(item?.loads) || !isText(item?.reason)) { errors.push('every dynamic_requires item needs file, count, loads and reason'); continue; }
-    declared.set(item.file, item);
-    for (const load of item.loads) if (!isText(load) || !fs.existsSync(path.join(root, load))) errors.push(`dynamic_requires ${item.file} loads ${load}, which is missing`);
-    const actual = unresolved.get(item.file)?.length ?? 0;
-    if (actual !== item.count) errors.push(`dynamic_requires ${item.file} declares ${item.count} require(s) the check cannot follow, but it has ${actual}: ${actual ? 'declare each one' : 'remove the item'}`);
+  const declaredSpawns = new Map();
+  for (const [key, found, into, what] of [['dynamic_requires', unresolved, declared, 'require(s)'], ['dynamic_spawns', unresolvedSpawns, declaredSpawns, 'child process(es)']]) {
+    for (const item of scope[key] || []) {
+      if (!isText(item?.file) || !Number.isInteger(item?.count) || !Array.isArray(item?.loads) || !isText(item?.reason)) { errors.push(`every ${key} item needs file, count, loads and reason`); continue; }
+      into.set(item.file, item);
+      for (const load of item.loads) if (!isText(load) || !fs.existsSync(path.join(root, load))) errors.push(`${key} ${item.file} loads ${load}, which is missing`);
+      const actual = found.get(item.file)?.length ?? 0;
+      if (actual !== item.count) errors.push(`${key} ${item.file} declares ${item.count} ${what} the check cannot follow, but it has ${actual}: ${actual ? 'declare each one' : 'remove the item'}`);
+    }
   }
   for (const item of scope.boundaries || []) {
     if (!isText(item?.path) || !isText(item?.reason)) errors.push('every boundary needs a path and a reason');
     else if (!inv.reach.has(item.path)) errors.push(`boundary ${item.path} is a file no hook loads: remove it`);
   }
   for (const [rel, items] of unresolved) if (!declared.has(rel)) for (const item of items) errors.push(`${rel}: ${item} cannot be followed, so the hook graph is unknown; use a literal path or path.join(__dirname, ...), or declare it in dynamic_requires`);
+  for (const [rel, items] of unresolvedSpawns) if (!declaredSpawns.has(rel)) for (const item of items) errors.push(`${rel}: ${item}: this node child process cannot be followed, so the hook graph is unknown; name the script as a literal path or path.join(__dirname, ...), or declare it in dynamic_spawns`);
 
   // Modules two harnesses load need a policy or library row; those rows hold no harness vocabulary.
   const modules = new Map();
@@ -568,4 +358,4 @@ function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) process.exitCode = main();
 
-module.exports = Object.freeze({ SCOPE, SCHEMA, tokenize, requiresOf, vocabularyOf, readScope, inventory, check, baseScopeAt, main });
+module.exports = Object.freeze({ SCOPE, SCHEMA, vocabularyOf, readScope, inventory, ownerGraph, check, baseScopeAt, main });

@@ -141,7 +141,12 @@
   "dynamic_requires": [
     { "file": "repo/scripts/toolkit-cloud-workflows.cjs", "count": 1, "loads": ["repo/scripts/toolkit-cloud-workflows.cjs"], "reason": "Renders with the same file from the source checkout the copies are pinned to." },
     { "file": "repo/scripts/toolkit-governance-conformance.cjs", "count": 1, "loads": ["skills/secure-ci-cd/scripts/install-plain-text-check.cjs"], "reason": "The plain-text check installer from the given Toolkit root." },
-    { "file": "repo/scripts/toolkit-governance-refresh.cjs", "count": 1, "loads": ["repo/scripts/toolkit-governance-state.cjs"], "reason": "Each worker thread runs refreshMergedBinding from the module it is given: the governance state module (tests pass a stand-in)." }
+    { "file": "repo/scripts/toolkit-governance-refresh.cjs", "count": 1, "loads": ["repo/scripts/toolkit-governance-state.cjs"], "reason": "Each worker thread runs refreshMergedBinding from the module it is given: the governance state module (tests pass a stand-in)." },
+    { "file": "repo/scripts/check-script-references.cjs", "count": 1, "loads": ["repo/scripts/toolkit-permissions.cjs"], "reason": "The permission rows from the Toolkit checkout it is given (--root)." }
+  ],
+  "dynamic_spawns": [
+    { "file": "repo/scripts/setup-claude-toolkit-plugin.cjs", "count": 1, "loads": ["repo/scripts/toolkit-claude-agent-hook.cjs"], "reason": "The agent hook self-test starts the installed copy's agent hook entry." },
+    { "file": "repo/scripts/toolkit-controller-check.cjs", "count": 1, "loads": ["repo/scripts/toolkit-projects-guidebook.cjs", "repo/scripts/toolkit-projects-instructions.cjs", "repo/scripts/toolkit-projects-tasks.cjs", "repo/scripts/toolkit-owner-lines.cjs", "skills/github-program-reconciler/scripts/programme.cjs", "skills/secure-ci-cd/scripts/ci-checkup.cjs", "repo/scripts/toolkit-github-footer-sweep.cjs", "repo/scripts/check-script-references.cjs"], "reason": "Each check runs one script from its SCRIPTS table, named by a parameter." }
   ],
   "known_open": [
     { "id": "two-harnesses:repo/scripts/toolkit-local-bridge.cjs", "owner": "#1474 S5 (a Claude session-start entry over the updater core)" },
