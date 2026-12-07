@@ -1173,9 +1173,10 @@ const commands = {
       queue: parentDoc.sweep?.queue || [], pass: lease.record.pass, record: lease.record, findings: [...lease.findings(), ...(layout || [])], layoutChecked: Array.isArray(layout), host: lease.host,
       // The board's stuck rule, counting this pass's own reads.
       stuck: read => lease.stuck(read),
-      canRead: (pages, needsPage) => context.requests.canStartTask(pages, needsPage) && context.pass.left() > state.PAGE_RESERVE_MS + state.END_RESERVE_MS,
+      canRead: (pages, needsPage, extra = 0) => context.requests.canStartTask(pages, needsPage, extra) &&context.pass.left() > state.PAGE_RESERVE_MS + state.END_RESERVE_MS,
       // Why reading stopped once canRead says no: the time left, or the request limit that binds.
       pausedBy: () => (context.pass.left() > state.PAGE_RESERVE_MS + state.END_RESERVE_MS ? context.requests.bound() : 'time limit'),
+      endTaskReads: () => context.requests.endTaskReads(),
       settle: () => { context.requests.reading = false; },
       // The lease's state commit window: it carries the progress and the renewed expiry.
       lease: { open: () => lease.openBatch(context.store), entry: snapshot => lease.batchEntry(snapshot, context.pass.snapshot()), close: outcome => lease.closeBatch(outcome) },

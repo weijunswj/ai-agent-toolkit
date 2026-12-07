@@ -78,6 +78,14 @@ test('request cap / I4: reading stops at the reserve, saving stops at the cap', 
   budget.request('POST', 'save'); budget.request('POST', 'save'); budget.request('POST', 'save');
   assert.throws(() => budget.request('POST', 'save'), { code: 'PASS_STOPPED' });
   assert.equal(calls.length, 6, 'never more than the cap');
+  // Once the task loop is over, planning's own reads may spend half the reserve, and no more.
+  const after = new SweepRequests({ transport: { request: () => ({ status: 200, json: {} }) }, cap: 100, reserve: 60 });
+  for (let i = 0; i < 40; i += 1) after.request('GET', 'read');
+  assert.throws(() => after.request('GET', 'read'), { code: 'PASS_STOPPED' });
+  after.endTaskReads();
+  for (let i = 0; i < 30; i += 1) after.request('GET', 'plan');
+  assert.throws(() => after.request('GET', 'plan'), { code: 'PASS_STOPPED' });
+  assert.equal(after.count, 70, 'forty in the task loop, thirty more after it, thirty kept');
 });
 
 test('requests are serial: a request inside a request is refused', () => {
@@ -191,11 +199,102 @@ test('batched reads: a task with 244 comments reads every one, and each read mat
   assert.equal(facts.get(500).comments.length, 244);
   assert.deepEqual(facts.get(501).comments[0].user, { login: 'toolkit-governance[bot]', type: 'Bot' }, 'an app keeps its [bot] login and type');
   assert.deepEqual(facts.get(501).blockedBy, reader.blockedBy(501));
-  // A refused request, or an answer naming an issue GitHub does not have, gives no partial facts.
+  // A refused request gives no partial facts.
   f.github.taskFactsRefused = true;
   assert.equal(reader.taskFacts([500, 501]), null);
   f.github.taskFactsRefused = false;
-  assert.equal(reader.taskFacts([500, 9999]), null);
+});
+
+// GitHub's GraphQL `issueDependenciesSummary.blockedBy` counts open blockers only; REST's
+// `total_blocked_by` counts open and closed, as `totalBlockedBy` does (live: an issue blocked only by a
+// closed one answers blockedBy 0, totalBlockedBy 1, REST 1). The fake answers both as GitHub does.
+test('batched reads: a task whose only blocker is closed reads the same issue facts and blockers as REST', t => {
+  const f = fixture(t, { count: 3 });
+  f.github.addIssue(900, { state: 'closed' });
+  f.github.issues.get(501).blockedBy = [900];
+  const reader = new state.ProgrammeGraphReader({ transport: f.github, repository: f.github.repository });
+  const batched = reader.taskFacts([501]).get(501);
+  assert.equal(reader.issue(501).blocked_by_total, 1);
+  assert.deepEqual(batched.issue, reader.issue(501));
+  assert.deepEqual(batched.blockedBy, reader.blockedBy(501));
+});
+
+// A catalogue task with no parent and only a closed blocker: the reconcile raises
+// DEPENDENCY_IMPLIES_PARENT from its blocker list. No native list carries it, so its facts come from the
+// batched read, which must agree with the single reads.
+test('batched reads: a parentless task blocked only by a closed issue gets the same finding on both routes', t => {
+  const finding = refused => {
+    const github = new FakeGitHub({ repository: 'example.test/app', store: 'example.test/store' });
+    const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 421, record_prefix: 'TEST-', writer_prefix: 'TEST-',
+      store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: [] };
+    github.addIssue(421, { body: '# Programme\n' });
+    github.addIssue(500, { parent: 421 });
+    github.addIssue(601, { state: 'closed' });
+    github.addIssue(600, { blockedBy: [601] });
+    const outcomes = [{ issue: 500, class: 'COMMITTED', parent: 421, order: 1 }, { issue: 600, class: 'COMMITTED', parent: null, order: 2 }];
+    let clock = Date.parse(NOW);
+    const now = () => new Date(clock).toISOString();
+    const store = new state.StateStore({ transport: github, store: binding.store, now, toolkitVersion: '3.66.0' });
+    store.write('parent', 421, state.claimDocument(state.newParent({ repository: github.repository, parentIssue: 421, outcomes }), controller), { sha: null, previous: null });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'programme-sweep-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    github.taskFactsRefused = refused;
+    for (const argv of [[], ['--scheduled', '--full']]) {
+      clock += HOUR; github.clock += HOUR;
+      cli.main(['refresh', ...argv, '--json'], { transport: github, binding, originUrl: 'https://github.com/example.test/app.git', repoRoot: '.', toolkitVersion: '3.66.0',
+        now, passClock: () => clock, lockFile: path.join(dir, 'pass.lock'), environment: {}, stdout: { write: () => {} } });
+    }
+    return (store.read('parent', 421).doc.attention || []).some(entry => entry.issue === 600 && entry.code === 'DEPENDENCY_IMPLIES_PARENT' && ['new', 'acknowledged'].includes(entry.state));
+  };
+  assert.equal(finding(true), true, 'the single reads raise it');
+  assert.equal(finding(false), true, 'and so does the batched read');
+});
+
+// A number GitHub cannot resolve as an issue (a pull request's, a deleted or moved issue's) answers
+// NOT_FOUND on its own alias: that task is left to its REST read, which says what it is, and the rest
+// of the batch keeps its facts. Any other error still drops the whole batch.
+test('batched reads: an alias GitHub cannot resolve leaves out only that task', t => {
+  const f = fixture(t, { count: 3 });
+  f.github.addPr(2000, { head: 'a'.repeat(40) });
+  const reader = new state.ProgrammeGraphReader({ transport: f.github, repository: f.github.repository });
+  const start = f.github.calls.length;
+  const facts = reader.taskFacts([500, 501, 2000, 9999]);
+  assert.equal(f.github.calls.length - start, 1);
+  assert.deepEqual([...facts.keys()].sort(), [500, 501]);
+  for (const number of [500, 501]) assert.deepEqual(facts.get(number).issue, reader.issue(number));
+  f.github.intercept(call => (call.body?.query?.includes('query taskFacts') ? { status: 200, json: { data: { repository: { t500: null } }, errors: [{ type: 'RATE_LIMITED', path: ['repository', 't500'] }] } } : undefined));
+  assert.equal(reader.taskFacts([500, 501]), null, 'another error type');
+  f.github.hooks = [];
+  f.github.intercept(call => (call.body?.query?.includes('query taskFacts') ? { status: 200, json: { data: { repository: null }, errors: [{ type: 'NOT_FOUND', path: ['repository'] }] } } : undefined));
+  assert.equal(reader.taskFacts([500, 501]), null, 'a NOT_FOUND on the repository itself');
+  f.github.hooks = [];
+});
+
+// A read ahead's cost is known before it starts: it pages back through long threads only within its
+// allowance and leaves a longer one to its task's REST read.
+test('batched reads: paging back through long threads stays within the allowance', t => {
+  const f = fixture(t, { count: 3 });
+  for (const number of [500, 501]) for (let i = 0; i < 250; i += 1) f.github.addComment(number, { body: `Comment ${i}` });
+  const reader = new state.ProgrammeGraphReader({ transport: f.github, repository: f.github.repository });
+  const cost = pageBacks => { const start = f.github.calls.length; const facts = reader.taskFacts([500, 501, 502], { pageBacks }); return [f.github.calls.length - start, [...facts.keys()].sort()]; };
+  assert.deepEqual(cost(Infinity), [5, [500, 501, 502]], 'two pages back for each long thread');
+  assert.deepEqual(cost(3), [3, [500, 502]], 'the second long thread no longer fits: it is left out unread');
+  assert.deepEqual(cost(0), [1, [502]]);
+});
+
+// The audit of a quiet board holds no page budgets, so it reads right up to its reserve. Neither a read
+// ahead nor the reads planning makes after the task loop may then cross the reserve: a request refused
+// there stops the pass in planning, and every read it made is lost (nothing saved, nothing drawn).
+test('audit budget: an audit that reaches the cap while reading long threads pauses with what it read', t => {
+  const f = fixture(t, { count: 60 });
+  for (const outcome of f.outcomes) for (let i = 0; i < 250; i += 1) f.github.addComment(outcome.issue, { body: `Comment ${i}` });
+  settle(f, { requestCap: 3000 });
+  const audit = f.run({ requestCap: 180 }, ['--scheduled', '--full']);
+  assert.ok(audit.requests <= 180, `${audit.requests} requests`);
+  const stop = (f.parent().attention || []).find(entry => entry.code === 'PASS_STOPPED' && ['new', 'acknowledged'].includes(entry.state));
+  assert.notEqual(stop?.diagnostics?.phase, 'planning', 'never stopped in planning');
+  assert.ok(audit.report.sweep.read >= 30, JSON.stringify(audit.report.sweep));
+  assert.equal(f.parent().sweep.queue.length, 60 - audit.report.sweep.read, 'what it did not read waits in the queue');
 });
 
 test('batched reads: with the batched reads refused, a pass reads the same facts singly and draws the same pages', t => {

@@ -498,12 +498,12 @@ class FakeGitHub {
       const errors = [];
       for (const [, number] of body.query.matchAll(/t(\d+): issue\(number:/g)) {
         const issue = this.issues.get(Number(number));
-        if (!issue || issue.pull_request) { repository[`t${number}`] = null; errors.push({ type: 'NOT_FOUND', message: `Could not resolve to an Issue with the number of ${number}.` }); continue; }
+        if (!issue || issue.pull_request) { repository[`t${number}`] = null; errors.push({ type: 'NOT_FOUND', path: ['repository', `t${number}`], message: `Could not resolve to an Issue with the number of ${number}.` }); continue; }
         const json = this.issueJson(issue);
         repository[`t${number}`] = { number: issue.number, fullDatabaseId: String(json.id), state: issue.state === 'closed' ? 'CLOSED' : 'OPEN', stateReason: json.state_reason ? json.state_reason.toUpperCase() : null,
           title: json.title, body: json.body, createdAt: json.created_at, updatedAt: json.updated_at, closedAt: json.closed_at || null,
           parent: issue.parent ? { number: issue.parent, repository: { nameWithOwner: this.repository } } : null,
-          issueDependenciesSummary: { blockedBy: issue.blockedBy.length }, subIssuesSummary: json.sub_issues_summary,
+          issueDependenciesSummary: { blockedBy: issue.blockedBy.filter(n => this.issues.get(n)?.state !== 'closed').length, totalBlockedBy: issue.blockedBy.length }, subIssuesSummary: json.sub_issues_summary,
           comments: page(this.commentsOf(issue.number)), blockedBy: { totalCount: issue.blockedBy.length, nodes: issue.blockedBy.map(n => ({ number: n })) } };
       }
       return ok(200, { data: { repository }, ...(errors.length ? { errors } : {}) });
