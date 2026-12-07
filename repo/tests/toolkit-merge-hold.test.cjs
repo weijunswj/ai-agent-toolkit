@@ -1226,6 +1226,36 @@ test('a link or owner/name#N token that swallows the merge word still refuses a 
   }
 });
 
+// In a word that starts like a path Git Bash reads each run of "/" and "/./" as one "/", so a link or
+// owner/name#N that is none as typed forms on the way: `/x/merge o//r#618` reaches the program as
+// `X:/merge o/r#618`, which the reader counts. Targets are now also read with each such run as one
+// "/". Each shape started at eabd299; main refused them all.
+test('a link or owner/name#N that Git Bash forms by collapsing "//" or "/./" refuses a shell launch', (t) => {
+  const ctx = context(t);
+  const link = path => `codex exec '/x/merge ${path}'`;
+  const shapes = [
+    'claude -p "/x/merge o//r#618"', "codex exec '/x/merge o//r#618'", "codex exec '/x/merge o///r#618'", "codex exec '/x/merge o/./r#618'",
+    "codex exec '/x/merge o/././r#618'", "codex exec '/x/merge o/.//r#618'", "codex exec '/x/merge o//r#618 at abc1234'",
+    "codex exec '/x/merge o//r#618, o//r#619'", "codex exec '/x/merge PR o//r#618'", "codex exec '/x/merge weijunswj//ai-agent-toolkit#618'",
+    "codex exec 'x=/x/merge o//r#618'", "codex exec '-p/x/merge o//r#618'", "codex exec '--x=/x/merge o//r#618'",
+    "codex exec '/x//merge o//r#618'", "codex exec '/x/./merge o//r#618'",
+    link('github.com//o/r/pull/618'), link('github.com/o//r/pull/618'), link('github.com/o/r//pull/618'), link('github.com/o/r/pull//618'),
+    link('github.com/./o/r/pull/618'), link('github.com/o/r/./pull/618'), link('github.com/o/r/pull/./618'),
+    link('www.github.com/o//r/pull/618'), "codex exec '/x/merge the PR at github.com/o/r//pull/618'",
+  ];
+  assert.equal(shapes.length, 24);
+  for (const command of shapes) {
+    for (const tool of LAUNCH_TOOLS) assert.match(launchDecision(ctx, tool, command)?.deny || '', /must not approve a merge/, `${tool}: ${command}`);
+  }
+  // What the program receives counts; the typed text does not, so only the launch rule can catch it.
+  assert.deepEqual(hold.approvalsIn('X:/merge o/r#618').map(item => item.pr), [618]);
+  assert.deepEqual(hold.approvalsIn('/x/merge o//r#618'), []);
+  // Talk with collapsed paths and no target beside merge still starts.
+  for (const command of ["codex exec '/x//docs/merge-rules.md, see PR 618 later'", "codex exec '/x/./merge rules for o//r'"]) {
+    for (const tool of LAUNCH_TOOLS) assert.equal(launchDecision(ctx, tool, command), null, `${tool}: ${command}`);
+  }
+});
+
 // Text over 7,000 characters may arrive cut, and reading every prefix of every joined run made one
 // decision take 14.6 s at 7,092 characters and 35 s at 16,812 (752be1c), so past Codex's 60-second hook
 // timeout a longer launch ran with no Toolkit check, a force push on its next line included. Such

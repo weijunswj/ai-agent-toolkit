@@ -2630,15 +2630,18 @@ function wordRuns(words) {
 // a copy with every character but letters, digits, "#", ",", "&" and spaces read as a space: a link
 // or owner/name#N token is built from "/", which Git Bash rewrites, so as typed one can swallow the
 // merge word ("/x/github.com/o/r/pull/5:/x/merge 618" reaches the program as "...;X:\merge 618").
-// The cost: punctuation between merge and a number ("merge:618", "merge -618") refuses too. Every
-// target holds a digit, so a line without one is skipped. Within one argument no route found puts a
-// number beside merge; Git Bash's device names can only as separate arguments.
+// The cost: punctuation between merge and a number ("merge:618", "merge -618") refuses too. And in a
+// word that starts like a path Git Bash reads each run of "/" and "/./" as one "/", which can form a
+// target on the way ("/x/merge o//r#618" reaches the program as "X:/merge o/r#618"), so targets are
+// also read on a copy with each such run read as one "/". Every target holds a digit, so a line
+// without one is skipped. With these readings no route found puts a target beside merge within one
+// argument; Git Bash's device names can only as separate arguments.
 function launchTarget(line) {
   if (!/\d/.test(line)) return false;
   if (lineApproves(line, false)) return true;
   if (!mergeWording(line)) return false;
   const typed = normalise(line);
-  return [typed, typed.replace(/[^A-Za-z0-9#,&\s]/g, ' ')].some(text => mergeTargets(text).items.length > 0);
+  return [typed, typed.replace(/\/(?:\.?\/)+/g, '/'), typed.replace(/[^A-Za-z0-9#,&\s]/g, ' ')].some(text => mergeTargets(text).items.length > 0);
 }
 function launchMerges(text) {
   if (!mergeWording(text)) return false;
