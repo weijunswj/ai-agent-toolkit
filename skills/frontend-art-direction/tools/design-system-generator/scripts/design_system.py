@@ -24,14 +24,18 @@ SEARCH_CONFIG = {
 # ("game console retailer", "Columbus Dispatch newspaper", "ERP consulting firm"). A Toolkit change
 # reads the head noun of the main phrase (its last word before "for", "about", "of", a comma and
 # similar, after any trailing design words such as "UI" or "template") instead:
-# "store operations dashboard" is a dashboard, "woodworking workbench store" is a store.
+# "store operations dashboard" is a dashboard, "woodworking workbench store" is a store. When other words
+# follow a tool phrase, it reads the phrase up to its tool noun (or a console with a second tool word)
+# unless a site word follows or a content piece ends the query ("admin dashboard sidebar" is a dashboard,
+# "admin dashboard theme shop" is a shop, "admin dashboard buying guide" is a guide).
 _ALWAYS_INTERNAL_TOOL_PHRASES = ("internal tool", "internal tools", "back-office", "back office", "backoffice")
 # A tool in its own right when it heads the phrase ("ERP for a shoe shop", "claims workbench").
 _SYSTEM_HEAD_WORDS = ("admin", "erp", "workbench")
 # Name a tool only beside a second tool word or a staff or workplace word ("operations console",
 # "shop console for managers", "warehouse dispatch"); alone they also name products ("PlayStation console").
 _TOPIC_HEAD_WORDS = ("operations", "dispatch", "console")
-# Tool nouns: a tool when an internal-tool word is in the query ("machine shop dispatch board").
+# Tool nouns: a tool when an internal-tool word is in the query ("machine shop dispatch board"); a
+# "console" away from the noun needs a staff or workplace word too ("console warranty lookup tool").
 _TOOL_HEAD_WORDS = (
     "dashboard", "panel", "system", "software", "tool", "portal", "app", "application",
     "interface", "backend", "board", "screen", "center", "centre", "platform", "hub", "area",
@@ -52,6 +56,28 @@ _TRAILING_DESIGN_WORDS = (
     "wireframes", "kit", "concept", "concepts", "prototype", "minimal", "minimalist", "modern", "clean",
     "professional", "page", "pages", "view", "views", "built", "designed", "made", "version", "responsive",
 )
+# Site and business words: anywhere after a tool phrase they name what the query is ("admin panel blog
+# website"). Any word on none of these lists is read as part of the tool ("admin dashboard sidebar").
+_SITE_NOUNS = (
+    "site", "website", "webpage", "storefront", "marketplace", "company", "firm", "agency",
+    "consultancy", "consulting", "startup", "studio", "reseller",
+    "blog", "podcast", "newsletter", "magazine", "academy", "school", "tutorial",
+    "ebook", "author", "conference", "meetup", "webinar", "forum",
+    "portfolio", "gallery", "showcase", "museum", "charity", "career",
+)
+# Site words that also name what a tool manages ("admin panel product catalog", "admin panel job queue"):
+# they name the query only as its last word ("admin dashboard theme shop").
+_OBJECT_SITE_NOUNS = (
+    "store", "shop", "product", "listing", "job", "event", "service", "review", "partner", "vendor",
+    "course", "class", "book", "channel", "community", "directory", "news", "brand", "business", "series",
+)
+# Content pieces: as the last word, and singular, they name the query ("admin dashboard buying guide");
+# plural or followed by other words, they are what a tool manages ("admin panel guides", "article editor").
+_CONTENT_NOUNS = (
+    "guide", "article", "comparison", "roundup", "recap", "walkthrough", "whitepaper", "explainer",
+    "giveaway", "story", "video", "study", "sheet", "tip", "trick",
+    "sale", "deal", "seller", "freelancer", "bundle",
+)
 _INTERNAL_TOOL_WORDS = _SYSTEM_HEAD_WORDS + _TOPIC_HEAD_WORDS
 _HEAD_VOCABULARY = _INTERNAL_TOOL_WORDS + _TOOL_HEAD_WORDS
 _STAFF_AND_WORKPLACE_MARKERS = (
@@ -59,7 +85,7 @@ _STAFF_AND_WORKPLACE_MARKERS = (
     "editor", "editors", "driver", "drivers", "agent", "agents", "operator", "operators",
     "dispatcher", "dispatchers", "courier", "couriers", "technician", "technicians",
     "warehouse", "warehouses", "newsroom", "fleet", "depot", "logistics",
-    "developer", "developers", "devops", "cloud", "server", "network",
+    "developer", "developers", "devops", "ops", "cloud", "server", "network",
 )
 _MAIN_PHRASE_ENDS = (
     "for", "about", "with", "to", "in", "on", "at", "by", "from", "that", "which", "where",
@@ -73,16 +99,14 @@ _BLUR_HEAVY_STYLE_MARKERS = (
     "glassmorphism", "liquid glass", "spatial ui", "frosted glass",
     "backdrop blur", "backdrop-blur", "optical glass",
 )
+# How many ranked styles an internal tool's search looks through before dropping glass and blur ones.
+_STYLE_SEARCH_POOL = 100
 _DENSE_APP_STYLE_PRIORITY = [
     "Data-Dense Dashboard",
     "Flat Design",
     "Minimalism & Swiss Style",
     "Real-Time Monitoring",
 ]
-_LANDING_PATTERN_MARKERS = (
-    "landing", "hero", "cta", "conversion", "funnel", "waitlist",
-    "lead magnet", "webinar", "pricing",
-)
 _APP_SHELL_PATTERN = {
     "Pattern Name": "App Shell (Sidebar + Filterable Data Table + Detail Panel)",
     "Section Order": (
@@ -140,6 +164,44 @@ def _tool_word_before_head(words):
     return index >= 0 and _singular(words[index]) in _INTERNAL_TOOL_WORDS
 
 
+def _is_listed_noun(word, nouns):
+    """True for a listed word or its plural ("stores", "agencies")."""
+    if word in nouns:
+        return True
+    if word.endswith("ies"):
+        return word[:-3] + "y" in nouns
+    return word.endswith("s") and (word[:-1] in nouns or word[:-2] in nouns)
+
+
+def _phrase_names_a_tool(words, query):
+    """True when the main phrase's head (its last word) names an internal tool."""
+    head = _singular(words[-1])
+    if head in _SYSTEM_HEAD_WORDS:
+        return True
+    query_words = [_singular(word) for word in _words(query)]
+    control_panel = _matches_phrase(query, ("control panel", "control panels"))
+    tool_words = sum(word in _INTERNAL_TOOL_WORDS for word in query_words) + control_panel
+    staff = _matches_phrase(query, _STAFF_AND_WORKPLACE_MARKERS)
+    if head in _TOPIC_HEAD_WORDS:
+        # The head counts itself, so a second tool word makes two.
+        return tool_words > 1 or staff
+    if head in _ADJACENT_ONLY_HEAD_WORDS:
+        return _tool_word_before_head(words)
+    # "console" also names a game console ("console warranty lookup tool", "game console app"): right
+    # before an app it counts only with another tool word or a staff or workplace word; away from the
+    # head it counts for a tool noun only with a staff or workplace word, and never for an app.
+    other_tool_words = sum(word in _INTERNAL_TOOL_WORDS and word != "console" for word in query_words) + control_panel
+    if _tool_word_before_head(words):
+        if head in _APP_HEAD_WORDS and _singular(words[-2]) == "console":
+            return other_tool_words > 0 or staff
+        return head in _TOOL_HEAD_WORDS
+    if head in _APP_HEAD_WORDS:
+        return other_tool_words > 0 and staff
+    if head in _TOOL_HEAD_WORDS:
+        return other_tool_words > 0 or (tool_words > 0 and staff)
+    return False
+
+
 def _query_wants_app_shell(query):
     """True when the query names an internal tool and does not ask for a landing page."""
     if _matches_phrase(query, _LANDING_QUERY_MARKERS):
@@ -149,22 +211,24 @@ def _query_wants_app_shell(query):
     words = _main_phrase_words(query)
     if not words:
         return False
-    head = _singular(words[-1])
-    if head in _SYSTEM_HEAD_WORDS:
+    if _phrase_names_a_tool(words, query):
         return True
-    tool_words = sum(_singular(word) in _INTERNAL_TOOL_WORDS for word in _words(query))
-    tool_words += _matches_phrase(query, ("control panel", "control panels"))
-    if head in _TOPIC_HEAD_WORDS:
-        # The head counts itself, so a second tool word makes two.
-        return tool_words > 1 or _matches_phrase(query, _STAFF_AND_WORKPLACE_MARKERS)
-    if head in _ADJACENT_ONLY_HEAD_WORDS:
-        return _tool_word_before_head(words)
-    if head in _APP_HEAD_WORDS:
-        return _tool_word_before_head(words) or (
-            tool_words > 0 and _matches_phrase(query, _STAFF_AND_WORKPLACE_MARKERS)
-        )
-    if head in _TOOL_HEAD_WORDS:
-        return tool_words > 0
+    # Other words may follow a tool phrase ("admin dashboard sidebar", "admin panel Bootstrap"): read the
+    # phrase up to its last tool noun instead, unless a site or business word follows that noun
+    # ("admin panel plugin store website") or ends the query ("admin dashboard theme shop"), or the
+    # query ends in a content piece ("admin dashboard setup guide").
+    if _is_listed_noun(words[-1], _OBJECT_SITE_NOUNS) or words[-1] in _CONTENT_NOUNS:
+        return False
+    for end in range(len(words) - 1, 0, -1):
+        if _is_listed_noun(words[end], _SITE_NOUNS):
+            return False
+        anchor = _singular(words[end - 1])
+        if anchor in _TOOL_HEAD_WORDS and _phrase_names_a_tool(words[:end], query):
+            return True
+        # A console, operations or dispatch with a second tool word before it ends a tool phrase too
+        # ("admin console sidebar navigation").
+        if anchor in _TOPIC_HEAD_WORDS and sum(_singular(word) in _INTERNAL_TOOL_WORDS for word in words[:end]) > 1:
+            return True
     return False
 
 
@@ -177,13 +241,6 @@ def _style_is_blur_heavy(style):
         for field in ("Style Category", "Style ID", "Keywords", "Effects & Animation")
     ).lower()
     return any(marker in haystack for marker in _BLUR_HEAVY_STYLE_MARKERS)
-
-
-def _pattern_is_landing(pattern_row, fallback_name=""):
-    """True when a landing.csv row (or the fallback name) describes a marketing structure."""
-    row = pattern_row or {}
-    haystack = f"{row.get('Pattern Name', fallback_name)} {row.get('Section Order', '')}".lower()
-    return any(marker in haystack for marker in _LANDING_PATTERN_MARKERS)
 
 
 def _load_reasoning():
@@ -242,11 +299,9 @@ def _results(search_result):
     return search_result.get("results", [])
 
 
-def _select_best_match(rows, priority_keywords=None, name_field="Style Category", exclude_blur=False):
+def _select_best_match(rows, priority_keywords=None, name_field="Style Category"):
     if not rows:
         return {}
-    if exclude_blur:
-        rows = [row for row in rows if not _style_is_blur_heavy(row)] or rows
     if not priority_keywords:
         return rows[0]
 
@@ -266,14 +321,26 @@ def _select_best_match(rows, priority_keywords=None, name_field="Style Category"
     return scored[0][1] if scored[0][0] > 0 else rows[0]
 
 
-def _search_domains(query, style_priority):
+def _search_domains(query, style_priority, dense_app=False):
     searches = {}
     for domain, max_results in SEARCH_CONFIG.items():
         domain_query = query
         if domain == "style" and style_priority:
             domain_query = f"{query} {' '.join(style_priority[:2])}"
-        searches[domain] = search(domain_query, domain=domain, max_results=max_results)
+        if domain == "style" and dense_app:
+            searches[domain] = _search_styles_without_blur(domain_query, max_results)
+        else:
+            searches[domain] = search(domain_query, domain=domain, max_results=max_results)
     return searches
+
+
+def _search_styles_without_blur(domain_query, max_results):
+    """The top style results once glass and blur styles are dropped, so three glass styles ranked first
+    cannot fill the shortlist; the glass styles stay only when every ranked style is one."""
+    found = search(domain_query, domain="style", max_results=_STYLE_SEARCH_POOL)
+    rows = _results(found)
+    kept = [row for row in rows if not _style_is_blur_heavy(row)] or rows
+    return {**found, "results": kept[:max_results], "count": len(kept[:max_results])}
 
 
 def generate_design_system(query, project_name=None):
@@ -289,20 +356,20 @@ def generate_design_system(query, project_name=None):
         style_priority = [
             name for name in style_priority if not _style_is_blur_heavy({"Style Category": name})
         ] + _DENSE_APP_STYLE_PRIORITY
-    search_results = _search_domains(query, style_priority)
+    search_results = _search_domains(query, style_priority, dense_app)
     search_results["product"] = product_result
 
     best_style = _select_best_match(
         _results(search_results["style"]),
         style_priority,
         name_field="Style Category",
-        exclude_blur=dense_app,
     )
     best_color = _select_best_match(_results(search_results["color"]), [reasoning.get("color_mood", "")], "Product Type")
     best_landing = _select_best_match(_results(search_results["landing"]), [reasoning.get("pattern", "")], "Pattern Name")
-    # With no landing row the output falls back to "Hero > Features > CTA", so an internal tool
-    # takes the app shell then too (a Toolkit addition to upstream #633).
-    if dense_app and (not best_landing or _pattern_is_landing(best_landing, reasoning.get("pattern", ""))):
+    # Every landing.csv row is a public page structure, and with no row the output falls back to
+    # "Hero > Features > CTA", so an internal tool always takes the app shell (a Toolkit change: the
+    # upstream #633 port swapped only rows with landing words, which kept "Horizontal Scroll Journey").
+    if dense_app:
         best_landing = _APP_SHELL_PATTERN
     best_typography = _select_best_match(
         _results(search_results["typography"]),
