@@ -1,5 +1,19 @@
 # Toolkit Changelog
 
+## 3.255.3
+
+### Fixed
+
+- **A broken closed task page no longer stalls every refresh pass:** a Toolkit block on a closed task page with broken markers (a BEGIN line and no END, an END line and no BEGIN, a malformed marker line, a marker inside another block or a second copy of the block) now holds only that page, even when the page also has an open size finding. The pass still reports `MANAGED_BLOCK_BROKEN` and keeps it on the programme's attention list, but it completes, so the closed pull request bookmark and the sweep's last complete time move on and later passes stop re-reading the same old closes. Before, one such page kept every pass incomplete for good, even after the finding was disposed. A broken block on an open task page or on the programme page still holds the pass.
+- **Plainer next step for a broken block:** the attention entry now says what to fix: give each block one BEGIN line and one END line, in order, by putting back a missing line or removing a stray or malformed marker, a marker inside another block or a second copy of a block; the pass report names the line, and the page is not redrawn until then.
+
+## 3.255.2
+
+### Fixed
+
+- **Gate route check reads session context in linear time:** the session-context remover in `toolkit-gate-route.cjs` is now an index scan, so an opening message with many session-context tags that never close parses at once (it took 14 to 34 seconds on about 1.4 to 2.4 MB of such tags) and gives the same text as before.
+- **A spawn relay inside the session context is not the opening's relay:** a literal spawn relay written in project instructions or a shared file no longer decides the gate when the host's own relay follows the session context the message opens with; that relay's note alone decides. Only those leading context blocks count, so a context tag later in the message never hides the host's relay. A message whose only spawn relays are inside the context reads as before.
+
 ## 3.255.1
 
 ### Fixed
