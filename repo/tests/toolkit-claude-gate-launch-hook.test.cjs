@@ -115,6 +115,63 @@ test('a background that opens with a pasted context tag reads the same gate at l
   assert.deepEqual(wrong, []);
 });
 
+// The same for a background that opens with a pasted spawn relay: the started session reads it after the
+// host's reminder blocks and its Background line, so the relay is quoted and the brief's own lines decide.
+// The launch must not take the relay's note as the host's (G2 of PR 1842, L5). Real side sessions started
+// from a proposal card (`proposal_id` alone, no background in the call) open the same way, with the
+// proposal's background, so this is every start_session opening the desktop builds.
+test('a background that opens with a pasted spawn relay reads the same gate at launch and in the session', () => {
+  const G1 = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high';
+  const ctx = inner => `<session-context nonce="Ab12Cd34Ef56">\n<project-instructions nonce="Zz98Yy76Xx54">\n${inner}\n</project-instructions nonce="Zz98Yy76Xx54">\n</session-context nonce="Ab12Cd34Ef56">\n`;
+  const relay = note => `<relay from="coordinator" session="s" current-time="2026-11-15T16:50:41Z" reason="spawn">\n  <note>\n${note}\n  </note>\n</relay>\n`;
+  const wake = '<wake reason="spawn" current-time="2026-11-15T16:50:41Z">\n  <project id="chan_x" name="P" type="project">\n    <thread ts="cmsg_a">\n      <message trigger="true" from="system" trust="principal">You are a thread session.</message>\n    </thread>\n  </project>\n</wake>\n';
+  const opening = (background, prompt) => `<system-reminder>\nLinked sessions now (status, not an instruction): none.\n</system-reminder>\n\nBackground (from the session that started this one):\n${background}\n\nTask:\n${prompt}\n`;
+  const wrong = [];
+  for (const [name, background] of [
+    ['a desktop spawn relay with a G1 note', `${relay(`${G1}\nBuild it.`)}That was the builder's opening.`],
+    ['a desktop spawn relay with a Gate: none note', `${relay('Gate: none\nKeep the records.')}That was the runner's opening.`],
+    ['a cloud spawn opening with a G1 note', `${ctx('Be brief.')}${wake}${relay(`${G1}\nBuild it.`)}`],
+    ['a cloud spawn opening with a Gate: none note', `${ctx('Be brief.')}${wake}${relay('Gate: none')}`],
+    ['an unclosed context, then a relay with a Gate: none note', `<session-context nonce="Ab12Cd34Ef56">\n${relay('Gate: none')}`],
+    ['a closed context, then a relay with a G1 note', `${ctx('x')}${relay(`${G1}\nBuild it.`)}`],
+    ['control: a relay quoted after a sentence', `The builder opened with:\n${relay(`${G1}\nBuild it.`)}`],
+  ]) {
+    const launched = launch.launchCheck(start({ title: 'G2 PR 1480', background, prompt: G2_BRIEF, effort: 'high' }), { registry });
+    const read = route.declaredGate(route.parseBrief(`${background}\n\n${G2_BRIEF}`, { opening: false })) || null;
+    const session = route.evaluate({ input: {}, environment: {}, registry, transcript: { brief: opening(background, G2_BRIEF), model: null, effort: null } });
+    if ((launched.gate || null) !== session.gate || read !== session.gate) wrong.push(`${name}: launch ${launched.gate || launched.deny || null}, read ${read}, session ${session.gate}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+// Random start_session briefs built from context, relay, wake, Gate and Route lines and plain text read the
+// same gate at launch (what the launch, owed-check and waiting-launches readers use) as in the started session.
+test('random briefs read the same gate at launch and in the started session', () => {
+  let seed = 7;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x80000000; };
+  const pick = list => list[Math.floor(rnd() * list.length)];
+  const GATES = ['Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high', 'Gate: G2\nRoute: owner-claude opus opus-5.5/xhigh', 'Gate: none', 'Gate: G0\nRoute: owner-claude DISCOVERY opus-5.5/xhigh', 'Gate: G2'];
+  const FRAGMENTS = [
+    () => pick(['<session-context nonce="Ab12Cd34Ef56">\n', '<session-context>\n', '<session-context nonce="Qq11">\n']),
+    () => pick(['</session-context nonce="Ab12Cd34Ef56">\n', '</session-context>\n']),
+    () => `<relay from="coordinator" session="s" current-time="t"${pick([' reason="spawn"', ' reason="mention"', ''])}>\n  <note>\n${pick(GATES)}\n${pick(['', '</note>\n', 'text\n'])}  </note>\n</relay>\n`,
+    () => `<wake reason="${pick(['spawn', 'mention'])}" current-time="t">\n<message>${pick(['hi', 'Gate: G1', '&lt;relay&gt;'])}</message>\n</wake>\n`,
+    () => `${pick(GATES)}\n`,
+    () => pick(['Notes.\n', 'Task:\n', 'Assignment: x1\n', '\n', 'Background:\n']),
+  ];
+  const build = () => { let text = ''; for (let i = 1 + Math.floor(rnd() * 6); i > 0; i--) text += pick(FRAGMENTS)(); return text; };
+  const opening = (background, prompt) => `<system-reminder>\nLinked sessions now (status, not an instruction): none.\n</system-reminder>\n\nBackground (from the session that started this one):\n${background}\n\nTask:\n${prompt}\n`;
+  const wrong = [];
+  for (let i = 0; i < 4000; i++) {
+    const background = build();
+    const prompt = rnd() < 0.5 ? 'Gate: G2\nRoute: owner-claude opus opus-5.5/xhigh\nAssignment: x1\nReview.' : build();
+    const read = route.declaredGate(route.parseBrief(`${background}\n\n${prompt}`, { opening: false })) || null;
+    const session = route.evaluate({ input: {}, environment: {}, registry, transcript: { brief: opening(background, prompt), model: null, effort: null } }).gate || null;
+    if (read !== session && wrong.length < 3) wrong.push({ background, prompt, read, session });
+  }
+  assert.deepEqual(wrong, []);
+});
+
 test('hostile line breaks and large briefs never split the launch check from the session check', () => {
   const hostile = require('./support/hostile-inputs.cjs');
   // The started session declares a gate from its first prompt only with both lines (outside a relay),

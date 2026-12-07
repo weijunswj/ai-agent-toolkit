@@ -1,0 +1,5 @@
+### Fixed
+
+- **A launcher's brief that opens with a pasted spawn relay reads the same at launch as in the started session:** a start_session background or prompt that opens with a pasted spawn relay (a desktop relay, a copied cloud spawn opening, or a context tag and then a relay) is now read as quoting that relay, as the started session reads it after its own reminder blocks and Background line. Before, the gate launch check, the owed-check start scan and the waiting-launches reader took the quoted note's `Gate:` line as the brief's, so a `Gate: none` note skipped every launch check and a G1 note refused a G2 brief, while the started session ran the brief's own gate. Side sessions started from a proposal card open the same way, with the proposal's background.
+- **Tests hold the owed-check start scan and the waiting-launches reader to the launcher's reading:** each fails if its reader takes a session-context tag at the start of a background as the host's.
+- **Wording:** the hook design playbook ties the cloud smoke row's reason to the nonce case, and says what a bare context or a raw `<` in the note or wake changes.

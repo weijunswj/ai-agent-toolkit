@@ -284,8 +284,9 @@ function beforeRelay(text, at) {
 // The Gate, Route and Assignment lines of a brief, and the retired Route override line's text (kept
 // only so the check can refuse it). Each is the first such line; the Assignment line is kept as
 // written, for the launch check.
-// `opening: false` for a launcher's brief (start_session background and prompt): no host context opens it, and
-// the started session reads it after the host's own lines, so a session-context tag at its start is text.
+// `opening: false` for a launcher's brief (start_session background and prompt): no host context or relay opens
+// it, and the started session reads it after the host's own lines, so a session-context tag or a spawn relay at
+// its start is text.
 function parseBrief(text, { opening = true } = {}) {
   const out = { gate: null, route: null, override: null, assignment: null, agentUat: null, wording: false, relay: false };
   if (typeof text !== 'string') return out;
@@ -305,8 +306,9 @@ function parseBrief(text, { opening = true } = {}) {
   // A genuine Projects spawn relay: nothing but the host's session context comes before it. Then only the
   // coordinator's note decides, read from <note> to the last </note>, with any relay it quotes removed, so
   // no Gate or Route line quoted in the note, after the relay or in the session context (project
-  // instructions included) can change the gate.
-  if (!beforeRelay(text, spawn.index)) {
+  // instructions included) can change the gate. A launcher's brief never holds the host's relay: the started
+  // session reads it after the host's own lines, so there the relay is quoted.
+  if (opening && !beforeRelay(text, spawn.index)) {
     const open = text.indexOf('<note>', spawn.index) + '<note>'.length;
     const note = withoutRelays(text.slice(open, text.lastIndexOf('</note>')));
     return { ...out, ...briefFields(note.split(/\r?\n/)), relay: true };
