@@ -179,7 +179,7 @@ function trackedFiles() {
 
 test('scripts in require cycles export before running their CLI', () => {
   const files = trackedFiles();
-  assert.ok(files.includes('repo/scripts/toolkit-tasks.cjs'), 'tracked runtime scripts must be scanned');
+  assert.ok(files.includes('repo/scripts/toolkit-remove.cjs'), 'tracked runtime scripts must be scanned');
   assert.ok(files.includes('skills/n8n-workflow-transport/templates/helper-scripts/import-export-sync/n8n-workflow-transport.cjs'), 'helper-script templates must be scanned');
   const sources = new Map(files.map(file => [file, fs.readFileSync(path.join(ROOT, file), 'utf8')]));
   // A token the lexer could not close blanks the rest of its file, which would hide that file's

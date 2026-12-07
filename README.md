@@ -25,7 +25,7 @@ Toolkit checks for a newer `main` at each Codex or Claude Code session start and
 
 ## Remove
 
-Say `remove toolkit` in Claude Code or Codex. It asks whether to remove Toolkit from only that app or from every app, lists what Toolkit put there, removes it after your OK, and uninstalls the plugin with the app's command line. Toolkit's old scheduled tasks and the Toolkit folder stay while another app still has the plugin. Details: [Remove Toolkit from this computer](repo/docs/TOOLKIT-LOCAL-BRIDGE.md#remove-toolkit-from-this-computer).
+Say `remove toolkit` in Claude Code or Codex. It asks whether to remove Toolkit from only that app or from every app, lists what Toolkit put there, removes it after your OK, and uninstalls the plugin with the app's command line. The Toolkit folder stays while another app still has the plugin. It touches no Task Scheduler entry: old Toolkit tasks are deleted by hand in Task Scheduler. Details: [Remove Toolkit from this computer](repo/docs/TOOLKIT-LOCAL-BRIDGE.md#remove-toolkit-from-this-computer).
 
 - **Left for you:** If an app's command line is not available, uninstall the plugin in that app (Claude Code: `/plugin`; Codex: Plugins), then say `remove toolkit` again to finish.
 - **Kept on purpose:** Your keys, the list of them in `~/.ai-agent-toolkit/env`, the recovery records in `~/.ai-agent-toolkit/recovery-identities`, the backups Toolkit keeps for you (your old Codex `.env`, the MCP settings `toolkit env` changed, and memory tidy's notes), and the backup of the last removal in `~/.ai-agent-toolkit/backups/remove-toolkit`. Everything else Toolkit made in that folder goes, its own older backups included. Delete what is left yourself once you no longer need it.

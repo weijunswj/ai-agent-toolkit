@@ -4132,7 +4132,7 @@ class ToolkitSetupExecution {
     if (this.#questionBank.refresh_shapes) saveRefreshShapes(this.#questionBank.refresh_shapes, args.host);
     printFinalSummary({ args, current: this.#current, managed, localClone, nativeCache, delegation, subagentDepth, claudeSettings, n8nSkills, antigravitySkills, audit,
       questionBank: this.#questionBank, validationResults: this.#validationResults, installCheck });
-    for (const line of [...leftoverTaskLines(), ...cloudSweepSkipLines()]) console.log(line);
+    for (const line of cloudSweepSkipLines()) console.log(line);
     const globalRules = args.host === 'claude-code' ? null : runCodexGlobalRules(args);
     const codexHelpers = args.host === 'claude-code' ? null : runCodexHelperAgents(undefined, notice);
     notice.addGlobalRules(globalRules).addInstallCheck(installCheck);
@@ -4143,20 +4143,6 @@ class ToolkitSetupExecution {
 }
 
 async function execute(args){return new ToolkitSetupExecution(args).execute();}
-
-// Toolkit no longer creates, updates or offers scheduled tasks on this computer: the cloud runs
-// those jobs. Setup reads only the task registry (no Task Scheduler call) and names Toolkit tasks a
-// computer still has on record, once, with the command that removes them. Tasks the owner adopted
-// are theirs and never listed. A registry that cannot be read prints nothing.
-function leftoverTaskLines({ home = os.homedir(), platform = process.platform, registry = require('./toolkit-tasks.cjs') } = {}) {
-  if (platform !== 'win32') return [];
-  let read;
-  try { read = registry.readRegistry(home); } catch { return []; }
-  if (read?.status !== 'ok' || !Array.isArray(read.tasks)) return [];
-  const left = read.tasks.filter(entry => entry?.host === 'windows' && !entry.adopted);
-  if (!left.length) return [];
-  return [`Scheduled tasks: ${left.length} old Toolkit task${left.length === 1 ? ' is' : 's are'} still recorded on this computer. The cloud runs these jobs now, and setup no longer changes them. Say "remove toolkit" to uninstall Toolkit from this computer after your OK; the old tasks go with it once no app keeps Toolkit.`];
-}
 
 // Record 808: with no computer sweep, setup names each governed repository this computer knows that
 // the cloud sweep skips, one line per repository and reason it can tell offline (public state, an
@@ -4277,7 +4263,6 @@ module.exports = {
   assertSupportedComputer,
   NewSessionNotice,
   runCodexHelperAgents,
-  leftoverTaskLines,
   permissionsSummaryLines,
   cloudSweepSkipLines,
   gitFailureHint,

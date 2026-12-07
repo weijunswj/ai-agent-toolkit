@@ -1,19 +1,16 @@
 #!/usr/bin/env node
 'use strict';
 
-// Remove Toolkit from this computer: its old scheduled tasks and task records, its global rules, the
-// app settings it set, its helper agent files and skill copies (the n8n skills it copied included), its
-// Codex setup record and update reports, and its own folder, keeping only the key list, the recovery
-// records and this removal's backup there.
+// Remove Toolkit from this computer: its global rules, the app settings it set, its helper agent files
+// and skill copies (the n8n skills it copied included), its Codex setup record and update reports, and
+// its own folder, keeping only the key list, the recovery records and this removal's backup there.
 //
 // The plan prints the owner's screen (Removed, Kept, Never touched; long lists folded, --full unfolds
 // them) and, after the AGENT_LINE, the agent's own steps: the plugin uninstall lines and the apply line
 // with the plan code. Every line is one this removal found and that is true for it.
 //
-// Earlier releases put scheduled tasks into Windows Task Scheduler for every repository they served;
-// Toolkit no longer does, and removing the plugin does not remove them. This command finds every task that carries Toolkit's
-// marker in any Task Scheduler folder (not only the folders this computer has on record), lists what
-// it would remove, and removes exactly that list after the owner's OK.
+// It makes no Task Scheduler call: scheduled tasks an earlier Toolkit put into Windows Task Scheduler
+// are not its to remove, and the owner deletes any that are left by hand there.
 //
 //   plan      read-only. Prints the list and a plan code that stands for exactly that list, and the
 //             repositories that read governed on GitHub (every one the account administers, and those this computer has seen governed; one read each), with the
@@ -34,48 +31,36 @@
 // Code's own settings that setup turned on (attribution, session messages, model switching, reading
 // AGENTS.md) stay as they are, and so does every plugin Toolkit did not install. The other parts are in toolkit-remove-parts.cjs. The managed checkout and the rest of Toolkit's folder go
 // last, and only once no Toolkit plugin or Toolkit permission line is left; the plan lists the plugin uninstall lines, which
-// the agent runs after the owner's OK. A task the owner changed by hand is kept unless it is named with
-// --include; a changed task with no marker, and a task of the owner's own that Toolkit only lists
-// (adopted), are always kept.
+// the agent runs after the owner's OK.
 //
 // --app is required: the agent first asks the owner whether to remove Toolkit from only the app it
 // runs in or from every app, and never picks for them. With one app, that app's plugin, global rules, settings, helper files and skill copies go. What every app
-// shares (old scheduled tasks and their files, Antigravity's rules and skill copies, the update reports
-// and the Toolkit folder) goes only once no other app still has the Toolkit plugin; the plan names the
-// shared parts found on the computer, whether they go or stay. --app all removes Toolkit from every app.
+// shares (Antigravity's rules and skill copies, the update reports and the Toolkit folder) goes only
+// once no other app still has the Toolkit plugin; the plan names the shared parts found on the
+// computer, whether they go or stay. --app all removes Toolkit from every app.
 // The Claude desktop app's Toolkit copy from the claude.ai account is listed with the owner's own
 // removal steps and never changed.
 //
-// Usage: node repo/scripts/toolkit-remove.cjs plan --app codex|claude-code|all [--include <task id>[,<task id>...]] [--full] [--json]
-//        node repo/scripts/toolkit-remove.cjs apply --confirm <plan code> --app ... [--include ...] [--json]
+// Usage: node repo/scripts/toolkit-remove.cjs plan --app codex|claude-code|all [--full] [--json]
+//        node repo/scripts/toolkit-remove.cjs apply --confirm <plan code> --app ... [--json]
 
 const crypto = require('node:crypto');
-const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const tasks = require('./toolkit-tasks.cjs');
-const windows = require('./toolkit-windows-tasks.cjs');
 const parts = require('./toolkit-remove-parts.cjs');
 const { HOST_LABELS } = require('./agent-host-markers.cjs');
+const { SECRET_SHAPES } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 
 const SCHEMA = 'toolkit.remove-plan.v1';
-const USAGE = 'Usage: node repo/scripts/toolkit-remove.cjs plan --app codex|claude-code|all [--include <task id>,...] [--full] [--json]\n'
-  + '       node repo/scripts/toolkit-remove.cjs turn-off --app codex|claude-code|all [--include <task id>,...] --confirm <plan code> --answers "<reference>: <answer>" --ticket <ticket>\n'
-  + '       node repo/scripts/toolkit-remove.cjs apply --confirm <plan code> --app codex|claude-code|all [--include <task id>,...] [--turn-off <owner/name>,...] [--json]';
+const USAGE = 'Usage: node repo/scripts/toolkit-remove.cjs plan --app codex|claude-code|all [--full] [--json]\n'
+  + '       node repo/scripts/toolkit-remove.cjs turn-off --app codex|claude-code|all --confirm <plan code> --answers "<reference>: <answer>" --ticket <ticket>\n'
+  + '       node repo/scripts/toolkit-remove.cjs apply --confirm <plan code> --app codex|claude-code|all [--turn-off <owner/name>,...] [--json]';
 const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
 const TURN_OFF_OWNER = 'turn-off runs only with the owner\'s own reply to Turn governance off first? and the one-use ticket Toolkit gave this session with it, so nothing was turned off. An agent cannot answer for the owner: run plan again and ask them.';
 const NEEDS_APP = 'remove needs --app: ask the owner first whether to remove Toolkit from only this app (--app codex or --app claude-code) or from every app (--app all). Nothing was planned or removed.';
 const APPS = Object.freeze(['codex', 'claude-code', 'all']);
 // The global rules file each app reads; Antigravity's is shared.
 const RULE_HARNESS = Object.freeze({ codex: 'codex', 'claude-code': 'claude-code' });
-// What each kind of task is called in the list, and whether it goes without being named.
-const KINDS = Object.freeze({
-  toolkit: Object.freeze({ label: "Toolkit's own", removes: true }),
-  unrecorded: Object.freeze({ label: "Toolkit's own (carries the marker; its record is missing)", removes: true }),
-  disabled: Object.freeze({ label: "Toolkit's own (disabled after Toolkit went missing)", removes: true }),
-  changed: Object.freeze({ label: 'changed by you since Toolkit made it', removes: false }),
-  adopted: Object.freeze({ label: 'yours (only listed by Toolkit)', removes: false }),
-});
 const RULE_STATES_WITH_BLOCK = Object.freeze(['current', 'stale', 'tampered']);
 const RULE_STATES_HELD = Object.freeze(['broken', 'not-utf8']);
 // The Codex settings actions that write config.toml.
@@ -91,28 +76,31 @@ function ordered(value) {
   return value;
 }
 const sha = value => crypto.createHash('sha256').update(JSON.stringify(ordered(value))).digest('hex');
-const sameName = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+
+// One plain line for the owner's screen, cut to the limit, with anything shaped like a secret (the
+// reconciler's own screen) replaced, so a part's error never repeats a token.
+function safeText(value, limit = 300) {
+  const line = String(value ?? '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, limit);
+  return SECRET_SHAPES.some(([, pattern]) => pattern.test(line)) ? '[removed: looked like a secret]' : line;
+}
 
 // Owns the read of what Toolkit left on this computer and the removal of exactly that. Every
-// effect goes through an injected boundary: the scheduler, the task registry and the global rules.
+// effect goes through an injected boundary: the global rules and the other removal parts.
 class ToolkitRemoval {
-  #home; #scheduler; #registry; #rules; #include; #parts; #plugins; #app;
-  // scheduler: the Windows scheduler interface, or null where there is no Task Scheduler.
+  #rules; #parts; #plugins; #app;
   // rules: (harnesses) => a GlobalRules-shaped object with check() and remove() for those harnesses
   //   (null for every harness setup manages), or null to leave rules out.
   // parts: the other removal parts (toolkit-remove-parts.cjs), in the order apply runs them.
   // plugins: () => { 'claude-code': bool, codex: bool }, whether the Toolkit plugin is installed.
   // app: 'codex' or 'claude-code' removes Toolkit from that app; 'all' from every app.
-  constructor({ home = os.homedir(), scheduler = null, registry = tasks, rules = null, include = [], parts: extra = [], plugins = () => ({}), app = 'all' } = {}) {
+  constructor({ rules = null, parts: extra = [], plugins = () => ({}), app = 'all' } = {}) {
     if (!APPS.includes(app)) throw new RemovalError(`--app takes ${APPS.join(', ')}; ${JSON.stringify(app)} is not one`);
     this.#app = app;
-    for (const id of include) if (!tasks.ID.test(String(id))) throw new RemovalError(`--include takes task ids from the plan; ${JSON.stringify(id)} is not one`);
-    this.#home = home; this.#scheduler = scheduler; this.#registry = registry; this.#rules = rules; this.#include = [...new Set(include)].sort();
-    this.#parts = extra; this.#plugins = plugins;
+    this.#rules = rules; this.#parts = extra; this.#plugins = plugins;
   }
 
   // Read-only. The list of what would go and what stays, with the code that stands for it.
-  plan() { return this.#read().plan; }
+  plan() { return this.#read(); }
 
   // Whether the plugin is installed in each app, read once per plan or apply.
   #installed() {
@@ -136,39 +124,6 @@ class ToolkitRemoval {
     const installedBefore = this.#installed();
     const othersKeeping = this.#othersKeeping(installedBefore);
     const sharedGoes = othersKeeping.length === 0;
-    const registry = this.#registry.readRegistry(this.#home);
-    if (registry.status !== 'ok') throw new RemovalError(`The task record ${this.#registry.registryPath(this.#home)} could not be read (${registry.reason}), so nothing is planned. Repair it or move it aside, then run plan again.`);
-    const recorded = registry.tasks.filter(entry => entry.host === 'windows');
-    const found = [];
-    // Scheduled tasks serve every app, so they wait while another app keeps Toolkit.
-    const scheduler = sharedGoes ? this.#scheduler : null;
-    if (scheduler) {
-      const folders = [...new Set([...recorded.map(entry => entry.folder), ...scheduler.markedFolders()])].sort();
-      for (const folder of folders) {
-        const live = scheduler.list(folder);
-        for (const task of live) {
-          const item = this.#classify(folder, task, recorded);
-          if (item) found.push({ ...item, tasks_in_folder: live.length });
-        }
-      }
-    }
-    for (const id of this.#include) {
-      const item = found.find(task => task.id === id);
-      if (!item) throw new RemovalError(`--include names ${id}, which is not a task in the plan. Run plan without --include to see the ids.`);
-      if (item.kind === 'adopted') throw new RemovalError(`${id} is your own task, which Toolkit only lists. Toolkit never removes it; delete it in Task Scheduler if you want it gone.`);
-      if (item.unmarked) throw new RemovalError(`${id} no longer carries Toolkit's marker and is not the copy Toolkit recorded, so Toolkit cannot tell it is still its own and never removes it. Delete it in Task Scheduler if you want it gone.`);
-    }
-    const listed = found.map(({ live, ...item }) => ({ ...item, action: KINDS[item.kind].removes || this.#include.includes(item.id) ? 'remove' : 'keep', definition: sha(windows.enrolledDefinition(live)) }));
-    const going = listed.filter(item => item.action === 'remove');
-    const liveIds = new Set(listed.map(item => item.record).filter(Boolean));
-    // A record with no task behind it: Toolkit's own record of a task that is already gone.
-    const stale = scheduler ? recorded.filter(entry => !entry.adopted && !liveIds.has(entry.id)).map(entry => entry.id).sort() : [];
-    const folders = [...new Set(going.map(item => item.folder))].sort().map(folder => ({ folder,
-      expected: going.filter(item => item.folder === folder).length === listed.find(item => item.folder === folder).tasks_in_folder ? 'removed' : 'kept' }));
-    const records = [...new Set([...going.map(item => item.record).filter(Boolean), ...stale])].sort();
-    // The shared runner and the standing task approval go only when no marked task is kept.
-    const shared = Boolean(scheduler) && !listed.some(item => item.action === 'keep' && item.kind === 'changed');
-    const state = this.#statePaths(records, shared);
     const owner = this.#rulesOwner(sharedGoes);
     const rules = owner ? owner.check().files.map(file => ({ harness: file.harness, file: file.display || file.file, state: file.state,
       action: RULE_STATES_WITH_BLOCK.includes(file.state) ? 'remove' : RULE_STATES_HELD.includes(file.state) ? 'held' : 'none', ...(file.detail ? { detail: file.detail } : {}) })) : [];
@@ -177,11 +132,8 @@ class ToolkitRemoval {
     const limit = owner && typeof owner.docLimitOnRemove === 'function' ? owner.docLimitOnRemove() : null;
     const codexSettings = limit && limit.action !== 'none' ? { file: limit.file, action: limit.action,
       ...(limit.previous !== undefined ? { previous: limit.previous } : {}), ...(limit.detail ? { detail: limit.detail } : {}) } : null;
-    const tasksOut = listed.map(({ tasks_in_folder: ignored, ...item }) => item);
     // The shared parts found on this computer, named in the scope line whether they go or stay.
     const sharedFound = [];
-    const oldTasks = sharedGoes ? (going.length || stale.length || state.length ? 'yes' : 'no') : this.#oldTasksKept(recorded);
-    if (oldTasks !== 'no') sharedFound.push(oldTasks === 'yes' ? 'old scheduled tasks from an earlier Toolkit with their files' : 'any old scheduled tasks from an earlier Toolkit (Task Scheduler could not be read)');
     if (sharedGoes ? rules.some(file => file.harness === 'antigravity' && file.action === 'remove') : this.#antigravityRulesKept()) sharedFound.push("Antigravity's global rules");
     // A part that cannot be read is held, so the rest of the plan still shows.
     // Only the items of the app being removed, and the shared ones once no other app keeps Toolkit.
@@ -190,7 +142,7 @@ class ToolkitRemoval {
     let savesBackup = rules.some(file => file.action === 'remove') || CODEX_WRITES.includes(codexSettings?.action);
     const others = this.#parts.map(part => {
       let items;
-      try { items = part.plan({ savesBackup }); } catch (error) { items = [{ what: part.title, action: 'held', detail: `could not be read (${tasks.safeText(error.message)})`, app: part.app }]; }
+      try { items = part.plan({ savesBackup }); } catch (error) { items = [{ what: part.title, action: 'held', detail: `could not be read (${safeText(error.message)})`, app: part.app }]; }
       const scoped = items.map(item => ({ item, app: item.app || part.app || 'shared' }));
       if (scoped.some(({ item, app }) => app === 'shared' && item.action === 'remove')) sharedFound.push(part.shared || part.title);
       items = scoped.filter(({ app }) => this.#inScope(app, sharedGoes)).map(({ item: { app: ignored, ...item } }) => item);
@@ -199,22 +151,12 @@ class ToolkitRemoval {
       return { key: part.key, title: part.title, label: part.label || part.title, ...(part.unit ? { unit: part.unit } : {}), items,
         ...(typeof part.summary === 'function' && removing.length ? { summary: part.summary(removing) } : {}) };
     });
-    const body = { app: this.#app, tasks: tasksOut, stale_records: stale, folders, state: state.map(item => item.display), rules, codex_settings: codexSettings, parts: others, include: this.#include,
-      kept_for: othersKeeping, shared_parts: sharedFound };
+    const body = { app: this.#app, rules, codex_settings: codexSettings, parts: others, kept_for: othersKeeping, shared_parts: sharedFound };
     // Not in the plan code: the agent uninstalls the plugins between the plan and apply.
     const plugins = Object.keys(parts.PLUGIN_STEPS).filter(host => installedBefore[host] === true && (this.#app === 'all' || host === this.#app));
-    const nothing = !going.length && !stale.length && !state.length && !rules.some(file => file.action === 'remove') && !CODEX_WRITES.includes(codexSettings?.action)
+    const nothing = !rules.some(file => file.action === 'remove') && !CODEX_WRITES.includes(codexSettings?.action)
       && !others.some(part => part.items.some(item => item.action === 'remove'));
-    const schedulerState = !this.#scheduler ? 'not available on this system' : scheduler ? 'read' : 'kept for another app';
-    return { shared, plan: { schema: SCHEMA, ...body, plugins, scheduler: schedulerState, nothing, code: sha(body) } };
-  }
-
-  // While another app keeps Toolkit the scheduler is not read for the list, so whether old scheduled
-  // tasks are there comes from the task records, then a read-only look for marked folders.
-  #oldTasksKept(recorded) {
-    if (recorded.some(entry => !entry.adopted)) return 'yes';
-    if (!this.#scheduler) return 'no';
-    try { return this.#scheduler.markedFolders().length ? 'yes' : 'no'; } catch { return 'unknown'; }
+    return { schema: SCHEMA, ...body, plugins, nothing, code: sha(body) };
   }
 
   // Whether Antigravity's global rules file holds the Toolkit block while another app keeps it there.
@@ -230,77 +172,11 @@ class ToolkitRemoval {
     return this.#rules([RULE_HARNESS[this.#app], ...(sharedGoes ? ['antigravity'] : [])]);
   }
 
-  // One live task as the list shows it, or null for a task that is not Toolkit's and not listed by it.
-  #classify(folder, live, recorded) {
-    const marker = windows.parseMarker(live.description);
-    const base = { folder, name: live.name, live };
-    if (marker) {
-      const entry = recorded.find(item => item.id === marker.id && item.folder === folder && !item.adopted) || null;
-      const item = { ...base, id: marker.id, record: entry?.id || null, repository: entry?.repository || null };
-      // A copy of a recorded task in another folder was moved or copied by hand: it is kept unless named.
-      if (!entry) return { ...item, kind: recorded.some(other => other.id === marker.id && !other.adopted) ? 'changed' : 'unrecorded' };
-      const changed = entry.enrolled && JSON.stringify(ordered(windows.enrolledDefinition(live))) !== JSON.stringify(ordered(entry.enrolled));
-      return { ...item, kind: changed ? 'changed' : 'toolkit' };
-    }
-    const entry = recorded.find(item => item.folder === folder && sameName(item.name, live.name));
-    if (!entry) return null;
-    const item = { ...base, id: entry.id, record: entry.id, repository: entry.repository || null };
-    if (entry.adopted) return { ...item, kind: 'adopted' };
-    // An old launcher rewrote this task's description when it disabled it, so the marker is gone. It is
-    // still Toolkit's own only while it is byte for byte the snapshot that launcher recorded.
-    const snapshot = entry.toolkit_missing === true && live.description === windows.DISABLED_DESCRIPTION && entry.enrolled?.definition_xml;
-    // Otherwise its record names a task that is still there but no longer Toolkit's: it is listed as
-    // kept, so its record and the shared runner it may still use stay too.
-    // With no marker and no matching snapshot, Toolkit cannot prove the task is its own, so --include
-    // cannot name it either.
-    return snapshot && live.definition_xml === snapshot ? { ...item, kind: 'disabled' } : { ...item, kind: 'changed', unmarked: true };
-  }
-
-  // Toolkit's own task files under the user-state folder that go with the removed records.
-  #statePaths(records, shared) {
-    const root = tasks.userStateDir(this.#home);
-    const display = file => `~/${path.relative(this.#home, file).split(path.sep).join('/')}`;
-    const paths = records.map(id => path.join(root, 'tasks', id));
-    if (shared) paths.push(windows.runnersDir(this.#home), path.join(root, 'scheduled-task-approval.json'));
-    return paths.filter(file => fs.existsSync(file)).map(file => ({ file, display: display(file) }));
-  }
-
   // Removes exactly the confirmed list. A list that no longer matches the code removes nothing.
   apply(confirm) {
-    const { plan, shared } = this.#read();
+    const plan = this.#read();
     const sharedGoes = plan.kept_for.length === 0;
     if (typeof confirm !== 'string' || confirm !== plan.code) throw new RemovalError('The list is not the one that was confirmed (it changed, or no plan code was given), so nothing was removed. Run plan again and show the owner the new list.');
-    const results = [];
-    for (const item of plan.tasks.filter(task => task.action === 'remove')) {
-      try {
-        const live = this.#scheduler.list(item.folder).find(task => task.name === item.name);
-        if (!live || sha(windows.enrolledDefinition(live)) !== item.definition) throw new Error('the task changed after the plan was read');
-        const removed = item.kind === 'disabled' ? this.#scheduler.unregisterDisabled(item.folder, item.name, live) : this.#scheduler.unregister(item.folder, item.name, item.id, live);
-        if (removed?.removed !== true) throw new Error('removal was not acknowledged');
-        if (this.#scheduler.list(item.folder).some(task => sameName(task.name, item.name))) throw new Error('the task is still there after removal');
-        results.push({ ...item, result: 'removed' });
-      } catch (error) { results.push({ ...item, result: 'failed', reason: tasks.safeText(error.message) }); }
-    }
-    const failed = results.some(item => item.result === 'failed');
-    const drop = new Set([...results.filter(item => item.result === 'removed').map(item => item.record).filter(Boolean), ...plan.stale_records]);
-    const steps = [];
-    const step = (name, run) => { try { steps.push({ step: name, result: run() }); } catch (error) { steps.push({ step: name, result: 'failed', reason: tasks.safeText(error.message) }); } };
-    if (drop.size) step('task records', () => { this.#registry.updateRegistry(this.#home, list => list.filter(entry => !(entry.host === 'windows' && !entry.adopted && drop.has(entry.id)))); return `${drop.size} cleared`; });
-    const folders = [];
-    for (const { folder } of plan.folders) {
-      if (results.some(item => item.folder === folder && item.result === 'failed')) { folders.push({ folder, result: 'kept' }); continue; }
-      try { folders.push({ folder, result: this.#scheduler.removeFolderIfEmpty(folder)?.folder || 'kept' }); }
-      catch (error) { folders.push({ folder, result: 'failed', reason: tasks.safeText(error.message) }); }
-    }
-    const root = tasks.userStateDir(this.#home);
-    // A task that could not be removed still needs the shared runner.
-    for (const { file, display } of this.#statePaths([...drop], shared && !failed)) step(display, () => {
-      // Only Toolkit's own task files, and only inside its user-state folder.
-      const relative = path.relative(root, fs.realpathSync(file));
-      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('outside the Toolkit user-state folder; left alone');
-      fs.rmSync(file, { recursive: true, force: true });
-      return 'removed';
-    });
     let rules = [];
     let codex = null;
     // The rules remover also puts Codex's limit back, so it runs when either is in the plan.
@@ -313,17 +189,17 @@ class ToolkitRemoval {
         const plannedHold = limit?.action === 'held' && plan.codex_settings?.action === 'held';
         if (limit && !plannedHold && !['reported', 'unchanged'].includes(limit.action)) {
           codex = { file: limit.display || plan.codex_settings?.file || null, result: limit.action === 'held' ? 'failed' : limit.action,
-            ...(limit.action === 'held' ? { reason: tasks.safeText(limit.detail || 'left alone') } : {}), ...(limit.backup ? { backup: 'saved' } : {}),
+            ...(limit.action === 'held' ? { reason: safeText(limit.detail || 'left alone') } : {}), ...(limit.backup ? { backup: 'saved' } : {}),
             ...(limit.load_check?.status ? { load_check: limit.load_check.status } : {}) };
         }
-      } catch (error) { rules = [{ result: 'failed', reason: tasks.safeText(error.message) }]; }
+      } catch (error) { rules = [{ result: 'failed', reason: safeText(error.message) }]; }
     }
     // The other parts, in order; the Toolkit folder checks the plugins itself, and only the MCP report
     // runs after it. Each result carries the label its planned item had.
     const others = this.#parts.map(part => {
       const planned = plan.parts.find(item => item.key === part.key) || { items: [] };
       let done;
-      try { done = part.apply(planned.items); } catch (error) { done = [{ what: part.title, result: 'failed', reason: tasks.safeText(error.message) }]; }
+      try { done = part.apply(planned.items); } catch (error) { done = [{ what: part.title, result: 'failed', reason: safeText(error.message) }]; }
       const labelled = done.map(item => ({ label: planned.items.find(entry => entry.what === item.what)?.label || planned.label || part.title, ...item }));
       return { key: part.key, title: part.title, label: planned.label || part.title, ...(planned.unit ? { unit: planned.unit } : {}), results: labelled,
         held: planned.items.filter(item => !['remove', 'save'].includes(item.action) && !done.some(entry => entry.what === item.what)) };
@@ -333,9 +209,9 @@ class ToolkitRemoval {
     const folderWait = others.find(part => part.key === 'toolkit_folder')?.results.find(item => item.result === 'kept')?.wait || null;
     const installed = this.#installed();
     const plugins = Object.keys(parts.PLUGIN_STEPS).filter(host => installed[host] === true && (this.#app === 'all' || host === this.#app));
-    const ok = !results.some(item => item.result === 'failed') && !steps.some(item => item.result === 'failed') && !folders.some(item => item.result === 'failed') && !rules.some(item => item.result === 'failed') && codex?.result !== 'failed'
+    const ok = !rules.some(item => item.result === 'failed') && codex?.result !== 'failed'
       && !others.some(part => part.results.some(item => item.result === 'failed'));
-    return { schema: 'toolkit.remove-result.v1', ok, app: plan.app, kept_for: plan.kept_for, shared_parts: plan.shared_parts, tasks: results, kept: plan.tasks.filter(task => task.action === 'keep'), folders, steps, rules, codex_settings: codex,
+    return { schema: 'toolkit.remove-result.v1', ok, app: plan.app, kept_for: plan.kept_for, shared_parts: plan.shared_parts, rules, codex_settings: codex,
       held_rules: plan.rules.filter(file => file.action === 'held'), held_codex_settings: plan.codex_settings?.action === 'held' ? plan.codex_settings : null, parts: others, plugins,
       folder_kept: Boolean(folderWait), ...(folderWait ? { folder_wait: folderWait } : {}) };
   }
@@ -383,10 +259,6 @@ function groupLines(label, items, { unit = 'items', full = false, separator = ' 
   return { lines: out, folded };
 }
 
-function taskWhere(item) {
-  return `\\${item.folder}\\${item.name}${item.repository ? ` (${item.repository})` : ''}`;
-}
-
 // Who the removal is for. The shared parts kept for another app are a Kept line.
 function fromLine(app, keptFor = [], shared = []) {
   if (app === 'all') return '**From:** every app on this computer.';
@@ -412,12 +284,6 @@ function describePlan(plan, { full = false } = {}) {
   let folded = false;
   const add = (target, result) => { target.push(...result.lines); folded = folded || result.folded; };
   if (plan.plugins?.length) removed.push(bullet('Plugin', `AI Agent Toolkit in ${appsOf(plan.plugins)}, uninstalled after your yes`));
-  const going = plan.tasks.filter(item => item.action === 'remove');
-  const extras = plan.state.length || plan.folders.some(item => item.expected === 'removed') ? '; their task files and empty Task Scheduler folders go too' : '';
-  if (going.length) {
-    if (going.length > FOLD_AT && !full) { folded = true; removed.push(bullet('Old scheduled tasks', `${going.length} from an earlier Toolkit (full list on request)${extras}`)); }
-    else removed.push(bullet('Old scheduled tasks', `${listOf(going.map(taskWhere))}, from an earlier Toolkit${extras}`));
-  } else if (plan.stale_records.length || plan.state.length) removed.push(bullet('Old task records', "Toolkit's records and files of old scheduled tasks that are already gone"));
   const rules = plan.rules.filter(file => file.action === 'remove');
   if (rules.length) removed.push(bullet('Global rules', `the Toolkit block in ${listOf(rules.map(file => file.file))} (the rest of ${rules.length === 1 ? 'the file' : 'each file'} stays)`));
   const codex = plan.codex_settings;
@@ -425,11 +291,6 @@ function describePlan(plan, { full = false } = {}) {
   for (const part of plan.parts || []) {
     add(removed, groupLines(part.label || part.title, part.items.filter(item => item.action === 'remove'), { unit: part.unit, full, fold: part.summary }));
   }
-  for (const item of plan.tasks.filter(task => task.action === 'keep')) {
-    const hint = item.kind === 'changed' && !item.unmarked ? `say to remove ${item.id} too if you want it gone` : 'delete it in Task Scheduler yourself if you want it gone';
-    kept.push(bullet('Scheduled task', `${taskWhere(item)}: ${KINDS[item.kind].label}; ${hint}`));
-  }
-  for (const item of plan.folders.filter(entry => entry.expected === 'kept')) kept.push(bullet('Task Scheduler folder', `\\${item.folder}\\ stays, it still holds another task`));
   for (const file of plan.rules.filter(entry => entry.action === 'held')) kept.push(bullet('Global rules', `${file.file}: left alone, ${file.detail || file.state}; fix or remove the Toolkit lines by hand`));
   if (codex?.action === 'held') kept.push(bullet('Codex instruction limit', codexPlanText(codex)));
   for (const part of plan.parts || []) {
@@ -487,7 +348,7 @@ function uninstallSteps(hosts) {
 }
 
 function agentPlanSteps(plan, { folded }) {
-  const app = `--app ${plan.app}${plan.include.length ? ` --include ${plan.include.join(',')}` : ''}`;
+  const app = `--app ${plan.app}`;
   const steps = [];
   const governed = (plan.governance || []).filter(entry => entry.state === 'on');
   if (governed.length) {
@@ -519,17 +380,6 @@ const FOLDER_WAITS = Object.freeze({
 function describeResult(result) {
   const removed = [], kept = [], failed = [], next = [];
   const fail = (label, what, reason) => failed.push(bullet(label, `${what}${reason ? ` (${reason})` : ''}`));
-  const tasksDone = result.tasks.filter(item => item.result === 'removed');
-  if (tasksDone.length) removed.push(bullet('Old scheduled tasks', tasksDone.length > FOLD_AT ? `${tasksDone.length} from an earlier Toolkit` : listOf(tasksDone.map(taskWhere))));
-  for (const item of result.tasks.filter(task => task.result === 'failed')) fail('Scheduled task', taskWhere(item), item.reason);
-  for (const item of result.kept) kept.push(bullet('Scheduled task', `${taskWhere(item)}: ${KINDS[item.kind].label}`));
-  const foldersGone = result.folders.filter(item => item.result === 'removed');
-  if (foldersGone.length) removed.push(bullet('Task Scheduler folders', listOf(foldersGone.map(item => `\\${item.folder}\\`))));
-  for (const item of result.folders.filter(entry => entry.result === 'failed')) fail('Task Scheduler folder', `\\${item.folder}\\`, item.reason);
-  for (const item of result.folders.filter(entry => entry.result === 'kept')) kept.push(bullet('Task Scheduler folder', `\\${item.folder}\\, it still holds a task`));
-  const stepsDone = result.steps.filter(item => item.result !== 'failed');
-  if (stepsDone.length) removed.push(bullet('Old task records', `Toolkit's records and files of the removed tasks (${stepsDone.length} ${stepsDone.length === 1 ? 'item' : 'items'})`));
-  for (const item of result.steps.filter(entry => entry.result === 'failed')) fail('Old task records', item.step, item.reason);
   const rulesGone = result.rules.filter(item => item.result === 'removed');
   if (rulesGone.length) removed.push(bullet('Global rules', `the Toolkit block in ${listOf(rulesGone.map(item => item.file))}`));
   for (const item of result.rules.filter(entry => !['removed', 'absent', 'failed'].includes(entry.result))) kept.push(bullet('Global rules', `${item.file || 'the rules files'}: ${words(item.result)}`));
@@ -589,12 +439,11 @@ function describeResult(result) {
 function parseArgs(argv) {
   const [command, ...rest] = argv;
   if (!['plan', 'apply', 'turn-off'].includes(command)) throw new RemovalError(USAGE);
-  const args = { command, include: [], confirm: null, json: false, full: false, app: null, answers: null, ticket: null, turnOff: [] };
+  const args = { command, confirm: null, json: false, full: false, app: null, answers: null, ticket: null, turnOff: [] };
   for (let i = 0; i < rest.length; i += 1) {
     if (rest[i] === '--json') args.json = true;
     else if (rest[i] === '--full' && command === 'plan') args.full = true;
     else if (rest[i] === '--app' && rest[i + 1] && APPS.includes(rest[i + 1]) && !args.app) args.app = rest[++i];
-    else if (rest[i] === '--include' && rest[i + 1]) args.include.push(...rest[++i].split(',').filter(Boolean));
     else if (rest[i] === '--confirm' && rest[i + 1] && command !== 'plan') args.confirm = rest[++i];
     else if (rest[i] === '--answers' && rest[i + 1] && command === 'turn-off' && args.answers === null) args.answers = rest[++i];
     else if (rest[i] === '--ticket' && rest[i + 1] && command === 'turn-off' && !args.ticket) args.ticket = rest[++i];
@@ -681,7 +530,7 @@ function turnOffChosen(removal, args, governed, { log, deps, turnoff, environmen
     try { tickets.rearm(sessionId, entry, { bankReference: reference }); } catch { /* the plan asks again */ }
     throw new RemovalError('The answer is not A (turn off all), B with repositories from the list, or C (keep all on), so nothing was turned off. Ask the owner again in one line; their next own reply comes with a new ticket.');
   }
-  const app = `--app ${args.app}${args.include.length ? ` --include ${args.include.join(',')}` : ''}`;
+  const app = `--app ${args.app}`;
   if (!chosen.length) {
     for (const line of ['**Turn governance off first**', `Kept on: ${listOf(listed)}. Nothing was turned off.`, '', AGENT_LINE, `- After the owner's yes to the removal, run apply ${app} --confirm ${plan.code} with no --turn-off.`]) log(line);
     return 0;
@@ -724,11 +573,9 @@ function main(argv = process.argv.slice(2), deps = {}) {
   const log = deps.log || console.log;
   try {
     const args = parseArgs(argv);
-    const platform = deps.platform || process.platform;
     const home = deps.home || os.homedir();
     const environment = deps.environment || process.env;
-    const removal = new ToolkitRemoval({ home, include: args.include, app: args.app,
-      scheduler: deps.scheduler !== undefined ? deps.scheduler : platform === 'win32' ? windows.powerShellScheduler() : null,
+    const removal = new ToolkitRemoval({ app: args.app,
       rules: deps.rules !== undefined ? deps.rules : defaultRules(environment),
       parts: deps.parts !== undefined ? deps.parts : parts.defaultParts({ environment, home }),
       plugins: deps.plugins !== undefined ? deps.plugins : () => parts.pluginState({ environment, home }) });
@@ -759,15 +606,11 @@ function main(argv = process.argv.slice(2), deps = {}) {
     for (const line of args.json ? [JSON.stringify(output, null, 2)] : describeResult(output)) log(line);
     return output.ok ? 0 : 1;
   } catch (error) {
-    // A task module's own error comes from the plan read and can carry a native line (PowerShell's
-    // stderr), so it is named inside the plain line, screened.
-    const own = error?.name === 'WindowsTasksError' || error?.name === 'TasksError';
-    (deps.error || console.error)(error instanceof RemovalError ? error.message
-      : `Toolkit removal could not be planned${own ? ` (${tasks.safeText(error.message, 1000)})` : ''}; nothing was removed.`);
+    (deps.error || console.error)(error instanceof RemovalError ? error.message : 'Toolkit removal could not be planned; nothing was removed.');
     return error?.exitCode || 1;
   }
 }
 
-module.exports = { ToolkitRemoval, RemovalError, KINDS, SCHEMA, AGENT_LINE, NEVER_TOUCHED, describePlan, describeResult, parseArgs, main };
+module.exports = { ToolkitRemoval, RemovalError, SCHEMA, AGENT_LINE, NEVER_TOUCHED, describePlan, describeResult, parseArgs, main };
 
 if (require.main === module) process.exitCode = main();
