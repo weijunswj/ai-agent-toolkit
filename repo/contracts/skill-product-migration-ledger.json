@@ -180,6 +180,18 @@
       "content_disposition": "fixture-only",
       "authority": "Owner-approved S2 decisions D1-D9 and Web-accepted DL-S2-PRODUCT-PORTFOLIO-015 on issue #359 and Draft PR #366.",
       "reason": "The public template catalogue is removed; three credential-free inactive examples remain only as discriminating test fixtures with no public routing or install surface."
+    },
+    {
+      "sequence": 14,
+      "transition_id": "n8n-workflow-transport-removal",
+      "predecessor_ids": [
+        "n8n-workflow-transport"
+      ],
+      "successor_ids": [],
+      "disposition": "remove",
+      "content_disposition": "deleted",
+      "authority": "Owner retirement decisions INT-TK421-1382 and INT-TK421-1593 on issue #1293, with the fixture removal chosen in INT-TK421-1626.",
+      "reason": "Agents now sanitise, validate, compare and prepare n8n workflow files directly, so the offline helper product, its templates, its tests and the three test-only workflow fixtures are deleted with no replacement."
     }
   ],
   "notes": "This append-only ledger records completed historical product identity transitions and is never current-product authority, an alias source, a routing fallback, or an exemption. E2 may append accepted transitions without rewriting earlier meaning. Review this transitional artefact before S2 closure and remove it during final cleanup if no durable current consumer remains."

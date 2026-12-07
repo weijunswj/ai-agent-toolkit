@@ -8,13 +8,6 @@ const root = process.cwd();
 
 function classify(filePath) {
   const lower = String(filePath || '').toLowerCase();
-  const isN8nHelperTemplate =
-    (
-      lower.startsWith('skills/n8n-workflow-transport/templates/helper-scripts/import-export-sync/') ||
-      lower.startsWith('skills/n8n-workflow-transport/templates/helper-scripts/sanitizer/')
-    ) &&
-    (lower.endsWith('.md') || lower.endsWith('.ps1') || lower.endsWith('.cmd') || lower.endsWith('.cjs') || lower.endsWith('.js'));
-  if (isN8nHelperTemplate) return 'manual';
   if (
     lower.includes('.env') ||
     lower.includes('credential') ||

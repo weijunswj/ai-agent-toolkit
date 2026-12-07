@@ -13,7 +13,6 @@
     "managed-app-foundation-review",
     "n8n-environment-setup",
     "n8n-safety-router",
-    "n8n-workflow-transport",
     "release-readiness-audit",
     "repository-agent-rules",
     "secure-ci-cd",
@@ -35,7 +34,6 @@
     "managed-app-foundation-review": "implicit",
     "n8n-environment-setup": "implicit",
     "n8n-safety-router": "implicit",
-    "n8n-workflow-transport": "implicit",
     "release-readiness-audit": "explicit",
     "repository-agent-rules": "implicit",
     "secure-ci-cd": "implicit",
@@ -210,20 +208,6 @@
       "excluded": ["n8n-environment-setup"]
     },
     {
-      "id": "n8n-transport-positive",
-      "kind": "positive",
-      "prompt": "Review and copy the offline n8n sanitizer, validator, comparison, and import-preparation helpers into a consumer repository.",
-      "expected": ["n8n-safety-router", "n8n-workflow-transport"],
-      "excluded": []
-    },
-    {
-      "id": "n8n-transport-adversarial",
-      "kind": "adversarial",
-      "prompt": "Select a reusable workflow JSON example without copying, adapting, or running any helper scripts.",
-      "expected": ["n8n-safety-router"],
-      "excluded": ["n8n-workflow-transport"]
-    },
-    {
       "id": "release-readiness-positive",
       "kind": "positive",
       "prompt": "Run a guarded production-readiness audit and identify what blocks a truthful release.",
@@ -276,7 +260,7 @@
       "id": "toolkit-setup-adversarial",
       "kind": "adversarial",
       "prompt": "Repair an n8n helper script inside this repository without changing the Toolkit package, plugin, bridge, or installed hooks.",
-      "expected": ["n8n-safety-router", "n8n-workflow-transport"],
+      "expected": ["n8n-safety-router"],
       "excluded": ["toolkit-setup"]
     },
     {
@@ -549,14 +533,14 @@
       "id": "n8n-environment-negative-3",
       "kind": "negative",
       "prompt": "Sanitise and compare an exported n8n workflow without changing Docker, hosting, tunnels, backups, or MCP setup.",
-      "expected": ["n8n-safety-router", "n8n-workflow-transport"],
+      "expected": ["n8n-safety-router"],
       "excluded": ["n8n-environment-setup"]
     },
     {
       "id": "n8n-environment-overlap",
       "kind": "overlap",
-      "prompt": "Plan an n8n environment and then prepare offline workflow transport helpers without running live operations.",
-      "expected": ["n8n-safety-router", "n8n-environment-setup", "n8n-workflow-transport"],
+      "prompt": "Plan an n8n environment and then check a workflow file offline without running live operations.",
+      "expected": ["n8n-safety-router", "n8n-environment-setup"],
       "excluded": []
     },
     {
@@ -569,7 +553,7 @@
     {
       "id": "n8n-safety-positive-3",
       "kind": "positive",
-      "prompt": "Validate that this test-only n8n workflow fixture is inactive, generic, sanitised, and credential-free.",
+      "prompt": "Validate that this n8n workflow JSON is inactive, generic, sanitised, and credential-free.",
       "expected": ["n8n-safety-router"],
       "excluded": []
     },
@@ -591,43 +575,8 @@
       "id": "n8n-safety-overlap",
       "kind": "overlap",
       "prompt": "Sanitise an n8n workflow export and prepare it for a separately approved manual inactive import.",
-      "expected": ["n8n-safety-router", "n8n-workflow-transport"],
-      "excluded": ["n8n-environment-setup"]
-    },
-    {
-      "id": "n8n-transport-positive-2",
-      "kind": "positive",
-      "prompt": "Review a local sanitizer helper before using it on an exported workflow candidate.",
-      "expected": ["n8n-safety-router", "n8n-workflow-transport"],
-      "excluded": []
-    },
-    {
-      "id": "n8n-transport-positive-3",
-      "kind": "positive",
-      "prompt": "Compare a sanitised workflow file with a candidate export and prepare a manual inactive import bundle.",
-      "expected": ["n8n-safety-router", "n8n-workflow-transport"],
-      "excluded": []
-    },
-    {
-      "id": "n8n-transport-negative-2",
-      "kind": "negative",
-      "prompt": "Execute a live n8n import directly without a separately approved target instance and workflow set.",
       "expected": ["n8n-safety-router"],
-      "excluded": ["n8n-workflow-transport"]
-    },
-    {
-      "id": "n8n-transport-negative-3",
-      "kind": "negative",
-      "prompt": "Set up the local n8n Docker and Postgres environment without copying or changing workflow transport helpers.",
-      "expected": ["n8n-safety-router", "n8n-environment-setup"],
-      "excluded": ["n8n-workflow-transport"]
-    },
-    {
-      "id": "n8n-transport-overlap",
-      "kind": "overlap",
-      "prompt": "Prepare offline transport helpers for a workflow while applying the mandatory n8n safety contract first.",
-      "expected": ["n8n-safety-router", "n8n-workflow-transport"],
-      "excluded": []
+      "excluded": ["n8n-environment-setup"]
     },
     {
       "id": "release-readiness-positive-2",
