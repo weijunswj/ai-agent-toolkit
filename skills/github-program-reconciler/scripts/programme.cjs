@@ -1167,6 +1167,9 @@ const commands = {
     context.pageWriter = args.full ? 'audit' : lease?.host === 'cloud' ? 'sweep' : 'refresh';
     const queued = lease ? {
       since: !args.full && parentDoc.sweep && lease.record.changed_since ? new Date(Date.parse(lease.record.changed_since) - SWEEP_OVERLAP_MS).toISOString() : null,
+      // Where the last pass started, also on a full pass: a task read with no other reason budgets its
+      // page only when its issue moved since then (or when that start is unknown).
+      movedSince: lease.record.changed_since ? new Date(Date.parse(lease.record.changed_since) - SWEEP_OVERLAP_MS).toISOString() : null,
       queue: parentDoc.sweep?.queue || [], pass: lease.record.pass, record: lease.record, findings: [...lease.findings(), ...(layout || [])], layoutChecked: Array.isArray(layout), host: lease.host,
       // The board's stuck rule, counting this pass's own reads.
       stuck: read => lease.stuck(read),

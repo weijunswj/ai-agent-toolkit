@@ -55,11 +55,11 @@ function fixture(t, { count = 6, prs = 0, discussion = 0, cached = true, closed 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'programme-sweep-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   // One hourly sweep: an hour passes on GitHub and on the computer first.
-  const run = (extra = {}) => {
+  const run = (extra = {}, argv = []) => {
     clock += HOUR; github.clock += HOUR;
     const start = github.calls.length;
     let output = '';
-    const code = cli.main(['refresh', '--json'], { transport: github, binding, originUrl: 'https://github.com/example.test/app.git', repoRoot: '.', toolkitVersion: '3.66.0',
+    const code = cli.main(['refresh', ...argv, '--json'], { transport: github, binding, originUrl: 'https://github.com/example.test/app.git', repoRoot: '.', toolkitVersion: '3.66.0',
       now, passClock: () => clock, lockFile: cached ? path.join(dir, 'pass.lock') : null, environment: {}, stdout: { write: text => { output += text; } }, ...extra });
     const report = JSON.parse(output.slice(output.lastIndexOf('\n{') + 1));
     return { code, report, requests: github.calls.length - start, calls: github.calls.slice(start) };
@@ -130,6 +130,102 @@ test('legacy-state / I7: a parent without a queue reads every task once, then sa
   assert.equal(first.report.sweep.read, 6);
   assert.deepEqual(f.parent().sweep, { queue: [], failures: {} });
   assert.deepEqual(state.validateParent(f.parent()), []);
+});
+
+// The board settles: hourly passes until nothing is left queued and a pass edits no task page (a page
+// edit moves its issue's update time, so the next pass counts that task as moved).
+function settle(f, extra = {}) {
+  for (let passes = 0; passes < 10; passes += 1) {
+    const result = f.run(extra);
+    const edited = result.calls.some(call => call.method === 'PATCH' && /\/issues\/(?!421$)\d+$/.test(call.path));
+    if (!f.parent().sweep.queue.length && !edited) return;
+  }
+  assert.fail('the board did not settle in ten passes');
+}
+
+// The nightly audit (refresh --scheduled --full) reads every task again on a board whose pages are
+// drawn (draw on write keeps them so). It budgets a page only for a task with a reason to read (a
+// change, a drifted page, an intent, a gate) or whose issue moved since the last pass started; budgeting
+// one for every task stopped it after about a third of a large board, every night.
+test('audit budget: the nightly full pass reads every task of a drawn board under the computer cap', t => {
+  const f = fixture(t, { count: 80 });
+  settle(f);
+  const audit = f.run({ requestCap: 300 }, ['--scheduled', '--full']);
+  assert.equal(audit.code, 0, JSON.stringify(audit.report.holds));
+  assert.ok(audit.requests <= 300, `never more than the cap: ${audit.requests}`);
+  assert.equal(audit.report.sweep.read, 80, JSON.stringify(audit.report.sweep));
+  assert.equal(audit.report.sweep.complete, true, JSON.stringify(audit.report.sweep));
+});
+
+// Batched reads: a full pass reads its tasks twenty to a request (issue facts, comments and blockers,
+// their pull requests, their journal listings) instead of several single requests each. Measured on
+// the live programme (342 tasks): about 4.3 requests a task before, so a full pass could not fit
+// even a 1500-request cap.
+test('batched reads: the nightly audit of 200 tasks with comments and closed tasks fits the computer cap', t => {
+  const f = fixture(t, { count: 100, closed: 100 });
+  for (const outcome of f.outcomes) f.github.addComment(outcome.issue, { body: `A note on ${outcome.issue}` });
+  settle(f, { requestCap: 1500 });
+  const audit = f.run({ requestCap: 600 }, ['--scheduled', '--full']);
+  t.diagnostic(`audit: ${audit.requests} requests, ${audit.report.sweep.read} read`);
+  assert.equal(audit.code, 0, JSON.stringify(audit.report.holds));
+  assert.equal(audit.report.sweep.read, 200, JSON.stringify(audit.report.sweep));
+  assert.equal(audit.report.sweep.complete, true, JSON.stringify(audit.report.sweep));
+  const single = audit.calls.filter(call => call.method === 'GET' && /\/issues\/\d+(?:\/comments)?(?:\?|$)/.test(call.path) && !/\/issues\/421\b/.test(call.path));
+  assert.ok(single.length <= 10, `${single.length} single issue or comment reads: ${single.slice(0, 5).map(call => call.path).join(', ')}`);
+});
+
+test('batched reads: a task with 244 comments reads every one, and each read matches the single REST reads', t => {
+  const f = fixture(t, { count: 3 });
+  f.github.issues.get(501).blockedBy = [500, 502];
+  for (let i = 0; i < 244; i += 1) f.github.addComment(500, { body: `Comment ${i}` });
+  f.github.addComment(501, { body: 'From an app', login: 'toolkit-governance[bot]', type: 'Bot', association: 'NONE' });
+  const reader = new state.ProgrammeGraphReader({ transport: f.github, repository: f.github.repository });
+  const start = f.github.calls.length;
+  const facts = reader.taskFacts([500, 501, 502]);
+  assert.equal(f.github.calls.length - start, 3, 'one request for the three, and two more pages back for the long one');
+  const slim = rows => rows.map(row => ({ ...row, user: { login: row.user.login, type: row.user.type } }));
+  for (const number of [500, 501, 502]) {
+    assert.deepEqual(facts.get(number).issue, reader.issue(number), `#${number} issue facts`);
+    assert.deepEqual(slim(facts.get(number).comments), slim(reader.comments(number)), `#${number} comments`);
+  }
+  assert.equal(facts.get(500).comments.length, 244);
+  assert.deepEqual(facts.get(501).comments[0].user, { login: 'toolkit-governance[bot]', type: 'Bot' }, 'an app keeps its [bot] login and type');
+  assert.deepEqual(facts.get(501).blockedBy, reader.blockedBy(501));
+  // A refused request, or an answer naming an issue GitHub does not have, gives no partial facts.
+  f.github.taskFactsRefused = true;
+  assert.equal(reader.taskFacts([500, 501]), null);
+  f.github.taskFactsRefused = false;
+  assert.equal(reader.taskFacts([500, 9999]), null);
+});
+
+test('batched reads: with the batched reads refused, a pass reads the same facts singly and draws the same pages', t => {
+  const pages = refused => {
+    const f = fixture(t, { count: 30, closed: 10 });
+    for (const outcome of f.outcomes) f.github.addComment(outcome.issue, { body: `A note on ${outcome.issue}` });
+    f.github.taskFactsRefused = refused;
+    f.github.journalListingsRefused = refused;
+    const audit = f.run({ requestCap: 1500 }, ['--scheduled', '--full']);
+    assert.equal(audit.report.sweep.read, 40, JSON.stringify(audit.report.sweep));
+    return { requests: audit.requests, bodies: f.outcomes.map(outcome => f.page(outcome.issue)), docs: f.outcomes.map(outcome => f.store.read('child', outcome.issue).doc.revision) };
+  };
+  const batched = pages(false);
+  const single = pages(true);
+  assert.deepEqual(single.bodies, batched.bodies);
+  assert.deepEqual(single.docs, batched.docs);
+  assert.ok(single.requests > batched.requests + 30, `singles ${single.requests}, batched ${batched.requests}`);
+});
+
+test('batched reads: a journal listing lists what the REST folder read lists, and a refused one leaves it to REST', t => {
+  const github = new FakeGitHub({ repository: 'example.test/app', store: 'example.test/store' });
+  const store = new state.StateStore({ transport: github, store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, now: () => NOW, toolkitVersion: '3.66.0' });
+  const files = { [`state/journal/issue-500/g1-500-a--${'a'.repeat(16)}.json`]: '{}', [`state/journal/issue-500/g2-500-b--${'b'.repeat(16)}.json`]: '{}', 'state/journal/issue-500/notes.txt': 'x' };
+  for (const [file, text] of Object.entries(files)) github.files.set(file, { text, sha: require('node:crypto').createHash('sha1').update(file).digest('hex') });
+  const listed = store.journalListings([500, 501]);
+  assert.deepEqual(listed.get(500), store.listJournals(500));
+  assert.equal(listed.get(500).length, 2);
+  assert.deepEqual(listed.get(501), []);
+  github.journalListingsRefused = true;
+  assert.equal(store.journalListings([500]), null);
 });
 
 test('complete-pass / I1 I5: a warm pass empties the queue and says when the board was updated', t => {
@@ -205,6 +301,8 @@ test('stuck-task / I1 I2: a task that cannot be read goes to the back; three in 
   const f = fixture(t, { count: 4 });
   f.github.addComment(501, { body: 'A note' });
   f.run();
+  // #501's comments cannot be read on either route: the batched read refused, then the REST read.
+  f.github.taskFactsRefused = true;
   f.github.intercept(call => (call.method === 'GET' && /\/issues\/501\/comments/.test(call.path) ? { status: 500, json: {} } : undefined));
   for (let pass = 1; pass <= 3; pass += 1) {
     f.github.issues.get(501).updated_at = f.tick();
@@ -216,6 +314,7 @@ test('stuck-task / I1 I2: a task that cannot be read goes to the back; three in 
   }
   assert.equal(f.parent().attention.find(entry => entry.code === 'SWEEP_TASK_UNREADABLE' && entry.issue === 501)?.state, 'new');
   f.github.hooks = [];
+  f.github.taskFactsRefused = false;
   f.run();
   assert.equal(f.parent().sweep.failures['501'], undefined, 'a successful read clears the count');
 });
