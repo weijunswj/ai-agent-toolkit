@@ -2,7 +2,7 @@
 
 // One gate chat per job (toolkit-gate-chats.cjs and Claude Code's reading in toolkit-gate-route.cjs):
 // a G2 chat gives verdicts for one head, a G1 chat pushes one branch of its repository, a G0 chat plans
-// one plan; a job has one open chat until the controller marks it lost; the check reads only this
+// one plan; a job has one chat, open or done, until the controller marks it lost; the check reads only this
 // computer's record, so governance on or off, with or without a store, decides the same. Each table row
 // is one cell of the plan's closure matrix or one of its invariants.
 const assert = require('node:assert/strict');
@@ -163,7 +163,7 @@ test('one chat does one job: the receiver-side decision table', t => {
   });
 });
 
-test('a job has one open chat; lost frees it for exactly one successor', t => {
+test('a job has one chat; lost frees it for exactly one successor', t => {
   const dir = scratch(t);
   const repo = checkout(dir);
   const home = path.join(dir, 'home');
@@ -332,4 +332,125 @@ test('repository keys read every GitHub form as one repository', () => {
   for (const url of ['https://github.com/Acme/App.git', 'git@github.com:acme/app.git', 'ssh://git@github.com/acme/app', 'https://user@github.com/acme/app/', 'acme/app']) assert.equal(chats.repoKey(url), 'github.com/acme/app', url);
   assert.notEqual(chats.repoKey('https://github.com/acme/TRANSPORT-app.git'), 'github.com/acme/app');
   assert.equal(chats.repoKey(''), null);
+});
+
+test('a done chat still holds its job; only lost frees it, for one successor', t => {
+  const dir = scratch(t);
+  const repo = checkout(dir);
+  const home = path.join(dir, 'home');
+  const store = new chats.GateChats({ directory: home, now: () => NOW });
+  const push = { kind: 'push', folder: repo, remote: 'origin', destinations: ['feat-a'], all: false };
+  const judge = id => store.judge({ chat: { id, gate: 'G1', job: null }, effects: [push] }).deny;
+  const quiet = { directory: home, now: () => NOW, write: () => {}, error: () => {} };
+  assert.equal(judge('local_a'), undefined);
+  chats.main(['done', '--chat', 'local_a'], quiet);
+  assert.match(String(judge('local_b')), /local_a on this computer already holds/, 'done frees nothing');
+  chats.main(['lost', '--chat', 'local_a', '--reason', 'app shows it failed'], quiet);
+  assert.equal(judge('local_b'), undefined, 'one successor after lost');
+  chats.main(['done', '--chat', 'local_b'], quiet);
+  assert.match(String(judge('local_c')), /local_b on this computer already holds/, 'a done successor still holds the job');
+});
+
+test('a URL push to the checkout repository default branch never ties', t => {
+  const dir = scratch(t);
+  const repo = checkout(dir);
+  const store = new chats.GateChats({ directory: path.join(dir, 'home'), now: () => NOW });
+  const chat = { id: 'local_url', gate: 'G1', job: null };
+  assert.equal(store.judge({ chat, effects: [{ kind: 'push', folder: repo, remote: 'https://github.com/acme/app.git', destinations: ['main'], all: false }] }).deny, undefined);
+  assert.equal(store.list().length, 0, 'no tie written');
+  assert.equal(store.judge({ chat, effects: [{ kind: 'push', folder: repo, remote: 'origin', destinations: ['feat-a'], all: false }] }).deny, undefined);
+});
+
+test('a gate chat check that cannot run refuses a G2 verdict and lets a G1 push through with a note', t => {
+  const dir = scratch(t);
+  const work = checkout(dir);
+  const broken = { judge() { throw new Error('module half-written'); } };
+  for (const [gate, payload, refused] of [['G2', comment(A), true], ['G1', bash('git push origin feat-a'), false]]) {
+    const file = transcript(dir, gate);
+    const notes = [];
+    const deny = route.preToolUse({ session_id: `cli-${gate}`, transcript_path: file, cwd: work, effort: { level: EFFORT[gate] }, ...payload }, { environment: { CLAUDE_CODE_HOST_SESSION_ID: `local_${gate}` }, registry, notes, gateChats: broken });
+    if (refused) assert.match(String(deny), /could not run \(module half-written\), so a verdict that may be this review chat's second is refused/);
+    else { assert.equal(deny, null); assert.match(notes.join('\n'), /let through unchecked/); }
+  }
+});
+
+test('a chat at work keeps its record past 30 days; an idle one goes', t => {
+  const dir = scratch(t);
+  const repo = checkout(dir);
+  const home = path.join(dir, 'home');
+  let now = NOW;
+  const store = new chats.GateChats({ directory: home, now: () => now });
+  const DAY = 24 * 60 * 60 * 1000;
+  const push = { kind: 'push', folder: repo, remote: 'origin', destinations: ['feat-a'], all: false };
+  const judge = (id, gate, effects) => store.judge({ chat: { id, gate, job: null }, effects });
+  assert.equal(judge('local_builder', 'G1', [push]).deny, undefined, 'the builder ties');
+  assert.equal(judge('local_review', 'G2', [{ kind: 'verdict', head: A }]).deny, undefined, 'the review gives its verdict');
+  // Day 20: both chats act for their own job again, which refreshes their records.
+  now = NOW + 20 * DAY;
+  assert.equal(judge('local_builder', 'G1', [push]).deny, undefined);
+  assert.equal(judge('local_review', 'G2', [{ kind: 'verdict', head: A }]).deny, undefined);
+  // Day 40: another chat's write prunes; the live chats still hold their jobs.
+  now = NOW + 40 * DAY;
+  assert.equal(judge('local_other', 'G1', [{ ...push, destinations: ['feat-z'] }]).deny, undefined);
+  assert.match(String(judge('local_second', 'G1', [push]).deny), /local_builder on this computer already holds branch feat-a/, 'the prune never frees a builder at work');
+  assert.match(String(judge('local_review', 'G2', [{ kind: 'verdict', head: B }]).deny), /already gave its verdict for head aaaaaaa/, 'nor a review that gave its verdict');
+  // A refresh happens at most once a day: a second call the same day writes nothing.
+  const changed = () => store.find('local_builder')[0].changed_at;
+  assert.equal(judge('local_builder', 'G1', [push]).deny, undefined);
+  assert.equal(changed(), new Date(now).toISOString(), 'refreshed after 20 days');
+  now += 60 * 1000;
+  assert.equal(judge('local_builder', 'G1', [push]).deny, undefined);
+  assert.equal(changed(), new Date(now - 60 * 1000).toISOString(), 'not again the same day');
+  // An idle chat goes 30 days after its last change (the accepted gap).
+  now = NOW + 75 * DAY;
+  assert.equal(judge('local_late', 'G1', [{ ...push, destinations: ['feat-y'] }]).deny, undefined);
+  assert.deepEqual(store.list().map(record => record.id), ['local_late']);
+});
+
+test('a G0 refused for a plan under another name is told the naming rule', t => {
+  const dir = scratch(t);
+  const home = path.join(dir, 'home');
+  const store = new chats.GateChats({ directory: home, now: () => NOW });
+  const chat = { id: 'local_plan', gate: 'G0', job: null, assignment: '1467-g0-audit-20261123' };
+  const rule = /a G0's plan bind \(`--assignment`\) and evidence folder \(`evidence\/<plan>\/`\) both use `1467-g0-audit-20261123`, from the brief's `Job: plan <name>` line, else the first word of its Assignment line/;
+  assert.match(String(store.judge({ chat, effects: [{ kind: 'plan', plan: 'g0-1467-audit' }] }).deny), rule, 'before any tie');
+  assert.equal(store.judge({ chat, effects: [{ kind: 'plan', plan: '1467-g0-audit-20261123' }] }).deny, undefined);
+  assert.match(String(store.judge({ chat: { ...chat, assignment: null }, effects: [{ kind: 'plan', plan: 'g0-1467-audit' }] }).deny), rule, 'once tied');
+  assert.match(String(store.judge({ chat: { ...chat, id: 'local_two', assignment: null }, effects: [{ kind: 'plan', plan: 'a' }, { kind: 'plan', plan: 'b' }] }).deny), /plan a and plan b\. If this is the same plan under another name/, 'two plans in one call');
+});
+
+test('a G2 verdict sent on standard input or in a variable is read or refused', t => {
+  const dir = scratch(t);
+  const work = checkout(dir);
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(home);
+  const second = verdict(B);
+  const json = JSON.stringify({ body: second });
+  const shapes = [
+    [`gh pr comment 1790 --body-file - <<'EOF'\n${second}\nEOF`, /already gave its verdict for head aaaaaaa/],
+    [`gh pr comment 1790 -F - <<'EOF'\n${second}\nEOF`, /already gave its verdict/],
+    [`gh issue comment 1790 --body-file=- <<'EOF'\n${second}\nEOF`, /already gave its verdict/],
+    [`gh api repos/acme/app/issues/1790/comments -F body=@- <<'EOF'\n${second}\nEOF`, /already gave its verdict/],
+    [`gh api repos/acme/app/issues/1790/comments --input - <<'EOF'\n${json}\nEOF`, /already gave its verdict/],
+    [`gh pr comment 1790 --body "$(cat <<'EOF'\n${second}\nEOF\n)"`, /already gave its verdict/],
+    ['gh pr comment 1790 --body "$VERDICT"', /comment whose body Toolkit cannot read before it runs/],
+    ['gh api repos/acme/app/issues/1790/comments -f body="$VERDICT"', /cannot read before it runs/],
+    ['printf "%s" "$VERDICT" | gh pr comment 1790 --body-file -', /cannot read before it runs/],
+    [`gh pr comment 1790 --body-file - <<EOF\n${second}\n$EXTRA\nEOF`, /cannot read before it runs/],
+    // Not a verdict, or this chat's own head again: passes.
+    [`gh pr comment 1790 --body-file - <<'EOF'\nA note for the builder.\nEOF`, null],
+    [`gh api repos/acme/app/issues/1790/comments -F body=@- <<'EOF'\n${verdict(A)}\nEOF`, null],
+    ['gh pr view 1790 --json body', null],
+    ['gh api repos/acme/app/issues/1790/comments --jq ".[].body"', null],
+  ];
+  for (const [command, want] of shapes) {
+    const g2 = session(t, { gate: 'G2', folder: work, home });
+    assert.equal(g2.call(comment(A)).deny, null, 'the first verdict');
+    const { deny } = g2.call(bash(command));
+    if (want) assert.match(String(deny), want, command);
+    else assert.equal(deny, null, command);
+  }
+  // A builder's comments are not read this way: a G1 posting through a variable passes.
+  const g1 = session(t, { gate: 'G1', folder: work, home });
+  assert.equal(g1.call(bash('gh pr comment 1790 --body "$NOTE"')).deny, null);
 });

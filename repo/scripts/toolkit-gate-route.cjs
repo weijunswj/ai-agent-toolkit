@@ -622,14 +622,72 @@ function optionValues(words, name) {
   return out;
 }
 
-// The neutral effects of one call (toolkit-gate-chats.cjs): published verdict heads, pushes and new pull
-// requests with their branches, and plan binds and evidence saves under a plan.
-function chatEffects(input) {
-  const effects = [];
-  for (const text of publishedTexts(input, input && input.cwd).verdict) {
-    const match = VERDICT_FIRST.exec(String(text));
-    if (match) effects.push({ kind: 'verdict', head: /[0-9a-f]{40}/.exec(match[0])[0] });
+// Comment bodies a shell call sends that publishedTexts does not read: `--body-file -` (or `-F -`),
+// `gh api -F body=@-` and `--input -` from their one literal heredoc, and `--body` or a `body=` field as
+// the shell reads it. { texts, unread }: unread is true when such a body is a variable, a pipe or
+// generated input, which cannot be read before the call runs.
+function shellBodies(input) {
+  const out = { texts: [], unread: false };
+  const tool = (input && input.tool_input) || {};
+  if (!SHELL.test(String(input && input.tool_name || '')) || typeof tool.command !== 'string' || !/\bgh\b/.test(tool.command)) return out;
+  const shellCall = require('./toolkit-shell-call.cjs');
+  const STDIN = /^(?:-|\/dev\/stdin)$/;
+  for (const command of shellCall.closureCommands(input, { host: 'claude' })) {
+    const gh = shellCall.ghCommand(command.words);
+    if (!gh) continue;
+    const api = gh.noun === 'api';
+    if (!api && !(['pr', 'issue'].includes(gh.noun) && gh.verb === 'comment')) continue;
+    if (gh.variable) { out.unread = true; continue; }
+    const stdin = () => { try { return shellCall.stdinText(command); } catch { out.unread = true; return null; } };
+    for (let i = 0; i < gh.rest.length; i += 1) {
+      const flag = (api ? /^(-F|-f|--field|--raw-field|--input)(?:=([\s\S]*))?$/ : /^(--body-file|-F|--body|-b)(?:=([\s\S]*))?$/).exec(gh.rest[i]);
+      if (!flag) continue;
+      const attached = flag[2] !== undefined;
+      const at = gh.start + i + (attached ? 0 : 1);
+      if (!attached) i += 1;
+      if (command.words[at] === undefined) continue;
+      const read = attached ? (command.expanding[at] ? { unresolved: true } : { value: flag[2] }) : shellCall.wordText(command, at);
+      let text = null;
+      if (flag[1] === '--input') {
+        if (read.unresolved) out.unread = true;
+        else if (STDIN.test(read.value)) {
+          const raw = stdin();
+          if (raw !== null) { try { const parsed = JSON.parse(raw); text = parsed && typeof parsed.body === 'string' ? parsed.body : null; } catch { text = raw; } }
+        }
+      } else if (api) {
+        const field = read.unresolved ? String(command.words[at]) : read.value;
+        if (!/^["']?body=/.test(field)) continue;
+        if (read.unresolved) out.unread = true;
+        else if (/^body=@/.test(field)) { if (/^-F$|^--field$/.test(flag[1]) && STDIN.test(field.slice(6))) text = stdin(); }
+        else text = field.slice(5);
+      } else if (flag[1] === '--body-file' || flag[1] === '-F') {
+        if (read.unresolved) out.unread = true;
+        else if (STDIN.test(read.value)) text = stdin();
+      } else if (read.unresolved) out.unread = true;
+      else text = read.value;
+      if (text !== null) out.texts.push(text);
+    }
   }
+  return out;
+}
+
+// The verdicts a call publishes, read for the gate chat check: { heads, unread }.
+function verdictHeads(input) {
+  const streamed = shellBodies(input);
+  const heads = [];
+  for (const text of [...publishedTexts(input, input && input.cwd).verdict, ...streamed.texts]) {
+    const match = VERDICT_FIRST.exec(String(text));
+    if (match) heads.push(/[0-9a-f]{40}/.exec(match[0])[0]);
+  }
+  return { heads, unread: streamed.unread };
+}
+
+// The neutral effects of one call (toolkit-gate-chats.cjs): published verdict heads (a G2's only),
+// pushes and new pull requests with their branches, and plan binds and evidence saves under a plan.
+// `verdicts` is verdictHeads' result for a G2 chat, else null.
+function chatEffects(input, verdicts) {
+  const effects = [];
+  for (const head of verdicts ? verdicts.heads : []) effects.push({ kind: 'verdict', head });
   const tool = (input && input.tool_input) || {};
   if (!SHELL.test(String(input && input.tool_name || '')) || typeof tool.command !== 'string' || !CHAT_EFFECT.test(tool.command)) return effects;
   const shellCall = require('./toolkit-shell-call.cjs');
@@ -658,12 +716,15 @@ function chatEffects(input) {
 }
 
 // Why this declared gate's call is for another job than its chat's (toolkit-gate-chats.cjs), or null.
-// The check fails open with a note in `notes`, except where the policy refuses (a G2 verdict whose chat
-// record exists and cannot be read).
+// The check fails open with a note in `notes`, except for a G2 comment that may be a second verdict: one
+// whose chat record exists and cannot be read (the policy), one whose body cannot be read, and a
+// verdict when the check cannot run.
 function gateChatProblem(input, decision, { environment = process.env, notes = [], gateChats } = {}) {
   if (!['G0', 'G1', 'G2'].includes(decision.gate)) return null;
   try {
-    const effects = chatEffects(input);
+    const verdicts = decision.gate === 'G2' ? verdictHeads(input) : null;
+    if (verdicts && verdicts.unread) return 'Toolkit gate chat check: this review chat posts a comment whose body Toolkit cannot read before it runs (a variable, a pipe or generated input), so it cannot tell whether this is a second verdict, and the call is refused. Post it with a literal --body, a $(cat <<\'EOF\' ...) heredoc, a literal heredoc on standard input or a body file.';
+    const effects = chatEffects(input, verdicts);
     if (!effects.length) return null;
     const policy = require('./toolkit-gate-chats.cjs');
     const id = chatId(input, environment);
@@ -673,6 +734,10 @@ function gateChatProblem(input, decision, { environment = process.env, notes = [
     notes.push(...(result.notes || []));
     return result.deny || null;
   } catch (error) {
+    // A possible second verdict refuses, as an unreadable record does (owner decision); the rest passes with a note.
+    let verdict = false;
+    if (decision.gate === 'G2') { try { const read = verdictHeads(input); verdict = read.unread || read.heads.length > 0; } catch { verdict = true; } }
+    if (verdict) return `Toolkit gate chat check: the check could not run (${error.message}), so a verdict that may be this review chat's second is refused. Run setup toolkit to repair the plugin; a fresh G2 chat posts this review.`;
     notes.push(`Toolkit gate chat check: the check could not run (${error.message}), so this ${decision.gate} call was let through unchecked.`);
     return null;
   }

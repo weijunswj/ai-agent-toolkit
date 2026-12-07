@@ -25,19 +25,23 @@
 //   { kind: 'plan', plan }                             a plan bind or an evidence save under a plan (G0)
 // The first such effect ties the chat (a G2 to its head, a G1 to its repository and branch, a G0 to its
 // plan); an effect for another job is refused, and so is anything from a chat marked lost. A G1 or G0
-// tie that another open chat on this computer already holds is refused too (a job has one open chat),
-// unless that chat was marked lost. A G2's first verdict marks it done; the same head again (an edit or
-// a retry) passes. Effects of another gate's kind (a G2 pushing, a G0 opening a pull request) are not
-// this rule's and pass. Pushes to another repository (the evidence store) are not the builder's job and
-// pass.
+// tie that another chat on this computer already holds, open or done, is refused too (a job has one
+// chat), unless that chat was marked lost; one loss frees the job for one successor. A G2's first
+// verdict marks it done; the same head again (an edit or a retry) passes. Effects of another gate's kind
+// (a G2 pushing, a G0 opening a pull request) are not this rule's and pass. Pushes to another repository
+// (the evidence store) are not the builder's job and pass. A chat's own tie passing refreshes its record
+// at most once a day, so a chat at work keeps its record past the 30 days.
 //
 // A broken record fails open with a note, except that a G2 verdict whose chat record exists and cannot
-// be read is refused (a verdict is the effect that boards trains).
+// be read is refused (a verdict is the effect that boards trains), and so is a G2 verdict when the check
+// cannot run at all, or one whose body it cannot read (toolkit-gate-route.cjs).
 //
 // Accepted gaps, written down as the hook design playbook asks: the tie is written before the call
 // runs, so a push another check refuses still ties the chat to that branch; a shell can write the
 // user-state folder, so this stops slips, not an attacker; a chat started before its record existed
-// ties at its first effect; Codex runs no check yet.
+// ties at its first effect; a chat idle for 30 days loses its record, so it or another chat may then
+// take a job afresh; a G0's plan bind and evidence folder both use its plan name (the brief's Job plan,
+// else the first word of its Assignment line), or the second is refused; Codex runs no check yet.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -46,7 +50,8 @@ const path = require('node:path');
 const SCHEMA = 'toolkit.gate-chat.v1';
 const GATES = Object.freeze(['G0', 'G1', 'G2']);
 const STATES = Object.freeze(['open', 'done', 'lost']);
-const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const KEEP_MS = 30 * DAY_MS;
 const PREFIX = 'Toolkit gate chat check: ';
 const SCRIPT = 'repo/scripts/toolkit-gate-chats.cjs';
 const ID = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -173,7 +178,8 @@ function branchTarget(effect) {
   const named = /^[A-Za-z0-9._-]+$/.test(word);
   const url = named ? configValue(config, 'remote', word, 'url') : word;
   const repo = url ? repoKey(url) : checkoutKey(dirs);
-  const base = named ? defaultBranch(dirs, word) : null;
+  // A URL naming the checkout's own repository has origin's default branch.
+  const base = named ? defaultBranch(dirs, word) : (repo === checkoutKey(dirs) ? defaultBranch(dirs, 'origin') : null);
   const branches = [];
   for (const destination of effect.destinations && effect.destinations.length ? effect.destinations : ['HEAD']) {
     let name = String(destination);
@@ -290,7 +296,13 @@ class GateChats {
     const tie = wanted.ties[0];
     if (wanted.ties.length > 1) return { deny: `${PREFIX}${describeMany(chat.gate, wanted.ties)} One ${chat.gate} chat does one job, so this call is refused. Run it for this chat's own job only.`, notes };
     if (own) {
-      if (sameTie(own, tie)) return { notes };
+      if (sameTie(own, tie)) {
+        // A chat at work keeps its record: a refresh at most once a day, so the 30-day prune never frees a live job.
+        if (!(this.now() - Date.parse(record.changed_at) < DAY_MS)) {
+          try { this.write(record); } catch (error) { notes.push(`${PREFIX}this chat's record could not be refreshed (${error.code || error.message}), so it is kept 30 days from its last change.`); }
+        }
+        return { notes };
+      }
       return { deny: PREFIX + otherJob(chat.gate, own, tie), notes };
     }
     const expected = expectedTie(chat, record);
@@ -298,7 +310,8 @@ class GateChats {
     let successor = null;
     if (chat.gate !== 'G2') {
       const holders = this.list().filter(other => other.hash !== hash && other.gate === chat.gate && other.tie && sameTie(other.tie, tie));
-      const open = holders.find(other => other.state === 'open');
+      // A done chat still holds its job: only a chat marked lost frees it for one successor.
+      const open = holders.find(other => other.state !== 'lost');
       if (open) return { deny: PREFIX + heldElsewhere(chat.gate, tie, open), notes };
       const lost = holders.find(other => other.state === 'lost');
       if (lost) successor = lost.hash;
@@ -316,7 +329,7 @@ class GateChats {
     return { notes };
   }
 
-  // Marks a chat lost (`lost`) or done (`done`). Done only narrows; a lost chat stays lost. Returns the
+  // Marks a chat lost (`lost`) or done (`done`). Done keeps the job held; a lost chat stays lost. Returns the
   // record, or throws with a plain message.
   mark(value, state, reason) {
     if (!['lost', 'done'].includes(state)) throw new Error(`unknown state ${state}`);
@@ -374,17 +387,23 @@ function describe(gate, tie) {
   return `branch ${tie.branch} of ${tie.repo}`;
 }
 
-function describeMany(gate, ties) { return `this call is for ${ties.map(tie => describe(gate, tie)).join(' and ')}.`; }
+function describeMany(gate, ties) { return `this call is for ${ties.map(tie => describe(gate, tie)).join(' and ')}.${gate === 'G0' ? ` ${planName(null)}` : ''}`; }
+
+// The naming rule a G0 meets when one plan goes by two names.
+function planName(plan) {
+  const name = plan ? `\`${plan}\`` : 'its plan name';
+  return `If this is the same plan under another name: a G0's plan bind (\`--assignment\`) and evidence folder (\`evidence/<plan>/\`) both use ${name}, from the brief's \`Job: plan <name>\` line, else the first word of its Assignment line.`;
+}
 
 function otherJob(gate, own, tie) {
   if (gate === 'G2') return `this review chat already gave its verdict for head ${short(own.head)}; one G2 chat reviews one round, so a verdict for head ${short(tie.head)} needs a fresh G2 chat. Stop here and report to the controller.`;
   if (gate === 'G1') return `this builder chat builds ${describe(gate, own)}; the next pull request (here ${tie.branch}) starts a fresh builder from the handover file. Stop here and report to the controller.`;
-  return `this planning chat plans ${own.plan}; another plan (here ${tie.plan}) starts a fresh G0 chat. Stop here and report to the controller.`;
+  return `this planning chat plans ${own.plan}; another plan (here ${tie.plan}) starts a fresh G0 chat. ${planName(own.plan)} Stop here and report to the controller.`;
 }
 
 function briefMismatch(gate, job, expected, tie) {
   if (gate === 'G2') return `this review chat's brief says \`Job: ${job}\`, but this verdict is for head ${short(tie.head)}. A review of another head is a fresh G2 chat. Stop here and report to the controller.`;
-  return `this planning chat's brief is for plan ${expected.plan}, but this call is for plan ${tie.plan}. Another plan starts a fresh G0 chat. Stop here and report to the controller.`;
+  return `this planning chat's brief is for plan ${expected.plan}, but this call is for plan ${tie.plan}. Another plan starts a fresh G0 chat. ${planName(expected.plan)} Stop here and report to the controller.`;
 }
 
 function heldElsewhere(gate, tie, other) {
@@ -405,7 +424,7 @@ const USAGE = `Usage:
 
 lost: the controller marks a gate chat it cannot reuse or find (failed, stopped, gone or faulty), or one a
 required model, effort or app switch replaces; that frees its job for one successor chat.
-done: marks a chat's job finished; done only narrows what the chat may do.
+done: marks a chat's job finished; the chat takes no new job and its job stays held (only lost frees it).
 `;
 
 function option(argv, name) {
