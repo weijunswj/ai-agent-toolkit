@@ -168,17 +168,12 @@ function contextBlocks(text) {
   return blocks;
 }
 
-// The host's own session context: the closed blocks the message opens with (only white space before
-// each). A block that starts later is quoted text, so it never hides the host's relay.
+// The host's own session context: the one closed block the message opens with (only white space before
+// it), or none. It ends at the first close that matches its opening, so at or before the host's own close,
+// and never reaches the host's relay in either form. Every later block, even one that starts right after
+// it, is quoted text and never hides that relay.
 function leadingContexts(text, blocks) {
-  const out = [];
-  let from = 0;
-  for (const block of blocks) {
-    if (text.slice(from, block[0]).trim()) break;
-    out.push(block);
-    from = block[1];
-  }
-  return out;
+  return blocks.length && !text.slice(0, blocks[0][0]).trim() ? [blocks[0]] : [];
 }
 
 // A text with its closed session context blocks removed.
@@ -266,9 +261,9 @@ function parseBrief(text) {
   const out = { gate: null, route: null, override: null, assignment: null, agentUat: null, wording: false, relay: false };
   if (typeof text !== 'string') return out;
   // The host puts its own relay after the session context it opens the message with, so a spawn relay
-  // written inside one of those leading blocks (project instructions, a shared file) is never the opening's
-  // relay while one follows them. A message whose only spawn relays are inside them quotes them, and is
-  // read as below.
+  // written inside that one leading block (project instructions, a shared file) is never the opening's
+  // relay while one follows it. A message whose only spawn relays are inside it quotes them, and is read
+  // as below.
   const spawn = spawnRelay(text, leadingContexts(text, contextBlocks(text))) || spawnRelay(text);
   if (!spawn) return { ...out, ...briefFields(text.split(/\r?\n/)) };
   // A genuine Projects spawn relay: nothing but the host's session context comes before it. Then only the

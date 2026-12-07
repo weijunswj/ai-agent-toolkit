@@ -1,5 +1,11 @@
 # Toolkit Changelog
 
+## 3.255.6
+
+### Fixed
+
+- **Only the opening session-context block is the host's:** the gate route check now treats just the one closed session-context block a message opens with as the host's context. Before, every closed block that followed it with only white space between counted too, so in the bare context form, project instructions that closed the context early and opened a nonce block right after it, with that block's close in the coordinator's note, could stretch over the host's relay and let a relay the note quotes decide the gate. The earlier note that a later context tag never hides the host's relay held only for the nonce form; it now holds for both forms. Trade-off, bare form only: a block the project instructions reopen after such an early close is no longer skipped, so a relay quoted in it is read again; on a 200,000-opening differential the host's reading is lost in 59 openings and gained in 23, and when the first block quotes a relay too, 3 of those read a gate neither earlier rule read. A narrower rule, skipping a later block's relay only when the relay ends inside it, keeps those readings but hides the host's relay again when the coordinator's note writes a literal `</note>` before the block's close (4 openings), so it was not adopted.
+
 ## 3.255.5
 
 ### Fixed
