@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
+const { variants } = require('./support/hostile-inputs.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const skillRoot = path.join(repoRoot, 'skills', 'external-operation-preflight');
@@ -70,6 +71,63 @@ const temporaryComplete = {
   removal_read_back: 'provider'
 };
 
+// Release UAT (references/release-uat.md): a new revision goes live on production only after a
+// passed agent and owner UAT on a test app at the same revision, or the owner's typed waiver.
+const SOURCE = 'a'.repeat(40);
+const OTHER_SOURCE = 'b'.repeat(40);
+const ARTEFACT = `image:sha256:${'c'.repeat(64)}`;
+const OTHER_ARTEFACT = `image:sha256:${'e'.repeat(64)}`;
+const REVISION = { source_sha: SOURCE, artefact: ARTEFACT };
+// The spec's lists, written out here so the test fails on a checker that lacks them.
+const SPEC_REVISION_ACTIONS = ['deploy', 'promote', 'release', 'publish', 'activate', 'upgrade', 'migrate'];
+const SPEC_OTHER_PRODUCTION_ACTIONS = [
+  'rollback', 'restart', 'pause_trigger', 'resume_trigger', 'merge', 'push', 'create', 'bind', 'rename', 'delete', 'restore', 'resize',
+  'env_change', 'deactivate'
+];
+const RELEASE_CODES = { missing: 'RELEASE_UAT_MISSING', stale: 'RELEASE_UAT_STALE', unguarded: 'TEST_APP_UNGUARDED' };
+
+function testAppSummary(extra = {}) {
+  return {
+    id: 'app-staging', environment: 'staging', provider_environment: 'staging', revision: REVISION,
+    access_limit: 'platform_auth', data_rule: 'synthetic', temporary: false, ...extra
+  };
+}
+
+function releaseUat(overrides = {}) {
+  return {
+    test_app_plan_sha256: 'd'.repeat(64),
+    test_app: testAppSummary(),
+    agent_uat: { result: 'passed', revision: REVISION, checklist: 'docs/release-uat-checklist.md' },
+    owner_uat: { result: 'passed', revision: REVISION, reference: 'owner chat, 24 Oct: pass', recorded_at: '2026-10-24T10:00:00Z' },
+    ...overrides
+  };
+}
+
+const WAIVER = { granted_by: 'owner', reason: 'checkout outage hotfix', reference: 'owner chat, 25 Oct: skip the test app', recorded_at: '2026-10-25' };
+
+function livePlan(operation = {}, extra = {}) {
+  const action = operation.action || 'deploy';
+  return plan({
+    environment: 'production',
+    operation: {
+      action, environment: 'production', targets: ['app'], rollback: PROD_ROLLBACK, backup_evidence: BACKUP, revision: REVISION,
+      release_uat: releaseUat(), ...operation
+    },
+    authority: [allow('app', action, 'production')],
+    ...extra
+  });
+}
+
+function withoutKey(object, key) {
+  const copy = { ...object };
+  delete copy[key];
+  return copy;
+}
+
+function run(planValue) {
+  return checkPlan(planValue, { now: NOW });
+}
+
 // M1: environment and resource binding.
 const M1 = [
   {
@@ -84,7 +142,7 @@ const M1 = [
     codes: []
   },
   { name: 'alpha on an alpha-bound database and bucket', plan: plan(), verdict: 'ALLOW', codes: [] },
-  { name: 'production on a production-bound database and bucket', plan: plan({ environment: 'production' }), verdict: 'ALLOW', codes: [] },
+  { name: 'production on a production-bound database and bucket', plan: livePlan(), verdict: 'ALLOW', codes: [] },
   {
     name: 'restore on temporary resources with cleanup owner and end date',
     plan: plan({
@@ -103,7 +161,7 @@ const M1 = [
   },
   {
     name: 'production bound to an alpha bucket',
-    plan: plan({ environment: 'production', resources: [resource('db', 'production'), resource('bucket', 'alpha')] }),
+    plan: livePlan({}, { resources: [resource('db', 'production'), resource('bucket', 'alpha')] }),
     verdict: 'HOLD',
     codes: [REASONS.RESOURCE_IDENTITY_MISMATCH]
   },
@@ -178,7 +236,7 @@ const M1 = [
     name: 'target name says alpha, provider says production',
     plan: plan({ targets: [target('app', 'alpha', 'production')] }),
     verdict: 'HOLD',
-    codes: [REASONS.RESOURCE_IDENTITY_MISMATCH]
+    codes: [REASONS.RELEASE_UAT_MISSING, REASONS.RESOURCE_IDENTITY_MISMATCH]
   },
   {
     name: 'operation bound to alpha but names a production target',
@@ -187,7 +245,7 @@ const M1 = [
       resources: [resource('db', 'production'), resource('bucket', 'production')]
     }),
     verdict: 'HOLD',
-    codes: [REASONS.RESOURCE_IDENTITY_MISMATCH]
+    codes: [REASONS.RELEASE_UAT_MISSING, REASONS.RESOURCE_IDENTITY_MISMATCH]
   },
   {
     name: 'database branch named production bound to the alpha app (real case)',
@@ -408,7 +466,7 @@ test('M2: downstream and its flags are required and must be true or false', asyn
 });
 
 test('production changes need rollback and backup evidence', async (t) => {
-  const prod = (operation) => plan({ environment: 'production', operation: { action: 'migrate', environment: 'production', targets: ['app'], ...operation }, authority: [allow('app', 'migrate', 'production')] });
+  const prod = (operation) => plan({ environment: 'production', operation: { action: 'migrate', environment: 'production', targets: ['app'], revision: REVISION, release_uat: releaseUat(), ...operation }, authority: [allow('app', 'migrate', 'production')] });
   const rows = [
     { name: 'migrate with rollback and retrievable backup evidence', plan: prod({ rollback: PROD_ROLLBACK, backup_evidence: BACKUP }), verdict: 'ALLOW', codes: [] },
     { name: 'migrate with neither', plan: prod({}), verdict: 'HOLD', codes: [REASONS.BACKUP_EVIDENCE_MISSING, REASONS.ROLLBACK_EVIDENCE_MISSING] },
@@ -437,7 +495,7 @@ test('production changes need rollback and backup evidence', async (t) => {
         downstream: { trigger: 'AUTO_ON_BRANCH_UPDATE', deployment_approved: true, pause_read_back: false, evidence_freeze: false, freeze_end_approved: false }
       }),
       verdict: 'HOLD',
-      codes: [REASONS.BACKUP_EVIDENCE_MISSING]
+      codes: [REASONS.BACKUP_EVIDENCE_MISSING, RELEASE_CODES.missing]
     },
     {
       name: 'an alpha migrate needs neither',
@@ -563,18 +621,22 @@ test('plan shape and secrets fail closed', async (t) => {
   });
 });
 
+// Secret-shaped values every free-text field must refuse without echoing them.
+const SECRET_SAMPLES = [
+  ['model API key', `sk-${'a'.repeat(24)}`],
+  ...['o', 'u', 's', 'r'].map((kind) => [`GitHub ${kind} token`, `gh${kind}_${'b'.repeat(36)}`]),
+  ['fine-grained GitHub token', `github_pat_${'c'.repeat(30)}`],
+  ...['a', 'b', 'p', 'r', 's'].map((kind) => [`Slack ${kind} token`, `xox${kind}-${'d'.repeat(20)}`]),
+  ['AWS access key', `AKIA${'E'.repeat(16)}`],
+  ['Google API key', `AIza${'f'.repeat(24)}`],
+  ['bearer token', `bEaReR ${'g'.repeat(24)}`],
+  ['JWT', `eyJ${'h'.repeat(12)}.${'i'.repeat(16)}.${'j'.repeat(16)}`],
+  ['private key', ['-----BEGIN', 'RSA PRIVATE KEY-----'].join(' ')],
+  ['URL with credentials', 'https://owner:hunter2@test-app.example.test/']
+];
+
 test('remaining secret patterns and key names refuse without echoing values; references allow', async (t) => {
-  const patterns = [
-    ['model API key', `sk-${'a'.repeat(24)}`],
-    ...['o', 'u', 's', 'r'].map((kind) => [`GitHub ${kind} token`, `gh${kind}_${'b'.repeat(36)}`]),
-    ['fine-grained GitHub token', `github_pat_${'c'.repeat(30)}`],
-    ...['a', 'b', 'p', 'r', 's'].map((kind) => [`Slack ${kind} token`, `xox${kind}-${'d'.repeat(20)}`]),
-    ['AWS access key', `AKIA${'E'.repeat(16)}`],
-    ['Google API key', `AIza${'f'.repeat(24)}`],
-    ['bearer token', `bEaReR ${'g'.repeat(24)}`],
-    ['JWT', `eyJ${'h'.repeat(12)}.${'i'.repeat(16)}.${'j'.repeat(16)}`],
-    ['private key', ['-----BEGIN', 'RSA PRIVATE KEY-----'].join(' ')],
-  ];
+  const patterns = SECRET_SAMPLES;
   const keys = ['passwd', 'passphrase', 'secret', 'apiKey', 'apikey', 'private_key', 'privateKey', 'credential', 'passwords', 'tokens', 'api_keys', 'credentials'];
   const rows = [
     ...patterns.map(([name, value]) => ({ name, value, extra: { note: value }, where: 'note' })),
@@ -616,7 +678,7 @@ test('remaining secret patterns and key names refuse without echoing values; ref
 function envPlan(environment, operation = {}) {
   return plan({
     environment,
-    operation: { action: 'migrate', environment, targets: ['app'], ...operation },
+    operation: { action: 'migrate', environment, targets: ['app'], revision: REVISION, release_uat: releaseUat(), ...operation },
     authority: [allow('app', 'migrate', environment)]
   });
 }
@@ -714,7 +776,7 @@ test('remaining refusal rules each have a row', async (t) => {
       ['resource named alpha read back as production', [target('app', 'alpha')], [resource('db', 'alpha', 'production'), resource('bucket', 'alpha')]]
     ].map(([name, targets, resources]) => ({
       name: `${name} also needs production evidence`,
-      plan: plan({ operation: { action: 'deploy', environment: 'alpha', targets: ['app'] }, targets, resources }),
+      plan: plan({ operation: { action: 'deploy', environment: 'alpha', targets: ['app'], revision: REVISION, release_uat: releaseUat() }, targets, resources }),
       codes: [REASONS.BACKUP_EVIDENCE_MISSING, REASONS.RESOURCE_IDENTITY_MISMATCH, REASONS.ROLLBACK_EVIDENCE_MISSING]
     })),
     { name: 'selected route with an unknown name', plan: plan({ routes: [{ ...first, route: 'telnet', outcome: 'selected', pre_approved: true }] }), codes: [REASONS.PLAN_INVALID] }
@@ -771,8 +833,355 @@ test('skill text stays within its budget and names every reason the checker can 
   assert.deepEqual(listed('whose name has '), [...TEMPORARY_WORDS], 'SKILL.md temporary words should match the checker');
   const routeLine = skill.split('\n').find((entry) => entry.includes('**Pick the route**')) || '';
   assert.deepEqual([...routeLine.matchAll(/`([a-z_]+)`/g)].map((match) => match[1]), [...ROUTES], 'SKILL.md routes should match the checker, in order');
+  const release = fs.readFileSync(path.join(skillRoot, 'references', 'release-uat.md'), 'utf8');
+  const checker = require(checkerPath);
+  for (const word of [...checker.REVISION_ACTIONS, ...checker.OTHER_PRODUCTION_ACTIONS, ...checker.ACCESS_LIMITS, ...checker.DATA_RULES]) {
+    assert.ok(release.includes('`' + word + '`'), 'release-uat.md should name ' + word);
+  }
+  assert.ok(skill.includes('(references/release-uat.md)'), 'SKILL.md should link the release UAT reference');
   const contract = fs.readFileSync(path.join(skillRoot, 'references', 'backup-and-recovery.md'), 'utf8');
   for (const claim of ['configured', 'local copy made', 'uploaded', 'retrievable', 'database recoverable', 'fully recoverable', 'unlimited']) {
     assert.ok(contract.includes(claim), `backup contract should state the "${claim}" level`);
   }
+});
+
+test('release UAT: production deploy without release_uat holds', () => {
+  const result = run(livePlan({ release_uat: undefined }));
+  assert.equal(result.verdict, 'HOLD', JSON.stringify(result));
+  assert.deepEqual(codes(result), [RELEASE_CODES.missing]);
+  const cli = spawnSync(process.execPath, [checkerPath, '--stdin', '--now', '2026-10-25'], { encoding: 'utf8', input: JSON.stringify(livePlan({ release_uat: undefined })) });
+  assert.equal(cli.status, 2, cli.stdout);
+});
+
+test('release UAT: coupled auto-deploy merge to production without release_uat holds', () => {
+  const coupled = { trigger: 'AUTO_ON_MERGE', deployment_approved: true, pause_read_back: false, evidence_freeze: false, freeze_end_approved: false };
+  const bare = run(livePlan({ action: 'merge', revision: undefined, release_uat: undefined }, { downstream: coupled }));
+  assert.equal(bare.verdict, 'HOLD', JSON.stringify(bare));
+  assert.deepEqual(codes(bare), [RELEASE_CODES.missing]);
+  assert.ok(bare.reasons.some((reason) => /pause the trigger/.test(reason.detail)), 'the hold should offer the separate promote');
+  const paused = run(livePlan({ action: 'merge', revision: undefined, release_uat: undefined }, { downstream: { ...coupled, deployment_approved: false, pause_read_back: true } }));
+  assert.equal(paused.verdict, 'ALLOW', JSON.stringify(paused.reasons));
+  const tested = run(livePlan({ action: 'merge' }, { downstream: coupled }));
+  assert.equal(tested.verdict, 'ALLOW', JSON.stringify(tested.reasons));
+});
+
+test('release UAT: matching passed agent and owner UAT at the same revision allows', () => {
+  const result = run(livePlan());
+  assert.equal(result.verdict, 'ALLOW', JSON.stringify(result.reasons));
+  assert.ok(result.required_read_back.some((line) => line.includes(SOURCE) && line.includes(ARTEFACT) && /running/.test(line)),
+    JSON.stringify(result.required_read_back));
+  const temporary = run(livePlan({ release_uat: releaseUat({ test_app: testAppSummary({ temporary: true }) }) }));
+  assert.equal(temporary.verdict, 'ALLOW', JSON.stringify(temporary.reasons));
+  assert.ok(temporary.required_read_back.some((line) => line.includes('app-staging') && /gone/.test(line)), 'a temporary test app is removed with a read-back');
+});
+
+test('release UAT: changed source SHA or artefact after UAT holds', async (t) => {
+  const changes = [
+    ['live source SHA', { revision: { ...REVISION, source_sha: OTHER_SOURCE } }],
+    ['live artefact', { revision: { ...REVISION, artefact: OTHER_ARTEFACT } }],
+    ...['test_app', 'agent_uat', 'owner_uat'].flatMap((block) => [
+      [`${block} source SHA`, { source_sha: OTHER_SOURCE }],
+      [`${block} artefact`, { artefact: OTHER_ARTEFACT }]
+    ].map(([name, change]) => {
+      const uat = releaseUat();
+      uat[block] = { ...uat[block], revision: { ...REVISION, ...change } };
+      return [name, { release_uat: uat }];
+    }))
+  ];
+  for (const [name, operation] of changes) {
+    await t.test(name, () => {
+      const result = run(livePlan(operation));
+      assert.equal(result.verdict, 'HOLD', JSON.stringify(result));
+      assert.deepEqual(codes(result), [RELEASE_CODES.stale]);
+      assert.deepEqual(result.required_read_back, []);
+    });
+  }
+});
+
+test('release UAT: a rebuild from the same source SHA allows with a notice', () => {
+  const rebuild = { source_sha: SOURCE, artefact: null, rebuilds_from_source: true };
+  const result = run(livePlan({ revision: rebuild }));
+  assert.equal(result.verdict, 'ALLOW_WITH_NOTICE', JSON.stringify(result.reasons));
+  assert.ok(result.notices.some((notice) => /rebuil/.test(notice) && notice.includes(SOURCE)));
+  const otherSource = run(livePlan({ revision: { ...rebuild, source_sha: OTHER_SOURCE } }));
+  assert.deepEqual(codes(otherSource), [RELEASE_CODES.stale]);
+  const unnamed = run(livePlan({ revision: { source_sha: SOURCE, artefact: null } }));
+  assert.deepEqual(codes(unnamed), [REASONS.PLAN_INVALID]);
+});
+
+test('release UAT: the owner typed waiver allows with a notice; an incomplete one holds', async (t) => {
+  const waived = run(livePlan({ release_uat: undefined, uat_waiver: WAIVER }));
+  assert.equal(waived.verdict, 'ALLOW_WITH_NOTICE', JSON.stringify(waived.reasons));
+  assert.ok(waived.notices.some((notice) => /waiver/.test(notice) && notice.includes(WAIVER.reason)));
+  const rows = [
+    ...['granted_by', 'reason', 'reference', 'recorded_at'].map((key) => [`waiver missing ${key}`, withoutKey(WAIVER, key)]),
+    ['waiver granted by an agent', { ...WAIVER, granted_by: 'agent' }],
+    ['waiver with a blank reason', { ...WAIVER, reason: '  ' }],
+    ['waiver with an impossible date', { ...WAIVER, recorded_at: '2026-02-30' }]
+  ];
+  for (const [name, waiver] of rows) {
+    await t.test(name, () => {
+      assert.deepEqual(codes(run(livePlan({ release_uat: undefined, uat_waiver: waiver }))), [RELEASE_CODES.missing]);
+    });
+  }
+  await t.test('a waiver and a release UAT block together are refused', () => {
+    assert.deepEqual(codes(run(livePlan({ uat_waiver: WAIVER }))), [REASONS.PLAN_INVALID]);
+  });
+});
+
+test('release UAT: a missing or failed UAT part holds', async (t) => {
+  const uat = releaseUat();
+  const rows = [
+    ['no test app plan hash', withoutKey(uat, 'test_app_plan_sha256')],
+    ['test app plan hash not a SHA-256', { ...uat, test_app_plan_sha256: 'abc' }],
+    ['no test app', withoutKey(uat, 'test_app')],
+    ['no agent UAT', withoutKey(uat, 'agent_uat')],
+    ['no owner UAT', withoutKey(uat, 'owner_uat')],
+    ['agent UAT failed', { ...uat, agent_uat: { ...uat.agent_uat, result: 'failed' } }],
+    ['owner UAT failed', { ...uat, owner_uat: { ...uat.owner_uat, result: 'failed' } }],
+    ['owner UAT pending', { ...uat, owner_uat: { ...uat.owner_uat, result: 'pending' } }],
+    ['agent UAT with no checklist', { ...uat, agent_uat: withoutKey(uat.agent_uat, 'checklist') }],
+    ['owner UAT with no reference', { ...uat, owner_uat: withoutKey(uat.owner_uat, 'reference') }],
+    ['owner UAT with no date', { ...uat, owner_uat: withoutKey(uat.owner_uat, 'recorded_at') }],
+    ['owner UAT with no revision', { ...uat, owner_uat: withoutKey(uat.owner_uat, 'revision') }],
+    ['agent UAT revision not a SHA', { ...uat, agent_uat: { ...uat.agent_uat, revision: { source_sha: 'main', artefact: ARTEFACT } } }]
+  ];
+  for (const [name, release] of rows) {
+    await t.test(name, () => {
+      const result = run(livePlan({ release_uat: release }));
+      assert.equal(result.verdict, 'HOLD', JSON.stringify(result));
+      assert.deepEqual(codes(result), [RELEASE_CODES.missing]);
+    });
+  }
+  await t.test('release UAT with no live revision', () => {
+    assert.deepEqual(codes(run(livePlan({ revision: undefined }))), [RELEASE_CODES.missing]);
+  });
+});
+
+test('release UAT: a test app in production or equal to the live target holds', async (t) => {
+  const rows = [
+    ['test app in production', testAppSummary({ environment: 'production', provider_environment: 'production' })],
+    ['test app named staging but read back as production', testAppSummary({ provider_environment: 'production' })],
+    ['test app in an unnamed environment', testAppSummary({ environment: 'main', provider_environment: 'main' })],
+    ['test app is the live target', testAppSummary({ id: 'app' })]
+  ];
+  for (const [name, app] of rows) {
+    await t.test(name, () => {
+      const result = run(livePlan({ release_uat: releaseUat({ test_app: app }) }));
+      assert.equal(result.verdict, 'HOLD', JSON.stringify(result));
+      assert.deepEqual(codes(result), [RELEASE_CODES.missing]);
+    });
+  }
+});
+
+function testAppPlan(targetExtra = {}, environment = 'staging') {
+  return plan({
+    environment,
+    operation: { action: 'deploy', environment, targets: ['app'], revision: REVISION },
+    targets: [target('app', environment, environment, { test_app: true, access_limit: 'ip_allowlist', data_rule: 'schema_only', ...targetExtra })]
+  });
+}
+
+const LIVE_COPY = {
+  data_rule: 'live_copy', live_data_approval: 'owner chat, 25 Oct: live copy OK for this run', outbound_off: true,
+  temporary: true, temporary_name: true, cleanup_owner: 'controller', end_date: '2026-10-26', removal_read_back: 'provider'
+};
+
+test('test app guards: access limit, data rule and live data copies', async (t) => {
+  const allowed = [
+    ['standing staging test app with schema-only data', testAppPlan()],
+    ['live data copy with approval, outbound off and removal by the next day', testAppPlan(LIVE_COPY)],
+    ['live data copy ending late on the next day', testAppPlan({ ...LIVE_COPY, end_date: '2026-10-26T23:00:00Z' })],
+    ...['platform_auth', 'ip_allowlist', 'private_network'].map((limit) => [`access limit ${limit}`, testAppPlan({ access_limit: limit })]),
+    ...['synthetic', 'schema_only'].map((rule) => [`data rule ${rule}`, testAppPlan({ data_rule: rule })])
+  ];
+  for (const [name, value] of allowed) {
+    await t.test(name, () => {
+      const result = run(value);
+      assert.equal(result.verdict, 'ALLOW', JSON.stringify(result.reasons));
+    });
+  }
+  const held = [
+    ['no access limit', testAppPlan({ access_limit: undefined })],
+    ['public access', testAppPlan({ access_limit: 'public' })],
+    ['no data rule', testAppPlan({ data_rule: undefined })],
+    ['free-text data rule', testAppPlan({ data_rule: 'a copy of live' })],
+    ['live data copy with no owner OK', testAppPlan(withoutKey(LIVE_COPY, 'live_data_approval'))],
+    ['live data copy with outbound left on', testAppPlan({ ...LIVE_COPY, outbound_off: false })],
+    ['live data copy with outbound off written as "yes"', testAppPlan({ ...LIVE_COPY, outbound_off: 'yes' })],
+    ['live data copy kept as a standing app', testAppPlan({ ...LIVE_COPY, temporary: false })],
+    ['live data copy ending two days later', testAppPlan({ ...LIVE_COPY, end_date: '2026-10-27' })],
+    ['live data copy with no end date', testAppPlan(withoutKey(LIVE_COPY, 'end_date'))],
+    ['test app in production', testAppPlan({}, 'production')]
+  ];
+  for (const [name, value] of held) {
+    await t.test(name, () => {
+      const result = run(value);
+      assert.equal(result.verdict, 'HOLD', JSON.stringify(result));
+      assert.ok(codes(result).includes(RELEASE_CODES.unguarded), JSON.stringify(result.reasons));
+    });
+  }
+  await t.test('a temporary test app still needs every temporary rule', () => {
+    const result = run(testAppPlan({ temporary: true }, 'preview-42'));
+    assert.deepEqual(codes(result), [REASONS.TEMPORARY_RESOURCE_INCOMPLETE]);
+  });
+  await t.test('test_app must be true or false', () => {
+    assert.deepEqual(codes(run(testAppPlan({ test_app: 'yes' }))), [REASONS.PLAN_INVALID]);
+  });
+  await t.test('the live plan summary of the test app needs the same guards', () => {
+    for (const app of [testAppSummary({ access_limit: undefined }), testAppSummary({ data_rule: 'live_copy' })]) {
+      const result = run(livePlan({ release_uat: releaseUat({ test_app: app }) }));
+      assert.deepEqual(codes(result), [RELEASE_CODES.unguarded], JSON.stringify(result.reasons));
+    }
+  });
+});
+
+test('release UAT: closed values refuse look-alikes, hidden characters and other spellings', async (t) => {
+  const cp = (...points) => String.fromCodePoint(...points);
+  const spoofs = (word) => [
+    ...variants(word).filter((variant) => variant.text !== word).map((variant) => [variant.id, variant.text]),
+    ['zero-width space', `${word}${cp(0x200b)}`],
+    ['no-break space', `${word}${cp(0xa0)}`],
+    ['trailing space', `${word} `],
+    ['upper case', word.toUpperCase()],
+    ['Cyrillic look-alike', word.replace(/a|e|o|p/, (letter) => cp({ a: 0x430, e: 0x435, o: 0x43e, p: 0x440 }[letter]))]
+  ];
+  const places = [
+    ['owner UAT result', 'passed', (value) => livePlan({ release_uat: releaseUat({ owner_uat: { ...releaseUat().owner_uat, result: value } }) })],
+    ['agent UAT result', 'passed', (value) => livePlan({ release_uat: releaseUat({ agent_uat: { ...releaseUat().agent_uat, result: value } }) })],
+    ['waiver granted by', 'owner', (value) => livePlan({ release_uat: undefined, uat_waiver: { ...WAIVER, granted_by: value } })],
+    ['access limit', 'platform_auth', (value) => testAppPlan({ access_limit: value })],
+    ['data rule', 'synthetic', (value) => testAppPlan({ data_rule: value })],
+    ['production action', 'restart', (value) => livePlan({ action: value, revision: undefined, release_uat: undefined })]
+  ];
+  for (const [place, word, build] of places) {
+    assert.notEqual(run(build(word)).verdict, 'HOLD', `${place}: the real value ${word} should pass`);
+    for (const [name, value] of spoofs(word)) {
+      await t.test(`${place}: ${name}`, () => {
+        assert.equal(run(build(value)).verdict, 'HOLD');
+      });
+    }
+  }
+});
+
+test('release UAT: secrets in the release UAT block refuse without echo', async (t) => {
+  const places = [
+    ['owner UAT reference', (value) => releaseUat({ owner_uat: { ...releaseUat().owner_uat, reference: value } }), 'operation.release_uat.owner_uat.reference'],
+    ['agent UAT checklist', (value) => releaseUat({ agent_uat: { ...releaseUat().agent_uat, checklist: value } }), 'operation.release_uat.agent_uat.checklist'],
+    ['test app id', (value) => releaseUat({ test_app: testAppSummary({ id: value }) }), 'operation.release_uat.test_app.id']
+  ];
+  for (const [place, build, where] of places) {
+    for (const [name, value] of SECRET_SAMPLES) {
+      await t.test(`${place}: ${name}`, () => {
+        const input = livePlan({ release_uat: build(value) });
+        const result = run(input);
+        assert.deepEqual(result.reasons, [{ code: REASONS.SECRET_IN_PLAN, detail: `${where} looks like a secret value; plans carry key names and references only` }]);
+        const cli = spawnSync(process.execPath, [checkerPath, '--stdin', '--now', '2026-10-25'], { encoding: 'utf8', input: JSON.stringify(input) });
+        assert.equal(cli.status, 2, cli.stderr);
+        assert.equal(`${cli.stdout}${cli.stderr}`.includes(value), false, 'stdout and stderr must not echo the secret value');
+      });
+    }
+  }
+  await t.test('a password under a test app key', () => {
+    const result = run(livePlan({ release_uat: releaseUat({ test_app: testAppSummary({ admin_password: 'hunter2-value' }) }) }));
+    assert.deepEqual(codes(result), [REASONS.SECRET_IN_PLAN]);
+    assert.equal(JSON.stringify(result).includes('hunter2-value'), false);
+  });
+});
+
+// The closure matrix of the G0 plan (action x trigger x environment x UAT state). needsUat is the
+// spec: true where a new revision goes live on production.
+const UAT_STATES = {
+  absent: (operation) => ({ ...operation, release_uat: undefined }),
+  passed: (operation) => operation,
+  waiver: (operation) => ({ ...operation, release_uat: undefined, uat_waiver: WAIVER }),
+  stale_source: (operation) => ({ ...operation, release_uat: releaseUat({ owner_uat: { ...releaseUat().owner_uat, revision: { ...REVISION, source_sha: OTHER_SOURCE } } }) }),
+  stale_artefact: (operation) => ({ ...operation, release_uat: releaseUat({ agent_uat: { ...releaseUat().agent_uat, revision: { ...REVISION, artefact: OTHER_ARTEFACT } } }) }),
+  owner_failed: (operation) => ({ ...operation, release_uat: releaseUat({ owner_uat: { ...releaseUat().owner_uat, result: 'failed' } }) })
+};
+
+function uatExpected(state) {
+  return {
+    absent: { verdict: 'HOLD', codes: [RELEASE_CODES.missing] },
+    passed: { verdict: 'ALLOW', codes: [] },
+    waiver: { verdict: 'ALLOW_WITH_NOTICE', codes: [] },
+    stale_source: { verdict: 'HOLD', codes: [RELEASE_CODES.stale] },
+    stale_artefact: { verdict: 'HOLD', codes: [RELEASE_CODES.stale] },
+    owner_failed: { verdict: 'HOLD', codes: [RELEASE_CODES.missing] }
+  }[state];
+}
+
+const AUTO_DEPLOY = { trigger: 'AUTO_ON_MERGE', deployment_approved: true, pause_read_back: false, evidence_freeze: false, freeze_end_approved: false };
+const MATRIX_ACTIONS = [
+  ...SPEC_REVISION_ACTIONS.map((action) => ({ name: action, action, revision: REVISION, needsUat: true })),
+  { name: 'rollback to the last live revision', action: 'rollback', revision: { ...REVISION, last_live: true }, needsUat: false },
+  { name: 'rollback with no last-live revision', action: 'rollback', revision: REVISION, needsUat: true },
+  { name: 'rollback naming no revision', action: 'rollback', revision: undefined, needsUat: true },
+  ...['restart', 'pause_trigger', 'resume_trigger', 'env_change', 'create', 'bind', 'rename', 'delete', 'restore', 'resize', 'deactivate']
+    .map((action) => ({ name: action, action, revision: undefined, needsUat: false })),
+  { name: 'restart carrying a revision', action: 'restart', revision: REVISION, needsUat: true },
+  { name: 'deploy marked last live is still a deploy', action: 'deploy', revision: { ...REVISION, last_live: true }, needsUat: true },
+  ...['merge', 'push'].flatMap((action) => [
+    { name: `${action}, trigger NONE`, action, revision: undefined, downstream: { trigger: 'NONE' }, needsUat: false },
+    { name: `${action}, trigger MANUAL`, action, revision: undefined, downstream: { trigger: 'MANUAL' }, needsUat: false },
+    { name: `${action}, auto-deploy accepted`, action, revision: REVISION, downstream: AUTO_DEPLOY, needsUat: true },
+    { name: `${action}, auto-deploy accepted, no revision`, action, revision: undefined, downstream: AUTO_DEPLOY, needsUat: true },
+    { name: `${action}, trigger paused with read-back`, action, revision: undefined, downstream: { ...AUTO_DEPLOY, deployment_approved: false, pause_read_back: true }, needsUat: false },
+    { name: `${action}, auto-deploy not approved`, action, revision: undefined, downstream: { ...AUTO_DEPLOY, deployment_approved: false }, fixed: { verdict: 'HOLD', codes: [REASONS.DEFER_MERGE] } }
+  ]),
+  { name: 'restart with an auto-deploy coupled', action: 'restart', revision: REVISION, downstream: { ...AUTO_DEPLOY, trigger: 'AUTO_ON_BRANCH_UPDATE' }, needsUat: true },
+  { name: 'an unlisted action', action: 'frobnicate', revision: undefined, fixedProduction: { verdict: 'HOLD', codes: [REASONS.PLAN_INVALID] }, needsUat: false }
+];
+
+test('release UAT: closure matrix', async (t) => {
+  let rows = 0;
+  for (const environment of ['production', 'prod-eu', 'staging', 'alpha']) {
+    const production = isProductionName(environment);
+    for (const row of MATRIX_ACTIONS) {
+      for (const state of Object.keys(UAT_STATES)) {
+        rows += 1;
+        let expected;
+        if (row.fixed) expected = row.fixed;
+        else if (production && row.fixedProduction) expected = row.fixedProduction;
+        else if (!production || !row.needsUat) expected = { verdict: 'ALLOW', codes: [] };
+        else if (row.revision === undefined && state !== 'absent' && state !== 'waiver') expected = { verdict: 'HOLD', codes: [RELEASE_CODES.missing] };
+        else expected = uatExpected(state);
+        await t.test(`${environment} | ${row.name} | ${state}`, () => {
+          const operation = UAT_STATES[state]({
+            action: row.action, environment, targets: ['app'], rollback: { ...ROLLBACK, environment }, backup_evidence: BACKUP,
+            revision: row.revision, release_uat: releaseUat()
+          });
+          const result = run(plan({
+            environment, operation, authority: [allow('app', row.action, environment)], downstream: row.downstream || { trigger: 'NONE' }
+          }));
+          assert.equal(result.verdict, expected.verdict, JSON.stringify(result.reasons));
+          assert.deepEqual(codes(result), expected.codes);
+        });
+      }
+    }
+  }
+  assert.equal(rows, 4 * MATRIX_ACTIONS.length * Object.keys(UAT_STATES).length);
+});
+
+function isProductionName(environment) {
+  return ['production', 'prod-eu'].includes(environment);
+}
+
+test('release UAT: the checker action lists match the spec', () => {
+  const checker = require(checkerPath);
+  assert.deepEqual(checker.REVISION_ACTIONS, SPEC_REVISION_ACTIONS);
+  assert.deepEqual(checker.OTHER_PRODUCTION_ACTIONS, SPEC_OTHER_PRODUCTION_ACTIONS);
+});
+
+test('release UAT: example test-app and live plans allow, and the live plan cites the test-app plan hash', () => {
+  const read = (name) => JSON.parse(fs.readFileSync(path.join(skillRoot, 'templates', name), 'utf8'));
+  const testApp = read('test-app-plan.example.json');
+  const live = read('live-deploy-plan.example.json');
+  for (const [name, value] of [['test app', testApp], ['live', live]]) {
+    const result = checkPlan(value, { now: NOW });
+    assert.equal(result.verdict, 'ALLOW', `${name}: ${JSON.stringify(result.reasons)}`);
+  }
+  assert.equal(live.operation.release_uat.test_app_plan_sha256, planHash(testApp));
+  assert.deepEqual(live.operation.release_uat.test_app.revision, testApp.operation.revision);
+  assert.equal(live.operation.release_uat.test_app.id, testApp.operation.targets[0]);
 });

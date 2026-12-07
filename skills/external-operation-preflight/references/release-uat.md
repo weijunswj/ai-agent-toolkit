@@ -1,0 +1,60 @@
+# Release UAT
+
+A new revision reaches production only after it ran on a test app and passed agent UAT, then owner UAT, at that exact revision. This holds on every platform and from every coding app: the rule is this page plus the offline checker. It exists so a missed bug is caught on a test app, not by real users after a live deploy.
+
+## The flow
+
+1. **Build once.** Note the source commit SHA and the built artefact (image digest, build number, package version, export hash).
+2. **Plan the test app** as its own operation plan in its own environment (staging, test or preview): the target carries `test_app: true`, `access_limit`, `data_rule` and `operation.revision`. Run the checker; ask the owner on ALLOW, as for any live change.
+3. **Put that revision on the test app** and read its running revision back from the provider.
+4. **Run the automated end-to-end tests** on the test app at that revision.
+5. **Agent UAT:** walk every line of the repository's release UAT checklist on the test app. Fix and start again from step 1 on any failure.
+6. **Owner UAT:** read the test app's address back from the provider and send the owner one message: the address, only the lines that need a human eye, and anything the agent could not run. The owner replies pass or fail.
+7. **Plan the live change** with `operation.revision` equal to the tested one and `operation.release_uat` (below), citing the test-app plan's `plan_sha256`. Run the checker; the owner approves that hash.
+8. **Go live,** read the running revision back from the provider, and do every `required_read_back` item.
+9. **Remove a temporary test app** after the owner's result, and read its absence back from the provider. A test app that later sessions depend on follows [the recovery identity rules](recovery-identity.md).
+
+## What a test app is
+
+A running copy of the app outside production, reachable only by the owner and agents, running the exact revision that will go live, with synthetic or schema-only data by default. Common shapes, as examples only (check the platform's own docs before relying on one):
+
+| Platform kind | Test app | Same revision on live |
+|---|---|---|
+| Self-hosted platform | A second app in a staging environment, or a preview deployment | The same image digest, or the same source commit rebuilt |
+| Hosted platform with previews | A preview or staging deployment | Promote the tested deployment |
+| Containers on a server | A second compose project with its own name, host and keys | The same image digest |
+| Cloud functions or services | A separate stage, slot or zero-traffic revision | The same artefact or revision id |
+| Store apps | The store's test channel | Promote the same build number |
+| Packages and plugins | A pre-release channel, installed in a scratch profile | The same published artefact |
+| Workflow automation | A staging instance, or an inactive copy | The same workflow export hash |
+
+## Access and data
+
+- **Access:** `access_limit` is `platform_auth` (the platform's sign-in), `ip_allowlist` or `private_network`. Nobody else opens a test app.
+- **Data:** `data_rule` is `synthetic` or `schema_only` by default. `live_copy` needs `live_data_approval` (where the owner gave this run's OK), `outbound_off: true` (no mail, messages, payments or webhooks leave it), `temporary: true` with every temporary rule, and an `end_date` no later than the next day.
+- **The address** goes to the owner directly, never in a public page or plan field when the app holds live data. No address with a password or token in it goes anywhere in a plan.
+
+## Which actions need it
+
+- **A new revision** on production needs release UAT: `deploy`, `promote`, `release`, `publish`, `activate`, `upgrade`, `migrate`; a merge or push whose automatic deployment is accepted; a `rollback` not marked as the last live revision; and any action that carries `operation.revision`.
+- **No UAT:** `rollback` to the last live revision (`operation.revision.last_live: true`), `restart`, `pause_trigger`, `resume_trigger`, a `merge` or `push` that deploys nothing or whose trigger is paused with a read-back, `create`, `bind`, `rename`, `delete`, `restore`, `resize`, `env_change` and `deactivate`.
+- **Anything else** on production holds as `PLAN_INVALID`: the list is closed so a new verb cannot slip past.
+- **Merges that auto-deploy:** by default, pause the trigger for the merge and put live the tested artefact as its own promote plan, so merges never wait for UAT. Accepting the coupled deployment instead needs `release_uat` like any deploy.
+
+## The plan fields
+
+- **`operation.revision`:** `source_sha` (the full commit SHA) and `artefact` (`<kind>:<id>`, such as `image:sha256:<digest>`). When the platform rebuilds from source instead of promoting one build, set `artefact: null` and `rebuilds_from_source: true`; the source commit is then the binding and the plan carries a notice that live is a rebuild.
+- **`operation.release_uat`:** `test_app_plan_sha256`; `test_app` with `id`, `environment`, `provider_environment`, `revision`, `access_limit`, `data_rule` and `temporary`; `agent_uat` with `result: passed`, `revision` and `checklist` (its path); `owner_uat` with `result: passed`, `revision`, `reference` (where the owner said pass) and `recorded_at`. Every revision must equal `operation.revision`, or the plan holds as `RELEASE_UAT_STALE` until UAT runs again.
+- **`operation.uat_waiver`:** for an emergency, only the owner skips the test app, by typing it: `granted_by: owner`, `reason`, `reference` and `recorded_at`. The plan shows it as a notice. A rollback to the last live revision needs no waiver.
+- The [live deploy example](../templates/live-deploy-plan.example.json) cites the hash of the [test-app example](../templates/test-app-plan.example.json).
+
+## What the checker cannot prove
+
+It checks what the plan says. The owner's pass is quoted with its time and place, and the owner still approves the live plan hash, so a false claim needs the owner to approve it. The hold stops an agent that skips the step.
+
+## Other live-change rules
+
+- **Pausing a trigger** is its own live change, with before and after read-back.
+- **Host resizes** read capacity before and after; new headroom stays unassigned.
+- **SSH:** for work inside a host, `ssh` with the owner's own keys comes first; an app-connected remote session only when SSH cannot do the job, recording the route it uses. No SSH broker.
+- **Backups and restores** follow [the backup and recovery contract](backup-and-recovery.md).
