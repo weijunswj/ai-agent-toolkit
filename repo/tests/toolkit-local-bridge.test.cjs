@@ -2722,6 +2722,10 @@ test('SessionStart notice: broken markers keep the checks part, and ERROR names 
   writeFile(path.join(root, 'AGENTS.md'), '<!-- AI-AGENT-TOOLKIT:repo/contracts/agent-rules/toolkit-governed-rules.md:BEGIN TOOLKIT-GOVERNED-RULES v2 toolkit=3.4.0 sha256=000000000000 -->\n# broken\n');
   const withChecks = preflight({ governanceStateAt: () => ({ state: 'ENABLED', reason: null, minToolkit: null }) });
   assert.equal(withChecks, `Toolkit note: ${broken} Also, this repository's Toolkit checks (.github/scripts/plain-text-check.cjs) are missing or differ from the running Toolkit 3.0.0; next step: refresh them with repository-agent-rules before this task ends. No files were changed.`);
+  // With a newer Toolkit on record the broken markers still keep their own part, and the checks part
+  // says to refresh Toolkit, not that the repository's rules come from it.
+  const newer = preflight({ governanceStateAt: () => ({ state: 'ENABLED', reason: null, minToolkit: null }), state: { bridge_versions_by_source: { 'codex-plugin': '99.0.0' } } });
+  assert.equal(newer, `Toolkit note: ${broken} Also, this repository's Toolkit checks (.github/scripts/plain-text-check.cjs) are missing or may come from a newer Toolkit (99.0.0) than the running copy (3.0.0); next step: refresh Toolkit (setup toolkit) before this task ends. No files were changed.`);
 
   writeFile(path.join(root, 'AGENTS.md'), `${managedAgentsTemplate()}\n# Own rules\n`);
   const tooOld = preflight({ governanceStateAt: () => ({ state: 'ERROR', reason: 'toolkit-too-old', minToolkit: '99.0.0' }) });

@@ -91,7 +91,7 @@ function launchCheck(toolInput, { registry, callerEffort = null } = {}) {
   if (!prompt.trim()) return { gate: null };
   const fork = call.context === 'fork';
   const background = !fork && typeof call.background === 'string' ? call.background : '';
-  const brief = route.parseBrief(background ? `${background}\n\n${prompt}` : prompt);
+  const brief = route.parseBrief(background ? `${background}\n\n${prompt}` : prompt, { opening: false });
   const titled = TITLE_GATE.exec(typeof call.title === 'string' ? call.title : '');
   if (brief.gate === 'none') return { gate: null };
   registry = registry || route.loadRegistry();

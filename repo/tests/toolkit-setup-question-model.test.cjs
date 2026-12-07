@@ -842,8 +842,10 @@ test('Claude Code settings show one row per setting, each recommending on its ow
   assert.match(fresh[2].whatThisControls, /Turn on and Turn off each write this one value; the other settings are not touched\.$/);
   // Row 3.5 names the exact key Claude Code reads (its memory doc): the value, its path in settings.json,
   // and both plugin ids (#835 DONE WHEN, "the 3.5 wording names the verified key").
-  assert.match(fresh[3].whatThisControls, /"instructionFiles": "claude-md-and-agents-md" at pluginConfigs > cc-plugin-agents-md@builtin or agents-md@builtin > options in settings\.json/);
+  assert.match(fresh[3].whatThisControls, /^One value in your Claude Code user settings \(settings\.json in your Claude Code config folder\): "instructionFiles": "claude-md-and-agents-md" at pluginConfigs > cc-plugin-agents-md@builtin or agents-md@builtin > options, so /);
   assert.doesNotMatch(fresh[3].whatThisControls, /\(in pluginConfigs\)/);
+  // It names settings.json once (PR 1584 G2 L4).
+  assert.equal(fresh[3].whatThisControls.split('settings.json').length - 1, 1);
   // The on-by-default row hides Turn on; rows not set yet keep both, since Turn off records your off.
   assert.deepEqual(fresh.map((row) => row.choices.map((choice) => choice.value)), [['keep', 'enable', 'disable'], ['keep', 'enable', 'disable'], ['keep', 'disable'], ['keep', 'enable', 'disable']]);
 

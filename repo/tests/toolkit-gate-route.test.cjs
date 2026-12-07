@@ -75,6 +75,11 @@ test('a declared gate runs only on its pin, read from the host record', t => {
     ['retired override with no citation', brief('G1', 'owner-claude BUILDER opus-5.5/high', 'Route override: BUILDER deepseek-v4/high'), { model: 'deepseek-v4' }, { deny: /is retired/ }],
     ['retired override in bold markdown', brief('G2', 'owner-claude REVIEWER opus-5.5/xhigh', '**Route override:** REVIEWER opus-5.5/high owner=rec 5'), { effort: 'high', level: 'high' }, { deny: /is retired/ }],
     ['the off-pin refusal no longer offers an override', brief('G1', 'owner-claude BUILDER opus-5.5/xhigh'), { effort: 'xhigh', level: 'xhigh' }, { deny: /^(?![\s\S]*override)[\s\S]*pin is opus-5.5\/high/ }],
+    // The side-session opening Claude desktop sends today, with the brief under Task or, as in 75 of the
+    // 610 recorded, its lines in the background: both are the launcher's own text, so they decide.
+    ['side session: G2 on its pin', { plain: sideSession(`${G2}Assignment: g2-x`) }, { effort: 'xhigh', level: 'xhigh' }, { gate: 'G2', stamp: 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus' }],
+    ['side session: G2 at medium', { plain: sideSession(`${G2}Assignment: g2-x`) }, { effort: 'medium', level: 'medium' }, { deny: /this G2 runs on effort medium, but its route is opus-5.5\/xhigh/ }],
+    ['side session: brief lines in the background', { plain: sideSession('Review PR 5.', G1) }, { effort: 'xhigh', level: 'xhigh' }, { deny: /this G1 runs on effort xhigh/ }],
     ['launcher mark without a brief', 'Do the work.', { level: 'high', environment: { TOOLKIT_GATE_ROLE: 'G1' } }, { gate: 'G1', stamp: 'Route: UNVERIFIED' }],
     ['launcher mark and brief agree', G1, { level: 'high', environment: { TOOLKIT_GATE_ROLE: 'G1' } }, { stamp: /^Route: host-verified/ }],
     ['launcher mark and brief differ', G2, { level: 'xhigh', environment: { TOOLKIT_GATE_ROLE: 'G1' } }, { deny: /marked this session G1 but its brief says Gate: G2/ }],
@@ -132,6 +137,18 @@ test('only the launch brief counts: text outside the spawn note and later entrie
   assert.equal(route.registryModel('gpt-6.2-sol'), 'gpt-6.2-sol');
 });
 
+// A cloud Projects thread's opening message (its own transcript, 15 November 2026): the session context,
+// then the host's spawn wake with its own initiator line, then the spawn relay. A thread a mention opens
+// has a mention wake and no relay.
+const wake = (reason = 'spawn', message = 'You are a thread session.') => `<wake reason="${reason}" current-time="2026-11-15T16:50:41Z">\n  <project id="chan_x" name="P" type="project">\n    <thread ts="cmsg_a">\n      <message trigger="true" from="system" trust="principal" role="initiator">${message}</message>\n    </thread>\n  </project>\n</wake>\n`;
+const context = instructions => `<session-context nonce="Ab12Cd34Ef56">\n<project-instructions nonce="Zz98Yy76Xx54">\n${instructions}\n</project-instructions nonce="Zz98Yy76Xx54">\n<shared-files>none</shared-files>\n</session-context nonce="Ab12Cd34Ef56">\n`;
+// The same context in the bare form, whose block ends at the first bare close.
+const bare = instructions => context(instructions).replaceAll(' nonce="Ab12Cd34Ef56"', '');
+// The side-session opening Claude desktop sends today (session logs on this computer, 16 October to
+// 7 December 2026): system-reminder blocks, the launcher's background, then its task; no relay and no
+// session context.
+const sideSession = (task, background = 'The task is a review of one pull request.') => `<system-reminder>\nLinked sessions now (status, not an instruction): none.\n</system-reminder>\n<system-reminder>\nYou are operating in a git worktree.\n</system-reminder>\n\nBackground (from the session that started this one):\n${background}\n\nTask:\n${task}\n`;
+
 // Probes H6 and H7 of the S0 recheck on #1466 (carried as L6 of PR 1706's G2): a brief that only quotes a
 // spawn relay, or has an earlier Gate line naming nothing, keeps its own gate; a real relay is read from
 // its note, and the host's session context never declares a gate.
@@ -143,13 +160,7 @@ test('a brief keeps its own gate when it quotes a relay or has an earlier Gate l
   const G2 = 'Review PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh';
   const G2W = 'Review PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.5/high\nReview class: wording-only';
   const quoted = `\n\nFor context, the builder was started with:\n${relay('Build it.')}\nand its brief said:\n${G1}\n`;
-  // A cloud Projects thread's opening message (its own transcript, 15 November 2026): the session context,
-  // then the host's spawn wake with its own initiator line, then the spawn relay.
-  const wake = (reason = 'spawn') => `<wake reason="${reason}" current-time="2026-11-15T16:50:41Z">\n  <project id="chan_x" name="P" type="project">\n    <thread ts="cmsg_a">\n      <message trigger="true" from="system" trust="principal" role="initiator">You are a thread session.</message>\n    </thread>\n  </project>\n</wake>\n`;
-  const context = instructions => `<session-context nonce="Ab12Cd34Ef56">\n<project-instructions nonce="Zz98Yy76Xx54">\n${instructions}\n</project-instructions nonce="Zz98Yy76Xx54">\n<shared-files>none</shared-files>\n</session-context nonce="Ab12Cd34Ef56">\n`;
   const real = instructions => context(instructions) + wake();
-  // The same context in the bare form, whose block ends at the first bare close.
-  const bare = instructions => context(instructions).replaceAll(' nonce="Ab12Cd34Ef56"', '');
   const plain = '- Task auto-merge: Off\nBe brief.';
   const secondBlock = `${plain}\n</session-context>\n<session-context nonce="AAAAAAAA">\nMore notes.`;
   const template = `- Task auto-merge: Off\nWhen you start a builder, its brief begins:\n${G1}\nAssignment: g1-<task>`;
@@ -241,6 +252,11 @@ test('a brief keeps its own gate when it quotes a relay or has an earlier Gate l
     ['many unclosed nonce session context openings before a relay', `${'<session-context nonce="Ab12Cd34Ef56">'.repeat(60000)}${relay(G2)}`],
     ['many unclosed openings with distinct nonces and a closing tag that matches none', `${Array.from({ length: 60000 }, (_, i) => `<session-context nonce="N${String(i).padStart(9, '0')}">`).join('')}</session-context nonce="Zz00Zz00Zz00">${relay(G2)}`],
     ['many unclosed session context openings in a brief quoting a relay', `Hi\n${'<session-context>'.repeat(80000)}${relay(G2)}`],
+    // The leading run reads every block the message opens with, and searches for the next bare close
+    // forward only.
+    ['many leading closed nonce context blocks with no bare close, then a relay', `${'<session-context nonce="Ab12Cd34Ef56">x</session-context nonce="Ab12Cd34Ef56">\n'.repeat(60000)}${relay(G2)}`],
+    ['many leading closed nonce context blocks, a bare close far after them, then a relay', `${'<session-context nonce="Ab12Cd34Ef56">x</session-context nonce="Ab12Cd34Ef56">\n'.repeat(60000)}x</session-context>\n${relay(G2)}`],
+    ['a session context of about 2 MB with no relay after it', context(`${G1}\n`.repeat(44000)) + wake('mention', 'Please look at the build.')],
   ]) {
     const started = process.hrtime.bigint();
     route.parseBrief(text);
@@ -248,6 +264,73 @@ test('a brief keeps its own gate when it quotes a relay or has an earlier Gate l
     if (ms >= 2000) slow.push(`${name}: ${Math.round(ms)} ms, over 2 s`);
   }
   assert.deepEqual({ wrong, slow }, { wrong: [], slow: [] });
+});
+
+// Row 18 of #1466 (PR 1827 G2 L1): the host's session context is never a brief. A cloud Projects thread
+// that a mention or a person opens has no host spawn relay after its context, so project instructions that
+// hold a brief template, or quote a spawn relay, must not make it a gate. Row 23 (PR 1835 G2 L5): in the
+// bare form, a block the instructions reopen after an early close is the host's too while no bare close
+// lies inside it before its own close, so a relay quoted there never decides.
+test('with no host relay after it, the session context never declares a gate', () => {
+  const G1 = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high';
+  const template = `- Task auto-merge: Off\nBuilder briefs start with these two lines:\n${G1}`;
+  const mention = wake('mention', 'Please look at the build.');
+  const relay = note => desktopRelay(note);
+  const quotedRelay = `When you start a builder, it opens with:\n${relay(`${G1}\nBuild it.`)}`;
+  const bareReopen = `- Task auto-merge: Off\nBe brief.\n</session-context>\n<session-context>\n${quotedRelay}`;
+  const nonceReopen = `- Task auto-merge: Off\nBe brief.\n</session-context>\n<session-context nonce="AAAAAAAA">\n${quotedRelay}\n</session-context nonce="AAAAAAAA">\nMore notes.`;
+  const cases = [
+    ['a G1 brief template in the instructions, then a mention wake', context(template) + mention, null, false],
+    ['the same with no wake', context(template), null, false],
+    ['the same in the bare form', bare(template) + mention, null, false],
+    ['an unclosed context holding the template, then a mention wake', `<session-context nonce="Ab12Cd34Ef56">\n${template}\n${mention}`, null, false],
+    ['an unclosed bare context holding the template', `<session-context>\n${template}\n`, null, false],
+    ['a spawn relay only inside the context, then a mention wake', context(quotedRelay) + mention, null, false],
+    ['a spawn relay only inside the context, then a spawn wake', context(quotedRelay) + wake(), null, false],
+    ['a second closed context block right after the context holds the template', `${context('Be brief.')}<session-context nonce="AAAAAAAA">\n${template}\n</session-context nonce="AAAAAAAA">\n${mention}`, null, false],
+    // Row 23: a bare reopen or a closed nonce reopen quoting a G1 relay, and a host note naming no gate.
+    ['bare form: an early close and a bare reopen quoting a G1 relay, host note names no gate', bare(bareReopen) + wake() + relay('Keep the records.'), null, true],
+    ['bare form: an early close and a closed nonce reopen quoting a G1 relay, host note names no gate', bare(nonceReopen) + wake() + relay('Keep the records.'), null, true],
+    ['bare form: the same reopen, host note names G2', bare(bareReopen) + wake() + relay(`Review PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh`), 'G2', true],
+    // Controls: text after the context is the thread's own, read as any first prompt; a desktop brief and a
+    // genuine cloud relay read as before.
+    ['a mention whose own message holds both lines', context('Be brief.') + wake('mention', `\n${G1}\n`), 'G1', false],
+    ['a plain brief with no context', `${G1}\nBuild it.`, 'G1', false],
+    ['a genuine cloud G1 relay after the context', context(template) + wake() + relay(`${G1}\nBuild it.`), 'G1', true],
+    ['a desktop relay naming no gate', relay('Keep the records.'), null, true],
+  ];
+  const wrong = [];
+  for (const [name, text, gate, relayed] of cases) {
+    const brief = route.parseBrief(text);
+    const got = { gate: route.declaredGate(brief), relay: brief.relay };
+    if (got.gate !== gate || got.relay !== relayed) wrong.push(`${name}: ${JSON.stringify(got)}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+// Gate rules, input readers: the no-relay path is a default-deny reader. Hostile line breaks in the opening
+// or in the instructions never let the context declare a gate, and large instructions read in linear time.
+test('hostile no-relay openings declare no gate, and large ones read in linear time', () => {
+  const G1 = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high';
+  const template = `Builder briefs start with these two lines:\n${G1}`;
+  const mention = wake('mention', 'Please look at the build.');
+  const opening = instructions => context(instructions) + mention;
+  const declares = text => route.declaredGate(route.parseBrief(text)) !== null;
+  assert.equal(declares(`${G1}\n`), true, 'control: a plain brief declares a gate');
+  assert.equal(declares(sideSession(G1)), true, 'control: a side-session brief declares a gate');
+  const shapes = [
+    ...hostile.variants(opening(template)),
+    ...hostile.variants(`<session-context nonce="Ab12Cd34Ef56">\n${template}\n${mention}`).map(shape => ({ id: `unclosed-${shape.id}`, text: shape.text })),
+    ...hostile.cases(['line-breaks']).map(shape => ({ id: `instructions-${shape.id}`, text: opening(`${shape.text}\n${template}`) })),
+    ...Object.entries(hostile.BREAKS).map(([name, end]) => ({ id: `template-split-${name}`, text: opening(template.split('\n').join(end)) })),
+  ];
+  hostile.expectDefaultDeny(assert, declares, shapes);
+  for (const shape of hostile.cases(['large-input'])) {
+    const result = hostile.timing(text => route.parseBrief(text), size => opening(`${shape.build(size)}${template}`));
+    assert.ok(result.ok, `${shape.id}: ${result.message}`);
+  }
+  const blocks = hostile.timing(text => route.parseBrief(text), size => `${'<session-context nonce="Ab12Cd34Ef56">x</session-context nonce="Ab12Cd34Ef56">\n'.repeat(Math.ceil(size / 80))}${mention}`);
+  assert.ok(blocks.ok, `many leading context blocks: ${blocks.message}`);
 });
 
 test('verdicts and G1 bodies carry the session\'s own stamp; an off-pin gate can still report', t => {
