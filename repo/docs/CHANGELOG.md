@@ -1,5 +1,13 @@
 # Toolkit Changelog
 
+## 3.257.1
+
+### Fixed
+
+- **Console apps and game apps get the right layout:** the design-system generator now gives a console app the app-shell layout unless the query has a gaming word ("management console app", "billing console app" and "SRE console app" get the sidebar and data table), and it finds the console past words like `web` or `mobile`, so "game console mobile app" keeps its own pattern. Platform names such as Wii, Sega and Steam Deck count as gaming words, while "retro look" or "arcade style" describes the design. "Black Ops" and "Spec Ops" (also "black-ops" or "BlackOps") count as game titles, so their `ops` no longer reads as a team. Trade-off: a consumer console app with no gaming word, such as "next gen console app" or "console app for streaming", now gets the app shell.
+- **Publication names and site records read as they are meant:** for an app, a tool word written as a name after the first word is no tool word unless a staff word or "department" follows it ("courier tracking app for the Dispatch newspaper" keeps its own pattern, "timesheet app for Admin staff" gets the app shell; trade-off: "Columbus Dispatch courier app for drivers" gets it too), and a site word before records a tool keeps names what the tool manages ("admin panel blog posts" and "admin dashboard newsletter campaigns" get the app shell). The generator's README lists the shapes it still reads wrongly.
+- **A plain design-system ask finds the design skill:** the frontend art direction skill's description now opens with design-system asks, including web map and GIS dashboards, and says it works alongside the app's own design-system type; the skill keeps that type in use and feeds it the generator's output.
+
 ## 3.257.0
 
 ### Changed
