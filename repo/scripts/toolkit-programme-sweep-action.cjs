@@ -17,7 +17,8 @@
 // read something, `follow_up_at` (milliseconds) tells the workflow's follow-up job when to start the
 // next run: once GitHub's hourly App limit has reset (also after a pass that found the limit already
 // at the margin and read nothing), or at once after the pass's time limit. On a private repository
-// (REPOSITORY_PRIVATE) a pass stopped mid-way at the App limit gets no waiting runner, since that
+// (REPOSITORY_PRIVATE; a nightly run, whose payload names no repository, counts as private unless it
+// says false) a pass stopped mid-way at the App limit gets no waiting runner, since that
 // costs paid minutes and the hourly gate resumes it from its board note; a PAUSED pass keeps its one. `at_limit` tells the footer step to skip a run at the App limit.
 //
 // The pass first runs the holder orders the controller queued in the evidence store (the reconciler's
@@ -453,8 +454,11 @@ class ProgrammeSweepAction {
     // On a private repository a waiting follow-up holds a paid runner for up to an hour. A pass that
     // read something and stopped at the App limit leaves a board note the hourly gate resumes once the
     // limit resets, so it needs no runner. A PAUSED pass read nothing and leaves no note, so its
-    // follow-up stays (at most once an hour), or its changes would wait for the six-hour refresh.
-    if (at > now && env.REPOSITORY_PRIVATE === 'true' && !wroteNothing(result.report)) { this.notice(NOTICES.private_wait); return 0; }
+    // follow-up stays (at most once an hour), or its changes would wait for the six-hour refresh. A
+    // nightly run's payload names no repository, so its visibility is unknown: it is taken as private
+    // unless REPOSITORY_PRIVATE says otherwise.
+    const privateRepo = env.REPOSITORY_PRIVATE === 'true' || (env.GITHUB_EVENT_NAME === 'schedule' && env.REPOSITORY_PRIVATE !== 'false');
+    if (at > now && privateRepo && !wroteNothing(result.report)) { this.notice(NOTICES.private_wait); return 0; }
     if (at) try { this.output('follow_up_at', String(at)); } catch { /* no follow-up; the hourly start resumes */ }
     return 0;
   }

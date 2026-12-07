@@ -26,6 +26,8 @@ const ATTENTION_LINE = /^\*\*.*\*\* · (Holds: \d+ · Full list: `programme\.cjs
 const GENERATED_LINE = /^_Generated from the programme state \(revision \d+\)\./;
 // The order of the graph's bands (graphOrder): the NOW bands, the queue, then finished rows.
 const BAND_ORDER = Object.freeze([...state.NOW_BANDS, 'QUEUED', 'COMPLETED', 'RETIRED']);
+// The answers GitHub gives an edit it refuses under its content and secondary rate limits.
+const REFUSED_EDIT = new Set([403, 429]);
 const sameText = (a, b) => String(a ?? '').replace(/\r\n/g, '\n') === String(b ?? '').replace(/\r\n/g, '\n');
 
 // A `YYYY-MM-DD HH:MM` Singapore time from a graph row, in milliseconds, or null.
@@ -247,11 +249,24 @@ class RowPainter {
       catch (error) { if (error.code === 'STALE_WRITER') throw error; return { entry, page, plan: { decision: 'skip', detail: `${error.code || 'error'}: the next pass draws it`, mark: true } }; }
     });
     const written = [];
+    // The parent's fence, read again just before the first edit: a takeover since the command's own
+    // write leaves the pages to the new holder.
+    let fenced = null;
+    // GitHub refused an edit (403 or 429, a content or secondary rate limit): the command sends no more
+    // edits and leaves the pages marked for the next pass, rather than retrying into the limit.
+    let refused = null;
+    const send = (number, body) => {
+      const status = this.mutator.writeBody(number, body)?.status;
+      if (REFUSED_EDIT.has(status)) refused = `GitHub refused the edit (${status}); the next pass draws the page`;
+      return !refused;
+    };
     for (const result of results) {
       const { plan, page } = result;
       if (plan.decision !== 'write') { result.outcome = { outcome: 'SKIPPED', detail: plan.detail }; continue; }
       if (sameText(plan.next, page.body)) { result.outcome = { outcome: 'UNCHANGED' }; continue; }
-      this.mutator.writeBody(result.entry.number, plan.next);
+      if (fenced === null) fenced = state.isHolder(this.store.read('parent', parentDoc.parent_issue).doc, this.writer);
+      if (!fenced) { result.outcome = { outcome: 'NOT_DRAWN', detail: 'the parent changed holder after the write; the next pass draws the pages' }; continue; }
+      if (refused || !send(result.entry.number, plan.next)) { result.outcome = { outcome: 'NOT_DONE', detail: refused }; plan.mark = true; continue; }
       written.push(result);
     }
     if (written.length) {
@@ -264,8 +279,8 @@ class RowPainter {
         try { retry = page ? result.entry.plan(page) : { decision: 'skip', detail: 'the page could not be read back', mark: true }; }
         catch (error) { if (error.code === 'STALE_WRITER') throw error; retry = { decision: 'skip', detail: error.code || 'error', mark: true }; }
         if (retry.decision === 'write' && sameText(retry.next, page.body)) { result.outcome = { outcome: 'DONE', detail: 'drawn by another writer' }; continue; }
+        if (retry.decision === 'write' && (refused || !send(result.entry.number, retry.next))) retry = { ...retry, decision: 'skip', detail: refused };
         if (retry.decision === 'write') {
-          this.mutator.writeBody(result.entry.number, retry.next);
           const again = this.readPages([result.entry.number]).get(result.entry.number) || null;
           if (again && sameText(again.body, retry.next)) { result.outcome = { outcome: 'DONE', detail: 'drawn again after another writer changed the page' }; continue; }
           result.plan = { ...retry, mark: true };

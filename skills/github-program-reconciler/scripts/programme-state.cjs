@@ -10445,6 +10445,8 @@ class Reconciler {
           outcome = 'UNKNOWN'; detail = error.message;
         }
         settled.set(intents[index].intent_id, outcome);
+        // Nothing was written: the caller draws the page once more (the programme page's catch-up).
+        if (outcome === 'AGAIN') continue;
         if (outcome === 'UNKNOWN') hold(effect, 'EFFECT_UNKNOWN', detail || 'the readback did not settle the outcome');
         else if (outcome === 'NOT_DONE') hold(effect, code || 'EFFECT_NOT_DONE', detail || 'GitHub did not make the change');
         record(effect, outcome, detail);
@@ -10731,24 +10733,48 @@ class Reconciler {
       } });
     };
     // Draw on write: a page that shows a newer store revision than this pass's snapshot was drawn by
-    // a later controller write (programme-row-paint.cjs), so it is skipped and the next pass draws
-    // it (pageWriteDecision). Only where the store itself holds nothing as new as the page (a
-    // restored store) is the page drawn: the store is the truth. Returns why it is skipped, or null.
-    const aheadOf = (number, body) => {
-      const shown = shownRevisions(body);
-      const snapshot = { parent: number === parentNumber ? parentDoc.revision : null, children: new Map([...(docs || [])].map(([issue, doc]) => [issue, doc.revision])) };
-      const ahead = pageAhead(shown, snapshot);
-      if (!ahead) return null;
-      const fresh = { parent: snapshot.parent === null ? null : this.store.read('parent', parentNumber).doc?.revision ?? null, children: new Map() };
+    // a later controller write (programme-row-paint.cjs), so a task page is skipped and the next pass
+    // draws it (pageWriteDecision); the programme page is first caught up (catchUp below). Only where
+    // the store itself holds nothing as new as the page (a restored store) is the page drawn: the
+    // store is the truth. aheadOf returns why a page is skipped, or null.
+    const snapshotOf = number => ({ parent: number === parentNumber ? parentDoc.revision : null, children: new Map([...(docs || [])].map(([issue, doc]) => [issue, doc.revision])) });
+    // The stored documents behind what a page shows: the parent (for the programme page) and each
+    // task the page shows that this pass read.
+    const storedFor = (shown, snapshot) => {
+      const parent = snapshot.parent === null ? null : this.store.read('parent', parentNumber).doc;
+      const children = new Map();
       for (const issue of new Set([shown.task?.issue, ...(shown.parent?.children?.keys() || [])].filter(issue => snapshot.children.has(issue)))) {
         const doc = this.store.read('child', issue).doc;
-        if (doc) fresh.children.set(issue, doc.revision);
+        if (doc) children.set(issue, doc);
       }
-      const caughtUp = !pageAhead(shown, fresh);
+      return { parent, children, revisions: { parent: snapshot.parent === null ? null : parent?.revision ?? null, children: new Map([...children].map(([issue, doc]) => [issue, doc.revision])) } };
+    };
+    const aheadOf = (number, body) => {
+      const shown = shownRevisions(body);
+      const snapshot = snapshotOf(number);
+      const ahead = pageAhead(shown, snapshot);
+      if (!ahead) return null;
+      const caughtUp = !pageAhead(shown, storedFor(shown, snapshot).revisions);
       if (pageWriteDecision({ writer: this.pageWriter, holder: true, ahead: caughtUp }) !== 'skip') return null;
       return `the page shows ${ahead}, newer than this pass read; the next pass draws it`;
     };
-    const parentPage = (effect, body, version, currentBody) => {
+    // The programme page shows every task's row, so any controller write after this pass's snapshot
+    // puts it ahead. Rather than skip the whole page (and the facts only a pass reads), the pass takes
+    // the newer stored documents into its snapshot and draws the page from them. True when it did;
+    // the page then moving again before the write still skips it (aheadOf).
+    const catchUp = body => {
+      const shown = shownRevisions(body);
+      const snapshot = snapshotOf(parentNumber);
+      if (!pageAhead(shown, snapshot)) return false;
+      const stored = storedFor(shown, snapshot);
+      if (pageAhead(shown, stored.revisions)) return false;
+      for (const [issue, doc] of stored.children) if (doc.revision > docs.get(issue).revision) docs.set(issue, doc);
+      if (stored.parent && stored.parent.revision > parentDoc.revision) guard();
+      return true;
+    };
+    // The programme page's one more drawing, set when it moved under the write (parentPage).
+    let parentAgain = null;
+    const parentPage = (effect, body, version, currentBody, redraw, again = false) => {
       let login = null;
       const trust = entry => {
         if (!entry.comment_id || archiveUntrusted(entry, entry.comment_id)) return null;
@@ -10767,6 +10793,7 @@ class Reconciler {
         guard();
         const before = this.reader.issue(parentNumber);
         if (!before) throw new ProgrammeError('ISSUE_MISSING', 'The parent issue could not be read.');
+        if (catchUp(before.body)) ({ body, currentBody } = redraw());
         const ahead = aheadOf(parentNumber, before.body);
         if (ahead) throw new ProgrammeError('PAGE_AHEAD', ahead);
         const newest = newestBlockVersion(before.body);
@@ -10983,6 +11010,8 @@ class Reconciler {
         }
         const latest = this.reader.issue(parentNumber);
         const ahead = latest && aheadOf(parentNumber, latest.body);
+        // A controller write that landed while the intent was recorded: drawn once more from it.
+        if (ahead && !again && catchUp(latest.body)) { parentAgain = () => drawParent(effect, redraw(), version, redraw, true); return { outcome: 'AGAIN' }; }
         if (ahead) return { outcome: 'SKIPPED', detail: ahead };
         if (pageMoved(parentNumber, latest, before)) return { outcome: 'NOT_DONE', code: 'BODY_MOVED', detail: 'The issue changed immediately before the write.' };
         guard(); const response = this.mutator.writeBody(parentNumber, next.body);
@@ -10990,6 +11019,14 @@ class Reconciler {
         if (after?.body === next.body) { finish(); return { outcome: 'DONE' }; }
         return { outcome: !okStatus(response.status) && after?.body === before.body ? 'NOT_DONE' : 'UNKNOWN' };
       });
+    };
+    const drawParent = (effect, { body, currentBody }, version, redraw, again = false) => {
+      try { parentPage(effect, body, version, currentBody, redraw, again); }
+      catch (error) {
+        if (!error.code || STOPS_PASS.has(error.code)) throw error;
+        if (error.code === 'PAGE_AHEAD') { record(effect, 'SKIPPED', error.message); return; }
+        record(effect, 'HELD', error.message); hold(effect, error.code, error.message, error.diagnostics);
+      }
     };
     // Render only saved documents, never projected child revisions from an unfinished state loop.
     const renderPages = parentOnly => {
@@ -11029,17 +11066,20 @@ class Reconciler {
           const navBody = this.navFor(parentDoc, number, docs);
           // A final redraw can display settled size findings only after the queue completed.
           // Persist those resolutions only after this exact body also reads back.
-          const displayParent = finalAttention ? { ...parentDoc, attention: finalAttention } : number === parentNumber && finalRedraw && plan.complete && !holds.length && !this.pass.stopped
+          const displayParent = () => finalAttention ? { ...parentDoc, attention: finalAttention } : number === parentNumber && finalRedraw && plan.complete && !holds.length && !this.pass.stopped
             ? { ...parentDoc, attention: (parentDoc.attention || []).map(entry => canResolveSize(entry, true) ? { ...entry, state: 'resolved' } : entry) } : parentDoc;
-          const currentBody = number === parentNumber ? renderCurrentBlockBody(displayParent, docs, plan.observed.issues, this.now(), this.boardLine(displayParent), board) : null;
+          const drawCurrent = facts => renderCurrentBlockBody(displayParent(), docs, plan.observed.issues, this.now(), this.boardLine(displayParent()), facts);
+          const currentBody = number === parentNumber ? drawCurrent(board) : null;
           const topic = this.topicFor(parentDoc, number, plan.observed.issues);
           if (number === parentNumber) {
-            try { parentPage(effect, body, version, currentBody); }
-            catch (error) {
-              if (!error.code || STOPS_PASS.has(error.code)) throw error;
-              if (error.code === 'PAGE_AHEAD') { record(effect, 'SKIPPED', error.message); continue; }
-              record(effect, 'HELD', error.message); hold(effect, error.code, error.message, error.diagnostics);
-            }
+            // The page drawn again from newer stored documents (catchUp), with their board facts.
+            const redraw = () => {
+              const facts = this.boardFactsFor(parentDoc, docs, plan.observed);
+              const next = renderParentBlockBody(parentDoc, docs, plan.observed.issues, comments, facts);
+              effect.target = { ...effect.target, digest: blockDigest(next) };
+              return { body: next, currentBody: drawCurrent(facts) };
+            };
+            drawParent(effect, { body, currentBody }, version, redraw);
             continue;
           }
           // Recheck minimum size and version before posting any pages as well as before the body
@@ -11179,6 +11219,7 @@ class Reconciler {
       }
 
       flush();
+      if (parentAgain) { const again = parentAgain; parentAgain = null; again(); flush(); }
     };
     recordStopped();
     if (!this.pass.stopped) this.pass.phaseAt('page', 1);

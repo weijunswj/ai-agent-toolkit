@@ -34,13 +34,13 @@ test('L5: the sweep row names the gate that holds its hourly cron', () => {
   const row = contract().jobs.find(job => job.id === 'programme-sweep');
   assert.equal(row.schedule.workflow, '.github/workflows/toolkit-programme-sweep-gate.yml');
   assert.ok(fs.readFileSync(path.join(ROOT, row.schedule.workflow), 'utf8').includes(`- cron: '${row.schedule.cron}'`));
-  // The sweep's own cron is only the nightly drift audit (once a day, refresh --full); the hourly start is the gate's.
+  // The sweep's own cron is only the nightly drift audit (once a day, refresh --full), listed as its
+  // second schedule; the hourly start is the gate's.
   const own = [...fs.readFileSync(path.join(ROOT, row.workflow), 'utf8').matchAll(/- cron: '([^']+)'/g)].map(match => match[1]);
-  assert.equal(own.length, 1, 'the sweep itself holds only the nightly audit cron');
-  assert.match(own[0], /^\d{1,2} \d{1,2} \* \* \*$/, 'once a day');
-  assert.notEqual(own[0], row.schedule.cron);
+  assert.deepEqual(own, [row.schedule.also.cron], 'the sweep itself holds only the nightly audit cron the contract lists');
+  assert.deepEqual(row.schedule.also, { cadence: 'daily', cron: '23 19 * * *', runs: 'the full drift audit' });
   const lines = jobs().guideLines(jobs().buildCloudJobsGuide({ root: ROOT }));
-  assert.ok(lines.includes('- programme-sweep: hourly (.github/workflows/toolkit-programme-sweep.yml, started by .github/workflows/toolkit-programme-sweep-gate.yml), replaces the computer\'s toolkit-programme-sweep'), lines.join('\n'));
+  assert.ok(lines.includes('- programme-sweep: hourly (.github/workflows/toolkit-programme-sweep.yml, started by .github/workflows/toolkit-programme-sweep-gate.yml) and daily on its own schedule (the full drift audit), replaces the computer\'s toolkit-programme-sweep'), lines.join('\n'));
   // A row whose own workflow holds the cron needs no schedule workflow.
   const shard = contract().jobs.find(job => job.id === 'shard-timings');
   assert.equal(Object.hasOwn(shard.schedule, 'workflow'), false);
@@ -108,6 +108,9 @@ for (const [label, change] of [
   ['a schedule workflow that is the job\'s own', source => { source.jobs[0].schedule.workflow = source.jobs[0].workflow; }],
   ['a schedule workflow outside the workflows folder', source => { source.jobs[0].schedule.workflow = 'gate.yml'; }],
   ['an unknown schedule field', source => { source.jobs[0].schedule.runner = 'ubuntu'; }],
+  ['a second schedule on the first one\'s cron', source => { source.jobs[0].schedule.also.cron = source.jobs[0].schedule.cron; }],
+  ['a second schedule without what it runs', source => { delete source.jobs[0].schedule.also.runs; }],
+  ['an unknown second schedule field', source => { source.jobs[0].schedule.also.runner = 'ubuntu'; }],
 ]) test(`contract: ${label} is refused`, () => {
   const source = contract();
   change(source);

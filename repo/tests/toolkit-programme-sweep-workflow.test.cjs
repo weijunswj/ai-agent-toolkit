@@ -1378,3 +1378,14 @@ test('action: orders retrying after a GitHub failure, or a queue that could not 
   assert.match(unreadable.summaries[1], /could not be read \(GH_FAILED\)/);
   assert.deepEqual(unreadable.warnings, [action().ORDERS_RETRYING]);
 });
+
+test('the nightly run (no repository in its payload) never holds a paid runner waiting for the App limit', () => {
+  const rate = { status: 0, code: null, report: { metrics: 'Sweep: requests=4500', sweep: { read: 5, left: 10, reason: 'GitHub rate limit' }, holds: [] } };
+  const nightly = runAction('run', { env: { ...minted, GITHUB_EVENT_NAME: 'schedule' }, refresh: () => rate });
+  assert.equal(nightly.outputs.some(([name]) => name === 'follow_up_at'), false, 'no waiting runner when the visibility is unknown');
+  assert.deepEqual(nightly.notices, [action().NOTICES.private_wait]);
+  const named = runAction('run', { env: { ...minted, GITHUB_EVENT_NAME: 'schedule', REPOSITORY_PRIVATE: 'false' }, refresh: () => rate });
+  assert.ok(named.outputs.some(([name]) => name === 'follow_up_at'), 'a repository known to be public still waits');
+  const push = runAction('run', { env: { ...minted, GITHUB_EVENT_NAME: 'push' }, refresh: () => rate });
+  assert.ok(push.outputs.some(([name]) => name === 'follow_up_at'), 'push runs keep their payload rule');
+});
