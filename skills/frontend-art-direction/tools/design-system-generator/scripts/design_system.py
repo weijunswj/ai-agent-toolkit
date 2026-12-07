@@ -26,8 +26,8 @@ SEARCH_CONFIG = {
 # similar, after any trailing design words such as "UI" or "template") instead:
 # "store operations dashboard" is a dashboard, "woodworking workbench store" is a store. When other words
 # follow a tool phrase, it reads the phrase up to its tool noun (or a console with a second tool word)
-# unless a site word follows ("admin dashboard sidebar" is a dashboard, "admin dashboard theme shop" is a
-# shop).
+# unless a site word follows or a content piece ends the query ("admin dashboard sidebar" is a dashboard,
+# "admin dashboard theme shop" is a shop, "admin dashboard buying guide" is a guide).
 _ALWAYS_INTERNAL_TOOL_PHRASES = ("internal tool", "internal tools", "back-office", "back office", "backoffice")
 # A tool in its own right when it heads the phrase ("ERP for a shoe shop", "claims workbench").
 _SYSTEM_HEAD_WORDS = ("admin", "erp", "workbench")
@@ -56,15 +56,27 @@ _TRAILING_DESIGN_WORDS = (
     "wireframes", "kit", "concept", "concepts", "prototype", "minimal", "minimalist", "modern", "clean",
     "professional", "page", "pages", "view", "views", "built", "designed", "made", "version", "responsive",
 )
-# Site and business words: after a tool phrase they name what the query is ("admin panel plugin store").
-# Any other word after a tool phrase is read as part of the tool ("admin dashboard sidebar").
+# Site and business words: anywhere after a tool phrase they name what the query is ("admin panel blog
+# website"). Any word on none of these lists is read as part of the tool ("admin dashboard sidebar").
 _SITE_NOUNS = (
-    "site", "website", "webpage", "store", "shop", "storefront", "marketplace", "company", "firm", "agency",
-    "consultancy", "consulting", "startup", "business", "brand", "studio", "vendor", "reseller", "partner",
-    "blog", "podcast", "newsletter", "magazine", "channel", "course", "class", "academy", "school", "tutorial",
-    "book", "ebook", "author", "conference", "event", "meetup", "webinar", "series", "community", "forum",
-    "directory", "review", "portfolio", "gallery", "showcase", "museum", "charity", "job", "career",
-    "news", "service", "product", "listing",
+    "site", "website", "webpage", "storefront", "marketplace", "company", "firm", "agency",
+    "consultancy", "consulting", "startup", "studio", "reseller",
+    "blog", "podcast", "newsletter", "magazine", "academy", "school", "tutorial",
+    "ebook", "author", "conference", "meetup", "webinar", "forum",
+    "portfolio", "gallery", "showcase", "museum", "charity", "career",
+)
+# Site words that also name what a tool manages ("admin panel product catalog", "admin panel job queue"):
+# they name the query only as its last word ("admin dashboard theme shop").
+_OBJECT_SITE_NOUNS = (
+    "store", "shop", "product", "listing", "job", "event", "service", "review", "partner", "vendor",
+    "course", "class", "book", "channel", "community", "directory", "news", "brand", "business", "series",
+)
+# Content pieces: as the last word, and singular, they name the query ("admin dashboard buying guide");
+# plural or followed by other words, they are what a tool manages ("admin panel guides", "article editor").
+_CONTENT_NOUNS = (
+    "guide", "article", "comparison", "roundup", "recap", "walkthrough", "whitepaper", "explainer",
+    "giveaway", "story", "video", "study", "sheet", "tip", "trick",
+    "sale", "deal", "seller", "freelancer", "bundle",
 )
 _INTERNAL_TOOL_WORDS = _SYSTEM_HEAD_WORDS + _TOPIC_HEAD_WORDS
 _HEAD_VOCABULARY = _INTERNAL_TOOL_WORDS + _TOOL_HEAD_WORDS
@@ -73,7 +85,7 @@ _STAFF_AND_WORKPLACE_MARKERS = (
     "editor", "editors", "driver", "drivers", "agent", "agents", "operator", "operators",
     "dispatcher", "dispatchers", "courier", "couriers", "technician", "technicians",
     "warehouse", "warehouses", "newsroom", "fleet", "depot", "logistics",
-    "developer", "developers", "devops", "cloud", "server", "network",
+    "developer", "developers", "devops", "ops", "cloud", "server", "network",
 )
 _MAIN_PHRASE_ENDS = (
     "for", "about", "with", "to", "in", "on", "at", "by", "from", "that", "which", "where",
@@ -152,13 +164,13 @@ def _tool_word_before_head(words):
     return index >= 0 and _singular(words[index]) in _INTERNAL_TOOL_WORDS
 
 
-def _is_site_noun(word):
-    """True for a site or business word or its plural ("stores", "agencies")."""
-    if word in _SITE_NOUNS:
+def _is_listed_noun(word, nouns):
+    """True for a listed word or its plural ("stores", "agencies")."""
+    if word in nouns:
         return True
     if word.endswith("ies"):
-        return word[:-3] + "y" in _SITE_NOUNS
-    return word.endswith("s") and (word[:-1] in _SITE_NOUNS or word[:-2] in _SITE_NOUNS)
+        return word[:-3] + "y" in nouns
+    return word.endswith("s") and (word[:-1] in nouns or word[:-2] in nouns)
 
 
 def _phrase_names_a_tool(words, query):
@@ -175,11 +187,14 @@ def _phrase_names_a_tool(words, query):
         return tool_words > 1 or staff
     if head in _ADJACENT_ONLY_HEAD_WORDS:
         return _tool_word_before_head(words)
-    if _tool_word_before_head(words):
-        return head in _TOOL_HEAD_WORDS
-    # Away from the head, "console" also names a game console ("console warranty lookup tool"): it
-    # counts for a tool noun only with a staff or workplace word, and never for an app.
+    # "console" also names a game console ("console warranty lookup tool", "game console app"): right
+    # before an app it counts only with another tool word or a staff or workplace word; away from the
+    # head it counts for a tool noun only with a staff or workplace word, and never for an app.
     other_tool_words = sum(word in _INTERNAL_TOOL_WORDS and word != "console" for word in query_words) + control_panel
+    if _tool_word_before_head(words):
+        if head in _APP_HEAD_WORDS and _singular(words[-2]) == "console":
+            return other_tool_words > 0 or staff
+        return head in _TOOL_HEAD_WORDS
     if head in _APP_HEAD_WORDS:
         return other_tool_words > 0 and staff
     if head in _TOOL_HEAD_WORDS:
@@ -200,9 +215,12 @@ def _query_wants_app_shell(query):
         return True
     # Other words may follow a tool phrase ("admin dashboard sidebar", "admin panel Bootstrap"): read the
     # phrase up to its last tool noun instead, unless a site or business word follows that noun
-    # ("admin dashboard theme shop").
+    # ("admin panel plugin store website") or ends the query ("admin dashboard theme shop"), or the
+    # query ends in a content piece ("admin dashboard setup guide").
+    if _is_listed_noun(words[-1], _OBJECT_SITE_NOUNS) or words[-1] in _CONTENT_NOUNS:
+        return False
     for end in range(len(words) - 1, 0, -1):
-        if _is_site_noun(words[end]):
+        if _is_listed_noun(words[end], _SITE_NOUNS):
             return False
         anchor = _singular(words[end - 1])
         if anchor in _TOOL_HEAD_WORDS and _phrase_names_a_tool(words[:end], query):
