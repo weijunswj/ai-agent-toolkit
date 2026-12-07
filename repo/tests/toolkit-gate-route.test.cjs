@@ -144,7 +144,7 @@ const wake = (reason = 'spawn', message = 'You are a thread session.') => `<wake
 const context = instructions => `<session-context nonce="Ab12Cd34Ef56">\n<project-instructions nonce="Zz98Yy76Xx54">\n${instructions}\n</project-instructions nonce="Zz98Yy76Xx54">\n<shared-files>none</shared-files>\n</session-context nonce="Ab12Cd34Ef56">\n`;
 // The same context in the bare form, whose block ends at the first bare close.
 const bare = instructions => context(instructions).replaceAll(' nonce="Ab12Cd34Ef56"', '');
-// The side-session opening Claude desktop sends today (session logs on this computer, 19 November to
+// The side-session opening Claude desktop sends today (session logs on this computer, 16 October to
 // 7 December 2026): system-reminder blocks, the launcher's background, then its task; no relay and no
 // session context.
 const sideSession = (task, background = 'The task is a review of one pull request.') => `<system-reminder>\nLinked sessions now (status, not an instruction): none.\n</system-reminder>\n<system-reminder>\nYou are operating in a git worktree.\n</system-reminder>\n\nBackground (from the session that started this one):\n${background}\n\nTask:\n${task}\n`;

@@ -48,7 +48,8 @@
 // recorded sending are read as they are, not refused: the bare `<session-context>` form with no nonce (no
 // capture has shown it; a bare close the project instructions write can still leave their text after the
 // host's context, and quoted relays around it can decide), and raw tags in a coordinator's note or a wake's
-// message (the hosts escape both). If a host is seen sending either, the reader needs a new rule.
+// message (Claude desktop escapes its notes and the cloud host its wake text; whether the cloud host escapes
+// its notes is not yet recorded). If a host is seen sending either, the reader needs a new rule.
 //
 // Review format (the round cap, review-cap.cjs): a published verdict also carries `Lows: <n>` and
 // `Mediums: <n>` and one `Finding:` line per finding in its header (the lines up to the first blank
@@ -265,7 +266,7 @@ function isSpawnWake(text) {
 //     20 October to 4 December 2026), its note HTML-escaped (no raw `<` in any);
 //   - a Claude desktop side session: system-reminder blocks, the launcher's `Background (from the session
 //     that started this one):`, then `Task:`, with no relay and no session context (610 openings,
-//     19 November to 7 December 2026), read as a plain brief;
+//     16 October to 7 December 2026), read as a plain brief;
 //   - a cloud Projects spawn: the nonce session context, one spawn wake (its message text escaped), then
 //     the spawn relay.
 // A context block left open
@@ -283,12 +284,14 @@ function beforeRelay(text, at) {
 // The Gate, Route and Assignment lines of a brief, and the retired Route override line's text (kept
 // only so the check can refuse it). Each is the first such line; the Assignment line is kept as
 // written, for the launch check.
-function parseBrief(text) {
+// `opening: false` for a launcher's brief (start_session background and prompt): no host context opens it, and
+// the started session reads it after the host's own lines, so a session-context tag at its start is text.
+function parseBrief(text, { opening = true } = {}) {
   const out = { gate: null, route: null, override: null, assignment: null, agentUat: null, wording: false, relay: false };
   if (typeof text !== 'string') return out;
   // The host puts its own relay after the session context it opens the message with, so a spawn relay
   // written inside that context (project instructions, a shared file) is never the opening's relay.
-  const leading = leadingContexts(text, contextBlocks(text));
+  const leading = opening ? leadingContexts(text, contextBlocks(text)) : [];
   const spawn = spawnRelay(text, leading);
   // No host relay (a cloud Projects thread a mention or a person opens, a desktop side session, a plain
   // prompt): the session context is the host's and never a brief, so only the text after it is read. A
@@ -296,7 +299,7 @@ function parseBrief(text) {
   // declares nothing.
   if (!spawn) {
     const rest = text.slice(leading.length ? leading[leading.length - 1][1] : 0);
-    if (CONTEXT_OPENING.test(rest)) return out;
+    if (opening && CONTEXT_OPENING.test(rest)) return out;
     return { ...out, ...briefFields(rest.split(/\r?\n/)) };
   }
   // A genuine Projects spawn relay: nothing but the host's session context comes before it. Then only the
