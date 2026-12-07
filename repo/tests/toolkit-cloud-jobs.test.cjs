@@ -34,7 +34,11 @@ test('L5: the sweep row names the gate that holds its hourly cron', () => {
   const row = contract().jobs.find(job => job.id === 'programme-sweep');
   assert.equal(row.schedule.workflow, '.github/workflows/toolkit-programme-sweep-gate.yml');
   assert.ok(fs.readFileSync(path.join(ROOT, row.schedule.workflow), 'utf8').includes(`- cron: '${row.schedule.cron}'`));
-  assert.doesNotMatch(fs.readFileSync(path.join(ROOT, row.workflow), 'utf8'), /^\s+schedule:/m, 'the sweep itself holds no cron');
+  // The sweep's own cron is only the nightly drift audit (once a day, refresh --full); the hourly start is the gate's.
+  const own = [...fs.readFileSync(path.join(ROOT, row.workflow), 'utf8').matchAll(/- cron: '([^']+)'/g)].map(match => match[1]);
+  assert.equal(own.length, 1, 'the sweep itself holds only the nightly audit cron');
+  assert.match(own[0], /^\d{1,2} \d{1,2} \* \* \*$/, 'once a day');
+  assert.notEqual(own[0], row.schedule.cron);
   const lines = jobs().guideLines(jobs().buildCloudJobsGuide({ root: ROOT }));
   assert.ok(lines.includes('- programme-sweep: hourly (.github/workflows/toolkit-programme-sweep.yml, started by .github/workflows/toolkit-programme-sweep-gate.yml), replaces the computer\'s toolkit-programme-sweep'), lines.join('\n'));
   // A row whose own workflow holds the cron needs no schedule workflow.
