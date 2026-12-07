@@ -23,13 +23,13 @@ const GREEN = [check('validate', 'COMPLETED', 'SUCCESS')];
 const RUNNING = [check('validate', 'IN_PROGRESS', null)];
 const RED = [check('validate', 'COMPLETED', 'FAILURE')];
 
-function fixture({ trainsOff = false } = {}) {
+function fixture({ trainsOff = false, minToolkit = null } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   github.clock = START;
   const binding = state.validateBinding({
     schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
-    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'], ...(trainsOff ? { task_prs: { merge_train: 'off' } } : {}),
+    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'], ...(trainsOff ? { task_prs: { merge_train: 'off' } } : {}), ...(minToolkit ? { min_toolkit: minToolkit } : {}),
   });
   github.addIssue(421, { body: '## CURRENT\n' });
   const fx = { github, binding, now: START };
@@ -263,4 +263,35 @@ test('R2-L1: an Ejected comment from a writer on the train closes it; the sweep 
   assert.equal(build(null).route, 'JOIN', 'control: an open train at the front takes joiners while main runs');
   assert.equal(build('NONE').route, 'JOIN', 'a comment from an account that cannot write here counts for nothing');
   assert.equal(build('OWNER').route, 'STACK_ONTO', 'the posted comment closes the train');
+});
+
+// #1030 row 3 (the sweep backstop, INT-TK421-1599): main red at its head is MAIN_RED, bound to that head,
+// called out at once and never disposed, for every landing route; it clears once main's head checks stop
+// failing. Red on the parent: no such code, so on 5 Dec 2026 a red main after a lone merge went unseen.
+test('MAIN_RED: a failed required check at main\'s head is named at once, bound to that head, and clears when main is green', () => {
+  const fx = fixture({ minToolkit: '3.229.0' });
+  fx.pr(8, { head: sha('8') }); // an open pull request, so the pass reads the boarding facts
+  fx.github.mainHead = sha('9');
+  fx.github.mainContexts = [check('tests-linux', 'COMPLETED', 'SUCCESS'), check('gate', 'COMPLETED', 'FAILURE'), check('validate', 'COMPLETED', 'FAILURE')];
+  const report = fx.pass();
+  const entry = (fx.parent().attention || []).find(row => row.code === 'MAIN_RED');
+  assert.ok(entry, JSON.stringify(fx.parent().attention));
+  assert.deepEqual([entry.issue, entry.head, entry.state], [null, sha('9'), 'new']);
+  assert.match(JSON.stringify(report), /main is red at 9999999: required validate failed \(failing jobs: gate, validate\)/);
+  assert.ok(state.netCallout(fx.parent().attention, START).entries.some(row => row.code === 'MAIN_RED'), 'called out at once');
+  const doc = JSON.parse(JSON.stringify(fx.parent()));
+  assert.throws(() => state.answerFinding(doc, { id: entry.id, state: 'disposed', reason: 'later', now: iso(START) }), { code: 'FINDING_NO_DISPOSE' });
+  // A new red head is a new finding; green at the head clears it.
+  fx.github.mainContexts = [check('validate', 'COMPLETED', 'SUCCESS')];
+  fx.now += 60000;
+  fx.pass();
+  assert.equal((fx.parent().attention || []).filter(row => row.code === 'MAIN_RED' && ['new', 'acknowledged'].includes(row.state)).length, 0);
+});
+
+test('MAIN_RED waits for readers: a binding whose min_toolkit does not read it raises none', () => {
+  const fx = fixture();
+  fx.pr(8, { head: sha('8') });
+  fx.github.mainContexts = RED;
+  fx.pass();
+  assert.deepEqual(fx.open('MAIN_RED'), []);
 });

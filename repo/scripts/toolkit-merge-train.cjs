@@ -49,7 +49,9 @@
 // carries a member ejected for a conflict) boards as carried by the first such member. Before it
 // builds, build reads the open pull requests (gh api, or --live in find's format) and refuses while
 // one it does not list has its head inside a member's head and not on the train base (a stowaway
-// GitHub would mark merged), naming it and the find line with it added; an unreadable list refuses too. --onto another train's head combines new
+// GitHub would mark merged), naming it and the find line with it added, or, for a rebuild of an open train (and at
+// land), the step that boards it: find for it alone, add the entry it writes to the train's manifest,
+// rebuild; an unreadable list refuses too. --onto another train's head combines new
 // members while that train waits on CI: such a stacked train takes no bump and cannot land until
 // the earlier train has merged. Trains stack by default: build takes the manifest's "onto" (find
 // writes it while a train pull request is open) as --onto, at the exact head find saw, and prints the
@@ -74,8 +76,9 @@
 // conflict there, a delta review checks the resolution at the new head, and then it boards the next
 // train (CONFLICT_PATH); when none joins, the train is left as it was. A joiner another joiner's head
 // holds is carried, as in build, and is no failed boarding; one already on main is dropped. It refuses
-// a joiner inside a member that boarded before the join (that member's bump did not count it: rebuild
-// the train with it listed), and, as build does, an open pull request a joiner holds that neither manifest lists;
+// a joiner inside a member that boarded before the join (that member's bump did not count it: it names
+// the step that boards it in a rebuild), or inside a member ejected after boarding (rebuild without that
+// member), and, as build does, an open pull request a joiner holds that neither manifest lists;
 // a train that does not verify; a branch checked out in any worktree; a branch here that is not at the
 // head find saw; and a result that would not equal a fresh build of every member on main.
 // eject takes a boarded member off a train that is already pushed, without rewriting its history,
@@ -94,7 +97,8 @@
 // trailers, and build ejects (verify refuses) that same pull request while it holds the ejected head
 // without a commit reverting that eject revert, and any other pull request that holds the ejected head
 // without the eject revert itself (one built on the ejected branch would land without the change it
-// was built on); a branch made from main after the landing holds both, so it boards. A member that
+// was built on) while main's tree does not hold that change again; a branch made from main after the
+// landing holds both, so it boards. A member that
 // holds a listed pull request refused this way is ejected too. eject refuses a member that carries
 // another, and a carried pull request: it leaves only with its carrier, by a rebuild.
 //
@@ -139,8 +143,9 @@
 // needs its agent_uat in the manifest and its Agent UAT: PASSED (<evidence>) line still in its live body
 // (read as agentUatVerdict reads it), or land refuses. Each carried pull request is checked as a
 // member is, and an open pull request the train holds but does not list refuses, as at build, also
-// one inside a member ejected after boarding, whose commits stay in the train under the eject revert
-// (the open list is read again, from --live's "pulls" when given). Then it names the pull
+// one inside a member ejected after boarding, whose commits stay in the train under the eject revert,
+// and one listed as ejected before boarding whose live head moved inside a member (the open list is
+// read again, from --live's "pulls" when given). Then it names the pull
 // request and head to merge, with its route: `auto` when
 // the repository's task auto-merge switch is on, the train's scope and UAT line pass
 // toolkit-auto-merge-eligible.cjs at the train head and no member is RISKY; else `owner` (a merge
@@ -152,7 +157,8 @@
 // known to run, or where task auto-merge would let the merge through with no card, the agent asks first
 // and runs it on the yes. The owner is never sent to click Merge on GitHub unless the guard cannot
 // record the answer. It also
-// lists the steps after the merge: the closing stories for the train and each member, the sessions to
+// lists the steps after the merge, first the landed check (toolkit-landed-check.cjs, one background
+// wait on main's push checks at the landed commit; a red main is reported that turn), then the closing stories for the train and each member, the sessions to
 // archive (keeping those whose owner test is owed) and, for each worktree at the train or a member
 // head, the `git worktree remove` and `git branch -d` lines (worktrees a host made are left to it).
 //
@@ -166,6 +172,7 @@ const governance = require('./toolkit-governance-state.cjs');
 const autoMerge = require('./toolkit-auto-merge-eligible.cjs');
 const finder = require('./toolkit-merge-train-finder.cjs');
 const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
+const closure = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const residue = require('./workspace-residue-report.cjs');
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -367,8 +374,8 @@ function checkEjected(value, memberPrs, carriedPrs) {
 // its own commits and leaves the change it was reviewed on reverted. Returns one reason per eject
 // revert on `base` whose ejected head `head` holds: for this same pull request when `head` does not
 // undo that revert, for any other when `head` does not hold the revert itself (a branch made from main
-// after the landing holds both the ejected head and its revert, so it is not refused, and none is once
-// `base` holds a revert of that eject revert, which restores the change).
+// after the landing holds both the ejected head and its revert, so it is not refused, and none is while
+// `base` holds the ejected change again: reverting the eject revert there would change nothing).
 function unrestoredEjects(cwd, base, head, pr) {
   const format = `--format=%H%x1f%(trailers:key=${EJECT_TRAILER},valueonly,separator=%x20)%x1f%(trailers:key=${EJECT_PR_TRAILER},valueonly,separator=%x20)`;
   const listed = git(cwd, ['log', format, '--grep', `^${EJECT_PR_TRAILER}: #[1-9][0-9]*$`, base]).stdout;
@@ -378,9 +385,11 @@ function unrestoredEjects(cwd, base, head, pr) {
     if (!SHA.test(revert || '') || !SHA.test(ejected || '') || !/^#[1-9][0-9]*$/.test(ejectedPr || '')) continue;
     if (!isAncestor(cwd, ejected, head)) continue;
     if (ejectedPr !== `#${pr}`) {
-      // Where `base` restores the change (the ejected pull request later landed its revert of the eject
-      // revert), the change is there whatever this head holds.
-      const restoredOnBase = () => git(cwd, ['log', '-1', '--format=%H', '--fixed-strings', '--grep', `This reverts commit ${revert}`, base]).stdout;
+      // Where `base` holds the change (the ejected pull request later landed its revert of the eject
+      // revert), it is there whatever this head holds. Proved by result, not by a commit message: Git's
+      // own revert of the eject revert on `base` changes nothing only when `base` already holds the
+      // change, so a restore that main later reverted again does not count (a conflict fails closed).
+      const restoredOnBase = () => cleanRevertTree(cwd, revert, base) === git(cwd, ['rev-parse', `${base}^{tree}`]).stdout;
       if (!isAncestor(cwd, revert, head) && !restoredOnBase()) reasons.push(`it holds ${ejected.slice(0, 12)} of ${ejectedPr}, ejected from an earlier train by ${revert.slice(0, 12)}, without that eject revert, so it would land without the change it was built on: build it on main (merging main into its branch reverts that change there) and pass a fresh review`);
       continue;
     }
@@ -445,9 +454,13 @@ function openPulls(cwd, manifest, options, command) {
 // inside `base` (main, or the train it stacks on, which answers for its own), other than a pull request
 // `listed` (on the train, or ejected from it) and an open train. GitHub marks such a pull request merged
 // when the train lands, though the body never counts it, so build, join and land refuse, naming it and
-// the find line with `aboard` (the train's pull requests) and it. A head this repository does not hold
-// is not inside any commit here.
-function stowaways(cwd, { repository, pulls }, base, holders, listed, aboard) {
+// the step that boards it: for a train not open yet, the find line with `aboard` (the train's pull
+// requests) and it; for an open train (`rebuild`: its manifest file and branch), find for it alone and a
+// rebuild of that train with its entry added (rebuildStep), since find skips the members of an open
+// train. One in `ejected` (land: a row the train ejected before it boarded, whose live head has moved
+// inside a member) is named as listed as ejected. A head this repository does not hold is not inside
+// any commit here.
+function stowaways(cwd, { repository, pulls }, base, holders, { listed, aboard, ejected = new Set(), rebuild = null }) {
   const trains = new Set(finder.openTrains(pulls, repository).map(entry => entry.pr));
   // Every commit the holders bring that `base` lacks, in one read (a head not fetched here brings none).
   const inside = new Set(git(cwd, ['rev-list', '--ignore-missing', ...holders.map(entry => entry.head), `^${base}`]).stdout.split('\n').filter(Boolean));
@@ -460,10 +473,30 @@ function stowaways(cwd, { repository, pulls }, base, holders, listed, aboard) {
       found.push(`#${pull.number} is open and not on this train's manifest, but its head ${head.slice(0, 12)} is inside the train (ejected #${holder.pr}'s commits stay in it under the eject revert and hold it): GitHub would mark it merged when the train lands though its change is reverted. Close #${pull.number} or push its next commit first, or rebuild the train without #${holder.pr}`);
       continue;
     }
+    const what = ejected.has(pull.number) ? `#${pull.number} is listed as ejected (it never boarded), but its live head` : `#${pull.number} is open and not on this train's manifest, but its head`;
+    const said = `${what} ${head.slice(0, 12)} is inside the train (#${holder.pr}'s head holds it): GitHub would mark it merged when the train lands without the train counting it`;
+    if (rebuild) {
+      found.push(`${said}. To board it, ${rebuildStep(pull.number, rebuild.manifest, rebuild.branch)}; or close #${pull.number} or push its next commit first`);
+      continue;
+    }
     const prs = [...new Set([...aboard, pull.number])].sort((a, b) => a - b).join(',');
-    found.push(`#${pull.number} is open and not on this train's manifest, but its head ${head.slice(0, 12)} is inside the train (#${holder.pr}'s head holds it): GitHub would mark it merged when the train lands without the train counting it. Run find with it added (node repo/scripts/toolkit-merge-train.cjs find --pr ${prs}), then build again; or move #${holder.pr} off it`);
+    found.push(`${said}. Run find with it added (node repo/scripts/toolkit-merge-train.cjs find --pr ${prs}), then build again; or move #${holder.pr} off it`);
   }
   return found;
+}
+
+// The step that boards pull request `pr` into an open train it is inside of: find judges it alone and
+// writes its member entry (find with the train's members named skips them as already on an open train,
+// so it never rebuilds that train), the entry goes into the train's manifest, and the rebuild boards it as
+// carried by the member whose head holds it. When find skips it (not ready), it cannot board.
+function rebuildStep(pr, manifest, branch) {
+  return `run find for it alone (node repo/scripts/toolkit-merge-train.cjs find --pr ${pr} --out <file>), add the member entry it writes for #${pr} to the members in ${manifest}, then rebuild the train with it (node repo/scripts/toolkit-merge-train.cjs build --manifest ${manifest} --branch ${branch}), where it boards as carried`;
+}
+
+// The pull requests a train pull request's body lists as on board (its member table, carried rows
+// included; never the table of those it ejected), or null when `body` is no train body.
+function listedOn(body) {
+  return typeof body === 'string' ? (closure.mergeTrainMembers(body.split(/^### Ejected[ \t]*$/m)[0]) || null) : null;
 }
 
 function build(cwd, manifest, options) {
@@ -499,20 +532,26 @@ function build(cwd, manifest, options) {
   // Rows the input lists as ejected are not candidates: one still open inside a candidate is a stowaway,
   // so a rebuild from a built manifest re-judges it through find rather than leaving it uncounted.
   const listed = new Set(candidates.map(entry => entry.pr));
-  const unlisted = stowaways(cwd, open, onto, candidates, listed, new Set(candidates.map(entry => entry.pr)));
+  // Rebuilding an open train (this branch is its head): find skips that train's members, so the step
+  // printed for an unlisted pull request is a rebuild of this manifest with its entry added.
+  const own = finder.openTrains(open.pulls, open.repository).some(entry => entry.branch === branch);
+  const unlisted = stowaways(cwd, open, onto, candidates, { listed, aboard: listed, rebuild: own ? { manifest: options.manifest, branch } : null });
   if (unlisted.length) return refuse(unlisted);
+  // A stacked build reads which pull requests the train below lists, so one inside that train but not
+  // on its list is never told it lands with it (that train's land refuses it).
+  const below = under ? listedOn((open.pulls.find(pull => pull && pull.number === under.pr) || {}).body) : null;
   // A train built on main drops a stale "onto"; the reason a train runs beside an open one stays with it.
   manifest = { ...manifest, members: candidates };
   delete manifest.carried;
   if (!stacked) delete manifest.onto;
   if (separate) manifest.separate = separate;
-  return inScratchTree(cwd, onto, tree => makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, separate, under }));
+  return inScratchTree(cwd, onto, tree => makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, separate, under, below }));
 }
 
 // The train itself, made in `tree` (a temporary worktree of `cwd`'s repository at `onto`): --branch
 // is reset there, each member merged and the bump committed. The branch keeps the result once the
 // worktree is removed.
-function makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, separate, under }) {
+function makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, separate, under, below = null }) {
   git(tree, ['switch', '--quiet', '--force-create', branch, onto]);
   const boarded = [];
   const ejected = [];
@@ -524,7 +563,7 @@ function makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, 
   for (const member of manifest.members) {
     if (!fetched(member)) { ejected.push({ ...member, reason: 'head not fetched here' }); continue; }
     if (isAncestor(tree, member.head, main)) { ejected.push({ ...member, reason: ON_MAIN }); continue; }
-    if (isAncestor(tree, member.head, onto)) { ejected.push({ ...member, reason: ON_STACKED }); continue; }
+    if (isAncestor(tree, member.head, onto)) { ejected.push({ ...member, reason: below && !below.includes(member.pr) ? UNLISTED_BELOW : ON_STACKED }); continue; }
     if (refused.has(member)) { ejected.push({ ...member, reason: refused.get(member).join('; ') }); continue; }
     const holds = [...refused.keys()].find(other => other !== member && isAncestor(tree, other.head, member.head));
     if (holds) { ejected.push({ ...member, reason: `it holds #${holds.pr}, which cannot board (${refused.get(holds)[0]})` }); continue; }
@@ -564,7 +603,7 @@ function makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, 
         if (options.out) fs.writeFileSync(options.out, `${JSON.stringify(out, null, 2)}\n`);
         return {
           ok: false, branch, head: git(tree, ['rev-parse', 'HEAD']).stdout, main, onto, stacked, level, bump: null,
-          boarded: boarded.map(member => member.pr), ejected: out.ejected, next: ejectedNext(out.ejected),
+          boarded: boarded.map(member => member.pr), ejected: out.ejected, next: ejectedNext(out.ejected, under),
           problems: [`${error.message}; a member that already carries its own version bump must hold main's version before it boards`],
         };
       }
@@ -580,7 +619,7 @@ function makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, 
   if (options.out) fs.writeFileSync(options.out, `${JSON.stringify(out, null, 2)}\n`);
   return {
     ok: boarded.length > 0, branch, head, main, onto, stacked, level, bump, boarded: boarded.map(member => member.pr), carried: carried.map(entry => entry.pr), ejected: out.ejected,
-    ...(separate ? { separate } : {}), next: ejectedNext(out.ejected), steps: under && boarded.length ? stackSteps(under, branch, options) : [],
+    ...(separate ? { separate } : {}), next: ejectedNext(out.ejected, under), steps: under && boarded.length ? stackSteps(under, branch, options) : [],
   };
 }
 
@@ -657,17 +696,22 @@ function join(cwd, manifest, options) {
   const { open, problem } = openPulls(cwd, manifest, options, 'join');
   if (problem) return { ok: false, branch, head: start, main, problems: [problem] };
   const listed = new Set([...aboard, ...joiners.map(member => member.pr), ...(manifest.ejected || []).map(entry => entry.pr)]);
-  const unlisted = stowaways(cwd, open, start, joiners, listed, new Set([...aboard, ...joiners.map(member => member.pr)]));
+  // A stowaway inside a joiner boards by joining with it: find with the joiners and it writes the join.
+  const unlisted = stowaways(cwd, open, start, joiners, { listed, aboard: new Set([...aboard, ...joiners.map(member => member.pr)]) });
   if (unlisted.length) return { ok: false, branch, head: start, main, problems: ['nothing joined', ...unlisted] };
-  // A joiner inside a member that boarded before this join (or one ejected after boarding) was already
-  // in the train when its bump was made, without being counted: carrying it now would leave that bump
-  // at the wrong level for verify, so the train is rebuilt with it listed instead.
-  const earlier = [...manifest.members, ...boardedThenEjected(manifest)];
-  const findLine = `node repo/scripts/toolkit-merge-train.cjs find --pr ${[...aboard, ...joiners.map(member => member.pr)].sort((a, b) => a - b).join(',')}`;
+  // A joiner inside a member that boarded before this join was already in the train when its bump was
+  // made, without being counted: carrying it now would leave that bump at the wrong level for verify, so
+  // the train is rebuilt with it listed instead (rebuildStep: find skips the open train's members). One
+  // inside a member ejected after boarding sits under that eject revert: the train is rebuilt without
+  // that member, and then it joins.
+  const ejectedEarlier = boardedThenEjected(manifest);
+  const rebuildLine = `node repo/scripts/toolkit-merge-train.cjs build --manifest ${options.manifest} --branch ${branch}`;
   const inEarlier = joiners.flatMap(member => {
     if (isAncestor(cwd, member.head, main)) return [];
-    const by = earlier.find(entry => isAncestor(cwd, member.head, entry.head));
-    return by ? [`#${member.pr} is inside #${by.pr}, which boarded before this join, so it cannot join this train: rebuild the train with it listed (${findLine}), then build again`] : [];
+    const by = manifest.members.find(entry => isAncestor(cwd, member.head, entry.head));
+    if (by) return [`#${member.pr} is inside #${by.pr}, which boarded before this join, so it cannot join this train. To board it, ${rebuildStep(member.pr, options.manifest, branch)}`];
+    const ejected = ejectedEarlier.find(entry => isAncestor(cwd, member.head, entry.head));
+    return ejected ? [`#${member.pr} is inside ejected #${ejected.pr}, whose commits stay in the train under the eject revert, so it cannot join this train: rebuild the train without #${ejected.pr} (${rebuildLine}), then join #${member.pr} again`] : [];
   });
   if (inEarlier.length) return { ok: false, branch, head: start, main, problems: ['nothing joined', ...inEarlier] };
   return inScratchTree(cwd, start, tree => {
@@ -1113,10 +1157,17 @@ const CONFLICT_PATH = pr => `once this train lands, its builder merges main into
 const ON_MAIN = 'already on main';
 const ON_STACKED = 'already on the train this one stacks on';
 const INSIDE = 'inside a member that boarded before it';
+// Inside the train this one stacks on, which does not list it: that train's land refuses it, so it does
+// not land with that train until that train is rebuilt with it.
+const UNLISTED_BELOW = 'inside the train this one stacks on, which does not list it';
 
-function ejectedNext(ejected = []) {
+// `under` is the train a stacked build stacks on ({ pr, branch }), for the step that rebuilds it.
+function ejectedNext(ejected = [], under = null) {
   return ejected.map(row => `#${row.pr}: ${row.reason === ON_MAIN ? 'already landed; record it and drop it from the queue'
     : row.reason === ON_STACKED ? 'it lands with that train; drop it from this one'
+      : row.reason === UNLISTED_BELOW ? `that train cannot land while it holds it unlisted, and this one leaves it off: ${under
+        ? `to board it there, ${rebuildStep(row.pr, `<train #${under.pr}'s manifest>`, under.branch)}; or close #${row.pr} or push its next commit first`
+        : 'rebuild that train with it listed, or close it or push its next commit first'}`
       : row.reason === JOIN_CONFLICT ? CONFLICT_PATH(row.pr)
         : 'land it on its own, or rejoin the next train once its review passes the head it boards at'} (${row.reason})`);
 }
@@ -1329,7 +1380,15 @@ function land(cwd, manifest, options) {
   const { open, problem } = openPulls(cwd, manifest, options, 'land');
   const aboard = new Set(landing(manifest).map(entry => entry.pr));
   if (problem) problems.push(problem);
-  else problems.push(...stowaways(cwd, open, checked.main, [...landing(manifest), ...boardedThenEjected(manifest).map(entry => ({ pr: entry.pr, head: entry.head, ejected: true }))], new Set([...aboard, ...(manifest.ejected || []).map(entry => entry.pr)]), aboard));
+  else {
+    // Listed means on the train (members, carried) or ejected after boarding (checked above). A row the
+    // train ejected before it boarded is judged by its live head: one moved inside a member lands
+    // uncounted, so it refuses like an unlisted one. The step names this train's manifest and branch.
+    const before = new Set((manifest.ejected || []).filter(entry => !entry.merge).map(entry => entry.pr));
+    const branch = (open.pulls.find(pull => pull && pull.number === options.pr) || {}).head?.ref || `<train #${options.pr}'s branch>`;
+    problems.push(...stowaways(cwd, open, checked.main, [...landing(manifest), ...boardedThenEjected(manifest).map(entry => ({ pr: entry.pr, head: entry.head, ejected: true }))],
+      { listed: new Set([...aboard, ...boardedThenEjected(manifest).map(entry => entry.pr)]), aboard, ejected: before, rebuild: { manifest: options.manifest, branch } }));
+  }
   const { guardAsks, ...route } = problems.length ? {} : landRoute(cwd, manifest, checked.main, options);
   const merge = problems.length ? null : { repository: manifest.repository || '', pr: options.pr, head: options.head, method: 'merge commit', ...route };
   return {
@@ -1352,12 +1411,19 @@ function land(cwd, manifest, options) {
 // except where the guard cannot record the answer, and then the agent says why.
 function mergeStep(merge, guardAsks) {
   const command = `gh pr merge ${merge.pr}${merge.repository ? ` --repo ${merge.repository}` : ''} --merge --match-head-commit ${merge.head}`;
-  if (merge.route === 'auto') return `run ${command} with no ask, then post one short notice: what landed, its effect and how to undo it`;
+  const check = landedCheck(merge.pr);
+  if (merge.route === 'auto') return `run ${command} with no ask, then ${check}, and post one short notice once it reports: what landed, main's push checks result, its effect and how to undo it`;
   const ask = `ask the owner "Merge PR ${merge.pr}?" with its external effects and run it yourself on their yes`;
   const step = guardAsks
     ? `Where a merge guard is known to run, give its external effects, then run it yourself with no question of your own: the guard refuses it and asks the owner with its card (else the typed line it names). With no guard known to run, ${ask}`
     : `Task auto-merge is on here, so the merge guard may let it through without asking: ${ask}`;
-  return `the merge is ${command}. ${step}. Never tell the owner to click Merge on GitHub: only where the guard cannot record their answer, say why and ask them to merge it there at ${merge.head.slice(0, 12)}`;
+  return `the merge is ${command}. ${step}. Never tell the owner to click Merge on GitHub: only where the guard cannot record their answer, say why and ask them to merge it there at ${merge.head.slice(0, 12)}. Once it has merged, ${check}`;
+}
+
+// The landed check (toolkit-landed-check.cjs) after a merge: main's push checks at the landed commit, in
+// one background wait, with a red main reported the same turn before anything else lands on it.
+function landedCheck(pr) {
+  return `start node repo/scripts/toolkit-landed-check.cjs --pr ${pr} --wait 45 as one background wait (it reads main's push checks at the landed commit) and report a red main this turn, naming the failing jobs it names, before the next train or merge lands on it`;
 }
 
 // The owed steps once the train has merged, so stories and clean-up are not forgotten: the closing
@@ -1381,6 +1447,7 @@ function afterLanding(cwd, manifest, options) {
     }), ...(done.length ? [`agent UAT: none owed: ${done.join(', ')}`] : [])]
     : ['agent UAT: none owed'];
   const steps = [
+    `main's push checks: ${landedCheck(options.pr)}`,
     `closing stories, once GitHub shows the merge: on train #${options.pr} and on each member (${all.join(', ')}), node ${command} closing-comment --pr <n> --body-file <story file> --dry-run, then the same without --dry-run (closing-comments playbook)`,
     ...agentUat,
     owed.length
