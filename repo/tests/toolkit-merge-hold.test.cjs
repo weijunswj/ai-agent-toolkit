@@ -1151,6 +1151,27 @@ test('a merge-worded line a route could shorten, or a run of words that joins in
   for (const tool of LAUNCH_TOOLS) assert.match(launchDecision(ctx, tool, `codex exec 'Review the merge rules' ${"' ' ".repeat(402)}x`)?.deny || '', /must not approve a merge/, tool);
 });
 
+// Text over 7,000 characters may arrive cut, and reading every prefix of every joined run made one
+// decision take 14.6 s at 7,092 characters and 35 s at 16,812 (752be1c), so past Codex's 60-second hook
+// timeout a longer launch ran with no Toolkit check, a force push on its next line included. Such
+// merge-worded launches are refused before any reading; each started at 752be1c.
+test('a merge-worded launch over 7,000 characters is refused at once, not read slowly', (t) => {
+  const ctx = context(t);
+  const words = n => `${'a a a a a a a a a merge '.repeat(n)}a`;
+  const long = [`codex exec ${words(295)}`, `claude -p ${words(700)}`, `codex exec '${words(295)}'`, `codex exec ${words(295)}\ngit push --force origin feature`];
+  for (const command of long) {
+    for (const tool of LAUNCH_TOOLS) {
+      const started = Date.now();
+      assert.match(launchDecision(ctx, tool, command)?.deny || '', /over 7,000 characters/, `${tool}: ${command.length} characters`);
+      assert.ok(Date.now() - started < 2000, `${tool}: ${command.length} characters took ${Date.now() - started} ms`);
+    }
+  }
+  // Below the limit the same talk is read in full and starts; long text without merge wording starts.
+  for (const command of [`codex exec ${words(285)}`, `codex exec ${'a '.repeat(5000)}a`]) {
+    for (const tool of LAUNCH_TOOLS) assert.equal(launchDecision(ctx, tool, command), null, `${tool}: ${command.length} characters`);
+  }
+});
+
 // The closure table for the launch rule: a launch the hold lets through must never carry text
 // the approval reader counts. Both read merge wording through one definition (mergeWording).
 test('upkeep wording by pull request target: no launch that passes is read as an approval', (t) => {
