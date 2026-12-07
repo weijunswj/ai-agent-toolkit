@@ -278,9 +278,11 @@ const NAMED = new RegExp(`(?:(${SLUG})#|#)(\\d{1,6})\\b`, 'g');
 const LIST_TAIL = '(?:(?:\\s*(?:,|&|\\band\\b)\\s*|\\s+)\\d{1,6}\\b(?!\\s*(?!and\\b|at\\b)[A-Za-z]))*';
 const COUNT_WORD = '(?!\\s*(?:commits?|branch(?:es)?|prs?|pull requests?|files?|issues?|changes?|conflicts?|lines?|times?|ways?|steps?)\\b)';
 const AFTER_MERGE = new RegExp(`\\bmerge\\s+(?:pr\\s+|pull request\\s+)?(\\d{1,6}\\b${COUNT_WORD}${LIST_TAIL})`, 'gi');
-// "merge" ends a merge word before its target only when no letter, digit, underscore or hyphen
-// follows it: "#1409 merge-guard" and "5 merges" name another word, not the merge.
-const MERGE_BEFORE_END = '(?![\\w\\u2010\\u2011-])(?!\\s*[A-Za-z0-9#])';
+// "merge" ends a merge word before its target only when no letter, digit, underscore, hyphen (soft,
+// minus and full-width ones too) or glued apostrophe ("merge's") follows it: "#1409 merge-guard" and
+// "5 merges" name another word, not the merge. A spaced or glued en or em dash still ends the merge
+// word ("#5 merge—thanks").
+const MERGE_BEFORE_END = '(?![\\w\\u00ad\\u2010\\u2011\\u2212\\ufe63\\uff0d-]|\'\\w)(?!\\s*[A-Za-z0-9#])';
 const BEFORE_MERGE = new RegExp(`(?<![.:])\\b(\\d{1,6})\\s+merge${MERGE_BEFORE_END}`, 'gi');
 // A link or named target stands in the line as a tag ("#qa", "#qb", ...): no digits, so the number
 // rules above never read it, and a "#", so a number before "merge" is not read through it. The merge
@@ -2516,7 +2518,12 @@ function lineApproves(line, cut) {
   if (!/merge/i.test(line)) return false;
   if (approvalsIn(line).length > 0) return true;
   if (!cut) return false;
-  const head = line.slice(0, MAX_APPROVAL_LINE + 64);
+  // The reader trims a line and strips up to five list markers before its length limit, so read the
+  // cut prefixes after them: a long indent must not push the approving words out of what is read.
+  let body = line;
+  for (let strip = 0; strip < 5 && LIST_MARKER.test(body); strip += 1) body = body.replace(LIST_MARKER, '');
+  body = body.trimStart();
+  const head = line.slice(0, line.length - body.length).replace(/\s+/g, ' ') + body.slice(0, MAX_APPROVAL_LINE + 64);
   const start = head.search(/merge/i) + 5;
   // Backticks so far: a code span has at most three at each end and none inside.
   let ticks = (head.slice(0, start).match(/`/g) || []).length;
