@@ -81,9 +81,8 @@ const ROWS = [
       assert.equal(landing.ok, true, landing.problems.join('\n'));
       assert.deepEqual(landing.members, [3, 2]);
       assert.deepEqual(landing.carried, [1]);
-      assert.match(landing.steps[0], /^main's push checks: start node repo\/scripts\/toolkit-landed-check\.cjs --pr 70 /);
-      assert.match(landing.steps[1], /on each member \(#3, #2, #1\)/);
-      assert.equal(landing.steps[2], 'agent UAT: none owed');
+      assert.match(landing.steps[0], /on each member \(#3, #2, #1\)/);
+      assert.equal(landing.steps[1], 'agent UAT: none owed');
       // Each live fact a member needs, a carried pull request needs too.
       const refusals = [
         [{ 1: { state: 'OPEN', head: built.a1, body: MEMBER_BODY } }, `#1 (carried by #2) moved to ${built.a1.slice(0, 12)} after boarding: rebuild the train once its review passes the new head`],
@@ -108,7 +107,7 @@ const ROWS = [
       }));
       const landing = landWith(f, built, { pulls });
       assert.equal(landing.ok, false);
-      assert.deepEqual(landing.problems, [`#7 is open and not on this train's manifest, but its head ${built.a1.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. To board it, run find for it alone (node repo/scripts/toolkit-merge-train.cjs find --pr 7 --out <file>), add the member entry it writes for #7 to the members in ${built.out}, then rebuild the train with it (node repo/scripts/toolkit-merge-train.cjs build --manifest ${built.out} --branch pr-70), where it boards as carried; or close #7 or push its next commit first`]);
+      assert.deepEqual(landing.problems, [`#7 is open and not on this train's manifest, but its head ${built.a1.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. To board it, run find for it alone (node repo/scripts/toolkit-merge-train.cjs find --pr 7 --out <file>), add the member entry it writes for #7 to the members in ${built.out}, then rebuild the train with it (node repo/scripts/toolkit-merge-train.cjs build --manifest ${built.out} --branch pr-70 --out ${built.out}), where it boards as carried; or close #7 or push its next commit first`]);
     },
   },
   {

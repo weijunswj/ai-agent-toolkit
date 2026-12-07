@@ -7435,10 +7435,13 @@ function boardingOf(read, open, required, now, options = {}) {
 // Main red at its head, from the boarding read's default-branch facts: { head, failing, jobs } when a
 // required check (every check there when none is required) failed, else null. `failing` names the
 // required checks that failed, `jobs` every failing job (failingJobs: the job that broke, such as `gate`,
-// beside the `validate` that reports it). A read cut short decides nothing. Pure.
+// beside the `validate` that reports it). With no required list, a name whose runs were all skipped or
+// neutral is no failure (failingJobs's rule). A read cut short or missing decides nothing: { unread: true },
+// which holds MAIN_RED as it stands. Pure.
 function mainRedOf(main, required) {
-  if (!main || !isSha(main.head) || main.complete !== true || !Array.isArray(main.contexts)) return null;
-  const failing = [...requiredChecks().checkResults(main.contexts, required.length ? required : null)].filter(([, check]) => check.result === 'failed').map(([name]) => name).sort();
+  if (!main || !isSha(main.head) || main.complete !== true || !Array.isArray(main.contexts)) return { unread: true };
+  const failing = [...requiredChecks().checkResults(main.contexts, required.length ? required : null)]
+    .filter(([, check]) => check.result === 'failed' && (required.length > 0 || !check.skipped)).map(([name]) => name).sort();
   return failing.length ? { head: main.head, failing, jobs: failingJobs(main.contexts, required) } : null;
 }
 
@@ -9149,13 +9152,16 @@ class Reconciler {
     const storeRead = Boolean(facts) && facts.store !== null;
     const boardRead = openRead && Boolean(facts?.boarding);
     this.openPrHolds = attentionEntries(parent).filter(entry => (OPEN_PR_CODES.has(entry.code) && !(entry.kind === 'store' ? storeRead : LANDING_CODES.has(entry.code) ? boardRead : openRead))
-      || (entry.code === 'MAIN_RED' && !boardRead)).map(entry => entry.id);
+      || (entry.code === 'MAIN_RED' && (!boardRead || facts?.boarding?.main_red?.unread === true))).map(entry => entry.id);
     if (!facts) return;
     if (boardRead) {
-      for (const entry of facts.boarding.ready) findings.push({ code: entry.code, issue: entry.number, head: entry.head, detail: entry.detail });
       // MAIN_RED is a code older Toolkit copies do not know: raised once the binding's min_toolkit reads it.
       const red = facts.boarding.main_red;
-      if (red && newReadersReady(this.binding)) {
+      const mainRed = Boolean(red && !red.unread && newReadersReady(this.binding));
+      // While main is red at its head, a landing finding says so: nothing lands on it until it is green.
+      const redNote = mainRed ? `; main is red at ${shortSha(red.head)} (MAIN_RED): fix main first, then land` : '';
+      for (const entry of facts.boarding.ready) findings.push({ code: entry.code, issue: entry.number, head: entry.head, detail: `${entry.detail}${redNote}` });
+      if (mainRed) {
         findings.push({ code: 'MAIN_RED', issue: null, head: red.head, detail: `main is red at ${shortSha(red.head)}: required ${red.failing.join(', ')} failed${red.jobs.length ? ` (failing jobs: ${red.jobs.join(', ')})` : ''}` });
       }
     }

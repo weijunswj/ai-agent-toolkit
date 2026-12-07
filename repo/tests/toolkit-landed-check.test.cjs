@@ -128,6 +128,19 @@ test('a required check with no push run counts as running for ten minutes after 
   assert.equal(none.exit, 1);
 });
 
+// PR 1858's first review (G2 r1 M2): with no required list (run with --repo outside a governed folder),
+// every main commit carries a job its workflow skipped, and that read a green main as red.
+test('with no required list, a job whose runs were all skipped is no failure: a green main reads green', async t => {
+  const f = fixture(t);
+  const file = liveFile(f, [{ name: 'validate', id: 1, suite: 1 }, { name: 'Refresh the shard timings', id: 2, suite: 2, conclusion: 'skipped', workflow: '.github/workflows/toolkit-shard-timings.yml' }]);
+  const result = await new landed.LandedCheck({ reader: new landed.LiveReader(file), required: [], now: () => LANDED_AT + 20 * 60 * 1000 }).run({ pr: 12, waitMinutes: 0 });
+  assert.equal(result.state, 'green', result.summary);
+  assert.equal(result.exit, 0);
+  // A required check whose runs were all skipped still fails it.
+  const bound = await new landed.LandedCheck({ reader: new landed.LiveReader(file), required: ['Refresh the shard timings'], now: () => LANDED_AT + 20 * 60 * 1000 }).run({ pr: 12, waitMinutes: 0 });
+  assert.equal(bound.state, 'red', bound.summary);
+});
+
 test('a read that fails is never green: exit 2', async () => {
   const reader = { pull: () => ({ state: 'MERGED', merge_commit_sha: MERGE }), committedAt: () => null, checks: () => { throw new Error('HTTP 502'); }, job: () => ({}) };
   const result = await new landed.LandedCheck({ reader, required: ['validate'] }).run({ pr: 12, waitMinutes: 0 });

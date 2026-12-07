@@ -127,8 +127,7 @@ test('a ready land lists the closing stories, the sessions to archive and the wo
   fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live(result.head, checkFacts.GREEN), 50: { state: 'OPEN', head: result.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
   const landing = train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(landing.ok, true, JSON.stringify(landing));
-  const [mainChecks, stories, agentUat, sessions, ...trees] = landing.steps;
-  assert.match(mainChecks, /^main's push checks: start node repo\/scripts\/toolkit-landed-check\.cjs --pr 50 --wait 45 as one background wait/);
+  const [stories, agentUat, sessions, ...trees] = landing.steps;
   assert.match(stories, /^closing stories, once GitHub shows the merge: on train #50 and on each member \(#1, #2\), node .*skills\/github-program-reconciler\/scripts\/programme\.cjs closing-comment --pr <n> --body-file <story file> --dry-run, then the same without --dry-run/);
   // S3.2 (#1430 row 2): a landing with no owner-test member says no agent UAT is owed.
   assert.equal(agentUat, 'agent UAT: none owed');

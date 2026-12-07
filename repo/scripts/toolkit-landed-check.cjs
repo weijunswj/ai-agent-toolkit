@@ -10,7 +10,8 @@
 //   node repo/scripts/toolkit-landed-check.cjs --pr <n> [--wait <minutes>] [--repo <owner/name>] [--live <file>] [--json]
 //
 // It reads the pull request's merge commit, then the checks at that commit, once a minute until the
-// required checks of the merged binding (every check there when it lists none) have finished or --wait
+// required checks of the merged binding (every check there when it lists none, leaving out a name whose
+// runs were all skipped or neutral) have finished or --wait
 // minutes (default 45; 0 reads once) have passed. A required check with no run yet counts as running for
 // ten minutes after the commit (issue-closure.cjs mainCheckMayStart: GitHub makes a push's check runs a
 // little after it lands); after that a check with no run there (one that runs on pull requests only) is
@@ -90,12 +91,13 @@ class LiveReader {
 }
 
 // Where the checks at one commit stand (pure). `required` is the merged binding's list (every check
-// there when empty). { state: green | red | running | none | unread, failed, running, unread, not_run, passed }.
+// there when empty, a skipped-only name left out). { state: green | red | running | none | unread, failed, running, unread, not_run, passed }.
 function judge(contexts, required, { committedAt = null, now = Date.now() } = {}) {
   const mayStart = mainCheckMayStart(committedAt, now);
   const results = requiredChecks.checkResults(contexts, required.length ? required : null);
   const named = test => [...results].filter(([, check]) => test(check)).map(([name]) => name).sort();
-  const failed = named(check => check.result === 'failed');
+  // With no required list, a name whose runs were all skipped or neutral is no failure (failingJobs's rule).
+  const failed = named(check => check.result === 'failed' && (required.length > 0 || !check.skipped));
   const running = named(check => check.running || check.result === 'pending' || (check.result === 'missing' && mayStart));
   const unread = named(check => check.result === 'unknown' && !check.running);
   const notRun = named(check => check.result === 'missing' && !mayStart);

@@ -78,7 +78,8 @@
 // holds is carried, as in build, and is no failed boarding; one already on main is dropped. It refuses
 // a joiner inside a member that boarded before the join (that member's bump did not count it: it names
 // the step that boards it in a rebuild), or inside a member ejected after boarding (rebuild without that
-// member), and, as build does, an open pull request a joiner holds that neither manifest lists;
+// member), and, as build does, an open pull request a joiner holds that neither manifest lists (a row
+// ejected before boarding is judged by its live head, as at land);
 // a train that does not verify; a branch checked out in any worktree; a branch here that is not at the
 // head find saw; and a result that would not equal a fresh build of every member on main.
 // eject takes a boarded member off a train that is already pushed, without rewriting its history,
@@ -157,8 +158,8 @@
 // known to run, or where task auto-merge would let the merge through with no card, the agent asks first
 // and runs it on the yes. The owner is never sent to click Merge on GitHub unless the guard cannot
 // record the answer. It also
-// lists the steps after the merge, first the landed check (toolkit-landed-check.cjs, one background
-// wait on main's push checks at the landed commit; a red main is reported that turn), then the closing stories for the train and each member, the sessions to
+// lists the steps after the merge (merge_step itself starts the landed check, toolkit-landed-check.cjs: one
+// background wait on main's push checks at the landed commit, a red main reported that turn): the closing stories for the train and each member, the sessions to
 // archive (keeping those whose owner test is owed) and, for each worktree at the train or a member
 // head, the `git worktree remove` and `git branch -d` lines (worktrees a host made are left to it).
 //
@@ -488,9 +489,10 @@ function stowaways(cwd, { repository, pulls }, base, holders, { listed, aboard, 
 // The step that boards pull request `pr` into an open train it is inside of: find judges it alone and
 // writes its member entry (find with the train's members named skips them as already on an open train,
 // so it never rebuilds that train), the entry goes into the train's manifest, and the rebuild boards it as
-// carried by the member whose head holds it. When find skips it (not ready), it cannot board.
+// carried by the member whose head holds it; --out writes the rebuilt manifest back over the one named
+// (build writes no manifest without it). When find skips it (not ready), it cannot board.
 function rebuildStep(pr, manifest, branch) {
-  return `run find for it alone (node repo/scripts/toolkit-merge-train.cjs find --pr ${pr} --out <file>), add the member entry it writes for #${pr} to the members in ${manifest}, then rebuild the train with it (node repo/scripts/toolkit-merge-train.cjs build --manifest ${manifest} --branch ${branch}), where it boards as carried`;
+  return `run find for it alone (node repo/scripts/toolkit-merge-train.cjs find --pr ${pr} --out <file>), add the member entry it writes for #${pr} to the members in ${manifest}, then rebuild the train with it (node repo/scripts/toolkit-merge-train.cjs build --manifest ${manifest} --branch ${branch} --out ${manifest}), where it boards as carried`;
 }
 
 // The pull requests a train pull request's body lists as on board (its member table, carried rows
@@ -695,9 +697,12 @@ function join(cwd, manifest, options) {
   // An open pull request a joiner holds but neither manifest lists would land unseen with the train.
   const { open, problem } = openPulls(cwd, manifest, options, 'join');
   if (problem) return { ok: false, branch, head: start, main, problems: [problem] };
-  const listed = new Set([...aboard, ...joiners.map(member => member.pr), ...(manifest.ejected || []).map(entry => entry.pr)]);
+  // Listed, as at land: the train's rows, the joiners and members ejected after boarding. A row the train
+  // ejected before it boarded is judged by its live head, so one moved inside a joiner is refused here.
+  const before = new Set((manifest.ejected || []).filter(entry => !entry.merge).map(entry => entry.pr));
+  const listed = new Set([...aboard, ...joiners.map(member => member.pr), ...boardedThenEjected(manifest).map(entry => entry.pr)]);
   // A stowaway inside a joiner boards by joining with it: find with the joiners and it writes the join.
-  const unlisted = stowaways(cwd, open, start, joiners, { listed, aboard: new Set([...aboard, ...joiners.map(member => member.pr)]) });
+  const unlisted = stowaways(cwd, open, start, joiners, { listed, aboard: new Set([...aboard, ...joiners.map(member => member.pr)]), ejected: before });
   if (unlisted.length) return { ok: false, branch, head: start, main, problems: ['nothing joined', ...unlisted] };
   // A joiner inside a member that boarded before this join was already in the train when its bump was
   // made, without being counted: carrying it now would leave that bump at the wrong level for verify, so
@@ -705,7 +710,7 @@ function join(cwd, manifest, options) {
   // inside a member ejected after boarding sits under that eject revert: the train is rebuilt without
   // that member, and then it joins.
   const ejectedEarlier = boardedThenEjected(manifest);
-  const rebuildLine = `node repo/scripts/toolkit-merge-train.cjs build --manifest ${options.manifest} --branch ${branch}`;
+  const rebuildLine = `node repo/scripts/toolkit-merge-train.cjs build --manifest ${options.manifest} --branch ${branch} --out ${options.manifest}`;
   const inEarlier = joiners.flatMap(member => {
     if (isAncestor(cwd, member.head, main)) return [];
     const by = manifest.members.find(entry => isAncestor(cwd, member.head, entry.head));
@@ -1426,7 +1431,8 @@ function landedCheck(pr) {
   return `start node repo/scripts/toolkit-landed-check.cjs --pr ${pr} --wait 45 as one background wait (it reads main's push checks at the landed commit) and report a red main this turn, naming the failing jobs it names, before the next train or merge lands on it`;
 }
 
-// The owed steps once the train has merged, so stories and clean-up are not forgotten: the closing
+// The owed steps once the train has merged (the landed check is started by the merge step, merge_step),
+// so stories and clean-up are not forgotten: the closing
 // story on the train and each member, the sessions to archive, and the worktrees and branches left
 // at the train or a member head. It only prints lines; it removes nothing.
 function afterLanding(cwd, manifest, options) {
@@ -1447,7 +1453,6 @@ function afterLanding(cwd, manifest, options) {
     }), ...(done.length ? [`agent UAT: none owed: ${done.join(', ')}`] : [])]
     : ['agent UAT: none owed'];
   const steps = [
-    `main's push checks: ${landedCheck(options.pr)}`,
     `closing stories, once GitHub shows the merge: on train #${options.pr} and on each member (${all.join(', ')}), node ${command} closing-comment --pr <n> --body-file <story file> --dry-run, then the same without --dry-run (closing-comments playbook)`,
     ...agentUat,
     owed.length
