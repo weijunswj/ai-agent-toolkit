@@ -5,7 +5,9 @@
 # repository: it reads what changed on GitHub, saves the programme state and redraws the parent and
 # task pages. The gate runs hourly and on issue, comment and pull request activity with only the
 # built-in token, and starts this workflow on main only when there is work, so a quiet hour costs
-# seconds.
+# seconds. A controller's own write already shows on its task page and programme row as it is
+# made; once a night this workflow also runs on its own schedule as the drift audit, a full pass
+# that reads every task again and redraws any page those writes left behind.
 # It runs the Toolkit's `programme.cjs refresh` (from this run's commit in the Toolkit; a governed
 # repository's copy checks out Toolkit main, or the commit its TOOLKIT_REF variable pins) under the
 # governance GitHub App:
@@ -50,6 +52,9 @@ name: Toolkit Programme Sweep
 on:
   push:
     branches: [main]
+  # The nightly drift audit (refresh --full), on the default branch.
+  schedule:
+    - cron: '23 19 * * *'
   workflow_dispatch:
     inputs:
       footer_since:
@@ -88,8 +93,9 @@ jobs:
 
       - name: Read the evidence store from the binding
         id: binding
+        # A scheduled run's payload may name no repository; GitHub runs it only on the default branch.
         env:
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || (github.event_name == 'schedule' && github.ref_name) || '' }}
         run: node repo/scripts/toolkit-programme-sweep-action.cjs store
 
       - name: Mint the governed repository token

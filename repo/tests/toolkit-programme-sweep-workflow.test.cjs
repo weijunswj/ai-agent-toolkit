@@ -25,10 +25,11 @@ const step = name => {
   return text.slice(at, end === Infinity ? undefined : end);
 };
 
-test('workflow: after each push to main and by hand only (the gate and the follow-up start it by hand), read-only built-in token, no saved credentials, one run at a time, stopped at 58 minutes', () => {
+test('workflow: after each push to main, once a night as the drift audit, and by hand (the gate and the follow-up start it by hand), read-only built-in token, no saved credentials, one run at a time, stopped at 58 minutes', () => {
   const text = workflow();
-  assert.match(text, /^on:\r?\n  push:\r?\n    branches: \[main\]\r?\n  workflow_dispatch:\s*$/m);
-  assert.doesNotMatch(text, /^\s+(schedule|issues|issue_comment):/m, 'the gate holds the hourly start and the activity triggers');
+  assert.match(text, /^on:\r?\n  push:\r?\n    branches: \[main\]\r?\n(?:  #[^\n]*\r?\n)?  schedule:\r?\n    - cron: '\d{1,2} \d{1,2} \* \* \*'\r?\n  workflow_dispatch:\s*$/m, 'push, one daily start (the nightly audit) and by hand');
+  assert.equal((text.match(/- cron:/g) || []).length, 1, 'one nightly start; the gate holds the hourly start');
+  assert.doesNotMatch(text, /^\s+(issues|issue_comment):/m, 'the gate holds the activity triggers');
   assert.doesNotMatch(text, /^\s+(pull_request|pull_request_target|workflow_run|repository_dispatch):/m, 'never started by pull requests, forks or other workflows');
   assert.equal((text.match(/^\s+push:/gm) || []).length, 1, 'one push trigger');
   assert.doesNotMatch(text, /tags:|branches-ignore:|'\*\*'/, 'pushes to main only');
@@ -1218,7 +1219,8 @@ test('off the default branch: the store step names no store, so no token is mint
   assert.match(named.warnings[0], /Fix: start it from main/);
   const other = runAction('store', { env: { GITHUB_REF: 'refs/heads/trunk', DEFAULT_BRANCH: 'trunk' } });
   assert.deepEqual(other.outputs, [['store', 'evidence'], ['store_repository', 'owner/evidence']], 'a default branch not called main still runs');
-  assert.match(step('Read the evidence store from the binding'), /DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}/);
+  // The run's own branch stands in only for a scheduled run, which GitHub starts on the default branch alone.
+  assert.match(step('Read the evidence store from the binding'), /DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \|\| \(github\.event_name == 'schedule' && github\.ref_name\) \|\| '' \}\}/);
   for (const name of ['Mint the governed repository token', 'Mint the evidence store token']) assert.match(step(name), /steps\.binding\.outputs\.store != ''/, name);
 });
 
@@ -1375,4 +1377,15 @@ test('action: orders retrying after a GitHub failure, or a queue that could not 
   assert.equal(unreadable.code, 0);
   assert.match(unreadable.summaries[1], /could not be read \(GH_FAILED\)/);
   assert.deepEqual(unreadable.warnings, [action().ORDERS_RETRYING]);
+});
+
+test('the nightly run (no repository in its payload) never holds a paid runner waiting for the App limit', () => {
+  const rate = { status: 0, code: null, report: { metrics: 'Sweep: requests=4500', sweep: { read: 5, left: 10, reason: 'GitHub rate limit' }, holds: [] } };
+  const nightly = runAction('run', { env: { ...minted, GITHUB_EVENT_NAME: 'schedule' }, refresh: () => rate });
+  assert.equal(nightly.outputs.some(([name]) => name === 'follow_up_at'), false, 'no waiting runner when the visibility is unknown');
+  assert.deepEqual(nightly.notices, [action().NOTICES.private_wait]);
+  const named = runAction('run', { env: { ...minted, GITHUB_EVENT_NAME: 'schedule', REPOSITORY_PRIVATE: 'false' }, refresh: () => rate });
+  assert.ok(named.outputs.some(([name]) => name === 'follow_up_at'), 'a repository known to be public still waits');
+  const push = runAction('run', { env: { ...minted, GITHUB_EVENT_NAME: 'push' }, refresh: () => rate });
+  assert.ok(push.outputs.some(([name]) => name === 'follow_up_at'), 'push runs keep their payload rule');
 });

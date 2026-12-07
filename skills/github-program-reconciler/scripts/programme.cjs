@@ -24,7 +24,7 @@
 //   handover --issue <n> [--gate <gate>] [--plan <url>] [--evidence <url>]... [--note <text>] [--apply]
 //
 // Any session in a governed checkout, executors included, may bring the pages up to date:
-//   refresh [--scheduled [--budget-ms <n>]]            the full reconcile --apply pass with the inventory,
+//   refresh [--scheduled [--budget-ms <n>] [--full]]   the full reconcile --apply pass with the inventory,
 //                                                      written under the parent's current holder; it takes
 //                                                      no decision input. Ten minutes after a write; the
 //                                                      hourly sweep passes --scheduled for up to 50
@@ -88,6 +88,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const state = require('./programme-state.cjs');
+const { RowPainter } = require('./programme-row-paint.cjs');
 const checkpoint = require('./programme-checkpoint.cjs');
 const attentionCache = require('./programme-attention-cache.cjs');
 const ownerStepsReader = require('./programme-owner-steps.cjs');
@@ -106,7 +107,7 @@ const { ProgrammeError } = state;
 const VERSION_FILE = path.resolve(__dirname, '..', '..', '..', 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
 const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
   'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape'];
-const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild']);
+const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
   '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
@@ -145,13 +146,14 @@ function parseArgs(argv) {
     if (!Number.isSafeInteger(args.issue) || args.issue < 1) throw usage('--issue must be an issue number (1 or more).');
   }
   if (command === 'refresh') {
-    const extra = Object.keys(args).filter(key => !['command', 'json', 'repo-root', 'scheduled', 'budget-ms'].includes(key));
-    if (extra.length) throw usage(`refresh takes no options but --json, --repo-root, --scheduled and --budget-ms: it always runs the full pass as the parent's current holder (got --${extra[0]}).`);
+    const extra = Object.keys(args).filter(key => !['command', 'json', 'repo-root', 'scheduled', 'budget-ms', 'full'].includes(key));
+    if (extra.length) throw usage(`refresh takes no options but --json, --repo-root, --scheduled, --budget-ms and --full: it always runs the full pass as the parent's current holder (got --${extra[0]}).`);
     if (args['budget-ms'] !== undefined) {
       if (!args.scheduled) throw usage('--budget-ms goes with refresh --scheduled.');
       args['budget-ms'] = /^\d+$/.test(args['budget-ms']) ? Number(args['budget-ms']) : NaN;
       if (!Number.isSafeInteger(args['budget-ms'])) throw usage('--budget-ms must be a whole number of milliseconds.');
     }
+    if (args.full && !args.scheduled) throw usage('--full goes with refresh --scheduled: it is the nightly audit pass.');
   }
   if (args['deadline-ms'] !== undefined) {
     args['deadline-ms'] = /^\d+$/.test(args['deadline-ms']) ? Number(args['deadline-ms']) : NaN;
@@ -861,12 +863,30 @@ function answer(args, context, deps, answerState) {
   const result = context.store.mutate('parent', context.binding.parent_issue, { writer,
     change: doc => state.answerFinding(doc, { id: args.finding, state: answerState, reason: args.reason || null, next: args.next || null, due: args.due || null, owner: Boolean(args.owner), now: nowText(deps) }) });
   if (!deps.rehearsal) cacheAttention(context, result.doc, true, deps);
+  const drawn = result.doc ? paint(context, deps, painter => painter.paintAttention({ parentDoc: result.doc })) : null;
   const entry = (result.doc?.attention || []).find(item => item.id === args.finding);
   const kept = result.outcome === 'NOOP' && answerState === 'acknowledged' && entry?.due
     ? { note: `Already acknowledged until ${entry.due} with this next step; nothing changed.` } : {};
   return { ...writeResult('parent', context.binding.parent_issue, result, writer), finding: args.finding, state: answerState, ...(entry?.due && answerState === 'acknowledged' ? { due: entry.due } : {}), ...kept,
-    attention: state.attentionLine(result.doc.attention, nowText(deps)) };
+    attention: state.attentionLine(result.doc.attention, nowText(deps)), ...painted(drawn) };
 }
+
+// Draw on write (programme-row-paint.cjs): after a controller write, the task's STATE block and its
+// PROGRAMME GRAPH row, or after ack and dispose the CURRENT attention line, drawn from the stored
+// documents in the same command. Not in a rehearsal, nor for a holder order run inside a pass (the pass
+// draws every page). A failure never undoes the write or stops the command: it is said on standard
+// error and in the result's `paint`, and the next pass draws the pages.
+function paint(context, deps, run) {
+  if (deps.rehearsal || context.lease) return null;
+  try {
+    return run(new RowPainter({ transport: context.transport, repository: context.repository, store: context.store, writer: context.writer, version: context.version, now: () => nowText(deps) }));
+  } catch (error) {
+    (deps.stderr || process.stderr).write(`Pages not drawn: ${error.code || 'error'}; the next pass draws them.\n`);
+    return { outcome: 'FAILED', detail: error.code || 'error' };
+  }
+}
+const paintTask = (context, deps, issue, result, parentDoc) => paint(context, deps, painter => painter.paintTask({ issue, child: result.doc, parentDoc }));
+const painted = report => (report ? { paint: report } : {});
 
 const STATE_BLOCK = Object.freeze({ kind: 'branch', branch: state.STATE_BRANCH, path: state.STATE_PATH });
 
@@ -1090,7 +1110,7 @@ function makeReconciler(context) {
     mutator: new state.GitHubMutator({ transport: context.transport, repository: context.repository }),
     binding: context.binding, writer: context.writer, toolkitVersion: context.version,
     refreshFacts: context.writer?.by_hash === true, now: context.now,
-    pass: context.pass, readCache: context.readCache || null,
+    pass: context.pass, readCache: context.readCache || null, pageWriter: context.pageWriter || 'refresh',
   });
 }
 
@@ -1141,8 +1161,12 @@ const commands = {
     // runs); `layoutChecked` tells the reconcile whether this pass ran it, since only such a pass raises
     // or resolves CLOUD_LAYOUT_STALE (programme-state.cjs planAttention holds it on any other).
     const layout = lease?.host === 'cloud' ? cloudLayoutFindings(context, deps) : null;
+    // The page writer this pass is (pageWriteDecision): the nightly audit (--full) reads every task
+    // again whatever changed, to catch drift draw on write left; the cloud sweep and a computer's refresh
+    // read what changed.
+    context.pageWriter = args.full ? 'audit' : lease?.host === 'cloud' ? 'sweep' : 'refresh';
     const queued = lease ? {
-      since: parentDoc.sweep && lease.record.changed_since ? new Date(Date.parse(lease.record.changed_since) - SWEEP_OVERLAP_MS).toISOString() : null,
+      since: !args.full && parentDoc.sweep && lease.record.changed_since ? new Date(Date.parse(lease.record.changed_since) - SWEEP_OVERLAP_MS).toISOString() : null,
       queue: parentDoc.sweep?.queue || [], pass: lease.record.pass, record: lease.record, findings: [...lease.findings(), ...(layout || [])], layoutChecked: Array.isArray(layout), host: lease.host,
       // The board's stuck rule, counting this pass's own reads.
       stuck: read => lease.stuck(read),
@@ -1485,7 +1509,7 @@ const commands = {
       writer, authorise: false, create: () => state.newChild({ repository: context.repository, outcome }),
       change: doc => state.claimLane(doc, writer, outcome, { takeover: Boolean(args.takeover) }),
     });
-    return { ...writeResult('child', args.issue, result, writer), attention };
+    return { ...writeResult('child', args.issue, result, writer), attention, ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },
 
   assign(args, context, deps = {}) {
@@ -1507,7 +1531,7 @@ const commands = {
       },
     });
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
-    return { ...writeResult('child', args.issue, result, writer), ...gateDropsResult(sessionsDropped), attention };
+    return { ...writeResult('child', args.issue, result, writer), ...gateDropsResult(sessionsDropped), attention, ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },
 
   reopen(args, context, deps = {}) {
@@ -1525,7 +1549,7 @@ const commands = {
       return markJournalsSeen(next, files);
     } });
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
-    return { ...writeResult('child', args.issue, result, writer), ...gateDropsResult(sessionsDropped) };
+    return { ...writeResult('child', args.issue, result, writer), ...gateDropsResult(sessionsDropped), ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },
 
   // The controller records a gate's host session after the launch, or its close after archiving it.
@@ -1542,7 +1566,7 @@ const commands = {
       assignment: args.assignment, host: args.host || null, session: args['host-session'] || null, closed: Boolean(args.closed), seen: Boolean(args.seen),
       readersReady: require('./programme-readers.cjs').readersReady(context.binding), replace: Boolean(args.replace), reason: args.reason || null, now: nowText(deps), controllerSessions }) });
     cacheGateSession(context, args, result.doc, deps);
-    return { ...writeResult('child', args.issue, result, writer),
+    return { ...writeResult('child', args.issue, result, writer), ...painted(paintTask(context, deps, args.issue, result, parentDoc)),
       next_action: args.closed ? 'Controller: the next pass resolves its CLOSE_DUE finding'
         : args.seen ? `Controller: the task reads IN PROGRESS for another ${state.LIVE_WINDOW_HOURS} hours; the next pass resolves its TASK_IDLE`
           : 'Controller: once the gate is finished and its report stored, archive its session and run gate-session --closed' };
@@ -1640,7 +1664,7 @@ const commands = {
     const result = context.store.mutate('child', args.issue, { writer, parentDoc,
       change: doc => markJournalsSeen(state.interruptGate(doc, { reason: args.reason }), files) });
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
-    return writeResult('child', args.issue, result, writer);
+    return { ...writeResult('child', args.issue, result, writer), ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },
 
   update(args, context, deps = {}) {
@@ -1652,7 +1676,7 @@ const commands = {
     const attention = TERMINAL.includes(patch?.lifecycle) ? showAttention(parentDoc, args, deps) : null;
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => state.applyPatch('child', doc, patch, { writer, parentDoc }) });
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
-    return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}), ...(note ? { note } : {}) };
+    return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}), ...(note ? { note } : {}), ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },
 
   return(args, context, deps = {}) {
@@ -1672,7 +1696,7 @@ const commands = {
     }
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change });
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
-    return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}) };
+    return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}), ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },
 
   // An executor binds its own session to the controller's current assignment and opens its journal.

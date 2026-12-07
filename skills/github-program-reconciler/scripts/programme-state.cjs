@@ -3992,20 +3992,22 @@ function progressText(child) {
   return count ? `Progress: ${count.ticked}/${count.total}` : null;
 }
 
+// One PROGRAMME GRAPH row, as { status, text }: the full pass draws every row with it and the row
+// painter (programme-row-paint.cjs) one task's. `at` is the row's update time in milliseconds, or null.
+function graphRow(outcome, child, issue, facts, at) {
+  const { status, reason } = taskBand(outcome, child, facts);
+  const progress = progressText(child);
+  const cell = !progress ? reason : reason === '-' ? progress : `${progress}, ${reason}`;
+  return { status, text: `|${taskName(outcome, issue)}|#${outcome.issue}|${status}|${cell}|${at === null ? '-' : sgtMinute(at)}|` };
+}
+
 // `issues` maps an issue number to what GitHub shows for it (title, close time). The Waiting on
 // cell starts with the task's DONE WHEN progress when its page has DONE WHEN rows.
 // `facts` are the board facts of this read (boardFacts).
 function renderParentBlockBody(parent, children, issues, comments, facts) {
   const updated = outcome => lastUpdatedAt(outcome, children.get(outcome.issue), issues.get(outcome.issue), comments.get(outcome.issue) || []);
-  const rows = graphOrder(parent, children, issues, facts, { updated }).map(outcome => {
-    const child = children.get(outcome.issue);
-    const issue = issues.get(outcome.issue);
-    const { status, reason } = taskBand(outcome, child, facts);
-    const progress = progressText(child);
-    const cell = !progress ? reason : reason === '-' ? progress : `${progress}, ${reason}`;
-    const at = updated(outcome);
-    return `|${taskName(outcome, issue)}|#${outcome.issue}|${status}|${cell}|${at === null ? '-' : sgtMinute(at)}|`;
-  });
+  const rows = graphOrder(parent, children, issues, facts, { updated })
+    .map(outcome => graphRow(outcome, children.get(outcome.issue), issues.get(outcome.issue), facts, updated(outcome)).text);
   return [
     revisionLine(parent, children),
     '# PROGRAMME GRAPH',
@@ -4206,6 +4208,58 @@ function trustedMark(issue) {
 function frozenPage(issue, block) {
   return issue.state === 'closed' && !issue.is_pull_request && Boolean(block) && !block.tampered
     && /^(?:- Status: |<!-- Task status: )?(?:COMPLETED|RETIRED)\b/m.test(block.body);
+}
+
+// The store revisions a page shows, as drawn by renderChildBlockBody, revisionLine and
+// renderCurrentBlockBody: `task` { issue, revision } from a task page's STATE block; `parent`
+// { issue, revision, children: Map(issue -> revision) } from the programme page's STATE block; and
+// `current`, the parent revision its CURRENT block names. Each is null where the page shows none (no
+// block, or a block edited by hand).
+function shownRevisions(body) {
+  const text = String(body || '');
+  const usable = name => { const { block } = findStateBlock(text, name); return block && !block.tampered ? block.body : ''; };
+  const stateBody = usable(BLOCK_NAME);
+  const task = /^<!-- State revision (\d+) \(issue-(\d+)\.json\) -->$/m.exec(stateBody);
+  const parent = /^<!-- programme-state parent=(\d+)@(\d+) children=((?:\d+:\d+)?(?:,\d+:\d+)*) -->$/m.exec(stateBody);
+  const current = /^_Generated from the programme state \(revision (\d+)\)\./m.exec(usable(CURRENT_BLOCK_NAME));
+  return {
+    task: task ? { issue: Number(task[2]), revision: Number(task[1]) } : null,
+    parent: parent ? { issue: Number(parent[1]), revision: Number(parent[2]), children: new Map(parent[3].split(',').filter(Boolean).map(pair => pair.split(':').map(Number))) } : null,
+    current: current ? Number(current[1]) : null,
+  };
+}
+
+// Where a page shows a newer store revision than a writer's snapshot ({ parent: revision or null,
+// children: Map(issue -> revision) }), the first such place as text; else null. Only what the
+// snapshot holds is compared: a row the writer never read is not its to judge.
+function pageAhead(shown, snapshot) {
+  const known = (issue, revision) => snapshot.children.has(issue) && revision > snapshot.children.get(issue);
+  if (shown.task && known(shown.task.issue, shown.task.revision)) return `#${shown.task.issue} revision ${shown.task.revision}`;
+  if (Number.isInteger(snapshot.parent)) {
+    if (shown.parent && shown.parent.revision > snapshot.parent) return `parent revision ${shown.parent.revision}`;
+    if (shown.current !== null && shown.current > snapshot.parent) return `parent revision ${shown.current}`;
+  }
+  for (const [issue, revision] of shown.parent?.children || []) if (known(issue, revision)) return `#${issue} revision ${revision}`;
+  return null;
+}
+
+// The page writers' one rule (draw on write). Writers: `painter` (a controller command, holding the
+// parent's fence), and `refresh`, `sweep` and `audit` (the computer's pass, the cloud's pass and the
+// nightly full pass, each holding the sweep lease). `holder` is whether the writer holds what it
+// needs; `frozen`, `broken` and `ahead` (pageAhead) describe the page. Returns 'write' (a write that
+// would change nothing still sends no edit), 'skip' (nothing written; the next pass draws the page)
+// or 'refuse' (nothing written; the pass holds the page with its finding).
+const PAGE_WRITERS = Object.freeze(['painter', 'refresh', 'sweep', 'audit']);
+function pageWriteDecision({ writer, holder, frozen = false, broken = false, ahead = false }) {
+  if (!PAGE_WRITERS.includes(writer)) throw new ProgrammeError('USAGE', `Unknown page writer: ${writer}.`);
+  if (!holder) return 'refuse';
+  // A frozen page is written once, by the freeze, and never drawn again while its task is closed.
+  if (frozen) return 'skip';
+  // A broken block is the pass's to report (MANAGED_BLOCK_BROKEN); the painter leaves it to the pass.
+  if (broken) return writer === 'painter' ? 'skip' : 'refuse';
+  // Never draw over a newer revision: the writer that drew it, or the next pass, draws the rest.
+  if (ahead) return 'skip';
+  return 'write';
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -7691,7 +7745,10 @@ class Reconciler {
 
   // `frozenReadersSince` is the first release that reads frozen pages (programme-freeze.cjs
   // FROZEN_READERS_SINCE): pages are frozen only once the binding's min_toolkit is at or above it.
-  constructor({ store, reader, mutator, binding, writer = null, toolkitVersion = null, threshold = DEFAULT_THRESHOLD, now = null, refreshFacts = false, pass = null, readCache = null, frozenReadersSince = undefined, releaseUpdates = RELEASE_UPDATES }) {
+  constructor({ store, reader, mutator, binding, writer = null, toolkitVersion = null, threshold = DEFAULT_THRESHOLD, now = null, refreshFacts = false, pass = null, readCache = null, frozenReadersSince = undefined, releaseUpdates = RELEASE_UPDATES, pageWriter = 'refresh' }) {
+    // Which page writer this pass is (pageWriteDecision): the computer's refresh, the cloud sweep or the nightly audit.
+    if (!['refresh', 'sweep', 'audit'].includes(pageWriter)) throw new ProgrammeError('USAGE', `A pass is the refresh, sweep or audit page writer, not ${pageWriter}.`);
+    this.pageWriter = pageWriter;
     // The release data updates this copy runs (runReleaseUpdates).
     this.releaseUpdates = releaseUpdates;
     this.frozenReadersSince = frozenReadersSince === undefined ? freezer().FROZEN_READERS_SINCE : frozenReadersSince;
@@ -10388,6 +10445,8 @@ class Reconciler {
           outcome = 'UNKNOWN'; detail = error.message;
         }
         settled.set(intents[index].intent_id, outcome);
+        // Nothing was written: the caller draws the page once more (the programme page's catch-up).
+        if (outcome === 'AGAIN') continue;
         if (outcome === 'UNKNOWN') hold(effect, 'EFFECT_UNKNOWN', detail || 'the readback did not settle the outcome');
         else if (outcome === 'NOT_DONE') hold(effect, code || 'EFFECT_NOT_DONE', detail || 'GitHub did not make the change');
         record(effect, outcome, detail);
@@ -10673,7 +10732,49 @@ class Reconciler {
         return this.foldParent(`page:${code}:${number}`, doc, attentionFolds([{ source: 'reconcile', complete: false, seen: [finding] }], this.now())) ? doc : null;
       } });
     };
-    const parentPage = (effect, body, version, currentBody) => {
+    // Draw on write: a page that shows a newer store revision than this pass's snapshot was drawn by
+    // a later controller write (programme-row-paint.cjs), so a task page is skipped and the next pass
+    // draws it (pageWriteDecision); the programme page is first caught up (catchUp below). Only where
+    // the store itself holds nothing as new as the page (a restored store) is the page drawn: the
+    // store is the truth. aheadOf returns why a page is skipped, or null.
+    const snapshotOf = number => ({ parent: number === parentNumber ? parentDoc.revision : null, children: new Map([...(docs || [])].map(([issue, doc]) => [issue, doc.revision])) });
+    // The stored documents behind what a page shows: the parent (for the programme page) and each
+    // task the page shows that this pass read.
+    const storedFor = (shown, snapshot) => {
+      const parent = snapshot.parent === null ? null : this.store.read('parent', parentNumber).doc;
+      const children = new Map();
+      for (const issue of new Set([shown.task?.issue, ...(shown.parent?.children?.keys() || [])].filter(issue => snapshot.children.has(issue)))) {
+        const doc = this.store.read('child', issue).doc;
+        if (doc) children.set(issue, doc);
+      }
+      return { parent, children, revisions: { parent: snapshot.parent === null ? null : parent?.revision ?? null, children: new Map([...children].map(([issue, doc]) => [issue, doc.revision])) } };
+    };
+    const aheadOf = (number, body) => {
+      const shown = shownRevisions(body);
+      const snapshot = snapshotOf(number);
+      const ahead = pageAhead(shown, snapshot);
+      if (!ahead) return null;
+      const caughtUp = !pageAhead(shown, storedFor(shown, snapshot).revisions);
+      if (pageWriteDecision({ writer: this.pageWriter, holder: true, ahead: caughtUp }) !== 'skip') return null;
+      return `the page shows ${ahead}, newer than this pass read; the next pass draws it`;
+    };
+    // The programme page shows every task's row, so any controller write after this pass's snapshot
+    // puts it ahead. Rather than skip the whole page (and the facts only a pass reads), the pass takes
+    // the newer stored documents into its snapshot and draws the page from them. True when it did;
+    // the page then moving again before the write still skips it (aheadOf).
+    const catchUp = body => {
+      const shown = shownRevisions(body);
+      const snapshot = snapshotOf(parentNumber);
+      if (!pageAhead(shown, snapshot)) return false;
+      const stored = storedFor(shown, snapshot);
+      if (pageAhead(shown, stored.revisions)) return false;
+      for (const [issue, doc] of stored.children) if (doc.revision > docs.get(issue).revision) docs.set(issue, doc);
+      if (stored.parent && stored.parent.revision > parentDoc.revision) guard();
+      return true;
+    };
+    // The programme page's one more drawing, set when it moved under the write (parentPage).
+    let parentAgain = null;
+    const parentPage = (effect, body, version, currentBody, redraw, again = false) => {
       let login = null;
       const trust = entry => {
         if (!entry.comment_id || archiveUntrusted(entry, entry.comment_id)) return null;
@@ -10692,6 +10793,9 @@ class Reconciler {
         guard();
         const before = this.reader.issue(parentNumber);
         if (!before) throw new ProgrammeError('ISSUE_MISSING', 'The parent issue could not be read.');
+        if (catchUp(before.body)) ({ body, currentBody } = redraw());
+        const ahead = aheadOf(parentNumber, before.body);
+        if (ahead) throw new ProgrammeError('PAGE_AHEAD', ahead);
         const newest = newestBlockVersion(before.body);
         if (newest && versionNewer(newest, version)) throw new ProgrammeError('BLOCK_NEWER_TOOLKIT', 'Update Toolkit before redrawing this newer page.');
         const comments = this.discussion(parentNumber, before, this.readCache);
@@ -10905,12 +11009,24 @@ class Reconciler {
           if (entry.comment_id && !archiveUntrusted(entry, entry.comment_id) && !trust(entry)) return { outcome: 'UNKNOWN', detail: 'An archive disappeared before the body write.' };
         }
         const latest = this.reader.issue(parentNumber);
+        const ahead = latest && aheadOf(parentNumber, latest.body);
+        // A controller write that landed while the intent was recorded: drawn once more from it.
+        if (ahead && !again && catchUp(latest.body)) { parentAgain = () => drawParent(effect, redraw(), version, redraw, true); return { outcome: 'AGAIN' }; }
+        if (ahead) return { outcome: 'SKIPPED', detail: ahead };
         if (pageMoved(parentNumber, latest, before)) return { outcome: 'NOT_DONE', code: 'BODY_MOVED', detail: 'The issue changed immediately before the write.' };
         guard(); const response = this.mutator.writeBody(parentNumber, next.body);
         const after = this.reader.issue(parentNumber);
         if (after?.body === next.body) { finish(); return { outcome: 'DONE' }; }
         return { outcome: !okStatus(response.status) && after?.body === before.body ? 'NOT_DONE' : 'UNKNOWN' };
       });
+    };
+    const drawParent = (effect, { body, currentBody }, version, redraw, again = false) => {
+      try { parentPage(effect, body, version, currentBody, redraw, again); }
+      catch (error) {
+        if (!error.code || STOPS_PASS.has(error.code)) throw error;
+        if (error.code === 'PAGE_AHEAD') { record(effect, 'SKIPPED', error.message); return; }
+        record(effect, 'HELD', error.message); hold(effect, error.code, error.message, error.diagnostics);
+      }
     };
     // Render only saved documents, never projected child revisions from an unfinished state loop.
     const renderPages = parentOnly => {
@@ -10950,16 +11066,20 @@ class Reconciler {
           const navBody = this.navFor(parentDoc, number, docs);
           // A final redraw can display settled size findings only after the queue completed.
           // Persist those resolutions only after this exact body also reads back.
-          const displayParent = finalAttention ? { ...parentDoc, attention: finalAttention } : number === parentNumber && finalRedraw && plan.complete && !holds.length && !this.pass.stopped
+          const displayParent = () => finalAttention ? { ...parentDoc, attention: finalAttention } : number === parentNumber && finalRedraw && plan.complete && !holds.length && !this.pass.stopped
             ? { ...parentDoc, attention: (parentDoc.attention || []).map(entry => canResolveSize(entry, true) ? { ...entry, state: 'resolved' } : entry) } : parentDoc;
-          const currentBody = number === parentNumber ? renderCurrentBlockBody(displayParent, docs, plan.observed.issues, this.now(), this.boardLine(displayParent), board) : null;
+          const drawCurrent = facts => renderCurrentBlockBody(displayParent(), docs, plan.observed.issues, this.now(), this.boardLine(displayParent()), facts);
+          const currentBody = number === parentNumber ? drawCurrent(board) : null;
           const topic = this.topicFor(parentDoc, number, plan.observed.issues);
           if (number === parentNumber) {
-            try { parentPage(effect, body, version, currentBody); }
-            catch (error) {
-              if (!error.code || STOPS_PASS.has(error.code)) throw error;
-              record(effect, 'HELD', error.message); hold(effect, error.code, error.message, error.diagnostics);
-            }
+            // The page drawn again from newer stored documents (catchUp), with their board facts.
+            const redraw = () => {
+              const facts = this.boardFactsFor(parentDoc, docs, plan.observed);
+              const next = renderParentBlockBody(parentDoc, docs, plan.observed.issues, comments, facts);
+              effect.target = { ...effect.target, digest: blockDigest(next) };
+              return { body: next, currentBody: drawCurrent(facts) };
+            };
+            drawParent(effect, { body, currentBody }, version, redraw);
             continue;
           }
           // Recheck minimum size and version before posting any pages as well as before the body
@@ -10971,6 +11091,8 @@ class Reconciler {
           const preview = (budget = topicBudget) => {
             const page = this.reader.issue(number);
             if (!page) throw new ProgrammeError('ISSUE_MISSING', 'The issue could not be read.');
+            const ahead = aheadOf(number, page.body);
+            if (ahead) throw new ProgrammeError('PAGE_AHEAD', ahead);
             const newest = newestBlockVersion(page.body);
             if (newest && versionNewer(newest, version)) throw new ProgrammeError('BLOCK_NEWER_TOOLKIT', `#${number} was written by Toolkit ${newest}, newer than this copy (${version}); update Toolkit on this computer, then run again`);
             comments.set(number, this.reader.comments(number));
@@ -10986,7 +11108,7 @@ class Reconciler {
           // Planned topic pages are checked against a fresh read before any is posted.
           if (plannedPosts.length) {
             try { preview(); }
-            catch (error) { if (!error.code || STOPS_PASS.has(error.code)) throw error; record(effect, 'HELD', error.message); hold(effect, error.code, error.message, error.diagnostics); continue; }
+            catch (error) { if (!error.code || STOPS_PASS.has(error.code)) throw error; if (error.code === 'PAGE_AHEAD') { record(effect, 'SKIPPED', error.message); continue; } record(effect, 'HELD', error.message); hold(effect, error.code, error.message, error.diagnostics); continue; }
           }
           // An overflowing tag's list first moves into its own new index comment, checked by reading it back.
           const publishIndexes = posts => {
@@ -11013,6 +11135,7 @@ class Reconciler {
           };
           if (plannedPosts.length) { fresh = null; publishIndexes(plannedPosts); }
           // Page remaining full topic lines directly, reusing any older verified topic indexes.
+          let skipped = null;
           if (!isHeld(`#${number}`, 'body')) {
             try {
               const next = preview(0);
@@ -11027,8 +11150,13 @@ class Reconciler {
                 return post;
               });
               if (posts.length) { fresh = null; publishIndexes(posts); }
-            } catch (error) { if (!error.code || STOPS_PASS.has(error.code)) throw error; record(effect, 'HELD', error.message); hold(effect, error.code, error.message, error.diagnostics); }
+            } catch (error) {
+              if (!error.code || STOPS_PASS.has(error.code)) throw error;
+              if (error.code === 'PAGE_AHEAD') skipped = error.message;
+              else { record(effect, 'HELD', error.message); hold(effect, error.code, error.message, error.diagnostics); }
+            }
           }
+          if (skipped) { record(effect, 'SKIPPED', skipped); continue; }
           if (isHeld(`#${number}`, 'body')) { record(effect, 'SKIPPED', 'the comment trace could not move to an index comment'); continue; }
           // The new body is built from a fresh read, so earlier edits by people are kept. Refuse before
           // writing an intent when the block is broken or the body would grow past the threshold.
@@ -11036,6 +11164,8 @@ class Reconciler {
           // write itself re-reads and refuses on any change.
           const before = fresh ? fresh.page : this.reader.issue(number);
           if (!before) { record(effect, 'HELD', 'the issue could not be read'); hold(effect, 'ISSUE_MISSING', 'the issue could not be read'); continue; }
+          const aheadBefore = fresh ? null : aheadOf(number, before.body);
+          if (aheadBefore) { record(effect, 'SKIPPED', aheadBefore); continue; }
           const newest = newestBlockVersion(before.body);
           if (newest && versionNewer(newest, version)) { record(effect, 'HELD', `written by Toolkit ${newest}`); hold(effect, 'BLOCK_NEWER_TOOLKIT', `#${number} was written by Toolkit ${newest}, newer than this copy (${version}); update Toolkit on this computer, then run again`); continue; }
           let next;
@@ -11073,6 +11203,8 @@ class Reconciler {
           withIntent(effect, () => {
             // Issue PATCH has no compare-and-swap: re-read immediately before writing and refuse on change.
             const latest = this.reader.issue(number);
+            const ahead = latest && aheadOf(number, latest.body);
+            if (ahead) return { outcome: 'SKIPPED', detail: ahead };
             if (pageMoved(number, latest, before)) {
               return { outcome: 'NOT_DONE', code: 'BODY_MOVED', detail: 'the issue changed between the read and the write; the next pass re-plans it' };
             }
@@ -11087,6 +11219,7 @@ class Reconciler {
       }
 
       flush();
+      if (parentAgain) { const again = parentAgain; parentAgain = null; again(); flush(); }
     };
     recordStopped();
     if (!this.pass.stopped) this.pass.phaseAt('page', 1);
@@ -11601,6 +11734,7 @@ module.exports = Object.freeze({
   SETUP_HOLDER, isSetupSession, newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
   quietGate,
   recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, pickOrder, lanesInUse, freeLanePick, heldTasks, laneHeld, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
+  graphRow, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
   RELEASE_UPDATES, runReleaseUpdates, SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,
