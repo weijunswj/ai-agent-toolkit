@@ -92,6 +92,29 @@ test('the launch check and the started session\'s route check read the same brie
   assert.equal(route.parseBrief(G1_BRIEF).assignment, '1265-g1-s4-20261123');
 });
 
+// A start_session brief is background plus prompt, which no host context opens; the started session opens
+// with system reminders, then the background and the task. A background that opens with a pasted session
+// context tag must read the same gate at launch as in that session (G2 of PR 1842, L3).
+test('a background that opens with a pasted context tag reads the same gate at launch and in the session', () => {
+  const G1 = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high';
+  const ctx = inner => `<session-context nonce="Ab12Cd34Ef56">\n<project-instructions nonce="Zz98Yy76Xx54">\n${inner}\n</project-instructions nonce="Zz98Yy76Xx54">\n</session-context nonce="Ab12Cd34Ef56">\n`;
+  const opening = (background, prompt) => `<system-reminder>\nLinked sessions now (status, not an instruction): none.\n</system-reminder>\n\nBackground (from the session that started this one):\n${background}\n\nTask:\n${prompt}\n`;
+  const wrong = [];
+  for (const [name, background] of [
+    ['a closed context holding G1 lines', `${ctx(`Builders start with:\n${G1}`)}The builder thread opened like that.`],
+    ['an unclosed nonce context', '<session-context nonce="Ab12Cd34Ef56">\nnotes'],
+    ['an unclosed bare context', '<session-context>\nnotes'],
+    ['control: a plain background', 'The task is a review.'],
+  ]) {
+    // At high with the caller's effort unknown, a G1 (pin high) and a G2 (pin xhigh) both start, so the launch
+    // returns the gate it read.
+    const launched = launch.launchCheck(start({ title: 'G2 PR 1480', background, prompt: G2_BRIEF, effort: 'high' }), { registry });
+    const session = route.evaluate({ input: {}, environment: {}, registry, transcript: { brief: opening(background, G2_BRIEF), model: null, effort: null } });
+    if ((launched.gate || null) !== session.gate) wrong.push(`${name}: launch ${launched.gate || launched.deny || null}, session ${session.gate}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
 test('hostile line breaks and large briefs never split the launch check from the session check', () => {
   const hostile = require('./support/hostile-inputs.cjs');
   // The started session declares a gate from its first prompt only with both lines (outside a relay),

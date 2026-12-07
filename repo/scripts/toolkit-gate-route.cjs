@@ -44,7 +44,12 @@
 // text, so a session the hook does not run in, or a body the hook cannot read (a shell variable, a
 // file written in the same command), can carry any stamp (the finder trusts only the line, and RISKY
 // pull requests need a verified or attested one); after /clear the transcript starts again without the brief; until the
-// transcript has its first assistant entry only effort is checked.
+// transcript has its first assistant entry only effort is checked. Two session-context shapes no host is
+// recorded sending are read as they are, not refused: the bare `<session-context>` form with no nonce (no
+// capture has shown it; a bare close the project instructions write can still leave their text after the
+// host's context, and quoted relays around it can decide), and raw tags in a coordinator's note or a wake's
+// message (Claude desktop escapes its notes and the cloud host its wake text; whether the cloud host escapes
+// its notes is not yet recorded). If a host is seen sending either, the reader needs a new rule.
 //
 // Review format (the round cap, review-cap.cjs): a published verdict also carries `Lows: <n>` and
 // `Mediums: <n>` and one `Finding:` line per finding in its header (the lines up to the first blank
@@ -168,12 +173,28 @@ function contextBlocks(text) {
   return blocks;
 }
 
-// The host's own session context: the one closed block the message opens with (only white space before
-// it), or none. It ends at the first close that matches its opening, so at or before the host's own close,
-// and never reaches the host's relay in either form. Every later block, even one that starts right after
-// it, is quoted text and never hides that relay.
+// The host's own session context: the closed blocks the message opens with (only white space before each).
+// The first ends at the first close that matches its opening, so at or before the host's own close. A later
+// one (project instructions that close the context early and reopen it) is skipped only while no bare
+// close lies inside it before its own close: in the bare form the host writes its own bare close before
+// its relay, so a block that runs over the host's relay holds that close and stops the run; note text can
+// add a bare close (which only stops the run sooner) but never remove the host's. The next bare close is
+// searched forward only, so the run is read once.
 function leadingContexts(text, blocks) {
-  return blocks.length && !text.slice(0, blocks[0][0]).trim() ? [blocks[0]] : [];
+  const out = [];
+  let from = 0;
+  let bareAt = -1;
+  for (const block of blocks) {
+    if (text.slice(from, block[0]).trim()) break;
+    if (out.length) {
+      if (bareAt >= 0 && bareAt < block[0]) bareAt = -1;
+      if (bareAt < 0) { bareAt = text.indexOf(BARE_CLOSE, block[0]); if (bareAt < 0) bareAt = text.length; }
+      if (bareAt + BARE_CLOSE.length < block[1]) break;
+    }
+    out.push(block);
+    from = block[1];
+  }
+  return out;
 }
 
 // A text with its closed session context blocks removed.
@@ -239,10 +260,16 @@ function isSpawnWake(text) {
   return close >= 0 && text.slice(close + '</wake>'.length).trim() === '';
 }
 
-// The text before a spawn relay that is not the host's own. The real openings (session logs on this
-// computer, 20 October to 4 December 2026, and a cloud Projects thread's own transcript, 15 November
-// 2026) both put reason="spawn" on the relay: on Claude desktop the relay is the whole message; in a
-// cloud Projects thread the session context and one spawn wake come first. A context block left open
+// The text before a spawn relay that is not the host's own. The openings hosts send today (session logs
+// on this computer and a cloud Projects thread's own transcript, 15 November 2026) come in three shapes:
+//   - a Claude desktop spawn: the relay, with reason="spawn" on it, is the whole message (426 openings,
+//     20 October to 4 December 2026), its note HTML-escaped (no raw `<` in any);
+//   - a Claude desktop side session: system-reminder blocks, the launcher's `Background (from the session
+//     that started this one):`, then `Task:`, with no relay and no session context (610 openings,
+//     16 October to 7 December 2026), read as a plain brief;
+//   - a cloud Projects spawn: the nonce session context, one spawn wake (its message text escaped), then
+//     the spawn relay.
+// A context block left open
 // before the relay (the host always closes its own, and Projects treats an unclosed one as untrusted)
 // is context too, so lines in it never decide a gate; a block that closes after the relay holds the
 // relay, which is quoted.
@@ -257,15 +284,24 @@ function beforeRelay(text, at) {
 // The Gate, Route and Assignment lines of a brief, and the retired Route override line's text (kept
 // only so the check can refuse it). Each is the first such line; the Assignment line is kept as
 // written, for the launch check.
-function parseBrief(text) {
+// `opening: false` for a launcher's brief (start_session background and prompt): no host context opens it, and
+// the started session reads it after the host's own lines, so a session-context tag at its start is text.
+function parseBrief(text, { opening = true } = {}) {
   const out = { gate: null, route: null, override: null, assignment: null, agentUat: null, wording: false, relay: false };
   if (typeof text !== 'string') return out;
   // The host puts its own relay after the session context it opens the message with, so a spawn relay
-  // written inside that one leading block (project instructions, a shared file) is never the opening's
-  // relay while one follows it. A message whose only spawn relays are inside it quotes them, and is read
-  // as below.
-  const spawn = spawnRelay(text, leadingContexts(text, contextBlocks(text))) || spawnRelay(text);
-  if (!spawn) return { ...out, ...briefFields(text.split(/\r?\n/)) };
+  // written inside that context (project instructions, a shared file) is never the opening's relay.
+  const leading = opening ? leadingContexts(text, contextBlocks(text)) : [];
+  const spawn = spawnRelay(text, leading);
+  // No host relay (a cloud Projects thread a mention or a person opens, a desktop side session, a plain
+  // prompt): the session context is the host's and never a brief, so only the text after it is read. A
+  // context opener left at its start (one the host never closed, or a block the leading run does not take)
+  // declares nothing.
+  if (!spawn) {
+    const rest = text.slice(leading.length ? leading[leading.length - 1][1] : 0);
+    if (opening && CONTEXT_OPENING.test(rest)) return out;
+    return { ...out, ...briefFields(rest.split(/\r?\n/)) };
+  }
   // A genuine Projects spawn relay: nothing but the host's session context comes before it. Then only the
   // coordinator's note decides, read from <note> to the last </note>, with any relay it quotes removed, so
   // no Gate or Route line quoted in the note, after the relay or in the session context (project
