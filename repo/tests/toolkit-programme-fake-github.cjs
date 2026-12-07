@@ -478,6 +478,51 @@ class FakeGitHub {
       }
       return ok(200, { data: { repository } });
     }
+    // A sweep's read ahead (taskFacts): each task's issue facts, comments and blockers, as GitHub's GraphQL
+    // answers them (newest hundred comments, paged back by `before`, the cursor being the index of the
+    // oldest comment sent). `taskFactsRefused` answers 502; an issue it does not have is GitHub's error.
+    if (body.query.includes('query taskFacts')) {
+      if (this.taskFactsRefused) return ok(502, { message: 'Bad gateway' });
+      const node = comment => ({ fullDatabaseId: String(comment.id), author: comment.user.login === 'ghost' ? null : { login: comment.user.login.replace(/\[bot\]$/, ''), __typename: comment.user.type === 'Bot' ? 'Bot' : 'User' },
+        authorAssociation: comment.author_association, body: comment.body, createdAt: comment.created_at, updatedAt: comment.updated_at });
+      const page = (comments, before) => {
+        const end = before === undefined ? comments.length : Number(before);
+        const start = Math.max(0, end - 100);
+        return { totalCount: comments.length, pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) }, nodes: comments.slice(start, end).map(node) };
+      };
+      if (body.variables?.number !== undefined) {
+        const issue = this.issues.get(body.variables.number);
+        return ok(200, { data: { repository: { issue: issue ? { comments: page(this.commentsOf(issue.number), body.variables.before) } : null } } });
+      }
+      const repository = {};
+      const errors = [];
+      for (const [, number] of body.query.matchAll(/t(\d+): issue\(number:/g)) {
+        const issue = this.issues.get(Number(number));
+        if (!issue || issue.pull_request) { repository[`t${number}`] = null; errors.push({ type: 'NOT_FOUND', path: ['repository', `t${number}`], message: `Could not resolve to an Issue with the number of ${number}.` }); continue; }
+        const json = this.issueJson(issue);
+        repository[`t${number}`] = { number: issue.number, fullDatabaseId: String(json.id), state: issue.state === 'closed' ? 'CLOSED' : 'OPEN', stateReason: json.state_reason ? json.state_reason.toUpperCase() : null,
+          title: json.title, body: json.body, createdAt: json.created_at, updatedAt: json.updated_at, closedAt: json.closed_at || null,
+          parent: issue.parent ? { number: issue.parent, repository: { nameWithOwner: this.repository } } : null,
+          issueDependenciesSummary: { blockedBy: issue.blockedBy.filter(n => this.issues.get(n)?.state !== 'closed').length, totalBlockedBy: issue.blockedBy.length }, subIssuesSummary: json.sub_issues_summary,
+          comments: page(this.commentsOf(issue.number)), blockedBy: { totalCount: issue.blockedBy.length, nodes: issue.blockedBy.map(n => ({ number: n })) } };
+      }
+      return ok(200, { data: { repository }, ...(errors.length ? { errors } : {}) });
+    }
+    // The sweep's journal listings: each folder by its own expression, names and blob ids only.
+    if (body.query.includes('query journalListings')) {
+      if (this.journalListingsRefused) return ok(502, { message: 'Bad gateway' });
+      const repository = {};
+      for (const [, alias, variable] of body.query.matchAll(/(j\d+):object\(expression:\$(e\d+)\)/g)) {
+        const expression = String(body.variables[variable]);
+        const split = expression.indexOf(':');
+        const files = expression.slice(0, split) === this.branch ? this.files : this.snapshots.get(expression.slice(0, split));
+        const prefix = expression.slice(split + 1).replace(/\/$/, '') + '/';
+        const entries = [...(files || [])].filter(([file]) => file.startsWith(prefix) && !file.slice(prefix.length).includes('/'))
+          .map(([file, entry]) => ({ name: file.slice(prefix.length), oid: entry.sha, type: 'blob' }));
+        repository[alias] = entries.length ? { entries } : null;
+      }
+      return ok(200, { data: { repository } });
+    }
     // The store's handover folder by one expression (`<branch>:<folder>`): its files with their text, or
     // null when the folder is absent.
     if (body.query.includes('handoverFolder')) {

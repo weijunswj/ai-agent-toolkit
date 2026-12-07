@@ -27,14 +27,16 @@ const temps = [];
 const tmp = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-paint-')); temps.push(dir); return dir; };
 test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
 
-// A board drawn once by a full pass: #423 under a live G1 gate, #424 queued, #425 delegated to a lane.
-function fixture() {
+// A board drawn once by a full pass: #423 under a live G1 gate, #424 queued, #425 delegated to a lane,
+// and `quiet` more queued tasks from #500 on (a larger board).
+function fixture({ quiet = 0 } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   const catalogue = [
     { issue: LIVE, class: 'COMMITTED', parent: PARENT, order: 1 },
     { issue: TASK, class: 'COMMITTED', parent: PARENT, order: 2 },
     { issue: LANE, class: 'COMMITTED', parent: PARENT, order: 3, owner_prefix: lane.prefix },
+    ...Array.from({ length: quiet }, (_, at) => ({ issue: 500 + at, class: 'COMMITTED', parent: PARENT, order: 4 + at })),
   ];
   const binding = state.validateBinding({
     schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: PARENT, record_prefix: 'INT-TK421-' }],
@@ -49,7 +51,8 @@ function fixture() {
   store.write('child', LIVE, live, { sha: null, previous: null });
   store.write('child', TASK, state.newChild({ repository, outcome: catalogue[1] }), { sha: null, previous: null });
   store.write('child', LANE, state.newChild({ repository, outcome: catalogue[2] }), { sha: null, previous: null });
-  const fx = { github, store, binding, output: '', errors: '' };
+  for (const outcome of catalogue.slice(3)) store.write('child', outcome.issue, state.newChild({ repository, outcome }), { sha: null, previous: null });
+  const fx ={ github, store, binding, output: '', errors: '' };
   fx.parent = () => store.read('parent', PARENT).doc;
   fx.child = n => store.read('child', n).doc;
   fx.page = n => github.issues.get(n).body;
@@ -182,7 +185,7 @@ const ATTENTION_LINE = fx => (state.findStateBlock(fx.page(PARENT), state.CURREN
 // The store moves on before each pass (`arm`), so the pass has the programme page to draw; with
 // `every`, a write lands on each re-read of the page after `after`, not only the first.
 function busyBoard(fx, after, every = false) {
-  let armed = false, firing = false, writes = 0;
+  let armed = false, firing = false, writes = 0, arms = 0;
   fx.github.intercept(call => {
     if (firing || !armed) return undefined;
     if (call.method === after.method && call.path.includes(after.path)) { armed = 'due'; return undefined; }
@@ -193,11 +196,11 @@ function busyBoard(fx, after, every = false) {
     }
     return undefined;
   });
-  const arm = () => {
-    fx.store.mutate('child', TASK, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE', next_action: `Controller: pass step ${writes}` }) });
-    armed = true;
+  const arm = (busy = true) => {
+    fx.store.mutate('child', TASK, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE', next_action: `Controller: pass step ${arms += 1}` }) });
+    armed = busy;
   };
-  return { arm, writes: () => writes };
+  return { arm, writes: () => writes, firing: () => firing };
 }
 // The page phase reads the parent's stored fence just before it reads the page, and records its write
 // intent in the parent's document just before it reads the page again to write it.
@@ -217,6 +220,33 @@ for (const [at, after] of Object.entries(WRITE_LANDS)) {
       assert.ok(ATTENTION_LINE(fx).includes(state.attentionLine(fx.parent().attention, new Date(fx.github.clock).toISOString())), `pass ${pass}: ${ATTENTION_LINE(fx)}`);
       assert.equal(shownRow(fx.page(PARENT), TASK), fx.child(TASK).revision, `pass ${pass}: the newer row stays`);
     }
+  });
+}
+
+// The catch-up and the skip check before it read only the stored documents of the rows the page shows
+// newer than the pass's snapshot: on a large board (342 tasks on a live one) a write landing mid-pass
+// costs one or two store reads, not one per task the page shows.
+for (const [at, after] of Object.entries(WRITE_LANDS)) {
+  test(`busy board of 40 more tasks, a write landing ${at}: the catch-up reads only the moved rows`, () => {
+    const fx = fixture({ quiet: 40 });
+    const busy = busyBoard(fx, after);
+    let taskReads = 0;
+    // The pass's own reads of task documents; the controller command's are not the pass's.
+    fx.github.intercept(call => { if (!busy.firing() && call.method === 'GET' && /contents\/state\/acme\/app\/issue-\d+\.json/.test(call.path)) taskReads += 1; return undefined; });
+    const pass = busyWrite => {
+      fx.github.clock += 600000;
+      busy.arm(busyWrite);
+      taskReads = 0;
+      const report = fx.pass('sweep');
+      assert.equal(report.holds.length, 0, JSON.stringify(report.holds));
+      return taskReads;
+    };
+    const quiet = pass(false);
+    assert.equal(busy.writes(), 0);
+    const caughtUp = pass(true);
+    assert.equal(busy.writes(), 1, 'a controller write landed during the pass');
+    assert.equal(shownRow(fx.page(PARENT), TASK), fx.child(TASK).revision, 'the page shows the newer row');
+    assert.ok(caughtUp - quiet <= 2, `the catch-up read ${caughtUp - quiet} more task documents than a quiet pass (${quiet}), on a board of ${fx.parent().outcomes.length} tasks`);
   });
 }
 
