@@ -655,6 +655,31 @@ test('a held scrap that something else removes while cleanup waits is reported g
   assert.equal(said.out, 'cleaned: nothing (evidence store read back)\n', 'not listed as kept or failed');
 });
 
+// Only a missing path is gone. A scrap whose own entry cannot be read while cleanup waits (lstat
+// fails with a permission error) may still be on disk, so it is kept and listed with why.
+for (const [code, gone] of [['EPERM', false], ['EACCES', false], ['ENOTDIR', true]]) {
+  test(`a held scrap whose lstat fails with ${code} while cleanup waits is ${gone ? 'reported gone' : 'kept and listed, not reported gone'}`, t => {
+    const w = world(t);
+    const folder = path.join(w.main, '.tmp', 'run-unreadable');
+    fs.mkdirSync(folder);
+    fs.writeFileSync(path.join(folder, 'a.txt'), 'x');
+    let failing = false;
+    const held = heldOnce(folder, () => { failing = true; });
+    const files = new Proxy(held.files, { get: (target, key) => (key === 'lstatSync'
+      ? (item, ...rest) => { if (failing && path.resolve(item) === folder) throw Object.assign(new Error(`${code}: lstat '${item}'`), { code }); return target.lstatSync(item, ...rest); }
+      : target[key]) });
+    const said = w.cli(['apply', '--path', folder, '--store', w.storeDir], { fs: files, heldWaitMs: 2000 });
+    assert.equal(held.tries(), 1, 'no retry');
+    assert.equal(said.code, 0, said.err);
+    assert.equal(fs.existsSync(folder), true);
+    if (gone) assert.equal(said.out, 'cleaned: nothing (evidence store read back)\n');
+    else {
+      assert.ok(said.out.includes(folder), said.out);
+      assert.ok(said.out.includes(`could not be read (${code})`), said.out);
+    }
+  });
+}
+
 // The snapshot walks as far as the pre-delete check does, so a scrap of exactly that many entries
 // that nothing touched is still removed once the hold ends. The entries are listed, not written.
 test('a held scrap of exactly the walk limit of entries that did not change is removed on the retry', t => {

@@ -262,8 +262,12 @@ class ScratchCleaner {
     const item = { path: target, action: 'keep', kind: 'file', reason: null, files: 0 };
     const placed = this.#rootOf(target, roots);
     if (placed.refuse) return { ...item, action: 'refuse', reason: placed.refuse };
-    const stat = this.#lstat(target);
-    if (!stat) return { ...item, action: 'gone', reason: 'already gone' };
+    // Only a missing path is gone; one whose entry cannot be read may still be there, so it is kept.
+    let stat;
+    try { stat = this.#fs.lstatSync(target); } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return { ...item, action: 'gone', reason: 'already gone' };
+      return { ...item, reason: `it could not be read (${String(error.code || 'unknown error').slice(0, 40)})` };
+    }
     if (stat.isSymbolicLink()) return { ...item, reason: 'it is a link; Toolkit never deletes through or around a link' };
     if (within(target, path.resolve(this.#cwd))) return { ...item, reason: 'this session is working inside it' };
     // A scrap inside a worktree or a clone looks ignored and untracked from the main checkout, yet
