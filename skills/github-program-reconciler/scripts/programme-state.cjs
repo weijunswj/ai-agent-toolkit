@@ -450,7 +450,7 @@ const FINDING_CODES = Object.freeze({
   SETUP_TASK_FILED: { source: 'reconcile', net: true, callout_now: true, next_action: 'Controller: governance setup filed this task and the sweep added it to the catalogue; confirm its place in the queue, or move it' },
   PR_WITHOUT_TASK: { source: 'reconcile', catch_all: true, next_action: 'Controller: link the PR to a task or dispose with a reason' },
   CLOSING_COMMENT_MISSING: { source: 'reconcile', catch_all: true, next_action: 'The closing agent posts the story with closing-comment; facts alone leave it waiting' },
-  MANAGED_BLOCK_BROKEN: { source: 'reconcile', catch_all: true, next_action: 'Controller: repair the broken managed block in the issue body' },
+  MANAGED_BLOCK_BROKEN: { source: 'reconcile', catch_all: true, next_action: 'Controller: repair the page\'s Toolkit markers so each block has one BEGIN line and one END line, in order (the pass report names the line): put back a missing BEGIN or END line, and remove a stray or malformed marker line, a marker inside another block or a second copy of a block; the page is not redrawn until then' },
   BODY_TOO_LARGE: { source: 'reconcile', catch_all: true, next_action: 'Controller: arrange an approved reduction of the largest page sections, then refresh' },
   PAGE_LAYOUT_HELD: { source: 'reconcile', catch_all: true, next_action: 'Controller: fix what the finding names on the task page (an unclosed code block, a section that appears twice, an unknown marker or a secret-shaped value); until then its blocks are updated where they are and its text is not moved' },
   BODY_NEAR_LIMIT: { source: 'reconcile', catch_all: true, next_action: 'Controller: arrange an approved reduction of retained page text to restore headroom, then refresh' },
@@ -10162,12 +10162,20 @@ class Reconciler {
     this.pass.planning();
     for (const effect of effects) effect.text = describeEffect(effect);
     for (const pr of this.fitPrPages) closedPrs.add(pr);
+    // A broken block holds the whole pass only on a page the board still draws: the programme page or an
+    // open task page. On a closed task page it holds that page alone, which is left as it is: the finding
+    // is still raised (and kept in attention) on every pass that reads the page, while the pass completes,
+    // so its closed-PR watermark and last complete time move on. Otherwise one hand-edited finished page
+    // kept every pass incomplete for good.
+    const tasks = new Set(parent.outcomes.map(outcome => outcome.issue));
+    const holdsPass = entry => entry.code === 'MANAGED_BLOCK_BROKEN'
+      && !(entry.issue !== parent.parent_issue && tasks.has(entry.issue) && observed.issues.get(entry.issue)?.state === 'closed');
     return { parent, parentSha: parentRead.sha, override: Boolean(parentRead.override), issueScoped: Boolean(only), children, observed, findings, effects, holds, resolutions, snapshot, closedPrs,
       complete: !only && !parentOverride && (!inventory || inventory.complete) && (!observed.prGraph || observed.prGraph.complete) && [...observed.discovery.values()].every(entry => entry.complete !== false)
         && [parent.parent_issue, ...parent.outcomes.map(outcome => outcome.issue)].filter(number => !this.scope || number === parent.parent_issue || this.scope.has(number)).every(number => Boolean(observed.issues.get(number)))
         // A queued pass is complete only when its changed list was whole and its queue ends empty.
         && (!sweep || (sweep.changedComplete && !sweep.left.length && !sweep.failed.length))
-        && !findings.some(entry => entry.code === 'MANAGED_BLOCK_BROKEN') };
+        && !findings.some(holdsPass) };
   }
 
   // The queue a queued pass leaves: the tasks it did not reach, in order, then the ones that failed
@@ -10909,9 +10917,12 @@ class Reconciler {
     const renderPages = parentOnly => {
       const blockEffects = plan.effects.filter(entry => entry.kind === 'replace_block');
       // A previously refused page may already match after a partial pass. Recheck it on the complete
-      // pass too, so lack of another planned write never counts as proof of a successful redraw.
+      // pass too, so lack of another planned write never counts as proof of a successful redraw. A page
+      // this pass found broken is never drawn, so it is not rechecked either: the held write would keep a
+      // pass that a closed task page's broken block lets complete from completing.
       if (plan.complete) for (const entry of openFindings(parentDoc.attention).filter(entry => PAGE_CODES.includes(entry.code))) {
-        if (!blockEffects.some(effect => effect.target.issue === entry.issue) && plan.observed.issues.has(entry.issue)) {
+        if (!blockEffects.some(effect => effect.target.issue === entry.issue) && plan.observed.issues.has(entry.issue)
+          && !plan.findings.some(found => found.code === 'MANAGED_BLOCK_BROKEN' && found.issue === entry.issue)) {
           blockEffects.push({ kind: 'replace_block', target: { issue: entry.issue }, state: true });
         }
       }
