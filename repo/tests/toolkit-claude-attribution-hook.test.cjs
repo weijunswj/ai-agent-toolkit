@@ -9,7 +9,7 @@ const { spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const HOOK = path.join(ROOT, 'repo', 'scripts', 'toolkit-claude-attribution-hook.cjs');
-const { mayCarryAttribution, CHECK_FAILED_REASON } = require('../scripts/toolkit-claude-attribution-hook.cjs');
+const { mayCarryAttribution, CHECK_FAILED_REASON, UNREADABLE_REASON } = require('../scripts/toolkit-claude-attribution-hook.cjs');
 
 // A copy of the hook beside a guard module that is missing or throws, run as Claude Code runs it.
 function brokenHook(t, guardSource) {
@@ -42,6 +42,27 @@ test('A23: when the attribution check cannot run, only commit and pull request c
       assert.equal(result.stdout, '', `${label}: ${command}`);
     }
   }
+});
+
+// The hook as Claude Code starts it, in a plain folder, with input that is not JSON.
+function unreadable(t, environment = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-attribution-hook-input-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = { ...process.env, ...environment };
+  for (const name of ['TOOLKIT_GATE_ROLE', 'TOOLKIT_NATIVE_HELPER_BINDING', 'TOOLKIT_CLAUDE_TASK_PROFILE_SHA256']) if (!(name in environment)) delete env[name];
+  return spawnSync(process.execPath, [HOOK], { input: '{broken', encoding: 'utf8', cwd: dir, env });
+}
+
+test('input that is not JSON is refused in governed work, where it could be a push, and left alone elsewhere', t => {
+  const plain = unreadable(t);
+  assert.deepEqual([plain.status, plain.stdout], [0, ''], plain.stderr);
+  // A Toolkit launcher marker makes this governed work wherever it runs (toolkit-governed-repo.cjs).
+  const governed = unreadable(t, { TOOLKIT_GATE_ROLE: 'G1' });
+  assert.equal(governed.status, 2, governed.stderr);
+  const decision = JSON.parse(governed.stdout).hookSpecificOutput;
+  assert.equal(decision.permissionDecision, 'deny');
+  assert.equal(decision.permissionDecisionReason, UNREADABLE_REASON);
+  assert.match(UNREADABLE_REASON, /could not read this tool call, so it could not check it for a push/);
 });
 
 test('A23: the fallback screen is broader than the guard, never narrower', () => {
