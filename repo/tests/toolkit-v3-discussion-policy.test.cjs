@@ -199,19 +199,20 @@ test('the contract keeps the three-role workflow current and leaves dated histor
 // No chat rotates because it compacted (owner, 8 Dec 2026): not gate chats, controllers, non-gate workers
 // or the Projects scheduled home threads. Milestone, age and run-out-of-context rebuilds stay.
 const REPO = path.join(__dirname, '..', '..');
-const ROTATE = /\brotat|\brenew|\brebuild|RESET DUE|fresh (?:thread|chat|session)|new home/i;
-const COMPACTED = /\bcompact(?:ed|ion|s)?\b|\bsummari[sz](?:ed|es)\b|\d+\s?% of the (?:context )?window|context use/i;
+const ROTATE = /\brotat|\brenew|\brebuild|RESET DUE|\bsuccessor|(?:fresh|new) (?:thread|chat|session)\b|new home|\bhand(?:s|ed)? (?:it )?off\b/i;
+// Bare "compact" stays out: "compact JSON" beside "a new chat" is not a compaction.
+const COMPACTED = /\bcompact(?:ed|ion|s)\b|\bsummari[sz](?:ed|es)\b|\d+\s?(?:%|percent) of the (?:context )?window|context use/i;
 const ALLOWED = [/A Toolkit release or compaction never rotates a chat\./, /A compaction alone never rotates a thread: it carries on with its summary\./];
 
 function ruleFiles() {
-  const files = ['AGENTS.md', 'repo/docs/TOOLKIT-DELIVERY.md', 'repo/docs/HOST-CONTRACT.md'];
+  const files = ['AGENTS.md', 'repo/CONTROLLER.md', 'repo/docs/TOOLKIT-DELIVERY.md', 'repo/docs/HOST-CONTRACT.md'];
   const walk = rel => {
     for (const entry of fs.readdirSync(path.join(REPO, rel), { withFileTypes: true })) {
       const child = `${rel}/${entry.name}`;
       if (entry.isDirectory()) { if (child !== 'repo/contracts/third-party') walk(child); } else if (entry.name.endsWith('.md')) files.push(child);
     }
   };
-  for (const root of ['skills', 'repo/contracts', 'repo/docs/agent-playbooks']) walk(root);
+  for (const root of ['skills', 'repo/contracts', 'repo/controller', 'repo/docs/agent-playbooks']) walk(root);
   return files;
 }
 
@@ -231,7 +232,7 @@ const readRule = file => fs.readFileSync(path.join(REPO, file), 'utf8');
 
 test('no rule or contract rotates or rebuilds a chat because it compacted', () => {
   const files = ruleFiles();
-  for (const watched of ['skills/agent-cost-control/SKILL.md', 'repo/contracts/agent-rules/gate-rules.md',
+  for (const watched of ['skills/agent-cost-control/SKILL.md', 'repo/contracts/agent-rules/gate-rules.md', 'repo/CONTROLLER.md', 'repo/controller/roles-and-routes.md',
     'repo/contracts/claude-projects/web-controller-projects/SKILL.md', 'repo/contracts/claude-projects/web-controller-projects/reference/periodic-runs.md',
     'repo/contracts/claude-projects/web-controller-projects/tasks/hourly-nudge.md', 'repo/contracts/claude-projects/web-controller-projects/tasks/run-setup.md']) {
     assert.ok(files.includes(watched), `scanned: ${watched}`);
@@ -257,10 +258,21 @@ test('the compaction-rotation guard catches each trigger coming back', () => {
     ['repo/contracts/claude-projects/web-controller-projects/reference/periodic-runs.md', '- `CONTEXT RESET DUE` from the nudge (compacted): rebuild it this turn.'],
     ['repo/contracts/agent-rules/gate-rules.md', 'A Toolkit release or compaction never rotates a chat. A chat rotates after forced compaction.'],
     ['skills/agent-cost-control/SKILL.md', '- A compaction alone never rotates a thread: it carries on with its summary. Rotate it at its second compaction.'],
-    ['repo/docs/agent-playbooks/INDEX.md', '- A controller renews its chat at its second compaction.']
+    ['repo/docs/agent-playbooks/INDEX.md', '- A controller renews its chat at its second compaction.'],
+    ['repo/CONTROLLER.md', '- A controller renews its chat at its second compaction.'],
+    ['repo/controller/roles-and-routes.md', '- A controller renews its chat at its second compaction.'],
+    ['skills/agent-cost-control/SKILL.md', '- After a compaction, the worker hands off to a new thread.'],
+    ['repo/CONTROLLER.md', '- A controller starts a successor after its second compaction.'],
+    ['skills/agent-cost-control/SKILL.md', '- A record keeper moves to a new chat once its context was summarised.'],
+    ['skills/agent-cost-control/SKILL.md', '- Rotate a worker past about 40 percent of the window.']
   ]) {
     const found = compactionRotations(name => name === file ? `${readRule(name)}\n${line}\n` : readRule(name));
     assert.equal(found.length, 1, `caught: ${line}`);
     assert.ok(found[0].startsWith(`${file}:`), found[0]);
+  }
+  // Controls: compact as a plain adjective, and a re-read after compaction, are not rotations.
+  for (const line of ['- A replacement controller (a new chat included) writes orders as compact JSON.',
+    '- After a compaction, re-read the handover file before acting.']) {
+    assert.deepEqual(compactionRotations(name => name === 'repo/CONTROLLER.md' ? `${readRule(name)}\n${line}\n` : readRule(name)), [], line);
   }
 });
