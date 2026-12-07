@@ -1,5 +1,12 @@
 # Toolkit Changelog
 
+## 3.255.4
+
+### Fixed
+
+- **`toolkit cleanup` keeps a held scrap that changes while it waits:** when a file in a scrap is still held, cleanup now checks the scrap again before each retry. If something wrote a new file or folder into it, changed a file in it, or it no longer passes the checks it passed before the delete (a link or a Git checkout appeared in it, for example), cleanup stops and lists it as kept with the reason, with whatever is left in it. Before, it checked once and then removed whatever was there when the hold ended.
+- **The check for the old folder retry finds more forms:** the test that stops scripts going back to `fs.rmSync`'s `maxRetries` option looked only for `maxRetries:` on a line, comments included. It now also finds a quoted key, the shorthand `{ maxRetries }`, a computed key and a key split across lines, and it skips comments, while a `/*` or `//` inside a quoted string (a glob or a URL) is not taken for one.
+
 ## 3.255.3
 
 ### Fixed
@@ -110,7 +117,7 @@
 
 ### Fixed
 
-- **Removals wait out a held file on every Node version:** `toolkit cleanup`, `remove toolkit`, the same-chat rules refresh, the test runner and the hook test pack now retry a file Windows still holds (EBUSY or EPERM) every 100 ms up to a set wait. Node 24's own retry gave up on a held file at once. When the wait ends, the test runner and the hook test pack fail naming the folder, and `toolkit cleanup` and `remove toolkit` report the item as failed. The same-chat rules refresh leaves its temporary folder behind without failing, as before, so a held file never stops a chat.
+- **Removals wait out a held file on every Node version:** `toolkit cleanup`, `remove toolkit`, the same-chat rules refresh, the test runner and the hook test pack now retry a file Windows still holds (EBUSY or EPERM) every 100 ms up to a set wait. Node 24's own retry gave up on a held file at once. When the wait ends, the hook test pack fails naming the folder, and so does the test runner for its own run folder; an older run folder the test runner finds still held is named and left for a later run without failing, as before. `toolkit cleanup` and `remove toolkit` report the item as failed. The same-chat rules refresh leaves its temporary folder behind without failing, as before, so a held file never stops a chat.
 
 ## 3.250.1
 
