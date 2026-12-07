@@ -103,10 +103,12 @@ test('a check run before each retry can stop the retries, and is not run before 
 });
 
 // The lines of a script's code (comments left out) that name maxRetries: a key, quoted or not, the
-// shorthand `{ maxRetries }` and a computed key, on one line or across lines. A `//` inside a string
-// ends the line's code here too, so a use after one on the same line is not seen (no script has one).
+// shorthand `{ maxRetries }` and a computed key, on one line or across lines. Quoted strings are read
+// first in the same pass and kept, so a `/*` or `//` inside one (a glob such as '/**', a URL) is not
+// taken for a comment; only real comments are blanked, line breaks kept so line numbers hold.
 function maxRetriesUses(source) {
-  const code = source.replace(/\/\*[\s\S]*?\*\//g, (block) => block.replace(/[^\n]/g, ' ')).replace(/\/\/.*$/gm, '');
+  const code = source.replace(/'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\[\s\S]|[^`\\])*`|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
+    (token) => (/^['"`]/.test(token) ? token : token.replace(/[^\n]/g, ' ')));
   return code.split(/\r?\n/).flatMap((line, index) => (/\bmaxRetries\b/.test(line) ? [index + 1] : []));
 }
 
@@ -118,6 +120,9 @@ test('the maxRetries check finds every form of the option and skips comments', (
     ['the shorthand', 'const maxRetries = 5;\nfs.rmSync(dir, { recursive: true, maxRetries });'],
     ['the shorthand across lines', 'fs.rmSync(dir, {\n  recursive: true,\n  maxRetries,\n});'],
     ['a computed key', "fs.rmSync(dir, { ['maxRetries']: 5 });"],
+    ['after a string holding a glob', "const globs = ['**/*.md'];\nfs.rmSync(dir, { maxRetries: 5 });\n/* a later comment */"],
+    ['after a URL string on the same line', "const url = 'https://example.com'; fs.rmSync(dir, { maxRetries: 5 });"],
+    ['the review plant, after a /** string and before a block comment', "if (have === '/**') return true;\nfs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });\n/* a later comment */"],
   ]) assert.notDeepEqual(maxRetriesUses(source), [], name);
   for (const [name, source] of [
     ['a line comment', "// rmSync's maxRetries gives up at once on Node 24\nremoveHeld(dir);"],

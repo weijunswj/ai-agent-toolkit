@@ -189,15 +189,15 @@ class ScratchCleaner {
     return { files, reason: null };
   }
 
-  // What a scrap holds, path by path: each file's size and change time, and each folder. Null when
-  // part of it cannot be read or it grows past the walk limit.
+  // What a scrap holds, path by path: each file's size and modified time (mtimeMs), and each folder.
+  // Null when part of it cannot be read or it holds more entries than the walk allows.
   #contents(target) {
     const found = new Map();
     const stack = [target];
     while (stack.length) {
       const current = stack.pop();
       const stat = this.#lstat(current);
-      if (!stat || found.size >= WALK_LIMIT) return null;
+      if (!stat || found.size > WALK_LIMIT) return null;
       if (!stat.isDirectory() || stat.isSymbolicLink()) { found.set(current, `${stat.size}:${stat.mtimeMs}`); continue; }
       found.set(current, 'folder');
       let names;
@@ -209,9 +209,11 @@ class ScratchCleaner {
 
   // Run before each retry of a held scrap: it is checked again as just before the delete, and it
   // may only have lost what the tries removed. Anything new or changed in it throws, so it is kept;
-  // so does anything in it that cannot be read, which errs toward keeping it.
+  // so does anything in it that cannot be read, which errs toward keeping it. A scrap something else
+  // removed meanwhile ends the retries as gone.
   #recheck(item, before, context) {
     const fresh = this.classify(item.path, context);
+    if (fresh.action === 'gone') throw Object.assign(new ScrapChanged(fresh.reason), { gone: true });
     if (fresh.action !== 'remove' || fresh.kind !== item.kind) throw new ScrapChanged(fresh.reason || 'it changed while cleanup waited for a held file in it, so it was kept');
     const now = before && this.#contents(item.path);
     if (!now || [...now].some(([place, mark]) => before.get(place) !== mark)) throw new ScrapChanged('it changed while cleanup waited for a held file in it, so it was kept with what is left in it');
@@ -430,7 +432,7 @@ class ScratchCleaner {
         }
         item.action = 'removed';
       } catch (error) {
-        if (error instanceof ScrapChanged) { Object.assign(item, { action: 'keep', reason: error.message }); continue; }
+        if (error instanceof ScrapChanged) { Object.assign(item, { action: error.gone ? 'gone' : 'keep', reason: error.message }); continue; }
         item.action = 'failed'; item.reason = String(error.code || error.message).slice(0, 200);
         result.failed.push(item.path);
       }
