@@ -108,9 +108,6 @@ test('H-03: variants yields every line-break, byte order mark and tab form', () 
   assert.equal(out.tabs, `a:\n${String.fromCodePoint(0x09)}b: c\n`);
   // indent follows every break shape.
   for (const end of Object.values(hostile.BREAKS)) assert.equal(hostile.indent(`a${end}b`, 2), `  a${end}  b`);
-  // PowerShell's quote marks beyond ASCII: U+2018 to U+201E, one character each.
-  assert.deepEqual(Object.values(hostile.POWERSHELL_QUOTES).map(mark => mark.codePointAt(0)), [0x2018, 0x2019, 0x201a, 0x201b, 0x201c, 0x201d, 0x201e]);
-  assert.ok(Object.isFrozen(hostile.POWERSHELL_QUOTES));
 });
 
 test('H-04: timing fails on quadratic work and passes on linear work', () => {

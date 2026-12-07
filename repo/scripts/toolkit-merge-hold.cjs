@@ -165,13 +165,7 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 //     or Codex session and mentions merge (branch upkeep wording aside: `git merge`, merge commits,
 //     merge conflicts and merge-base; the approval reader skips, by the same definition, a line
 //     whose only merge wording is upkeep, such as "git merge 5" or "update #5 with a merge commit";
-//     that only ever removes a line) in a way that would approve or run a merge: a line the approval
-//     reader counts (read as typed and as its plain words), a merge command (gh pr merge, a merge
-//     API path or tool name, gh repo sync), anything the shell may reshape before the new session
-//     reads it (an expansion, a pipe or redirect, a line continuation), or any word outside the plain
-//     grammar (plainWords). A brief that only talks about
-//     merging (merge rules, merge trains, an issue title with the word) starts. Or a command that
-//     sets or clears TOOLKIT_HOST_SESSION (assignment,
+//     that only ever removes a line), or that sets or clears TOOLKIT_HOST_SESSION (assignment,
 //     unset, env -u, Remove-Item Env:\, export -n, declare +x, SetEnvironmentVariable, or an empty
 //     environment on a host launch through env -i, --ignore-environment or a bare -), names
 //     Toolkit's user-state folder or runs where it could reach it (ToolkitFolders: anything inside
@@ -962,12 +956,10 @@ function normalise(text) {
 const UPKEEP_MERGE = /\bgit[ \t]+merge(?:-base)?\b|\bmerge[- ](?:commits?|conflicts?|base)\b/gi;
 function withoutUpkeep(text) { return normalise(text).replace(UPKEEP_MERGE, ' '); }
 // The one definition of "this text talks about merging" for the launch rule and the approval
-// reader. The reader drops a line that lacks it, so the definition can only take approvals away,
-// never add one. The launch rule only looks closer at a launch whose text has it: it refuses one
-// whose text holds a merge command, shell reshaping, or a line with a target beside merge, counted
-// by the reader or not (read whole, word by word, in runs and with backslashes undone). Invariant: a
-// launch the hold lets through carries no line the reader counts, so a brief that only talks about
-// merging starts and still approves nothing.
+// reader. The launch rule refuses a launch whose text has it. The reader reads every line exactly
+// as it did before this definition existed and then drops a line that lacks it, so the definition
+// can only take approvals away, never add one. Invariant: a launch the hold lets through carries
+// no text the reader counts, because none of its lines has merge wording.
 function mergeWording(text) { return /\bmerge\b/i.test(withoutUpkeep(text)); }
 const PROMPT_LINES = /\r\n|[\n\r\v\f\x1c-\x1e\u0085\u2028\u2029]/;
 
@@ -1026,45 +1018,37 @@ function approvalsIn(prompt) {
     // to skip a line, tested where the other reasons are, so fences, hold words, the quote rule
     // and the targets all read the line as typed and nothing that was held before counts now.
     if (line.length > MAX_APPROVAL_LINE || !/\bmerge\b/i.test(words) || !mergeWording(typed[index]) || HOLD_WORDS.test(words) || QUESTION.test(line) || QUOTED.test(raw.trim()) || QUOTED.test(line)) continue;
-    const { items, shas, unclear } = mergeTargets(line);
-    if (unclear || shas.length > 1) continue;
+    // Each link and named target becomes a tag (letters only, so no number rule reads it), kept
+    // only when it is the merge word's own target (below).
+    const named = [];
+    const tag = (repository, pr) => { named.push({ repository, pr: Number(pr) }); return ` ${targetTag(named.length - 1)} `; };
+    let rest = line.replace(APPROVAL_URL, (match, repository, pr) => tag(repository, pr));
+    // Repository identifiers may contain dates, digits and SHA-like words. Remove the complete
+    // named targets before looking for separately typed head pins or unexplained long numbers.
+    rest = rest.replace(NAMED, (match, repository, pr) => tag(repository || null, pr));
+    const shas = [...rest.matchAll(APPROVAL_SHA)].map(match => match[0].toLowerCase());
+    rest = rest.replace(APPROVAL_SHA, ' ');
+    // A short SHA can be all digits ("at 7384901"); right after "at" it is read as one, since a pull
+    // request number has at most six digits. Anywhere else such a number still makes the line unclear.
+    for (const match of rest.matchAll(DIGIT_SHA)) shas.push(match[1]);
+    rest = rest.replace(DIGIT_SHA, ' ');
+    // A longer bare number is neither a pull request nor a SHA, so the line is unclear.
+    if (/\d{7,}/.test(rest) || shas.length > 1) continue;
+    const bare = rest;
+    // A link or #N counts only as the merge word's own target: right after it ("merge #5", "merge
+    // PR owner/a#5", in a list such as "merge #5, #6 and 7") or right before it ("#5 merge"). One
+    // elsewhere on the line is prose about merging ("Task #1409: merge-guard rules"), not the
+    // owner's typed merge form, so it approves nothing, here and in a brief alike.
+    const targeted = new Set();
+    for (const match of bare.matchAll(MERGE_CHAIN)) for (const at of match[0].matchAll(TAG)) targeted.add(at[0]);
+    for (const match of bare.matchAll(TAG_BEFORE_MERGE)) targeted.add(match[1]);
+    const items = named.filter((item, index) => targeted.has(targetTag(index)));
+    for (const match of bare.matchAll(AFTER_MERGE)) for (const number of match[1].match(/\d+/g)) items.push({ repository: null, pr: Number(number) });
+    for (const match of bare.matchAll(BEFORE_MERGE)) items.push({ repository: null, pr: Number(match[1]) });
     const sha = items.length === 1 ? shas[0] || null : null;
     for (const item of items) found.push({ ...item, sha });
   }
   return found;
-}
-
-// The merge word's own pull request targets on one line ([{ repository|null, pr }]), the head SHAs
-// typed on it, and whether a longer bare number makes it unclear. The approval reader and the launch
-// rule (launchTarget) both read targets here.
-function mergeTargets(line) {
-  // Each link and named target becomes a tag (letters only, so no number rule reads it), kept
-  // only when it is the merge word's own target (below).
-  const named = [];
-  const tag = (repository, pr) => { named.push({ repository, pr: Number(pr) }); return ` ${targetTag(named.length - 1)} `; };
-  let rest = line.replace(APPROVAL_URL, (match, repository, pr) => tag(repository, pr));
-  // Repository identifiers may contain dates, digits and SHA-like words. Remove the complete
-  // named targets before looking for separately typed head pins or unexplained long numbers.
-  rest = rest.replace(NAMED, (match, repository, pr) => tag(repository || null, pr));
-  const shas = [...rest.matchAll(APPROVAL_SHA)].map(match => match[0].toLowerCase());
-  rest = rest.replace(APPROVAL_SHA, ' ');
-  // A short SHA can be all digits ("at 7384901"); right after "at" it is read as one, since a pull
-  // request number has at most six digits. Anywhere else such a number still makes the line unclear.
-  for (const match of rest.matchAll(DIGIT_SHA)) shas.push(match[1]);
-  rest = rest.replace(DIGIT_SHA, ' ');
-  // A longer bare number is neither a pull request nor a SHA, so the line is unclear.
-  const unclear = /\d{7,}/.test(rest);
-  // A link or #N counts only as the merge word's own target: right after it ("merge #5", "merge
-  // PR owner/a#5", in a list such as "merge #5, #6 and 7") or right before it ("#5 merge"). One
-  // elsewhere on the line is prose about merging ("Task #1409: merge-guard rules"), not the
-  // owner's typed merge form, so it approves nothing, here and in a brief alike.
-  const targeted = new Set();
-  for (const match of rest.matchAll(MERGE_CHAIN)) for (const at of match[0].matchAll(TAG)) targeted.add(at[0]);
-  for (const match of rest.matchAll(TAG_BEFORE_MERGE)) targeted.add(match[1]);
-  const items = named.filter((item, index) => targeted.has(targetTag(index)));
-  for (const match of rest.matchAll(AFTER_MERGE)) for (const number of match[1].match(/\d+/g)) items.push({ repository: null, pr: Number(number) });
-  for (const match of rest.matchAll(BEFORE_MERGE)) items.push({ repository: null, pr: Number(match[1]) });
-  return { items, shas, unclear };
 }
 
 function sessionChecks(sessionId, environment, registryOptions, now, nativeHost = null) {
@@ -1755,8 +1739,8 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   for (const words of parts) {
     let index = 0;
     while (index < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]) || /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start)$/i.test(words[index]) || (words[index].startsWith('-') && index > 0))) index += 1;
-    if (words.slice(0, index + 1).some(word => HOST_WORD.test(path.basename(word))) && launchMerges(text)) {
-      return refuse('a session an agent starts must not approve a merge or run one, so starting another coding-agent session with a command whose text puts a pull request number beside the word merge (even in a no, a question or a quote), a merge command, a merge-worded line over 200 characters, merge-worded text over 7,000 characters, or merge wording Toolkit cannot read as plain words is refused (only plain words, comma lists of words, and quoted text with no quote marks, escapes, $, backtick, ^, % or ! inside are read). Put the prompt in one plain quoted string, under 7,000 characters with short lines and no pull request number beside the word merge, or ask the user.');
+    if (words.slice(0, index + 1).some(word => HOST_WORD.test(path.basename(word))) && mergeWording(text)) {
+      return refuse('a session an agent starts must not approve a merge, so starting another coding-agent session with a command that mentions merging is refused. Ask the user.');
     }
   }
   if (GH_ALIAS_MERGE.test(text)) return refuse('a gh alias would hide a merge from Toolkit\'s check, so it is refused.');
@@ -2522,155 +2506,6 @@ function lineApproves(line, cut) {
   const head = line.slice(0, MAX_APPROVAL_LINE + 64);
   for (let at = head.indexOf(' '); at > 0; at = head.indexOf(' ', at + 1)) if (approvalsIn(head.slice(0, at)).length > 0) return true;
   return approvalsIn(head).length > 0;
-}
-
-// Whether a command that starts another coding-agent session would approve or run a merge. Default
-// deny for merge wording: refused when the text could be reshaped on its way to the new session
-// (LAUNCH_RESHAPES), names a merge command, holds a word outside the plain grammar (plainWords), is
-// over 7,000 characters, holds a merge-worded line too long to read, or holds a line that puts a pull
-// request target beside the word merge whatever else it says (launchTarget), as typed or with its
-// plain words alone or joined from any word on. Text without merge wording starts, as before. The
-// failure this prevents: a gate brief that only discussed merge-guard rules next to an issue number
-// (#827) was refused, and the advice to reword it read as dodging a guard (2 Dec 2026).
-const LAUNCH_RESHAPES = /[$`|<>]|%[A-Za-z_][A-Za-z0-9_]*%|[\\^]\r?\n/;
-const LAUNCH_RUNS_MERGE = new RegExp(`${GH_PR_MERGE.source}|${PULL_MERGE_PATH.source}|${ALWAYS_REFUSED_API.source}|${GH_REPO_SYNC.source}|merge[_-]?pull[_-]?request|${AUTO_MERGE_NAME}`, 'i');
-// The plain grammar: shapes that Bash, PowerShell 7 and 5.1, and an npm .ps1 or .cmd shim never
-// unquote, join or merge into one another. No shell is modelled, so a shell rule nobody listed meets a
-// refusal. The failure this prevents: four review rounds each found one more shell rule (touching
-// quotes, PowerShell's curly quotes, comma arrays, number items in comma lists) that turned a launch
-// the old joiner read as talk into a merge approval line in the new session. Routes still rewrite,
-// split or drop a word: Git Bash rewrites a word that starts like a path (also after `x=`, `-p` or
-// `+`), turning each "\" into "/" and dropping "./" segments and repeated "/", and turns one holding
-// ":/" into a Windows path list (":" becomes ";", "/dev/null" becomes "nul"), PowerShell splits
-// `-x.y` into `-x` and `.y`, and Windows PowerShell 5.1 (or PowerShell 7 calling a .cmd shim) drops
-// an empty quoted argument. So launchMerges refuses a merge-worded line too long to read, reads every
-// run of words, not only all of them, and refuses a target beside merge whatever hold word, question
-// or quote the line holds.
-// A bare word: no quote, expansion or cmd character; `#` and `@` never first (a comment, a splat); a
-// backslash only before a letter, digit, `_` or `.` (a Windows path). A dash word holds no colon
-// (`-p:618` is split in two by the .ps1 shim) and is never a bare `--` (the shim drops it).
-const PLAIN_BARE = /^[A-Za-z0-9_./:=+-](?:[A-Za-z0-9_./:=+#@-]|\\(?=[A-Za-z0-9_.]))*$/;
-// An item of an unquoted comma list starts with a letter or `_`, so PowerShell never reads it as a
-// number; the list reads as its items joined by single spaces, as the .ps1 shim passes it on.
-const PLAIN_ITEM = /^[A-Za-z_](?:[A-Za-z0-9_./:=+#@-]|\\(?=[A-Za-z0-9_.]))*$/;
-// Quoted text: no quote mark of any kind inside (a plain apostrophe is allowed inside double quotes,
-// literal in every route), no cmd escape or expansion (^ % !), and in double quotes no $ or backtick.
-const PLAIN_SINGLE = /^'([^'"‘-„^%!]*)'$/;
-const PLAIN_DOUBLE = /^"([^"‘-„$`^%!]*)"$/;
-const PLAIN_SPACE = /[ \t\r\n]/;
-// The prompt's words under the plain grammar, or null (refused) when any token is outside it.
-function plainWords(text) {
-  const words = [];
-  let at = 0;
-  while (at < text.length) {
-    if (PLAIN_SPACE.test(text[at])) { at += 1; continue; }
-    let end = at;
-    if (text[at] === "'" || text[at] === '"') {
-      end = text.indexOf(text[at], at + 1);
-      if (end < 0) return null;
-      end += 1;
-      if (end < text.length && !PLAIN_SPACE.test(text[end])) return null;
-    } else {
-      while (end < text.length && !PLAIN_SPACE.test(text[end])) end += 1;
-    }
-    const token = text.slice(at, end);
-    at = end;
-    const quoted = PLAIN_SINGLE.exec(token) || PLAIN_DOUBLE.exec(token);
-    if (quoted) {
-      if (/\\(?![A-Za-z0-9_.])/.test(quoted[1])) return null;
-      // PowerShell passes an argument with no space or tab to a .cmd shim without quotes.
-      if (!/[ \t]/.test(quoted[1]) && /[&|<>()]/.test(quoted[1])) return null;
-      words.push(quoted[1]);
-    } else if (token.includes(',')) {
-      const items = token.split(',');
-      if (!items.every(item => PLAIN_ITEM.test(item))) return null;
-      words.push(items.join(' '));
-    } else if (PLAIN_BARE.test(token) && !(token.startsWith('-') && (token === '--' || token.includes(':')))) {
-      words.push(token);
-    } else return null;
-  }
-  return words;
-}
-// A line with more non-space characters than this stays too long for the approval reader however
-// many list markers it strips (at most 30 non-space characters) and wherever a cut falls (the cut
-// reading looks at the first MAX_APPROVAL_LINE + 64 characters), so more words at its end change
-// nothing.
-const RUN_LINE_CHARS = 2 * MAX_APPROVAL_LINE;
-// Each line that a join of the words from one word on would hold across word boundaries and that says
-// merge: from the word's last line on, words appended until a line break or RUN_LINE_CHARS non-space
-// characters. Lines inside one word are read with the word. Null when a run appends more than RUN_LINE_CHARS
-// words without reaching the limit, which only empty or blank quoted words can do (refused, not read
-// slowly).
-function wordRuns(words) {
-  const solid = words.map(word => word.replace(/\s/g, '').length);
-  const breaks = words.map(word => PROMPT_LINES.test(word));
-  // How many words up to each index say merge: a joining space never forms the word, and the reader
-  // drops a line without it at once, so only runs holding it are built.
-  const merges = [0];
-  for (const word of words) merges.push(merges[merges.length - 1] + (/merge/i.test(word) ? 1 : 0));
-  const runs = [];
-  for (let at = 0; at < words.length; at += 1) {
-    const first = words[at].split(PROMPT_LINES).pop();
-    let count = first.replace(/\s/g, '').length;
-    let next = at + 1;
-    for (; next < words.length && count <= RUN_LINE_CHARS; next += 1) {
-      // Every word appended so far held a non-space character, or one of them was blank.
-      if (next - at - 1 > RUN_LINE_CHARS) return null;
-      if (breaks[next]) { next += 1; break; }
-      count += solid[next];
-    }
-    if (/merge/i.test(first) || merges[next] > merges[at + 1]) runs.push([first, ...words.slice(at + 1, next)].join(' '));
-  }
-  return runs;
-}
-// Whether a launch line puts a pull request target beside the word merge, read with the reader's own
-// target rules (mergeTargets) but none of its reasons to skip a line (hold words, questions, quotes,
-// list markers, length), since a route that rewrites a word can remove any of them: Git Bash turns
-// "/x/merge 618:/dev/null" into "X:\merge 618;nul", dropping the hold word "dev". A line the reader
-// counts is refused too, so nothing the reader reads differently can start. Targets are also read on
-// a copy with every character but letters, digits, "#", ",", "&" and spaces read as a space: a link
-// or owner/name#N token is built from "/", which Git Bash rewrites, so as typed one can swallow the
-// merge word ("/x/github.com/o/r/pull/5:/x/merge 618" reaches the program as "...;X:\merge 618").
-// The cost: punctuation between merge and a number ("merge:618", "merge -618") refuses too. And in a
-// word that starts like a path Git Bash turns each "\" into "/" and then reads each run of "/" and
-// "/./" as one "/", which can form a target on the way ("/x/merge o//r#618" and "/x/merge o\r#618"
-// both reach the program as "X:/merge o/r#618"), so targets are also read on a copy rewritten the
-// same way. The cost: "merge o\r#618" refuses in PowerShell too, which passes it unchanged. Every
-// target holds a digit, so a line without one is skipped. With these readings no route found puts a
-// target beside merge within one argument; Git Bash's device names can only as separate arguments.
-function launchTarget(line) {
-  if (!/\d/.test(line)) return false;
-  if (lineApproves(line, false)) return true;
-  if (!mergeWording(line)) return false;
-  const typed = normalise(line);
-  return [typed, typed.replace(/\\/g, '/').replace(/\/(?:\.?\/)+/g, '/'), typed.replace(/[^A-Za-z0-9#,&\s]/g, ' ')].some(text => mergeTargets(text).items.length > 0);
-}
-function launchMerges(text) {
-  if (!mergeWording(text)) return false;
-  if (LAUNCH_RESHAPES.test(text) || LAUNCH_RUNS_MERGE.test(text)) return true;
-  // Text long enough to arrive cut would need every prefix of every run read, which took over a minute
-  // above this length, past Codex's hook timeout (Codex then runs the call unchecked): refused unread.
-  // Shorter text never arrives cut, so its lines are read whole.
-  if (text.length > CUT_RISK_CHARS) return true;
-  const words = plainWords(text);
-  if (words === null) return true;
-  // The readings: the words as accepted, and with each backslash escape undone (Bash drops a backslash
-  // outside quotes), each also with empty quoted words left out (Windows PowerShell 5.1 drops them).
-  // Each reading is checked as the whole text, word by word, and joined by one space from each word on
-  // (a host may join separate arguments, the prompt's own or all of them).
-  const readings = [words, words.map(word => word.replace(/\\(.)/gs, '$1'))];
-  if (words.includes('')) readings.push(...readings.map(reading => reading.filter(word => word !== '')));
-  for (const reading of readings) {
-    // A route may shorten a word on its way (Git Bash rewrites a word that starts like a path), so a
-    // merge-worded line too long for the reader to count could arrive short enough: refused.
-    // normalise swaps single characters, so the words are normalised once and joined after.
-    const plain = reading.map(normalise);
-    if (plain.some(word => word.split(PROMPT_LINES).some(line => line.trim().length > MAX_APPROVAL_LINE && mergeWording(line)))) return true;
-    const runs = wordRuns(plain);
-    if (runs === null) return true;
-    if ([normalise(text), ...plain, ...runs].some(piece => piece.split(PROMPT_LINES).some(launchTarget))) return true;
-  }
-  return false;
 }
 
 // PreToolUse: { deny } for a prompt-delivering call that would plant an approval, else null.

@@ -45,14 +45,6 @@ const BACKTICK = '`';
 // Line breaks some parser honours beyond LF, keyed by name.
 const BREAKS = Object.freeze({ crlf: `${CR}\n`, cr: CR, nel: NEL, ls: LS, ps: PS });
 
-// The quote marks PowerShell reads besides ' and ", keyed by name: four single and three double,
-// any of them closing any of its kind. A shell reader that models only ASCII quotes misjoins words
-// written with them.
-const POWERSHELL_QUOTES = Object.freeze({
-  'left-single': cp(0x2018), 'right-single': cp(0x2019), 'low-single': cp(0x201a), 'reversed-single': cp(0x201b),
-  'left-double': cp(0x201c), 'right-double': cp(0x201d), 'low-double': cp(0x201e),
-});
-
 const FAMILIES = Object.freeze([
   'line-breaks',
   'continued-lines',
@@ -301,7 +293,6 @@ module.exports = Object.freeze({
   FAMILIES,
   SYNTAXES,
   BREAKS,
-  POWERSHELL_QUOTES,
   shapes,
   cases,
   variants,
