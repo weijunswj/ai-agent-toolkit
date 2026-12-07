@@ -1,5 +1,46 @@
 # Toolkit Changelog
 
+## 3.257.2
+
+### Fixed
+
+- **A cloud thread with no spawn relay is no longer read as a gate:** when no host spawn relay follows the session context a message opens with (a cloud Projects thread opened by a mention or by a person), the gate route check now reads only the text after that context, and a context the host left open declares nothing. Before, `Gate:` and `Route:` lines in the project instructions, or a spawn relay quoted there, were read as the thread's own brief, so its tools were refused as an off-pin gate and its verdict stamps read as a gate's. A cloud gate whose opening the check does not recognise now declares nothing and stamps `Route: UNVERIFIED`, which the merge train finder refuses on a RISKY pull request. A launcher's brief (a start_session background and prompt) has no host context, so the gate launch check, the owed-check start scan and the waiting-launches reader read a session-context tag at its start as plain text, the same way the started session does.
+- **A reopened bare session context is the host's again:** in the bare context form, a block the project instructions open right after an early `</session-context>` counts as the host's context again while no bare close lies inside it before its own close, so a relay quoted in it no longer decides when the coordinator's note names no gate. On the same 200,000 test openings the host's relay is never skipped, 25 more hook decisions read right and 1 reads wrong; that one needs the bare form plus raw tags in both the wake and the note, which no recorded host sends.
+- **The side-session opening Claude desktop sends today has test cases:** system-reminder blocks, then the launcher's background, then its task, with Gate and Route lines in either part. A G2 on its pin runs and one at medium is refused.
+- **Correction to the 3.255.6 note:** the narrower rule it did not adopt hides the host's relay again when the coordinator's note writes a `</note>` (a relay it quotes, or literal text) before the block's close, not only a literal `</note>`.
+- **Merge hold, session briefs:** a brief sent through the app (a session start, a message to another session or a scheduled prompt) that only talks about merging (rule names, task titles, an issue number near the word merge) now starts. Only a line the owner would type to approve a merge counts as an approval: the pull request right beside the word merge, such as `merge 618` or `merge owner/repo#618`. "Merge it: <link>" no longer approves; type "merge <link>". A coding-agent launch from the shell that mentions merging is still refused, as before, since Git Bash and PowerShell can rewrite its words on the way.
+- **Governance hook deadline:** its one deadline now counts from when the hook's process started, so on a slow computer it answers before the app stops it at 10 seconds instead of failing.
+- **Refresh governance, dependency auto-merge:** when default-branch protection waits only for the controller's workflow fix, the summary and the result after a yes show the dependency auto-merge line as held for the controller, never as the owner's to change by hand.
+- **`remove toolkit`:** the agent step names why the Toolkit folder was kept (another app's plugin, permission lines left, or a permission settings file that could not be read), and the code comment says the folder waits for permission lines too.
+- **Session-start note and leftover scan:** both read Toolkit markers with the same reader, so an indented marker, trailing spaces, a short digest, lone carriage-return line endings or a missing space before `-->` is a broken marker for both, never a leftover for one and broken for the other.
+- **`toolkit governance`:** loading it no longer reads the Toolkit version file; the cleanup reads it only when it runs.
+- **Wording:** setup's AGENTS.md question names `settings.json` once; the setup skill says broken Toolkit markers are fixed by hand (Clean up and the scan only report them); the controller takeover playbook no longer asks for a question-and-pick line after a card; the bridge doc says the managed checkout's validation includes the instruction sync check.
+- **Correction to 3.213.1:** it is the weaknesses the governance summary lists that only the code printing the summary (`show()`) files as tasks, never a read of the view; the summary itself is not filed.
+
+### Changed
+
+- **Release smoke adds a cloud G2 spawn:** the release-batch real-host smoke now runs one cloud Projects G2 spawn whose note quotes a builder relay, a `</note>` and a `</session-context>`, and stores the tag outline and escape counts of the thread's first transcript entry, with its session context's nonce length and character classes, never its text or the nonce.
+
+## 3.257.1
+
+### Fixed
+
+- **Console apps and game apps get the right layout:** the design-system generator now gives a console app the app-shell layout unless the query has a gaming word ("management console app", "billing console app" and "SRE console app" get the sidebar and data table), and it finds the console past words like `web` or `mobile`, so "game console mobile app" keeps its own pattern. Platform names such as Wii, Sega and Steam Deck count as gaming words, while "retro look" or "arcade style" describes the design. "Black Ops" and "Spec Ops" (also "black-ops" or "BlackOps") count as game titles, so their `ops` no longer reads as a team. Trade-off: a consumer console app with no gaming word, such as "next gen console app" or "console app for streaming", now gets the app shell.
+- **Publication names and site records read as they are meant:** for an app, a tool word written as a name after the first word is no tool word unless a staff word or "department" follows it ("courier tracking app for the Dispatch newspaper" keeps its own pattern, "timesheet app for Admin staff" gets the app shell; trade-off: "Columbus Dispatch courier app for drivers" gets it too), and a site word before records a tool keeps names what the tool manages ("admin panel blog posts" and "admin dashboard newsletter campaigns" get the app shell). The generator's README lists the shapes it still reads wrongly.
+- **A plain design-system ask finds the design skill:** the frontend art direction skill's description now opens with design-system asks, including web map and GIS dashboards, and says it works alongside the app's own design-system type; the skill keeps that type in use and feeds it the generator's output.
+
+## 3.257.0
+
+### Changed
+
+- **A full refresh pass reads its tasks in batches:** a sweep now reads its next twenty tasks in a few GraphQL requests (each task's issue facts, every comment and its blockers in one; the tracked and older closed pull requests in another; the journal folder listings in a third) instead of four or five single requests a task. A batch GitHub refuses, or a task a batch leaves out (a number GitHub cannot resolve as an issue is left out alone), is read with the single requests as before, and a task is used only once every read of it succeeded. A batch starts only when its whole cost fits the pass's budget. On the live 342-task programme a full pass now reads every task within the request cap instead of stopping after about a third of them.
+
+### Fixed
+
+- **The nightly audit reads the whole board:** a pass counted a page against its request budget for every task on a full pass, though draw on write keeps the pages drawn, so the nightly audit stopped at the cap after about a third of the tasks every night. A page now counts only for a task with a reason to be read (a change, a drifted or undrawn page, an intent, a gate, a queued read) or whose issue moved since the last pass started; a quiet task counts none.
+- **A busy board's catch-up reads only what moved:** when a controller write lands during a pass, the pass now reads the stored documents of only the rows the programme page shows newer than its snapshot, one or two reads, instead of one for every task the page shows (342 on the live programme, or 684 when the write landed while the pass recorded its own).
+- **A pass that reaches its cap while reading keeps what it read:** a pass that read up to its reserve could stop in planning when the reads planning makes after the task loop ran past it, and it then lost every read. The reads after the task loop may now spend half the reserve, so the pass pauses with what it read.
+
 ## 3.256.1
 
 ### Fixed

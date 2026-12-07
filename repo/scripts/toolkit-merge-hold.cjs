@@ -279,6 +279,14 @@ const LIST_TAIL = '(?:(?:\\s*(?:,|&|\\band\\b)\\s*|\\s+)\\d{1,6}\\b(?!\\s*(?!and
 const COUNT_WORD = '(?!\\s*(?:commits?|branch(?:es)?|prs?|pull requests?|files?|issues?|changes?|conflicts?|lines?|times?|ways?|steps?)\\b)';
 const AFTER_MERGE = new RegExp(`\\bmerge\\s+(?:pr\\s+|pull request\\s+)?(\\d{1,6}\\b${COUNT_WORD}${LIST_TAIL})`, 'gi');
 const BEFORE_MERGE = new RegExp(`(?<![.:])\\b(\\d{1,6})\\s+merge\\b(?!\\s*[A-Za-z0-9#])`, 'gi');
+// A link or named target stands in the line as a tag ("#qa", "#qb", ...): no digits, so the number
+// rules above never read it, and a "#", so a number before "merge" is not read through it. The merge
+// word's own targets are the tags in a chain right after it (with "pr", "pull request" or "the PR
+// at" between, and bare numbers in the list) or the tag right before it.
+function targetTag(index) { return `#q${index.toString(26).split('').map(digit => String.fromCharCode(97 + parseInt(digit, 26))).join('')}`; }
+const TAG = /#q[a-z]+/g;
+const MERGE_CHAIN = /\bmerge\s+(?:(?:the\s+)?(?:pr|pull request)\s+(?:at\s+)?)?(?:#q[a-z]+|\d{1,6}\b)(?:(?:\s*(?:,|&|\band\b)\s*|\s+)(?:#q[a-z]+|\d{1,6}\b))*/gi;
+const TAG_BEFORE_MERGE = /(#q[a-z]+)\s+merge\b(?!\s*[A-Za-z0-9#])/gi;
 
 const GH_PR_MERGE = /\bgh(?:\.exe)?\s+pr\s+((?:(?:-R|--repo)(?:=|\s+)\S+\s+)*)merge\b([^\n;&|]*)/gi;
 const GH_API = /\bgh(?:\.exe)?\s+api\b([^\n;&|]*)/gi;
@@ -1010,12 +1018,14 @@ function approvalsIn(prompt) {
     // to skip a line, tested where the other reasons are, so fences, hold words, the quote rule
     // and the targets all read the line as typed and nothing that was held before counts now.
     if (line.length > MAX_APPROVAL_LINE || !/\bmerge\b/i.test(words) || !mergeWording(typed[index]) || HOLD_WORDS.test(words) || QUESTION.test(line) || QUOTED.test(raw.trim()) || QUOTED.test(line)) continue;
-    const items = [...line.matchAll(APPROVAL_URL)].map(match => ({ repository: match[1], pr: Number(match[2]) }));
-    let rest = line.replace(APPROVAL_URL, ' # ');
+    // Each link and named target becomes a tag (letters only, so no number rule reads it), kept
+    // only when it is the merge word's own target (below).
+    const named = [];
+    const tag = (repository, pr) => { named.push({ repository, pr: Number(pr) }); return ` ${targetTag(named.length - 1)} `; };
+    let rest = line.replace(APPROVAL_URL, (match, repository, pr) => tag(repository, pr));
     // Repository identifiers may contain dates, digits and SHA-like words. Remove the complete
     // named targets before looking for separately typed head pins or unexplained long numbers.
-    for (const match of rest.matchAll(NAMED)) items.push({ repository: match[1] || null, pr: Number(match[2]) });
-    rest = rest.replace(NAMED, ' # ');
+    rest = rest.replace(NAMED, (match, repository, pr) => tag(repository || null, pr));
     const shas = [...rest.matchAll(APPROVAL_SHA)].map(match => match[0].toLowerCase());
     rest = rest.replace(APPROVAL_SHA, ' ');
     // A short SHA can be all digits ("at 7384901"); right after "at" it is read as one, since a pull
@@ -1025,6 +1035,14 @@ function approvalsIn(prompt) {
     // A longer bare number is neither a pull request nor a SHA, so the line is unclear.
     if (/\d{7,}/.test(rest) || shas.length > 1) continue;
     const bare = rest;
+    // A link or #N counts only as the merge word's own target: right after it ("merge #5", "merge
+    // PR owner/a#5", in a list such as "merge #5, #6 and 7") or right before it ("#5 merge"). One
+    // elsewhere on the line is prose about merging ("Task #1409: merge-guard rules"), not the
+    // owner's typed merge form, so it approves nothing, here and in a brief alike.
+    const targeted = new Set();
+    for (const match of bare.matchAll(MERGE_CHAIN)) for (const at of match[0].matchAll(TAG)) targeted.add(at[0]);
+    for (const match of bare.matchAll(TAG_BEFORE_MERGE)) targeted.add(match[1]);
+    const items = named.filter((item, index) => targeted.has(targetTag(index)));
     for (const match of bare.matchAll(AFTER_MERGE)) for (const number of match[1].match(/\d+/g)) items.push({ repository: null, pr: Number(number) });
     for (const match of bare.matchAll(BEFORE_MERGE)) items.push({ repository: null, pr: Number(match[1]) });
     const sha = items.length === 1 ? shas[0] || null : null;

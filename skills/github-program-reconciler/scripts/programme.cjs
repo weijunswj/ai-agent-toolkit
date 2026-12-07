@@ -1167,12 +1167,16 @@ const commands = {
     context.pageWriter = args.full ? 'audit' : lease?.host === 'cloud' ? 'sweep' : 'refresh';
     const queued = lease ? {
       since: !args.full && parentDoc.sweep && lease.record.changed_since ? new Date(Date.parse(lease.record.changed_since) - SWEEP_OVERLAP_MS).toISOString() : null,
+      // Where the last pass started, also on a full pass: a task read with no other reason budgets its
+      // page only when its issue moved since then (or when that start is unknown).
+      movedSince: lease.record.changed_since ? new Date(Date.parse(lease.record.changed_since) - SWEEP_OVERLAP_MS).toISOString() : null,
       queue: parentDoc.sweep?.queue || [], pass: lease.record.pass, record: lease.record, findings: [...lease.findings(), ...(layout || [])], layoutChecked: Array.isArray(layout), host: lease.host,
       // The board's stuck rule, counting this pass's own reads.
       stuck: read => lease.stuck(read),
-      canRead: (pages, needsPage) => context.requests.canStartTask(pages, needsPage) && context.pass.left() > state.PAGE_RESERVE_MS + state.END_RESERVE_MS,
+      canRead: (pages, needsPage, extra = 0) => context.requests.canStartTask(pages, needsPage, extra) &&context.pass.left() > state.PAGE_RESERVE_MS + state.END_RESERVE_MS,
       // Why reading stopped once canRead says no: the time left, or the request limit that binds.
       pausedBy: () => (context.pass.left() > state.PAGE_RESERVE_MS + state.END_RESERVE_MS ? context.requests.bound() : 'time limit'),
+      endTaskReads: () => context.requests.endTaskReads(),
       settle: () => { context.requests.reading = false; },
       // The lease's state commit window: it carries the progress and the renewed expiry.
       lease: { open: () => lease.openBatch(context.store), entry: snapshot => lease.batchEntry(snapshot, context.pass.snapshot()), close: outcome => lease.closeBatch(outcome) },

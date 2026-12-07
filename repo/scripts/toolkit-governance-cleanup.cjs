@@ -75,7 +75,9 @@ function sweepCopiesWithoutMinToolkit(root) {
 
 // The binding reader and its retired keys, loaded on first use.
 const programmeState = () => require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-const { SEMVER, compareVersions, isToolkitSourceCheckout } = require('./toolkit-version.cjs');
+// Loaded on first use too: it reads this Toolkit's version file when it loads, and loading the
+// governance command must not.
+const versions = () => require('./toolkit-version.cjs');
 
 // Why the pinned sweep copies hold the cleanup, naming the too old and the unchecked ones apart.
 function heldBy({ tooOld = [], unchecked = [] }) {
@@ -114,7 +116,7 @@ function run({ root, write = false, governance = null, sweepReaders = sweepCopie
   if (!fs.existsSync(path.join(root, '.git'))) return { ok: false, changes: [], lines: [`Nothing was changed: ${root} is not the top folder of a git checkout.`] };
   // A Toolkit source checkout builds its own instruction files from the templates, so its copies are
   // cleaned by hand there, never by this command.
-  if (isToolkitSourceCheckout(root)) {
+  if (versions().isToolkitSourceCheckout(root)) {
     return { ok: false, changes: [], lines: ['Nothing was changed: this is a Toolkit source checkout, which builds its own instruction files from the templates, so its copies are removed by hand in a source pull request.'] };
   }
   const scan = new LeftoverScan({ discover: () => [], ...(governance ? { governance } : {}) }).inspect(root);
@@ -154,6 +156,7 @@ function run({ root, write = false, governance = null, sweepReaders = sweepCopie
     return refuse(`${BINDING_FILE} is not a version 2 programme file, and only version 2 can carry min_toolkit. Move it to version 2 first`);
   }
   // A value that is not a version is replaced, as an older one is raised.
+  const { SEMVER, compareVersions } = versions();
   if (typeof binding.min_toolkit !== 'string' || !SEMVER.test(binding.min_toolkit) || compareVersions(MIN_TOOLKIT, binding.min_toolkit) > 0) {
     const hold = heldBy(sweepReaders(root));
     if (hold) {

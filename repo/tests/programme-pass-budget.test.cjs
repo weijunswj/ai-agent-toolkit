@@ -762,8 +762,11 @@ function readFixture(t, { count = 24, groups = ['COMPLETED'], cached = true, tas
     fx.github.addPr(pr, { head: 'b'.repeat(40), state: 'MERGED', merged: true });
     fx.store.mutate('child', number, { writer: fx.writer, parentDoc: fx.parent(), change: doc => { doc.pr = { ...doc.pr, number: pr, state: 'MERGED', head: 'b'.repeat(40) }; return doc; } });
   };
-  const prReads = (calls, pr) => calls.filter(call => call.path === 'graphql' && call.body?.variables?.number === pr).length;
-  return { ...fx, dir, file, run, gets, kept, withPr, prReads };
+  // A pull request's or a task's read on either route: its single read, or the batched read that names it.
+  const named = (calls, alias) => calls.filter(call => call.path === 'graphql' && alias.test(call.body?.query || '')).length;
+  const prReads = (calls, pr) => calls.filter(call => call.path === 'graphql' && call.body?.variables?.number === pr).length + named(calls, new RegExp(`\\bp${pr}: pullRequest\\(`));
+  const taskReads = (calls, number, rest) => gets(calls, rest) + named(calls, new RegExp(`\\bt${number}: issue\\(number:${number}\\)`));
+  return { ...fx, dir, file, run, gets, kept, withPr, prReads, taskReads };
 }
 
 test('reads: the parent list replaces a read per child, and empty lists are not requested', t => {
@@ -785,8 +788,8 @@ test('reads: the parent list replaces a read per child, and empty lists are not 
   const third = f.run();
   f.github.hooks = [];
   assert.equal(third.report.reads.rows, 5);
-  assert.equal(f.gets(third.calls, new RegExp(`^${APP}/issues/104$`)) >= 1, true, 'the incomplete row falls back to its own read');
-  assert.equal(f.gets(third.calls, new RegExp(`^${APP}/issues/103/comments`)) >= 1, true, 'a child with a comment has its list read');
+  assert.equal(f.taskReads(third.calls, 104, new RegExp(`^${APP}/issues/104$`)) >= 1, true, 'the incomplete row falls back to its own read');
+  assert.equal(f.taskReads(third.calls, 103, new RegExp(`^${APP}/issues/103/comments`)) >= 1, true, 'a child with a comment has its list read');
 });
 
 test('reads: open pull requests cost one store list a pass, one check batch per twenty no task owns, and one boarding read per twenty open', t => {
@@ -854,7 +857,7 @@ test('reads: settled children are reused, and the oldest share is read again eac
   // A pass that leaves #100 out asks for neither its comments nor its merged PR.
   const reusing = [f.run(), f.run()].find(result => !result.report.sweep.tasks.includes(100));
   assert.ok(reusing, 'at least one of two passes leaves #100 to its rotation turn');
-  assert.equal(f.gets(reusing.calls, new RegExp(`^${APP}/issues/100/comments`)), 0);
+  assert.equal(f.taskReads(reusing.calls, 100, new RegExp(`^${APP}/issues/100/comments`)), 0);
   assert.equal(f.prReads(reusing.calls, 500), 0);
 });
 
@@ -862,7 +865,7 @@ test('reads: a changed settled child is read live', t => {
   const f = readFixture(t);
   for (const number of [100, 101, 102, 103]) f.github.addComment(number, { body: `Story\n---\nStory ${number}` });
   f.run(); f.run(); f.run();
-  const live = (result, number) => f.gets(result.calls, new RegExp(`^${APP}/issues/${number}/comments`)) > 0;
+  const live = (result, number) => f.taskReads(result.calls, number, new RegExp(`^${APP}/issues/${number}/comments`)) > 0;
   // A new comment moves the update time and the count.
   f.github.addComment(100, { body: 'Late note' });
   // A deleted comment changes only the count.
@@ -898,7 +901,7 @@ test('reads: a child with a pending intent, or with no usable copy, is never reu
   doc.pending_effects.push({ intent_id: 'earlier-intent', kind: 'replace_block', target: { issue: 100, digest: 'missing' }, state: 'UNKNOWN' });
   f.github.putFile('state/issue-100.json', doc);
   const pending = f.run();
-  assert.ok(f.gets(pending.calls, new RegExp(`^${APP}/issues/100/comments`)) > 0, 'a pending intent is checked against a live read');
+  assert.ok(f.taskReads(pending.calls, 100, new RegExp(`^${APP}/issues/100/comments`)) > 0, 'a pending intent is checked against a live read');
   // An unreadable, foreign or wrong-shaped file is rebuilt and its comments read in full. What a
   // pass skips is decided by the saved queue in the state, never by this file.
   for (const text of ['{not json', JSON.stringify({ schema: readCache.SCHEMA, repository: 'someone/else', parent: 12, children: {} }),
