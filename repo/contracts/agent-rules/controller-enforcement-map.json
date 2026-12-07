@@ -1266,8 +1266,8 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "That check exits 1 for bindings and their schemas/readers",
-      "rule_sha": "962a635b348c",
-      "covers": "The auto-merge eligibility check exits 1 for every listed path family and for a major bump, so those wait for the owner's merge OK (the merge card, or a typed merge where there is none); a programme file change that only raises min_toolkit (read as JSON, every other member the same) is not counted, so the merge hold lets it land on the standing answer while any other programme file change still waits; the merge hold lifts only CI workflow copies a refresh's copy proof shows are Toolkit main's own render, so an unproved refresh still waits.",
+      "rule_sha": "4f8d4ade9913",
+      "covers": "The auto-merge eligibility check exits 1 for every listed path family, for any file a host hook loads or starts at either end of the pull request (its hook load graph; a graph it cannot follow waits too), and for a major bump, so those wait for the owner's merge OK (the merge card, or a typed merge where there is none); a programme file change that only raises min_toolkit (read as JSON, every other member the same) is not counted, so the merge hold lets it land on the standing answer while any other programme file change still waits; the merge hold lifts only CI workflow copies a refresh's copy proof shows are Toolkit main's own render, so an unproved refresh still waits.",
       "enforced_by": [
         {
           "kind": "script",
