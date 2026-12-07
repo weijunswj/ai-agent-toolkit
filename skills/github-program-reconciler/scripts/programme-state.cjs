@@ -712,6 +712,13 @@ const HANDOVER_STALE_HOURS = 2;
 const REVIEW_BIND_HOURS = 1;
 // Journal folders read in one GraphQL request for the board's status rule (StateStore.journalTimes).
 const JOURNAL_FOLDERS_PER_READ = 20;
+// Tasks a sweep reads in one GraphQL request (taskFacts): each with its issue facts, newest hundred
+// comments and blockers. Twenty keeps one answer to about half a megabyte on a busy board.
+const TASK_FACTS_PER_READ = 20;
+// The most requests one read ahead may spend paging back through long threads (a hundred comments each,
+// so two for each of its twenty tasks at three hundred comments). It spends only what fits above the
+// reserve, so its whole cost is known before it starts; a thread past that is read with its task.
+const READ_AHEAD_PAGE_BACKS = 40;
 // A merged task the controller keeps open on purpose comes back to the work queue once nothing has worked
 // it for this long. The mark says why the task is not closed, not why nothing works it: with no lane it
 // is an idle task, so it gets the idle window. A longer planned wait is a dispose with a reason, which
@@ -5361,6 +5368,35 @@ class StateStore {
     return this.readPath(this.journalPath(issue, name), 'journal');
   }
 
+  // The journal files of up to JOURNAL_FOLDERS_PER_READ issues in one GraphQL request, as listJournals
+  // lists them (names and blob ids, no text): Map(issue -> files), an absent folder as none; null when
+  // GitHub refused the request or answered it malformed, so the caller lists them over REST.
+  journalListings(issues) {
+    const unique = [...new Set(issues)];
+    if (!unique.length) return new Map();
+    if (unique.length > JOURNAL_FOLDERS_PER_READ || !unique.every(issue => isInt(issue, 1))) throw new ProgrammeError('USAGE', `At most ${JOURNAL_FOLDERS_PER_READ} positive issue numbers.`);
+    const [owner, name] = this.store.repository.split('/');
+    const variables = { owner, name };
+    unique.forEach((issue, index) => { variables[`e${index}`] = `${this.store.branch}:${this.journalDir(issue)}`; });
+    const response = this.transport.request('POST', 'graphql', {
+      query: `query journalListings($owner:String!,$name:String!,${unique.map((issue, index) => `$e${index}:String!`).join(',')}){repository(owner:$owner,name:$name){${unique.map((issue, index) => `j${index}:object(expression:$e${index}){... on Tree{entries{name oid type}}}`).join(' ')}}}`,
+      variables,
+    });
+    if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
+    const repo = response.json?.data?.repository;
+    if (response.status !== 200 || response.json?.errors?.length || !repo) return null;
+    const out = new Map();
+    for (const [index, issue] of unique.entries()) {
+      const folder = repo[`j${index}`];
+      if (folder !== null && !Array.isArray(folder?.entries)) return null;
+      out.set(issue, (folder?.entries || []).filter(entry => entry?.type === 'blob').map(entry => {
+        const match = JOURNAL_FILE.exec(String(entry.name));
+        return match ? { name: entry.name, assignment: match[1], session_hash: match[2], sha: entry.oid } : null;
+      }).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name)));
+    }
+    return out;
+  }
+
   // The newest checkpoint journal write of each wanted gate assignment (`wanted`: [{ issue, assignment
   // }]), for the board's status rule: Map(`<issue>:<assignment>` -> ISO time, or null when it has no
   // journal). One GraphQL request reads up to JOURNAL_FOLDERS_PER_READ journal folders with their
@@ -5919,6 +5955,7 @@ class BranchStateStore extends StateStore {
   journalDir(issue) { return this.private.journalDir(issue); }
   journalPath(issue, name) { return this.private.journalPath(issue, name); }
   listJournals(issue) { return this.private.listJournals(issue); }
+  journalListings(issues) { return this.private.journalListings(issues); }
   readJournal(issue, name) { return this.private.readJournal(issue, name); }
   journalTimes(wanted) { return this.private.journalTimes(wanted); }
   writeJournal(issue, name, next, options) { return this.private.writeJournal(issue, name, next, options); }
@@ -6298,7 +6335,9 @@ function parentFromUrl(url, repository) {
 class ProgrammeGraphReader {
   // At most twenty tracked/history PRs per serial request. Refusal alone uses the same REST
   // facts; a pass stop, expired sign-in or a lost writer never becomes a compatibility fallback.
-  pullRequests(numbers) {
+  // With `rest: false` (a sweep reading ahead) a refused or incomplete batch is left out instead, so
+  // each of its PRs is read singly when it is needed.
+  pullRequests(numbers, { rest = true } = {}) {
     const result = new Map();
     const unique = [...new Set(numbers)];
     const [owner, name] = this.repository.split('/');
@@ -6311,9 +6350,10 @@ class ProgrammeGraphReader {
       const repo = response.json?.data?.repository;
       stopIfRunsRefused(response);
       if (response.status !== 200 || response.json?.errors?.length || !repo) {
-        for (const number of batch) result.set(number, this.restPullRequest(number));
+        if (rest) for (const number of batch) result.set(number, this.restPullRequest(number));
         continue;
       }
+      if (!rest && !batch.every(number => repo[`p${number}`]?.number === number)) continue;
       for (const number of batch) {
         const pr = repo[`p${number}`];
         if (!pr || pr.number !== number) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'A batched pull request was not returned.');
@@ -6547,6 +6587,82 @@ class ProgrammeGraphReader {
       if (response.json.length < 100) return { comments: all, newest };
     }
     throw new ProgrammeError('GH_FAILED', `Issue ${number} has more comments than this reader pages through.`);
+  }
+
+  // The issue facts, comments and blockers of a sweep's next tasks, TASK_FACTS_PER_READ to one GraphQL
+  // request, in the shapes issue(), comments() and blockedBy() return: Map(issue -> { issue, comments,
+  // blockedBy }). A task with more than a hundred comments pages back to its first, a request per
+  // hundred. A task GitHub cannot resolve as an issue (a pull request's number, a deleted or moved
+  // issue: a NOT_FOUND error on its own alias), or whose answer is missing, malformed or short of its
+  // own counts, is left out, and the caller reads it over REST, which says what it is; the other tasks
+  // keep their batched facts. Any other error, or a refused or malformed request, returns null, so the
+  // caller reads every task over REST: no partial data is used. A pass stop, an expired sign-in or a
+  // lost writer is thrown as on any read. `pageBacks` caps the requests spent paging back through long
+  // threads, so the whole call costs at most 1 + pageBacks requests.
+  taskFacts(numbers, { pageBacks = Infinity } = {}) {
+    let pagedBack = 0;
+    const unique = [...new Set(numbers)];
+    if (!unique.length) return new Map();
+    if (!unique.every(number => isInt(number, 1)) || unique.length > TASK_FACTS_PER_READ) throw new ProgrammeError('USAGE', `Task numbers must be at most ${TASK_FACTS_PER_READ} positive integers.`);
+    const [owner, name] = this.repository.split('/');
+    const query = selection => this.transport.request('POST', 'graphql', { query: `query taskFacts($owner:String!,$name:String!){repository(owner:$owner,name:$name){${selection}}}`, variables: { owner, name } });
+    // `aliases`: the task aliases this request names, each of which GitHub may answer NOT_FOUND alone.
+    const answer = (response, aliases = new Set()) => {
+      if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
+      stopIfRunsRefused(response);
+      const alone = error => error?.type === 'NOT_FOUND' && Array.isArray(error.path) && error.path.length === 2 && error.path[0] === 'repository' && aliases.has(error.path[1]);
+      return response.status === 200 && (response.json?.errors || []).every(alone) ? response.json?.data?.repository || null : null;
+    };
+    const comment = node => {
+      const id = Number(node?.fullDatabaseId);
+      if (!Number.isSafeInteger(id) || id < 1 || typeof node.body !== 'string' || !Number.isFinite(Date.parse(node.createdAt)) || !Number.isFinite(Date.parse(node.updatedAt))) return null;
+      // GitHub's REST list names an app by its login with [bot], and a deleted account as ghost.
+      const author = node.author;
+      const user = !author ? { login: 'ghost', type: 'User' } : author.__typename === 'Bot' ? { login: `${author.login}[bot]`, type: 'Bot' } : { login: author.login, type: author.__typename === 'Organization' ? 'Organization' : 'User' };
+      if (typeof user.login !== 'string' || !user.login) return null;
+      return { id, user, body: node.body, created_at: node.createdAt, updated_at: node.updatedAt, ...(node.authorAssociation ? { author_association: node.authorAssociation } : {}) };
+    };
+    const COMMENT = 'pageInfo { hasPreviousPage startCursor } nodes { fullDatabaseId author { login __typename } authorAssociation body createdAt updatedAt }';
+    const FACTS = 'number fullDatabaseId state stateReason title body createdAt updatedAt closedAt parent { number repository { nameWithOwner } } issueDependenciesSummary { totalBlockedBy } subIssuesSummary { total completed }';
+    const repo = answer(query(unique.map(number => `t${number}: issue(number:${number}) { ${FACTS} comments(last:100) { totalCount ${COMMENT} } blockedBy(first:100) { totalCount nodes { number } } }`).join('\n')), new Set(unique.map(number => `t${number}`)));
+    if (!repo) return null;
+    const out = new Map();
+    for (const number of unique) {
+      const issue = repo[`t${number}`];
+      if (!issue || issue.number !== number || !isInt(issue.comments?.totalCount, 0) || !Array.isArray(issue.comments.nodes) || !isInt(issue.blockedBy?.totalCount, 0) || !Array.isArray(issue.blockedBy.nodes)) continue;
+      const id = Number(issue.fullDatabaseId);
+      if (!Number.isSafeInteger(id) || id < 1 || !['OPEN', 'CLOSED'].includes(issue.state) || !isInt(issue.issueDependenciesSummary?.totalBlockedBy, 0)
+        || !isInt(issue.subIssuesSummary?.total, 0) || !isInt(issue.subIssuesSummary?.completed, 0) || (issue.parent && !(isInt(issue.parent.number, 1) && isText(issue.parent.repository?.nameWithOwner)))) continue;
+      // The issue as GitHub's REST read sends it, through the one reader of issue facts (issueFacts).
+      const facts = this.issueFacts({ number, id, state: issue.state.toLowerCase(), state_reason: issue.stateReason ? String(issue.stateReason).toLowerCase() : null,
+        title: issue.title, body: issue.body, created_at: issue.createdAt, updated_at: issue.updatedAt, closed_at: issue.closedAt,
+        parent_issue_url: issue.parent ? `https://api.github.com/repos/${issue.parent.repository.nameWithOwner}/issues/${issue.parent.number}` : null,
+        issue_dependencies_summary: { total_blocked_by: issue.issueDependenciesSummary.totalBlockedBy },
+        sub_issues_summary: { total: issue.subIssuesSummary.total, completed: issue.subIssuesSummary.completed }, comments: issue.comments.totalCount }, number);
+      if (!facts.complete) continue;
+      if (issue.blockedBy.nodes.length !== issue.blockedBy.totalCount || issue.blockedBy.nodes.some(node => !isInt(node?.number, 1))) continue;
+      let page = issue.comments;
+      const nodes = [...page.nodes];
+      // A task whose earlier comments would take this call past its page-back allowance is left out
+      // before any of them is read, and is read over REST.
+      const needed = Math.ceil(Math.max(0, issue.comments.totalCount - nodes.length) / 100);
+      if (pagedBack + needed > pageBacks) continue;
+      for (let more = 1; page?.pageInfo?.hasPreviousPage === true && more < 100; more += 1) {
+        // Comments added since the first answer can ask for more pages than its count showed.
+        if (pagedBack >= pageBacks) { page = null; break; }
+        pagedBack += 1;
+        if (!isText(page.pageInfo.startCursor)) { page = null; break; }
+        const earlier = answer(this.transport.request('POST', 'graphql', { query: `query taskFacts($owner:String!,$name:String!,$number:Int!,$before:String!){repository(owner:$owner,name:$name){issue(number:$number){comments(last:100,before:$before){${COMMENT}}}}}`, variables: { owner, name, number, before: page.pageInfo.startCursor } }));
+        page = earlier?.issue?.comments;
+        if (!page || !Array.isArray(page.nodes)) { page = null; break; }
+        nodes.unshift(...page.nodes);
+      }
+      if (!page || page.pageInfo?.hasPreviousPage !== false) continue;
+      const comments = nodes.map(comment);
+      if (comments.some(row => !row) || comments.length !== issue.comments.totalCount) continue;
+      out.set(number, { issue: facts, comments, blockedBy: issue.blockedBy.nodes.map(node => node.number).sort((a, b) => a - b) });
+    }
+    return out;
   }
 
   blockedBy(number) {
@@ -7985,24 +8101,71 @@ class Reconciler {
     this.pass.phaseAt('planning');
     const read = [], failed = [];
     const primed = { blockedBy: new Map(), tracked: new Map(), journals: new Map(), comments: new Map([[parent.parent_issue, discussion]]), prPages: new Map() };
-    // A task with a reason to read (a change, an intent, a gate, no facts yet, a queued one), or any
-    // task on a first pass, is likely to need its page drawn this pass, so its page is budgeted; a
-    // rotation-only read rarely is.
+    // A task with a reason to read (a change, an intent, a gate, no facts yet, a page drawn from
+    // another revision or never drawn, a queued one) is likely to need its page drawn this pass, so its
+    // page is budgeted. So is, on a pass with no changed list (the first, or the nightly audit), a task
+    // whose issue moved since the last pass started, or every task when that start is unknown: the
+    // pass cannot tell what moved, and a page it reads but cannot draw waits for its rotation turn. A
+    // read with no reason (its rotation turn, or the audit's re-read of a quiet task that draw on write
+    // keeps drawn) rarely needs its page, so it reads within the cap without one; nor does a finished
+    // task taken off the native list (its page is frozen, and its reopen shows as a change).
+    const moved = number => !queued.since && rows.has(number)
+      && (!queued.movedSince || !(Date.parse(rows.get(number).updated_at) <= Date.parse(queued.movedSince)));
     let pages = 0;
     this.pausedBy = null;
-    for (const number of order) {
-      const needsPage = !queued.since || urgent.has(number);
+    // Reading ahead: the next TASK_FACTS_PER_READ tasks in order are read in a few batched requests
+    // (issue facts, comments and blockers; their pull requests, tracked and older closed ones; their
+    // journal listings) in place of several single reads each. What a batch leaves out is read singly
+    // below, as before, and a task is still observed only once every read of it has succeeded.
+    const journaled = number => Boolean(stored(number) && (stored(number).gate.assignment || Object.keys(stored(number).journals_seen || {}).length));
+    const listedPrs = new Set([...graph.openListed, ...graph.closedListed].map(pr => pr.number));
+    // The older closed pull requests discoverGraph confirms one by one: saved, and neither listed nor linked this pass.
+    const priorPrs = number => (stored(number)?.prs || []).filter(pr => pr.state !== 'OPEN' && !listedPrs.has(pr.number)
+      && !(graph.links.get(number)?.history || []).some(item => item.number === pr.number)).map(pr => pr.number);
+    const ahead = { facts: new Map(), prs: new Map(), journals: new Map(), done: new Set() };
+    const soft = readBatch => {
+      try { return readBatch(); }
+      catch (error) { if (!error.code || STOPS_PASS.has(error.code) || ['GH_AUTH', 'PASS_STOPPED'].includes(error.code)) throw error; return null; }
+    };
+    // A read ahead's whole cost is known before it starts: one facts request, one per twenty pull
+    // requests and one per twenty journal folders (`fixed`), and the page-backs it is allowed.
+    const nextBatch = at => {
+      const next = order.slice(at, at + TASK_FACTS_PER_READ).filter(number => !ahead.done.has(number));
+      const prs = [...new Set(next.flatMap(number => [stored(number)?.pr?.number, ...priorPrs(number)]).filter(pr => pr && !prCache.has(pr)))];
+      const folders = next.filter(journaled);
+      return { next, prs, folders, fixed: 1 + Math.ceil(prs.length / 20) + Math.ceil(folders.length / JOURNAL_FOLDERS_PER_READ) };
+    };
+    const readAhead = ({ next, prs, folders, pageBacks }) => {
+      for (const number of next) ahead.done.add(number);
+      if (typeof this.reader.taskFacts === 'function') for (const [number, entry] of soft(() => this.reader.taskFacts(next, { pageBacks })) || []) ahead.facts.set(number, entry);
+      if (prs.length && typeof this.reader.pullRequests === 'function') for (const [pr, facts] of soft(() => this.reader.pullRequests(prs, { rest: false })) || []) ahead.prs.set(pr, facts);
+      for (let start = 0; start < folders.length && typeof this.store.journalListings === 'function'; start += JOURNAL_FOLDERS_PER_READ) {
+        for (const [number, files] of soft(() => this.store.journalListings(folders.slice(start, start + JOURNAL_FOLDERS_PER_READ))) || []) ahead.journals.set(number, files);
+      }
+    };
+    for (const [at, number] of order.entries()) {
+      const needsPage = urgent.has(number) || moved(number);
       if (!queued.canRead(pages, needsPage)) { this.pausedBy = queued.pausedBy?.() || null; break; }
       const doc = stored(number);
       const outcome = outcomes.find(entry => entry.issue === number);
       try {
-        const issue = rows.get(number) || this.reader.issue(number);
+        // A read ahead starts only when its whole cost fits above the reserve with this task's own reads
+        // and the pages budgeted so far (a request refused at the reserve would stop the pass and lose
+        // its reads), with as many page-backs as still fit. Otherwise this task reads singly, as before.
+        if (!ahead.done.has(number)) {
+          const batch = nextBatch(at);
+          let pageBacks = READ_AHEAD_PAGE_BACKS;
+          while (pageBacks >= 0 && !queued.canRead(pages, needsPage, batch.fixed + pageBacks)) pageBacks -= 1;
+          if (pageBacks >= 0) readAhead({ ...batch, pageBacks });
+        }
+        const fetched = ahead.facts.get(number);
+        const issue = rows.get(number) || fetched?.issue || this.reader.issue(number);
         if (this.refreshFacts && issue && issue.complete !== true) throw new ProgrammeError('GH_FAILED', `Issue ${number} was not read completely.`);
-        const blockers = issue?.blocked_by_total > 0 ? this.reader.blockedBy(number) : null;
+        const blockers = issue?.blocked_by_total > 0 ? fetched?.blockedBy || this.reader.blockedBy(number) : null;
         const tracked = doc?.pr?.number || (!isFinished(outcome, doc) && doc?.candidate?.branch ? this.reader.pullRequestForBranch(doc.candidate.branch) : null);
-        const pr = tracked ? (prCache.has(tracked) ? prCache.get(tracked) : this.reader.pullRequest(tracked)) : null;
-        const journals = doc && (doc.gate.assignment || Object.keys(doc.journals_seen || {}).length) ? this.readJournals(doc) : null;
-        const list = !issue ? null : issue.comments === 0 ? [] : this.reader.comments(number);
+        const pr = tracked ? (prCache.has(tracked) ? prCache.get(tracked) : ahead.prs.has(tracked) ? ahead.prs.get(tracked) : this.reader.pullRequest(tracked)) : null;
+        const journals = journaled(number) ? this.readJournals(doc, ahead.journals.get(number) || null) : null;
+        const list = !issue ? null : issue.comments === 0 ? [] : fetched?.comments || this.reader.comments(number);
         const prPages = new Map();
         for (const page of [pr && ['OPEN', 'DRAFT'].includes(pr.state) ? pr.number : null, ...(graph.openReferences.get(number) || [])]) {
           if (page && !prPages.has(page)) prPages.set(page, this.reader.issue(page));
@@ -8012,6 +8175,7 @@ class Reconciler {
         if (blockers) primed.blockedBy.set(number, blockers);
         primed.tracked.set(number, tracked || null);
         if (tracked) prCache.set(tracked, pr);
+        for (const prior of priorPrs(number)) if (ahead.prs.has(prior) && !prCache.has(prior)) prCache.set(prior, ahead.prs.get(prior));
         if (journals) primed.journals.set(number, journals);
         if (list) primed.comments.set(number, list);
         for (const [page, facts] of prPages) primed.prPages.set(page, facts);
@@ -8022,6 +8186,11 @@ class Reconciler {
         failed.push(number);
       }
     }
+    // Planning still reads after the task loop (the repository's visibility, the handover folder, PR
+    // bodies: ten to twenty on the live programme). A pass that holds few page budgets (the audit of a quiet board)
+    // reads right up to its reserve, and a request refused there stops the pass in planning and loses
+    // every read, so those reads may spend part of the reserve (endTaskReads).
+    queued.endTaskReads?.();
     const left = order.filter(number => !read.includes(number) && !failed.includes(number));
     return { lists, graph, openPrs, closing, read, prCache, ...primed,
       counts: { reused: all.length - read.length, reread: read.filter(number => !urgent.has(number)).length },
@@ -9162,9 +9331,10 @@ class Reconciler {
   }
 
   // Every journal file for a child; only the live assignment's journals are read in full.
-  readJournals(doc) {
+  // `listed`: the task's journal files from a batched listing (journalListings), else listed here.
+  readJournals(doc, listed = null) {
     const live = LIVE_GATE_STATES.includes(doc.gate.state) ? doc.gate.assignment?.id : null;
-    const files = this.store.listJournals(doc.issue).map(file => {
+    const files = (listed || this.store.listJournals(doc.issue)).map(file => {
       if (file.assignment !== live) return { ...file, doc: null };
       try { return { ...file, doc: this.store.readJournal(doc.issue, file.name).doc }; }
       catch (error) { return { ...file, doc: null, error: error.code || 'UNREADABLE' }; }
@@ -10739,11 +10909,15 @@ class Reconciler {
     // store is the truth. aheadOf returns why a page is skipped, or null.
     const snapshotOf = number => ({ parent: number === parentNumber ? parentDoc.revision : null, children: new Map([...(docs || [])].map(([issue, doc]) => [issue, doc.revision])) });
     // The stored documents behind what a page shows: the parent (for the programme page) and each
-    // task the page shows that this pass read.
+    // task the page shows newer than this pass read. Every other row shows no newer revision than the
+    // snapshot, so reading it cannot change whether the page is ahead: one read per moved row, not one
+    // per task on the board.
     const storedFor = (shown, snapshot) => {
       const parent = snapshot.parent === null ? null : this.store.read('parent', parentNumber).doc;
       const children = new Map();
-      for (const issue of new Set([shown.task?.issue, ...(shown.parent?.children?.keys() || [])].filter(issue => snapshot.children.has(issue)))) {
+      const shownAt = new Map(shown.parent?.children || []);
+      if (shown.task) shownAt.set(shown.task.issue, Math.max(shown.task.revision, shownAt.get(shown.task.issue) ?? 0));
+      for (const issue of [...shownAt].filter(([issue, revision]) => snapshot.children.has(issue) && revision > snapshot.children.get(issue)).map(([issue]) => issue)) {
         const doc = this.store.read('child', issue).doc;
         if (doc) children.set(issue, doc);
       }
