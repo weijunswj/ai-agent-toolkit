@@ -472,3 +472,18 @@ for (const [label, files, expected] of KEEP_CLAUDE_CLEANUP_ROWS) {
     assert.deepEqual(cleanup.run({ root: r.root, write: false, governance: r.governance, sweepReaders: NONE_OLD }).changes, [], 'a second run finds nothing more');
   });
 }
+
+// Loading the governance command, which loads this cleanup, reads no version file: the version is read
+// only when a cleanup runs.
+test('loading the governance command reads no Toolkit version file', () => {
+  const entry = require.resolve('../scripts/toolkit-governance.cjs');
+  const child = [
+    "const fs = require('node:fs'); const read = fs.readFileSync; let reads = 0;",
+    "fs.readFileSync = function (file, ...rest) { if (/version\\.json$/.test(String(file))) reads += 1; return read.call(this, file, ...rest); };",
+    `require(${JSON.stringify(entry)});`,
+    'process.stdout.write(String(reads));',
+  ].join('\n');
+  const result = require('node:child_process').spawnSync(process.execPath, ['-e', child], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '0');
+});

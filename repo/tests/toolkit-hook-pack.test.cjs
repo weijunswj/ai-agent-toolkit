@@ -127,7 +127,8 @@ test('closure fixtures are bounded native-state cases and cover both hosts', () 
     'CLOSURE.unreadable-spellings-codex-tools'];
   // A stale name must not linger to cover a future row.
   for (const id of CODEX_ONLY) assert.ok(rows.some(row => row.id === id && row.hosts.join() === 'codex'), id);
-  assert.ok(rows.filter(row => !row.fixture?.closure_cloud && !['CLOSURE.codex-shell-broken-helper', 'CLOSURE.slow-read', ...CODEX_ONLY].includes(row.id) && row.payload.tool_name !== 'Monitor').every(row => row.hosts.includes('claude') && row.hosts.includes('codex')));
+  // The slow-read rows time the Claude Code governance hook's own deadline under its 10 s timeout.
+  assert.ok(rows.filter(row => !row.fixture?.closure_cloud && !['CLOSURE.codex-shell-broken-helper', 'CLOSURE.slow-read', 'CLOSURE.slow-read-slow-start', ...CODEX_ONLY].includes(row.id) && row.payload.tool_name !== 'Monitor').every(row => row.hosts.includes('claude') && row.hosts.includes('codex')));
 });
 
 test('end to end: verified evidence merges pass both host entry points without real GitHub or user state', async () => {

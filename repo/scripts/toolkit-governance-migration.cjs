@@ -336,7 +336,9 @@ class GovernanceMaintenance {
     if (securities.some(entry => entry.result === 'failed')) { retry.push(`a security setting did not read back after the write${because([...new Set(refused)])}`); return; }
     if (securities.some(entry => entry.result === 'unverified')) { retry.push('the security settings could not be read back'); return; }
     if (Object.entries(result.fixes || {}).some(([setting, wanted]) => wanted && !unavailable.has(setting))) { retry.push('a free security setting Toolkit turns on is still off'); return; }
-    const protectionHeld = held.some(entry => entry.name === 'default-branch protection');
+    // Protection held for the owner's step; one that waits only for the controller's workflow fix is the
+    // controller's (PR 1584 G2 L5: it sent S7's protection line back to the owner by hand).
+    const protectionHeld = held.some(entry => entry.name === 'default-branch protection' && !entry.controller);
     // S7 waits only on protection when the auto-merge policy is known and allow auto-merge was read:
     // on the owner's protection step, or on the controller's workflow fix when that is all protection
     // still needs (then it is neither retried nor the owner's by hand).
@@ -350,7 +352,13 @@ class GovernanceMaintenance {
       if (!files.length || !result.fixes) retry.push('the security settings could not be read back');
       return;
     }
-    held.push({ name: 'some dependency and security settings', step: [steps.length ? `change by hand: ${steps.join('; ')}.` : '', waits.length ? `${waits.join('; ')}.` : ''].filter(Boolean).join(' ') });
+    const name = 'some dependency and security settings';
+    // A wait on the owner's protection step is the owner's; one on the controller's workflow fix is the controller's.
+    if (protectionHeld || !waits.length) held.push({ name, step: [steps.length ? `change by hand: ${steps.join('; ')}.` : '', waits.length ? `${waits.join('; ')}.` : ''].filter(Boolean).join(' ') });
+    else {
+      if (steps.length) held.push({ name, step: `change by hand: ${steps.join('; ')}.` });
+      held.push({ name, step: `${waits.join('; ')}.`, controller: true });
+    }
   }
 
   // Where default-branch protection ended after the finish's write. A binding with no required checks
@@ -383,7 +391,7 @@ class GovernanceMaintenance {
       controller.push(...workflows);
       const wait = waiting.length ? `it waits until your controller's workflow fix above has landed, since requiring ${waiting.map(check => `"${check}"`).join(', ')} before a job reports it on every pull request would block every merge.` : '';
       if (settings.length) held.push({ name, step: `change by hand: ${settings.join('; ')}. ${require('./toolkit-governance-summary.cjs').WHERE.protection}.${wait ? ` Then ${wait}` : ''} Then say refresh governance, and your agent checks it again.` });
-      else if (wait) held.push({ name, step: `${wait} Then say refresh governance, and Toolkit offers its ruleset.` });
+      else if (wait) held.push({ name, step: `${wait} Then say refresh governance, and Toolkit offers its ruleset.`, controller: true });
       else if (workflows.length) on.push(name);
       else held.push({ name, step: 'change by hand: reading it back still shows drift. Then say refresh governance, and your agent checks it again.' });
     }
