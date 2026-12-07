@@ -290,6 +290,41 @@ class Upstream9b553f6Tests(unittest.TestCase):
             "dispatch app for field technicians", "mobile app for dispatch drivers", "field app for the dispatch team",
         ), internal=True)
 
+    def test_a_capitalised_department_before_a_staff_word_still_counts(self):
+        # "the Operations team" and "Admin staff" are departments, not publications: a name-cased tool
+        # word right before a staff or workplace word, or "department", still counts.
+        self.assert_reading((
+            "shift handover app for the Operations team", "timesheet app for Admin staff",
+            "route planning app for Dispatch drivers", "incident app for the Dispatch team",
+            "field service app for technicians in the Operations department", "Field App for the Dispatch Team",
+        ), internal=True)
+        self.assert_reading((
+            "courier tracking app for the Dispatch newspaper", "delivery app for couriers of the Dispatch Gazette",
+        ), internal=False)
+
+    def test_an_all_caps_or_first_tool_word_is_no_name(self):
+        # "ERP" in capitals and a tool word that starts the query are not publication names.
+        self.assert_reading((
+            "app for technicians to update the ERP", "scanning app for warehouse staff in the ERP",
+            "Dispatch tracker app for drivers",
+        ), internal=True)
+
+    def test_console_platform_names_are_gaming_words(self):
+        # Platforms and spellings beyond the first gaming list make a console a game console.
+        self.assert_reading((
+            "Wii console app", "GameCube console app", "Gameboy console app", "videogame console app",
+            "Sega console app", "Atari console app", "Steam Deck console app", "Play Station console app",
+        ), internal=False)
+
+    def test_hyphenated_and_joined_game_titles_are_game_titles(self):
+        self.assert_reading(("black-ops console app", "Spec-Ops console app", "BlackOps console app"), internal=False)
+        self.assert_reading(("Black Ops server ops console app",), internal=True)
+
+    def test_retro_or_arcade_as_a_look_is_no_gaming_word(self):
+        # "with a retro look" or "arcade style" describes the design, not a game console.
+        self.assert_reading(("management console app with a retro look", "billing console app, arcade style"), internal=True)
+        self.assert_reading(("retro console app download", "arcade console app"), internal=False)
+
     def test_a_site_word_before_records_is_what_the_tool_manages(self):
         # Blog posts, newsletter campaigns and webinar attendees are records an admin tool keeps; a site
         # word with no listed records after it still names a site.
