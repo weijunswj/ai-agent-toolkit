@@ -118,8 +118,77 @@ const LINE = name => new RegExp(`^[ \\t]*(?:[-*][ \\t]+)?(?:\\*\\*)?${name}:(?:\
 
 // The host's session context: the real opening record's nonce form (toolkit-projects-cloud.cjs), whose
 // closing tag repeats the opening nonce, and the bare form.
-const SESSION_CONTEXT = /<session-context nonce="([A-Za-z0-9]{8,128})">[\s\S]*?<\/session-context nonce="\1">|<session-context>[\s\S]*?<\/session-context>/g;
 const CONTEXT_OPENING = /^\s*<session-context(?: nonce="([A-Za-z0-9]{8,128})")?>/;
+const CONTEXT_TAG = '<session-context';
+const NONCE_OPEN = '<session-context nonce="';
+const NONCE_CLOSE = '</session-context nonce="';
+const BARE_OPEN = '<session-context>';
+const BARE_CLOSE = '</session-context>';
+
+// The end of the nonce at `from` when it is followed by `">`: the whole run of letters and digits.
+function nonceEnd(text, from) {
+  let end = from;
+  while (end < text.length && ((text[end] >= '0' && text[end] <= '9') || (text[end] >= 'A' && text[end] <= 'Z') || (text[end] >= 'a' && text[end] <= 'z'))) end++;
+  return text.startsWith('">', end) ? end : -1;
+}
+
+// The closed session context blocks, left to right, as [start, end] pairs: from an opening (bare, or with
+// a nonce of 8 to 128 letters and digits) to the first closing tag after it that repeats its nonce (or the
+// first bare close). Openings inside a block are part of it; one that never closes is not a block. Read in
+// linear time: every closing tag is listed once, and each list is walked forward only.
+function contextBlocks(text) {
+  const closes = new Map();
+  for (let at = text.indexOf(NONCE_CLOSE); at >= 0; at = text.indexOf(NONCE_CLOSE, at + 1)) {
+    const end = nonceEnd(text, at + NONCE_CLOSE.length);
+    if (end < 0) continue;
+    const nonce = text.slice(at + NONCE_CLOSE.length, end);
+    if (!closes.has(nonce)) closes.set(nonce, { tags: [], next: 0 });
+    closes.get(nonce).tags.push({ start: at, end: end + 2 });
+  }
+  const bare = { tags: [], next: 0 };
+  for (let at = text.indexOf(BARE_CLOSE); at >= 0; at = text.indexOf(BARE_CLOSE, at + 1)) bare.tags.push({ start: at, end: at + BARE_CLOSE.length });
+  // The first close in a list at or after `from`.
+  const firstFrom = (list, from) => {
+    while (list.next < list.tags.length && list.tags[list.next].start < from) list.next++;
+    return list.tags[list.next] || null;
+  };
+  const blocks = [];
+  for (let at = text.indexOf(CONTEXT_TAG); at >= 0;) {
+    let close = null;
+    if (text.startsWith(BARE_OPEN, at)) close = firstFrom(bare, at + BARE_OPEN.length);
+    else if (text.startsWith(NONCE_OPEN, at)) {
+      const end = nonceEnd(text, at + NONCE_OPEN.length);
+      const length = end - at - NONCE_OPEN.length;
+      const list = end >= 0 && length >= 8 && length <= 128 ? closes.get(text.slice(at + NONCE_OPEN.length, end)) : null;
+      close = list ? firstFrom(list, end + 2) : null;
+    }
+    if (close) blocks.push([at, close.end]);
+    at = text.indexOf(CONTEXT_TAG, close ? close.end : at + 1);
+  }
+  return blocks;
+}
+
+// The host's own session context: the closed blocks the message opens with (only white space before
+// each). A block that starts later is quoted text, so it never hides the host's relay.
+function leadingContexts(text, blocks) {
+  const out = [];
+  let from = 0;
+  for (const block of blocks) {
+    if (text.slice(from, block[0]).trim()) break;
+    out.push(block);
+    from = block[1];
+  }
+  return out;
+}
+
+// A text with its closed session context blocks removed.
+function withoutContexts(text) {
+  let out = '';
+  let from = 0;
+  for (const [start, end] of contextBlocks(text)) { out += text.slice(from, start); from = end; }
+  return out + text.slice(from);
+}
+
 // The `reason="spawn"` attribute of an opening tag, tested on the tag's attribute text alone: a whole
 // attribute (never `data-reason`), so no tag is read with a backtracking pattern.
 const SPAWN_REASON = /(?:^|\s)reason="spawn"(?=\s|\/|$)/;
@@ -127,11 +196,15 @@ const SPAWN_REASON = /(?:^|\s)reason="spawn"(?=\s|\/|$)/;
 // The first spawn relay, read in linear time: the first `<relay>` opening tag with the spawn reason,
 // then the first `<note>` after it and the first `</note>` after that. { index, end, note } or null.
 // A tag that does not carry the reason is skipped whole: a `<relay` inside it ends at the same `>`, so
-// its attributes are a part of the skipped tag's.
-function spawnRelay(text) {
+// its attributes are a part of the skipped tag's. `skip` lists [start, end] blocks, left to right, whose
+// relays are not read (closed session context blocks).
+function spawnRelay(text, skip = []) {
+  let block = 0;
   for (let from = 0; ;) {
     const at = text.indexOf('<relay', from);
     if (at < 0) return null;
+    while (block < skip.length && skip[block][1] <= at) block++;
+    if (block < skip.length && skip[block][0] <= at) { from = skip[block][1]; continue; }
     if (/\w/.test(text.charAt(at + '<relay'.length))) { from = at + '<relay'.length; continue; }
     const tagEnd = text.indexOf('>', at);
     if (tagEnd < 0) return null;
@@ -145,14 +218,13 @@ function spawnRelay(text) {
 }
 
 // A note with every relay it quotes removed: each `<relay>` opening tag through the first `</relay>`
-// after it, left to right, in linear time (the end of a tag and the close after it are found once).
+// after it, left to right, in linear time (each removal resumes after the close it found).
 function withoutRelays(text) {
   let out = '';
   let from = 0;
-  let tagEnd = -1;
   for (let at = text.indexOf('<relay'); at >= 0; at = text.indexOf('<relay', at + 1)) {
     if (/\w/.test(text.charAt(at + '<relay'.length))) continue;
-    if (tagEnd < at) tagEnd = text.indexOf('>', at);
+    const tagEnd = text.indexOf('>', at);
     const close = tagEnd < 0 ? -1 : text.indexOf('</relay>', tagEnd);
     if (close < 0) break;
     out += text.slice(from, at);
@@ -180,7 +252,7 @@ function isSpawnWake(text) {
 // is context too, so lines in it never decide a gate; a block that closes after the relay holds the
 // relay, which is quoted.
 function beforeRelay(text, at) {
-  const rest = text.slice(0, at).replace(SESSION_CONTEXT, '');
+  const rest = withoutContexts(text.slice(0, at));
   const opening = CONTEXT_OPENING.exec(rest);
   if (opening && !text.includes(opening[1] ? `</session-context nonce="${opening[1]}">` : '</session-context>', at)) return '';
   const kept = rest.trim();
@@ -193,7 +265,11 @@ function beforeRelay(text, at) {
 function parseBrief(text) {
   const out = { gate: null, route: null, override: null, assignment: null, agentUat: null, wording: false, relay: false };
   if (typeof text !== 'string') return out;
-  const spawn = spawnRelay(text);
+  // The host puts its own relay after the session context it opens the message with, so a spawn relay
+  // written inside one of those leading blocks (project instructions, a shared file) is never the opening's
+  // relay while one follows them. A message whose only spawn relays are inside them quotes them, and is
+  // read as below.
+  const spawn = spawnRelay(text, leadingContexts(text, contextBlocks(text))) || spawnRelay(text);
   if (!spawn) return { ...out, ...briefFields(text.split(/\r?\n/)) };
   // A genuine Projects spawn relay: nothing but the host's session context comes before it. Then only the
   // coordinator's note decides, read from <note> to the last </note>, with any relay it quotes removed, so
@@ -207,7 +283,7 @@ function parseBrief(text) {
   // Otherwise the message is a brief that quotes a relay: a brief that declares a gate itself (a Gate line
   // naming one, with a Route line) is read as written, without the quoted relay; else the relay's note.
   const after = text.slice(spawn.end).replace(/^[\s\S]*?<\/relay>/, '');
-  const own = briefFields(`${text.slice(0, spawn.index)}\n${after}`.replace(SESSION_CONTEXT, '').split(/\r?\n/));
+  const own = briefFields(withoutContexts(`${text.slice(0, spawn.index)}\n${after}`).split(/\r?\n/));
   if (typeof own.gate === 'string' && own.gate !== 'none' && own.route !== null) return { ...out, ...own };
   return { ...out, ...briefFields(spawn.note.split(/\r?\n/)), relay: true };
 }
