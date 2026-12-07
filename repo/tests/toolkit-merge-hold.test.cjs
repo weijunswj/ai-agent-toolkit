@@ -894,6 +894,47 @@ test('a launch that only mentions branch upkeep passes; any other merge wording 
   for (const command of guarded) assert.match(decide(ctx, bash(ctx.repo, command))?.deny || '', /must not approve a merge/, command);
 });
 
+// #1585 P8 and #1525's row: a brief sent through the app's own tools (a session start, a session
+// message, a scheduled prompt) that only talks about merging (merge rules, merge trains, an issue title
+// with the word) starts; one with the owner's typed merge form is still refused. A shell launch that
+// mentions merging stays refused, as before (owner decision INT-TK421-1614): each rule written to read
+// shell launch text more closely was beaten by a route that rewrites a word on the way. Red before:
+// the #1409 gate brief, which only discussed merge-guard rules next to #827, was refused everywhere.
+const RULES_BRIEF = [
+  'Gate: G1 Builder',
+  'Task #1409: merge-guard rules',
+  'Read #827 first: a proved Toolkit refresh cannot land in SQAG because auto mode blocks the bare merge line.',
+  'merge guard rules #827',
+  'merge trains (#1600) board each PR at its reviewed head',
+  'Never merge #1409 yourself; the controller lands it.',
+].join('\n');
+test('a brief that only talks about merging starts through the app; a shell launch that mentions merging is refused', (t) => {
+  const ctx = context(t);
+  // The reader counts none of it: no line is the owner's typed merge form.
+  assert.deepEqual(hold.approvalsIn(RULES_BRIEF), []);
+  for (const tool of Object.keys(PROMPT_CALLS)) assert.equal(decide(ctx, prompted(ctx, tool, RULES_BRIEF)), null, tool);
+  // A link or #N counts only right beside merge: "Merge it: <link>" is prose, "merge <link>" approves.
+  assert.deepEqual(hold.approvalsIn('Merge it: https://github.com/owner/a/pull/5'), []);
+  assert.deepEqual(hold.approvalsIn('merge https://github.com/owner/a/pull/5').map(item => item.pr), [5]);
+  assert.deepEqual(hold.approvalsIn('merge the PR at https://github.com/owner/a/pull/5').map(item => item.pr), [5]);
+  assert.deepEqual(hold.approvalsIn('Task owner/a#5: merge-guard rules'), []);
+  // Still refused through the app: an approval line beside the same prose.
+  const approving = [`${RULES_BRIEF}\nmerge 618`, `${RULES_BRIEF}\nok to merge #618`, `${RULES_BRIEF}\nmerge owner/a#5`, `${RULES_BRIEF}\n618 merge`, `${RULES_BRIEF}\nmerge the PR at https://github.com/owner/a/pull/5`];
+  for (const text of approving) {
+    for (const tool of Object.keys(PROMPT_CALLS)) assert.match(decide(ctx, prompted(ctx, tool, text))?.deny || '', PLANTED_REFUSAL, `${tool}: ${JSON.stringify(text)}`);
+  }
+  // A shell launch with merge wording is refused whatever it says, in Bash and PowerShell alike.
+  const launches = [
+    ...['claude -p', 'codex exec'].map(host => `${host} '${RULES_BRIEF}'`),
+    ...['claude -p', 'codex exec'].map(host => `${host} '${RULES_BRIEF.replace('Never merge #1409 yourself;', '#1409: never merge it yourself;')}'`),
+    "claude -p 'Review the merge rules in docs/merge.md'", "codex exec '/x/merge o//r#618'", "codex exec '/x/merge o\\r#618'",
+    ...approving.map(text => `claude -p '${text}'`),
+  ];
+  for (const command of launches) {
+    for (const tool of ['Bash', 'PowerShell']) assert.match(decide(ctx, { cwd: ctx.repo, tool_name: tool, tool_input: { command } })?.deny || '', /must not approve a merge/, `${tool}: ${command}`);
+  }
+});
+
 // The closure table for the launch rule: a launch the hold lets through must never carry text
 // the approval reader counts. Both read merge wording through one definition (mergeWording).
 test('upkeep wording by pull request target: no launch that passes is read as an approval', (t) => {

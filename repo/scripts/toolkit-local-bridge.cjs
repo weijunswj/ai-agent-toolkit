@@ -24,6 +24,7 @@ const { accountCopyBehind, claudeAccountPluginFolders } = require('./toolkit-cla
 const { whileTreeMoves } = require('./toolkit-update-marker.cjs');
 const { updateNotice } = require('./toolkit-update-notice.cjs');
 const { GlobalRules, describeResult: describeGlobalRules } = require('./toolkit-global-rules.cjs');
+const { findBlocks } = require('./toolkit-managed-block.cjs');
 const { TOOLKIT_VERSION, compareVersions, isToolkitSourceCheckout } = require('./toolkit-version.cjs');
 
 const ARCHITECTURE_VERSION = 2;
@@ -1207,85 +1208,6 @@ function inlineCode(value) {
   return `\`${String(value || '').replace(/`/g, "'")}\``;
 }
 
-function normalizeManagedBlockText(value) {
-  return String(value || '')
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
-    .split('\n')
-    .map((line) => line.replace(/[ \t]+$/g, ''))
-    .join('\n')
-    .trim();
-}
-
-function markerIdentity(source, label) {
-  return `${source}::${label}`;
-}
-
-function parseManagedMarkerBlocks(text) {
-  const lines = String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
-  const markerPattern = /^\s*<!--\s*AI-AGENT-TOOLKIT:(.+?):(BEGIN|END)\s+(.+?)\s*-->\s*$/;
-  const blocks = new Map();
-  const errors = [];
-  let current = null;
-
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (!/^\s*<!--\s*AI-AGENT-TOOLKIT:/.test(line)) continue;
-    const match = line.match(markerPattern);
-    if (!match) {
-      errors.push(`line ${index + 1}: malformed AI-AGENT-TOOLKIT managed marker`);
-      continue;
-    }
-    const source = match[1].trim();
-    const action = match[2];
-    const rawLabel = match[3].trim();
-    const label = action === 'BEGIN' ? rawLabel.replace(/\s+v\d+(?:\s+toolkit=\S+\s+sha256=[0-9a-f]+)?$/i, '').trim() : rawLabel;
-    const key = markerIdentity(source, label);
-
-    if (action === 'BEGIN') {
-      if (current) {
-        errors.push(`line ${index + 1}: nested managed marker before END for ${current.label}`);
-        continue;
-      }
-      current = {
-        source,
-        label,
-        key,
-        startLine: index
-      };
-      continue;
-    }
-
-    if (!current) {
-      errors.push(`line ${index + 1}: END marker without matching BEGIN for ${label}`);
-      continue;
-    }
-    if (current.source !== source || current.label !== label) {
-      errors.push(`line ${index + 1}: END marker ${label} does not match BEGIN ${current.label}`);
-      current = null;
-      continue;
-    }
-    if (blocks.has(key)) {
-      errors.push(`line ${index + 1}: duplicate managed block ${label}`);
-      current = null;
-      continue;
-    }
-    const blockText = lines.slice(current.startLine, index + 1).join('\n');
-    blocks.set(key, {
-      source,
-      label,
-      key,
-      startLine: current.startLine + 1,
-      endLine: index + 1,
-      text: normalizeManagedBlockText(blockText)
-    });
-    current = null;
-  }
-
-  if (current) errors.push(`line ${current.startLine + 1}: BEGIN marker without matching END for ${current.label}`);
-  return { blocks, errors };
-}
-
 function agentRulesPreflightSpecs(syncSource) {
   return AGENT_RULES_PREFLIGHT_FILES[syncSource] || [];
 }
@@ -1315,10 +1237,10 @@ function leftoverRuleCopies(targetRoot) {
   for (const [file, names] of Object.entries(LEFTOVER_RULE_BLOCKS)) {
     let text;
     try { if (!fs.statSync(path.join(targetRoot, file)).isFile()) continue; text = fs.readFileSync(path.join(targetRoot, file), 'utf8'); } catch { continue; }
-    const parsed = parseManagedMarkerBlocks(text);
+    const parsed = findBlocks(text);
     if (parsed.errors.length) { findings.push(...parsed.errors.map((error) => ({ file, kind: 'broken-marker', detail: error }))); continue; }
-    const copies = [...parsed.blocks.values()].filter((block) => names.includes(block.label));
-    if (copies.length) findings.push({ file, kind: 'leftover', detail: copies.every((block) => block.label === 'N8N-AGENT-RULES-ADAPTER') ? 'carries an n8n rules copy' : 'carries a governed-rules copy' });
+    const copies = parsed.blocks.filter((block) => names.includes(block.name));
+    if (copies.length) findings.push({ file, kind: 'leftover', detail: copies.every((block) => block.name === 'N8N-AGENT-RULES-ADAPTER') ? 'carries an n8n rules copy' : 'carries a governed-rules copy' });
   }
   return findings;
 }
@@ -1394,8 +1316,8 @@ function agentRulesRootIsManaged(targetRoot, specs, state) {
     const file = path.join(targetRoot, spec.target);
     try {
       if (!fs.statSync(file).isFile()) continue;
-      const parsed = parseManagedMarkerBlocks(fs.readFileSync(file, 'utf8'));
-      if (parsed.blocks.size || parsed.errors.length) return true;
+      const parsed = findBlocks(fs.readFileSync(file, 'utf8'));
+      if (parsed.blocks.length || parsed.errors.length) return true;
     } catch { /* unreadable or absent: not evidence of management */ }
   }
   return false;

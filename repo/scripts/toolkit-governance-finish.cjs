@@ -94,6 +94,13 @@ function controllerLine(item) {
   return `Your controller fixes this in a pull request: ${String(note).replace(/\.$/, '')}.${typeof item === 'string' ? '' : filedWords(item.task)}`;
 }
 
+// One entry the finish held, said as whose it is: the controller's when it waits only for the
+// controller's workflow fix (`controller`), else the owner's. Shared with the summary, as above.
+// The failure this prevents: a wait on the controller's fix read "Waiting for you" (PR 1584 G2 L5).
+function heldLine(entry) {
+  return `${entry.controller ? "Held for your controller's fix" : 'Waiting for you'}, ${entry.name}: ${entry.step}`;
+}
+
 // `controller` ([{ note, task }]) are problems in the repository's own workflow files, for its
 // controller to fix in a pull request and filed as its task, never a by-hand step for the owner.
 function resultLine(outcome) {
@@ -106,7 +113,7 @@ function resultLine(outcome) {
   if (unavailable.length) parts.push(`Not set: GitHub cannot enforce ${listed(unavailable)} on a private repository on GitHub Free, so nothing was written for ${unavailable.length > 1 ? 'them' : 'it'}; the local guards stay the fallback.`);
   parts.push(...controller.map(controllerLine));
   if (files.length) parts.push(`Your controller commits ${files.join(', ')} through a pull request: Toolkit wrote ${files.length > 1 ? 'them' : 'it'} in this working tree.`);
-  for (const entry of held) parts.push(`Waiting for you, ${entry.name}: ${entry.step}`);
+  parts.push(...held.map(heldLine));
   return parts.join(' ');
 }
 
@@ -225,4 +232,4 @@ function sessionLines(state, registryOptions = {}, deps = {}) {
   } catch { return []; }
 }
 
-module.exports = Object.freeze({ BASENAME, FINISH_GAP_MS, SCHEMA, WHAT, claim, controllerLine, filedWords, clear, entryFor, markPending, record, recordSweep, sessionLines, startFinish, touch });
+module.exports = Object.freeze({ BASENAME, FINISH_GAP_MS, SCHEMA, WHAT, claim, controllerLine, heldLine, filedWords, clear, entryFor, markPending, record, recordSweep, sessionLines, startFinish, touch });

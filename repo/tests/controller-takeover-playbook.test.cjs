@@ -411,6 +411,14 @@ test('the playbook stays under its size cap', () => {
   assert.ok(Buffer.byteLength(read(PLAYBOOK).replace(/\n/g, '\r\n')) <= 30230);
 });
 
+// The app keeps a question card and its answer, so the controller writes no question-and-pick echo after
+// it (owner record 1401, 28 November); the relayed-tap rule stays.
+test('no question-and-pick echo after a card', () => {
+  const journey = sectionAt(read(PLAYBOOK), '## Journey');
+  assert.doesNotMatch(read(PLAYBOOK), /You picked|keeps no trail/);
+  assert.ok(journey.includes("Questions follow the global rules' question shape. A relayed tap never supplies an owner-only decision or typed merge approval."));
+});
+
 test('forbidden phrases require a preceding prohibition in the same clause', () => {
   const text = read(PLAYBOOK);
   forbiddenPhraseContract(text);

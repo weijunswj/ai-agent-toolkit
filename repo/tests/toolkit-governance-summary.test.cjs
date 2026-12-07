@@ -1188,10 +1188,10 @@ const OWN_SQAG_RULES = () => [
 // and written through Toolkit's own ruleset writer, and Toolkit's ruleset once written.
 // `ci` is the repository's own workflow file; `noForcePush` false starts with no no-force-push
 // ruleset, which the yes then adds.
-function ownRulesetGitHub(t, { requiredChecks, ci = CI, noForcePush = true }) {
-  const ctx = fixture(t, { quiet: true, requiredChecks, commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/workflows/ci.yml': ci, '.github/dependabot.yml': DEPENDABOT } });
+function ownRulesetGitHub(t, { requiredChecks, ci = CI, noForcePush = true, dependencyUpdates = null, files = {}, ownRules = OWN_SQAG_RULES() }) {
+  const ctx = fixture(t, { quiet: true, requiredChecks, dependencyUpdates, commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/workflows/ci.yml': ci, '.github/dependabot.yml': DEPENDABOT, ...files } });
   const binding = { status: 'ok', text: fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8') };
-  const own = { id: 7, name: 'protect-main', target: 'branch', source_type: 'Repository', enforcement: 'active', bypass_actors: [], conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } }, rules: OWN_SQAG_RULES() };
+  const own = { id: 7, name: 'protect-main', target: 'branch', source_type: 'Repository', enforcement: 'active', bypass_actors: [], conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } }, rules: ownRules };
   const github = { toolkit: null, writes: [], noForcePush };
   const spawn = (command, args, options) => {
     if (args.includes('PUT')) { github.writes.push(['own ruleset', args[3], JSON.parse(options.input)]); own.rules = JSON.parse(options.input).rules; }
@@ -1262,6 +1262,33 @@ test('where Toolkit\'s ruleset is not offered, the yes to the own ruleset change
   assert.doesNotMatch(yes.out, /Toolkit edits only its own ruleset|change by hand:?\s*(?:\n\s*- )?main (?:allows|does not require)/, 'never told to change by hand what the yes changed');
   assert.doesNotMatch(yes.out, /main allows merge, squash, rebase|main does not require branches/, 'the changed settings are not listed as left');
   assert.match(yes.out, /ghost-check/, 'what is truly left is still named');
+});
+
+// PR 1584 G2 L5 and L8: protection waits only for the controller's workflow fix (a programme file check
+// no job produces), and dependency auto-merge (S7) has the real "is not Toolkit's file" line for a
+// workflow at Toolkit's path beside the unprotected branch. Before the yes and after it, through the real
+// finish, both waits are the controller's, never "Waiting for you" or "change by hand". Red before: the
+// summary listed the protection line to change by hand, and the finish counted the controller's
+// protection wait as the owner's, so it handed S7's line to the owner by hand too.
+test('with protection waiting only for the controller\'s fix, dependency auto-merge waits for the controller before and after the yes', async t => {
+  const { WORKFLOW_REL } = require(path.join(scripts, 'toolkit-governance-security.cjs'));
+  const { ctx, github } = ownRulesetGitHub(t, { requiredChecks: ['ghost-check', 'plain-text', 'validate'], dependencyUpdates: { auto_merge: 'patch-minor', github_actions: 'owner' }, ownRules: OWN_SQAG_RULES().map(rule => (rule.type === 'required_status_checks' ? { ...rule, parameters: { ...rule.parameters, required_status_checks: ['plain-text', 'validate'].map(context => ({ context, integration_id: 15368 })) } } : rule)),
+    files: { [WORKFLOW_REL]: 'name: Our own auto-merge\non: pull_request\njobs:\n  merge:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ours\n' } });
+  const foreign = `${WORKFLOW_REL} is not Toolkit's file`;
+  const shown = await run(ctx, ['setup']);
+  assert.equal(shown.code, 0, shown.err);
+  const listed = shown.out.slice(shown.out.indexOf('**Branch protection and rulesets:**'), shown.out.indexOf('\nAgents:'));
+  assert.ok(listed.includes(`\n- Your controller fixes this in a pull request: ${foreign}.`), listed);
+  assert.match(listed, /^- Held for your controller's fix: dependency auto-merge: the default branch is not protected the way auto-merge needs \(see the default-branch protection findings\); it waits until your controller's workflow fix above has landed$/m);
+  assert.doesNotMatch(listed, /Waiting for you: change by hand: the default branch is not protected/);
+  assert.doesNotMatch(rowOf(shown.out, 'Security settings') || '', /Waiting for you/);
+  const yes = await reply(ctx, '1A');
+  assert.equal(yes.code, 0, yes.err);
+  assert.deepEqual(github.writes.map(entry => entry[0]), ['own ruleset'], 'Toolkit\'s ruleset is not offered while no job produces ghost-check');
+  const out = yes.out.slice(0, yes.out.indexOf('\nAgents:'));
+  assert.match(out, /^- Held for your controller's fix, default-branch protection: it waits until your controller's workflow fix above has landed, since requiring "ghost-check"/m, out);
+  assert.match(out, /^- Held for your controller's fix, some dependency and security settings: dependency auto-merge waits until your controller's workflow fix above has landed\.$/m, out);
+  assert.doesNotMatch(out, /Waiting for you|change by hand/, 'nothing here is the owner\'s by hand');
 });
 
 // G-4f and G-4g, the SQAG final run (28 November 2026): the yes changed SQAG's own ruleset and added

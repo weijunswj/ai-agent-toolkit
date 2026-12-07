@@ -237,6 +237,39 @@ test('broken markers beside a complete governed block: the file is only named as
   assert.deepEqual(adopter.kept.map(item => item.file), ['CLAUDE.md']);
 });
 
+// The session-start preflight and this scan read Toolkit markers with one reader, so a marker shape the
+// writer cannot edit is broken for both, and neither lists a block the other calls broken. Each row: the
+// shape, and how it bends the governed block's marker lines.
+// Each marker line (the block's first and last) bent by one plain string edit.
+const markerLines = bend => text => text.split('\n').map(line => line.startsWith('<!-- AI-AGENT-TOOLKIT:') ? bend(line) : line).join('\n');
+const MARKER_SHAPES = [
+  ['indented', markerLines(line => `  ${line}`)],
+  ['trailing spaces', markerLines(line => `${line}  `)],
+  ['short sha', text => text.replace(/sha256=([0-9a-f]{7})[0-9a-f]{5}/, 'sha256=$1')],
+  ['lone CR line endings', text => text.split('\n').join('\r')],
+  ['no space before -->', markerLines(line => `${line.slice(0, -' -->'.length)}-->`)],
+];
+test('the preflight and the scan agree on every marker shape: each bent shape is broken for both', t => {
+  const { runAgentRulesPreflight } = require('../scripts/toolkit-local-bridge.cjs');
+  const repoRoot = path.resolve(__dirname, '..', '..');
+  const rows = [['well formed', text => text], ...MARKER_SHAPES];
+  const w = world(t, Object.fromEntries(rows.map(([, bend], index) => [`shape${index}`, { state: 'DISABLED', files: { 'AGENTS.md': `${bend(BLOCK)}\n` } }])));
+  const report = w.scan();
+  rows.forEach(([shape, bend], index) => {
+    if (index) assert.notEqual(bend(BLOCK), BLOCK, `${shape}: the row bends nothing`);
+    const scanned = w.of(report, `shape${index}`);
+    const preflight = runAgentRulesPreflight({ hook: true, syncSource: 'codex-plugin' }, { targetRoot: path.join(w.folder, `shape${index}`), pluginRoot: repoRoot, runningVersion: '3.0.0', governanceEnabled: () => false });
+    const kinds = [...new Set(preflight.findings.filter(item => item.file === 'AGENTS.md').map(item => item.kind))];
+    if (index === 0) {
+      assert.deepEqual([scanned.files.map(item => item.block), scanned.unproven], [['TOOLKIT-GOVERNED-RULES'], []], shape);
+      assert.deepEqual(kinds, ['leftover'], shape);
+    } else {
+      assert.deepEqual([scanned.files, scanned.unproven], [[], [{ file: 'AGENTS.md', reason: BROKEN }]], shape);
+      assert.deepEqual(kinds, ['broken-marker'], shape);
+    }
+  });
+});
+
 // The curated-source comment is Toolkit's only as it last shipped and only as the first text left; an
 // older wording, or the comment further down, stays as the owner's text.
 test('the curated header goes only when it is the last shipped wording and the first text left', () => {

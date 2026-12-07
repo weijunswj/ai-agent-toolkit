@@ -33,7 +33,7 @@
 // limit block in config.toml, and Claude Code's subagent limit in settings.json (backups first). Claude
 // Code's own settings that setup turned on (attribution, session messages, model switching, reading
 // AGENTS.md) stay as they are, and so does every plugin Toolkit did not install. The other parts are in toolkit-remove-parts.cjs. The managed checkout and the rest of Toolkit's folder go
-// last, and only once no Toolkit plugin is installed; the plan lists the plugin uninstall lines, which
+// last, and only once no Toolkit plugin or Toolkit permission line is left; the plan lists the plugin uninstall lines, which
 // the agent runs after the owner's OK. A task the owner changed by hand is kept unless it is named with
 // --include; a changed task with no marker, and a task of the owner's own that Toolkit only lists
 // (adopted), are always kept.
@@ -328,13 +328,16 @@ class ToolkitRemoval {
       return { key: part.key, title: part.title, label: planned.label || part.title, ...(planned.unit ? { unit: planned.unit } : {}), results: labelled,
         held: planned.items.filter(item => !['remove', 'save'].includes(item.action) && !done.some(entry => entry.what === item.what)) };
     });
+    // What the Toolkit folder waits for, in the folder part's own words: a plugin, the permission lines,
+    // or permission settings it could not read.
+    const folderWait = others.find(part => part.key === 'toolkit_folder')?.results.find(item => item.result === 'kept')?.wait || null;
     const installed = this.#installed();
     const plugins = Object.keys(parts.PLUGIN_STEPS).filter(host => installed[host] === true && (this.#app === 'all' || host === this.#app));
     const ok = !results.some(item => item.result === 'failed') && !steps.some(item => item.result === 'failed') && !folders.some(item => item.result === 'failed') && !rules.some(item => item.result === 'failed') && codex?.result !== 'failed'
       && !others.some(part => part.results.some(item => item.result === 'failed'));
     return { schema: 'toolkit.remove-result.v1', ok, app: plan.app, kept_for: plan.kept_for, shared_parts: plan.shared_parts, tasks: results, kept: plan.tasks.filter(task => task.action === 'keep'), folders, steps, rules, codex_settings: codex,
       held_rules: plan.rules.filter(file => file.action === 'held'), held_codex_settings: plan.codex_settings?.action === 'held' ? plan.codex_settings : null, parts: others, plugins,
-      folder_kept: others.some(part => part.key === 'toolkit_folder' && part.results.some(item => item.result === 'kept')) };
+      folder_kept: Boolean(folderWait), ...(folderWait ? { folder_wait: folderWait } : {}) };
   }
 }
 
@@ -504,6 +507,14 @@ const RESULT_WORDS = Object.freeze({ removed: 'removed', 'deleted-file': 'put ba
   absent: 'nothing to remove', held: 'left alone', failed: 'failed', unchanged: 'unchanged', skipped: 'left alone', 'opted-out': 'already removed by you' });
 const words = code => RESULT_WORDS[code] || String(code).replace(/-/g, ' ');
 
+// The agent's step for a kept folder, by the folder part's own reason.
+const FOLDER_WAITS = Object.freeze({
+  plugin: 'the Toolkit plugin named on the folder line under Kept is uninstalled and the owner says `remove toolkit` again',
+  lines: 'the owner has run their toolkit permissions --remove command and says `remove toolkit` again',
+  unreadable: 'the owner has fixed the permission settings file that could not be read (see the folder line under Kept) and says `remove toolkit` again',
+  other: 'the reason on the folder line under Kept is resolved and the owner says `remove toolkit` again',
+});
+
 // The closing lines after apply, in the same groups, then what is left to do.
 function describeResult(result) {
   const removed = [], kept = [], failed = [], next = [];
@@ -568,8 +579,8 @@ function describeResult(result) {
   const agent = [];
   if (result.plugins?.length) agent.push(...uninstallSteps(result.plugins));
   // After the plugin goes, the remove toolkit skill may be gone too, so the exact line is given.
-  // A folder that waits only for Toolkit's permission lines waits for the owner's own command.
-  const once = result.plugins?.length ? 'the plugin is uninstalled and the owner says `remove toolkit` again, and the skill is gone' : 'the owner has run their toolkit permissions --remove command and says `remove toolkit` again';
+  // The step names what the folder itself waits for (its reason under Kept), not a guess from the plugins.
+  const once = result.plugins?.length ? 'the plugin is uninstalled and the owner says `remove toolkit` again, and the skill is gone' : (FOLDER_WAITS[result.folder_wait] || FOLDER_WAITS.other);
   if (result.folder_kept) agent.push(`- Once ${once}, run: node "${path.resolve(__filename)}" plan --app ${result.app || 'all'}`);
   if (agent.length) lines.push('', AGENT_LINE, ...agent);
   return lines;
