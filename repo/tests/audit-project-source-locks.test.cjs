@@ -190,3 +190,50 @@ test('the official n8n skills are an exact pinned copy under repo/contracts/thir
     assert.equal(lock.files.find((file) => file.source_path === excluded)?.mode, 'excluded', excluded);
   }
 });
+
+// watch_path names the one upstream folder source watch follows for a lock. It must be a plain
+// repo-relative POSIX path that covers every tracked source_path, or a change to a tracked file
+// outside it would never raise a notice.
+test('watch_path must be a safe repo-relative path that covers every tracked file', () => {
+  const cwd = copyRepo();
+  try {
+    const original = readLock(cwd);
+    const write = (watchPath, mutate = () => {}) => {
+      const lock = JSON.parse(JSON.stringify(original));
+      lock.watch_path = watchPath;
+      mutate(lock);
+      writeLock(cwd, lock);
+      return runAudit(cwd);
+    };
+    const refused = ['../docs', 'docs/../x', '/docs', 'C:/docs', 'docs\\x', 'docs//x', 'docs/', './docs', '.', '',
+      7, null, ['docs'], 'do`cs', 'do cs', `do${String.fromCodePoint(0x200b)}cs`, `d${String.fromCodePoint(0x043e)}cs`, 'docs\nx'];
+    for (const bad of refused) {
+      const result = write(bad);
+      assert.notEqual(result.status, 0, JSON.stringify(bad));
+      assert.match(result.stderr, /watch_path/, JSON.stringify(bad));
+    }
+
+    // Every file of the google lock sits at the repository root or under docs/ or packages/, so a
+    // folder watch cannot cover it; the audit names the uncovered file.
+    const uncovered = write('docs');
+    assert.notEqual(uncovered.status, 0);
+    assert.match(uncovered.stderr, /watch_path docs does not cover source_path LICENSE/);
+
+    const covered = write('docs', (lock) => {
+      lock.files = lock.files.filter((file) => file.source_path.startsWith('docs/'));
+    });
+    assert.equal(covered.status, 0, covered.stderr);
+
+    const retired = write('docs', (lock) => {
+      lock.files = lock.files.filter((file) => file.source_path.startsWith('docs/'));
+      Object.assign(lock, {
+        source_lifecycle: 'retired_after_migration', source_role: 'migration_provenance_only',
+        source_update_policy: 'none', public_attribution_required: false
+      });
+    });
+    assert.notEqual(retired.status, 0);
+    assert.match(retired.stderr, /watch_path is allowed only on active third-party locks/);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
