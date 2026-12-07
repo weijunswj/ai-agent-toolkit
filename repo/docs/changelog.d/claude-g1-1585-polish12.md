@@ -1,0 +1,7 @@
+### Fixed
+
+- **Merge hold, long briefs cut inside a word:** a session brief or message over 7,000 characters may reach the new session cut at the approval reader's 8,000-character limit, even inside a word, so "see #N merges" can arrive as "see #N merge" and count as an approval. The hold now refuses such a brief when any cut of a line would count, not only a cut at a space. It reads only the cuts that can count (right after "merge", a number or a code span's closing backtick), so a long brief decides at least as fast as before.
+- **Merge hold, hyphenated merge words:** a target right before "merge-guard", "merge-train" or "merge-queue" no longer reads as an approval, so a brief such as "Task #N merge-guard rules" starts through the app. The owner's typed `#N merge` still counts, also before punctuation or a spaced dash.
+- **Merge hold, PowerShell quote marks:** a line quoted with a low or reversed quote mark (which PowerShell also reads as quotes) no longer counts as a typed approval, as curly quotes already did not.
+- **Remove toolkit, kept folder:** the result now says the Toolkit folder stays whenever the folder part keeps it, even for a reason this build does not name, and gives the agent the general next step.
+- **Docs:** the bridge doc's note that `validate-toolkit.cjs` includes the instruction sync check is back after step 8's validation commands, and the merge-hold section says which words may stand between "merge" and its target ("the PR" and "PR at" included).
