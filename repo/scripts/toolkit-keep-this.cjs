@@ -15,8 +15,8 @@
 //   next picks), the live-lanes setting, owner steps, held landings, owed agent UATs and controller chores.
 // Every fact is a number, a fixed kind word, a short commit or a link built from the binding: no free text
 // from a record (an acknowledged finding's owner step is left out), so nothing a record holds can steer
-// the model. The block says how old the cache is ("stale" past the cache's own refresh age) and names the
-// command that reads live state.
+// the model. The block says how old its oldest list is ("stale" past the cache's own refresh age), names
+// any list the last refresh could not read, and names the command that reads live state.
 //
 // It never writes, starts a process or reads the network, never blocks or delays anything, and adds
 // nothing in a folder with no governed repository, with governance off, or with no records for the chat.
@@ -162,8 +162,11 @@ class KeepThis {
     return fit(this.#header(cache, job), items, room);
   }
 
+  // The block's age is the oldest of the cache's read times: an ack or dispose rewrites as_of but keeps
+  // the lists it did not read, each with its own older read time.
   #header(cache, job) {
-    const at = cache ? Date.parse(cache.as_of) : job ? Date.parse(job.at) : NaN;
+    const times = cache ? [cache.as_of, cache.owner_steps_as_of, cache.lanes_as_of, cache.agent_uats_as_of].filter(value => typeof value === 'string').map(Date.parse).filter(Number.isFinite) : [];
+    const at = times.length ? Math.min(...times) : job ? Date.parse(job.at) : NaN;
     if (!Number.isFinite(at)) return "Kept through compaction (Toolkit, from this computer's records; read live before you answer status or act):";
     const age = Math.max(0, this.#nowMs() - at);
     const stale = cache && age > this.#cache.STALE_MS ? ', stale' : '';
@@ -217,6 +220,15 @@ class KeepThis {
     }
     if (lanes && lanes.chores && lanes.chores.count > 0) {
       items.push({ rank: 8, order: 24, text: `- Controller chores: ${lanes.chores.count}${lanes.chores.items.length ? ` (${listed(lanes.chores.items.map(entry => `#${entry.issue} ${entry.kind}`))})` : ''}.` });
+    }
+    // A list the last refresh could not read (its child tasks unreadable, say) is named, so a missing
+    // line never reads as "none". NOT_RECORDED is an older Toolkit's cache with no such list at all.
+    const unread = [['lanes', 'lanes'], ['owner_steps', 'owner steps'], ['agent_uats', 'agent UATs']]
+      .filter(([key]) => cache[key] === null && typeof cache[`${key}_unknown`] === 'string' && cache[`${key}_unknown`] !== 'NOT_RECORDED')
+      .map(([, name]) => name);
+    if (unread.length) {
+      const names = unread.length > 1 ? `${unread.slice(0, -1).join(', ')} and ${unread[unread.length - 1]}` : unread[0];
+      items.push({ rank: 3, order: 25, text: `- Not read in the last refresh: ${names}; read them live.` });
     }
     return items;
   }
