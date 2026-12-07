@@ -557,6 +557,11 @@ const ISSUE_CLOSURE_JOB = [
   '        env:',
   '          GH_TOKEN: ${{ github.token }}',
   '        run: node repo/scripts/toolkit-issue-closure.cjs',
+  '',
+  '      - name: Check that each known-bad hook-pack row names an open issue',
+  '        env:',
+  '          GH_TOKEN: ${{ github.token }}',
+  '        run: node repo/scripts/toolkit-hook-pack.cjs check-issues',
 ].join('\n');
 
 const GATE_HEADER = [
@@ -715,7 +720,8 @@ const WORKFLOW_HEADER = [
   '# the test files that pin a calendar date with Node\'s clock 400 days ahead, so a test that only',
   '# passes near the date it pins fails now rather than months later. The hook-pack job runs the full',
   '# pack on Linux; hook-pack-windows runs it in groups of families. The issue-closure job checks live',
-  '# PR text and all commits against native descendant state. It runs on every event, light runs',
+  '# PR text and all commits against native descendant state, and that each known-bad hook-pack row',
+  '# names an open issue (toolkit-hook-pack.cjs check-issues). It runs on every event, light runs',
   '# included, so a fixed body clears it without a new commit. Personal data and plain text are',
   '# checked by the copied personal data guard and plain-text workflows, each its own required check.',
   '# The required validate job needs the gate and issue-closure jobs and checks the shard summaries',
