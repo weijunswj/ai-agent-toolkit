@@ -107,14 +107,15 @@ test('a check run before each retry can stop the retries, and is not run before 
 // template at any depth, the code in a template's `${}` or a regex literal (a glob such as '/**', a
 // URL, /^refs\/heads\//) is not taken for a comment, and a quote or backtick inside a regex starts
 // nothing. A `/` starts a regex where a value may start: at the start, after an operator, an opening
-// bracket, a `}` or a keyword such as return; after a name (a keyword-spelled one after `.`, such as
-// `res.delete`, included), a number, `)`, `]`, a string or a regex it is a division. A line comment
-// also ends at U+2028 or U+2029, and `<!--`, or `-->` first on a line, starts one, as in a script.
-// Known gap: a regex right after `)` (`if (x) /a/.test(y)`), or a division right after `}`, a postfix
-// `++` or `--`, or `await` or `yield` used as a plain name, is read the other way, so a `//` or `/*`
-// in it can still hide the rest of that line, or a backtick in it the comments after it. No script
-// has one today.
-const KEYWORDS_BEFORE_A_VALUE = new Set(['return', 'typeof', 'instanceof', 'case', 'do', 'else', 'in', 'of', 'void', 'new', 'delete', 'throw', 'yield', 'await']);
+// bracket, a `}` or a keyword such as return; after a name (`of`, and a keyword-spelled one after `.`
+// or `#` such as `res.delete` or `this.#in`, included), a number, `)`, `]`, a string or a regex it is
+// a division. A line comment also ends at U+2028 or U+2029, and `<!--`, or `-->` first on a line,
+// starts one, as in a script.
+// Known gap: a regex right after `)` (`if (x) /a/.test(y)`) or right after for-of's `of` (a regex
+// cannot be iterated), or a division right after `}`, a postfix `++` or `--`, or `await` or `yield`
+// used as a plain name, is read the other way, so a `//` or `/*` in it can still hide the rest of that
+// line, or a backtick in it the comments after it. No script has one today.
+const KEYWORDS_BEFORE_A_VALUE = new Set(['return', 'typeof', 'instanceof', 'case', 'do', 'else', 'in', 'void', 'new', 'delete', 'throw', 'yield', 'await']);
 const NAME_CHAR = /[\p{ID_Continue}$]/u;
 const LINE_ENDS = new Set(['\n', '\r', String.fromCodePoint(0x2028), String.fromCodePoint(0x2029)]);
 function codeOnly(source) {
@@ -169,7 +170,7 @@ function codeOnly(source) {
       end = at;
       while (end < source.length && NAME_CHAR.test(source[end])) end += 1;
       const name = source.slice(at, end);
-      last = last === '.' ? 'value' : name; // a property name is a value, even one spelled like a keyword
+      last = last === '.' || last === '#' ? 'value' : name; // a property or private name is a value, even one spelled like a keyword
       out += name; at = end;
       continue;
     }
@@ -211,6 +212,8 @@ test('the maxRetries check finds every form of the option and skips comments', (
     ['a regex holding a backtick inside ${}, then a URL template', "const s = `a ${t.replace(/`/g, '')} b`; const u = `https://${h}`; fs.rmSync(dir, { maxRetries: 5 });"],
     ['a division, then a trailing comment', 'const h = a / b; fs.rmSync(dir, { maxRetries: 5 }); // c / d'],
     ['a division after a property named like a keyword', "const q = res.delete / 2; const s = '/'; const t = '//'; fs.rmSync(dir, { recursive: true, maxRetries: 5 });"],
+    ['a division after a private name spelled like a keyword', "const q = this.#delete / 2; const s = '/'; const t = '//'; fs.rmSync(dir, { recursive: true, maxRetries: 5 });"],
+    ['a division after of used as a plain name', "const q = n / of / 2; const s = '/'; const t = '//'; fs.rmSync(dir, { recursive: true, maxRetries: 5 });"],
     ['a line comment ended by U+2028', `// note${String.fromCodePoint(0x2028)}fs.rmSync(dir, { maxRetries: 5 });`],
     ['a line comment ended by U+2029', `const a = 1; // note${String.fromCodePoint(0x2029)}fs.rmSync(dir, { maxRetries: 5 });`],
     ['a --> inside a line is code', 'while (i-->0) fs.rmSync(dir, { maxRetries: 5 });'],
@@ -225,6 +228,8 @@ test('the maxRetries check finds every form of the option and skips comments', (
     ['a comment after a regex holding a quote', "x.replace(/'/g, ''); // it's not maxRetries: 5"],
     ['a comment after a division', 'const h = (a) / 2; // maxRetries: 5'],
     ['a comment after a division by a property named like a keyword', 'const q = range.in / 2; // a /`b\nconst x = 1; // maxRetries: 5\nconst y = `z`;'],
+    ['a comment after a division by a private name spelled like a keyword', 'const q = this.#in / 2; // a /`b\nconst x = 1; // maxRetries: 5\nconst y = `z`;'],
+    ['a comment after a division by of used as a plain name', 'const q = n / of / 2; // a /`b\nconst x = 1; // maxRetries: 5\nconst y = `z`;'],
     ['an HTML-like open comment', 'removeHeld(dir); <!-- maxRetries: 5\nconst y = 1;'],
     ['an HTML-like close comment first on a line', 'removeHeld(dir);\n--> maxRetries: 5\nconst y = 1;'],
     ['an HTML-like close comment after a block comment', 'removeHeld(dir); /* a\n */ --> maxRetries: 5'],

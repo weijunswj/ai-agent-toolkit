@@ -129,6 +129,40 @@ test('a scrap and a branch removed by something else after the plan are reported
   assert.equal(fs.existsSync(folder), false);
 });
 
+// The pre-delete check reads each scrap and branch again. A scrap taken with a folder above it is
+// gone; one that gained a file is removed whole and counted with what it held then; a branch Git
+// cannot read (exit 128, not 1 for a missing ref) may still be there, so it is kept and listed.
+test('after the plan, a scrap taken with its folder is gone, one that grew is counted whole, and a branch git cannot read is kept', t => {
+  const w = world(t);
+  const outer = path.join(w.main, '.tmp', 'outer');
+  const inner = path.join(outer, 'run-inner');
+  fs.mkdirSync(inner, { recursive: true }); fs.writeFileSync(path.join(inner, 'a.txt'), 'x');
+  const grown = path.join(w.main, '.tmp', 'run-grown');
+  fs.mkdirSync(grown); fs.writeFileSync(path.join(grown, 'a.txt'), 'x');
+  git(w.main, 'branch', 'merged');
+  const unreadable = path.join(w.base, 'no-such-git-dir');
+  let broken = false;
+  const run = (cmd, args, options) => {
+    if (args.includes('fetch')) { broken = true; fs.rmSync(outer, { recursive: true }); fs.writeFileSync(path.join(grown, 'b.txt'), 'y'); }
+    if (broken && args.includes('show-ref')) return w.run(cmd, args, { ...options, env: { ...(options?.env || process.env), GIT_DIR: unreadable } });
+    return w.run(cmd, args, options);
+  };
+  const said = w.cli(['apply', '--path', inner, '--path', grown, '--branch', 'merged', '--store', w.storeDir], { run });
+  assert.equal(said.code, 0, said.err);
+  assert.equal(said.out, 'cleaned: 2 temp files (evidence store read back)\n- kept, ask the owner: branch merged: it could not be read (git show-ref failed)\n');
+  assert.equal(fs.existsSync(grown), false);
+  assert.match(git(w.main, 'branch', '--list', 'merged'), /merged/, 'the branch is still there');
+  // At the plan too: a path under a missing folder is gone, the branch Git cannot read is kept, and
+  // a missing folder behind a link is still refused, never called gone.
+  fs.mkdirSync(path.join(w.main, '.tmp', 'real'));
+  fs.symlinkSync(path.join(w.main, '.tmp', 'real'), path.join(w.main, '.tmp', 'real-alias'), 'junction');
+  const behindLink = path.join(w.main, '.tmp', 'real-alias', 'missing', 'scrap.txt');
+  const planned = w.cleaner({ run: (cmd, args, options) => w.run(cmd, args, args.includes('show-ref') ? { ...options, env: { ...(options?.env || process.env), GIT_DIR: unreadable } } : options) })
+    .plan({ paths: [path.join(w.main, '.tmp', 'gone-folder', 'scrap.txt'), behindLink], branches: ['merged'] });
+  assert.deepEqual(planned.items.map(item => [item.action, item.reason]), [['gone', 'already gone'], ['refuse', 'part of its path is a link; Toolkit never deletes through a link']]);
+  assert.deepEqual([planned.branches[0].action, planned.branches[0].reason], ['keep', 'it could not be read (git show-ref failed)']);
+});
+
 test('a local branch goes only when it is fully in the default branch on the remote', t => {
   const w = world(t);
   git(w.main, 'branch', 'merged'); git(w.main, 'branch', 'ahead');
