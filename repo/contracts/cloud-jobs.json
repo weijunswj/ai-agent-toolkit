@@ -13,7 +13,12 @@
       "schedule": {
         "cadence": "hourly",
         "cron": "41 * * * *",
-        "workflow": ".github/workflows/toolkit-programme-sweep-gate.yml"
+        "workflow": ".github/workflows/toolkit-programme-sweep-gate.yml",
+        "also": {
+          "cadence": "daily",
+          "cron": "23 19 * * *",
+          "runs": "the full drift audit"
+        }
       },
       "replaces_computer_job": "toolkit-programme-sweep",
       "tokens": [

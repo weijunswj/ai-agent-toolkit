@@ -127,7 +127,8 @@ function shellCommand(input) {
 }
 
 // Returns { repository } (owner/name, or null when only the working folder says which repository) for
-// a GitHub write, else null.
+// a GitHub write, else null. A `programme.cjs` command is never one: the page edits its draw on write
+// makes (programme-row-paint.cjs) are already the board's, so they start no after-turn refresh.
 function githubWrite(input) {
   const name = typeof input?.tool_name === 'string' ? input.tool_name : '';
   const mcp = /^mcp__(.+)__([^_].*)$/.exec(name);

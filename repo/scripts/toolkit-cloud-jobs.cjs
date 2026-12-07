@@ -55,11 +55,15 @@ function validateCloudJobsContract(contract) {
     ids.add(job.id);
     if (!validText(job.workflow, /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/)) fail(`job ${job.id} workflow path`);
     // `schedule.workflow` names the workflow that holds the cron when it is not the job's own (a gate
-    // that starts the job only when there is work).
-    const scheduleKeys = job.schedule && Object.hasOwn(job.schedule, 'workflow') ? ['cadence', 'cron', 'workflow'] : ['cadence', 'cron'];
+    // that starts the job only when there is work). `schedule.also` is a second run on the job's own
+    // workflow cron, with what that run does (the programme sweep's nightly full drift audit).
+    const scheduleKeys = ['cadence', 'cron', ...['workflow', 'also'].filter(key => job.schedule && Object.hasOwn(job.schedule, key))];
     if (!hasExactKeys(job.schedule, scheduleKeys) || !validText(job.schedule.cadence, /^[a-z][a-z0-9-]{0,31}$/)
       || !validText(job.schedule.cron, CRON, 64)) fail(`job ${job.id} schedule`);
-    if (scheduleKeys.length === 3 && (!validText(job.schedule.workflow, /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/) || job.schedule.workflow === job.workflow)) fail(`job ${job.id} schedule workflow`);
+    if (scheduleKeys.includes('workflow') && (!validText(job.schedule.workflow, /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/) || job.schedule.workflow === job.workflow)) fail(`job ${job.id} schedule workflow`);
+    const also = job.schedule.also;
+    if (scheduleKeys.includes('also') && (!hasExactKeys(also, ['cadence', 'cron', 'runs']) || !validText(also.cadence, /^[a-z][a-z0-9-]{0,31}$/)
+      || !validText(also.cron, CRON, 64) || also.cron === job.schedule.cron || !validText(also.runs, /^[a-z][a-z0-9 -]{0,79}$/))) fail(`job ${job.id} second schedule`);
     if (!validText(job.replaces_computer_job, /^[A-Za-z0-9_-]{1,100}$/)) fail(`job ${job.id} replacement`);
     if (!Array.isArray(job.tokens) || job.tokens.length < 1 || job.tokens.length > REPOSITORY_ROLES.length) fail(`job ${job.id} tokens`);
     const names = new Set();
@@ -98,7 +102,8 @@ function guideLines(guide) {
   const lines = [`Cloud jobs: one governance GitHub App, variable ${governanceApp.APP.variable} and secret ${governanceApp.APP.secret}`];
   for (const job of guide.jobs) {
     const runs = job.schedule.workflow ? `${job.workflow}, started by ${job.schedule.workflow}` : job.workflow;
-    lines.push(`- ${job.id}: ${job.schedule.cadence} (${runs}), replaces the computer's ${job.replaces_computer_job}`);
+    const also = job.schedule.also ? ` and ${job.schedule.also.cadence} on its own schedule (${job.schedule.also.runs})` : '';
+    lines.push(`- ${job.id}: ${job.schedule.cadence} (${runs})${also}, replaces the computer's ${job.replaces_computer_job}`);
     for (const token of job.tokens) {
       lines.push(`  ${roles[token.repository]} token: ${Object.entries(tokenPermissions(token)).map(([name, level]) => governanceApp.permissionLabel(name, level)).join(', ')}`);
     }

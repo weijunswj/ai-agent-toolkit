@@ -521,6 +521,21 @@ class FakeGitHub {
     // The rows' verdict read: each pull request's newest hundred comments, oldest first (prComments).
     // The boarding read's task pages (boardingTasks): each issue's body, null for a number GitHub does not
     // have (with a NOT_FOUND error), and no body for a pull request; boardingTasksRefused refuses the read.
+    // The row painter's page read (programme-row-paint.cjs readPages): each issue's number, title, body,
+    // state and close time; a pull request as its type alone; a number GitHub does not have as null
+    // with a NOT_FOUND error. paintPagesRefused refuses the read, so the painter reads over REST.
+    if (body.query.includes('paintPages')) {
+      if (this.paintPagesRefused) return ok(502, { message: 'Bad gateway' });
+      const repository = {};
+      const errors = [];
+      for (const [, alias, number] of body.query.matchAll(/(i\d+): issueOrPullRequest\(number:(\d+)\)/g)) {
+        const issue = this.issues.get(Number(number));
+        if (issue) repository[alias] = { __typename: 'Issue', number: issue.number, title: issue.title, body: issue.body, state: issue.state === 'closed' ? 'CLOSED' : 'OPEN', closedAt: issue.closed_at || null };
+        else if (this.prs.has(Number(number))) repository[alias] = { __typename: 'PullRequest' };
+        else { repository[alias] = null; errors.push({ type: 'NOT_FOUND', path: ['repository', alias] }); }
+      }
+      return ok(200, { data: { repository }, ...(errors.length ? { errors } : {}) });
+    }
     if (body.query.includes('boardingTasks')) {
       if (this.boardingTasksRefused) return ok(502, { message: 'Bad gateway' });
       const repository = {};
