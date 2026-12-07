@@ -28,7 +28,7 @@ Use the skill name, description, and local files to decide whether a skill appli
 | `host-observability` | Setting up, checking or repairing monitoring on one Linux server or VPS: an hourly read-only host pulse with capacity states, an off-host heartbeat, and owner-chosen alert channels (no default). Explicit-only; installing its timer needs the owner's approval for that host. |
 | `self-hosted-service-safety` | Reviewing non-n8n self-hosted service setup risk for Docker/VPS plans, reverse proxies, public ports, DNS/TLS, tunnels, credentials, backups, public admin/backup paths, honeypot/canary paths, traffic logs, SSH access, firewall exposure, or first-run hardening. |
 | `windows-local-dev-services` | Starting, relaunching, verifying, or troubleshooting local development services on Windows, including process, port, shell, runtime, and readiness failures. |
-| `frontend-art-direction` | Establishing frontend art direction, design systems, landing pages, dashboards, forms, components, accessibility, responsive quality, privacy-safe UX, or approved-design implementation review. It does not infer a new theme or redesign for narrow fixes. |
+| `frontend-art-direction` | Establishing frontend art direction, design systems (a plain design-system ask, alongside the app's own design-system type), landing pages, dashboards, forms, components, accessibility, responsive quality, privacy-safe UX, or approved-design implementation review. It does not infer a new theme or redesign for narrow fixes. |
 
 ## Routing Maintenance
 

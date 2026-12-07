@@ -87,6 +87,25 @@ _STAFF_AND_WORKPLACE_MARKERS = (
     "warehouse", "warehouses", "newsroom", "fleet", "depot", "logistics",
     "developer", "developers", "devops", "ops", "cloud", "server", "network",
 )
+# Words that make a console a game console ("game console app"); "Black Ops" and "Spec Ops" are game titles.
+# "switch" is left out: it also names a network switch.
+_GAMING_WORDS = (
+    "game", "games", "gaming", "gamer", "gamers", "retro", "handheld", "xbox", "playstation",
+    "ps4", "ps5", "nintendo", "esports", "arcade", "wii", "gamecube", "gameboy", "videogame",
+    "videogames", "sega", "atari", "steam deck", "play station",
+    "black ops", "spec ops", "black-ops", "spec-ops", "blackops", "specops",
+)
+# "retro" or "arcade" describing the look is a design word, not a game ("console app with a retro look").
+_GAMING_LOOK = re.compile(r"\b(?:retro|arcade)[ -](?:look|style|styled|theme|themed|feel|aesthetic|vibe)s?\b")
+# Staff words, and "department", after a name-cased tool word say it is a department ("the Operations team").
+_DEPARTMENT_FOLLOWERS = _STAFF_AND_WORKPLACE_MARKERS + ("department", "departments")
+# Records a tool keeps: after a site word they say the site is what the tool manages ("admin panel blog posts").
+_RECORD_NOUNS = (
+    "posts", "comments", "drafts", "entries", "submissions", "subscribers", "members", "users",
+    "accounts", "students", "attendees", "registrations", "enrolments", "enrollments", "episodes",
+    "uploads", "images", "files", "orders", "invoices", "payments", "reports", "tickets", "threads",
+    "messages", "campaigns", "projects", "records", "approvals", "timesheets", "bookings", "signups",
+)
 _MAIN_PHRASE_ENDS = (
     "for", "about", "with", "to", "in", "on", "at", "by", "from", "that", "which", "where",
     "using", "via", "of",
@@ -188,15 +207,33 @@ def _phrase_names_a_tool(words, query):
     if head in _ADJACENT_ONLY_HEAD_WORDS:
         return _tool_word_before_head(words)
     # "console" also names a game console ("console warranty lookup tool", "game console app"): right
-    # before an app it counts only with another tool word or a staff or workplace word; away from the
-    # head it counts for a tool noun only with a staff or workplace word, and never for an app.
+    # before an app, past words like "web" or "mobile", it counts unless a gaming word is in the query,
+    # and then only with another tool word or a staff or workplace word; away from the head it counts
+    # for a tool noun only with a staff or workplace word, and never for an app.
     other_tool_words = sum(word in _INTERNAL_TOOL_WORDS and word != "console" for word in query_words) + control_panel
     if _tool_word_before_head(words):
-        if head in _APP_HEAD_WORDS and _singular(words[-2]) == "console":
-            return other_tool_words > 0 or staff
+        before = len(words) - 2
+        while words[before] in _ADJACENT_SKIP_WORDS:
+            before -= 1
+        if head in _APP_HEAD_WORDS and _singular(words[before]) == "console":
+            if not _matches_phrase(_GAMING_LOOK.sub(" ", (query or "").lower()), _GAMING_WORDS):
+                return True
+            # A game title holds "ops" ("Black Ops console app"): it is no staff word there.
+            unplayed = re.sub(r"\b(?:black|spec)[ -]?ops\b", " ", (query or "").lower())
+            return other_tool_words > 0 or _matches_phrase(unplayed, _STAFF_AND_WORKPLACE_MARKERS)
         return head in _TOOL_HEAD_WORDS
     if head in _APP_HEAD_WORDS:
-        return other_tool_words > 0 and staff
+        # A tool word written as a name after the first word ("for the Dispatch newspaper") is no tool word,
+        # unless a staff word or "department" follows it ("for the Operations team").
+        tokens = re.findall(r"[A-Za-z0-9]+", query or "")
+        following = [token.lower() for token in tokens[1:]] + [""]
+        named = sum(
+            index > 0 and token[0].isupper() and token[1:].islower()
+            and token.lower() != "console" and _singular(token.lower()) in _INTERNAL_TOOL_WORDS
+            and following[index] not in _DEPARTMENT_FOLLOWERS
+            for index, token in enumerate(tokens)
+        )
+        return other_tool_words - named > 0 and staff
     if head in _TOOL_HEAD_WORDS:
         return other_tool_words > 0 or (tool_words > 0 and staff)
     return False
@@ -220,7 +257,8 @@ def _query_wants_app_shell(query):
     if _is_listed_noun(words[-1], _OBJECT_SITE_NOUNS) or words[-1] in _CONTENT_NOUNS:
         return False
     for end in range(len(words) - 1, 0, -1):
-        if _is_listed_noun(words[end], _SITE_NOUNS):
+        # A site word before the records a tool keeps is what the tool manages ("admin panel blog posts").
+        if _is_listed_noun(words[end], _SITE_NOUNS) and not (end < len(words) - 1 and words[-1] in _RECORD_NOUNS):
             return False
         anchor = _singular(words[end - 1])
         if anchor in _TOOL_HEAD_WORDS and _phrase_names_a_tool(words[:end], query):

@@ -54,6 +54,25 @@ test('design-source cases: a repo with a non-DESIGN.md spec routes to the design
   assert.equal(corpus.invocation_modes['frontend-art-direction'], 'implicit');
 });
 
+test("a plain design-system ask routes to the design skill, alongside the app's own design-system type", () => {
+  // A chat asking only for "a design system for a web map dashboard" went straight to the app's own
+  // Design System type and never loaded the skill, whose description did not say "design system".
+  const corpus = JSON.parse(fs.readFileSync(routingCasesPath, 'utf8'));
+  assert.deepEqual(corpus.design_system_cases, [
+    { id: 'design-system-plain-ask-positive', kind: 'positive', prompt: 'give me a design system for a web map dashboard', expected: ['frontend-art-direction'], excluded: [] },
+  ]);
+  assert.equal(corpus.cases.some((other) => other.id === 'design-system-plain-ask-positive'), false, 'stays out of the seven-per-skill cases');
+  const routing = fs.readFileSync(routingPartial, 'utf8');
+  const row = routing.split('\n').find(line => line.startsWith('| `frontend-art-direction` |'));
+  assert.ok(row.includes("a plain design-system ask, alongside the app's own design-system type"), row);
+  // Codex shows about the first 195 characters of a description: the design-system ask and the
+  // app's own type must both sit inside that part.
+  const skillText = readText(path.join(repoRoot, 'skills', 'frontend-art-direction', 'SKILL.md'));
+  const shown = validator.parseFrontMatter(skillText).description.slice(0, 195);
+  assert.match(shown, /design-system ask/);
+  assert.match(shown, /alongside the app's own design-system type/);
+});
+
 function readText(filePath) {
   return fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
 }
