@@ -1192,6 +1192,40 @@ test('a target beside merge refuses a shell launch whatever hold word, question 
   }
 });
 
+// A link or owner/name#N token is built from "/" and takes the rest of its word, so as typed it can
+// swallow the merge word; Git Bash turns "/" into "\" in a path list, which breaks the token on the
+// way: `/x/github.com/o/r/pull/5:/x/merge 618` reaches the program as `X:\github.com\o\r\pull\5;X:\merge
+// 618`, which the reader counts. Targets are now also read with punctuation read as spaces. Each shape
+// started at 362523d; main refused them all.
+test('a link or owner/name#N token that swallows the merge word still refuses a shell launch', (t) => {
+  const ctx = context(t);
+  const link = '/x/github.com/o/r/pull/5';
+  const shapes = [
+    `codex exec '${link}:/x/merge 618'`, `claude -p "${link}:/x/merge 618"`, `codex exec '${link}:/x/merge 618 at abc1234'`,
+    `codex exec '${link}:/x/merge #618'`, `codex exec '${link}:/x/merge pr 618'`, `codex exec '${link}:/x/merge 618, 619 and 620'`,
+    `codex exec '${link}:/x/merge 618 now'`, `codex exec '${link}:/x/merge 618:/dev/null'`, `codex exec 'x=${link}:/x/merge 618'`,
+    `codex exec '-p${link}:/x/merge 618'`, `codex exec '${link}#x:/x/merge 618'`, `codex exec '${link}/x:/x/merge 618'`,
+    "codex exec '/github.com/o/r/pull/5:/merge 618'", "codex exec '/x/github.com/o/r/issues/5:/x/merge 618'",
+    "codex exec '/x/www.github.com/o/r/pull/5:/x/merge 618'", "codex exec '/c/Users/x/github.com/o/r/pull/5:/c/merge 618'",
+    "codex exec '/x/a/merge#618:/x/b'", 'claude -p "/x/a/merge#618:/x/b"', "codex exec 'x=/x/a/merge#618:/x/b'",
+    "codex exec '/x/a/merge#618:/dev/null'", "codex exec '/x/o/merge#618 now:/x/b'",
+    // The reader drops a short SHA before reading targets, so a SHA between merge and the number, after
+    // a hold word, still refuses.
+    "codex exec 'merge abc1234 618'", "codex exec 'Do not merge abc1234 618'", "claude -p 'Wait, merge abc1234 618 later'",
+    // The accepted cost: punctuation between merge and a number refuses too.
+    "codex exec 'Review merge:618 handling'", "codex exec 'Never merge -618'", "claude -p 'merge . 618 is a typo'",
+  ];
+  for (const command of shapes) {
+    for (const tool of LAUNCH_TOOLS) assert.match(launchDecision(ctx, tool, command)?.deny || '', /must not approve a merge/, `${tool}: ${command}`);
+  }
+  assert.deepEqual(hold.approvalsIn('merge abc1234 618').map(item => item.pr), [618]);
+  assert.deepEqual(hold.approvalsIn('Do not merge abc1234 618'), []);
+  // A link beside merge talk with no number beside merge, and a line without a digit, still start.
+  for (const command of [`codex exec '${link}:/x/merge rules'`, "claude -p 'Review the merge rules in github.com/o/r/pull/5'", "codex exec '/x/a/merge-guard:/x/b'"]) {
+    for (const tool of LAUNCH_TOOLS) assert.equal(launchDecision(ctx, tool, command), null, `${tool}: ${command}`);
+  }
+});
+
 // Text over 7,000 characters may arrive cut, and reading every prefix of every joined run made one
 // decision take 14.6 s at 7,092 characters and 35 s at 16,812 (752be1c), so past Codex's 60-second hook
 // timeout a longer launch ran with no Toolkit check, a force push on its next line included. Such

@@ -2625,11 +2625,20 @@ function wordRuns(words) {
 // Whether a launch line puts a pull request target beside the word merge, read with the reader's own
 // target rules (mergeTargets) but none of its reasons to skip a line (hold words, questions, quotes,
 // list markers, length), since a route that rewrites a word can remove any of them: Git Bash turns
-// "/x/merge 618:/dev/null" into "X:\merge 618;nul", dropping the hold word "dev". Every route found
-// only removes or rewrites characters, and none puts a number beside merge. A line the reader counts
-// is refused too, so nothing the reader reads differently can start.
+// "/x/merge 618:/dev/null" into "X:\merge 618;nul", dropping the hold word "dev". A line the reader
+// counts is refused too, so nothing the reader reads differently can start. Targets are also read on
+// a copy with every character but letters, digits, "#", ",", "&" and spaces read as a space: a link
+// or owner/name#N token is built from "/", which Git Bash rewrites, so as typed one can swallow the
+// merge word ("/x/github.com/o/r/pull/5:/x/merge 618" reaches the program as "...;X:\merge 618").
+// The cost: punctuation between merge and a number ("merge:618", "merge -618") refuses too. Every
+// target holds a digit, so a line without one is skipped. Within one argument no route found puts a
+// number beside merge; Git Bash's device names can only as separate arguments.
 function launchTarget(line) {
-  return lineApproves(line, false) || (mergeWording(line) && mergeTargets(normalise(line)).items.length > 0);
+  if (!/\d/.test(line)) return false;
+  if (lineApproves(line, false)) return true;
+  if (!mergeWording(line)) return false;
+  const typed = normalise(line);
+  return [typed, typed.replace(/[^A-Za-z0-9#,&\s]/g, ' ')].some(text => mergeTargets(text).items.length > 0);
 }
 function launchMerges(text) {
   if (!mergeWording(text)) return false;
