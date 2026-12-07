@@ -200,6 +200,12 @@ class Upstream9b553f6Tests(unittest.TestCase):
             "admin dashboard theme shops", "ERP dashboard consultancies", "admin panel classes",
         ), internal=False)
 
+    def test_a_console_with_a_second_tool_word_ends_a_tool_phrase(self):
+        # "admin console" is a tool phrase like "admin dashboard"; a console with no second tool word
+        # before it is still a game console ("game console controller grips").
+        self.assert_reading(("admin console layout grid", "ERP operations KPIs"), internal=True)
+        self.assert_reading(("game console controller grips", "admin console deals shop"), internal=False)
+
     def test_an_internal_tool_never_keeps_a_page_structure(self):
         # "navigation" and "scroll" find the "Horizontal Scroll Journey" row, which has no landing word.
         self.assert_reading(("admin panel for scroll navigation", "ops admin panel navigation"), internal=True)

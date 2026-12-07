@@ -25,8 +25,9 @@ SEARCH_CONFIG = {
 # reads the head noun of the main phrase (its last word before "for", "about", "of", a comma and
 # similar, after any trailing design words such as "UI" or "template") instead:
 # "store operations dashboard" is a dashboard, "woodworking workbench store" is a store. When other words
-# follow a tool phrase, it reads the phrase up to its tool noun unless a site word follows
-# ("admin dashboard sidebar" is a dashboard, "admin dashboard theme shop" is a shop).
+# follow a tool phrase, it reads the phrase up to its tool noun (or a console with a second tool word)
+# unless a site word follows ("admin dashboard sidebar" is a dashboard, "admin dashboard theme shop" is a
+# shop).
 _ALWAYS_INTERNAL_TOOL_PHRASES = ("internal tool", "internal tools", "back-office", "back office", "backoffice")
 # A tool in its own right when it heads the phrase ("ERP for a shoe shop", "claims workbench").
 _SYSTEM_HEAD_WORDS = ("admin", "erp", "workbench")
@@ -203,7 +204,12 @@ def _query_wants_app_shell(query):
     for end in range(len(words) - 1, 0, -1):
         if _is_site_noun(words[end]):
             return False
-        if _singular(words[end - 1]) in _TOOL_HEAD_WORDS and _phrase_names_a_tool(words[:end], query):
+        anchor = _singular(words[end - 1])
+        if anchor in _TOOL_HEAD_WORDS and _phrase_names_a_tool(words[:end], query):
+            return True
+        # A console, operations or dispatch with a second tool word before it ends a tool phrase too
+        # ("admin console sidebar navigation").
+        if anchor in _TOPIC_HEAD_WORDS and sum(_singular(word) in _INTERNAL_TOOL_WORDS for word in words[:end]) > 1:
             return True
     return False
 
