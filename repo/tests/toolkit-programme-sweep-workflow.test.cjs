@@ -1219,7 +1219,8 @@ test('off the default branch: the store step names no store, so no token is mint
   assert.match(named.warnings[0], /Fix: start it from main/);
   const other = runAction('store', { env: { GITHUB_REF: 'refs/heads/trunk', DEFAULT_BRANCH: 'trunk' } });
   assert.deepEqual(other.outputs, [['store', 'evidence'], ['store_repository', 'owner/evidence']], 'a default branch not called main still runs');
-  assert.match(step('Read the evidence store from the binding'), /DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}/);
+  // The run's own branch stands in only for a scheduled run, which GitHub starts on the default branch alone.
+  assert.match(step('Read the evidence store from the binding'), /DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \|\| \(github\.event_name == 'schedule' && github\.ref_name\) \|\| '' \}\}/);
   for (const name of ['Mint the governed repository token', 'Mint the evidence store token']) assert.match(step(name), /steps\.binding\.outputs\.store != ''/, name);
 });
 
