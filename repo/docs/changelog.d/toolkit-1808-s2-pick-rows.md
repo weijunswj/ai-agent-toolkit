@@ -1,0 +1,4 @@
+### Fixed
+
+- **The pick offers tasks with rows still to build after a merge:** a started task with a merged pull request and DONE WHEN rows left used to read `Merged; <n> of <m> rows not ticked`, a controller chore that `show --queue` and the free-lane pick skipped, even when nobody had built those rows yet. It now reads `Merged; <n> of <m> rows left to build`, lane work the pick offers, unless an open `ROWS_UNTICKED` says a merged pull request's rows are waiting to be ticked or named; only then is it the rows chore.
+- **`ROWS_UNTICKED` also names settled rows left unticked:** besides a merged pull request with no rows line, the sweep now raises it when a merged pull request's rows line settles a DONE WHEN row whole (not taken back by a later merged `(undo)`) that the task page still shows unticked, naming the pull request and rows. Ticking them resolves it on the next pass. Tasks with rows set tick themselves and are not read this way.
