@@ -643,10 +643,10 @@ test('a G2 return made on a merge train PR is consumed on the task whose PR the 
     return { github, run, pr, lookups, record, consume, doc, refused };
   };
   // The #1466 train: PR 1872 merged at b4cde26, its members merged a second after it, the owner's PASS on it.
-  const merged1466 = (w, { memberAt = CARRIED_AT, memberState = 'MERGED', rows = MEMBERS, trainHead = TRAIN_HEAD, word = 'PASS', association = 'OWNER' } = {}) => {
+  const merged1466 = (w, { memberAt = CARRIED_AT, memberState = 'MERGED', rows = MEMBERS, body = trainBody(rows), trainHead = TRAIN_HEAD, word = 'PASS', association = 'OWNER' } = {}) => {
     w.pr(MEMBER, { head: MEMBER_HEAD, state: memberState, mergedAt: memberAt });
     w.pr(OTHER_TASK, { head: OTHER_HEAD });
-    w.pr(TRAIN, { head: trainHead, mergedAt: TRAIN_AT, body: trainBody(rows) });
+    w.pr(TRAIN, { head: trainHead, mergedAt: TRAIN_AT, body });
     w.github.commitPulls.set(TRAIN_HEAD, [TRAIN]);
     w.github.addComment(TRAIN, { body: verdict(word, TRAIN_HEAD), association });
   };
@@ -706,6 +706,53 @@ test('a G2 return made on a merge train PR is consumed on the task whose PR the 
     w.pr(TRAIN, { head: TRAIN_HEAD, state: 'OPEN', body: trainBody(MEMBERS) });
     w.github.commitPulls.set(TRAIN_HEAD, [TRAIN]);
     w.github.addComment(TRAIN, { body: verdict('PASS', TRAIN_HEAD) });
+    w.record('G2', TRAIN_HEAD);
+    w.refused('EVIDENCE_MISSING', namesTrain);
+  });
+
+  // Train bodies as the merge train tool writes them (its own body()), so the rows it writes under
+  // `### Ejected` for PRs that never boarded are read exactly as they appear on a live train.
+  const mergeTrain = require('../scripts/toolkit-merge-train.cjs');
+  const boarded = (pr, head) => ({ pr, head, g2: `https://github.com/acme/app/pull/${pr}#issuecomment-1`, tier: 'RISKY', bump: 'patch', uat: 'UAT: NOT_REQUIRED (internal)', links: ['Refs #423'] });
+  const realBody = ({ members, ejected = [] }) => mergeTrain.body(mergeTrain.checkManifest({ repository: 'acme/app', members: members.map(([pr, head]) => boarded(pr, head)), ejected }));
+  const openTrain = (w, body) => {
+    w.pr(MEMBER, { head: MEMBER_HEAD, state: 'OPEN' });
+    w.pr(OTHER_TASK, { head: OTHER_HEAD, state: 'OPEN' });
+    w.pr(TRAIN, { head: TRAIN_HEAD, state: 'OPEN', body });
+    w.github.commitPulls.set(TRAIN_HEAD, [TRAIN]);
+    w.github.addComment(TRAIN, { body: verdict('PASS', TRAIN_HEAD) });
+  };
+
+  await t.test('T3 control with the train tool\'s own body: the task\'s PR boarded an open train: ACCEPT', () => {
+    const w = world({ prs: [[MEMBER, 'OPEN']] });
+    openTrain(w, realBody({ members: [[OTHER_TASK, OTHER_HEAD], [MEMBER, MEMBER_HEAD]] }));
+    w.record('G2', TRAIN_HEAD);
+    assert.equal(w.consume().outcome, 'WRITTEN');
+    accepted(w);
+  });
+
+  await t.test('T4 the task\'s PR is in the open train\'s "### Ejected" table (never boarded, still open at that head): not counted', () => {
+    const w = world({ prs: [[MEMBER, 'OPEN']] });
+    const body = realBody({ members: [[OTHER_TASK, OTHER_HEAD]], ejected: [{ pr: MEMBER, head: MEMBER_HEAD, reason: 'conflicts with the train; land it on its own or rejoin after a delta review of the resolution' }] });
+    assert.match(body, new RegExp(`^### Ejected$[\\s\\S]*^\\| #${MEMBER} \\| \`${MEMBER_HEAD}\` \\|`, 'm'), 'the tool lists the PR under its Ejected table');
+    openTrain(w, body);
+    w.record('G2', TRAIN_HEAD);
+    w.refused('EVIDENCE_MISSING', namesTrain);
+  });
+
+  await t.test('T4 the task\'s PR is in a merged train\'s "### Ejected" table and merged inside the window ("already on the train base"): not counted', () => {
+    const w = world();
+    merged1466(w, { body: realBody({ members: [[OTHER_TASK, OTHER_HEAD]], ejected: [{ pr: MEMBER, head: MEMBER_HEAD, reason: 'already on the train base' }] }) });
+    w.record('G2', TRAIN_HEAD);
+    w.refused('EVIDENCE_MISSING', namesTrain);
+  });
+
+  await t.test('T4 the task\'s PR boarded and was ejected again ("Ejected:" line, its boarding reverted): not counted', () => {
+    const w = world({ prs: [[MEMBER, 'OPEN']] });
+    const merge = sha('e1e1e1e'), revert = sha('f2f2f2f');
+    const body = realBody({ members: [[OTHER_TASK, OTHER_HEAD]], ejected: [{ pr: MEMBER, head: MEMBER_HEAD, reason: 'failed CI on the train', merge, bump: 'patch', reverts: [{ commit: revert, of: merge }] }] });
+    assert.match(body, new RegExp(`^Ejected: #${MEMBER} at`, 'm'));
+    openTrain(w, body);
     w.record('G2', TRAIN_HEAD);
     w.refused('EVIDENCE_MISSING', namesTrain);
   });
@@ -787,6 +834,44 @@ test('a G2 return made on a merge train PR is consumed on the task whose PR the 
     w.refused('GH_FAILED', message => message.includes('502'));
   });
 
+  // GitHub answers a commit it does not hold with 422 "No commit found for SHA": no PR holds that head.
+  const unknownCommit = sha => ({ status: 422, json: { message: `No commit found for SHA: ${sha}`, status: '422' } });
+  await t.test('T11 the return\'s head is a commit GitHub does not hold: ACCEPT refuses EVIDENCE_MISSING; REOPEN sends the gate back with no verdict', () => {
+    const w = world();
+    merged1466(w);
+    const gone = sha('d0d0d0d');
+    w.github.intercept(call => (call.path.includes(`/commits/${gone}/pulls`) ? unknownCommit(gone) : undefined));
+    w.record('G2', gone);
+    w.refused('EVIDENCE_MISSING', message => message.includes(`#${MEMBER}`) && !namesTrain(message));
+    assert.equal(w.consume('g2-train-1872', 'REOPEN').outcome, 'WRITTEN');
+    assert.deepEqual([w.doc().gate.state, w.doc().review], ['ACTIVE', { state: null, verdicts: [] }]);
+  });
+
+  await t.test('T11 any other 422 from the commit lookup still refuses GH_FAILED, nothing written', () => {
+    const w = world();
+    merged1466(w);
+    w.github.intercept(call => (/\/commits\/[0-9a-f]{40}\/pulls\b/.test(call.path) ? { status: 422, json: { message: 'Validation Failed' } } : undefined));
+    w.record('G2', TRAIN_HEAD);
+    w.refused('GH_FAILED', message => message.includes('422'));
+  });
+
+  await t.test('T15 a task with no PR at all never reads the commit lookup', () => {
+    const w = world({ tracked: null, prs: [] });
+    merged1466(w);
+    w.record('G2', TRAIN_HEAD);
+    w.refused('EVIDENCE_MISSING');
+    assert.equal(w.lookups(), 0);
+  });
+
+  await t.test('T16 the commit lookup also names a task PR already checked: it is not read again as a train, and the refusal names each PR once', () => {
+    const w = world({ prs: [[MEMBER, 'MERGED'], [SIBLING, 'MERGED']] });
+    w.pr(SIBLING, { head: sha('7e8f9a0'), mergedAt: '2026-12-01T00:00:00.000Z' });
+    merged1466(w, { association: 'NONE' });
+    w.github.commitPulls.set(TRAIN_HEAD, [MEMBER, TRAIN]);
+    w.record('G2', TRAIN_HEAD);
+    w.refused('EVIDENCE_MISSING', message => message.split(`#${MEMBER}`).length === 2 && namesTrain(message));
+  });
+
   await t.test('T12 a G1 return at the train head never takes the train path', () => {
     const w = world();
     merged1466(w);
@@ -825,7 +910,11 @@ test('the commit-to-PR reader asks only for a full SHA, keeps only PR numbers an
   answers.push({ status: 200, json: [{ number: 1872 }, { number: 1872 }, { number: '1880' }, { number: -1 }, { number: 1.5 }, null, { number: 1890 }] });
   assert.deepEqual(reader.commitPullRequests('b'.repeat(40)), [1872, 1890]);
   assert.deepEqual(calls, [`GET repos/acme/app/commits/${'b'.repeat(40)}/pulls?per_page=100`]);
-  for (const answer of [{ status: 404, json: { message: 'Not Found' } }, { status: 200, json: { number: 1872 } }]) {
+  // A commit GitHub does not hold has no pull requests; any other 422 is a failure.
+  answers.push({ status: 422, json: { message: `No commit found for SHA: ${'b'.repeat(40)}` } });
+  assert.deepEqual(reader.commitPullRequests('b'.repeat(40)), []);
+  for (const answer of [{ status: 404, json: { message: 'Not Found' } }, { status: 200, json: { number: 1872 } }, { status: 422, json: { message: 'Validation Failed' } },
+    { status: 422, json: { message: `No commit found for SHA: ${'c'.repeat(40)}` } }, { status: 422, json: null }]) {
     answers.push(answer);
     assert.throws(() => reader.commitPullRequests('b'.repeat(40)), { code: 'GH_FAILED' });
   }
