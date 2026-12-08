@@ -70,18 +70,28 @@ test('no prepares the minimal off file; yes refuses missing or foreign adoption'
   for (const binding of [null, {}, { schema: 'toolkit.programme-binding.v2', repository: 'example-owner/foreign', governance: 'disabled' }]) assert.throws(() => f.owner.prepare(f.cwd, yes.run, binding), /ADOPTION_INCOMPLETE/);
   assert.throws(() => f.owner.prepare(f.cwd, '0'.repeat(32)), /RECEIPT_REQUIRED/);
 });
-test('a yes proposal leaves out a retired key (ci_shards), from a v1 or v2 binding, and keeps a binding without it as it is', t => {
+// Every retired key is a version 2 key, so only a version 2 binding can carry one: a version 1 file
+// that holds one is invalid to every reader and never reaches a turn-on.
+test('a yes proposal leaves out a retired key (ci_shards) from a v2 binding, and keeps a binding without it as it is', t => {
   const f = fixture(t), yes = f.owner.request(f.cwd, 'yes', run);
   const v2 = prepareAdoption(f);
-  const v1 = { schema: 'toolkit.programme-binding.v1', repository: v2.repository, parent_issue: 1, record_prefix: 'INT-FX-', store: v2.store, required_checks: ['validate'] };
-  for (const binding of [v2, v1]) {
-    const plain = f.owner.prepare(f.cwd, yes.run, binding);
-    const carried = f.owner.prepare(f.cwd, yes.run, { ...binding, ci_shards: { answer: 'yes', offered_at: '2026-11-01T00:00:00Z' } });
-    assert.equal(Object.hasOwn(carried.binding, 'ci_shards'), false, binding.schema);
-    assert.deepEqual(carried.binding, plain.binding, `${binding.schema}: nothing else changes`);
-    assert.equal(carried.text, plain.text, `${binding.schema}: the programme file the pull request carries is the same`);
-  }
-  assert.equal(f.owner.prepare(f.cwd, yes.run, v2).binding, v2, 'a v2 binding without the key is used as it is');
+  const plain = f.owner.prepare(f.cwd, yes.run, v2);
+  const carried = f.owner.prepare(f.cwd, yes.run, { ...v2, ci_shards: { answer: 'yes', offered_at: '2026-11-01T00:00:00Z' } });
+  assert.equal(Object.hasOwn(carried.binding, 'ci_shards'), false);
+  assert.deepEqual(carried.binding, plain.binding, 'nothing else changes');
+  assert.equal(carried.text, plain.text, 'the programme file the pull request carries is the same');
+  assert.equal(plain.binding, v2, 'a v2 binding without the key is used as it is');
+});
+// A version 1 reader ignores a key it does not know, but the turn-on writes version 2, which refuses
+// it: the refusal carries the binding's problems, so the key is named instead of a generic line.
+test('a yes from a v1 binding with a key version 2 does not know is refused naming the key; without it the v1 binding converts', t => {
+  const f = fixture(t), yes = f.owner.request(f.cwd, 'yes', run);
+  const v2 = prepareAdoption(f);
+  const v1 = { schema: 'toolkit.programme-binding.v1', repository: v2.repository, parent_issue: 1, record_prefix: 'INT-FX-', writer_prefix: 'INT-FX-W', store: v2.store, required_checks: ['validate'] };
+  assert.deepEqual(f.owner.prepare(f.cwd, yes.run, v1).binding, { schema: 'toolkit.programme-binding.v2', repository: v2.repository, governance: 'enabled',
+    parents: [{ issue: 1, record_prefix: 'INT-FX-', writer_prefix: 'INT-FX-W' }], store: v2.store, required_checks: ['validate'] });
+  assert.throws(() => f.owner.prepare(f.cwd, yes.run, { ...v1, schedule_folder: 'TOOLKIT' }), error => error.code === 'PROPOSAL_ADOPTION_INCOMPLETE'
+    && JSON.stringify(error.problems) === JSON.stringify(['schedule_folder is not a version 2 binding key']));
 });
 test('publication discovers, writes once and reads back; another chat sees the pending PR', t => {
   let open = [], writes = 0;
