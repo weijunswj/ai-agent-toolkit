@@ -291,6 +291,8 @@ function settingsRows(reads) {
   // Whether protection waits only for the controller's workflow fix (nothing in it is the owner's by
   // hand), as the finish holds it; then dependency auto-merge waiting on it is the controller's too.
   let protectionForController = false;
+  // Whether protection waits on a step of the owner's, listed above the security settings.
+  let protectionForOwner = false;
   if (!branch) rules.unread.push({ name, why: 'the programme file\'s required checks could not be read' });
   else if (branch.status === 'not-applicable') { /* not a github.com repository: nothing to show */ }
   else if (branch.status === 'not-enforceable') rules.free.push(name);
@@ -302,6 +304,7 @@ function settingsRows(reads) {
       // squash or rebase merges show here before Toolkit's ruleset can be offered.
       const merge = reads.branchRead?.ok === true ? Object.entries(protection.settingsVerdict([], reads.branchRead))
         .filter(([id, check]) => ['P5', 'P6'].includes(id) && check.status === 'drift').flatMap(([, check]) => check.details) : [];
+      protectionForOwner = true;
       rules.waiting.push(merge.length
         ? `${name}: ${merge.join('; ')}. Toolkit's ruleset fixes this once the programme file lists required checks (the programme file update adds them); then refresh governance offers it`
         : `${name}: the programme file lists no required checks yet, so there is nothing for it to require`);
@@ -339,7 +342,10 @@ function settingsRows(reads) {
       // Each line says one thing: a setting to change by hand, a workflow for the controller, or why
       // Toolkit's ruleset is not offered.
       rules.waiting.push(...left.map(detail => `${name}, change by hand: ${detail}`));
-      protectionForController = waiting.length > 0 && !left.length;
+      // The workflow problems count as the controller's fix too (INT-TK421-1574, SQAG, 5 December 2026:
+      // a required job that can be skipped was all protection lacked).
+      protectionForController = (waiting.length > 0 || workflowNotes.length > 0) && !left.length;
+      protectionForOwner = left.length > 0;
       rules.controller.push(...workflowNotes);
       findings.push(...workflowFindings(branch));
       if (offer.fixes) heldChecks.push(...offer.unproduced, ...offer.silent);
@@ -362,22 +368,29 @@ function settingsRows(reads) {
     // finish writes it first and then turns on allow auto-merge, so what waits only on that protection is
     // drift the same yes fixes, never a step by hand. Red before (owner UAT, 4 December): question 1
     // added the ruleset while this row listed the same protection to change by hand.
-    const follows = protectionInYes ? security.byHandNotes(result).filter(note => security.PROTECTION_WAITS.includes(note)) : [];
+    const [noAutoMerge, unprotected] = security.PROTECTION_WAITS;
+    const s7 = result.checks?.S7;
+    const waitsOnProtection = s7?.status === 'drift' ? s7.details.filter(detail => security.PROTECTION_WAITS.includes(detail)) : [];
+    const follows = protectionInYes ? waitsOnProtection : [];
     const files = security.repositoryFileFindings(result);
     const fileNotes = files.map(finding => finding.detail);
-    // As the finish says it (securityLeft): where protection waits only for the controller's workflow
-    // fix and every other S7 line is that protection, dependency auto-merge waits for the controller,
-    // never the owner by hand. Red before (PR 1584 G2 L5): "Waiting for you: change by hand: the
-    // default branch is not protected the way auto-merge needs".
-    const s7 = result.checks?.S7;
-    const s7Own = s7?.status === 'drift' ? s7.details.filter(detail => !fileNotes.includes(detail)) : [];
-    const controllerWaits = protectionForController && s7Own.length && s7Own.every(detail => detail === security.PROTECTION_WAITS[1]) ? s7Own : [];
-    secure.held.push(...controllerWaits.map(note => `dependency auto-merge: ${note}; it waits until your controller's workflow fix above has landed`));
-    const byHand = security.byHandNotes(result).filter(note => !follows.includes(note) && !controllerWaits.includes(note));
+    // Dependabot auto-merge waiting on protection is said once, as whose that protection is, and allow
+    // auto-merge is never a step by hand: this yes turns it on where protection is in place, else Toolkit
+    // turns it on once it is (owner decision INT-TK421-1574). As the finish says it (securityLeft): where
+    // protection waits only for the controller's workflow fix, so does auto-merge. Red before (PR 1584 G2
+    // L5, then SQAG on 5 December 2026): "Waiting for you: change by hand" for both lines.
+    const inYes = follows.length ? follows : result.fixes.allow_auto_merge ? [noAutoMerge] : [];
+    const protectionWaits = waitsOnProtection.filter(detail => !inYes.includes(detail));
+    if (protectionWaits.length) {
+      const then = protectionWaits.includes(noAutoMerge) ? ', then Toolkit turns on allow auto-merge' : '';
+      if (protectionForController && protectionWaits.includes(unprotected)) secure.held.push(`dependency auto-merge: ${unprotected}; it waits until your controller's workflow fix above has landed${then}`);
+      else secure.waiting.push(`dependency auto-merge waits until default-branch protection is ${protectionForOwner ? 'set (its step is above)' : 'in place'}${then}`);
+    }
+    const byHand = security.byHandNotes(result).filter(note => !waitsOnProtection.includes(note));
     secure.controller.push(...fileNotes);
     findings.push(...files);
     for (const check of Object.values(result.checks || {})) {
-      if (check.status === 'drift') secure.drift.push(...check.details.filter(detail => !byHand.includes(detail) && !fileNotes.includes(detail) && !controllerWaits.includes(detail)));
+      if (check.status === 'drift') secure.drift.push(...check.details.filter(detail => !byHand.includes(detail) && !fileNotes.includes(detail) && !protectionWaits.includes(detail)));
       else if (check.status === 'not-on-plan') secure.free.push(...check.details);
       else if (check.status === 'unverified' && check.by_hand === true) byHand.push(...check.details);
       else if (check.status === 'unverified') secure.unread.push({ name: check.details.join('; '), why: null });
@@ -388,7 +401,7 @@ function settingsRows(reads) {
     if (turnOn.length) changes.push(`turns on ${listed(turnOn)}`);
     const written = [result.files?.dependabot ? security.DEPENDABOT_REL : null, result.files?.workflow ? security.WORKFLOW_REL : null].filter(Boolean);
     if (written.length) changes.push(`writes ${listed(written)} into this working tree, for your controller to commit through a pull request`);
-    if (follows.includes(security.PROTECTION_WAITS[0])) changes.push(`turns on ${security.SETTING_LABELS.allow_auto_merge} once the default-branch protection reads back, as Dependabot auto-merge needs`);
+    if (follows.includes(noAutoMerge)) changes.push(`turns on ${security.SETTING_LABELS.allow_auto_merge} once the default-branch protection reads back, as Dependabot auto-merge needs`);
     if (!secure.drift.length && !secure.waiting.length && !secure.controller.length && !secure.unread.length && !secure.held.length) secure.on.push('the free dependency and security settings');
   }
   // The yes also files each weakness listed for the controller as its task, once (owner decision

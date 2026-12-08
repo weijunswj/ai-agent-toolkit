@@ -112,17 +112,21 @@ function workflowFindings(result) {
 // the owner changes by hand and { waits } (dependency auto-merge waiting on protection), or { unread }
 // when a check could not be read. `fileDetails` are the repository-file findings, which go to the
 // controller and are never a step. S7 waits on protection when every line it has, apart from those
-// files, is the unprotected default branch.
+// files, waits on protection (the unprotected default branch, allow auto-merge off), on the controller's
+// fix or on the owner's protection step (`wait` says which); allow auto-merge is never a step by hand,
+// since Toolkit turns it on once protection reads back.
 // The failure this prevents: a workflow at Toolkit's auto-merge path that was not Toolkit's, beside the
 // unprotected branch, sent the protection line to the owner by hand while protection only waited for
-// the controller's fix (governance review, 28 November 2026).
+// the controller's fix (governance review, 28 November 2026); and allow auto-merge off beside it was
+// still "change by hand" (owner decision INT-TK421-1574, SQAG, 5 December 2026).
 function securityLeft(checks, { fileDetails, waitsOnProtection, protectionHeld, wait }) {
   const ownLines = check => check.details.filter(detail => !fileDetails.has(detail));
-  const onlyProtection = check => ownLines(check).length > 0 && ownLines(check).every(detail => detail.startsWith('the default branch is not protected the way auto-merge needs'));
+  const onlyProtection = check => ownLines(check).length > 0 && ownLines(check).every(detail => security.PROTECTION_WAITS.includes(detail));
+  const stepsOf = (id, check) => ownLines(check).filter(detail => id !== 'S7' || detail !== security.PROTECTION_WAITS[0]);
   const steps = [], waits = [];
   for (const [id, check] of Object.entries(checks || {})) {
-    if (id === 'S7' && waitsOnProtection && !protectionHeld && check.status === 'drift' && onlyProtection(check)) waits.push(wait);
-    else if (check.status === 'drift' || (check.status === 'unverified' && check.by_hand === true)) steps.push(...ownLines(check));
+    if (id === 'S7' && waitsOnProtection && check.status === 'drift' && onlyProtection(check)) waits.push(wait);
+    else if (check.status === 'drift' || (check.status === 'unverified' && check.by_hand === true)) steps.push(...stepsOf(id, check));
     else if (check.status === 'unverified' && id === 'S7' && waitsOnProtection) (protectionHeld ? steps : waits).push(wait);
     else if (check.status === 'unverified') return { unread: true };
   }

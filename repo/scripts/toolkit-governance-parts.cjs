@@ -63,25 +63,21 @@ const STORE_WHY = Object.freeze({ missing: 'cannot be found with this computer\'
 const ANOTHER = 'or say change store and the controller sets up another with you';
 const STORE_STEP = Object.freeze({ missing: `sign in to GitHub on this computer with an account that can see it, ${ANOTHER}`,
   'not-private': `make it private again on GitHub, ${ANOTHER}`, 'read-only': `give this computer's GitHub account write access to it, ${ANOTHER}` });
-// The settings drift the line names, by the governance check's finding id: what drifted, and which
-// step fixes it. Only these ids are saved.
+// The settings drift the line names, by the governance check's finding id: what drifted. Only these ids
+// are saved.
 const SETTINGS = Object.freeze({
-  RULESET_NO_FORCE_PUSH_MISSING: ['no ruleset blocks force pushes', 'migrate'],
-  PROTECTION_CHECKS_MISMATCH: ['the required checks differ from the programme file', 'migrate'],
-  PROTECTION_CHECK_UNPINNED: ['a required check is not pinned to GitHub Actions', 'migrate'],
-  PROTECTION_MERGE_METHODS: ['merge methods other than merge commits are allowed', 'migrate'],
-  PROTECTION_UP_TO_DATE: ['branches need not be up to date before merging', 'migrate'],
-  SECURITY_DEPENDABOT_ALERTS: ['Dependabot alerts are off', 'security'],
-  SECURITY_DEPENDABOT_UPDATES: ['Dependabot security updates are off', 'security'],
-  SECURITY_VERSION_UPDATES: ['Dependabot version updates miss a package ecosystem', 'security'],
-  SECURITY_SECRET_SCANNING: ['secret scanning or push protection is off', 'security'],
-  SECURITY_CODE_SCANNING: ['CodeQL code scanning is not set up', 'security'],
-  SECURITY_PRIVATE_REPORTING: ['private vulnerability reporting is off', 'security'],
-  SECURITY_AUTO_MERGE: ['Dependabot auto-merge is not fully set up', 'security'],
-});
-const SETTINGS_STEP = Object.freeze({
-  migrate: 'refresh governance shows the drift and asks one question, and the owner\'s yes there fixes it (the agent runs it, and the owner runs no command)',
-  security: 'the agent runs `toolkit governance security` (it names anything it cannot change itself, such as a missing Dependabot entry for a pull request)',
+  RULESET_NO_FORCE_PUSH_MISSING: 'no ruleset blocks force pushes',
+  PROTECTION_CHECKS_MISMATCH: 'the required checks differ from the programme file',
+  PROTECTION_CHECK_UNPINNED: 'a required check is not pinned to GitHub Actions',
+  PROTECTION_MERGE_METHODS: 'merge methods other than merge commits are allowed',
+  PROTECTION_UP_TO_DATE: 'branches need not be up to date before merging',
+  SECURITY_DEPENDABOT_ALERTS: 'Dependabot alerts are off',
+  SECURITY_DEPENDABOT_UPDATES: 'Dependabot security updates are off',
+  SECURITY_VERSION_UPDATES: 'Dependabot version updates miss a package ecosystem',
+  SECURITY_SECRET_SCANNING: 'secret scanning or push protection is off',
+  SECURITY_CODE_SCANNING: 'CodeQL code scanning is not set up',
+  SECURITY_PRIVATE_REPORTING: 'private vulnerability reporting is off',
+  SECURITY_AUTO_MERGE: 'Dependabot auto-merge is not fully set up',
 });
 
 function fileOf(registryOptions = {}) { return path.join(userStateDirectory(registryOptions), BASENAME); }
@@ -376,8 +372,11 @@ function sessionLines(state, registryOptions = {}, deps = {}) {
     }
     const settings = entry && cleanSettings(entry.settings);
     if (settings && settings.drift.length) {
-      const steps = [...new Set(settings.drift.map(id => SETTINGS[id][1]))].map(step => SETTINGS_STEP[step]);
-      lines.push(`Toolkit governance: ${slug}'s settings have drifted from what governance needs: ${settings.drift.map(id => SETTINGS[id][0]).join('; ')}. In your first reply, tell the user once, in one line, what drifted and that one yes from them fixes it: ${steps.join('; and ')}. Never change these settings without that yes; nothing waits on it.`);
+      // One route for every kind of drift: refresh governance asks one question for what Toolkit can fix,
+      // so the owner's yes is always that question's answer. The failure this prevents (owner decision
+      // INT-TK421-1574, SQAG, 5 December 2026): the line also offered a yes for `toolkit governance
+      // security`, the agent sent that yes to the open summary as an answer, and it was refused.
+      lines.push(`Toolkit governance: ${slug}'s settings have drifted from what governance needs: ${settings.drift.map(id => SETTINGS[id]).join('; ')}. In your first reply, tell the user once, in one line, what drifted and that refresh governance shows it, with one question for what Toolkit can fix: their yes to that question fixes it (you run refresh governance and send their yes as its answer; they run no command). Never change these settings without that yes; nothing waits on it.`);
     }
     // Toolkit workflows GitHub refused at start: the agent's to fix at the root.
     const refused = entry && cleanStart(entry.start_failures);

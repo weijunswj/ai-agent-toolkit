@@ -292,14 +292,18 @@ test('P-11 settings drift from the daily read gives one line with what drifted a
     finding('PROTECTION_PRODUCER'), finding('RULESET_BYPASS_ALLOWED', 'info'), finding('SECURITY_CODE_SCANNING_UNVERIFIED', 'unverified')] });
   const lines = fx.lines();
   assert.equal(lines.length, 1);
-  assert.equal(lines[0], "Toolkit governance: acme/app's settings have drifted from what governance needs: no ruleset blocks force pushes; merge methods other than merge commits are allowed; Dependabot alerts are off. In your first reply, tell the user once, in one line, what drifted and that one yes from them fixes it: refresh governance shows the drift and asks one question, and the owner's yes there fixes it (the agent runs it, and the owner runs no command); and the agent runs `toolkit governance security` (it names anything it cannot change itself, such as a missing Dependabot entry for a pull request). Never change these settings without that yes; nothing waits on it.");
+  assert.equal(lines[0], "Toolkit governance: acme/app's settings have drifted from what governance needs: no ruleset blocks force pushes; merge methods other than merge commits are allowed; Dependabot alerts are off. In your first reply, tell the user once, in one line, what drifted and that refresh governance shows it, with one question for what Toolkit can fix: their yes to that question fixes it (you run refresh governance and send their yes as its answer; they run no command). Never change these settings without that yes; nothing waits on it.");
+  // One route for every kind of drift, so the owner's yes always reaches the summary's question (owner
+  // decision INT-TK421-1574: the line also named `toolkit governance security`, so SQAG's agent asked a
+  // yes for that command and sent it to the summary as an answer, which refused it).
+  assert.doesNotMatch(lines[0], /governance security/);
   // Only the saved ids, nothing else from the findings.
   const entry = JSON.parse(fs.readFileSync(path.join(fx.registryOptions.stateDirectory, parts.BASENAME), 'utf8')).repositories['repo-id-1'];
   assert.deepEqual(entry.settings, { drift: ['RULESET_NO_FORCE_PUSH_MISSING', 'PROTECTION_MERGE_METHODS', 'SECURITY_DEPENDABOT_ALERTS'], unread: true });
   // One kind of step only.
   fx.save({ settings: [finding('PROTECTION_CHECKS_MISMATCH')] });
   // Never a command for the owner's own terminal (SQAG, 28 Nov): refresh governance asks, the agent runs it.
-  assert.match(fx.lines()[0], /: the required checks differ from the programme file\. [^]*fixes it: refresh governance shows the drift [^;]*\. Never change/);
+  assert.match(fx.lines()[0], /: the required checks differ from the programme file\. [^]*that refresh governance shows it, with one question [^]*\. Never change/);
   assert.doesNotMatch(fx.lines()[0], /migrate|own terminal/);
   // Drift is read again after an hour, so a fix made on GitHub ends the line.
   assert.equal(fx.started.length, 0);

@@ -159,7 +159,28 @@ test('S7 with a foreign workflow and unprotected branch waits for the controller
   const wait = 'dependency auto-merge waits until your controller\'s workflow fix above has landed';
   const checks = { S7: { status: 'drift', details: [foreign, unprotected] } };
   assert.deepEqual(securityLeft(checks, { fileDetails: new Set([foreign]), waitsOnProtection: true, protectionHeld: false, wait }), { steps: [], waits: [wait] });
-  // Guard rows: protection held for the owner keeps its by-hand step; an unread check is a retry.
-  assert.deepEqual(securityLeft(checks, { fileDetails: new Set([foreign]), waitsOnProtection: true, protectionHeld: true, wait }), { steps: [unprotected], waits: [] });
+  // Guard rows: protection held for the owner is that one step, so auto-merge waits on it (owner
+  // decision INT-TK421-1574: before, it repeated the protection as a second step by hand); an unread
+  // check is a retry.
+  const ownerWait = 'dependency auto-merge waits until default-branch protection is set (its step is above)';
+  assert.deepEqual(securityLeft(checks, { fileDetails: new Set([foreign]), waitsOnProtection: true, protectionHeld: true, wait: ownerWait }), { steps: [], waits: [ownerWait] });
   assert.deepEqual(securityLeft({ S1: { status: 'unverified', details: ['alerts could not be read'] } }, { fileDetails: new Set(), waitsOnProtection: false, protectionHeld: false, wait }), { unread: true });
+});
+
+// Owner decision INT-TK421-1574 (SQAG, 5 December 2026): the repository did not allow auto-merge beside
+// the unprotected default branch. Toolkit turns allow auto-merge on itself once protection reads back,
+// so after the finish it waits on that protection with it, never a step by hand. Red before: "change by
+// hand: the repository does not allow auto-merge".
+test('S7 allow auto-merge off beside the unprotected branch waits on the protection, never by hand', () => {
+  const { securityLeft } = require('../scripts/toolkit-governance-migration.cjs');
+  const security = require('../scripts/toolkit-governance-security.cjs');
+  const checks = { S7: { status: 'drift', details: [...security.PROTECTION_WAITS] } };
+  assert.doesNotMatch(security.PROTECTION_WAITS[1], /findings/, 'no pointer to findings the reader is not shown');
+  const controllerWait = 'dependency auto-merge waits until your controller\'s workflow fix above has landed';
+  const ownerWait = 'dependency auto-merge waits until default-branch protection is set (its step is above)';
+  assert.deepEqual(securityLeft(checks, { fileDetails: new Set(), waitsOnProtection: true, protectionHeld: false, wait: controllerWait }), { steps: [], waits: [controllerWait] });
+  assert.deepEqual(securityLeft(checks, { fileDetails: new Set(), waitsOnProtection: true, protectionHeld: true, wait: ownerWait }), { steps: [], waits: [ownerWait] });
+  // Guard: any other S7 line is still a step.
+  const other = { S7: { status: 'drift', details: [security.PROTECTION_WAITS[0], 'the binding names no required checks, so auto-merge could merge untested code'] } };
+  assert.deepEqual(securityLeft(other, { fileDetails: new Set(), waitsOnProtection: true, protectionHeld: false, wait: controllerWait }).steps, ['the binding names no required checks, so auto-merge could merge untested code']);
 });
