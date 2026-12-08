@@ -420,26 +420,8 @@ const onlyWaits = turn => turn.waits.size > 0 && turn.delivers === 0;
 
 // ---- desktop session files ---------------------------------------------------------------------
 
-// The Claude desktop app's session files: <LOCALAPPDATA>/Claude-Data/claude_<account>/claude-code-sessions/<a>/<b>/local_<id>.json.
-function sessionFiles(env, deps) {
-  const base = path.join(deps.localAppData || env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Claude-Data');
-  const files = [];
-  const list = dir => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } };
-  for (const account of list(base)) {
-    if (!account.isDirectory() || !/^claude_/.test(account.name)) continue;
-    const sessions = path.join(base, account.name, 'claude-code-sessions');
-    for (const a of list(sessions)) {
-      if (!a.isDirectory()) continue;
-      for (const b of list(path.join(sessions, a.name))) {
-        if (!b.isDirectory()) continue;
-        for (const entry of list(path.join(sessions, a.name, b.name))) {
-          if (entry.isFile() && /^local_.*\.json$/.test(entry.name)) files.push(path.join(sessions, a.name, b.name, entry.name));
-        }
-      }
-    }
-  }
-  return files;
-}
+// The Claude desktop app's session files (toolkit-claude-desktop-chat.cjs).
+const { sessionFiles } = require('./toolkit-claude-desktop-chat.cjs');
 
 const FORMAT_NOTE = 'the Claude desktop app\'s session files are not in the format this check knows, so finished side sessions were not checked';
 
@@ -1479,6 +1461,6 @@ function main(deps = {}) {
   return 0;
 }
 
-module.exports = Object.freeze({ check, main, ownerStartedChat, scanTranscript, sessionFiles, finishedSideSessions, owedList, reasonText, recheckTransport, LIVE_READ_DEADLINES_MS, STATE_SCHEMA });
+module.exports = Object.freeze({ check, main, ownerStartedChat, scanTranscript, finishedSideSessions, owedList, reasonText, recheckTransport, LIVE_READ_DEADLINES_MS, STATE_SCHEMA });
 
 if (require.main === module) process.exitCode = main();
