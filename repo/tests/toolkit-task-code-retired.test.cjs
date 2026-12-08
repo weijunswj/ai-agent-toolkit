@@ -1,9 +1,9 @@
 'use strict';
 
-// Toolkit's Windows scheduled-task code is deleted. Only the legacy cleaner that `remove toolkit`
-// uses stays: it lists and removes old Toolkit-marked tasks after the owner's OK, and never touches
-// a task the owner made or adopted. These checks fail if any deleted runner, planner or session line
-// comes back, or if a live script still needs a deleted module.
+// Toolkit's Windows scheduled-task code is deleted, the legacy cleaner `remove toolkit` used and the
+// old task record included (owner decisions of 16 Nov and 8 Dec 2026): Toolkit makes no Task Scheduler
+// call, and old Toolkit tasks are deleted by hand. These checks fail if any deleted runner, planner,
+// cleaner, record or session line comes back, or if a live script still needs a deleted module.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -12,9 +12,9 @@ const test = require('node:test');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const DELETED = ['toolkit-scheduled-job', 'toolkit-task-launcher', 'toolkit-task-health', 'toolkit-update-scheduled-task',
-  'toolkit-task-schedule', 'toolkit-task-shape', 'toolkit-task-policy'];
+  'toolkit-task-schedule', 'toolkit-task-shape', 'toolkit-task-policy', 'toolkit-windows-tasks', 'toolkit-tasks', 'toolkit-programme-lock'];
 
-test('the task runner, launcher, health check, updater and planner helpers are gone', () => {
+test('the task runner, launcher, health check, updater, planner helpers, cleaner, task record and its lock are gone', () => {
   for (const name of DELETED) assert.equal(fs.existsSync(path.join(ROOT, 'repo', 'scripts', `${name}.cjs`)), false, name);
 });
 
@@ -35,23 +35,6 @@ test('no live script, skill, workflow or contract names a deleted task module', 
   const lister = fs.readFileSync(path.join(ROOT, LISTER), 'utf8');
   assert.match(lister, /^const RETIRED_SCRIPTS = /m, 'the exception still has its one line');
   assert.doesNotMatch(lister, new RegExp(`require\\([^)]*(?:${DELETED.join('|')})`), 'it never loads a deleted module');
-});
-
-test('the task registry keeps only what remove toolkit and setup read; no session-start task line is left', () => {
-  const tasks = require('../scripts/toolkit-tasks.cjs');
-  for (const name of ['sweepLine', 'taskGovernanceLine', 'listTasks', 'formatList', 'recordTask', 'forgetTask', 'readLastRun', 'writeLastRun', 'main'])
-    assert.equal(Object.hasOwn(tasks, name), false, name);
-  for (const name of ['userStateDir', 'registryPath', 'readRegistry', 'writeRegistry', 'updateRegistry', 'safeText', 'ID'])
-    assert.ok(Object.hasOwn(tasks, name), name);
-});
-
-test('the Windows task module is only the legacy cleaner: it reads and removes, and cannot create, start or adopt', () => {
-  const windows = require('../scripts/toolkit-windows-tasks.cjs');
-  for (const name of ['desiredTasks', 'applyTasks', 'planTasks', 'adoptTask', 'startTask', 'firstRun', 'installLauncher', 'WindowsTaskOwner', 'main'])
-    assert.equal(Object.hasOwn(windows, name), false, name);
-  assert.deepEqual(Object.keys(windows.SCRIPTS).sort(), ['list', 'marked-folders', 'remove-folder', 'unregister']);
-  assert.deepEqual(Object.keys(windows.powerShellScheduler({ run: () => ({ status: 0, stdout: '[]' }) })).sort(),
-    ['list', 'markedFolders', 'removeFolderIfEmpty', 'unregister', 'unregisterDisabled']);
 });
 
 test('setup no longer takes the retired task flags', () => {
