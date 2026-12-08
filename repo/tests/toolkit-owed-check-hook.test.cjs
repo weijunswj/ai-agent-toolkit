@@ -2632,3 +2632,30 @@ test('red-first (#1467): a waiting-only turn is not a result; one with a new hea
     assert.equal(listsResult(sideResult(t, { rows })), listed, `a ${id === 'side_1' ? 'wait that ended' : 'different task that ended'} in the turn`);
   }
 });
+
+// G2 of PR 1842, L6: the start scan reads a start whose background opens with a pasted session-context tag the
+// way the started session would (the launcher's brief, `opening: false`), never as a host's opening.
+test('the start scan reads a background that opens with a pasted context tag as the started session does', t => {
+  const route = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-route.cjs'));
+  const registry = route.loadRegistry();
+  const brief = 'Gate: G2\nRoute: owner-claude opus opus-5.5/xhigh\nAssignment: 1265-g2-pr1480\n\nReview PR 1480.';
+  const sessionGate = background => route.evaluate({ input: {}, environment: {}, registry,
+    transcript: { brief: `<system-reminder>\nnone\n</system-reminder>\n\nBackground (from the session that started this one):\n${background}\n\nTask:\n${brief}\n`, model: null, effort: null } }).gate;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owed-check-l6-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const [name, background] of [
+    ['an unclosed nonce context', '<session-context nonce="Ab12Cd34Ef56">\nnotes'],
+    ['an unclosed bare context', '<session-context>\nnotes'],
+    ['a closed context holding G1 lines', '<session-context nonce="Ab12Cd34Ef56">\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\n</session-context nonce="Ab12Cd34Ef56">\nThe builder thread opened like that.'],
+  ]) {
+    const file = path.join(dir, `${SESSION}.jsonl`);
+    const at = iso(NOW - 60000);
+    const rows = [
+      { type: 'assistant', sessionId: SESSION, timestamp: at, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'mcp__ccd_session__start_session', input: { initiation: 'user_asked', title: 'G2 PR 1480', background, prompt: brief } }] } },
+      { type: 'user', sessionId: SESSION, timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: `Started session "G2 PR 1480" (session_id: ${CHILD(1)}, name: g2-x). It runs on its own.` }] } },
+    ];
+    fs.writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+    const want = sessionGate(background);
+    assert.deepEqual(hook.scanTranscript(file, SESSION, NOW).launches.map(launch => launch.gate), want ? [want] : [], name);
+  }
+});

@@ -1,0 +1,66 @@
+{
+  "schema": "toolkit.external-operation-plan.v1",
+  "operation": {
+    "action": "deploy",
+    "environment": "staging",
+    "targets": ["app-staging"],
+    "summary": "Put the release candidate on the staging test app for agent and owner UAT",
+    "revision": {
+      "source_sha": "0123456789abcdef0123456789abcdef01234567",
+      "artefact": "image:sha256:89abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567"
+    }
+  },
+  "targets": [
+    {
+      "id": "app-staging",
+      "kind": "app",
+      "provider": "<deployment platform>",
+      "environment": "staging",
+      "provider_environment": "staging",
+      "temporary": false,
+      "test_app": true,
+      "access_limit": "platform_auth",
+      "data_rule": "synthetic"
+    }
+  ],
+  "resources": [
+    {
+      "id": "db-staging",
+      "kind": "database",
+      "provider": "<database provider>",
+      "name_environment": "staging",
+      "provider_environment": "staging",
+      "temporary": false
+    }
+  ],
+  "bindings": [
+    {
+      "target": "app-staging",
+      "resource": "db-staging",
+      "access": "write"
+    }
+  ],
+  "authority": [
+    {
+      "resource": "app-staging",
+      "action": "deploy",
+      "scope": "staging",
+      "effect": "allow"
+    }
+  ],
+  "exceptions": [],
+  "downstream": {
+    "trigger": "NONE"
+  },
+  "routes": [
+    {
+      "route": "mcp",
+      "outcome": "selected",
+      "pre_approved": true,
+      "target": "app-staging",
+      "privilege": "deploy",
+      "effect": "deploy",
+      "credential": "DEPLOY_PLATFORM_STAGING_TOKEN"
+    }
+  ]
+}
