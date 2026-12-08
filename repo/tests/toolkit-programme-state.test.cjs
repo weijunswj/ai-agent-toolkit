@@ -136,6 +136,41 @@ test('the JSON schemas and the runtime validator agree on valid and invalid docu
   assert.equal(validateBinding({ ...binding, store: { ...binding.store, kind: 'onedrive' } }), false);
 });
 
+// #1808 S6 (readers first): a FREEZE_HELD finding may carry its reasons as fixed kinds, with the open PR
+// numbers for `open_prs`, and nothing else; the runtime validator and the parent schema agree. Red on
+// main 7adbb22: both refuse any FREEZE_HELD diagnostics.
+test('red-first S6-5: FREEZE_HELD diagnostics are fixed reason kinds and PR numbers only, in the validator and the schema', () => {
+  const validateParent = new Ajv2020({ strict: false, allErrors: true }).compile(schema('parent-state-v1.schema.json'));
+  const base = state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes: [outcome] });
+  const held = diagnostics => ({ ...base, attention: [{ id: state.findingId('reconcile', 'FREEZE_HELD', 423, null), source: 'reconcile', code: 'FREEZE_HELD', issue: 423, head: null, state: 'new',
+    first_seen: '2026-12-08T00:00:00Z', changed_at: '2026-12-08T00:00:00Z', ...(diagnostics === undefined ? {} : { diagnostics }) }] });
+  const good = [undefined, { reasons: ['open_prs', 'live_gate'], prs: [7] }, { reasons: ['secret_shaped'] }, { reasons: ['owed_uat', 'under_parent', 'no_plan'] }, { reasons: ['lifecycle', 'open_prs'], prs: [7, 1685] }];
+  for (const diagnostics of good) {
+    assert.deepEqual(state.validateParent(held(diagnostics)), [], JSON.stringify(diagnostics));
+    assert.equal(validateParent(held(diagnostics)), true, `${JSON.stringify(diagnostics)}: ${JSON.stringify(validateParent.errors)}`);
+  }
+  const bad = {
+    'an unknown reason': { reasons: ['because'] },
+    'free text': { reasons: ['a gate is still live on it'] },
+    'an own-finding kind': { reasons: ['young'] },
+    'no reasons': { reasons: [] },
+    'a repeated reason': { reasons: ['live_gate', 'live_gate'] },
+    'reasons not a list': { reasons: 'live_gate' },
+    'a stored sentence': { reasons: ['live_gate'], detail: 'a gate is still live on it' },
+    'a PR number as text': { reasons: ['open_prs'], prs: ['7'] },
+    'a fractional PR number': { reasons: ['open_prs'], prs: [7.5] },
+    'a zero PR number': { reasons: ['open_prs'], prs: [0] },
+    'open_prs without its PRs': { reasons: ['open_prs'] },
+    'PRs without open_prs': { reasons: ['live_gate'], prs: [7] },
+    'a repeated PR': { reasons: ['open_prs'], prs: [7, 7] },
+    'too many PRs': { reasons: ['open_prs'], prs: Array.from({ length: 21 }, (_, i) => i + 1) },
+  };
+  for (const [name, diagnostics] of Object.entries(bad)) {
+    assert.notDeepEqual(state.validateParent(held(diagnostics)), [], `the validator refuses ${name}`);
+    assert.equal(validateParent(held(diagnostics)), false, `the schema refuses ${name}`);
+  }
+});
+
 test('the content digest ignores the revision, timestamps and pending effects', () => {
   const doc = child();
   const moved = { ...doc, revision: 9, volatile: { written_at: 'later' }, pending_effects: [{ intent_id: 'x', kind: 'attach', target: { issue: 1 }, state: 'IN_FLIGHT' }] };
