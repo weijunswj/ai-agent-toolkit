@@ -136,3 +136,45 @@ test('S1: an unreadable transcript or a broken module drops only the context, ne
   assert.equal(waiting.promptContext(null, { owner: true }), '');
   assert.equal(waiting.promptContext({ cwd: fx.work, session_id: SESSION }, { owner: false }), '', 'not the owner');
 });
+
+// #1467 row 40 (PR 1877 G2 M1): the advice to keep chained background work short while a start waits reached
+// the controller only inside an owed-check stop, so in a turn that refused a start and owed nothing else it
+// got nothing (and the owner's line carried advice only the agent can act on). The start_session hook's
+// PostToolUseFailure event, which Claude Code sends an MCP tool's error result to, now tells the controller
+// at the refusal itself. Red at cd28af8: no such event was handled, and refusalContext did not exist.
+const ENABLED = () => ({ state: 'ENABLED', programme_records_bind: true });
+const KEEP = /^Toolkit waiting session start: the app refused G1 gamma; it waits for a turn the owner's own message opens, and an owner message sent while this turn runs joins it and opens none\. Keep chained background work in this turn short until it starts: no long waits, watchers or sleeps chained after this, so this turn can end\. Never retry it in this turn; the owner owes no go-ahead for it\.$/;
+const failure = (fx, error, { tool = 'mcp__ccd_session__start_session', environment = {}, governed = true, cwd = fx.work } = {}) => waiting.refusalContext(
+  { hook_event_name: 'PostToolUseFailure', tool_name: tool, tool_input: { initiation: 'user_asked', title: 'G1 gamma', prompt: 'Gate: G1\nBuild it.' }, error,
+    cwd, session_id: SESSION, transcript_path: path.join(fx.dir, 'projects', 'chat', `${SESSION}.jsonl`) },
+  { environment, nowMs: NOW, governanceState: governed ? ENABLED : () => ({ state: 'DISABLED' }) });
+
+test('red-first (#1467 row 40, PR 1877 G2 M1): a refused start tells the controller at the refusal to keep chained work short', t => {
+  // A controller chat (it made gate starts) in an automated turn that owes nothing else.
+  const fx = fixture(t, WAITING_ROWS);
+  assert.match(failure(fx, OWN_WORDS), KEEP, 'own-words refusal');
+  assert.match(failure(fx, REMOTE), KEEP, 'Remote Control refusal');
+  assert.match(failure(fx, [{ type: 'text', text: OWN_WORDS }]), KEEP, 'the error as text parts');
+  // Through the start_session hook, as Claude Code runs it.
+  const launch = require('../scripts/toolkit-claude-gate-launch-hook.cjs');
+  let written = '';
+  const input = { hook_event_name: 'PostToolUseFailure', tool_name: 'mcp__ccd_session__start_session', tool_input: { title: 'G1 gamma', prompt: 'x' }, error: OWN_WORDS };
+  assert.equal(launch.main(['--event', 'PostToolUseFailure'], () => JSON.stringify(input), text => { written += text; }), 0);
+  assert.deepEqual(JSON.parse(written), {}, 'no transcript or governed folder: nothing, never a failure');
+});
+
+test('PR 1877 G2 M1: the refusal advice stays out of every other failure and chat', t => {
+  const fx = fixture(t, WAITING_ROWS);
+  assert.equal(failure(fx, 'PreToolUse:mcp__ccd_session__start_session hook error: Toolkit gate launch check: refused.'), '', 'Toolkit\'s own launch check');
+  assert.equal(failure(fx, 'Proposal task_abc is no longer pending.'), '', 'a stale proposal');
+  assert.equal(failure(fx, 'Something else went wrong.'), '', 'an unknown error');
+  assert.equal(failure(fx, OWN_WORDS, { tool: 'mcp__other__start_thing' }), '', 'another tool');
+  assert.equal(failure(fx, OWN_WORDS, { governed: false }), '', 'governance off');
+  assert.equal(failure(fx, OWN_WORDS, { cwd: fx.dir }), '', 'not in a governed repository');
+  assert.equal(failure(fx, OWN_WORDS, { environment: { [LAUNCHER_MARKERS[0]]: '1' } }), '', 'a launched session');
+  assert.equal(failure(fixture(t, [...turnOpens(1, 30, true), ...turnEnd(29)]), OWN_WORDS), '', 'a chat that has not acted as the controller');
+  const gateChat = [row({ type: 'user', message: { role: 'user', content: 'Gate: G2\nRoute: owner-claude REVIEWER opus-5.5/xhigh\nReview it.' } }, 40), ...WAITING_ROWS];
+  assert.equal(failure(fixture(t, gateChat), OWN_WORDS), '', 'a gate session');
+  assert.equal(waiting.refusalContext(null), '', 'no input');
+  assert.equal(waiting.refusalContext({ tool_name: 'mcp__ccd_session__start_session', error: OWN_WORDS, cwd: fx.work, session_id: SESSION, transcript_path: path.join(fx.dir, 'missing.jsonl') }, { governanceState: ENABLED }), '', 'an unreadable transcript');
+});

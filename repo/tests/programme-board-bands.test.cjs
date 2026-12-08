@@ -297,6 +297,29 @@ test('red-first: prerequisiteWaits lists each task waiting only on a close or a 
   assert.deepEqual(state.prerequisiteWaits(parent, new Map([[3, docs.get(3)]]), { now: T0 }), [{ issue: 3, on: [{ kind: 'task', number: 9 }, { kind: 'pr', number: 77 }] }], 'one task\'s entry, as a patch writes it');
 });
 
+// #1467 R2 (row 49): a wait on the task's own pull request (its tracked PR or one it lists) is marked
+// `own`, so the controller's turn end says the task continues in its own lane, never the next free lane.
+// Red on main: no wait said whose pull request it was.
+test('red-first (#1467 R2, row 49): prerequisiteWaits marks a wait on the task\'s own pull request', () => {
+  const tasks = [
+    shape(3, { pr: { number: 77, state: 'OPEN', head: SHA }, blockers: ['pr #77: waits for the owner\'s merge card', 'pr #78: the other task lands first'] }),
+    shape(4, { pr: { number: 80, state: 'MERGED', head: SHA }, prs: [{ number: 79, state: 'OPEN', merge_sha: null }, { number: 80, state: 'MERGED', merge_sha: SHA }], blockers: ['pr #79: lands first'] }),
+    shape(5, { blockers: ['pr #81: another task\'s pull request', 'task #9: first'] }),
+    shape(9),
+  ];
+  const parent = { outcomes: tasks.map(task => task.outcome), attention: [] };
+  const docs = new Map(tasks.map(task => [task.outcome.issue, task.doc]));
+  assert.deepEqual(state.prerequisiteWaits(parent, docs, { now: T0 }), [
+    { issue: 3, on: [{ kind: 'pr', number: 77, own: true }, { kind: 'pr', number: 78 }] },
+    { issue: 4, on: [{ kind: 'pr', number: 79, own: true }] },
+    { issue: 5, on: [{ kind: 'pr', number: 81 }, { kind: 'task', number: 9 }] },
+  ]);
+  // The cache keeps the mark, and refuses a mark that is not `true` on a pull request wait.
+  const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+  assert.deepEqual(cache.waitsOf([{ issue: 3, on: [{ kind: 'pr', number: 77, own: true }, { kind: 'task', number: 9 }] }]), [{ issue: 3, on: [{ kind: 'pr', number: 77, own: true }, { kind: 'task', number: 9 }] }]);
+  for (const bad of [{ kind: 'pr', number: 77, own: false }, { kind: 'pr', number: 77, own: 'yes' }, { kind: 'task', number: 9, own: true }]) assert.equal(cache.waitsOf([{ issue: 3, on: [bad] }]), null, JSON.stringify(bad));
+});
+
 test('a board read that left out a live gate\'s journal throws instead of reading the task idle', () => {
   const task = shape(20, { gate: { role: 'G1', id: 'g1-20-build', state: 'ACTIVE', session: 'open' } });
   assert.throws(() => state.statusCell(task.outcome, task.doc, factsFor(task)), /no journal read for #20 assignment g1-20-build/);
