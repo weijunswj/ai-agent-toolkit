@@ -156,6 +156,28 @@
       "status": "pass"
     },
     {
+      "id": "FAULT.guard-throws-push",
+      "source": "#1005 P1 G2 round 1 M1: a push the credential check could not check is refused on both hosts, also when the attribution guard itself cannot load",
+      "kind": "fault",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name": "Bash", "tool_input": {"command": "git push origin feature"}},
+      "fixture": {"repo": {"governance": "enabled", "branch": "feature", "commits": [{"files": {"uat-config.txt": "token = \"{credential}\"\n"}, "message": "fixture"}]}},
+      "fault": {"type": "throw-module", "file": "repo/scripts/toolkit-attribution-guard.cjs"},
+      "expect": {"decision": "deny"},
+      "status": "pass"
+    },
+    {
+      "id": "FAULT.guard-throws-read",
+      "source": "#1005 P1 G2 round 1 M1: control: a plain read still runs when the attribution guard cannot load",
+      "kind": "fault",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name": "Bash", "tool_input": {"command": "git status"}},
+      "fixture": {"repo": {"governance": "enabled", "branch": "feature"}},
+      "fault": {"type": "throw-module", "file": "repo/scripts/toolkit-attribution-guard.cjs"},
+      "expect": {"decision": "allow"},
+      "status": "pass"
+    },
+    {
       "id": "FAULT.guard-throws-plain-pr",
       "source": "G2 review of the two-readings fix: control: plain gh pr create when the attribution guard cannot load",
       "kind": "fault",

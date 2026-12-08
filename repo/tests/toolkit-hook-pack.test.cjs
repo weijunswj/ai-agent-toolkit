@@ -120,12 +120,18 @@ test('check-issues reads the corpus\'s named issues for a repository and fails o
   assert.match(text, /--repo is owner\/name/);
 });
 
-test('a stall-module row gives each hook the timeout its host gives it, so a hook that times its own check can answer', () => {
-  const stall = row({ kind: 'fault', fault: { type: 'stall-module', file: 'repo/scripts/toolkit-push-check.cjs' } });
-  assert.equal(pack.hookTimeoutMs({ timeout: 60 }, stall), 60000);
-  assert.equal(pack.hookTimeoutMs({ timeout: 10 }, stall), 10000);
-  assert.equal(pack.hookTimeoutMs({}, stall), 60000, 'a hook that names no timeout gets the hosts\' 60 seconds');
-  assert.equal(pack.hookTimeoutMs({ timeout: 60 }, row()), 60000);
+test('a stall-module row gives each hook the timeout its host gives it, so a hook that times its own check can answer', async () => {
+  assert.equal(pack.hookTimeoutMs({ timeout: 60 }), 60000);
+  assert.equal(pack.hookTimeoutMs({}), 60000, 'a hook that names no timeout gets the hosts\' 60 seconds');
+  // The real stall row through the runner, with a process starter that records each hook's timeout
+  // and answers at once: a stall cap put back anywhere in the runner shows as a shorter timeout here.
+  const timeouts = [];
+  const start = ({ args, timeout }) => { timeouts.push([args.join(' '), timeout]); return Promise.resolve({ status: 0, stdout: '', stderr: '' }); };
+  const out = { write() {} };
+  await pack.main(['run', '--rows', 'U4.push-check-stalls.push'], out, { start });
+  const attribution = timeouts.filter(([command]) => /toolkit-(?:claude-attribution|codex-helper)-hook\.cjs/.test(command));
+  assert.equal(attribution.length, 2, `one attribution hook call per host: ${JSON.stringify(timeouts)}`);
+  for (const [command, timeout] of attribution) assert.equal(timeout, 60000, command);
 });
 
 test('the runner applies the known-bad age check with the clock it is given, after the options', async () => {

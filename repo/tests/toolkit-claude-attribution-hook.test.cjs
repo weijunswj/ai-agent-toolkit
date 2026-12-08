@@ -9,7 +9,7 @@ const { spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const HOOK = path.join(ROOT, 'repo', 'scripts', 'toolkit-claude-attribution-hook.cjs');
-const { mayCarryAttribution, CHECK_FAILED_REASON, UNREADABLE_REASON } = require('../scripts/toolkit-claude-attribution-hook.cjs');
+const { mayCarryAttribution, mayPush, CHECK_FAILED_REASON, PUSH_CHECK_FAILED_REASON, UNREADABLE_REASON } = require('../scripts/toolkit-claude-attribution-hook.cjs');
 
 // A copy of the hook beside a guard module that is missing or throws, run as Claude Code runs it.
 function brokenHook(t, guardSource) {
@@ -22,9 +22,10 @@ function brokenHook(t, guardSource) {
 }
 
 const GUARDED = ['git commit -m "Fix"', 'git -C sub commit -F msg.txt', 'gh pr create --title x --body y', 'gh pr edit 5 --body y', 'gh pr merge 5', 'gh --% pr create --title x --body y'];
-const OTHER = ['git status', 'npm test', 'gh pr view 5', 'git log --oneline', 'echo commit'];
+const PUSHES = ['git push origin feature', 'git -C sub push', 'git push --force-with-lease origin feature', 'cd sub && git push', 'git --% push origin feature'];
+const OTHER = ['git status', 'npm test', 'gh pr view 5', 'git log --oneline', 'echo commit', 'echo push'];
 
-test('A23: when the attribution check cannot run, only commit and pull request commands are refused, with a plain reason', t => {
+test('A23: when the attribution check cannot run, only commit, push and pull request commands are refused, with a plain reason', t => {
   for (const [label, source] of [['missing guard', null], ['guard throws on load', 'throw new Error("broken");\n'],
     ['guard throws on call', 'module.exports = { attributionDecision() { throw new Error("broken"); } };\n']]) {
     const run = brokenHook(t, source);
@@ -35,6 +36,13 @@ test('A23: when the attribution check cannot run, only commit and pull request c
       assert.equal(decision.permissionDecision, 'deny');
       assert.equal(decision.permissionDecisionReason, CHECK_FAILED_REASON);
       assert.equal(result.stderr.trim(), CHECK_FAILED_REASON);
+    }
+    // A push the credential check could not check is refused, as on Codex, wherever it runs.
+    for (const command of PUSHES) {
+      const result = run(command);
+      assert.equal(result.status, 2, `${label}: ${command}`);
+      assert.equal(JSON.parse(result.stdout).hookSpecificOutput.permissionDecisionReason, PUSH_CHECK_FAILED_REASON, `${label}: ${command}`);
+      assert.equal(result.stderr.trim(), PUSH_CHECK_FAILED_REASON);
     }
     for (const command of OTHER) {
       const result = run(command);
@@ -67,7 +75,12 @@ test('input that is not JSON is refused in governed work, where it could be a pu
 
 test('A23: the fallback screen is broader than the guard, never narrower', () => {
   for (const command of [...GUARDED, 'git commit', 'git -c x=y commit --amend', 'gh  pr  create']) assert.ok(mayCarryAttribution(command), command);
-  for (const command of OTHER) assert.equal(mayCarryAttribution(command), false, command);
+  for (const command of [...PUSHES, 'git push', 'git -c x=y push', 'git.exe push origin HEAD:main']) assert.ok(mayPush(command), command);
+  for (const command of OTHER) {
+    assert.equal(mayCarryAttribution(command), false, command);
+    assert.equal(mayPush(command), false, command);
+  }
+  assert.match(PUSH_CHECK_FAILED_REASON, /^Toolkit could not check this push or pull request for credentials \(the check could not load\), so it refused it\./);
 });
 
 test('A23: the hook stays registered without onFailure block, so a hook that cannot start never stops other shell commands', () => {
