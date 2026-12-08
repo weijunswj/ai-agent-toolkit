@@ -1,5 +1,13 @@
 # Toolkit Changelog
 
+## 3.258.1
+
+### Fixed
+
+- **A chat the Claude desktop app rewinds keeps its session-start mark:** the app's Rewind moves a chat onto a new Claude Code session ID and runs no session start for it, so the owner's own chat lost its mark and the merge card refused with "no readable session-start mark". The Claude Code hook now reads the app's own record of the chat (`toolkit-claude-desktop-chat.cjs`, default deny) and, only when it proves a Rewind of an earlier session of the same chat, the rewound session takes that session's mark exactly, restrictions and standing task auto-merge included. The carry happens while the app runs the chat (the merge hold's read or the chat's own compaction), never at a resume, and a mark that only lost its start record at a compaction or clear heals. A chat that was never marked keeps the refusal, typed text never creates a mark, and a rewound chat whose earlier session has no readable mark, or whose record cannot be trusted, says which. Codex and cloud sessions are unchanged.
+- **An agent's run in a rewound chat's shell cannot approve merges:** a rewound chat's commands never get Toolkit's host-session variable, so a session started or resumed there (a fresh `claude -p`, or a resume of the rewound session, the earlier one or another chat's) looked like the owner, some of it before this change too. Any session start or resume while the chat's record shows a Rewind is now treated as a launch from that shell and refused with its own plain reason, and so is any later resume of a carried mark. This includes the app reopening a rewound chat after a restart or update: approve in a fresh chat or on GitHub then.
+- **One home for the desktop app's session files and the host-session variable name:** the session-file listing moved from the turn-end owed check into the same Claude-only module, which the owed check and the waiting-launches reader now load, and the variable's name is shared from `toolkit-governed-repo.cjs` (the governance gate keeps a checked copy).
+
 ## 3.258.0
 
 ### Added
