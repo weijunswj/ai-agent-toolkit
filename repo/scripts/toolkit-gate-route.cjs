@@ -51,6 +51,12 @@
 // message (Claude desktop escapes its notes and the cloud host its wake text; whether the cloud host escapes
 // its notes is not yet recorded). If a host is seen sending either, the reader needs a new rule.
 //
+// One gate chat per job (toolkit-gate-chats.cjs): once a declared G0, G1 or G2 passes its route and stamp
+// checks, Claude Code's reading of the call (a published verdict's head, a push's or new pull request's
+// branch, a plan bind or an evidence save under a plan) goes to that policy module with this chat's id: the
+// desktop app's session id where it sets one, else the hook's session id. Its notes (a record it could
+// not read) come back in `notes`.
+//
 // Review format (the round cap, review-cap.cjs): a published verdict also carries `Lows: <n>` and
 // `Mediums: <n>` and one `Finding:` line per finding in its header (the lines up to the first blank
 // one), at any round, so the landing read can tell a fix round from rows. The failure it prevents: a
@@ -287,7 +293,7 @@ function beforeRelay(text, at) {
 // `opening: false` for a launcher's brief (start_session background and prompt): no host context opens it, and
 // the started session reads it after the host's own lines, so a session-context tag at its start is text.
 function parseBrief(text, { opening = true } = {}) {
-  const out = { gate: null, route: null, override: null, assignment: null, agentUat: null, wording: false, relay: false };
+  const out = { gate: null, route: null, override: null, assignment: null, job: null, agentUat: null, wording: false, relay: false };
   if (typeof text !== 'string') return out;
   // The host puts its own relay after the session context it opens the message with, so a spawn relay
   // written inside that context (project instructions, a shared file) is never the opening's relay.
@@ -323,7 +329,7 @@ function parseBrief(text, { opening = true } = {}) {
 // that names a gate (or none) wins over an earlier one that names nothing, so a note above the brief
 // such as "Gate: please check" never hides the brief's own Gate line.
 function briefFields(lines) {
-  const out = { gate: null, route: null, override: null, assignment: null, agentUat: null, wording: false };
+  const out = { gate: null, route: null, override: null, assignment: null, job: null, agentUat: null, wording: false };
   const all = name => lines.map(line => LINE(name).exec(line)).filter(Boolean).map(match => match[1]);
   const first = name => all(name)[0] ?? null;
   const gates = all('Gate').map(gate => {
@@ -340,6 +346,8 @@ function briefFields(lines) {
   out.wording = reviewClass !== null && reviewClass.toLowerCase().replace(/[`*]/g, '').trim() === 'wording-only';
   out.override = first('Route override');
   out.assignment = first('Assignment');
+  // The job this gate chat is for (toolkit-gate-chats.cjs parseJob reads it default-deny).
+  out.job = first('Job');
   // The task an agent UAT start is for (#1430 S4): the first `Agent UAT:` line, read default-deny as
   // `#<n>` with an optional ` at <full head SHA>`; anything else is no task.
   const agentUat = /^#([1-9]\d{0,8})(?: at ([0-9a-f]{40}))?$/.exec(String(first('Agent UAT') ?? '').replace(/`/g, ''));
@@ -417,7 +425,8 @@ function evaluate({ input = {}, environment = process.env, registry, transcript,
   if (marked && gate && marked !== gate) return refuse(marked, `the launcher marked this session ${marked} but its brief says Gate: ${gate}. Launch it again with one role.`);
   gate = marked || gate;
   if (!gate) return { gate: null, stamp: 'Route: UNVERIFIED' };
-  if (brief.override === null && !brief.route && marked && !brief.gate) return { gate, stamp: 'Route: UNVERIFIED' };
+  const job = { job: brief.job, assignment: brief.assignment };
+  if (brief.override === null && !brief.route && marked && !brief.gate) return { gate, stamp: 'Route: UNVERIFIED', brief: job };
   const checked = checkBriefRoute(registry, gate, brief, { settings });
   if (checked.problem) return refuse(gate, checked.problem);
   registry = checked.registry;
@@ -428,7 +437,7 @@ function evaluate({ input = {}, environment = process.env, registry, transcript,
   // on the helper's own route, which the agent hook checked when it started (cheaper than the lead;
   // owner decision on #1466), so it is never held to the gate's pin. The gate could start one only
   // while on its own pin, since an off-pin gate's Agent call is refused.
-  if (typeof input.agent_id === 'string' && input.agent_id) return { gate, helper: true, stamp: null };
+  if (typeof input.agent_id === 'string' && input.agent_id) return { gate, helper: true, stamp: null, brief: job };
   if (!transcript && file) read = { ...read, ...readTranscript(file, { brief: false, served: true }), brief: read.brief };
   const effort = [level, environment.CLAUDE_EFFORT, read.effort].find(value => EFFORTS.includes(value)) || null;
   const model = read.model ? registryModel(read.model) : (typeof input.model === 'string' ? registryModel(input.model) : null);
@@ -436,7 +445,7 @@ function evaluate({ input = {}, environment = process.env, registry, transcript,
   if (wrong.length) return refuse(gate, `this ${gate} runs on ${wrong.join(' and ')}, but its route is ${pin.model}/${pin.effort} (${profile}/${member}). Stop here and ask for a fresh launch with model and effort set explicitly; you may still report this.`);
   const proof = effort && model ? 'host-verified' : 'launcher-attested';
   const stamp = `Route: ${proof} ${pin.model}/${pin.effort} pin=${profile}/${member}${proof === 'launcher-attested' ? ', self-check unavailable' : ''}`;
-  return { gate, stamp, proof, pin: { profile, member, model: pin.model, effort: pin.effort } };
+  return { gate, stamp, proof, pin: { profile, member, model: pin.model, effort: pin.effort }, brief: job };
 }
 
 // ---- Stamps in what a session writes ----
@@ -576,7 +585,7 @@ function stampProblem(input, decision) {
 
 // The governance hook's PreToolUse answer: a refusal reason, or null. A declared gate whose check
 // fails refuses its state-changing tools; anything else that fails lets the call through.
-function preToolUse(input, { environment = process.env, registry } = {}) {
+function preToolUse(input, { environment = process.env, registry, notes = [], gateChats } = {}) {
   const name = String(input && input.tool_name || '');
   if (!STATE_CHANGING.test(name) || REPORT_TOOLS.test(name)) return null;
   let decision;
@@ -585,7 +594,153 @@ function preToolUse(input, { environment = process.env, registry } = {}) {
     return marked ? `Toolkit gate route check: the check failed (${error.message}), so this gate's tools are refused until it works. Run setup toolkit to repair the plugin.` : null;
   }
   if (decision.deny) return decision.deny;
-  try { const problem = stampProblem(input, decision); return problem ? `Toolkit gate route check: ${problem}` : null; } catch { return decision.gate ? 'Toolkit gate route check: this write could not be read for its route stamp, so it is refused. Retry it with the body inline.' : null; }
+  try { const problem = stampProblem(input, decision); if (problem) return `Toolkit gate route check: ${problem}`; } catch { return decision.gate ? 'Toolkit gate route check: this write could not be read for its route stamp, so it is refused. Retry it with the body inline.' : null; }
+  return gateChatProblem(input, decision, { environment, notes, gateChats });
+}
+
+// ---- One gate chat per job: Claude Code's reading for toolkit-gate-chats.cjs ----
+
+// A call that may carry an effect the gate chat check reads; anything else is not read further.
+const CHAT_EFFECT = /\bpush\b|\bpr\s+create\b|programme\.cjs|toolkit-store\.cjs/;
+const HOST_CHAT = /^local_[A-Za-z0-9-]{1,100}$/;
+
+// This chat's id: the desktop app's own session id (the one start_session returns and the messaging
+// tools take), else the hook's session id.
+function chatId(input, environment) {
+  const host = String(environment.CLAUDE_CODE_HOST_SESSION_ID || '');
+  if (HOST_CHAT.test(host)) return host;
+  return typeof (input && input.session_id) === 'string' ? input.session_id : null;
+}
+
+// The value of `--name value` or `--name=value` in a command's words, each one.
+function optionValues(words, name) {
+  const out = [];
+  for (let index = 0; index < words.length; index += 1) {
+    if (words[index] === name && words[index + 1] !== undefined) out.push(words[++index]);
+    else if (words[index].startsWith(`${name}=`)) out.push(words[index].slice(name.length + 1));
+  }
+  return out;
+}
+
+// Comment bodies a shell call sends that publishedTexts does not read: `--body-file -` (or `-F -`),
+// `gh api -F body=@-` and `--input -` from their one literal heredoc, and `--body` or a `body=` field as
+// the shell reads it. { texts, unread }: unread is true when such a body is a variable, a pipe or
+// generated input, which cannot be read before the call runs.
+function shellBodies(input) {
+  const out = { texts: [], unread: false };
+  const tool = (input && input.tool_input) || {};
+  if (!SHELL.test(String(input && input.tool_name || '')) || typeof tool.command !== 'string' || !/\bgh\b/.test(tool.command)) return out;
+  const shellCall = require('./toolkit-shell-call.cjs');
+  const STDIN = /^(?:-|\/dev\/stdin)$/;
+  for (const command of shellCall.closureCommands(input, { host: 'claude' })) {
+    const gh = shellCall.ghCommand(command.words);
+    if (!gh) continue;
+    const api = gh.noun === 'api';
+    if (!api && !(['pr', 'issue'].includes(gh.noun) && gh.verb === 'comment')) continue;
+    if (gh.variable) { out.unread = true; continue; }
+    const stdin = () => { try { return shellCall.stdinText(command); } catch { out.unread = true; return null; } };
+    for (let i = 0; i < gh.rest.length; i += 1) {
+      const flag = (api ? /^(-F|-f|--field|--raw-field|--input)(?:=([\s\S]*))?$/ : /^(--body-file|-F|--body|-b)(?:=([\s\S]*))?$/).exec(gh.rest[i]);
+      if (!flag) continue;
+      const attached = flag[2] !== undefined;
+      const at = gh.start + i + (attached ? 0 : 1);
+      if (!attached) i += 1;
+      if (command.words[at] === undefined) continue;
+      const read = attached ? (command.expanding[at] ? { unresolved: true } : { value: flag[2] }) : shellCall.wordText(command, at);
+      let text = null;
+      if (flag[1] === '--input') {
+        if (read.unresolved) out.unread = true;
+        else if (STDIN.test(read.value)) {
+          const raw = stdin();
+          if (raw !== null) { try { const parsed = JSON.parse(raw); text = parsed && typeof parsed.body === 'string' ? parsed.body : null; } catch { text = raw; } }
+        }
+      } else if (api) {
+        const field = read.unresolved ? String(command.words[at]) : read.value;
+        if (!/^["']?body=/.test(field)) continue;
+        if (read.unresolved) out.unread = true;
+        else if (/^body=@/.test(field)) { if (/^-F$|^--field$/.test(flag[1]) && STDIN.test(field.slice(6))) text = stdin(); }
+        else text = field.slice(5);
+      } else if (flag[1] === '--body-file' || flag[1] === '-F') {
+        if (read.unresolved) out.unread = true;
+        else if (STDIN.test(read.value)) text = stdin();
+      } else if (read.unresolved) out.unread = true;
+      else text = read.value;
+      if (text !== null) out.texts.push(text);
+    }
+  }
+  return out;
+}
+
+// The verdicts a call publishes, read for the gate chat check: { heads, unread }.
+function verdictHeads(input) {
+  const streamed = shellBodies(input);
+  const heads = [];
+  for (const text of [...publishedTexts(input, input && input.cwd).verdict, ...streamed.texts]) {
+    const match = VERDICT_FIRST.exec(String(text));
+    if (match) heads.push(/[0-9a-f]{40}/.exec(match[0])[0]);
+  }
+  return { heads, unread: streamed.unread };
+}
+
+// The neutral effects of one call (toolkit-gate-chats.cjs): published verdict heads (a G2's only),
+// pushes and new pull requests with their branches, and plan binds and evidence saves under a plan.
+// `verdicts` is verdictHeads' result for a G2 chat, else null.
+function chatEffects(input, verdicts) {
+  const effects = [];
+  for (const head of verdicts ? verdicts.heads : []) effects.push({ kind: 'verdict', head });
+  const tool = (input && input.tool_input) || {};
+  if (!SHELL.test(String(input && input.tool_name || '')) || typeof tool.command !== 'string' || !CHAT_EFFECT.test(tool.command)) return effects;
+  const shellCall = require('./toolkit-shell-call.cjs');
+  const call = shellCall.ShellCall.from(input, { shell: true });
+  const shell = shellCall.shellOf(input, 'claude');
+  for (const target of require('./toolkit-attribution-guard.cjs').outgoingTargets(call.text, call.folder, shell)) {
+    if (target.pullRequest) effects.push({ kind: 'pr-create', folder: target.folder, repo: target.repo || '', head: target.sources[0] || '' });
+    else effects.push({ kind: 'push', folder: target.folder, remote: target.remote, destinations: target.destinations, all: target.all });
+  }
+  for (const reading of shellCall.shellReadings(shell)) {
+    for (const { words } of shellCall.shellCommands(call.text, { powershell: reading === 'powershell', uncertainShell: reading === null })) {
+      words.forEach((word, index) => {
+        if (/(?:^|[\\/])programme\.cjs$/.test(word) && words[index + 1] === 'bind') {
+          for (const plan of optionValues(words.slice(index + 2), '--assignment')) effects.push({ kind: 'plan', plan });
+        }
+        if (/(?:^|[\\/])toolkit-store\.cjs$/.test(word) && words[index + 1] === 'save') {
+          for (const file of optionValues(words.slice(index + 2), '--path')) {
+            const under = /^\.?\/?evidence\/([^/\\]+)[/\\]/.exec(file);
+            if (under) effects.push({ kind: 'plan', plan: under[1] });
+          }
+        }
+      });
+    }
+  }
+  return effects;
+}
+
+// Why this declared gate's call is for another job than its chat's (toolkit-gate-chats.cjs), or null.
+// The check fails open with a note in `notes`, except for a G2 comment that may be a second verdict: one
+// whose chat record exists and cannot be read (the policy), one whose body cannot be read, and a
+// verdict when the check cannot run.
+function gateChatProblem(input, decision, { environment = process.env, notes = [], gateChats } = {}) {
+  if (!['G0', 'G1', 'G2'].includes(decision.gate)) return null;
+  try {
+    const verdicts = decision.gate === 'G2' ? verdictHeads(input) : null;
+    if (verdicts && verdicts.unread) return 'Toolkit gate chat check: this review chat posts a comment whose body Toolkit cannot read before it runs (a variable, a pipe or generated input), so it cannot tell whether this is a second verdict, and the call is refused. Post it with a literal --body, a $(cat <<\'EOF\' ...) heredoc, a literal heredoc on standard input or a body file.';
+    const effects = chatEffects(input, verdicts);
+    if (!effects.length) return null;
+    const policy = require('./toolkit-gate-chats.cjs');
+    const id = chatId(input, environment);
+    const brief = decision.brief || {};
+    const chats = gateChats || new policy.GateChats({ directory: require('./toolkit-user-state.cjs').userStateDirectory() });
+    const result = chats.judge({ chat: { id, host: 'claude-code', gate: decision.gate, job: policy.parseJob(brief.job), assignment: brief.assignment }, effects });
+    notes.push(...(result.notes || []));
+    return result.deny || null;
+  } catch (error) {
+    // A possible second verdict refuses, as an unreadable record does (owner decision); the rest passes with a note.
+    let verdict = false;
+    if (decision.gate === 'G2') { try { const read = verdictHeads(input); verdict = read.unread || read.heads.length > 0; } catch { verdict = true; } }
+    if (verdict) return `Toolkit gate chat check: the check could not run (${error.message}), so a verdict that may be this review chat's second is refused. Run setup toolkit to repair the plugin; a fresh G2 chat posts this review.`;
+    notes.push(`Toolkit gate chat check: the check could not run (${error.message}), so this ${decision.gate} call was let through unchecked.`);
+    return null;
+  }
 }
 
 // ---- Train acceptance ----
@@ -634,5 +789,5 @@ function main(argv = process.argv.slice(2), environment = process.env, write = t
   return 0;
 }
 
-module.exports = Object.freeze({ EFFORTS, ROLE_MEMBER, WORDING_EFFORT, checkBriefRoute, declaredGate, evaluate, loadRegistry, main, membersOf, parseBrief, pinFor, preToolUse, readTranscript, registryModel, stampLines, stampStatus, transcriptFor });
+module.exports = Object.freeze({ EFFORTS, ROLE_MEMBER, WORDING_EFFORT, chatEffects, checkBriefRoute, declaredGate, evaluate, loadRegistry, main, membersOf, parseBrief, pinFor, preToolUse, readTranscript, registryModel, stampLines, stampStatus, transcriptFor });
 if (require.main === module) process.exitCode = main();
