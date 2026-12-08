@@ -419,7 +419,8 @@ test('a consume on a task with two open PRs reads the PR its return names by at_
   const sha = prefix => prefix.padEnd(40, '0');
   const TRACKED = 1863, OTHER = 1864;
   const HEAD_TRACKED = sha('36f7309'), HEAD_OTHER = sha('4356f6b'), OLDER_OTHER = sha('1a2b3c4');
-  const fixture = ({ heads = { [TRACKED]: HEAD_TRACKED, [OTHER]: HEAD_OTHER }, others = [OTHER] } = {}) => {
+  // `live` sets a PR's state on GitHub (MERGED or CLOSED); `stored` sets the state the sweep last saw in `prs`.
+  const fixture = ({ heads = { [TRACKED]: HEAD_TRACKED, [OTHER]: HEAD_OTHER }, others = [OTHER], live = {}, stored = {}, tracked = TRACKED } = {}) => {
     const { github, store, binding, parentDoc } = setup();
     const run = args => {
       let output = '';
@@ -427,17 +428,20 @@ test('a consume on a task with two open PRs reads the PR its return names by at_
         repoRoot: __dirname, toolkitVersion: '3.9.1', now: () => '2026-12-08T05:00:00.000Z', stdout: { write: text => { output += text; } } });
       return JSON.parse(output);
     };
-    for (const [number, head] of Object.entries(heads)) github.addPr(Number(number), { head, contexts: [green('validate')], branch: `feature-${number}` });
+    for (const [number, head] of Object.entries(heads)) {
+      const gone = live[number] ? { state: live[number], merged: live[number] === 'MERGED' } : {};
+      github.addPr(Number(number), { head, contexts: [green('validate')], branch: `feature-${number}`, ...gone });
+    }
     // The sweep tracks one PR in `pr` and lists every PR the task has in `prs` (the tracked one too).
     const track = () => store.mutate('child', 423, { writer: controller, parentDoc: parentDoc(), change: doc => {
-      doc.pr = { ...doc.pr, number: TRACKED, state: 'OPEN', head: heads[TRACKED] };
-      doc.prs = [TRACKED, ...others].map(number => ({ number, state: 'OPEN', merge_sha: null }));
+      doc.pr = tracked ? { ...doc.pr, number: tracked, state: 'OPEN', head: heads[tracked] } : { ...doc.pr, number: null, head: null };
+      doc.prs = [...(tracked ? [tracked] : []), ...others].map(number => ({ number, state: stored[number] || 'OPEN', merge_sha: null }));
       return doc;
     } });
     return { github, store, run, track };
   };
-  const g2 = (atHead, { others } = {}) => {
-    const context = fixture({ others });
+  const g2 = (atHead, options = {}) => {
+    const context = fixture(options);
     context.run(['assign', '--issue', '423', '--role', 'G2', '--assignment', 'g2-886-s1-r2']);
     context.track();
     context.run(['return', '--issue', '423', '--record', 'g2-886-s1-r2', '--assignment', 'g2-886-s1-r2', ...(atHead ? ['--at-head', atHead] : [])]);
@@ -530,6 +534,63 @@ test('a consume on a task with two open PRs reads the PR its return names by at_
     const revision = context.store.read('child', 423).doc.revision;
     assert.throws(() => consume(context), error => error.code === 'PR_AMBIGUOUS' && error.message.includes(`#${TRACKED}`) && error.message.includes(`#${OTHER}`));
     unchanged(context, revision);
+  });
+
+  // (#1807) The reviewed PR merged on its PASS (a train acts on the verdict comment) before the consume.
+  for (const [label, stored] of [['the sweep still lists it OPEN', {}], ['the sweep lists it MERGED', { [OTHER]: 'MERGED' }]]) {
+    await t.test(`C9 the reviewed PR merged after its PASS, ${label}: ACCEPT, trail names it`, () => {
+      const context = g2(HEAD_OTHER, { live: { [OTHER]: 'MERGED' }, stored });
+      context.github.addComment(OTHER, { body: verdict('PASS', HEAD_OTHER) });
+      assert.equal(consume(context).outcome, 'WRITTEN');
+      const doc = context.store.read('child', 423).doc;
+      assert.deepEqual([doc.gate.state, doc.review.verdicts], ['RETIRED', [{ reviewer: 'g2-886-s1-r2', head: HEAD_OTHER, verdict: 'PASSED' }]]);
+      assert.equal(doc.private.gate_history.at(-1).pr, OTHER);
+    });
+
+    await t.test(`C9b the reviewed PR merged after a FAIL, ${label}: REVIEW_FAILED naming it`, () => {
+      const context = g2(HEAD_OTHER, { live: { [OTHER]: 'MERGED' }, stored });
+      context.github.addComment(OTHER, { body: verdict('FAIL', HEAD_OTHER) });
+      const revision = context.store.read('child', 423).doc.revision;
+      assert.throws(() => consume(context), error => error.code === 'REVIEW_FAILED' && error.message.includes(`PR #${OTHER}`) && !error.message.includes(`#${TRACKED}`));
+      unchanged(context, revision);
+    });
+  }
+
+  await t.test('C9c a PR closed without merging is not read for the return\'s head', () => {
+    const context = g2(HEAD_OTHER, { live: { [OTHER]: 'CLOSED' }, stored: { [OTHER]: 'CLOSED' } });
+    context.github.addComment(OTHER, { body: verdict('PASS', HEAD_OTHER) });
+    const revision = context.store.read('child', 423).doc.revision;
+    assert.throws(() => consume(context), error => error.code === 'EVIDENCE_MISSING' && error.message.includes(`PR #${TRACKED}`) && !error.message.includes(`#${OTHER}`));
+    unchanged(context, revision);
+  });
+
+  await t.test('C10 no tracked PR, every listed PR merged, a return with no head: EVIDENCE_MISSING, not PR_AMBIGUOUS', () => {
+    const context = g2(null, { tracked: null, others: [TRACKED, OTHER], live: { [TRACKED]: 'MERGED', [OTHER]: 'MERGED' } });
+    const revision = context.store.read('child', 423).doc.revision;
+    assert.throws(() => consume(context), error => error.code === 'EVIDENCE_MISSING' && !/open PR \(\)/.test(error.message));
+    unchanged(context, revision);
+  });
+
+  await t.test('C11 a return recorded while the consume runs is refused, not judged by the stored head', () => {
+    // The tracked PR moved on from the head its stored PASS is at, so only the live head is a fair check.
+    const context = fixture({ heads: { [TRACKED]: HEAD_TRACKED }, others: [] });
+    context.run(['assign', '--issue', '423', '--role', 'G1', '--assignment', 'g1-1807-s1']);
+    context.track();
+    const parentDoc = () => context.store.read('parent', 421).doc;
+    context.store.mutate('child', 423, { writer: controller, parentDoc: parentDoc(), change: doc => state.applyPatch('child', { ...doc, pr: { ...doc.pr, head: OLDER_OTHER } },
+      { review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: OLDER_OTHER, verdict: 'PASSED' }] } }, { writer: controller, parentDoc: parentDoc() }) });
+    // Another controller run records the return between this consume's first read and its write.
+    let reads = 0, recorded = false;
+    context.github.intercept(call => {
+      if (recorded || call.method !== 'GET' || !/issue-423\.json/.test(call.path) || (reads += 1) < 2) return undefined;
+      recorded = true;
+      context.store.mutate('child', 423, { writer: controller, parentDoc: parentDoc(), change: doc => state.recordReturn(doc, { returnId: 'g1-1807-s1-r1', assignment: 'g1-1807-s1', atHead: OLDER_OTHER }) });
+      return undefined;
+    });
+    assert.throws(() => context.run(['return', '--issue', '423', '--consume', 'g1-1807-s1-r1', '--verdict', 'ACCEPT']), { code: 'STATE_CONFLICT' });
+    assert.equal(recorded, true, 'the return was recorded mid-consume');
+    assert.equal(context.store.read('child', 423).doc.gate.state, 'SUBMITTED', 'nothing was written');
+    assert.throws(() => context.run(['return', '--issue', '423', '--consume', 'g1-1807-s1-r1', '--verdict', 'ACCEPT']), { code: 'EVIDENCE_STALE' }, 'consumed again, it is judged by the live head');
   });
 });
 
