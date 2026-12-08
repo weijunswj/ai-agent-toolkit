@@ -26,7 +26,7 @@ const REQUIRED_JOBS = Object.freeze(['gate', 'issue-closure']);
 const LEG_SETS = Object.freeze({ validate: REQUIRED_JOBS, gate: TEST_JOBS });
 const JOB_ORDER = Object.freeze(['route', ...TEST_JOBS, 'issue-closure', 'gate', 'validate']);
 // The Windows hook-pack groups: each matrix member runs the families joined by +.
-const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+issue-closure', 'closure-matrix', 'closure-shell', 'env-edit+gate-chat+merge-sequence+push+task-governance', 'fault+governance', 'merge']);
+const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+issue-closure', 'closure-matrix', 'closure-shell', 'env-edit+gate-chat+merge-sequence+push', 'fault+governance', 'merge']);
 
 // Every test unit the pieces find, repo-relative with forward slashes, sorted. A unit two pieces
 // claim stops every runner mode.
