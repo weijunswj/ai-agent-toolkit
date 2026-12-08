@@ -212,7 +212,7 @@ test('G: a finished task with an open sub-issue is not frozen under its parent; 
 
 // #1808 S6: FREEZE_HELD stores why the page is held as fixed reason kinds (and the open PR numbers),
 // never free text, once every Toolkit that may run here reads them (FREEZE_REASONS_READERS_SINCE);
-// `attention` and the task page say it in words. Red on main 7adbb22: no diagnostics are stored, and
+// `attention` and the handover file say it in words. Red on main 7adbb22: no diagnostics are stored, and
 // `attention` gives only the fixed next action.
 const fs = require('node:fs');
 const os = require('node:os');
@@ -229,15 +229,17 @@ function heldFixture(options = {}) {
   fx.store.write('child', 30, { ...doc, lifecycle: 'RETIRED', completed_at: null, gate: { role: 'G2', state: 'ACTIVE', session_id: null, route: null, returns: [] } }, { sha, previous: doc });
   fx.github.addPr(7, { head: 'a'.repeat(40), body: 'Refs #30' });
   fx.held = () => fx.store.read('parent', 421).doc.attention.find(entry => entry.code === 'FREEZE_HELD' && entry.issue === 30) || null;
-  fx.attention = () => {
+  // The programme command as a controller runs it, plain text or --json: { code, output }.
+  fx.cli = argv => {
     let output = '';
     const tmp = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-held-')); temps.push(dir); return dir; };
     const binding = state.validateBinding({ schema: state.SCHEMA.bindingV2, repository: 'acme/app', governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
       min_toolkit: options.minToolkit === undefined ? readersGate() : options.minToolkit, store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: 'state/acme/app/' }, required_checks: ['validate'] });
-    cli.main(['attention', '--json'], { transport: fx.github, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
+    const code = cli.main(argv, { transport: fx.github, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
       attentionDir: tmp(), environment: {}, localAppData: tmp(), now: () => new Date(fx.github.clock).toISOString(), stdout: { write: text => { output += text; } }, stderr: { write: () => {} } });
-    return JSON.parse(output.split(/\n(?=\{)/).at(-1)).findings.find(entry => entry.code === 'FREEZE_HELD' && entry.issue === 30);
+    return { code, output };
   };
+  fx.attention = () => JSON.parse(fx.cli(['attention', '--json']).output.split(/\n(?=\{)/).at(-1)).findings.find(entry => entry.code === 'FREEZE_HELD' && entry.issue === 30);
   return fx;
 }
 
@@ -255,6 +257,27 @@ test('red-first S6-1: FREEZE_HELD stores its reasons as fixed kinds with the ope
   const listed = fx.attention();
   assert.deepEqual(listed.diagnostics, held.diagnostics);
   assert.match(listed.next_action, /held because open PR #7 still names or tracks it; a gate is still live on it; it is still a sub-issue/);
+});
+
+// G2 round 1 M2: the plain-text attention list and refresh report printed any diagnostics without a
+// cause or reason as body-size data, so a FREEZE_HELD with reasons failed the whole list ("Cannot read
+// properties of undefined (reading 'map')"). Red on f090668: attention prints only that failure and
+// exits 1; refresh throws.
+test('red-first S6-6: plain attention and refresh still list every finding once a FREEZE_HELD holds reasons', () => {
+  const fx = heldFixture();
+  fx.later(25);
+  for (let n = 0; n < 4; n += 1) fx.pass();
+  assert.deepEqual(fx.held()?.diagnostics?.reasons, ['open_prs', 'live_gate', 'under_parent']);
+  const attention = fx.cli(['attention']);
+  assert.equal(attention.code, 0, attention.output);
+  assert.doesNotMatch(attention.output, /Cannot read properties|FAIL/);
+  const line = attention.output.split('\n').find(text => / FREEZE_HELD #30/.test(text));
+  assert.match(line || '', /: held because open PR #7 still names or tracks it; a gate is still live on it; it is still a sub-issue/, attention.output);
+  assert.doesNotMatch(attention.output, /UTF-16 units/, 'reasons are never read as body-size data');
+  const refresh = fx.cli(['refresh']);
+  assert.doesNotMatch(refresh.output, /Cannot read properties/);
+  assert.match(refresh.output, /FREEZE_HELD #30/, refresh.output);
+  assert.doesNotMatch(refresh.output, /UTF-16 units/);
 });
 
 test('S6-2: while the binding\'s min_toolkit is below the release that reads them, no reasons are stored and the document reads as before', () => {
