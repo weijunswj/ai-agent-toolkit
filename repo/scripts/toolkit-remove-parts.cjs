@@ -1,6 +1,6 @@
 'use strict';
 
-// The parts of `remove toolkit` beyond scheduled tasks and global rules: each one lists what Toolkit
+// The parts of `remove toolkit` beyond global rules: each one lists what Toolkit
 // left in one place and removes only that, through the module that owns it.
 //
 // Every part has:

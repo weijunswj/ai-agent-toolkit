@@ -19,9 +19,10 @@ const hooksOf = host => JSON.parse(fs.readFileSync(path.join(ROOT, host === 'cla
 const row = (extra = {}) => ({ id: 'X1', source: 'test', kind: 'benign', hosts: ['claude'], payload: { tool_name: 'Bash', tool_input: { command: 'git status' } }, expect: { decision: 'allow' }, status: 'pass', ...extra });
 const output = (status, stdout = '', stderr = '') => ({ status, stdout, stderr });
 
-test('old task record fixtures need a governance repository and a retired sweep job', () => {
-  assert.deepEqual(pack.rowErrors(row({ fixture: { repo: { governance: 'undecided' }, windows_tasks: ['programme-sweep'] } })), []);
-  for (const fixture of [{ windows_tasks: ['programme-sweep'] }, { repo: { governance: 'undecided' }, windows_tasks: ['task-health'] }, { repo: { governance: 'undecided' }, managed_tasks: true }])
+// The old task record fixture went with the task record module (owner decision of 8 Dec 2026): a row
+// that still asks for it is refused as an unknown fixture key, never run without it.
+test('a row cannot ask for an old task record fixture', () => {
+  for (const fixture of [{ repo: { governance: 'undecided' }, windows_tasks: ['programme-sweep'] }, { repo: { governance: 'undecided' }, managed_tasks: true }])
     assert.ok(pack.rowErrors(row({ fixture })).length, JSON.stringify(fixture));
 });
 

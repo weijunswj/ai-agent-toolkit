@@ -16,7 +16,7 @@ const cli = require('../../skills/github-program-reconciler/scripts/programme.cj
 const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
 const checkpoint = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
 const gate = require('../scripts/toolkit-governance-gate.cjs');
-const tasks = require('../scripts/toolkit-tasks.cjs');
+const { plantOldTaskRecord, oldTaskEntry } = require('./support/old-task-record.cjs');
 const hooks = require('../scripts/toolkit-hook-capability.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 
@@ -430,10 +430,10 @@ test('E3: sessionLine never reads the retired Windows task registry, whatever an
   const programmeDeps = { attentionDir: tmp(), sessionsDir: tmp(), home, mergedBinding: () => ({ repository: 'acme/app' }), startRefresh: () => {}, now: () => now.toISOString() };
   const enabled = { state: 'ENABLED', rule: 'M1', materials_complete: true, programme_records_bind: true, root };
   const evaluate = () => gate.sessionLine(root, { stateReader: () => enabled, programmeDeps });
-  tasks.writeRegistry(home, [{ id: 'app-programme-sweep', name: 'APP - PROGRAMME SWEEP', host: 'windows', folder: 'APP', schedule: 'hourly, 08:00 to 23:59', model: null, effort: null,
-    purpose: 'Sweep.', repository: 'acme/app', created: '2026-10-30T00:00:00.000Z', created_by: 'toolkit-windows-tasks apply', job: 'programme-sweep', definition: '0123456789ab' }]);
+  const record = plantOldTaskRecord(home, [oldTaskEntry({ id: 'app-programme-sweep', name: 'APP - PROGRAMME SWEEP', folder: 'APP', schedule: 'hourly, 08:00 to 23:59',
+    purpose: 'Sweep.', repository: 'acme/app', definition: '0123456789ab' })]);
   const at = new Date(now.getTime() - 50 * 60000).toISOString();
-  const lastRun = path.join(tasks.userStateDir(home), 'tasks', 'app-programme-sweep', 'last-run.json');
+  const lastRun = path.join(path.dirname(record), 'tasks', 'app-programme-sweep', 'last-run.json');
   fs.mkdirSync(path.dirname(lastRun), { recursive: true });
   for (const status of ['skipped', 'held', 'failed']) {
     fs.writeFileSync(lastRun, JSON.stringify({ started: at, finished: at, exit: status === 'failed' ? 1 : 0, status, reason: 'offline', skipped_streak: 3, summary: [] }));

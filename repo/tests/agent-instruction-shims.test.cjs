@@ -341,7 +341,7 @@ test('no standing approval covers a Windows task command on any approval surface
   assert.doesNotMatch(readText('repo/contracts/claude-projects/web-controller-projects/SKILL.md'), /Toolkit task standing approval/);
   for (const file of ['repo/docs/agent-playbooks/safety-gates.md', `skills/toolkit-playbooks/safety-gates.md`]) {
     const safety = readText(file);
-    assert.match(safety, /No standing approval covers a Windows task command\. Removing Toolkit's old tasks goes through `remove toolkit`, whose plan the owner confirms\./, file);
+    assert.match(safety, /No standing approval covers a Windows task command\. Toolkit touches no Task Scheduler entry: old Toolkit tasks are deleted by hand in Task Scheduler\./, file);
     // Only Toolkit's own machinery tasks left computers; an owner-approved controller task there is not flagged for removal.
     assert.match(safety, /starts its own machinery tasks on a computer: [^\n]*A scheduled task the owner approved for a controller is not one of them\./, file);
     assert.match(safety, /the deciding chat immediately reads the decision fresh from origin's default branch/, file);
