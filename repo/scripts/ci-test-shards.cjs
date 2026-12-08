@@ -584,6 +584,10 @@ function gateJobText(commands) {
     ...GATE_HEADER,
     ...CHECKOUT_STEP,
     '',
+    '      # The readers-first check in validate-toolkit.cjs reads code with the acorn dev dependency.',
+    '      - name: Install dependencies',
+    '        run: npm ci --ignore-scripts',
+    '',
     '      - name: Find the test legs',
     '        id: legs',
     '        env:',
@@ -820,7 +824,7 @@ function workflowErrors(source, manifest) {
     const lines = gate.split('\n');
     if (lines.slice(0, GATE_HEADER.length).join('\n') !== GATE_HEADER.join('\n')) errors.push(`the gate job must start with needs: [route, ${TEST_JOBS.join(', ')}], if: \${{ !cancelled() }}, runs-on: ubuntu-latest, timeout-minutes: 15, read-only permissions and its three outputs`);
     const names = lines.filter((line) => /^ {6}- name: /.test(line)).map((line) => line.replace(/^ {6}- name: /, ''));
-    if (names.join('|') !== `Checkout|Set up Node|Find the test legs|Download test summaries|Set up Python|${GATE_STEP}`) errors.push(`the gate job steps must be Checkout, Set up Node, Find the test legs, Download test summaries, Set up Python, ${GATE_STEP}`);
+    if (names.join('|') !== `Checkout|Set up Node|Install dependencies|Find the test legs|Download test summaries|Set up Python|${GATE_STEP}`) errors.push(`the gate job steps must be Checkout, Set up Node, Install dependencies, Find the test legs, Download test summaries, Set up Python, ${GATE_STEP}`);
     if (lines.filter((line) => /^ {8}if:/.test(line)).length) errors.push('no step in the gate job may have a condition');
     if (lines[lines.length - 1].trim() !== GATE_VERIFY_COMMAND) errors.push(`the ${GATE_STEP} step must end with ${GATE_VERIFY_COMMAND}`);
   }

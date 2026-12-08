@@ -430,12 +430,34 @@ test('validate fails a pull request that adds what older copies cannot read with
       ['a regular expression after a prefix ++', 'const n = ++/`/.lastIndex;'],
       ['a regular expression after a prefix --', 'const n = --/`/.lastIndex;'],
       ['a regular expression after a sign and a prefix ++', 'const n = 1-++/`/.lastIndex;'],
+      ['a regular expression after yield and a prefix ++', 'function* exampleSteps() { yield ++/`/.lastIndex; }'],
+      ['a regular expression after of and a prefix ++', 'for (const part of ++/`/.lastIndex);'],
     ].map(([what, above]) => [`a local list changed through Object.assign below ${what}`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
       () => {
         edit(STATE, 'function validateSweepHistory(doc) {', `${above}\n\nfunction validateSweepHistory(doc) {`);
         edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
           "const keys = ['schema', 'repository', 'started_at', 'passes'];\n    Object.assign(keys, { 4: 'example_assigned' });\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');");
       }]),
+    // A variable named `of`, `await` (CommonJS) or `yield` (sloppy code) before a division, with or
+    // without a postfix ++, is a division: a change later on its line is still read.
+    ...[
+      ['of before a division', 'let of = 4; const exampleHalf = of / 2;'],
+      ['of and a postfix ++ before a division', 'let of = 4; const exampleHalf = of++ / 2;'],
+      ['await and a postfix ++ before a division', 'let await = 4; const exampleHalf = await++ / 2;'],
+      ['yield and a postfix ++ before a division, in sloppy code', 'let yield = 4; const exampleHalf = yield++ / 2;', 'sloppy'],
+    ].map(([what, before, mode]) => [`a local list changed through Object.assign after ${what} on the same line`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      () => {
+        if (mode === 'sloppy') edit(STATE, "'use strict';\n", '');
+        edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+          `const keys = ['schema', 'repository', 'started_at', 'passes'];\n    ${before} Object.assign(keys, { 4: 'example_assigned' });\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');`);
+      }]),
+    // A destructuring set over several lines, and an element set as a for...of target.
+    ...[
+      ['a destructuring index set over two lines', "[\n      keys[3]] = ['example_destructured'];"],
+      ['an index set as a for...of target', "for (keys[3] of ['example_looped']);"],
+    ].map(([what, line]) => [`a local list changed by ${what} before its spread`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+        `const keys = ['schema', 'repository', 'started_at', 'passes'];\n    ${line}\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');`)]),
     // A destructuring index set anywhere on a line, not only at its start.
     ...[
       ['after a leading semicolon', ";[keys[3]] = ['example_destructured'];"],
@@ -457,12 +479,17 @@ test('validate fails a pull request that adds what older copies cannot read with
       () => edit(FREEZE, /const FROZEN_READERS_SINCE = '[^']+';/.exec(read(FREEZE))[0], 'const GATES = {\n  /* note\n  */ FROZEN_READERS_SINCE: NEXT_RELEASE,\n};')],
     ['a readers gate as a getter', /programme-freeze\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
       () => edit(FREEZE, /const FROZEN_READERS_SINCE = '[^']+';/.exec(read(FREEZE))[0], 'const GATES = { get FROZEN_READERS_SINCE() { return NEXT_RELEASE; } };')],
+    // Code the parser cannot read is a problem naming the file, line and column, never a skip.
     ...[
-      ['a comment', '/* open'],
-      ['a template', 'const open = `text'],
-      ['quoted text continued with a backslash', "const open = 'text\\"],
-    ].map(([what, tail]) => [`the state module ending inside ${what}`, /programme-state\.cjs ends inside a comment, quoted text or template/,
+      ['a comment', '/* open', 'Unterminated comment'],
+      ['a template', 'const open = `text', 'Unterminated template'],
+      ['quoted text continued with a backslash', "const open = 'text\\", 'Unterminated string constant'],
+      ['a syntax error', 'const broken = ;', 'Unexpected token'],
+    ].map(([what, tail, message]) => [`the state module ending inside ${what}`,
+      new RegExp(String.raw`programme-state\.cjs is not JavaScript the readers-first check can read \(line \d+, column \d+: ${message}\)`),
       () => write(STATE, `${read(STATE)}\n${tail}`)]),
+    ['a readers gate in a script the parser cannot read', /programme-readers\.cjs is not JavaScript the readers-first check can read \(line \d+, column \d+: Unexpected token\)/,
+      () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], "const NEW_READERS_SINCE = '3.1.0'; const broken = ;")],
     ['a readers gate in another form', /programme-readers\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
       () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], 'const NEW_READERS_SINCE = "3.1.0";')],
     ['a readers gate inside a function, in a nested folder', /scripts\/nested\/deep\.cjs line 2 declares or sets a readers gate the readers-first check cannot read/,
@@ -478,6 +505,12 @@ test('validate fails a pull request that adds what older copies cannot read with
     write(FRAGMENT, notes);
     assert.match(readers.readersFirstProblems({ workspace: root, base }).join('\n'), why, id);
   }
+
+  // A script that holds no readers gate is never read as code, so one the parser cannot read is fine.
+  restore();
+  write('skills/github-program-reconciler/scripts/nested/unparsed.cjs', "'use strict';\n\nconst broken = ;\n");
+  write(FRAGMENT, notes);
+  assert.deepEqual(readers.readersFirstProblems({ workspace: root, base }), [], 'a script without a readers gate that the parser cannot read');
 
   // A name counts only in backticks: the plain word, or a longer name holding it, never names it.
   for (const plain of ['it adds EXAMPLE_READER_CODE, which older copies refuse.', 'it adds `EXAMPLE_READER_CODE_TWO`, which older copies refuse.']) {
@@ -604,6 +637,77 @@ test('validate fails a pull request that adds what older copies cannot read with
   run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'a replaced repository');
   assert.deepEqual(readers.readersFirstProblems({ workspace: root, base: older }),
     [`the readers-first check cannot read the base ${older}, as this checkout does not hold it; fetch full history`], 'a replaced repository');
+});
+
+// Setup, the bridge and the bump load this module on installed computers, which have no node_modules:
+// only the CI check against a base needs the parser, and there a missing parser is a problem naming
+// the fix, never a skip.
+test('without its parser installed, the module loads and only the check against a base asks for it', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-readers-first-noparser-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const copied = path.join(root, 'repo', 'scripts');
+  fs.mkdirSync(copied, { recursive: true });
+  for (const file of ['toolkit-readers-first.cjs', 'toolkit-version-at-merge.cjs', 'toolkit-version.cjs']) fs.copyFileSync(path.join(scripts, file), path.join(copied, file));
+  // toolkit-version.cjs reads the version file when it loads, as on an installed computer.
+  fs.mkdirSync(path.dirname(path.join(root, ...VERSION_REL_PATH.split('/'))), { recursive: true });
+  fs.copyFileSync(path.join(repoRoot, ...VERSION_REL_PATH.split('/')), path.join(root, ...VERSION_REL_PATH.split('/')));
+  const probe = path.join(root, 'probe.cjs');
+  fs.writeFileSync(probe, [
+    "'use strict';",
+    'let resolved = null;',
+    "try { resolved = require.resolve('acorn', { paths: [__dirname + '/repo/scripts'] }); } catch { resolved = null; }",
+    "const readers = require('./repo/scripts/toolkit-readers-first.cjs');",
+    "const changelog = '## 2.0.0\\n\\n### Older copies must update\\n\\n- **x:** `X`\\n\\n## 1.0.0\\n';",
+    'process.stdout.write(JSON.stringify({',
+    '  resolved,',
+    "  release: readers.readersFirstRelease(changelog),",
+    "  needed: readers.neededRelease('2.1.0', { changelogText: changelog }),",
+    '  local: readers.readersFirstProblems({ workspace: __dirname }),',
+    "  based: readers.readersFirstProblems({ workspace: __dirname, base: 'HEAD' }),",
+    '}));',
+  ].join('\n'));
+  const env = { ...process.env, NODE_PATH: '' };
+  const result = spawnSync(process.execPath, [probe], { cwd: root, env, encoding: 'utf8', windowsHide: true });
+  assert.equal(result.status, 0, result.stderr);
+  const out = JSON.parse(result.stdout);
+  assert.equal(out.resolved, null, 'the copy cannot reach an installed acorn, so the case is real');
+  assert.equal(out.release, '2.0.0');
+  assert.equal(out.needed, '2.0.0');
+  assert.deepEqual(out.local, [], 'a local run without a base reads no code');
+  assert.equal(out.based.length, 1, out.based.join(' | '));
+  assert.match(out.based[0], /^the readers-first check needs its JavaScript parser, the acorn dev dependency, which cannot be loaded here \(MODULE_NOT_FOUND\); run npm ci$/);
+});
+
+// The parser is the vetted release only (evidence store: evidence/vet-acorn/REPORT.md): an exact pin
+// with the vetted integrity, and Dependabot never raises an acorn pull request, so none can
+// auto-merge; a later version lands by hand after its own vet. Moving the pin means a new vet and
+// this test's values with it.
+test('acorn is pinned to its vetted release and Dependabot never moves it', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+  assert.equal(manifest.devDependencies.acorn, '8.19.0', 'an exact version, never a range');
+  assert.equal(manifest.dependencies?.acorn, undefined, 'a dev dependency only');
+  const locked = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package-lock.json'), 'utf8')).packages['node_modules/acorn'];
+  assert.equal(locked.version, '8.19.0');
+  assert.equal(locked.dev, true);
+  assert.equal(locked.resolved, 'https://registry.npmjs.org/acorn/-/acorn-8.19.0.tgz');
+  assert.equal(locked.integrity, 'sha512-oJlA3XiRm7Cyk6qFD2Jn8ak9B7jSy0qy00ADO3+8dpT0LSjFihQYv4C02LFCSYJV3Q37xYwwRy5m+IpIiUzqWw==');
+  // The npm entry of .github/dependabot.yml ignores acorn for every version: a plain dependency-name
+  // ignore stops version and security pull requests alike, while one limited by update-types or
+  // versions would still let some through.
+  const config = fs.readFileSync(path.join(repoRoot, '.github', 'dependabot.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const npm = config.split(/\n(?= {2}- package-ecosystem:)/).find(block => /^ {2}- package-ecosystem: "npm"$/m.test(block));
+  assert.ok(npm, 'the npm entry');
+  const lines = npm.split('\n').filter(line => line.trim() && !line.trim().startsWith('#'));
+  const ignoreAt = lines.findIndex(line => line === '    ignore:');
+  assert.notEqual(ignoreAt, -1, 'the npm entry has an ignore list');
+  const ignored = [];
+  for (const line of lines.slice(ignoreAt + 1)) {
+    if (!/^ {6}/.test(line)) break;
+    ignored.push(line);
+  }
+  const at = ignored.findIndex(line => /^ {6}- dependency-name: "acorn"$/.test(line));
+  assert.notEqual(at, -1, `acorn is ignored: ${ignored.join(' | ')}`);
+  assert.ok(!/^ {8}\S/.test(ignored[at + 1] || ''), 'with no update-types or versions limit');
 });
 
 test('this repository passes its own readers-first check', () => {
