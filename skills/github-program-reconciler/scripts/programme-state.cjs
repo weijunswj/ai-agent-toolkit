@@ -26,6 +26,9 @@ const { DEFAULT_THRESHOLD, INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER, MAX_I
 const { OTHER_COMMENTS } = require('./decision-tags.cjs');
 const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs');
 const SAFE_LIMIT = 55000;
+// The hold on a programme page that only the cloud sweep may archive (Reconciler.archiveReadOnly), when
+// the rows waiting for it would take the page to the size limit.
+const ARCHIVE_WAITS_DETAIL = 'no step needed: the rows waiting to be archived would take the programme page to the size limit, so archive moves wait for the next sweep run, which draws this page';
 
 // Graph archive formatting is needed only by page operations, never by hook binding reads.
 function pageLayout() {
@@ -7888,10 +7891,13 @@ class Reconciler {
 
   // `frozenReadersSince` is the first release that reads frozen pages (programme-freeze.cjs
   // FROZEN_READERS_SINCE): pages are frozen only once the binding's min_toolkit is at or above it.
-  constructor({ store, reader, mutator, binding, writer = null, toolkitVersion = null, threshold = DEFAULT_THRESHOLD, now = null, refreshFacts = false, pass = null, readCache = null, frozenReadersSince = undefined, releaseUpdates = RELEASE_UPDATES, pageWriter = 'refresh' }) {
+  constructor({ store, reader, mutator, binding, writer = null, toolkitVersion = null, threshold = DEFAULT_THRESHOLD, now = null, refreshFacts = false, pass = null, readCache = null, frozenReadersSince = undefined, releaseUpdates = RELEASE_UPDATES, pageWriter = 'refresh', cloud = false }) {
     // Which page writer this pass is (pageWriteDecision): the computer's refresh, the cloud sweep or the nightly audit.
     if (!['refresh', 'sweep', 'audit'].includes(pageWriter)) throw new ProgrammeError('USAGE', `A pass is the refresh, sweep or audit page writer, not ${pageWriter}.`);
     this.pageWriter = pageWriter;
+    // Whether this pass is the cloud sweep, set by its caller from the run's environment and never
+    // guessed from the signed-in login (archiveReadOnly).
+    this.cloud = cloud === true;
     // The release data updates this copy runs (runReleaseUpdates).
     this.releaseUpdates = releaseUpdates;
     this.frozenReadersSince = frozenReadersSince === undefined ? freezer().FROZEN_READERS_SINCE : frozenReadersSince;
@@ -9670,6 +9676,17 @@ class Reconciler {
     if (scan.kind === 'area' && (page?.parent?.page_archive || []).some(entry => entry.kind === 'note' && entry.state === 'withdrawn' && entry.comment_id
       && scan.parts.some(part => part.key === entry.key) && !(comments || []).some(comment => comment.id === entry.comment_id && archiveTools().digest(comment.body) === entry.digest))) scan = { kind: 'unsafe', reason: 'comment_not_exact' };
     const noteKeys = scan.kind === 'area' ? scan.parts.map(part => part.key) : [];
+    // A run that leaves the bot's archive alone (archiveReadOnly) draws the page from the verified
+    // parts and moves no notes. Only when the rows it leaves on the page would fill it, and a full
+    // pass would fit, is the page held for the next sweep run (`archiveWaits`), not called too large.
+    if (page?.readOnlyArchive) {
+      const kept = this.projectParentLayout(number, source, stateBody, comments, version, navBody, currentBody, topic, postBudget, page, null);
+      const unsafe = scan.kind === 'unsafe' ? { noteUnsafe: scan.reason } : {};
+      if (kept.body.length < this.threshold) return { ...kept, noteKeys, ...unsafe };
+      const full = this.projectParentPage(number, source, stateBody, comments, version, navBody, currentBody, topic, postBudget, { ...page, readOnlyArchive: false, keepNotes: true });
+      if (full.refused || full.body.length >= this.threshold) return { ...full, archive: [], noteKeys, ...unsafe };
+      return { ...kept, noteKeys, archiveWaits: true, ...unsafe };
+    }
     // A pass that stopped for time finishes its redraw but moves no notes: they wait for a full pass.
     if (scan.kind === 'area' && !page?.keepNotes) {
       const cut = this.projectParentLayout(number, source, stateBody, comments, version, navBody, currentBody, topic, postBudget, page, scan);
@@ -9681,6 +9698,8 @@ class Reconciler {
 
   projectParentLayout(number, fullSource, stateBody, comments, version, navBody, currentBody, topic, postBudget, page, notes) {
     const archive = page?.parent?.page_archive || [];
+    // A single-issue pass and a run that leaves the bot's archive alone use only verified parts.
+    const registeredOnly = Boolean(page?.only || page?.readOnlyArchive);
     const source = notes ? fullSource.slice(0, notes.start) + fullSource.slice(notes.end) : fullSource;
     const date = sgtDate(this.now());
     const noteParts = (notes?.parts || []).map(part => ({ ...part, title: archive.find(entry => entry.key === part.key)?.title
@@ -9735,7 +9754,7 @@ class Reconciler {
     };
     // A full pass always moves every RETIRED row and all but the latest COMPLETED rows (the graph
     // lists completions oldest first), when that fits this pass; size then moves more as before.
-    if (!page?.only) {
+    if (!registeredOnly) {
       const completed = candidates.filter(row => row.group === 'COMPLETED');
       moved.push(...candidates.filter(row => row.group === 'RETIRED'), ...completed.slice(0, Math.max(0, completed.length - GRAPH_COMPLETED_SHOWN)));
       if (moved.length && !build().budgetFits) moved.length = 0;
@@ -9745,8 +9764,9 @@ class Reconciler {
     const rememberFeasible = () => {
       if (projected.budgetFits && (!feasible || projected.body.length < feasible.body.length)) feasible = projected;
     };
-    // Single-issue passes may only use archives already recorded and verified by a full pass.
-    if (page?.only) {
+    // Single-issue passes, and runs that leave the bot's archive alone, may only use archives already
+    // recorded and verified by a full pass.
+    if (registeredOnly) {
       for (const row of candidates) {
         const registered = archive.filter(entry => entry.kind === 'graph' && entry.group === row.group && entry.state === 'moved');
         if (registered.some(entry => comments.some(comment => comment.id === entry.comment_id && comment.user?.login === entry.login && archiveTools().digest(comment.body) === entry.digest && comment.body.split('\n').includes(row.text)))) moved.push(row);
@@ -9972,11 +9992,13 @@ class Reconciler {
       if (indexFault) findings.push(indexFault);
       let projected;
       const topicBudget = Math.max(0, MAX_TOPIC_COMMENTS_PER_PASS - effects.filter(effect => effect.kind === 'post_index_comment' && !effect.target.directory).reduce((count, effect) => count + effect.target.parts.length, 0));
-      try { projected = this.projectBody(number, issue.body, body, comments, version, navBody, currentBody, topic, number === parent.parent_issue ? MAX_TOPIC_COMMENTS_PER_PASS : topicBudget, { parent, only, traceTopicBudget: topicBudget, relay: relay.relay }); }
+      const readOnlyArchive = number === parent.parent_issue && !only && this.archiveReadOnly(parent, comments);
+      try { projected = this.projectBody(number, issue.body, body, comments, version, navBody, currentBody, topic, number === parent.parent_issue ? MAX_TOPIC_COMMENTS_PER_PASS : topicBudget, { parent, only, readOnlyArchive, traceTopicBudget: topicBudget, relay: relay.relay }); }
       catch (error) {
         if (!error.code) throw error;
         holds.push({ code: error.code, target: `#${number}`, detail: error.message, scope: 'body', ...(error.diagnostics ? { diagnostics: error.diagnostics } : {}) }); continue;
       }
+      if (projected.archiveWaits) { holds.push({ code: 'ARCHIVE_WAITS', target: `#${number}`, detail: ARCHIVE_WAITS_DETAIL, scope: 'body' }); continue; }
       // The parent's graph always shows fewer rows than the state holds (older completed and retired
       // rows sit in archive comments), so its block is current when it matches the projected block.
       if (number === parent.parent_issue && block && !current && !block.tampered
@@ -10024,6 +10046,22 @@ class Reconciler {
   copySaved(issue, digest) {
     try { return this.store.readPageCopy(issue, digest) !== null; }
     catch (error) { if (!error.code || STOPS_PASS.has(error.code)) throw error; return false; }
+  }
+
+  // One archive writer: where the governance App's sweep archives the parent page, only that sweep
+  // posts or edits archive comments, so a run by another account never posts a fresh copy of a part.
+  // A run that is not the cloud sweep draws such a page read-only from the parts already registered
+  // and verified (as a single-issue pass does): rows and marked notes that would move stay on the page
+  // until the next sweep run. A page is the bot's when a registered part, or any archive comment on
+  // it, was written by an App (a `[bot]` login, which no person's account can have); an archive part
+  // detached for a damaged bot comment therefore still waits for the bot. A repository with no sweep
+  // App has no bot-written part and keeps archiving from any run.
+  archiveReadOnly(parent, comments) {
+    if (this.cloud) return false;
+    const { isArchiveComment } = require('./decision-tags.cjs');
+    const bot = login => typeof login === 'string' && login.endsWith('[bot]');
+    return (parent?.page_archive || []).some(entry => bot(entry.login))
+      || (comments || []).some(comment => bot(comment.user?.login) && isArchiveComment(comment.body));
   }
 
   archiveTrust(entry) {
@@ -10986,6 +11024,11 @@ class Reconciler {
     let parentAgain = null;
     const parentPage = (effect, body, version, currentBody, redraw, again = false) => {
       let login = null;
+      // Whether this run leaves the bot's archive alone (archiveReadOnly), settled on the first read of
+      // the page so a part detached during this pass does not change it. Such a run posts and edits no
+      // archive comment and moves no notes; it may still detach a damaged part from the registry.
+      let readOnly = null;
+      const archiveWrites = () => !plan.issueScoped && !readOnly;
       const trust = entry => {
         if (!entry.comment_id || archiveUntrusted(entry, entry.comment_id)) return null;
         const result = this.archiveTrust(entry);
@@ -11009,7 +11052,9 @@ class Reconciler {
         const newest = newestBlockVersion(before.body);
         if (newest && versionNewer(newest, version)) throw new ProgrammeError('BLOCK_NEWER_TOOLKIT', 'Update Toolkit before redrawing this newer page.');
         const comments = this.discussion(parentNumber, before, this.readCache);
-        const next = this.projectBody(parentNumber, before.body, body, comments, version, null, currentBody, null, postsLeft(parentNumber), { parent: parentDoc, only: plan.issueScoped, keepNotes: Boolean(this.pass.stopped) });
+        if (readOnly === null) readOnly = !plan.issueScoped && this.archiveReadOnly(parentDoc, comments);
+        const next = this.projectBody(parentNumber, before.body, body, comments, version, null, currentBody, null, postsLeft(parentNumber), { parent: parentDoc, only: plan.issueScoped, readOnlyArchive: readOnly, keepNotes: Boolean(this.pass.stopped) });
+        if (next.archiveWaits) throw new ProgrammeError('ARCHIVE_WAITS', ARCHIVE_WAITS_DETAIL);
         if (next.refused || next.body.length >= this.threshold) {
           const error = new ProgrammeError('BODY_TOO_LARGE', 'The programme page cannot fit below the hard body limit; no archive comments were changed.');
           error.diagnostics = bodySizeDiagnostics(next.body, this.threshold); throw error;
@@ -11065,14 +11110,14 @@ class Reconciler {
       if (registryChanged) snapshot = preview();
       // A posted part whose marked text changed before the cut is set aside: never linked, never
       // edited, never reused for other text. The same text coming back finds it again by key.
-      if (!plan.issueScoped && parentDoc.page_archive?.some(entry => entry.kind === 'note' && entry.state === 'pending' && entry.comment_id && !snapshot.next.noteKeys.includes(entry.key))) {
+      if (archiveWrites() && parentDoc.page_archive?.some(entry => entry.kind === 'note' && entry.state === 'pending' && entry.comment_id && !snapshot.next.noteKeys.includes(entry.key))) {
         const current = snapshot.next.noteKeys;
         mutateDoc('parent', parentNumber, { change: doc => {
           for (const entry of doc.page_archive) if (entry.kind === 'note' && entry.state === 'pending' && entry.comment_id && !current.includes(entry.key)) entry.state = 'withdrawn';
           return doc;
         } });
       }
-      if (!plan.issueScoped) {
+      if (archiveWrites()) {
         // Comment links can alter the shortest prefix. Re-plan after verified publication, bounded
         // by the shared notification budget; never hide an unverified row.
         for (let round = 0; round < 8; round++) {
@@ -11177,7 +11222,7 @@ class Reconciler {
       if (traceOverflow.length) snapshot = preview();
       const { before, next } = snapshot;
       if (next.overflow.length) throw new ProgrammeError('EFFECT_UNKNOWN', 'The comment trace changed while archiving; retry the refresh.');
-      if (!plan.issueScoped) for (const part of next.archive) {
+      if (archiveWrites()) for (const part of next.archive) {
         const entry = parentDoc.page_archive?.find(entry => entry.key === part.key);
         if (!entry || !trust(entry) || entry.digest !== archiveTools().digest(part.body)) throw new ProgrammeError('EFFECT_UNKNOWN', 'An archive is not verified; the body was kept.');
       }
@@ -11189,7 +11234,7 @@ class Reconciler {
         verifiedBodies.add(parentNumber);
         // A note comment posted earlier in this pass for text the owner then changed is set aside here.
         const stale = entry => entry.kind === 'note' && entry.state === 'pending' && entry.comment_id && !next.noteKeys.includes(entry.key);
-        if (!plan.issueScoped && parentDoc.page_archive?.some(entry => stale(entry) || entry.state !== 'moved' && next.archive.some(part => part.key === entry.key))) {
+        if (archiveWrites() && parentDoc.page_archive?.some(entry => stale(entry) || entry.state !== 'moved' && next.archive.some(part => part.key === entry.key))) {
           mutateDoc('parent', parentNumber, { change: doc => {
             for (const entry of doc.page_archive) {
               if (stale(entry)) entry.state = 'withdrawn';
