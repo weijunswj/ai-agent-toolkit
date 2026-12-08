@@ -357,6 +357,27 @@ test('a turn-on carries no shard list, no ci_shards and no shard workflow, and a
   }
 });
 
+// A version 1 programme file is read without the keys it does not know, but the turn-on writes version
+// 2, which refuses them: the setup names the key to fix instead of a generic not-ready line.
+test('a turn-on from a v1 programme file with a key version 2 does not know names that key and publishes nothing', async t => {
+  const v1 = { schema: 'toolkit.programme-binding.v1', repository: SLUG, parent_issue: 1, record_prefix: 'INT-FX-', writer_prefix: 'INT-FX-W',
+    store: { kind: 'github', repository: STORE, branch: 'main', path: 'state/' }, required_checks: ['validate'] };
+  const turnOn = async binding => {
+    const ctx = fixture(t);
+    fs.writeFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), `${JSON.stringify(binding, null, 2)}\n`);
+    return run(ctx, ['setup'], fakeGitHub(), { interactive: true, answers: ['1A', '3A'] });
+  };
+  const plain = await turnOn(v1);
+  assert.equal(plain.code, 0, plain.err + plain.out);
+  assert.equal(plain.published.length, 1, 'the same file without the key turns on');
+  assert.equal(plain.published[0].binding.schema, 'toolkit.programme-binding.v2');
+  const refused = await turnOn({ ...v1, schedule_folder: 'TOOLKIT' });
+  assert.equal(refused.code, 2);
+  assert.equal(refused.published.length, 0);
+  assert.match(refused.out, /The turn-on pull request is not ready: the programme file would not be valid \(schedule_folder is not a version 2 binding key\)\. Fix \.github\/toolkit-programme\.json/);
+  assert.doesNotMatch(refused.out + refused.err, /needs the programme file and the plain-text check/);
+});
+
 test('the setup reads the open governance pull requests again: one closed outside Toolkit no longer holds the turn-on, and an open one is named', async t => {
   const ctx = fixture(t);
   const first = await run(ctx, ['setup'], fakeGitHub(), { interactive: true, answers: ['1A', '2A', '3A'] });

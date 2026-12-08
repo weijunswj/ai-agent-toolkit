@@ -40,11 +40,27 @@ test('the guard answers were recorded from the bound main', () => {
   assert.equal(before.bindings.length, BINDINGS.length);
 });
 
-test('every binding keeps main\'s answer, except a v2 binding whose one new key is a valid state block beside a valid store', () => {
+test('every binding keeps main\'s answer, except a v2 binding whose one new key is a valid state block beside a valid store, or that carries a dropped retired key', () => {
   for (const [index, entry] of BINDINGS.entries()) {
     const was = before.bindings[index];
     const is = now.bindings[index];
     assert.equal(is.name, was.name);
+    if (entry.retired_key_exception) {
+      const key = entry.retired_key_exception;
+      assert.ok(entry.reason, `${entry.name} gives its reason`);
+      assert.ok(Object.hasOwn(entry.binding, key) && entry.binding.schema === state.SCHEMA.bindingV2, `${entry.name} is a version 2 binding carrying ${key}`);
+      assert.equal(is.validate.ok, false, `${entry.name} is invalid now`);
+      assert.equal(is.validate.code, 'BINDING_INVALID');
+      assert.deepEqual(is.validate.errors, [`${key} is not a version 2 binding key`], `${entry.name} has exactly one error, naming ${key}`);
+      const { [key]: _dropped, ...rest } = entry.binding;
+      const stripped = state.validateBinding(rest);
+      if (was.validate.ok) {
+        const { [key]: _was, ...expected } = was.validate.value;
+        assert.deepEqual(stripped, expected, `${entry.name} without ${key} keeps main's normalised binding`);
+      }
+      assert.equal(state.bindingEnabled(stripped), entry.binding.governance === 'enabled');
+      continue;
+    }
     if (entry.state_exception) {
       assert.equal(was.validate.ok, false, `${entry.name} was invalid on main`);
       assert.equal(is.validate.ok, true, `${entry.name} is valid now: ${is.validate.message || ''}`);

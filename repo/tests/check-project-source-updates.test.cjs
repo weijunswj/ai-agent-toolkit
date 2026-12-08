@@ -266,3 +266,171 @@ test('the committed review state parses with records in target_key order', () =>
   const validator = fs.readFileSync(path.join(repoRoot, 'repo/scripts/validate-toolkit.cjs'), 'utf8');
   assert.match(validator, /sourceWatchReviewState\.readReviewState\(root, 'repo\/source-watch\/review-state\.json'\)/);
 });
+
+// A lock may name one upstream folder in watch_path, so a notice comes only when that folder
+// changes, not on every commit to the branch. The fake GitHub answers the whole-branch query and
+// the path-history query separately, so a test proves which one the watcher used.
+const watchPath = 'plugins/example-plugin';
+const pathShaAtPin = '3333333333333333333333333333333333333333';
+const newPathSha = '4444444444444444444444444444444444444444';
+
+async function withRoutedGitHub({ branchSha, pathHistory = {} }, fn) {
+  const requests = [];
+  const server = http.createServer((request, response) => {
+    requests.push(request.url);
+    const url = new URL(request.url, 'http://127.0.0.1');
+    let body;
+    if (url.pathname === '/repos/example-owner/example-repo/commits/main') {
+      body = { sha: branchSha };
+    } else if (url.pathname === '/repos/example-owner/example-repo/commits' && url.searchParams.get('path') === watchPath) {
+      const sha = pathHistory[url.searchParams.get('sha')];
+      body = sha ? [{ sha }] : [];
+    } else {
+      response.writeHead(404, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ message: 'Not Found' }));
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify(body));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    await fn(`http://127.0.0.1:${port}`, requests);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+function pathQuery(sha) {
+  return `/repos/example-owner/example-repo/commits?sha=${sha}&path=${encodeURIComponent(watchPath)}&per_page=1`;
+}
+
+function watchedLock() {
+  const lock = activeLock();
+  lock.watch_path = watchPath;
+  for (const file of lock.files) file.source_path = `${watchPath}/${file.source_path}`;
+  return lock;
+}
+
+test('a watched path with no change since the pin raises no notice, even when the branch moved', async () => {
+  const workspace = tempWorkspace();
+  writeJson(path.join(workspace, sourceLockRel), watchedLock());
+  const pathHistory = { main: pathShaAtPin, [lockedSha]: pathShaAtPin };
+  await withRoutedGitHub({ branchSha: latestSha, pathHistory }, async (apiBaseUrl, requests) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /no actionable updates found/i);
+    assert.deepEqual(requests, [pathQuery('main'), pathQuery(lockedSha)]);
+  });
+  assert.equal(fs.existsSync(path.join(workspace, 'repo/source-watch/reviews/active-third-party-updates.md')), false);
+});
+
+test('a commit inside the watched path raises a notice that names the path and the new commit', async () => {
+  const workspace = tempWorkspace();
+  const lockPath = path.join(workspace, sourceLockRel);
+  writeJson(lockPath, watchedLock());
+  const before = fs.readFileSync(lockPath, 'utf8');
+  const pathHistory = { main: newPathSha, [lockedSha]: pathShaAtPin };
+  await withRoutedGitHub({ branchSha: latestSha, pathHistory }, async (apiBaseUrl, requests) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /PR needed: yes/);
+    assert.ok(!requests.includes('/repos/example-owner/example-repo/commits/main'), 'the whole-branch query is not used');
+  });
+  const report = fs.readFileSync(path.join(workspace, 'repo/source-watch/reviews/active-third-party-updates.md'), 'utf8');
+  assert.match(report, new RegExp('Watched path: `' + watchPath + '`'));
+  assert.match(report, new RegExp('Latest observed commit: `' + newPathSha + '`'));
+  assert.match(report, /changed the watched path/);
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), before);
+});
+
+test('a reviewed-through cursor at the latest watched-path commit suppresses the notice', async () => {
+  const workspace = tempWorkspace();
+  writeJson(path.join(workspace, sourceLockRel), watchedLock());
+  writeJson(path.join(workspace, 'repo/source-watch/review-state.json'), reviewStateDoc(newPathSha));
+  await withRoutedGitHub({ branchSha: latestSha, pathHistory: { main: newPathSha } }, async (apiBaseUrl, requests) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /no actionable updates found/i);
+    assert.deepEqual(requests, [pathQuery('main')]);
+  });
+});
+
+test('a lock without watch_path still compares the whole branch', async () => {
+  const workspace = tempWorkspace();
+  writeJson(path.join(workspace, sourceLockRel), activeLock());
+  await withRoutedGitHub({ branchSha: latestSha, pathHistory: { main: pathShaAtPin } }, async (apiBaseUrl, requests) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /PR needed: yes/);
+    assert.deepEqual(requests, ['/repos/example-owner/example-repo/commits/main']);
+  });
+});
+
+test('a watched path with no upstream history fails loudly instead of reading as unchanged', async () => {
+  const workspace = tempWorkspace();
+  writeJson(path.join(workspace, sourceLockRel), watchedLock());
+  await withRoutedGitHub({ branchSha: lockedSha, pathHistory: {} }, async (apiBaseUrl) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /returned no commits for plugins\/example-plugin/);
+  });
+});
+
+test('an unsafe watch_path fails closed before any upstream request', async () => {
+  for (const bad of ['../outside', 'plugins/../x', '/plugins/example-plugin', 'plugins\\example-plugin', 'plugins//x', 'plugins/', '', 7]) {
+    const workspace = tempWorkspace();
+    const lock = activeLock();
+    lock.watch_path = bad;
+    writeJson(path.join(workspace, sourceLockRel), lock);
+    await withRoutedGitHub({ branchSha: latestSha }, async (apiBaseUrl, requests) => {
+      const result = await runScript(workspace, apiBaseUrl);
+      assert.notEqual(result.status, 0, String(bad));
+      assert.match(result.stderr, /watch_path/, String(bad));
+      assert.deepEqual(requests, [], String(bad));
+    });
+  }
+});
+
+// One copy of the GitHub commit reads: the lock watcher and the advisory targets both load the
+// shared module, and neither keeps its own HTTP client or commits query.
+test('the lock watcher and advisory targets share one GitHub commits reader', () => {
+  const shared = path.join(repoRoot, 'repo', 'scripts', 'source-watch-github.cjs');
+  assert.match(fs.readFileSync(shared, 'utf8'), /class SourceWatchHttpRequest/);
+  for (const name of ['check-project-source-updates.cjs', 'source-watch-advisory-targets.cjs']) {
+    const source = fs.readFileSync(path.join(repoRoot, 'repo', 'scripts', name), 'utf8');
+    assert.match(source, /require\('\.\/source-watch-github\.cjs'\)/, name);
+    assert.doesNotMatch(source, /require\('node:https?'\)|class SourceWatchHttpRequest|\/commits/, name);
+  }
+});
+
+test('an advisory github_path target still reads path history through the shared reader', async () => {
+  const workspace = tempWorkspace();
+  writeJson(path.join(workspace, 'repo/source-watch/advisory-targets.json'), {
+    schema_version: 1,
+    policy: {},
+    targets: [{
+      id: 'example-path-advisory',
+      name: 'Example Path Advisory',
+      kind: 'github_path',
+      repo: 'example-owner/example-repo',
+      ref: 'main',
+      path: watchPath,
+      baseline_sha: pathShaAtPin,
+      recommendation: 'Review on change.',
+      action_taken: 'None.',
+      remaining_work: 'Review.',
+      removal_condition: 'Remove when obsolete.'
+    }]
+  });
+  await withRoutedGitHub({ branchSha: latestSha, pathHistory: { main: newPathSha } }, async (apiBaseUrl, requests) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /PR needed: yes/);
+    assert.deepEqual(requests, [pathQuery('main')]);
+  });
+  const report = fs.readFileSync(path.join(workspace, 'repo/source-watch/reviews/active-third-party-updates.md'), 'utf8');
+  assert.match(report, /Advisory update detected/);
+  assert.match(report, new RegExp('Latest observed commit: `' + newPathSha + '`'));
+});

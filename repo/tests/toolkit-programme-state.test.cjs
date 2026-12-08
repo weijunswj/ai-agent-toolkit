@@ -57,8 +57,8 @@ test('the JSON schemas and the runtime validator agree on valid and invalid docu
   const normalized = state.validateBinding(binding);
   assert.deepEqual([normalized.parent_issue, normalized.record_prefix, normalized.writer_prefix], [binding.parents[0].issue, binding.parents[0].record_prefix, binding.parents[0].writer_prefix]);
   // Version 1 is still read, as enabled with one parent.
-  // schedule_folder, parent_lifecycle, detach_finished_children, task_prs and min_toolkit are version 2 fields.
-  const { governance: _governance, parents: _parents, schedule_folder: _folder, parent_lifecycle: _lifecycle, detach_finished_children: _detach, task_prs: _taskPrs, min_toolkit: _minToolkit, ...rest } = binding;
+  // parent_lifecycle, detach_finished_children, task_prs and min_toolkit are version 2 fields.
+  const { governance: _governance, parents: _parents, parent_lifecycle: _lifecycle, detach_finished_children: _detach, task_prs: _taskPrs, min_toolkit: _minToolkit, ...rest } = binding;
   const v1 = { ...rest, schema: state.SCHEMA.binding, parent_issue: 421, record_prefix: 'INT-TK421-', writer_prefix: 'INT-TK421-' };
   assert.equal(validateBindingV1(v1), true, JSON.stringify(validateBindingV1.errors));
   assert.equal(state.validateBinding(v1), v1);
@@ -97,6 +97,17 @@ test('the JSON schemas and the runtime validator agree on valid and invalid docu
   assert.equal(state.validateBinding(carried).parent_issue, 421);
   assert.deepEqual(state.withoutRetiredKeys(carried), current, 'a writer drops the old tidy-up keys');
   assert.equal(state.withoutRetiredKeysText(`${JSON.stringify(carried, null, 2)}\n`), `${JSON.stringify(current, null, 2)}\n`, 'only their lines go');
+  // The old computer tasks' folder key is gone from the reader: every binding writer dropped it first,
+  // so a version 2 binding that still carries it is invalid and names the key, in the schema too.
+  assert.equal(state.RETIRED_BINDING_KEYS.includes('schedule_folder'), false);
+  assert.equal(validateBinding({ ...current, schedule_folder: 'TOOLKIT' }), false);
+  assert.throws(() => state.validateBinding({ ...current, schedule_folder: 'TOOLKIT' }), error => error.code === 'BINDING_INVALID'
+    && /toolkit-programme\.json is invalid: schedule_folder is not a version 2 binding key$/.test(error.message)
+    && JSON.stringify(error.details.errors) === JSON.stringify(['schedule_folder is not a version 2 binding key']));
+  // A version 1 binding has no key list and ignores a key it does not know (as with state), so its
+  // reader no longer checks the value either; the version 1 schema never allowed the key.
+  assert.deepEqual(state.validateBinding({ ...v1, schedule_folder: 'lower' }), { ...v1, schedule_folder: 'lower' });
+  assert.equal(validateBindingV1({ ...v1, schedule_folder: 'TOOLKIT' }), false);
   for (const kind of ['set_parent_state', 'post_parent_repair']) {
     const doc = { ...parent, pending_effects: [{ intent_id: 'lifecycle-intent', kind, target: { issue: 421 }, state: 'UNKNOWN' }] };
     assert.equal(validateParent(doc), true);
