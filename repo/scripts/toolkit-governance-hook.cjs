@@ -30,8 +30,10 @@
 //                     one of them is known not to be the user typing, and records the run's session
 //                     mark, so a later process that resumes the session cannot answer. When the
 //                     check crashes, it still blocks nothing but gives one line inside a repository
-//                     naming the governed rules file (toolkit-governance-unavailable.cjs). In the
-//                     desktop app it ends with ASKING_LINE, in any folder.
+//                     naming the governed rules file (toolkit-governance-unavailable.cjs). After a
+//                     compaction (source compact) it adds the facts this computer's records keep for
+//                     the chat, after the governance text and within the same limit
+//                     (toolkit-keep-this.cjs). In the desktop app it ends with ASKING_LINE, in any folder.
 // The gate module loads inside the guarded path, so a missing or broken module still holds in a
 // repository instead of crashing; hooks.json also sets onFailure: "block" for prompts and for the
 // state-changing tools (STATE_CHANGING_TOOLS below).
@@ -104,6 +106,24 @@ function slowCiLine(input, options) {
     if (!ownerStartedChat(environment, options.desktop || {})) return null;
     return { text: slowCi.sessionStartLine(pending.note), markShown: pending.markShown };
   } catch { return null; }
+}
+
+// The "kept through compaction" block (toolkit-keep-this.cjs) for a session start that follows a
+// compaction (source `compact`), in at most `room` bytes, or ''. Claude Code's side: this chat's desktop
+// app session id (CLAUDE_CODE_HOST_SESSION_ID) finds its gate record, and the controller part goes only
+// to a chat the owner started (toolkit-owed-check-hook.cjs ownerStartedChat, asked only when needed).
+// It reads local files only; any failure adds nothing. Called for a computer's session start only.
+const DESKTOP_SESSION = /^local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+function keptThroughCompaction(input, options, room) {
+  if (!input || input.source !== 'compact' || !(room > 0)) return '';
+  try {
+    const environment = options.environment || process.env;
+    const registryOptions = options.registryOptions || {};
+    const keep = options.keepThis || require('./toolkit-keep-this.cjs').KeepThis.local({ registryOptions, home: registryOptions.testOnly === true ? registryOptions.userHome : undefined });
+    const self = String(environment.CLAUDE_CODE_HOST_SESSION_ID || '');
+    return keep.text({ cwd: input.cwd, hostSession: DESKTOP_SESSION.test(self) ? self : null, limit: room,
+      ownerStarted: () => require('./toolkit-owed-check-hook.cjs').ownerStartedChat(environment, options.desktop || {}) });
+  } catch { return ''; }
 }
 
 // Appends `export TOOLKIT_HOST_SESSION=<id>` to the file Claude Code runs before each shell command of
@@ -258,6 +278,9 @@ function respondSteady(event, input, options) {
       const governance = gate.sessionLine(input.cwd, { ...options, sessionId: gate.sessionIdOf(input), refresh: fresh, host: 'claude', limit, localCopy: caughtUp, permissionsAtStart: false });
       noteRulesGiven(input, governance, gate, options);
       text = [governance, slow && slow.markShown() ? slow.text : null].filter(Boolean).join('\n\n');
+      // After a compaction, the facts this computer's records keep for this chat, in the room left.
+      const kept = keptThroughCompaction(input, options, gate.SESSION_TEXT_LIMIT - Buffer.byteLength(beside, 'utf8') - (text ? Buffer.byteLength(`${text}\n\n`, 'utf8') : 0));
+      if (kept) text = [text, kept].filter(Boolean).join('\n\n');
     }
     return text ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } } : {};
   } catch (error) {
