@@ -94,7 +94,7 @@ test('a script hook scope lists under two harnesses, or names as shared, is fenc
   for (const rel of ['repo/scripts/both-hosts-hook.cjs', 'repo/scripts/shared-entry.cjs']) {
     const { errors } = fence({ ...skipTargets(), [rel]: "const host = 'codex';\n" }).check();
     assert.equal(errors.length, 1, rel);
-    assert.match(errors[0], new RegExp(`^${rel.replace(/[.]/g, '\\.')}:1: codex`));
+    assert.ok(errors[0].startsWith(`${rel}:1: codex in `), errors[0]);
   }
 });
 
