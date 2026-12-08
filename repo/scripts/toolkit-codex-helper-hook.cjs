@@ -47,9 +47,8 @@ function promptEvent(input) {
 // Native hook names: `spawn_agent` (V1 `multi_agent` and the default namespace), the `Agent`
 // alias, and the flattened V2 `multi_agent_v2` name `<namespace>spawn_agent` for any host-valid
 // namespace, hyphenated ones included (`collaborationspawn_agent`, `multi-agentspawn_agent`).
-// `notes` collects what a shell check could not check, for the caller to show the user.
 const CODEX_DEADLINE_MS = 50000;
-async function decide(input, environment = process.env, { notes, transport } = {}) {
+async function decide(input, environment = process.env, { transport } = {}) {
   const deadline = require('node:perf_hooks').performance.now() + CODEX_DEADLINE_MS;
   // scopeProofs: one merge scope (a refresh's copy proof included) per call, shared by both passes.
   const shared = { deadline, transport, evidenceResponses: new Map(), scopeProofs: new Map(), host: 'codex' };
@@ -62,11 +61,11 @@ async function decide(input, environment = process.env, { notes, transport } = {
   const mergeDenial = mergeDecision(input, { ...shared, consume: false });
   if (mergeDenial) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: mergeDenial.deny } };
   // Shell commands, under any of the shell tool names Codex may report: refuse AI attribution in
-  // commits and pull requests, force pushes and pushes that carry a credential.
+  // commits and pull requests, force pushes, and pushes that carry a credential or could not be checked.
   // Codex's top-level cwd is the chat's folder, which may not be where a call with no workdir runs.
   if (require('./toolkit-shell-call.cjs').ShellCall.isShellTool(input?.tool_name)) {
-    const attribution = require('./toolkit-attribution-guard.cjs').attributionDecision(input, { notes, sessionFolderOnly: true });
-    if (attribution?.hookSpecificOutput?.permissionDecision === 'deny' || notes?.length) return attribution;
+    const attribution = require('./toolkit-attribution-guard.cjs').attributionDecision(input, { sessionFolderOnly: true });
+    if (attribution?.hookSpecificOutput?.permissionDecision === 'deny') return attribution;
   }
   let closure;
   try { closure = require('./toolkit-issue-closure.cjs').issueClosureDecision(input, shared); }
@@ -131,11 +130,6 @@ function promptFailure(input) {
 }
 
 const HELD = `Toolkit helper guard failed. ${NEVER_OWNER}`;
-// The way through depends on the cause the note names; a cause that stays the same refuses every retry.
-const UNCHECKED_PUSH = [
-  'Codex does not show Toolkit\'s warnings, so this push or pull request is refused instead of going out unchecked.',
-  'Fix what the note above names, then retry: for a check that took too long or read too much, push fewer new commits at a time (an older commit first, for example `git push origin <older commit>:<branch>`); with no base branch found, run `git fetch origin` or name `--base`; for an unreadable setting, fix the file it names; when git was not found or could not run, run `setup toolkit`.',
-].join('\n');
 function deny(reason) {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }) + '\n');
   // Blocking exit status, with the reason on stderr, for hosts that honour exit 2.
@@ -159,14 +153,8 @@ async function main() {
     if (output.context) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: output.context } }) + '\n');
     return;
   }
-  const notes = [];
-  const output = await decide(input, process.env, { notes });
-  // Notes from a check that could not run go with the refusal, so they are not lost.
-  if (output?.hookSpecificOutput?.permissionDecision === 'deny') return deny([output.hookSpecificOutput.permissionDecisionReason, ...notes].join('\n'));
-  // A push or new pull request the push check could not check is refused here, not let through with
-  // a warning: Codex showed neither the agent nor its session record a hook's systemMessage
-  // (captured 29 October 2026), so the user would never see that it ran unchecked.
-  if (notes.length) return deny([...notes.map(note => note.replace(', so it was let through', '')), UNCHECKED_PUSH].join('\n'));
+  const output = await decide(input, process.env);
+  if (output?.hookSpecificOutput?.permissionDecision === 'deny') return deny(output.hookSpecificOutput.permissionDecisionReason);
   // Codex accepts no bare permissionDecision:allow (it records an unsupported-output
   // hook failure and continues). An admitted request is exit 0 with empty output.
 }
