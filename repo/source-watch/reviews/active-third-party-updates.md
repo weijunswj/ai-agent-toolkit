@@ -31,37 +31,16 @@ If meaningful host-harness drift is found, open a separate PR with evidence, rat
 
 ## Active Third-Party Updates
 
-### repo/source-watch/provenance/google-design-md
-
-- Source repo: `google-labs-code/design.md`
-- Source ref: `main`
-- Adopted commit: `db977b3c1d1f309269f43d5d17ae828d54bd6ae3`
-- Reviewed-through commit: `db977b3c1d1f309269f43d5d17ae828d54bd6ae3`
-- Latest observed commit: `a99ad1464276ee11fdf0ee875db579304eeed0e5`
-- Why a new review is required: The latest observed upstream commit differs from the human-reviewed-through commit.
-- Prior disposition: `NO_ACTION`
-- Tracker at last review (history; find the current owner at triage): `#1320`
-- Update policy: `manual_review_required`
-- Public attribution required: `true`
-
-Tracked files:
-- `adapted` `docs/spec.md` -> `skills/frontend-art-direction/references/design-md-contract.md` @ fd9ba1d140a789f1e82230b286e4b539cc2ce679 - Adapted into a concise, Toolkit-local DESIGN.md contract reference for the UI/UX skill. The Toolkit does not vendor or execute upstream package tooling.
-- `excluded` `LICENSE` -> `(excluded)` - Apache-2.0 license is summarized in the co-located Toolkit third-party notes; the full upstream license text is not vendored here.
-- `excluded` `README.md` -> `(excluded)` - Reviewed for orientation and CLI references, but not copied. Toolkit guidance is re-authored locally and avoids upstream package or CLI execution.
-- `excluded` `package.json` -> `(excluded)` - Excluded because Toolkit support is documentation/reference only and must not add the upstream package as a default dependency.
-- `excluded` `packages/cli/package.json` -> `(excluded)` - Excluded because the Toolkit does not vendor, install, wrap, or execute the upstream CLI.
-- `excluded` `bun.lock` -> `(excluded)` - Excluded because upstream package lockfiles and dependency state are outside the Toolkit local-only reference scope.
-
 ### repo/source-watch/provenance/ui-ux-pro-max
 
 - Source repo: `nextlevelbuilder/ui-ux-pro-max-skill`
 - Source ref: `main`
 - Adopted commit: `9b553f6f9ae69c4fa6d9cbeccc97f96d4c229d87`
-- Reviewed-through commit: `9b553f6f9ae69c4fa6d9cbeccc97f96d4c229d87`
-- Latest observed commit: `ad81b313fe9708039bde40a286605540bab736e9`
+- Reviewed-through commit: `e052565b23a83402a4653a86af27c4f9632dd8b1`
+- Latest observed commit: `a3cceff753ff78e86908584bf1c36e4fbfb4365b`
 - Why a new review is required: The latest observed upstream commit differs from the human-reviewed-through commit.
 - Prior disposition: `NO_ACTION`
-- Tracker at last review (history; find the current owner at triage): `#473`
+- Tracker at last review (history; find the current owner at triage): `#1321`
 - Update policy: `manual_review_required`
 - Public attribution required: `true`
 
@@ -95,7 +74,7 @@ Tracked files:
 - `exact` `src/ui-ux-pro-max/data/ui-reasoning.csv` -> `skills/frontend-art-direction/tools/design-system-generator/data/ui-reasoning.csv` @ d29b5be1be8cbbd57e0f379b8f29febf3850c03b
 - `exact` `src/ui-ux-pro-max/data/ux-guidelines.csv` -> `skills/frontend-art-direction/tools/design-system-generator/data/ux-guidelines.csv` @ 5c03eb6c1edee94b02aabdffb5c705b583778ad5
 - `adapted` `src/ui-ux-pro-max/scripts/core.py` -> `skills/frontend-art-direction/tools/design-system-generator/scripts/core.py` @ 0d42309961cdd3fb9c34f91bfcc16f40f265c5d8 - Adapted for toolkit local-only safety boundaries and AI-facing tool data layout. Reviewed through 968fb31: exact hex colour lookup (upstream #598) and hex routing in detect_domain (upstream since a38d04c) ported; Arabic synonym normalisation (#586) and its speed-up (#593) not ported, since the adaptation keeps no synonym layer; PySide6 / Qt stack tables (#600) not ported, since desktop stacks are excluded. Reviewed through 9b553f6: Chinese and Japanese product aliases (#630), Traditional Chinese aliases and script names (#641) and their CJK word boundaries not ported, since the adaptation keeps no synonym layer.
-- `adapted` `src/ui-ux-pro-max/scripts/design_system.py` -> `skills/frontend-art-direction/tools/design-system-generator/scripts/design_system.py` @ 0cc16f32d67379d357dbd6c41a476c244b0bf9dd - Adapted for toolkit local-only safety boundaries and AI-facing tool data layout. Reviewed through 968fb31, not ported: HTML preview and preview locale (#576, #588), design-token export (#577) and colour-mode resolver fixes (#608, #617), since the adaptation has no preview, token export or colour-mode resolver. Reviewed through 9b553f6: dense internal-tool fix (#633) ported for its query words only, an app-shell pattern in place of a landing pattern and no blur-heavy style, plus Toolkit changes: the app shell in place of any page structure found (or none), glass and blur styles dropped before the top style results are taken, and its words read by the head noun of the query (the last word before for, about and similar, plurals included; other words after a tool phrase count as part of the tool unless a site or business word follows with no listed records such as posts or subscribers ending the query, a site word a tool may also manage ends the query or a single content or sale piece ends it; a console right before an app, past web or mobile, counts unless a gaming word (console platform names and the game titles Black Ops and Spec Ops, hyphenated or joined, included; retro or arcade describing a look excluded) is in the query, and then needs another tool word or a staff word, while away from the tool noun it needs a staff word and never counts for an app; for an app, a tool word written as a name after the first word does not count unless a staff word or department follows it) instead of single words, so a store, shop, e-commerce site, newspaper, retailer or firm that only mentions admin, ERP, operations, dispatch, console or workbench keeps its own pattern while a dashboard, panel, board or tool for one gets the app shell; not ported: its density-dial notes, empty ANSI swatch (#619), page-type whole words (#623), terminal box widths (#629), preview UI direction (#634), explicit light mode (#639) and Chinese script typography (#641), since the adaptation has no dials, ANSI or box output, page-type detection, preview, colour-mode resolver or locale resolver.
+- `adapted` `src/ui-ux-pro-max/scripts/design_system.py` -> `skills/frontend-art-direction/tools/design-system-generator/scripts/design_system.py` @ 0cc16f32d67379d357dbd6c41a476c244b0bf9dd - Adapted for toolkit local-only safety boundaries and AI-facing tool data layout. Reviewed through 968fb31, not ported: HTML preview and preview locale (#576, #588), design-token export (#577) and colour-mode resolver fixes (#608, #617), since the adaptation has no preview, token export or colour-mode resolver. Reviewed through 9b553f6: dense internal-tool fix (#633) ported for its query words only, an app-shell pattern in place of a landing pattern and no blur-heavy style, plus Toolkit changes: the app shell in place of any page structure found (or none), glass and blur styles dropped before the top style results are taken, and its words read by the head noun of the query (the last word before for, about and similar, never the first word or one inside a hyphenated word, plurals included; other words after a tool phrase count as part of the tool unless a site or business word follows with no listed records such as posts or subscribers ending the query, a site word a tool may also manage ends the query or a single content or sale piece ends it; a console right before an app, past web or mobile, counts unless a gaming word (console platform names, PSP and 3DS only right before console, and the game titles Black Ops and Spec Ops, hyphenated or joined, included; retro or arcade describing a look excluded) is in the query, and then needs another tool word or a staff word, while away from the tool noun it needs a staff word and never counts for an app; for an app, a tool word written as a name after the first word, with the word the before it, a capitalised word beside it or a publication word after it, does not count unless a staff or department word follows it) instead of single words, so a store, shop, e-commerce site, newspaper, retailer or firm that only mentions admin, ERP, operations, dispatch, console or workbench keeps its own pattern while a dashboard, panel, board or tool for one gets the app shell; not ported: its density-dial notes, empty ANSI swatch (#619), page-type whole words (#623), terminal box widths (#629), preview UI direction (#634), explicit light mode (#639) and Chinese script typography (#641), since the adaptation has no dials, ANSI or box output, page-type detection, preview, colour-mode resolver or locale resolver.
 - `excluded` `README.md` -> `(excluded)` - Excluded from the toolkit local-only subset.
 - `excluded` `src/ui-ux-pro-max/data/catalog-summary.json` -> `(excluded)` - Not adopted: new upstream file listed by refresh-source-lock. Adopt it in a reviewed pull request if the Toolkit needs it.
 - `excluded` `src/ui-ux-pro-max/data/data-provenance.json` -> `(excluded)` - Not adopted: new upstream file listed by refresh-source-lock. Adopt it in a reviewed pull request if the Toolkit needs it.
