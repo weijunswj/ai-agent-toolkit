@@ -578,12 +578,16 @@ const GIT_SPELLINGS = ['g"it"', "g'it'", 'gi""t', "g''it", 'G"IT"', 'g"it".exe',
 test('push check: a git word spelled with quotes, escapes or PowerShell quote marks is still read as git', (t) => {
   const { repos } = pushFixtures();
   const repo = repos['settings-secret'];
-  for (const word of GIT_SPELLINGS) {
-    for (const command of [`${word} push`, `${word} push origin feature`, `${word} -C . push`, `git status; ${word} push`, `pwsh -Command "${word.replace(/"/g, "'")} push"`]) {
+  // Each check runs git, so every spelling gets the top-level and nested forms and one gets them all.
+  for (const [at, word] of GIT_SPELLINGS.entries()) {
+    const forms = [`${word} push origin feature`, `pwsh -Command "${word.replace(/"/g, "'")} push"`];
+    if (at === 0) forms.push(`${word} push`, `${word} -C . push`, `git status; ${word} push`);
+    for (const command of forms) {
       assert.match(outgoingRefusal(command, repo, quiet()), /GitHub token/, command);
-      for (const tool_name of ['Bash', 'PowerShell']) {
-        assert.equal(attributionDecision({ tool_name, tool_input: { command }, cwd: repo }, { host: 'claude' }).hookSpecificOutput?.permissionDecision, 'deny', `${tool_name}: ${command}`);
-      }
+    }
+    // The hook entry under both tool names, once per spelling (each call runs git, so not per form).
+    for (const tool_name of ['Bash', 'PowerShell']) {
+      assert.equal(attributionDecision({ tool_name, tool_input: { command: `${word} push origin feature` }, cwd: repo }, { host: 'claude' }).hookSpecificOutput?.permissionDecision, 'deny', `${tool_name}: ${word}`);
     }
     assert.equal(outgoingChanges(`bash -c "${word.replace(/"/g, "'")} push origin feature"`, repo).length, 1, `nested: ${word}`);
   }

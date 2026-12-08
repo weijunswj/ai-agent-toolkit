@@ -1175,8 +1175,11 @@ function recordPromptNote(input, { environment = process.env, registryOptions = 
 // Keeps the approvals a typed message carries; returns how many were kept.
 function recordPrompt(input, options = {}) { return recordPromptNote(input, options).count; }
 
+// The words of a command line as a shell joins them: quoted and bare parts that touch make one word
+// and the quotes go, so "g"it, 'g'it and g"it" are all git. Backslashes stay (Windows paths).
 function wordsOf(text) {
-  return [...String(text).matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g)].map(match => match[1] ?? match[2] ?? match[3]);
+  return [...String(text).matchAll(/(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"'])+/g)]
+    .map(match => match[0].replace(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g, (_, double, single) => double ?? single));
 }
 
 
@@ -1192,8 +1195,31 @@ function flagValue(words, names) {
 }
 
 // The shell segments of a command line, each as words.
+const SEGMENT_BREAK = /\r?\n|;|&&|\|\||\||&/;
 function segments(text) {
-  return String(text).split(/\r?\n|;|&&|\|\||\||&/).map(part => wordsOf(part)).filter(words => words.length > 0);
+  return String(text).split(SEGMENT_BREAK).map(part => wordsOf(part)).filter(words => words.length > 0);
+}
+
+// Whether a segment runs `gh pr merge` in a form the merge reader (GH_PR_MERGE) does not read: a
+// gh, pr or merge word spelled with quotes or escapes the shell removes (g"h", gh pr me\rge), or a
+// gh option before pr. Such a merge would pass unjudged, so it is refused instead.
+const PLAIN_PR_MERGE = new RegExp(GH_PR_MERGE.source, 'i');
+function spelledMerge(text) {
+  return String(text).split(SEGMENT_BREAK).some(part => {
+    const words = wordsOf(part);
+    let index = 0;
+    while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index])) index += 1;
+    // A program path (a quoted "C:/Program Files/GitHub CLI/gh.exe") is read by the merge reader's
+    // unquoted reading, so only a bare gh word counts here.
+    if (!/^gh(?:\.exe)?$/i.test(withoutSpellingMarks(words[index] || ''))) return false;
+    index += 1;
+    const plain = at => withoutSpellingMarks(words[at] ?? '');
+    while (index < words.length && plain(index).startsWith('-')) index += /^(?:-R|--repo)$/.test(plain(index)) ? 2 : 1;
+    if (plain(index) !== 'pr') return false;
+    index += 1;
+    while (index < words.length && plain(index).startsWith('-')) index += /^(?:-R|--repo)$/.test(plain(index)) ? 2 : 1;
+    return plain(index) === 'merge' && !PLAIN_PR_MERGE.test(part);
+  });
 }
 
 // ---- git push to the default branch -----------------------------------------------------------
@@ -1782,6 +1808,7 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   }
   if (GH_ALIAS_MERGE.test(text)) return refuse('a gh alias would hide a merge from Toolkit\'s check, so it is refused.');
   if (GH_REPO_SYNC.test(text)) return refuse('`gh repo sync` writes to a default branch without a pull request, so it is refused. Ask the user to run it themselves.');
+  if (spelledMerge(text)) return refuse('this command writes `gh pr merge` with quotes, escapes or options between its words, so Toolkit cannot read which pull request it merges and it is refused. Write it plainly: `gh pr merge <number> --match-head-commit <sha>`.');
   // Checked across the whole command, so a GraphQL query or path on a later line still counts.
   if (/\bgh(?:\.exe)?\s+api\b/i.test(text)) {
     const branch = defaultBranchOf(cwd);
