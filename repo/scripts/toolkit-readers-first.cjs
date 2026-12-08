@@ -242,8 +242,13 @@ const PARSE_OPTIONS = Object.freeze({ ecmaVersion: 'latest', sourceType: 'script
 // The parser, built once per process on the first check that loads it: a parser class built afresh
 // for every check made each read about three times slower (220 ms more on the state module).
 let loadedParser = null;
-// One check's code reader: readCode through the loaded parser, each text read once (the base and the
-// branch usually hold the same state module, which also holds readers gates).
+// The last texts read as code and what readCode made of them (read only), newest last, kept across
+// checks: the base and the branch usually hold the same state module, which also holds readers gates,
+// and a run that checks many changes against one base (the readers-first test) reads it again and
+// again. Without this each check parsed the state module afresh.
+const codeRead = new Map();
+const CODE_READ_KEPT = 4;
+// The code reader: readCode through the parser, loaded on first use.
 function loadParser() {
   if (!loadedParser) {
     let acorn;
@@ -266,11 +271,14 @@ function loadParser() {
     });
   }
   const parser = loadedParser;
-  const read = new Map();
   return {
     read: text => {
-      if (!read.has(text)) read.set(text, readCode(parser, text));
-      return read.get(text);
+      let code = codeRead.get(text);
+      if (code) codeRead.delete(text);
+      else code = readCode(parser, text);
+      codeRead.set(text, code);
+      if (codeRead.size > CODE_READ_KEPT) codeRead.delete(codeRead.keys().next().value);
+      return code;
     },
   };
 }
@@ -338,7 +346,7 @@ function readCode(parser, text) {
     }
     return low;
   };
-  return { lines: code.split('\n'), tree, lineOf };
+  return { lines: Object.freeze(code.split('\n')), tree, lineOf };
 }
 
 // The lists set through a destructuring target, by line index: each `name[...]` inside an array or
