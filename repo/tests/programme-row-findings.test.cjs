@@ -25,7 +25,7 @@ const green = name => ({ __typename: 'CheckRun', databaseId: 1, name, status: 'C
 const PAGE = '# TASK\n\n## WHY\n\n### PROBLEM\n\nP.\n\n### FIX\n\nF.\n\n### IF WE SKIP\n\nS.\n\n## DONE WHEN\n\n- [ ] One\n\nNearest child: none, a new area.\n';
 const ITEMS = [{ id: 1, slice: 'S1', text: 'First' }, { id: 2, slice: 'S2', text: 'Second' }, { id: 3, slice: 'You', text: 'The owner tries it' }];
 
-function fixture() {
+function fixture({ page = PAGE } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   const binding = state.validateBinding({
@@ -34,7 +34,7 @@ function fixture() {
   });
   const catalogue = [{ issue: 30, class: 'COMMITTED', parent: 421, order: 1 }];
   github.addIssue(421, { body: '## CURRENT\n' });
-  github.addIssue(30, { parent: 421, body: PAGE });
+  github.addIssue(30, { parent: 421, body: page });
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => new Date(github.clock).toISOString(), toolkitVersion: '3.9.0' });
   store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: catalogue }), controller, {}), { sha: null, previous: null });
   store.write('child', 30, { ...state.newChild({ repository, outcome: catalogue[0] }), lifecycle: 'ACTIVE' }, { sha: null, previous: null });
@@ -141,4 +141,83 @@ test('a holder order sets rows with its rows write, through the same command and
   fx.output = '';
   cli.main(['run-order', '--order', file, '--session', controller.session, '--json'], { ...fx.deps(), orderClock: () => fx.github.clock });
   assert.deepEqual(fx.child().private.rows?.items.map(item => item.id), [1, 2, 3], fx.output);
+});
+
+// #1808 S2, sweep side (matrix R1-R9): ROWS_UNTICKED also says when a merged PR's rows line settled a page
+// row whole (no later merged `(undo)`) that the page still shows unticked, so the pick reads the rows chore
+// only then (boardFacts rowsDue) and offers every other merged task with rows left as lane work. A task
+// with rows set ticks itself (R9). Red on main: no finding for the #1258 shape, and every merged task with
+// rows left read as the rows chore.
+const rowsPage = (total, ticked) => PAGE.replace('- [ ] One\n', Array.from({ length: total }, (_, i) => `- [${ticked.includes(i + 1) ? 'x' : ' '}] Row ${i + 1}\n`).join(''));
+const upTo = (n, except = []) => Array.from({ length: n }, (_, i) => i + 1).filter(id => !except.includes(id));
+const unticked = fx => (fx.store.read('parent', 421).doc.attention || []).filter(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === 30 && ['new', 'acknowledged'].includes(entry.state));
+const board = fx => {
+  const parent = fx.store.read('parent', 421).doc;
+  const docs = new Map([[30, fx.child()]]);
+  const facts = state.boardFacts(parent, docs, { now: fx.github.clock });
+  return { band: state.taskBand(parent.outcomes[0], docs.get(30), facts), chore: state.controllerChore(parent.outcomes[0], docs.get(30), facts)?.kind ?? null };
+};
+
+test('red-first (#1808 S2 R2, shaped like #1258): a merged PR\'s whole rows still unticked raise ROWS_UNTICKED naming them; ticking them resolves it and the pick offers the task', () => {
+  const fx = fixture({ page: rowsPage(24, upTo(18, [8])) });
+  fx.pr(1845, '8, 19, 20, 21, 22');
+  const found = fx.pass().findings.find(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === 30);
+  assert.equal(found?.detail, 'merged PR #1845 settled rows 8, 19, 20, 21, 22 still unticked on the page');
+  assert.equal(unticked(fx).length, 1);
+  assert.deepEqual(board(fx), { band: { status: 'NOW · LANE HELD', reason: 'Merged; 7 of 24 rows not ticked', chore: 'rows' }, chore: 'rows' });
+  fx.github.issues.get(30).body = rowsPage(24, upTo(21));
+  assert.equal(fx.pass().findings.find(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === 30)?.detail, 'merged PR #1845 settled row 22 still unticked on the page', 'one row left');
+  fx.github.issues.get(30).body = rowsPage(24, upTo(22));
+  fx.pass();
+  assert.deepEqual(unticked(fx), [], 'every settled row ticked: resolved');
+  assert.deepEqual(board(fx), { band: { status: 'NOW · LANE HELD', reason: 'Merged; 2 of 24 rows left to build', chore: null }, chore: null }, 'rows 23 and 24 are lane work');
+});
+
+test('red-first (#1808 S2 R1, R3-R7, shaped like #466): only a merged whole claim on an unticked page row raises; ticked, part, undone, none and missing rows do not', () => {
+  const cases = [
+    { name: 'R1 no rows line', prs: [[60, null]], detail: 'merged PR #60 names this task with no rows line' },
+    { name: 'R1 and R2 together', prs: [[60, null], [61, '3']], detail: 'merged PR #60 names this task with no rows line; merged PR #61 settled row 3 still unticked on the page' },
+    { name: 'R3 row ticked', prs: [[60, '2']] },
+    { name: 'R4 part', prs: [[60, '3 (part)']] },
+    { name: 'R5 a later merged undo', prs: [[60, '3'], [61, '3 (undo)', '2026-12-02T02:00:00Z']] },
+    { name: 'R5 control: an undo merged before the claim', prs: [[60, '3 (undo)', '2026-12-02T00:30:00Z'], [61, '3']], detail: 'merged PR #61 settled row 3 still unticked on the page' },
+    { name: 'R6 Rows: none (#466, PR 1822)', prs: [[60, 'none']] },
+    { name: 'R7 a row the page does not have', prs: [[60, '40']] },
+  ];
+  for (const { name, prs, detail } of cases) {
+    const fx = fixture({ page: rowsPage(15, [1, 2]) });
+    for (const [number, rows, mergedAt] of prs) fx.pr(number, rows, { ...(rows === null ? { body: 'Refs #30' } : {}), ...(mergedAt ? { mergedAt } : {}) });
+    const found = fx.pass().findings.find(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === 30);
+    assert.equal(found?.detail, detail, name);
+    if (!detail) assert.deepEqual(board(fx), { band: { status: 'NOW · LANE HELD', reason: 'Merged; 13 of 15 rows left to build', chore: null }, chore: null }, `${name}: lane work the pick offers`);
+  }
+});
+
+// The merged PRs and their bodies come from the closed pull request list; a pass that cannot read it has
+// not read the task's PRs (discovery incomplete), so it decides nothing.
+test('#1808 S2 R8 and M7: a pass that cannot read the merged PRs carries the open finding as it stands, and the task stays the rows chore', () => {
+  const fx = fixture({ page: rowsPage(5, [1]) });
+  fx.pr(60, '2');
+  fx.pass();
+  assert.equal(unticked(fx).length, 1);
+  fx.github.issues.get(30).body = rowsPage(5, [1, 2]);
+  fx.pr(61, '3');
+  const refused = call => (call.method === 'GET' && /\/pulls\?state=closed&/.test(call.path) ? { status: 502, json: { message: 'unavailable' } } : null);
+  fx.github.hooks.push(refused);
+  const carried = fx.pass().findings.find(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === 30);
+  assert.ok(fx.github.calls.some(refused), 'the pass asked for the merged PRs and was refused');
+  assert.ok(carried && !/#61/.test(carried.detail), 'carried as it stands, though row 2 is ticked now: PR #61 was not read this pass');
+  assert.equal(unticked(fx).length, 1);
+  assert.equal(board(fx).chore, 'rows');
+  fx.github.hooks.splice(fx.github.hooks.indexOf(refused), 1);
+  const read = fx.pass().findings.find(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === 30);
+  assert.equal(read?.detail, 'merged PR #61 settled row 3 still unticked on the page', 'read again: row 2 is ticked, PR #61\'s row 3 is not');
+});
+
+test('#1808 S2 R9: a task with rows set is never read by its page checkboxes for a merged PR\'s claim', () => {
+  const fx = fixture();
+  fx.setRows();
+  fx.pr(50, '1');
+  fx.pass();
+  assert.deepEqual(unticked(fx), []);
 });

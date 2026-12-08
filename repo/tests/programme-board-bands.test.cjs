@@ -56,9 +56,9 @@ function shape(issue, { lifecycle = 'ACTIVE', gate = null, pr = null, prs = unde
 
 // The board facts for one task, built as the reader gives them: the clock, the journal time of the
 // current assignment, the UNBLOCKED tasks and the finished ones.
-function factsFor({ outcome, doc }, { now = T0, journal, unblocked = false, finished = [], fixOwed = null, owedMerged = new Map(), reviewHeld = new Map() } = {}) {
+function factsFor({ outcome, doc }, { now = T0, journal, unblocked = false, finished = [], fixOwed = null, owedMerged = new Map(), reviewHeld = new Map(), rowsDue = false } = {}) {
   const journals = new Map(journal !== undefined ? [[outcome.issue, { assignment: doc.gate.assignment.id, at: journal === null ? null : iso(journal) }]] : []);
-  return { now, journals, unblocked: new Set(unblocked ? [outcome.issue] : []), finished: new Set(finished), fixOwed, owedMerged, reviewHeld };
+  return { now, journals, unblocked: new Set(unblocked ? [outcome.issue] : []), finished: new Set(finished), fixOwed, owedMerged, reviewHeld, rowsDue: new Set(rowsDue ? [outcome.issue] : []) };
 }
 
 const MATRIX = [
@@ -133,8 +133,21 @@ const MATRIX = [
     status: 'NOW · LANE HELD', waiting: 'G2 interrupted' },
   { name: 'gate active, its session closed (#827)', task: () => shape(827, { gate: { role: 'G1', id: 'g1-827-build', state: 'ACTIVE', session: 'closed' } }), journal: T0 - 2 * HOUR,
     status: 'NOW · LANE HELD', waiting: 'G1 active, session closed' },
-  { name: 'set back to planned after a merge, rows 2 of 7 (#1030)', task: () => shape(1030, { lifecycle: 'PLANNED', pr: { number: 1040, state: 'MERGED', head: SHA }, rows: { ticked: 2, total: 7 } }),
-    status: 'NOW · PAUSED', waiting: 'Merged; 5 of 7 rows not ticked' },
+  // #1808 S2 matrix M1-M6: the rows chore needs an open ROWS_UNTICKED for the task (rowsDue: a merged PR's
+  // rows wait to be ticked or named); rows left after a merge with none are rows nobody built yet, lane work.
+  // Red on main: M2 and M6 read `Merged; 5 of 7 rows not ticked`, the rows chore the pick skips.
+  { name: 'red-first (#1808 S2 M6): set back to planned after a merge, rows 2 of 7, no ROWS_UNTICKED (#1030)', task: () => shape(1030, { lifecycle: 'PLANNED', pr: { number: 1040, state: 'MERGED', head: SHA }, rows: { ticked: 2, total: 7 } }),
+    status: 'NOW · PAUSED', waiting: 'Set back to planned' },
+  { name: '#1808 S2 M6: set back to planned after a merge, rows 2 of 7, an open ROWS_UNTICKED', task: () => shape(1031, { lifecycle: 'PLANNED', pr: { number: 1041, state: 'MERGED', head: SHA }, rows: { ticked: 2, total: 7 } }),
+    rowsDue: true, status: 'NOW · PAUSED', waiting: 'Merged; 5 of 7 rows not ticked' },
+  { name: '#1808 S2 M1: merged, rows 1 of 3, an open ROWS_UNTICKED (#1258 on 8 Dec)', task: () => shape(1258, { pr: { number: 1845, state: 'MERGED', head: SHA }, rows: { ticked: 1, total: 3 } }),
+    rowsDue: true, status: 'NOW · LANE HELD', waiting: 'Merged; 2 of 3 rows not ticked' },
+  { name: 'red-first (#1808 S2 M2): merged, rows 1 of 3, no ROWS_UNTICKED (#466 on 7 Dec)', task: () => shape(466, { pr: { number: 1822, state: 'MERGED', head: SHA }, rows: { ticked: 1, total: 3 } }),
+    status: 'NOW · LANE HELD', waiting: 'Merged; 2 of 3 rows left to build' },
+  { name: 'red-first (#1808 S2 M2): an earlier PR merged, the tracked one closed, rows 2 of 5, no ROWS_UNTICKED', task: () => shape(1005, { pr: { number: 1866, state: 'CLOSED', head: SHA }, prs: [{ number: 1866, state: 'CLOSED', merge_sha: null }, { number: 1865, state: 'MERGED', merge_sha: SHA }], rows: { ticked: 2, total: 5 } }),
+    status: 'NOW · LANE HELD', waiting: 'Merged; 3 of 5 rows left to build' },
+  { name: '#1808 S2 M5: nothing merged, rows 0 of 3, an open ROWS_UNTICKED', task: () => shape(1006, { rows: { ticked: 0, total: 3 } }),
+    rowsDue: true, status: 'NOW · LANE HELD', waiting: 'Nobody on it' },
   { name: 'leftover live gate on a finished task (#1424)', task: () => shape(1424, { lifecycle: 'DONE', gate: { role: 'G1', id: 'g1-1424-build', session: 'open' } }),
     status: 'COMPLETED', waiting: '-' },
   { name: 'rows 3 of 3, task PR merged, nothing owed (#1390, SQAG #442)', task: () => shape(442, { gate: { role: 'G2', id: 'g2-442-450', state: 'RETIRED', session: 'closed' }, pr: { number: 450, state: 'MERGED', head: SHA }, rows: { ticked: 3, total: 3 } }),
@@ -198,7 +211,7 @@ const MATRIX = [
 
 for (const row of MATRIX) test(`closure matrix: ${row.name} reads ${row.status} / ${row.waiting}`, () => {
   const task = row.task();
-  const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged, reviewHeld: row.reviewHeld });
+  const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged, reviewHeld: row.reviewHeld, rowsDue: row.rowsDue });
   assert.equal(state.statusCell(task.outcome, task.doc, facts), row.status);
   assert.equal(state.waitingCell(task.outcome, task.doc, facts), row.waiting);
 });
@@ -206,7 +219,7 @@ for (const row of MATRIX) test(`closure matrix: ${row.name} reads ${row.status} 
 test('every started open task lands in exactly one NOW band with a reason; a month on, IN PROGRESS only as a quiet gate the controller is to confirm', () => {
   for (const row of MATRIX) {
     const task = row.task();
-    const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged, reviewHeld: row.reviewHeld });
+    const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged, reviewHeld: row.reviewHeld, rowsDue: row.rowsDue });
     const status = state.statusCell(task.outcome, task.doc, facts);
     if (!state.isFinished(task.outcome, task.doc) && state.taskStarted(task.doc)) {
       assert.ok(state.NOW_BANDS.includes(status), `${row.name}: ${status}`);
@@ -236,7 +249,8 @@ const CHORES = new Map([
   ['G2 returned 3 h ago, session open (#1466 at 17:00Z)', 'returned'],
   ['G2 returned 10 h ago, session open (#1466 at 23:55Z): past the hand-off', 'returned'],
   ['G1 returned 38 min ago with its session closed', 'returned'],
-  ['set back to planned after a merge, rows 2 of 7 (#1030)', 'rows'],
+  ['#1808 S2 M6: set back to planned after a merge, rows 2 of 7, an open ROWS_UNTICKED', 'rows'],
+  ['#1808 S2 M1: merged, rows 1 of 3, an open ROWS_UNTICKED (#1258 on 8 Dec)', 'rows'],
   ['rows 3 of 3, task PR merged, nothing owed (#1390, SQAG #442)', 'close'],
   ['rows 3 of 3, task PR merged, a leftover G1 whose session closed (#1390 on 3 Dec)', 'close'],
   ['no rows counted, task PR merged, nothing owed', 'close'],
@@ -252,7 +266,7 @@ test('red-first (INT-TK421-1529): controllerChore names the chore a task\'s next
   assert.deepEqual([...new Set(CHORES.values())].sort(), Object.keys(state.CONTROLLER_CHORES).sort(), 'every chore kind is shown by a real shape');
   for (const row of MATRIX) {
     const task = row.task();
-    const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged, reviewHeld: row.reviewHeld });
+    const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged, reviewHeld: row.reviewHeld, rowsDue: row.rowsDue });
     const chore = state.controllerChore(task.outcome, task.doc, facts);
     assert.equal(chore?.kind ?? null, CHORES.get(row.name) ?? null, row.name);
     if (chore) assert.equal(chore.step, state.CONTROLLER_CHORES[chore.kind], row.name);
@@ -314,6 +328,18 @@ test('boardFacts reads the UNBLOCKED findings still standing (open or disposed, 
   assert.deepEqual([...facts.finished], [22]);
   assert.equal(facts.now, T0);
   assert.throws(() => state.boardFacts(parent, new Map(), {}), /needs the time/);
+});
+
+// #1808 S2: rowsDue reads ROWS_UNTICKED in the open states only (new, acknowledged), unlike `unblocked`: a
+// disposed one means the controller chose to leave those rows, so it keeps no chore. Red on main: no rowsDue.
+test('red-first (#1808 S2): boardFacts reads rowsDue from the open ROWS_UNTICKED findings only', () => {
+  const at = iso(T0);
+  const parent = { outcomes: [], attention: [
+    { id: 'a'.repeat(12), code: 'ROWS_UNTICKED', issue: 31, state: 'new', changed_at: at }, { id: 'b'.repeat(12), code: 'ROWS_UNTICKED', issue: 32, state: 'acknowledged', changed_at: at },
+    { id: 'c'.repeat(12), code: 'ROWS_UNTICKED', issue: 33, state: 'disposed', changed_at: at }, { id: 'd'.repeat(12), code: 'ROWS_UNTICKED', issue: 34, state: 'resolved', changed_at: at },
+    { id: 'e'.repeat(12), code: 'CLOSED_ROWS_UNTICKED', issue: 35, state: 'new', changed_at: at }] };
+  assert.deepEqual([...state.boardFacts(parent, new Map(), { now: at }).rowsDue], [31, 32]);
+  assert.deepEqual([...state.boardFacts({ outcomes: [] }, new Map(), { now: at }).rowsDue], [], 'no attention, no rows due');
 });
 
 // --- Part 2: through the real reconcile pass --------------------------------------------------------
