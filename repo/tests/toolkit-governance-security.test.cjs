@@ -651,7 +651,13 @@ test('SE-10: the auto-merge workflow stays guarded, and this repository carries 
   assert.equal(security.workflowState(ROOT), 'current');
   const own = security.dependencySecurity(ROOT, { offline: true });
   assert.equal(own.checks.S3.status, 'ok', 'this repository covers its own ecosystems');
-  assert.equal(fs.readFileSync(path.join(ROOT, '.github', 'dependabot.yml'), 'utf8').replace(/\r\n/g, '\n'), security.renderDependabotConfig(security.detectEcosystems(ROOT)), 'this repository carries the config Toolkit writes');
+  // One repository-only addition: the npm entry ignores acorn, the readers-first check's parser, so
+  // every acorn update is vetted by hand (toolkit-readers-first.test.cjs checks the ignore itself).
+  // Everything else is exactly the config Toolkit writes.
+  const ownConfig = fs.readFileSync(path.join(ROOT, '.github', 'dependabot.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const acornHold = /\n {4}# acorn \(the readers-first check's parser\)[^\n]*\n(?: {4}#[^\n]*\n)* {4}ignore:\n {6}- dependency-name: "acorn"\n/g;
+  assert.equal((ownConfig.match(acornHold) || []).length, 1, 'the acorn hold, once, at the end of the npm entry');
+  assert.equal(ownConfig.replace(acornHold, '\n'), security.renderDependabotConfig(security.detectEcosystems(ROOT)), 'this repository carries the config Toolkit writes, the acorn hold aside');
 });
 
 // Each job's text, by name.

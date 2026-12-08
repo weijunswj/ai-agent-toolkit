@@ -22,7 +22,7 @@ const ruleset = require(path.join(scripts, 'toolkit-governance-ruleset.cjs'));
 const protection = require(path.join(scripts, 'toolkit-governance-protection.cjs'));
 const managedBlock = require(path.join(scripts, 'toolkit-managed-block.cjs'));
 
-function governedRepo(t, { merged = true, requiredChecks = ['validate'], workflow = false } = {}) {
+function governedRepo(t, { merged = true, requiredChecks = ['validate'], workflow = false, workflowText = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-governance-finish-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const repo = path.join(root, 'example-repo');
@@ -31,6 +31,7 @@ function governedRepo(t, { merged = true, requiredChecks = ['validate'], workflo
   childProcess.execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', 'https://github.com/example-owner/example-repo.git'], { windowsHide: true });
   fs.writeFileSync(path.join(repo, 'AGENTS.md'), `${managedBlock.renderBlock({ source: 'repo/contracts/agent-rules/toolkit-governed-rules.md', name: 'TOOLKIT-GOVERNED-RULES', version: '1.0.0', body: '# Rules' })}\n`);
   fs.mkdirSync(path.join(repo, '.github', 'workflows'), { recursive: true });
+  if (workflowText) fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), workflowText);
   if (workflow) fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), 'name: CI\non:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  validate:\n    name: validate\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n');
   fs.writeFileSync(path.join(repo, '.github', 'toolkit-programme.json'), JSON.stringify({
     schema: 'toolkit.programme-binding.v2', repository: 'example-owner/example-repo', governance: 'enabled', parents: [{ issue: 3, record_prefix: 'INT-A-' }],
@@ -396,4 +397,56 @@ test('a turn-on finish never changes the repository\'s own ruleset, even where i
   await run.run();
   assert.equal(toolkit.length, 1, 'the finish ran its protection step');
   assert.deepEqual(own, [], 'the repository\'s own ruleset is not written');
+});
+
+// #466 S3 (row 2): after Toolkit writes its ruleset, the finish reads back every required check in that
+// ruleset, each pinned to GitHub Actions. A read that drops one (while another ruleset still requires it,
+// so the branch as a whole looks right) or pins one to another app is written, not confirmed.
+test('the finish confirms Toolkit\'s ruleset only when it reads back every required check pinned to GitHub Actions', async t => {
+  const THREE = ['personal-data', 'plain-text', 'validate'];
+  const jobs = THREE.map(name => `  ${name}:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+`).join('');
+  const workflowText = `name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+${jobs}`;
+  // Another ruleset already requires plain-text, pinned: the branch misses the other two, so Toolkit's ruleset is offered.
+  const theirs = [
+    { type: 'pull_request', ruleset_id: 7, parameters: { allowed_merge_methods: ['merge'] } },
+    { type: 'required_status_checks', ruleset_id: 7, parameters: { strict_required_status_checks_policy: true, required_status_checks: [{ context: 'plain-text', integration_id: 15368 }] } },
+  ];
+  const finish = async readBack => {
+    const ctx = governedRepo(t, { requiredChecks: THREE, workflowText }), created = [], rulesets = [], wrote = [];
+    const state = governance.governanceState(ctx.repo, ctx.registryOptions);
+    finishing.markPending(ctx.registryOptions, state.repository_id, { proposal: 1 });
+    let own = null;
+    const protectionReader = () => ({ ok: true, default_branch: 'main', repository: { allow_merge_commit: true, allow_squash_merge: false, allow_rebase_merge: false }, classic: null, toolkit_ruleset: own,
+      rules: own ? [...theirs, ...readBack(protection.protectionRulesetBody(THREE).rules).map(rule => ({ ...rule, ruleset_id: own.id }))] : theirs });
+    const protectionWriter = (...args) => { wrote.push(args.slice(0, 2)); own = { id: 9 }; return { ok: true, id: 9 }; };
+    const run = cli(ctx, rulesets, created, { protectionReader, protectionWriter, securityReader: publicSecurity(ctx) });
+    const code = await run.run();
+    assert.deepEqual(wrote, [['example-owner/example-repo', THREE]], run.out.join(''));
+    return { code, entry: finishing.entryFor(ctx.registryOptions, state.repository_id), out: run.out.join('') };
+  };
+  const checksOf = (rules, edit) => rules.map(rule => (rule.type === 'required_status_checks' ? { ...rule, parameters: { ...rule.parameters, required_status_checks: edit(rule.parameters.required_status_checks) } } : rule));
+  // Every check, pinned to GitHub Actions: added and read back.
+  const all = await finish(rules => rules);
+  assert.equal(all.code, 0, all.out);
+  assert.equal(all.entry.status, 'done');
+  assert.match(all.entry.line, /On and read back: .*default-branch protection/);
+  // GitHub accepted the write, but Toolkit's ruleset reads back without plain-text.
+  const dropped = await finish(rules => checksOf(rules, checks => checks.filter(item => item.context !== 'plain-text')));
+  assert.equal(dropped.entry.status, 'pending', dropped.out);
+  assert.match(dropped.entry.line, /default-branch protection did not read back after the write/);
+  assert.doesNotMatch(dropped.entry.line, /On and read back: [^.]*default-branch protection/);
+  // It reads back with validate pinned to another app.
+  const otherApp = await finish(rules => checksOf(rules, checks => checks.map(item => (item.context === 'validate' ? { ...item, integration_id: 99 } : item))));
+  assert.equal(otherApp.entry.status, 'pending', otherApp.out);
+  assert.match(otherApp.entry.line, /default-branch protection did not read back after the write/);
 });
