@@ -26,13 +26,24 @@ const HEADING = '### Older copies must update';
 const CHANGELOG = 'repo/docs/CHANGELOG.md';
 const realChangelog = fs.readFileSync(path.join(repoRoot, CHANGELOG), 'utf8').replace(/\r\n/g, '\n');
 
+// An entry's lines without its "### Older copies must update" sections (the heading to the next "### "),
+// so a fixture flags only the releases its test flags, whatever the real CHANGELOG flags.
+function unflagged(lines) {
+  let inSection = false;
+  return lines.filter(line => {
+    if (line.startsWith('### ')) inSection = line.trimEnd() === HEADING;
+    return !inSection;
+  });
+}
+
 // The first `count` release entries of this repository's own CHANGELOG, as written (real shapes:
-// titles, several sections, long bullets), and their versions newest first.
+// titles, several sections, long bullets) less any "Older copies must update" section, and their
+// versions newest first.
 function realEntries(count) {
   const lines = realChangelog.split('\n');
   const starts = lines.map((line, index) => (/^## \d+\.\d+\.\d+/.test(line) ? index : -1)).filter(index => index !== -1);
   assert.ok(starts.length > count, 'the CHANGELOG has enough releases for the fixture');
-  const entries = starts.slice(0, count).map((start, index) => lines.slice(start, starts[index + 1]).join('\n').trimEnd());
+  const entries = starts.slice(0, count).map((start, index) => unflagged(lines.slice(start, starts[index + 1])).join('\n').trimEnd());
   return { header: lines.slice(0, starts[0]).join('\n'), entries, versions: entries.map(entry => /^## (\d+\.\d+\.\d+)/.exec(entry)[1]) };
 }
 const withSection = (entry, bullets) => `${entry}\n\n${HEADING}\n\n${bullets}`;
@@ -67,10 +78,37 @@ test('no flagged release, or a CHANGELOG that cannot be read, keeps the old rule
   assert.equal(readers.neededRelease('not-a-version', { changelogText: plain }), 'not-a-version', 'a running value that is not a version is handed back');
 });
 
-test('this repository\'s own CHANGELOG flags no release yet, so nothing changes for governed repositories', () => {
+// What holds for a real CHANGELOG, flagged or not: the newest release whose entry carries the section
+// is the one read, and governed repositories' min_toolkit rises to it from every release at or above
+// it, never past it; with none flagged, every release raises min_toolkit to itself.
+function newestFlaggedHolds(text, label) {
+  const lines = text.split('\n');
+  const starts = lines.map((line, index) => (/^## \d+\.\d+\.\d+/.test(line) ? index : -1)).filter(index => index !== -1);
+  const releases = starts.map((start, index) => ({
+    version: /^## (\d+\.\d+\.\d+)/.exec(lines[start])[1],
+    flagged: lines.slice(start, starts[index + 1]).some(line => line.trimEnd() === HEADING),
+  }));
+  const flagged = readers.readersFirstRelease(text);
+  const at = releases.findIndex(release => release.flagged);
+  assert.equal(flagged, at === -1 ? null : releases[at].version, `${label}: the newest release carrying the section is read`);
+  for (const [index, release] of releases.entries()) {
+    const needed = readers.neededRelease(release.version, { changelogText: text });
+    if (at === -1) assert.equal(needed, release.version, `${label}: none flagged, ${release.version} raises min_toolkit to itself`);
+    else if (index <= at) assert.equal(needed, flagged, `${label}: ${release.version} raises min_toolkit only to ${flagged}`);
+    else assert.notEqual(needed, flagged, `${label}: ${release.version} is older than ${flagged}, so never raised past itself to it`);
+  }
+  return flagged;
+}
+
+test('this repository\'s own CHANGELOG: min_toolkit rises only to its newest flagged release', () => {
   const running = readToolkitVersion(path.join(repoRoot, ...VERSION_REL_PATH.split('/')));
-  assert.equal(readers.readersFirstRelease(realChangelog), null);
-  assert.equal(readers.neededRelease(running), running, 'reads this copy\'s own CHANGELOG by default');
+  const flagged = newestFlaggedHolds(realChangelog, 'the real CHANGELOG');
+  assert.equal(readers.neededRelease(running), flagged || running, 'reads this copy\'s own CHANGELOG by default');
+  // The same once a release is flagged: the real CHANGELOG with a section under its second release.
+  const { header, entries, versions } = realEntries(4);
+  const shaped = [...entries];
+  shaped[1] = withSection(shaped[1], '- **Governed repositories raise min_toolkit to this release:** it adds the finding code EXAMPLE_CODE.');
+  assert.equal(newestFlaggedHolds(assemble(header, shaped), 'a flagged copy'), versions[1]);
 });
 
 test('only the exact heading flags a release: look-alikes and other line breaks are refused', () => {
