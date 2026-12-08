@@ -32,6 +32,9 @@
 //     rename moves an allowance, never grows it).
 //   - `not_harness`: { path, term, reason } for a literal that is data, not harness code (a detection
 //     list, a repository name). `term` is the exact token text. Permanent; refused once not found.
+// The skip globs, model id pattern and not_harness terms only narrow what the fence counts: a hit the
+// base list counts on a file the base holds fails once this list stops counting it, and one on new
+// text or a new file leaves a note for the reviewer.
 // The base is DIFF_BASE in CI, else where HEAD left origin/main. It runs only in this repository's
 // own CI and writes nothing.
 //
@@ -69,6 +72,17 @@ function globPattern(glob) {
     else source += glob[k].replace(/[.+?^${}()|[\]\\]/g, '\\$&');
   }
   return new RegExp(`^${source}$`);
+}
+
+// The hits of `list` left once each hit of `minus` takes out one with the same kind and text.
+function without(list, minus) {
+  const left = new Map();
+  for (const hit of minus) left.set(hit.key, (left.get(hit.key) || 0) + 1);
+  return list.filter(hit => {
+    const n = left.get(hit.key) || 0;
+    if (n > 0) { left.set(hit.key, n - 1); return false; }
+    return true;
+  });
 }
 
 // One harness term found in code.
@@ -201,7 +215,7 @@ class FenceContract {
     return new FenceContract(data);
   }
 
-  skipReason(rel) { return this.skip.find(item => item.pattern.test(rel))?.reason ?? null; }
+  skipItem(rel) { return this.skip.find(item => item.pattern.test(rel)) ?? null; }
 
   isNotHarness(rel, text) { return this.notHarness.has(`${rel}\u0000${text}`); }
 }
@@ -234,30 +248,31 @@ class HarnessFence {
     this.scanner = new HarnessScanner({ names: scope.names, modelIdPattern: contract.modelIdPattern });
   }
 
-  // 'generic', 'adapter', 'skip' or 'unread', with the reason for the last three.
-  classify(rel) {
+  // 'generic', 'adapter', 'skip' or 'unread', with the reason for the last three. `view` is this
+  // fence's contract and scanner, or the base's.
+  classify(rel, { contract, scanner } = this) {
     const extension = path.posix.extname(rel);
     if (!TOKEN_EXTENSIONS.includes(extension) && !LINE_EXTENSIONS.includes(extension)) return { kind: 'unread', reason: 'not a script the fence reads' };
-    const skip = this.contract.skipReason(rel);
-    if (skip) return { kind: 'skip', reason: skip };
-    if (this.scanner.namedPath(rel)) return { kind: 'adapter', reason: 'its path names a harness' };
+    const skip = contract.skipItem(rel);
+    if (skip) return { kind: 'skip', reason: skip.reason, cause: `skip glob ${skip.glob}` };
+    if (scanner.namedPath(rel)) return { kind: 'adapter', reason: 'its path names a harness', cause: 'the model_id_pattern' };
     if (this.scope.singleHarness.has(rel)) return { kind: 'adapter', reason: `the hook scope file lists it under ${this.scope.singleHarness.get(rel)} only` };
     return { kind: 'generic', reason: null };
   }
 
   // Each generic file's counted hits (not_harness terms taken out), and the not_harness ids used.
-  survey() {
+  survey(view = this) {
     const counted = new Map();
     const usedNotHarness = new Set();
     const classes = new Map();
     for (const rel of this.files.list()) {
-      const cls = this.classify(rel);
+      const cls = this.classify(rel, view);
       classes.set(rel, cls);
       if (cls.kind !== 'generic') continue;
       const text = this.reader.read(rel);
       if (text === null) continue;
-      const hits = this.scanner.scan(rel, text).filter(hit => {
-        if (!this.contract.isNotHarness(rel, hit.text)) return true;
+      const hits = view.scanner.scan(rel, text).filter(hit => {
+        if (!view.contract.isNotHarness(rel, hit.text)) return true;
         usedNotHarness.add(`${rel}\u0000${hit.text}`);
         return false;
       });
@@ -267,8 +282,6 @@ class HarnessFence {
   }
 
   inventory() {
-    const errors = [...this.contract.errors, ...this.scope.errors];
-    if (errors.length) throw new Error(errors.join('; '));
     const { counted } = this.survey();
     return [...counted].sort(([a], [b]) => a.localeCompare(b)).map(([rel, hits]) => ({ path: rel, count: hits.length, hits: hits.map(hit => `${hit.line}: ${hit.term} in "${excerpt(hit.text)}"`) }));
   }
@@ -304,7 +317,7 @@ class HarnessFence {
     for (const item of this.contract.skip) {
       if (![...classes.keys()].some(rel => item.pattern.test(rel))) errors.push(`skip glob ${item.glob} matches no tracked file: remove it`);
     }
-    this.checkShrinkOnly(errors, notes);
+    this.checkShrinkOnly(errors, notes, counted);
     return { errors, notes };
   }
 
@@ -313,16 +326,10 @@ class HarnessFence {
     if (!this.base) return [];
     const baseText = this.base.read(entry.path) ?? (entry.from ? this.base.read(entry.from) : null);
     if (baseText === null) return [];
-    const left = new Map();
-    for (const hit of this.scanner.scan(entry.path, baseText)) left.set(hit.key, (left.get(hit.key) || 0) + 1);
-    return hits.filter(hit => {
-      const n = left.get(hit.key) || 0;
-      if (n > 0) { left.set(hit.key, n - 1); return false; }
-      return true;
-    });
+    return without(hits, this.scanner.scan(entry.path, baseText));
   }
 
-  checkShrinkOnly(errors, notes) {
+  checkShrinkOnly(errors, notes, counted) {
     if (!this.base) { notes.push('no base commit, so the only-goes-down check did not run'); return; }
     const before = this.base.contract;
     if (!before) { notes.push(`no ${CONTRACT} at the base, so the only-goes-down check starts once it lands`); return; }
@@ -345,6 +352,39 @@ class HarnessFence {
     }
     for (const [id, item] of this.contract.notHarness) {
       if (!before.notHarness.has(id)) notes.push(`not_harness ${item.path} "${item.term}" is new since the base: the reviewer checks it is data, not harness code`);
+    }
+    this.checkSettingsNarrow(before, counted, errors, notes);
+  }
+
+  // The skip globs, model id pattern and not_harness terms only narrow what the fence counts: every
+  // hit the base list counts on this text, in a file at the base, is still counted here. A hit the
+  // base copy does not hold (new text, or a new file) gets a note for the reviewer instead.
+  checkSettingsNarrow(before, counted, errors, notes) {
+    const globs = new Set(before.skip.map(item => item.glob));
+    for (const item of this.contract.skip) if (!globs.has(item.glob)) notes.push(`skip glob ${item.glob} is new since the base: the reviewer checks it covers no harness code`);
+    const samePattern = before.modelIdPattern === this.contract.modelIdPattern;
+    if (!samePattern) notes.push('model_id_pattern changed since the base: the reviewer checks it matches model ids only');
+    const newExceptions = [...this.contract.notHarness.keys()].some(id => !before.notHarness.has(id));
+    if (samePattern && this.contract.skip.every(item => globs.has(item.glob)) && !newExceptions) return;
+    const view = { contract: before, scanner: new HarnessScanner({ names: this.scope.names, modelIdPattern: before.modelIdPattern }) };
+    for (const [rel, hits] of this.survey(view).counted) {
+      const dropped = without(hits, counted.get(rel) || []);
+      if (!dropped.length) continue;
+      const baseText = this.base.read(rel);
+      const old = baseText === null ? [] : view.scanner.scan(rel, baseText).filter(hit => !before.isNotHarness(rel, hit.text));
+      const fresh = without(dropped, old);
+      const lost = dropped.filter(hit => !fresh.includes(hit));
+      const cause = hit => {
+        const cls = this.classify(rel);
+        if (cls.kind !== 'generic') return cls.cause || cls.reason;
+        return this.contract.isNotHarness(rel, hit.text) ? `not_harness "${hit.text}"` : 'the model_id_pattern';
+      };
+      const causes = list => [...new Set(list.map(cause))].join(', ');
+      if (lost.length) {
+        errors.push(`${rel}: ${terms(lost.length)} the base list counts are not counted now (${causes(lost)}): the fence's settings only narrow, so put the harness code in its adapter`);
+        for (const hit of lost) errors.push(`${hit}: counted at the base, not now (${cause(hit)})`);
+      }
+      if (fresh.length) notes.push(`${rel}: ${fresh.length} new harness term${fresh.length === 1 ? '' : 's'} not counted (${causes(fresh)}): the reviewer checks ${fresh.length === 1 ? 'it is' : 'they are'} data, not harness code`);
     }
   }
 }
@@ -414,6 +454,9 @@ function main(argv = process.argv.slice(2), environment = process.env) {
   try {
     fence = fenceFor(root, { base: report ? null : new GitRepository(root).base(environment) });
   } catch (error) { process.stderr.write(`HARNESS FENCE: ${error.message}\n`); return 2; }
+  const unreadable = [...fence.contract.errors, ...fence.scope.errors];
+  if (fence.base?.contract?.errors.length) unreadable.push(`${CONTRACT} at the base cannot be read: ${fence.base.contract.errors[0]}`);
+  if (unreadable.length) { process.stderr.write(unreadable.map(e => `HARNESS FENCE: ${e}\n`).join('')); return 2; }
   if (report) { process.stdout.write(`${JSON.stringify(fence.inventory(), null, 2)}\n`); return 0; }
   const { errors, notes } = fence.check();
   for (const note of notes) process.stdout.write(`Note: ${note}\n`);

@@ -159,6 +159,31 @@ test('the allowlist only shrinks against the base: no new entry, no higher count
   assert.match(noted.notes[0], /not_harness repo\/scripts\/split\.cjs "weijunswj\/codex-x" is new since the base: the reviewer checks it/);
 });
 
+test('the fence settings only narrow: a skip glob, model id pattern or not_harness term that stops counting a base hit fails', () => {
+  const before = "a = 'claude';\nb = 'codex';\n";
+  const was = contractData({ allowlist: [entry(GENERIC, 2)] });
+  const base = baseOf(was, { [GENERIC]: before });
+  const run = (over, text = before, extra = {}) => fence({ ...skipTargets(), [GENERIC]: text, ...extra }, { contract: contractData(over), base }).check();
+  // A skip glob over the file, its entry dropped (the fence then calls the entry unneeded) and new
+  // harness code added: the base list counted the file's two old terms, so it fails.
+  const skipped = run({ skip: [...REAL.skip, { glob: GENERIC, reason: 'mine' }] }, `${before}c = 'opencode';\n`);
+  assert.match(skipped.errors.join('\n'), /repo\/scripts\/generic\.cjs: 2 harness terms the base list counts are not counted now \(skip glob repo\/scripts\/generic\.cjs\)/);
+  assert.match(skipped.errors.join('\n'), /^repo\/scripts\/generic\.cjs:1: claude in "claude": counted at the base, not now \(skip glob repo\/scripts\/generic\.cjs\)$/m);
+  // A model id pattern wide enough to eat every name turns the whole fence off.
+  const widened = run({ model_id_pattern: '(?:claude|codex|opencode|antigravity)[a-z0-9_.-]*' });
+  assert.match(widened.errors.join('\n'), /generic\.cjs: 2 harness terms the base list counts are not counted now \(the model_id_pattern\)/);
+  // A not_harness term naming plain harness code the base counted.
+  const exempt = run({ allowlist: [entry(GENERIC, 1)], not_harness: [{ path: GENERIC, term: 'codex', reason: 'data' }] });
+  assert.match(exempt.errors.join('\n'), /^repo\/scripts\/generic\.cjs:2: codex in "codex": counted at the base, not now \(not_harness "codex"\)$/m);
+  // New text or a new file the new settings cover gets a note for the reviewer, not a failure.
+  const fresh = run({ allowlist: [entry(GENERIC, 2)], not_harness: [{ path: GENERIC, term: 'weijunswj/codex-x', reason: 'a name' }] }, `${before}c = 'weijunswj/codex-x';\n`);
+  assert.deepEqual(fresh.errors, []);
+  assert.ok(fresh.notes.some(note => /^repo\/scripts\/generic\.cjs: 1 new harness term not counted \(not_harness "weijunswj\/codex-x"\)/.test(note)), fresh.notes.join('\n'));
+  const newFile = run({ allowlist: [entry(GENERIC, 2)], skip: [...REAL.skip, { glob: 'repo/vendor/**', reason: 'vendored' }] }, before, { 'repo/vendor/x.cjs': "x = 'codex';\n" });
+  assert.deepEqual(newFile.errors, []);
+  assert.ok(newFile.notes.some(note => /skip glob repo\/vendor\/\*\* is new since the base/.test(note)), newFile.notes.join('\n'));
+});
+
 // A throwaway git repository with the real scope file and a small contract.
 function gitRepo(t, files) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-fence-'));
@@ -203,6 +228,14 @@ test('the command line compares with DIFF_BASE, names the new line and exits 1; 
   const badBase = run([], { DIFF_BASE: 'f'.repeat(40) });
   assert.equal(badBase.status, 2);
   assert.match(badBase.stderr, /is not a commit in this checkout/);
+  // A broken list file exits 2 with one line, from the check and from --inventory alike.
+  repo.write(CONTRACT, JSON.stringify({ ...contract, allowlist: [entry(GENERIC, 0)] }));
+  for (const args of [[], ['--inventory']]) {
+    const broken = run(args);
+    assert.equal(broken.status, 2, `${args}: ${broken.stdout}${broken.stderr}`);
+    assert.match(broken.stderr, /^HARNESS FENCE: repo\/contracts\/harness-fence\.json: allowlist entry repo\/scripts\/generic\.cjs needs a count of 1 or more\n$/);
+    assert.doesNotMatch(broken.stderr, /\n\s+at /);
+  }
 });
 
 test('the real repository passes at this head, and the inventory reproduces every allowlist count', () => {

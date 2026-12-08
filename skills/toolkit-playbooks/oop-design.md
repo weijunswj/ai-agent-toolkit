@@ -41,6 +41,7 @@ In Toolkit, a CI check (`repo/scripts/check-harness-fence.cjs`, with its list in
 - **The fix:** move the code into that harness's adapter, behind the host interface; when no adapter exists yet, add one.
 - **The allowlist:** files that held harness code when the fence landed, each with its exact count, its reason and the issue that clears it. A count only goes down: when a change moves harness code out, it lowers the count to the number the check gives, and removes the entry at zero. A split or rename moves an allowance with `from`, never grows it.
 - **Data, not harness code:** a literal that names a harness only as data (a detection list, a repository name) goes in `not_harness` with its exact text and reason, and the reviewer checks each new one.
+- **Settings only narrow:** a new skip glob, a changed model id pattern or a new `not_harness` term fails when it stops counting a term the base counted in a file the base holds; on new text or a new file it leaves a note for the reviewer.
 
 ## Checks
 
