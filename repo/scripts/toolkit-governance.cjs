@@ -45,11 +45,16 @@ const PROPOSAL_ERRORS = Object.freeze({
   PROPOSAL_CONFLICT: 'Conflicting governance proposals are open. Show their links and ask the owner which to keep before publishing again. None decides governance.',
   PROPOSAL_RECEIPT_REQUIRED: 'No live pending owner answer remains for this run. Check the existing decision pull request; if it closed, ask the owner again in this chat before preparing another.',
 });
+// The not-ready line: the binding's own problems when it would not be valid, so the file can be fixed.
+function adoptionNotReady(error) {
+  const problems = Array.isArray(error.problems) ? error.problems : [];
+  return problems.length ? `The turn-on pull request is not ready: the programme file would not be valid (${problems.join('; ')}). Fix .github/toolkit-programme.json (a key it names can be deleted), then run toolkit governance again.` : ADOPTION_NOT_READY;
+}
 // Whether publishing stopped with the proposal code's own reason, and not with an unexpected error.
 const publishStopped = error => /^PROPOSAL_[A-Z_]+$/.test(String(error.code));
 // The one line for a decision pull request that was not published.
 function publishError(error) {
-  return PROPOSAL_ERRORS[error.code] || (error.code === 'PROPOSAL_ADOPTION_INCOMPLETE' ? ADOPTION_NOT_READY
+  return PROPOSAL_ERRORS[error.code] || (error.code === 'PROPOSAL_ADOPTION_INCOMPLETE' ? adoptionNotReady(error)
     : `Proposal publication is unverified (${error.code || 'PROPOSAL_UNAVAILABLE'}), so check GitHub access and matching open proposals before retrying. No local governance decision was written.`);
 }
 
@@ -287,7 +292,7 @@ class ToolkitGovernanceCli {
       return await this.#decide(command, json);
     } catch (error) {
       const [text, code] = PROPOSAL_ERRORS[error.code] ? [PROPOSAL_ERRORS[error.code], 2]
-        : error.code === 'PROPOSAL_ADOPTION_INCOMPLETE' ? [ADOPTION_NOT_READY, 2]
+        : error.code === 'PROPOSAL_ADOPTION_INCOMPLETE' ? [adoptionNotReady(error), 2]
           : error instanceof GovernanceCliError ? [error.message, error.exitCode]
             : [`Toolkit governance stopped because of an unexpected problem (${error?.name || 'Error'}${error?.code ? ` ${error.code}` : ''}). The operation did not finish or could not be verified, so read back its result before retrying.`, 2];
       this.#stderr.write(`${text}\n${answers !== null ? `\n${governanceBank.agentsAfterAnswer()}\n` : ''}`);

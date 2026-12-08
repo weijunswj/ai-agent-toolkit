@@ -7,8 +7,10 @@
 //
 //   P1 required checks match: the required status checks on the default branch (every active
 //      ruleset rule plus classic branch protection) are exactly the binding's `required_checks`.
-//   P2 pinned source: each required check is pinned to an app, so a job of the same name in any
-//      other workflow (or a commit status) cannot satisfy it.
+//   P2 pinned source: each required check is pinned to GitHub Actions (app 15368, ruleset
+//      `integration_id` or classic `app_id`), so a job of the same name in another app (or a commit
+//      status) cannot satisfy it. A pin to another app is drift: Toolkit's readers count a pass only
+//      from GitHub Actions, and only that job is checked by P3 and P4.
 //   P3 one producer: exactly one job across .github/workflows yields each required name. A job
 //      named by an expression that could produce the name leaves P3 unverified.
 //   P4 no masking: that job's workflow runs on every pull request to the default branch (no path
@@ -20,9 +22,19 @@
 //      and a script of plain `node <file>.cjs` lines ending with `node repo/scripts/run-tests.cjs
 //      --verify-ci`, which fails unless every needed job succeeded (see aggregateProblem). Without
 //      one, P4 is unverified, never conformant.
+//   P7 one run per commit: that job's workflow runs only on pull requests (`pull_request`,
+//      `pull_request_target`), the merge queue (`merge_group`) and pushes to exactly one branch,
+//      the default branch or `main` (the form Toolkit's templates ship, accepted where the default
+//      branch is another one; there a branch named main would also get push runs). Any other trigger
+//      (a push to every or another branch, a tag push, `workflow_dispatch`, `schedule`, `workflow_run`
+//      or any other event) can give a pull request's commit a second run of the same check, and one
+//      run can hide the other; it is drift. A push filter this check does not read, an empty branch
+//      list, or a branch other than main while the default branch is unknown is unverified. Like P3
+//      and P4 it is a workflow problem for the repository's controller, and it never holds back
+//      Toolkit's ruleset.
 //
 // The workflow reader is default-deny: it follows only a plain subset of YAML (see
-// strictSubsetProblem), and a workflow with any line outside it makes P3 and P4 unverified.
+// strictSubsetProblem), and a workflow with any line outside it makes P3, P4 and P7 unverified.
 //   P5 merge commits only: the default branch allows only merge commits (ruleset
 //      `allowed_merge_methods`, the most restrictive across rulesets, else the repository settings).
 //   P6 up to date: a required status checks rule (any active ruleset, or classic protection)
@@ -33,7 +45,7 @@
 // P1, P2, P5 and P6 ask GitHub through the signed-in `gh` CLI (GET /repos/{slug}, the active rules for
 // the default branch, classic branch protection, which needs admin, and the repository's rulesets,
 // to find the one Toolkit names); P3 and P4 read the workflow files at the merged default-branch
-// commit the binding was read from (readMergedWorkflows). `--offline` checks P3 and P4 only. Nothing here writes, except
+// commit the binding was read from (readMergedWorkflows), as does P7. `--offline` checks P3, P4 and P7 only. Nothing here writes, except
 // `ghProtectionRulesetWriter`, which only `toolkit governance migrate` calls after the owner's typed
 // yes; it creates or updates the one ruleset Toolkit names and never touches any other.
 //
@@ -58,9 +70,14 @@ const MAX_OUTPUT = 1024 * 1024;
 const MAX_WORKFLOW_BYTES = 512 * 1024;
 const GITHUB_ACTIONS_APP_ID = 15368;
 const RULESET_NAME = 'Toolkit: protected default branch';
-// The checks read from GitHub's settings; P3 and P4 read the workflow files.
+// The checks read from GitHub's settings; P3, P4 and P7 read the workflow files.
 const SETTINGS_CHECKS = Object.freeze(['P1', 'P2', 'P5', 'P6']);
 const PR_EVENTS = Object.freeze(['pull_request', 'pull_request_target']);
+// P7: the events that give a commit no second run of a check (a pull request's runs, and the merge
+// queue's own commit), the push filters it reads, and the branch Toolkit's templates push-trigger on.
+const ONE_RUN_EVENTS = Object.freeze([...PR_EVENTS, 'merge_group']);
+const PUSH_FILTERS = Object.freeze(['branches', 'branches-ignore', 'tags', 'tags-ignore', 'paths', 'paths-ignore']);
+const TEMPLATE_BRANCH = 'main';
 // The declared aggregate command: this repository's own check that fails unless every needed job
 // succeeded, reading the needs results from TEST_LEGS. Other repositories have none yet, so a job
 // with `needs` there is unverified.
@@ -453,10 +470,14 @@ function readWorkflow(input) {
       for (const line of blockEvents) triggers.set(unquote(line.text.slice(2)), { filters: {} });
       for (const event of children(lines, on.index + 1, on.end)) {
         const filters = {};
+        // Every key under the event, read or not, and any value written on the event's own line, so
+        // P7 can refuse what it does not read.
+        const keys = [];
         for (const filter of children(lines, event.index + 1, event.end)) {
-          if (['paths', 'paths-ignore', 'branches', 'branches-ignore', 'types'].includes(filter.key)) filters[filter.key] = blockList(lines, filter);
+          keys.push(filter.key);
+          if (['paths', 'paths-ignore', 'branches', 'branches-ignore', 'tags', 'tags-ignore', 'types'].includes(filter.key)) filters[filter.key] = blockList(lines, filter);
         }
-        triggers.set(event.key, { filters });
+        triggers.set(event.key, { filters, keys, scalar: event.value.trim() });
       }
     }
   }
@@ -571,6 +592,38 @@ function maskingTrigger(workflow, defaultBranch) {
   return null;
 }
 
+// P7: why this workflow can give a commit a second run of its checks, as { drift: [...], unverified:
+// [...] } (both empty when it cannot). Default-deny: only ONE_RUN_EVENTS and a push to exactly one
+// branch, the default branch or TEMPLATE_BRANCH, pass; `defaultBranch` is null when unknown.
+function extraRuns(workflow, defaultBranch) {
+  const drift = [];
+  const unverified = [];
+  if (PR_EVENTS.every(event => workflow.triggers.has(event))) drift.push(`its ${PR_EVENTS.join(' and ')} triggers each start a run for the same pull request commit`);
+  for (const [event, trigger] of workflow.triggers) {
+    if (ONE_RUN_EVENTS.includes(event)) continue;
+    if (event !== 'push') { drift.push(`its ${event} trigger starts runs outside pull requests, the merge queue and pushes to the default branch`); continue; }
+    const keys = trigger.keys || [];
+    const filters = trigger.filters || {};
+    if (trigger.scalar) { unverified.push('its push trigger could not be read'); continue; }
+    const unknown = keys.filter(key => !PUSH_FILTERS.includes(key));
+    if (unknown.length) { unverified.push(`its push trigger has a filter this check does not read (${unknown.join(', ')})`); continue; }
+    const listed = key => (Array.isArray(filters[key]) ? filters[key].join(', ') : '');
+    const tags = keys.includes('tags') || keys.includes('tags-ignore');
+    if (tags) drift.push('its push trigger runs on tag pushes');
+    if (keys.includes('branches-ignore')) drift.push(`its push trigger runs on pushes to every branch except ${listed('branches-ignore') || 'none'}`);
+    else if (!keys.includes('branches')) { if (!tags) drift.push('its push trigger runs on pushes to every branch'); }
+    else {
+      const branches = filters.branches;
+      const one = Array.isArray(branches) && branches.length === 1 ? branches[0] : null;
+      if (!Array.isArray(branches) || branches.length === 0) unverified.push('its push branch filter could not be read');
+      else if (one === TEMPLATE_BRANCH || (defaultBranch !== null && one === defaultBranch)) { /* one push run, on the default branch */ }
+      else if (defaultBranch === null) unverified.push(`its push trigger runs on pushes to ${listed('branches')} and the default branch is unknown (no GitHub read and no origin/HEAD)`);
+      else drift.push(`its push trigger runs on pushes to ${listed('branches')}, not only ${defaultBranch}`);
+    }
+  }
+  return { drift, unverified };
+}
+
 // The literal parts of a name around its `${{ }}` expressions, read in one pass as GitHub reads
 // them: a `}}` inside a single-quoted string does not end an expression. null when an expression
 // never closes, so the name could be anything.
@@ -628,18 +681,20 @@ function derivedNameProblem(job, check) {
   return match ? `${match.says} could produce "${check}"` : null;
 }
 
-// P3 and P4 for each required name over read workflows.
+// P3, P4 and P7 for each required name over read workflows.
 function producerVerdict(requiredChecks, workflows, defaultBranch) {
   const p3 = [];
   const p3Unverified = [];
   const missing = [];
   const p4 = [];
   const p4Unverified = [];
+  const p7 = [];
+  const p7Unverified = [];
   // Each detail line with what it is about ({ kind, check, file }), so a weakness can be filed for the
   // repository's controller (toolkit-governance-weakness.cjs) without reading the words back.
   const about = new Map();
   // A line in an unverified list (or about an unreadable workflow) is one Toolkit could not confirm.
-  const say = (list, detail, kind, check, file) => { list.push(detail); if (!about.has(detail)) about.set(detail, { kind, check, file, unverified: list !== p3 && list !== p4 }); };
+  const say = (list, detail, kind, check, file) => { list.push(detail); if (!about.has(detail)) about.set(detail, { kind, check, file, unverified: list !== p3 && list !== p4 && list !== p7 }); };
   const unreadable = [];
   for (const entry of workflows.filter(item => item.error)) say(unreadable, `${entry.file} could not be read`, 'workflow-unreadable', null, entry.file);
   for (const entry of workflows.filter(item => item.workflow && item.workflow.problems && item.workflow.problems.length)) say(unreadable, `${entry.file}: ${entry.workflow.problems.join('; ')}`, 'workflow-unreadable', null, entry.file);
@@ -666,6 +721,9 @@ function producerVerdict(requiredChecks, workflows, defaultBranch) {
       continue;
     }
     const [{ file, workflow, job }] = producers;
+    const runs = extraRuns(workflow, defaultBranch);
+    for (const reason of runs.drift) say(p7, `"${check}" (${file}): ${reason}, so one commit can get two runs of this required check, and a passing one can hide the other`, 'second-run', check, file);
+    for (const reason of runs.unverified) say(p7Unverified, `"${check}" (${file}): ${reason}, so this check cannot confirm each commit gets one run of it`, 'second-run', check, file);
     const trigger = maskingTrigger(workflow, defaultBranch);
     if (trigger && trigger.unverified) say(p4Unverified, `"${check}" (${file}): ${trigger.unverified}`, 'trigger', check, file);
     else if (trigger) { say(p4, `"${check}" (${file}): ${trigger}`, 'trigger', check, file); neverReports.push(check); }
@@ -679,12 +737,15 @@ function producerVerdict(requiredChecks, workflows, defaultBranch) {
   }
   const p3Status = p3.length ? 'drift' : (p3Unverified.length || unreadable.length) ? 'unverified' : 'ok';
   const p4Status = p4.length ? 'drift' : (p4Unverified.length || unreadable.length) ? 'unverified' : 'ok';
+  const p7Status = p7.length ? 'drift' : (p7Unverified.length || unreadable.length) ? 'unverified' : 'ok';
   const p3Details = p3.length ? p3 : [...p3Unverified, ...unreadable];
   const p4Details = p4.length ? p4 : [...p4Unverified, ...unreadable];
+  const p7Details = p7.length ? p7 : [...p7Unverified, ...unreadable];
   const findings = details => details.map(detail => ({ ...about.get(detail), detail }));
   return {
     P3: { status: p3Status, details: p3Details, findings: findings(p3Details), missing },
     P4: { status: p4Status, details: p4Details, findings: findings(p4Details), never_reports: neverReports },
+    P7: { status: p7Status, details: p7Details, findings: findings(p7Details) },
   };
 }
 
@@ -912,13 +973,22 @@ function ghProtectionRulesetWriter(slug, requiredChecks, existingId = null, { sp
   return written.value && Number.isInteger(written.value.id) ? { ok: true, id: written.value.id } : { ok: false, reason: 'gh-output-invalid' };
 }
 
+// The app a required check is pinned to (a ruleset's `integration_id`, classic protection's `app_id`),
+// or null when any source can satisfy it (no pin, classic's null or -1, or a value that is not a number).
+const pinnedApp = value => (Number.isInteger(value) && value !== -1 ? value : null);
+
 function settingsVerdict(requiredChecks, read) {
   const required = new Map();
-  const add = (context, pinned, source) => {
+  // Each source that requires a check not pinned to GitHub Actions, with its pin, and the rulesets
+  // they are in (P2's `rulesets`, so the offer can tell Toolkit's ruleset from another's).
+  const wrongRulesets = new Set();
+  const add = (context, app, source, rulesetId = null) => {
     if (typeof context !== 'string' || !context) return;
-    const entry = required.get(context) || { pinned: true, sources: [] };
-    entry.pinned = entry.pinned && pinned;
-    entry.sources.push(source);
+    const entry = required.get(context) || { wrong: [] };
+    if (app !== GITHUB_ACTIONS_APP_ID) {
+      entry.wrong.push(app === null ? source : `${source}, pinned to app ${app}`);
+      if (Number.isInteger(rulesetId)) wrongRulesets.add(rulesetId);
+    }
     required.set(context, entry);
   };
   let rulesetMethods = null;
@@ -927,7 +997,7 @@ function settingsVerdict(requiredChecks, read) {
     if (!rule || !rule.parameters) continue;
     const source = rule.ruleset_id ? `ruleset ${rule.ruleset_id}` : 'a ruleset';
     if (rule.type === 'required_status_checks' && Array.isArray(rule.parameters.required_status_checks)) {
-      for (const item of rule.parameters.required_status_checks) add(item && item.context, Boolean(item && Number.isInteger(item.integration_id)), source);
+      for (const item of rule.parameters.required_status_checks) add(item && item.context, pinnedApp(item && item.integration_id), source, rule.ruleset_id);
       if (rule.parameters.strict_required_status_checks_policy === true) upToDate = true;
     }
     if (rule.type === 'pull_request' && Array.isArray(rule.parameters.allowed_merge_methods)) {
@@ -935,11 +1005,11 @@ function settingsVerdict(requiredChecks, read) {
       rulesetMethods = rulesetMethods === null ? [...methods] : rulesetMethods.filter(method => methods.includes(method));
     }
   }
-  if (read.classic) for (const item of read.classic.checks) add(item.context, item.app_id !== null && item.app_id !== -1, 'classic branch protection');
+  if (read.classic) for (const item of read.classic.checks) add(item.context, pinnedApp(item.app_id), 'classic branch protection');
   const wanted = new Set(requiredChecks);
   const missing = requiredChecks.filter(check => !required.has(check));
   const extra = [...required.keys()].filter(check => !wanted.has(check));
-  const unpinned = [...required.entries()].filter(([, entry]) => !entry.pinned).map(([context, entry]) => `"${context}" (${entry.sources.join(', ')})`);
+  const unpinned = [...required.entries()].filter(([, entry]) => entry.wrong.length).map(([context, entry]) => `"${context}" (${entry.wrong.join('; ')})`);
   const settings = read.repository || {};
   const methods = rulesetMethods !== null ? rulesetMethods : [
     settings.allow_merge_commit === true ? 'merge' : null,
@@ -949,7 +1019,7 @@ function settingsVerdict(requiredChecks, read) {
   const mergeOnly = methods.length === 1 && methods[0] === 'merge';
   return {
     P1: { status: missing.length || extra.length ? 'drift' : 'ok', details: [...missing.map(check => `"${check}" is in the binding but not required`), ...extra.map(check => `"${check}" is required but not in the binding`)], missing, extra },
-    P2: { status: unpinned.length ? 'drift' : 'ok', details: unpinned.map(item => `${item} is not pinned to an app`) },
+    P2: { status: unpinned.length ? 'drift' : 'ok', details: unpinned.map(item => `${item} is not pinned to GitHub Actions`), rulesets: [...wrongRulesets].sort((a, b) => a - b) },
     P5: { status: mergeOnly ? 'ok' : 'drift', details: mergeOnly ? [] : [`${read.default_branch} allows ${methods.length ? methods.join(', ') : 'no merge method'} (${rulesetMethods !== null ? 'rulesets' : 'repository settings'}); only merge commits are allowed`] },
     P6: { status: upToDate ? 'ok' : 'drift', details: upToDate ? [] : [`${read.default_branch} does not require branches to be up to date before merging`] },
   };
@@ -968,7 +1038,22 @@ function localDefaultBranch(root) {
   return ref.startsWith('origin/') && ref.length > 'origin/'.length ? ref.slice('origin/'.length) : null;
 }
 
-// { status: conformant | drift | unverified | not-enforceable | not-applicable, reason, checks: { P1..P6 } }
+// The binding checks Toolkit's own ruleset does not require pinned to GitHub Actions, from a protection
+// read: [] when it requires every one, null when there is no Toolkit ruleset on the branch. The
+// read-back after Toolkit writes that ruleset confirms it only at []: the branch as a whole can still
+// look right when another ruleset requires a check Toolkit's ruleset dropped.
+function toolkitRulesetLeft(read, requiredChecks) {
+  const id = read && read.toolkit_ruleset ? read.toolkit_ruleset.id : null;
+  if (!Number.isInteger(id)) return null;
+  const pinned = new Set();
+  for (const rule of read.rules || []) {
+    if (!rule || rule.ruleset_id !== id || rule.type !== 'required_status_checks' || !rule.parameters || !Array.isArray(rule.parameters.required_status_checks)) continue;
+    for (const item of rule.parameters.required_status_checks) if (item && pinnedApp(item.integration_id) === GITHUB_ACTIONS_APP_ID) pinned.add(item.context);
+  }
+  return requiredChecks.filter(check => !pinned.has(check));
+}
+
+// { status: conformant | drift | unverified | not-enforceable | not-applicable, reason, checks: { P1..P7 } }
 // for the repository at `root`. Options: `requiredChecks` (from the binding), `commit` (the merged
 // default-branch head the binding was read from: the workflows are read there), `offline`,
 // `reader(slug)` and `runGit` (tests).
@@ -1010,7 +1095,7 @@ function defaultBranchProtection(root, { requiredChecks = [], commit = null, off
     }
     ownAfter = settingsVerdict(requiredChecks, { ...read, rules });
   }
-  return verdict(status, null, checks, { toolkit_ruleset: read.toolkit_ruleset, slug, own_rulesets: own, own_after: ownAfter });
+  return verdict(status, null, checks, { toolkit_ruleset: read.toolkit_ruleset, toolkit_ruleset_left: toolkitRulesetLeft(read, requiredChecks), slug, own_rulesets: own, own_after: ownAfter });
 }
 
 module.exports = Object.freeze({

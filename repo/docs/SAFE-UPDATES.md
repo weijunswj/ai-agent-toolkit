@@ -14,7 +14,7 @@ Current scheduled notification flow:
 2. Separate active update candidates from retired provenance sources.
 3. Use active third-party source locks to identify upstream repo, source ref, locked commit, update policy, attribution requirement, allowlisted files, and exact blob pins.
 4. Read identity-bound reviewed-through cursors from `repo/source-watch/review-state.json`; these are human-advanced only and are never written by the scheduled workflow.
-5. Query the GitHub API for the latest commit at the locked source ref.
+5. Query the GitHub API for the latest commit at the locked source ref. A lock with `watch_path` (one upstream folder or file) is compared on that path only: the newest commit on the source ref that touched it against the newest one that touched it at the reviewed-through cursor or locked commit, so commits elsewhere in the upstream repository raise no notice.
 6. Read `repo/source-watch/advisory-targets.json` for separate advisory targets that are not yet normal SOURCE-LOCK-tracked source dependencies.
 7. Report advisory targets only when they are actionable: a reviewed-through cursor or compatibility baseline differs, a baseline is missing, or the target is explicitly marked `pending_action`.
 8. If no active third-party source changed and no advisory target is actionable, write a short summary and do not open a PR. If the one notification PR the workflow opened is still open, close it unmerged with a short comment. The branch is kept, and a PR that anyone else opened is left alone.
@@ -73,7 +73,7 @@ Current source-watch output is a review notification only. Advisory target entri
 
 To refresh an active source lock after a reviewed notice, clone the upstream repository and run `node repo/scripts/refresh-source-lock.cjs --lock <SOURCE-LOCK.json> --clone <clone> --commit <full SHA>`. It reads the clone with git only and prints the plan; `--write` copies exact files byte for byte, moves their pins and the lock's commit, drops exclusions for files upstream removed, and lists new upstream files beside tracked ones as excluded, so adopting one stays a separate choice. It refuses `--write` while an exact or adapted file has gone upstream, and while an adapted file changed upstream until the adaptation is ported by hand and `--adapted-reviewed` confirms it. Then run `npm run audit:source-locks` and the skill's own tests.
 
-Active third-party source locks must use `source_lifecycle: "active"`, `source_role: "third_party_attribution_source"`, `source_update_policy: "manual_review_required"`, `public_attribution_required: true`, and a full 40-character `source_commit` SHA. Retired internal source locks are historical provenance only and are not scheduled-watch targets.
+Active third-party source locks must use `source_lifecycle: "active"`, `source_role: "third_party_attribution_source"`, `source_update_policy: "manual_review_required"`, `public_attribution_required: true`, and a full 40-character `source_commit` SHA. An active lock may add `watch_path`: a canonical repo-relative POSIX path (letters, digits and `. _ @ + -` in each segment, no `..`) that covers every tracked `source_path`; `npm run audit:source-locks` refuses any other value, and the notifier stops before its first request on one. Retired internal source locks are historical provenance only and are not scheduled-watch targets.
 
 For `nextlevelbuilder/ui-ux-pro-max-skill`, the allowlist is:
 

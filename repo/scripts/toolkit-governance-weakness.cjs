@@ -31,6 +31,11 @@ const WORDS = Object.freeze({
     why: 'A required check that does not run on a pull request to the default branch blocks that merge, or leaves it unchecked.',
     fix: 'Run its workflow on every pull request to the default branch (opened, synchronize and reopened), with no filter that leaves some out.',
   },
+  'second-run': {
+    title: 'can run twice on the same commit',
+    why: 'A trigger other than pull requests, the merge queue and pushes to the default branch can start a second run of the check on a pull request\'s commit, and a passing run can hide a failing one.',
+    fix: 'Run its workflow only on pull requests and on pushes to the default branch (`push: branches: [<default branch>]`), and scan other pushes or schedules in a job with another name. Where the file is a workflow Toolkit copied (such as plain-text.yml or personal-data-guard.yml), say refresh governance: its refresh pull request brings the current copy, unless the copy was edited by hand.',
+  },
   'no-producer': {
     title: 'has no job that produces it',
     why: 'A required check that no job produces never reports, so requiring it blocks every merge.',
