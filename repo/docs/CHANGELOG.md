@@ -1,5 +1,32 @@
 # Toolkit Changelog
 
+## 3.266.0
+
+### Fixed
+
+- **Merge hold, split merge words in a session launch:** a command that starts a Claude or Codex session is now refused when the shell would join quoted pieces or escapes into a merge word, such as `"mer"ge`, `m\erge`, PowerShell's ``mer`ge`` or a cmd `m^erge`, and when its only merge word is a merge tool name, such as `mcp__github__merge_pull_request` or `mergePullRequest`. Before, these launches started. Separate arguments the shell keeps apart, other tool names and branch upkeep wording still start, unless glue breaks the upkeep wording once joined (`"le"'git merge 618'`, and also `merge-base's`); variables, substitutions and other shell rewrites (`$'...'` escapes, brace expansion, PowerShell string joins) are still not read.
+
+### Added
+
+- **Harness fence:** a new CI check, `repo/scripts/check-harness-fence.cjs`, fails when a generic file names a harness in code (a name, string, template or regular expression, or a code line of a PowerShell, shell or Python script) and names the file, line and term. Comments, model ids, harness adapters (files whose path names a harness, and hook entries the hook scope file lists under one harness), tests and third-party code are left alone. It runs beside the hook scope check in the validation gate.
+- **Harness fence list:** `repo/contracts/harness-fence.json` records the 84 generic files that hold harness code today, each with its exact count, its reason and the issue that clears it. A count only goes down: a higher count fails naming the new lines, a lower one asks for the new number, and an entry for a file that no longer needs one is refused. The skip globs, model id pattern and data exceptions only narrow: a change to them that stops counting harness code the base counted fails, and one that covers only new text or a new file leaves a note for the reviewer. A broken list exits 2 with one line. Three kinds of data that name a harness but are not harness code (the personal-data guard's AI tool list, the plain-text check's Codex mode-name rule and a repository name) are permanent exceptions with their reasons.
+- **OOP design playbook:** a "Harness fence" section says what fails, where the code goes instead and how to lower or move an allowlist entry.
+
+### Changed
+
+- **Hook scope vocabulary:** the harness names now include `opencode` and `antigravity`, so both checks read one list.
+- **Correction to the 3.263.0 notes on the OOP design playbook:** the playbook leaves the text of docs, skills, playbooks and hook config alone, but scripts a skill ships are code and follow the policy; and the four plug-in kinds (host, store, GitHub transport, model route) are Toolkit's own case of the general rule that each plug-in kind gets an interface.
+
+## 3.265.1
+
+### Fixed
+
+- **Refresh governance never hands allow auto-merge to the owner by hand:** Toolkit turns allow auto-merge on itself once default-branch protection reads back, so the Security settings row no longer lists it as "change by hand". Where protection is already in place, the one settings question turns it on, and a plain yes runs it. Where protection still waits, auto-merge waits with it, said once.
+- **Protection waiting on the controller's workflow fix keeps Dependabot auto-merge with that fix:** when the only thing protection lacks is a fix to the repository's own workflow files (such as a required job that can be skipped), the Security settings row says Dependabot auto-merge is held for that controller fix, never "Waiting for you: change by hand". The same holds after a turn-on's finish.
+- **No pointer to findings that are not shown:** the auto-merge line no longer says "see the default-branch protection findings"; where protection is the owner's step, it says auto-merge waits until that step is done.
+- **One route for the owner's yes on settings drift:** the session note about drifted GitHub settings now names only refresh governance, and promises the owner's yes only where refresh governance asks its settings question; where the drift waits on the controller's fix or a step of the owner's, the agent asks nothing. Before, it also offered a yes for `toolkit governance security`, and it promised a yes where refresh governance asked nothing, so the owner's yes was refused. The governance check and the not-read-yet security row name the same one route.
+- **Dependabot auto-merge names why it waits:** on GitHub Free (private) it is listed as not available there, never as an owner step that cannot be done; with protection unread it is listed as not checked yet; with protection on but this working tree's required checks not merged, it says it waits for them to be merged.
+
 ## 3.265.0
 
 ### Fixed

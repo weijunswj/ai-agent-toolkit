@@ -1023,7 +1023,7 @@ test('with no required checks in the programme file, the merge-method drift stil
 test('the Security settings row never lists by hand what the same yes fixes by adding Toolkit\'s ruleset', () => {
   const security = require(path.join(scripts, 'toolkit-governance-security.cjs'));
   const noAutoMerge = 'the repository does not allow auto-merge';
-  const unprotected = 'the default branch is not protected the way auto-merge needs (see the default-branch protection findings)';
+  const unprotected = 'the default branch is not protected the way auto-merge needs';
   const ok = { status: 'ok', details: [] };
   const offered = { status: 'drift', reason: null, toolkit_ruleset: null, checks: {
     P1: { status: 'drift', details: ['"validate" is in the binding but not required'], missing: ['validate'], extra: [] },
@@ -1032,16 +1032,54 @@ test('the Security settings row never lists by hand what the same yes fixes by a
   const notOffered = { ...offered, checks: { ...offered.checks, P1: { status: 'drift', details: ['"lint" is required but not in the binding'], missing: [], extra: ['lint'] } } };
   const securityResult = { status: 'drift', fixes: { alerts: false, security_updates: false, secret_scanning: false, code_scanning: false, private_reporting: false, allow_auto_merge: false, delete_branch_on_merge: false },
     files: { dependabot: false, workflow: false }, checks: { S7: { status: 'drift', details: [noAutoMerge, unprotected], findings: [] } } };
-  assert.deepEqual(security.byHandNotes(securityResult), [noAutoMerge, unprotected], 'the words dependencySecurity writes');
+  // Allow auto-merge is Toolkit's to turn on once protection reads back, never a note by hand (owner
+  // decision INT-TK421-1574).
+  assert.deepEqual(security.byHandNotes(securityResult), [unprotected], 'the words dependencySecurity writes');
   for (const [name, protectionResult, details, effect] of [
     ['the yes adds Toolkit\'s ruleset', offered, [`Drift: ${noAutoMerge}`, `Drift: ${unprotected}`], true],
-    ['the ruleset is not offered', notOffered, [`Waiting for you: change by hand: ${noAutoMerge}`, `Waiting for you: change by hand: ${unprotected}`, summary.WHERE.security], false],
+    // Where protection is the owner's step by hand, auto-merge waits on that one step and Toolkit then
+    // turns allow auto-merge on: never two more by-hand lines (INT-TK421-1574).
+    ['the ruleset is not offered', notOffered, ['Waiting for you: dependency auto-merge waits until default-branch protection is set (its step is above), then Toolkit turns on allow auto-merge'], false],
   ]) {
     const rows = summary.settingsRows({ rulesetResult: { status: 'present' }, keepState: null, protectionResult, securityResult });
     assert.deepEqual(rows.details.security, details, name);
     const changes = rows.fix?.changes || [];
     assert.equal(changes.some(change => change.startsWith('turns on allow auto-merge once the default-branch protection reads back')), effect, `${name}: the yes names allow auto-merge only when it turns it on`);
   }
+});
+
+// G2 round 1 (g2-1546-s4) L1, kept as a test: dependency auto-merge waiting on protection names the
+// real cause. Red before (b12c3cd): "Waiting for you: ... until default-branch protection is in place"
+// on GitHub Free (where it never can be), with protection unread (nothing is the owner's) and with
+// protection on but the required checks not merged (it is in place).
+test('dependency auto-merge waiting on protection names why: GitHub Free, protection unread, or required checks not merged', () => {
+  const security = require(path.join(scripts, 'toolkit-governance-security.cjs'));
+  const [noAutoMerge, unprotected] = security.PROTECTION_WAITS;
+  const fixesOff = { alerts: false, security_updates: false, secret_scanning: false, code_scanning: false, private_reporting: false, allow_auto_merge: false, delete_branch_on_merge: false };
+  const sec = details => ({ status: 'drift', fixes: fixesOff, files: { dependabot: false, workflow: false }, checks: { S7: { status: 'drift', details, findings: [] } } });
+  const unread = { status: 'drift', reason: null, toolkit_ruleset: null, checks: { P1: { status: 'unverified', details: ['forbidden'] } } };
+  for (const [name, reads, expected] of [
+    ['GitHub Free', { rulesetResult: { status: 'not-enforceable' }, protectionResult: { status: 'not-enforceable' }, securityResult: sec([noAutoMerge, unprotected]) },
+      ['On: the free dependency and security settings', 'Not available on GitHub Free: dependency auto-merge, which needs default-branch protection']],
+    ['protection unread', { rulesetResult: { status: 'present' }, protectionResult: unread, securityResult: sec([noAutoMerge]) },
+      ['Not checked here yet: dependency auto-merge, which waits on default-branch protection']],
+    ['required checks not merged', { rulesetResult: { status: 'present' }, protectionResult: { status: 'conformant', checks: {} }, securityResult: sec([noAutoMerge]) },
+      ['Held for your controller\'s fix: dependency auto-merge waits until the required checks in this working tree\'s programme file are merged, then Toolkit turns on allow auto-merge']],
+  ]) {
+    const rows = summary.settingsRows({ keepState: null, ...reads });
+    assert.deepEqual(rows.details.security, expected, name);
+    assert.doesNotMatch(rows.security, /Waiting for you/, `${name}: nothing here is the owner's`);
+    assert.equal(rows.fix, null, `${name}: nothing to ask`);
+  }
+});
+
+// G2 round 1 (g2-1546-s4) L2's family: where GitHub was not read, the security row names the same one
+// route as the session note and the governance check. Red before (b12c3cd): "the agent runs toolkit
+// governance security", a second route that fixes nothing held for the controller's fix.
+test('security drift from the background check names refresh governance, never a second route', () => {
+  const rows = summary.finishRows(null, ['SECURITY_AUTO_MERGE']);
+  assert.equal(rows.security, 'Drift found (1); refresh governance shows it once it can read GitHub');
+  assert.doesNotMatch(rows.security, /governance security/);
 });
 
 // Owner UAT, 4 December: after the owner answered question 1, the reply said only "Prepared <url>"
@@ -1279,7 +1317,7 @@ test('with protection waiting only for the controller\'s fix, dependency auto-me
   assert.equal(shown.code, 0, shown.err);
   const listed = shown.out.slice(shown.out.indexOf('**Branch protection and rulesets:**'), shown.out.indexOf('\nAgents:'));
   assert.ok(listed.includes(`\n- Your controller fixes this in a pull request: ${foreign}.`), listed);
-  assert.match(listed, /^- Held for your controller's fix: dependency auto-merge: the default branch is not protected the way auto-merge needs \(see the default-branch protection findings\); it waits until your controller's workflow fix above has landed$/m);
+  assert.match(listed, /^- Held for your controller's fix: dependency auto-merge: the default branch is not protected the way auto-merge needs; it waits until your controller's workflow fix above has landed$/m);
   assert.doesNotMatch(listed, /Waiting for you: change by hand: the default branch is not protected/);
   assert.doesNotMatch(rowOf(shown.out, 'Security settings') || '', /Waiting for you/);
   const yes = await reply(ctx, '1A');
@@ -1351,6 +1389,99 @@ test('after the yes, the SQAG shape shows each change once, hands the CI job to 
   assert.doesNotMatch(out, /^- toolkit-test-fixture\/card:|These governed GitHub repositories|ruleset covers the default branch|change by hand:/m, 'the raw log stays out');
   const said = lines.filter(line => line.trim() && !/^\|---/.test(line));
   assert.deepEqual(said, [...new Set(said)], 'no line repeats');
+});
+
+// Owner decision INT-TK421-1574, the SQAG refresh of 5 December 2026: the default branch was protected
+// by the repository's own ruleset except that its required job "validate" waits for another job without
+// `if: always()` (P4, the controller's workflow fix), Dependabot auto-merge was on in the programme file,
+// Toolkit's auto-merge workflow was current and the repository did not allow auto-merge. Red on main:
+// Security settings said "Waiting for you: change by hand" for allow auto-merge and for the protection,
+// pointing to "the default-branch protection findings" it never printed, and nothing was asked, so the
+// owner's yes was refused. Now both wait for the controller's fix, and once that fix has landed the one
+// question turns allow auto-merge on and a plain yes runs it.
+const SQAG_OWN_RULES = () => [
+  { type: 'pull_request', parameters: { required_approving_review_count: 0, allowed_merge_methods: ['merge'] } },
+  { type: 'required_status_checks', parameters: { strict_required_status_checks_policy: true, required_status_checks: ['plain-text', 'validate'].map(context => ({ context, integration_id: 15368 })) } },
+];
+function sqagAutoMergeGitHub(t, { ci }) {
+  const security = require(path.join(scripts, 'toolkit-governance-security.cjs'));
+  const workflow = fs.readFileSync(path.join(scripts, '..', '..', security.WORKFLOW_TEMPLATE_REL), 'utf8');
+  const made = ownRulesetGitHub(t, { requiredChecks: ['plain-text', 'validate'], ci, dependencyUpdates: { auto_merge: 'patch-minor', github_actions: 'owner' }, ownRules: SQAG_OWN_RULES(), files: { [security.WORKFLOW_REL]: workflow } });
+  const settings = { allow_auto_merge: false };
+  const read = made.ctx.cli.securityReader;
+  made.ctx.cli = { ...made.ctx.cli,
+    securityReader: slug => ({ ...read(slug), ...settings }),
+    securityWriter: (slug, plan) => Object.keys(plan).filter(key => plan[key]).map(setting => {
+      made.github.writes.push(['security', setting]);
+      if (setting === 'allow_auto_merge') settings.allow_auto_merge = true;
+      return { setting, ok: setting === 'allow_auto_merge', reason: setting === 'allow_auto_merge' ? null : 'not-expected' };
+    }) };
+  return { ...made, settings };
+}
+test('INT-TK421-1574: protection waiting only on the controller\'s CI fix holds allow auto-merge for that fix, never the owner by hand; once it lands a plain yes turns it on', async t => {
+  const waiting = sqagAutoMergeGitHub(t, { ci: CI_SKIPPABLE });
+  const shown = await run(waiting.ctx, ['setup']);
+  assert.equal(shown.code, 0, shown.err);
+  const listed = shown.out.slice(shown.out.indexOf('**Security settings:**'), shown.out.indexOf('\nAgents:'));
+  assert.ok(listed.includes('\n- Held for your controller\'s fix: dependency auto-merge: the default branch is not protected the way auto-merge needs; it waits until your controller\'s workflow fix above has landed, then Toolkit turns on allow auto-merge\n'), listed);
+  assert.doesNotMatch(shown.out, /change by hand|protection findings/, 'nothing here is the owner\'s by hand, and no pointer to findings that are not shown');
+  assert.doesNotMatch(rowOf(shown.out, 'Security settings') || '', /Waiting for you/);
+  assert.doesNotMatch(shown.out.split('\n')[1] || '', /Security settings/, 'the top lines name no owner step for it');
+  assert.doesNotMatch(shown.out, /Question: Fix the drifted GitHub settings/, 'nothing Toolkit can change now, so nothing is asked');
+  const refused = await reply(waiting.ctx, 'yes');
+  assert.match(refused.out, /^This was not read as a change: "yes"\./m);
+  assert.deepEqual(waiting.github.writes, [], 'a yes with nothing asked writes nothing');
+
+  // The controller's fix has landed: protection is conformant, so the one yes turns on allow auto-merge.
+  const fixed = sqagAutoMergeGitHub(t, { ci: CI });
+  const asked = await run(fixed.ctx, ['setup']);
+  assert.equal(asked.code, 0, asked.err);
+  assert.equal(rowOf(asked.out, 'Branch protection and rulesets'), '| Branch protection and rulesets | Set up with governance, as the visibility allows | ON | A. MANDATORY | - |');
+  assert.ok(asked.out.includes('\n**Security settings:**\n- Drift: the repository does not allow auto-merge\n'), asked.out);
+  assert.doesNotMatch(asked.out, /change by hand|Where on GitHub/, 'what the yes turns on is never a step by hand');
+  assert.match(asked.out, /^1\. \*\*Question: Fix the drifted GitHub settings\?\*\*\n {3}- \*\*A\. Yes \(recommended\):\*\* Toolkit turns on allow auto-merge, then reads each one back\. Nothing else changes\.$/m);
+  const yes = await reply(fixed.ctx, 'yes');
+  assert.equal(yes.code, 0, yes.err);
+  assert.deepEqual(fixed.github.writes, [['security', 'allow_auto_merge']], 'the plain yes ran the one fix it was asked');
+  assert.equal(fixed.settings.allow_auto_merge, true);
+  assert.doesNotMatch(yes.out, /not read as a change|Not confirmed yet|by hand/, yes.out);
+});
+
+// G2 round 1 (g2-1546-s4) M1, kept as a test: the session-start note the same summary read saves
+// promises the owner a yes only where that summary asks the settings question. Red before (b12c3cd):
+// in the held SQAG shape the note told the agent to promise a yes, and the summary refused it.
+test('INT-TK421-1574: the session note promises the owner a yes only where refresh governance asks for it', async t => {
+  const parts = require(path.join(scripts, 'toolkit-governance-parts.cjs'));
+  const noteOf = ctx => {
+    const state = governance.governanceState(ctx.repo, ctx.registryOptions);
+    return parts.sessionLines(state, ctx.registryOptions, { store: null }).find(line => /settings have drifted/.test(line)) || '';
+  };
+  const waiting = sqagAutoMergeGitHub(t, { ci: CI_SKIPPABLE });
+  const shown = await run(waiting.ctx, ['setup']);
+  assert.equal(shown.code, 0, shown.err);
+  assert.doesNotMatch(shown.out, /Question: Fix the drifted GitHub settings/);
+  const held = noteOf(waiting.ctx);
+  assert.match(held, /Dependabot auto-merge is not fully set up/, 'the drift is still named');
+  assert.doesNotMatch(held, /yes|nothing waits on it/, 'no yes is promised while refresh governance asks nothing, and it does wait');
+  assert.match(held, /ask them nothing about it/);
+  // G2 round 1 (g2-1546-s4) L2: the governance check names the same one route. Red before (b12c3cd):
+  // "`toolkit governance security` fixes the settings and the workflow", which fixes neither here.
+  const conformance = require(path.join(scripts, 'toolkit-governance-conformance.cjs'));
+  const state = governance.governanceState(waiting.ctx.repo, waiting.ctx.registryOptions);
+  const { rulesetReader, protectionReader, securityReader } = waiting.ctx.cli;
+  const s7 = conformance.settingsReads(state, { ...waiting.ctx.registryOptions, rulesetReader, protectionReader, securityReader }).findings.find(item => item.id === 'SECURITY_AUTO_MERGE');
+  assert.ok(s7, 'the check names the auto-merge drift');
+  assert.doesNotMatch(s7.message, /governance security/);
+  assert.match(s7.message, /Refresh governance shows who it waits on and asks one question for what Toolkit can fix now; a binding change goes through a pull request\.$/);
+
+  const fixed = sqagAutoMergeGitHub(t, { ci: CI });
+  const asked = await run(fixed.ctx, ['setup']);
+  assert.equal(asked.code, 0, asked.err);
+  assert.match(asked.out, /Question: Fix the drifted GitHub settings/);
+  assert.match(noteOf(fixed.ctx), /their yes to that question fixes it \(you run refresh governance and send their yes as its answer; they run no command\)/, 'the question it asks keeps the promise');
+  const yes = await reply(fixed.ctx, 'yes');
+  assert.equal(yes.code, 0, yes.err);
+  assert.deepEqual(fixed.github.writes, [['security', 'allow_auto_merge']]);
 });
 
 // G-4e edge (G2 round 1, L5): an update opened before the refresh added a check says so, and how to
