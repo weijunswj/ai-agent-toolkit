@@ -13,10 +13,10 @@
       "repository": "google-labs-code/design.md",
       "ref": "main",
       "source_lock_path": "repo/source-watch/provenance/google-design-md/SOURCE-LOCK.json",
-      "reviewed_through_sha": "db977b3c1d1f309269f43d5d17ae828d54bd6ae3",
-      "reviewed_at": "2026-11-29",
+      "reviewed_through_sha": "a99ad1464276ee11fdf0ee875db579304eeed0e5",
+      "reviewed_at": "2026-12-08",
       "disposition": "NO_ACTION",
-      "owning_tracker": "#1320"
+      "owning_tracker": "#1321"
     },
     {
       "target_key": "source-lock:repo/source-watch/provenance/n8n-io-skills",
@@ -30,15 +30,26 @@
       "owning_tracker": "#473"
     },
     {
+      "target_key": "source-lock:repo/source-watch/provenance/truthstone-practices",
+      "target_kind": "source_lock",
+      "repository": "tohin003/Truthstone",
+      "ref": "master",
+      "source_lock_path": "repo/source-watch/provenance/truthstone-practices/SOURCE-LOCK.json",
+      "reviewed_through_sha": "7a25a66dc0a0fa31e5f571ef9ec6b4be0927ff17",
+      "reviewed_at": "2026-12-08",
+      "disposition": "NO_ACTION",
+      "owning_tracker": "#1336"
+    },
+    {
       "target_key": "source-lock:repo/source-watch/provenance/ui-ux-pro-max",
       "target_kind": "source_lock",
       "repository": "nextlevelbuilder/ui-ux-pro-max-skill",
       "ref": "main",
       "source_lock_path": "repo/source-watch/provenance/ui-ux-pro-max/SOURCE-LOCK.json",
-      "reviewed_through_sha": "9b553f6f9ae69c4fa6d9cbeccc97f96d4c229d87",
-      "reviewed_at": "2026-12-06",
+      "reviewed_through_sha": "e052565b23a83402a4653a86af27c4f9632dd8b1",
+      "reviewed_at": "2026-12-08",
       "disposition": "NO_ACTION",
-      "owning_tracker": "#473"
+      "owning_tracker": "#1321"
     }
   ]
 }
