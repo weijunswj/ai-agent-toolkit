@@ -162,7 +162,7 @@ function selectFiles(root, options, out, pieces, owner) {
   if (options.mode === 'files') {
     const files = options.files.map((file) => shards.relativeTestFile(root, file));
     const unknown = files.filter((file) => !discovered.includes(file));
-    if (unknown.length) throw new UsageError(`Not a test file in repo/tests: ${unknown.join(', ')}`);
+    if (unknown.length) throw new UsageError(`Not a test file any runner piece runs: ${unknown.join(', ')}`);
     return { files: [...new Set(files)], label: 'named files' };
   }
   if (options.mode === 'clock-ahead') {
@@ -196,7 +196,7 @@ function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.
     if (options.mode === 'verify-ci') return verifyCi(root, options, out, err, pieces);
     const fileErrors = shards.testFileErrors(root, pieces);
     if (fileErrors.length) {
-      err.write(`Rename or remove these entries in repo/tests before running tests:\n- ${fileErrors.join('\n- ')}\n`);
+      err.write(`Rename or remove these test entries before running tests:\n- ${fileErrors.join('\n- ')}\n`);
       return 1;
     }
     if (options.mode === 'plan') return plan(root, out, pieces);

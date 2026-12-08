@@ -10,7 +10,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const engine = require('../scripts/test-split/engine.cjs');
+const { spawnSync } = require('node:child_process');
+const engine =require('../scripts/test-split/engine.cjs');
 const { RUNNER, defaultPython, dirsErrors, readUnittestOutput, unittestPiece } = require('../scripts/test-split/pieces/unittest.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 
@@ -112,6 +113,28 @@ test('the unittest piece names test entries that would never run', (t) => {
   ]);
 });
 
+test('the unittest piece refuses a unit that discover would run with a same-named file below it', (t) => {
+  const root = fixture(t, { 'test_x.py': 'import unittest\n\nclass Top(unittest.TestCase):\n    def test_top(self):\n        pass\n', 'test_y.py': 'import unittest\n' });
+  const dir = path.join(root, ...DIR.split('/'));
+  const write = (rel, text) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), text); };
+  write('sub/__init__.py', '');
+  write('sub/test_x.py', 'import unittest\n\nclass Sub(unittest.TestCase):\n    def test_sub(self):\n        pass\n');
+  write('sub/deeper/__init__.py', '');
+  write('sub/deeper/TEST_Y.py', 'import unittest\n');
+  // Not packages, so discover never looks inside them.
+  write('plain/test_x.py', 'import unittest\n');
+  write('sub/plain/test_y.py', 'import unittest\n');
+  const piece = unittestPiece({ dirs: [DIR] });
+  assert.deepEqual(piece.discover(root), [unitPath('test_x.py'), unitPath('test_y.py')]);
+  assert.deepEqual(piece.unitErrors(root), [
+    `${unitPath('test_x.py')} would also run ${unitPath('sub/test_x.py')}, a file of the same name in a package below it; rename one`,
+    `${unitPath('test_y.py')} would also run ${unitPath('sub/deeper/TEST_Y.py')}, a file of the same name in a package below it; rename one`,
+  ]);
+  // The failure the refusal prevents: discover narrowed to test_x.py runs both files' tests.
+  const proof = spawnSync(defaultPython(), ['-m', 'unittest', 'discover', '-s', DIR, '-p', 'test_x.py'], { cwd: root, encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } });
+  assert.match(proof.stderr, /Ran 2 tests/, proof.stderr);
+});
+
 test('the unittest piece refuses folders that are not plain repo-relative paths', () => {
   const refused = [
     undefined, 'pkg/tests', [], [''], ['/abs'], ['C:/tests'], ['pkg\\tests'], ['../up'], ['pkg/../tests'],
@@ -178,6 +201,14 @@ test('the unittest reader takes counts and skipped tests from unittest\'s own su
   assert.deepEqual(readUnittestOutput(PASSED), { tests: 1, passed: 1, failed: 0, skipped: 0, skippedTests: [] });
   // Python before 3.11 names the class, not the test, in the parentheses.
   assert.deepEqual(readUnittestOutput(['test_later (test_skip.SkipTests) ... skipped \'later\'', '', 'Ran 1 test in 0.000s', '', 'OK (skipped=1)'].join('\n')).skippedTests, [{ name: 'test_later', kind: 'skip', suite: ['SkipTests'] }]);
+  // Each skipped subtest counts once in unittest's summary, so each is named.
+  const subskips = [
+    'test_cases (test_sub.SubTests.test_cases) ... ',
+    "  test_cases (test_sub.SubTests.test_cases) (i=0) ... skipped 'case not ready'",
+    "  test_cases (test_sub.SubTests.test_cases) (i=1) ... skipped 'case not ready'",
+    'test_ok (test_sub.SubTests.test_ok) ... ok', '', 'Ran 2 tests in 0.003s', '', 'OK (skipped=2)',
+  ].join('\n');
+  assert.deepEqual(readUnittestOutput(subskips).skippedTests, [{ name: 'test_cases', kind: 'skip', suite: ['SubTests'] }, { name: 'test_cases', kind: 'skip', suite: ['SubTests'] }]);
   assert.equal(readUnittestOutput(closing('Ran 0 tests in 0.000s', 'NO TESTS RAN')).tests, 0, 'Python 3.12 and later');
   assert.equal(readUnittestOutput(closing('Ran 0 tests in 0.000s', 'OK')).tests, 0, 'Python before 3.12');
   assert.equal(readUnittestOutput(closing('Ran 1 test in 0.002s', 'FAILED (errors=1)').replace('test_a (test_x.T.test_a) ... ok', 'test_broken (unittest.loader._FailedTest.test_broken) ... ERROR')), null, 'a module that did not import has no result');
@@ -265,6 +296,41 @@ test('the CI check passes a clean unittest leg and refuses a unit with zero test
   const errors = check([PASS, SKIP, EMPTY]);
   assert.ok(errors.includes(`linux: ${EMPTY} ran no tests`), errors.join('; '));
   assert.ok(errors.includes(`windows: ${EMPTY} ran no tests`), errors.join('; '));
+});
+
+// The consumers run `python -m unittest discover -s <folder>` from the repository root; each unit runs
+// the same way, so code at the root imports, repo-relative files open and a module skipped at import
+// counts as a skip.
+test('a unittest unit runs as discover -s runs it from the repository root', (t) => {
+  const root = fixture(t, {
+    'test_root.py': 'import unittest\nfrom app import VALUE\n\nclass RootTests(unittest.TestCase):\n    def test_import(self):\n        self.assertEqual(VALUE, 2)\n\n    def test_read(self):\n        with open("pkg/data/value.txt") as handle:\n            self.assertEqual(handle.read().strip(), "2")\n',
+    'test_modskip.py': 'import unittest\nraise unittest.SkipTest("not on this system")\n',
+  });
+  fs.mkdirSync(path.join(root, 'app'));
+  fs.writeFileSync(path.join(root, 'app', '__init__.py'), 'VALUE = 2\n');
+  fs.mkdirSync(path.join(root, 'pkg', 'data'));
+  fs.writeFileSync(path.join(root, 'pkg', 'data', 'value.txt'), '2\n');
+  const units = [unitPath('test_root.py'), unitPath('test_modskip.py')];
+  const { exitCode, summary, err } = runUnits(t, root, units);
+  assert.equal(exitCode, 0, err);
+  assert.deepEqual(summary.missing, []);
+  const files = byFile(summary);
+  assert.deepEqual([files[units[0]].tests, files[units[0]].passed], [2, 2]);
+  assert.deepEqual([files[units[1]].tests, files[units[1]].skipped], [1, 1]);
+});
+
+test('a unittest run names every skipped subtest and ignores FORCE_COLOR', (t) => {
+  const root = fixture(t, { 'test_subskip.py': 'import unittest\n\nclass SubTests(unittest.TestCase):\n    def test_cases(self):\n        for i in range(2):\n            with self.subTest(i=i):\n                self.skipTest("case not ready")\n' });
+  const previous = process.env.FORCE_COLOR;
+  process.env.FORCE_COLOR = '1';
+  t.after(() => { if (previous === undefined) delete process.env.FORCE_COLOR; else process.env.FORCE_COLOR = previous; });
+  const unit = unitPath('test_subskip.py');
+  const { exitCode, summary, err } = runUnits(t, root, [unit]);
+  assert.equal(exitCode, 0, err);
+  assert.deepEqual(summary.missing, []);
+  const file = byFile(summary)[unit];
+  assert.equal(file.skipped, 2);
+  assert.deepEqual(file.skipped_tests.map((item) => item.name), ['test_cases', 'test_cases']);
 });
 
 test('a unittest run refuses to move the test clock', (t) => {

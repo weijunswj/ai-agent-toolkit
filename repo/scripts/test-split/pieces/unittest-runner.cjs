@@ -5,8 +5,10 @@
 //
 //   node unittest-runner.cjs --results <file> --jobs <n> --python <command> <unit>...
 //
-// Each unit (a repo-relative test*.py file) runs as `<python> -m unittest -v <module>` in its own
-// folder, at most <n> at a time. Its output is passed through once it finishes, and its counts are
+// Each unit (a repo-relative test*.py file) runs from the repository root as
+// `<python> -m unittest discover -v -s <folder> -p <file>`, the way `discover -s <folder>` runs it, at
+// most <n> at a time. unittest.cjs refuses a unit that discover would run together with a
+// same-named file in a package below its folder. Its output is passed through once it finishes, and its counts are
 // read from unittest's summary (readUnittestOutput). One result record per unit goes to <file>, plus
 // one per skipped test; a unit whose output has no readable summary (it did not import, or something
 // wrote after the summary) gets no record, so the engine reports it as missing and the run fails.
@@ -42,7 +44,7 @@ function runUnit(unit, { python, env, root }) {
     const started = process.hrtime.bigint();
     const out = [];
     const err = [];
-    const child = spawn(python, ['-m', 'unittest', '-v', path.basename(unit, '.py')], { cwd: path.dirname(path.resolve(root, unit)), env, windowsHide: true });
+    const child = spawn(python, ['-m', 'unittest', 'discover', '-v', '-s', path.posix.dirname(unit), '-p', path.posix.basename(unit)], { cwd: root, env, windowsHide: true });
     child.stdout.on('data', (chunk) => out.push(chunk));
     child.stderr.on('data', (chunk) => err.push(chunk));
     child.on('error', (error) => {
@@ -69,7 +71,8 @@ function runUnit(unit, { python, env, root }) {
 
 async function main(argv = process.argv.slice(2)) {
   const options = parseArgs(argv);
-  const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONIOENCODING: 'utf-8' };
+  // Plain UTF-8 text without colour (FORCE_COLOR would colour the summary), and no bytecode files.
+  const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONIOENCODING: 'utf-8', PYTHON_COLORS: '0' };
   const queue = [...options.units];
   let ok = true;
   const worker = async () => {

@@ -2,10 +2,11 @@
 
 // The Python unittest runner piece of the test-split engine (repo/scripts/test-split/engine.cjs).
 // A repository names the folders that hold its unittest files; the piece's units are the test*.py
-// files directly in those folders (unittest's default pattern). unittest-runner.cjs runs each unit as
-// `python -m unittest -v <module>` in the unit's folder, as `python -m unittest discover -s <folder>`
-// imports it, and reads its counts from unittest's own summary. These are stateless: the engine's
-// TestRun owns the run folder and the child process.
+// files directly in those folders (unittest's default pattern). unittest-runner.cjs runs each unit from
+// the repository root as `python -m unittest discover -v -s <folder> -p <file>`, so root imports,
+// repo-relative files and module skips behave as under `discover -s <folder>`, and reads its counts
+// from unittest's own summary. These are stateless: the engine's TestRun owns the run folder and the
+// child process.
 //
 // unittestPiece({ dirs, python }) gives the piece. dirs: repo-relative folders, forward slashes, no
 // `.` or `..` parts; anything else is refused. python: the Python command, by default $PYTHON, else
@@ -49,8 +50,9 @@ const STATUS_LINE = /^(OK|FAILED|NO TESTS RAN)(?: \(([a-z =,0-9]+)\))?$/;
 const STATUS_PART = /^([a-z ]+)=(0|[1-9][0-9]*)$/;
 // What each count in the status line adds to: a failed test, a skipped test or a passed one.
 const STATUS_COUNTS = Object.freeze({ failures: 'failed', errors: 'failed', 'unexpected successes': 'failed', skipped: 'skipped', 'expected failures': 'passed' });
-// A verbose result header, `name (module.Class.name)` at the start of a line (subtests are indented).
-const RESULT_HEAD = /^([A-Za-z_][A-Za-z0-9_]*) \(([A-Za-z_][A-Za-z0-9_.]*)\)/;
+// A verbose result header, `name (module.Class.name)` at the start of a line, or indented by two
+// spaces for one subtest's result (Python 3.11 and later), so each skipped subtest is named.
+const RESULT_HEAD = /^(?: {2})?([A-Za-z_][A-Za-z0-9_]*) \(([A-Za-z_][A-Za-z0-9_.]*)\)/;
 // A skip result, on the header line or, for a test with a docstring, on the line after it.
 const SKIPPED = / \.\.\. skipped (['"]).*\1$/;
 // The loader's stand-in test for a module that did not import.
@@ -97,6 +99,36 @@ function readUnittestOutput(text) {
   return { tests, passed: Math.max(0, tests - counts.failed - counts.skipped), failed: counts.failed, skipped: counts.skipped, skippedTests };
 }
 
+// The files in every package below a folder, as discover walks them: a sub-folder holding an
+// __init__.py file, at each level. Keyed by lower-case name, since discover's -p match ignores case on
+// Windows; values are repo-relative paths. A folder reached twice through a link is walked once.
+function packageFilesBelow(folder, rel) {
+  const byName = new Map();
+  const seen = new Set();
+  const statOrNull = (file) => {
+    try { return fs.statSync(file); }
+    catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  };
+  const walk = (abs, relDir, isTop) => {
+    const real = fs.realpathSync(abs);
+    if (seen.has(real)) return;
+    seen.add(real);
+    for (const name of fs.readdirSync(abs).sort()) {
+      const child = path.join(abs, name);
+      const stat = statOrNull(child);
+      if (!stat) continue;
+      if (stat.isFile() && !isTop) {
+        const key = name.toLowerCase();
+        byName.set(key, [...(byName.get(key) || []), `${relDir}/${name}`]);
+      } else if (stat.isDirectory() && statOrNull(path.join(child, '__init__.py'))?.isFile()) {
+        walk(child, `${relDir}/${name}`, false);
+      }
+    }
+  };
+  if (statOrNull(folder)?.isDirectory()) walk(folder, rel, true);
+  return byName;
+}
+
 function unittestPiece({ dirs, python = defaultPython() } = {}) {
   const errors = dirsErrors(dirs);
   if (typeof python !== 'string' || !python) errors.push('python must name the Python command');
@@ -119,13 +151,22 @@ function unittestPiece({ dirs, python = defaultPython() } = {}) {
     discover(root) {
       return entries(root).filter(({ entry }) => entry.isFile()).map(({ rel }) => rel).sort();
     },
-    // Entries named like a test that would not run: not a regular file, or a name Python cannot
-    // import. Every runner mode refuses to run while one exists.
+    // Entries named like a test that would not run as one unit: not a regular file, a name Python
+    // cannot import, or a name discover -p would also match in a package below the folder. Every
+    // runner mode refuses to run while one exists.
     unitErrors(root) {
       const problems = [];
       for (const { entry, rel } of entries(root)) {
         if (!entry.isFile()) problems.push(`${rel} is not a regular file, so it would never run`);
         else if (!IMPORTABLE.test(entry.name)) problems.push(`${rel} needs a name Python can import: letters, digits and underscores`);
+      }
+      for (const dir of folders) {
+        const below = packageFilesBelow(path.join(root, ...dir.split('/')), dir);
+        for (const { entry, rel } of entries(root).filter((item) => path.posix.dirname(item.rel) === dir && item.entry.isFile())) {
+          for (const other of below.get(entry.name.toLowerCase()) || []) {
+            problems.push(`${rel} would also run ${other}, a file of the same name in a package below it; rename one`);
+          }
+        }
       }
       return problems.sort();
     },

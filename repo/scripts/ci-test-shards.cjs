@@ -551,7 +551,6 @@ module.exports = Object.freeze({
   VERIFY_COMMAND,
   affectedTestFiles: engine.affectedTestFiles,
   assertManifest: engine.assertManifest,
-  dateBoundTestFiles: nodeTest.dateBoundUnits,
   discoverTestFiles,
   estimateShardSeconds: engine.estimateShardSeconds,
   fileLimit: engine.fileLimit,
