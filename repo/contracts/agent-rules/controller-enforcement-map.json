@@ -67,7 +67,7 @@
       "instruction_only": {
         "basis": "planned",
         "why": "No launcher records the controller revision a gate was admitted on, so nothing can compare it.",
-        "planned": "#1467 (a DONE WHEN row the controller adds; was #1265 L4, closed unbuilt): assign records the CONTROLLER.md blob a gate was admitted on, and handover flags a changed blob."
+        "planned": "#1467 row 70 (was #1265 L4, closed unbuilt): assign records the CONTROLLER.md blob a gate was admitted on, and handover flags a changed blob."
       }
     },
     {
@@ -791,7 +791,7 @@
       "instruction_only": {
         "basis": "planned",
         "why": "Which worktrees and branches are safe to remove follows this rule's tests in the workspace residue report; removing them after a lane lands is code-decidable but not yet run by any step.",
-        "planned": "#1467 (a DONE WHEN row the controller adds; was #1225 S7, closed unbuilt): the merge train's land step prints the lane's safe removal lines, and the daily net raises WORKSPACE_RESIDUE for ready worktrees over a day old."
+        "planned": "#1467 row 71 (was #1225 S7, closed unbuilt): the merge train's land step prints the lane's safe removal lines, and the daily net raises WORKSPACE_RESIDUE for ready worktrees over a day old."
       }
     },
     {
@@ -859,7 +859,7 @@
       "instruction_only": {
         "basis": "planned",
         "why": "Promises live in free text (PR, issue comments or project memory); the hourly nudge reads them, but no code parses them.",
-        "planned": "#1467 (a DONE WHEN row the controller adds; was #1225 L2, closed unbuilt): a structured promise with a trigger (PR merged, PASS, version) and a PROMISE_DUE sweep finding."
+        "planned": "#1467 row 72 (was #1225 L2, closed unbuilt): a structured promise with a trigger (PR merged, PASS, version) and a PROMISE_DUE sweep finding."
       }
     },
     {

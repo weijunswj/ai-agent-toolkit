@@ -41,7 +41,7 @@ const CORPUS_REL = 'repo/tests/hook-pack/corpus';
 const SCHEMA = 'toolkit-hook-pack/v1';
 const HOSTS = Object.freeze(['claude', 'codex']);
 const KINDS = Object.freeze(['benign', 'hostile', 'fault', 'update', 'state', 'parity']);
-const EVENTS = Object.freeze(['PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'SessionStart', 'Stop']);
+const EVENTS = Object.freeze(['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'UserPromptSubmit', 'SessionStart', 'Stop']);
 // The fixture's Claude desktop session (fixture.desktop_sessions): this session's own file and the
 // host-session variable the app sets.
 const DESKTOP_SELF = 'local_00000000-0000-4000-8000-000000000001';
@@ -314,7 +314,7 @@ function matches(matcher, value) {
 // The hooks a host starts for one call: [{ command, timeout, onFailure }] in file order.
 function selectHooks(hooksFile, event, toolName) {
   const groups = hooksFile?.hooks?.[event] || [];
-  const target = ['PreToolUse', 'PostToolUse', 'SessionStart'].includes(event) ? toolName : undefined;
+  const target = ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'SessionStart'].includes(event) ? toolName : undefined;
   return groups.filter(group => target === undefined || matches(group.matcher, target))
     .flatMap(group => (group.hooks || []).filter(hook => hook.type === 'command'));
 }
@@ -397,7 +397,7 @@ function combineDecisions(decisions) {
 
 // Read only the surface delivered as context by each host, never stderr diagnostics.
 function hookContext(host, event, result) {
-  if (result.status !== 0 || !['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Stop'].includes(event)) return '';
+  if (result.status !== 0 || !['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure', 'Stop'].includes(event)) return '';
   // A turn end shows the owner its message directly; a stop instead hands its reason to the agent as
   // what to do next. That is the text a Stop row checks.
   if (event === 'Stop') {

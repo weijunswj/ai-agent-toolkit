@@ -23,7 +23,9 @@
 //
 // It only reads: the turn-end owed check (toolkit-owed-check-hook.cjs) shows the owner's line and stops an
 // owner-opened turn that ended without the starts, the prompt hook (toolkit-governance-hook.cjs) tells the
-// agent at the top of an owner-opened turn to start them first (promptContext), `programme.cjs update` refuses
+// agent at the top of an owner-opened turn to start them first (promptContext), the start_session hook tells
+// the controller at the refusal itself to keep chained background work short (refusalContext, from
+// toolkit-claude-gate-launch-hook.cjs on PostToolUseFailure), `programme.cjs update` refuses
 // to record a refused agent UAT start as STARTED, and `node repo/scripts/toolkit-claude-waiting-launches.cjs
 // list` prints this chat's waiting launches with their briefs, so a context compaction loses none. Accepted
 // gaps: a start that went through outside this chat and its desktop session list stays listed for up to a
@@ -111,19 +113,17 @@ const titlesOf = entries => entries.length > LIST_LIMIT
   ? `${entries.slice(0, LIST_LIMIT).map(entry => entry.title).join('; ')} and ${entries.length - LIST_LIMIT} more` : entries.map(entry => entry.title).join('; ');
 
 // The one line for the owner, or '' when nothing waits. It says what happens, never asks: the owner's next
-// message starts them. A start the app refused on the owner's own turn adds the app's own fallback. It ends
-// by keeping chained background work short until they start (#1467 row 40): an owner message sent into a
-// running turn opens no turn, so the line says it wherever it shows (each turn end that does not stop, the
-// turn end right after a stop, and `list`), not only inside an owed-check stop.
+// message starts them. A start the app refused on the owner's own turn adds the app's own fallback. Advice
+// only the agent can act on stays out of it: keeping chained background work short reaches the controller
+// at the refusal itself (refusalContext).
 function line(entries) {
   if (!entries.length) return '';
-  const one = entries.length === 1;
-  const head = one ? 'Starts on your next message' : `${entries.length} sessions start on your next message`;
+  const head = entries.length === 1 ? 'Starts on your next message' : `${entries.length} sessions start on your next message`;
   const desktop = entries.filter(entry => entry.fallback === true);
   let tail = '';
   if (desktop.length === entries.length) tail = desktop.length === 1 ? '; if it is refused again, start it in the desktop app' : '; if they are refused again, start them in the desktop app';
   else if (desktop.length) tail = `; if ${titlesOf(desktop)} ${desktop.length === 1 ? 'is' : 'are'} refused again, start ${desktop.length === 1 ? 'it' : 'them'} in the desktop app`;
-  return `${head}: ${titlesOf(entries)}${tail}; keep chained background work short until ${one ? 'it starts' : 'they start'}`;
+  return `${head}: ${titlesOf(entries)}${tail}`;
 }
 
 function describe(entry) {
@@ -214,6 +214,51 @@ function read(environment, { nowMs = Date.now(), localAppData, file = route().tr
 // How much of the end of the transcript is read to tell a turn under way (turnUnderWay).
 const TAIL_BYTES = 256 * 1024;
 
+// A hook input's chat, { file, sessionId }, where the owed check runs: a chat with a transcript, in a
+// repository whose GitHub governance is on, not started by a Toolkit launcher; else null.
+function governedChat(input, { environment, governanceState }) {
+  if (!input || typeof input !== 'object') return null;
+  const file = typeof input.transcript_path === 'string' && input.transcript_path ? input.transcript_path : null;
+  const sessionId = typeof input.session_id === 'string' && input.session_id.trim() ? input.session_id : null;
+  if (!file || !sessionId) return null;
+  const { LAUNCHER_MARKERS } = require('./toolkit-governed-repo.cjs');
+  if (LAUNCHER_MARKERS.some(name => String(environment[name] || '').trim())) return null;
+  const root = require('../../skills/github-program-reconciler/scripts/programme-refresh-trigger.cjs').governedRoot(input.cwd);
+  if (!root || !require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs').githubGovernanceOn(root, governanceState ? { governanceState } : {})) return null;
+  return { file, sessionId };
+}
+
+// Only the controller's chat counts, as the owed check decides it: never a gate session (its first message
+// is a gate brief; G2 PR 1815 M1).
+const gateChat = file => Boolean(route().declaredGate(route().parseBrief(route().readTranscript(file, { brief: true, served: false }).brief)));
+
+// The context for the controller right after the app refused one of its session starts (#1467 row 40), from
+// the start_session hook's PostToolUseFailure event (Claude Code sends an MCP tool's error result there, with
+// the result text as `error`). A refusal that waits for the owner (go or desktop) waits for a turn the
+// owner's own message opens, and an owner message sent while this turn runs joins it and opens none, so the
+// controller is told to keep chained background work short until the start runs and never to retry it in
+// this turn. The failure it prevents: the advice reached the controller only inside an owed-check stop, so in
+// a turn that refused a start and owed nothing else the controller chained long background work and the
+// start waited behind it. '' outside the chats promptContext serves (governance on, no launcher, not a gate,
+// acted as the controller), for any other error, and when anything cannot be read: it is advice. Accepted
+// gap: a start the auto mode classifier denies fires PermissionDenied, which cannot add context, so the
+// owner's line and the next owner turn's context still carry that one.
+function refusalContext(input, { environment = process.env, nowMs = Date.now(), governanceState } = {}) {
+  try {
+    if (!START.test(String(input?.tool_name || ''))) return '';
+    const kind = refusalKind(input.error);
+    if (kind !== 'go' && kind !== 'desktop') return '';
+    const chat = governedChat(input, { environment, governanceState });
+    if (!chat || gateChat(chat.file)) return '';
+    const scan = require('./toolkit-owed-check-hook.cjs').scanTranscript(chat.file, chat.sessionId, nowMs);
+    if (scan.controller !== true) return '';
+    const title = oneLine(input.tool_input?.title) || 'this session';
+    return [`Toolkit waiting session start: the app refused ${title}; it waits for a turn the owner's own message opens, and an owner message sent while this turn runs joins it and opens none.`,
+      'Keep chained background work in this turn short until it starts: no long waits, watchers or sleeps chained after this, so this turn can end.',
+      'Never retry it in this turn; the owner owes no go-ahead for it.'].join(' ');
+  } catch { return ''; }
+}
+
 // The context for the top of a turn the owner's own message opens (#1467 S1, M3 rows 4 and 5): this chat's
 // waiting launches, to start first, before any other tool call. `owner` is the prompt hook's own read that the
 // message is the owner's own words (toolkit-governance-gate.cjs ownTyped: no markup, so a side-session event,
@@ -227,19 +272,13 @@ const TAIL_BYTES = 256 * 1024;
 // computer) plus, only when a refusal is found, the desktop session files written since it.
 function promptContext(input, { owner = false, environment = process.env, nowMs = Date.now(), localAppData, governanceState } = {}) {
   try {
-    if (owner !== true || !input || typeof input !== 'object') return '';
-    const file = typeof input.transcript_path === 'string' && input.transcript_path ? input.transcript_path : null;
-    const sessionId = typeof input.session_id === 'string' && input.session_id.trim() ? input.session_id : null;
-    if (!file || !sessionId) return '';
-    const { LAUNCHER_MARKERS } = require('./toolkit-governed-repo.cjs');
-    if (LAUNCHER_MARKERS.some(name => String(environment[name] || '').trim())) return '';
-    const root = require('../../skills/github-program-reconciler/scripts/programme-refresh-trigger.cjs').governedRoot(input.cwd);
-    if (!root || !require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs').githubGovernanceOn(root, governanceState ? { governanceState } : {})) return '';
+    if (owner !== true) return '';
+    const chat = governedChat(input, { environment, governanceState });
+    if (!chat) return '';
+    const { file, sessionId } = chat;
     const tail = require('./toolkit-transcript-tail.cjs').readTail(file, TAIL_BYTES);
     if (!tail || turnUnderWay(tail.entries.filter(row => typeof row?.sessionId !== 'string' || row.sessionId === sessionId))) return '';
-    // Only the controller's chat, as the owed check decides it: never a gate session (its first message
-    // is a gate brief) and never a chat that has not acted as the controller (G2 PR 1815 M1).
-    if (route().declaredGate(route().parseBrief(route().readTranscript(file, { brief: true, served: false }).brief))) return '';
+    if (gateChat(file)) return '';
     const { entries, note, controller } = read(environment, { nowMs, localAppData, file, sessionId });
     if (note || controller !== true || !entries.length) return '';
     const desktop = entries.filter(entry => entry.fallback === true);
@@ -258,6 +297,6 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
   return 0;
 }
 
-module.exports = Object.freeze({ WINDOW_MS, line, listCommand, main, promptContext, read, refusalKind, startedFromHere, turnUnderWay, waitingLaunches });
+module.exports = Object.freeze({ WINDOW_MS, line, listCommand, main, promptContext, read, refusalContext, refusalKind, startedFromHere, turnUnderWay, waitingLaunches });
 
 if (require.main === module) process.exitCode = main();

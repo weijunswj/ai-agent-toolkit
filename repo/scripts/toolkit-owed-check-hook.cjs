@@ -38,11 +38,13 @@
 //   archived gate session whose close is not recorded. A record is what programme.cjs accepted, read
 //   from this computer's own cache (programme-attention-cache.cjs), never the words of a command. A
 //   gate held at its first turn (HELD_LINE) owes its record only once it was sent its go-ahead. Also an
-//   assignment never launched (#1467): `assign` and `reopen` keep the assignment on this computer with no
-//   host, and one still with no host and no session 30 minutes on, that no launch or waiting start of this
-//   chat names, is listed ("assigned, never launched: start it or interrupt it") until its launch, an
-//   interrupt or a successor is recorded. The failure it prevents: a planned launch the controller never
-//   tried was listed nowhere.
+//   assignment with no launch recorded (#1467): `assign` and `reopen` keep the assignment on this computer
+//   with no host, and one still with no host and no session 30 minutes on, that no launch or waiting start of
+//   this chat names, is listed ("no launch recorded here: start, record or close it") until its launch, an
+//   interrupt, a successor or its close is recorded. The failure it prevents: a planned launch the controller
+//   never tried was listed nowhere. It says "no launch recorded", not "never launched": after a takeover an
+//   earlier chat may have launched it unrecorded, and an assignment that ended on another computer is closed
+//   here with gate-session --closed (the step names both).
 // - ready pull requests left waiting: read live from GitHub at this turn end (landingRead: the open list
 //   and one batched boarding read with gh, within 8 seconds), each ready pull request the landing rule
 //   says should be landing now (LAND_DUE with main free, TRAIN_BOARD_DUE while a landing is in flight).
@@ -1024,7 +1026,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   }
   // Read at every controller turn end: an assignment kept here with no launch is owed too (#1467).
   const recorded = transcript ? cacheModule.readGateSessions(repository, deps) : [];
-  if (recorded === null) notes.push('the gate sessions recorded on this computer could not be read, so gate launches, closes and assignments never launched were not checked');
+  if (recorded === null) notes.push('the gate sessions recorded on this computer could not be read, so gate launches, closes and assignments with no launch recorded were not checked');
   else if (transcript) {
     for (const launch of transcript.launches) {
       // A session still held at its first turn owes no record yet, and one already archived none any more.
@@ -1046,7 +1048,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
       const age = nowMs - Date.parse(at);
       if (host !== null || sessions.length || closed || named.has(assignment) || !(age >= UNLAUNCHED_MS)) continue;
       items.push({ key: `unlaunched:${issue}:${assignment}`, section: 'unlaunched', daily: true,
-        text: `#${issue} assignment ${assignment}: assigned ${cacheModule.ageText(age)} ago, never launched: start it or interrupt it` });
+        text: `#${issue} assignment ${assignment}: assigned ${cacheModule.ageText(age)} ago, no launch recorded here: start, record or close it` });
     }
   }
   return { items, notes, command, full: lanes.full, live: landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set(), waiting: waitingStarts };
@@ -1170,7 +1172,7 @@ const SECTIONS = Object.freeze({
   refused: { title: 'Archive refused by the app', step: () => 'Give the owner, in one plain message, each chat\'s name and its link (the app\'s get_session tool gives its `link`) and ask them to archive it themselves in the app. Never call archive_session for these again: this check lists each one once and never asks for it again.' },
   record: { title: 'Gate launches with no gate-session record', step: command => `Record each: ${command('gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>')}. If it answers STALE_ASSIGNMENT, the assignment predates session records and needs nothing more.` },
   closed: { title: 'Archived gate sessions with no close record', step: command => `Record each: ${command(`gate-session ${CLOSED}`)}.` },
-  unlaunched: { title: 'Gate assignments never launched', step: command => `Start each gate now in its lane with its brief, or stop it: ${command('interrupt --issue <n> --reason <why>')}. If its session already runs, record it: ${command('gate-session --issue <n> --assignment <id> --host <host> [--host-session <id>]')}.` },
+  unlaunched: { title: 'Gate assignments with no launch recorded', step: command => `Start each gate now in its lane with its brief, or stop a live one: ${command('interrupt --issue <n> --reason <why>')}. If its session already runs (an earlier chat may have launched it), record it: ${command('gate-session --issue <n> --assignment <id> --host <host> [--host-session <id>]')}. If the assignment already ended (accepted, replaced or interrupted from another computer), close it here: ${command('gate-session --issue <n> --assignment <id> --closed')}.` },
 });
 
 // The unblocked step (#1467 row 49): a task freed by another task or pull request is named first for
@@ -1181,7 +1183,10 @@ function unblockedStep(command, rows) {
   const free = `Name each${own ? ' other one' : ''} first for the next free lane, ahead of the pick order: remove its met blockers (${update}), then start or resume its gate in that lane. A task that only waited on its \`after\` list starts as it stands.`;
   if (!own) return free;
   if (own === rows.length) return `Each waited only on its own pull request, so it never left its lane: it continues in its own lane. Remove its met blockers (${update}), then resume its gate there.`;
-  return `${free} One marked as its own pull request waited only on that, so it never left its lane: it continues in its own lane once its met blockers are removed.`;
+  // The count decides the words (G2 PR 1877 L2): one such task, or several.
+  return own === 1
+    ? `${free} The one marked as its own pull request waited only on that, so it never left its lane: it continues in its own lane once its met blockers are removed.`
+    : `${free} The ${own} marked as their own pull request waited only on that, so they never left their lanes: each continues in its own lane once its met blockers are removed.`;
 }
 
 function reasonText(items, notes, command, cacheAge = null, waiting = []) {

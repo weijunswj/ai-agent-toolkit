@@ -96,29 +96,18 @@ test('closure matrix B: refused starts wait until a later real start of the same
 // #1467 S1 (R3, INT-TK421-1581): a waiting start is never an owner ask. The owner's next message starts it,
 // so the owner's line says so and never "say go". Red on 1eb40a2: the line was "Waiting on you: say go ...",
 // with "in the desktop app" for any Remote Control refusal (the app's own text puts the desktop app second).
-// Row 40 of #1467 (PR 1815 G2 L4): keeping chained background work short while starts wait reached the
-// controller only inside an owed-check stop; the line itself says it now, so a refusal with nothing else owed
-// carries it too. Red on main: the line ended at the titles.
-const KEEP_ONE = '; keep chained background work short until it starts';
-const KEEP_MANY = '; keep chained background work short until they start';
-test('red-first (#1467 R2, row 40): the line says to keep chained background work short until the starts run', () => {
-  assert.equal(waiting.line([{ title: 'A', kind: 'go' }]), 'Starts on your next message: A; keep chained background work short until it starts');
-  assert.equal(waiting.line([{ title: 'A', kind: 'go' }, { title: 'B', kind: 'desktop' }]), '2 sessions start on your next message: A; B; keep chained background work short until they start');
-  assert.equal(waiting.line([{ title: 'B', kind: 'desktop', fallback: true }]), 'Starts on your next message: B; if it is refused again, start it in the desktop app; keep chained background work short until it starts');
-});
-
 test('S1 M3 rows 1 and 2: the owner line names the next message for every refusal kind, never "say go"', () => {
   assert.equal(waiting.line([]), '');
-  assert.equal(waiting.line([{ title: 'G1 fixture', kind: 'desktop' }]), `Starts on your next message: G1 fixture${KEEP_ONE}`, 'row 1: Remote Control, automated turn');
-  assert.equal(waiting.line([{ title: 'G1 fixture', kind: 'go' }]), `Starts on your next message: G1 fixture${KEEP_ONE}`, 'row 2: own words');
-  assert.equal(waiting.line([{ title: 'A, part 1', kind: 'go' }, { title: 'B', kind: 'desktop' }]), `2 sessions start on your next message: A, part 1; B${KEEP_MANY}`);
+  assert.equal(waiting.line([{ title: 'G1 fixture', kind: 'desktop' }]), 'Starts on your next message: G1 fixture', 'row 1: Remote Control, automated turn');
+  assert.equal(waiting.line([{ title: 'G1 fixture', kind: 'go' }]), 'Starts on your next message: G1 fixture', 'row 2: own words');
+  assert.equal(waiting.line([{ title: 'A, part 1', kind: 'go' }, { title: 'B', kind: 'desktop' }]), '2 sessions start on your next message: A, part 1; B');
   for (const entries of [[{ title: 'A', kind: 'go' }], [{ title: 'A', kind: 'desktop' }, { title: 'B', kind: 'desktop', fallback: true }]]) assert.doesNotMatch(waiting.line(entries), /say go|Waiting on you/);
 });
 
 test('S1 M3 row 3: the line adds the desktop app only for a refusal the app gave on the owner\'s own turn', () => {
-  assert.equal(waiting.line([{ title: 'B', kind: 'desktop', fallback: true }]), `Starts on your next message: B; if it is refused again, start it in the desktop app${KEEP_ONE}`);
-  assert.equal(waiting.line([{ title: 'A', kind: 'go' }, { title: 'B', kind: 'desktop', fallback: true }]), `2 sessions start on your next message: A; B; if B is refused again, start it in the desktop app${KEEP_MANY}`);
-  assert.equal(waiting.line([{ title: 'A', kind: 'desktop', fallback: true }, { title: 'B', kind: 'desktop', fallback: true }]), `2 sessions start on your next message: A; B; if they are refused again, start them in the desktop app${KEEP_MANY}`);
+  assert.equal(waiting.line([{ title: 'B', kind: 'desktop', fallback: true }]), 'Starts on your next message: B; if it is refused again, start it in the desktop app');
+  assert.equal(waiting.line([{ title: 'A', kind: 'go' }, { title: 'B', kind: 'desktop', fallback: true }]), '2 sessions start on your next message: A; B; if B is refused again, start it in the desktop app');
+  assert.equal(waiting.line([{ title: 'A', kind: 'desktop', fallback: true }, { title: 'B', kind: 'desktop', fallback: true }]), '2 sessions start on your next message: A; B; if they are refused again, start them in the desktop app');
   // Which refusals carry it: [case, refusal text, turns, Stop-hook blocks, refused at, fallback].
   const T = NOW - 3 * HOUR;
   const MIN = 60000;
@@ -197,7 +186,7 @@ test('S4.15 list prints each waiting launch of this chat from its own transcript
   write([['t1', 'G1 fixture', OPENINGS.go[0], true, `Gate: G1\nAssignment: g1-1430-x\nBuild it.`], ['t2', 'Agent UAT #34', OPENINGS.desktop[2], true, `Agent UAT: #34 at ${HEAD}\nTry it.`]]);
   const two = run();
   assert.equal(two.code, 0);
-  assert.match(two.out, /^2 sessions start on your next message: G1 fixture; Agent UAT #34; keep chained background work short until they start\n/);
+  assert.match(two.out, /^2 sessions start on your next message: G1 fixture; Agent UAT #34\n/);
   assert.match(two.out, /- G1 fixture \(refused\)\n {2}assignment: g1-1430-x; Agent UAT: none\n {2}brief:\n {4}Gate: G1/);
   assert.match(two.out, new RegExp(`- Agent UAT #34 \\(refused over Remote Control\\)\\n {2}assignment: none; Agent UAT: #34 at ${HEAD}`));
   assert.doesNotMatch(two.out, /say go/);

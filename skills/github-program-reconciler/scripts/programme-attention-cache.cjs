@@ -509,7 +509,7 @@ function gateRecordOf(text) {
 // Keeps one accepted gate-session result: the assignment's host (null while no launch is recorded; left
 // out by a caller that does not know it), its host session (null when the host gave none) and whether its
 // close is recorded. A record with no host written again unchanged (a repeated assignment) keeps its first
-// time, so the owed check counts an assignment never launched from when it was given. Two commands at once
+// time, so the owed check counts an assignment with no launch from when it was given. Two commands at once
 // write different files unless they name one assignment. Never throws: a record that cannot be kept only
 // means the check may list it.
 function writeGateSession(repository, { issue, assignment, host, session = null, closed = false }, deps = {}) {

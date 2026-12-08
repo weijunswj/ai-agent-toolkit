@@ -855,7 +855,7 @@ function cacheGateSession(context, args, doc, deps = {}) {
 
 // After an accepted controller write on one task: each assignment of that task this computer keeps with no
 // launch recorded that is no longer the task's live gate (interrupted, a successor assigned over it,
-// accepted or reopened) is closed here, so the owed check stops listing it as never launched (#1467). A
+// accepted or reopened) is closed here, so the owed check stops listing it as having no launch (#1467). A
 // launched record is left as it is: its close is gate-session --closed. Never throws.
 function cacheGateEnds(context, issue, doc, deps = {}) {
   const records = attentionCache.readGateSessions(context.repository, deps);
