@@ -3485,7 +3485,9 @@ test('native plugin manifests and hooks are valid and policy-light', () => {
   // UserPromptSubmit entry run the same script for the governance hold (#542).
   assert.deepEqual(codexHooks.hooks.PreToolUse.map(entry => entry.matcher), ['^(?:Agent|[A-Za-z0-9_-]*spawn_agent|Bash|exec_command|shell|local_shell|PowerShell)$', '^(?:apply_patch|Edit|Write|mcp__.*)$']);
   for (const entry of [...codexHooks.hooks.PreToolUse, ...codexHooks.hooks.UserPromptSubmit]) assert.match(entry.hooks[0].command, /toolkit-codex-helper-hook.cjs/);
-  assert.deepEqual(Object.keys(claudeHooks.hooks).sort(), ['PostToolUse', 'PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(claudeHooks.hooks).sort(), ['PostToolUse', 'PostToolUseFailure', 'PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+  // A refused start_session reaches only PostToolUseFailure: the start_session hook gives the controller its refusal context there.
+  assert.deepEqual(claudeHooks.hooks.PostToolUseFailure, [{ matcher: '^mcp__ccd_session__start_session$', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-claude-gate-launch-hook.cjs" --event PostToolUseFailure', timeout: 10 }] }]);
   const claudeAgentHook = claudeHooks.hooks.PreToolUse[0];
   assert.equal(claudeAgentHook.matcher, 'Agent|Task');
   assert.match(claudeAgentHook.hooks[0].command, /\$\{CLAUDE_PLUGIN_ROOT\}\/repo\/scripts\/toolkit-claude-agent-hook\.cjs/);
