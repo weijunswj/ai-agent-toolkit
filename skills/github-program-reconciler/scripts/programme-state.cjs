@@ -2489,8 +2489,9 @@ function recordReturn(doc, { returnId, assignment, atHead = null, mode = 'toolki
 // owner's answer (ACCEPT or REOPEN, with `reason`) once, while the gate still waits at the same epoch
 // and assignment; ACCEPT runs the same checks as a first ACCEPT.
 // A G2 return is judged by `review`, the newest trusted `Toolkit-G2:` verdict the caller read from the
-// task PR for the return's head ({ verdict: PASS|FAIL, head, link } or null): ACCEPT needs a PASS at
-// that head and records it in `review`; a FAIL there allows only REOPEN and is recorded as NOT_PASSED.
+// PR the return was made on for the return's head ({ verdict: PASS|FAIL, head, link, pr }, else
+// { checked: [PRs read] } or null): ACCEPT needs a PASS at that head and records it in `review`; a FAIL
+// there allows only REOPEN and is recorded as NOT_PASSED. Refusals name the PR read.
 // A G2 ACCEPT closes every older assignment's unconsumed return in the same write: a G1 return at the
 // passed head as ACCEPT, any other as REOPEN. Every consume is logged in the gate trail with `now`.
 function consumeReturn(doc, { returnId, verdict, writer = null, parentDoc = null, liveHead = undefined, review = undefined, reason = null, now = null }) {
@@ -2532,10 +2533,16 @@ function consumeReturn(doc, { returnId, verdict, writer = null, parentDoc = null
     }
   }
   const at = isText(now) ? now : new Date().toISOString();
+  // A verdict read from a PR other than the tracked one names that PR in the gate trail.
+  let reviewedOn = null;
   if (next.gate.role === 'G2' && verdict !== 'WAITING_OWNER') {
     // The verdict counts only at the head this return judged (its at_head, else the head the caller read).
     const found = isObject(review) && isSha(review.head) && (!isSha(entry.at_head) || review.head === entry.at_head) ? review : null;
-    const pr = next.pr?.number ? `PR #${next.pr.number}` : 'the task PR';
+    // The PR the caller read: the one the verdict came from, else every PR it checked, else the tracked one.
+    const checked = isObject(review) && Array.isArray(review.checked) ? review.checked.filter(number => isInt(number, 1)) : [];
+    const pr = isInt(found?.pr, 1) ? `PR #${found.pr}` : checked.length ? `${checked.length > 1 ? 'PRs' : 'PR'} ${checked.map(number => `#${number}`).join(' or ')}`
+      : next.pr?.number ? `PR #${next.pr.number}` : 'the task PR';
+    if (isInt(found?.pr, 1) && found.pr !== next.pr?.number) reviewedOn = found.pr;
     if (verdict === 'ACCEPT' && found?.verdict === 'FAIL') {
       throw new ProgrammeError('REVIEW_FAILED', `The newest G2 verdict on ${pr} at ${shortSha(found.head)} is FAIL (${found.link}). Controller: consume this return as REOPEN; it records the FAIL.`);
     }
@@ -2565,7 +2572,7 @@ function consumeReturn(doc, { returnId, verdict, writer = null, parentDoc = null
   next.gate.state = verdict === 'REOPEN' ? 'ACTIVE' : verdict === 'WAITING_OWNER' ? 'WAITING_OWNER' : 'RETIRED';
   const why = answer || (reason != null ? String(reason).trim() : null);
   logGate(next, { assignment: entry.assignment || next.gate.assignment?.id || null, role: next.gate.role, ended: answer ? 'OWNER_ANSWERED' : 'CONSUMED',
-    return_id: returnId, verdict, ...(why ? { reason: why } : {}), at });
+    return_id: returnId, verdict, ...(why ? { reason: why } : {}), ...(reviewedOn ? { pr: reviewedOn } : {}), at });
   next.next_action = verdict === 'ACCEPT' ? `Controller: ${next.gate.role} accepted; assign the next gate or record completion`
     : verdict === 'REOPEN' ? `Executor: continue ${next.gate.role}; the next return needs a new return ID`
       : `Owner: answer the question, then Controller: consume return ${returnId} again as ACCEPT or REOPEN with --reason <the answer>`;
