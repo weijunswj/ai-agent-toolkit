@@ -28,7 +28,7 @@ const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs'
 const SAFE_LIMIT = 55000;
 // The hold on a programme page that only the cloud sweep may archive (Reconciler.archiveReadOnly), when
 // the rows waiting for it would take the page to the size limit.
-const ARCHIVE_WAITS_DETAIL = 'no step needed: the rows waiting to be archived would take the programme page to the size limit, so archive moves wait for the next sweep run, which draws this page';
+const ARCHIVE_WAITS_DETAIL = 'the rows waiting to be archived would take the programme page to the size limit, so archive moves wait for the next sweep run, which draws this page; no step is needed while the sweep runs, but if no sweep has run for an hour, check the last run of the Toolkit Programme Sweep workflow';
 
 // Graph archive formatting is needed only by page operations, never by hook binding reads.
 function pageLayout() {
@@ -9679,10 +9679,17 @@ class Reconciler {
     // A run that leaves the bot's archive alone (archiveReadOnly) draws the page from the verified
     // parts and moves no notes. Only when the rows it leaves on the page would fill it, and a full
     // pass would fit, is the page held for the next sweep run (`archiveWaits`), not called too large.
+    // Past the safe limit it is near the limit only when the sweep's full pass would be too, so it
+    // neither raises a finding the sweep clears nor resolves one the sweep would keep.
     if (page?.readOnlyArchive) {
       const kept = this.projectParentLayout(number, source, stateBody, comments, version, navBody, currentBody, topic, postBudget, page, null);
       const unsafe = scan.kind === 'unsafe' ? { noteUnsafe: scan.reason } : {};
-      if (kept.body.length < this.threshold) return { ...kept, noteKeys, ...unsafe };
+      const safe = Math.min(SAFE_LIMIT, this.threshold);
+      if (kept.body.length < safe) return { ...kept, noteKeys, ...unsafe };
+      if (kept.body.length < this.threshold) {
+        const sweep = this.projectParentPage(number, source, stateBody, comments, version, navBody, currentBody, topic, postBudget, { ...page, readOnlyArchive: false });
+        return { ...kept, noteKeys, ...unsafe, ...(sweep.refused || sweep.body.length >= safe ? { nearLimit: true } : {}) };
+      }
       const full = this.projectParentPage(number, source, stateBody, comments, version, navBody, currentBody, topic, postBudget, { ...page, readOnlyArchive: false, keepNotes: true });
       if (full.refused || full.body.length >= this.threshold) return { ...full, archive: [], noteKeys, ...unsafe };
       return { ...kept, noteKeys, archiveWaits: true, ...unsafe };
