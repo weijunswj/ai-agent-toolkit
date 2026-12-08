@@ -15,6 +15,7 @@ const {
 } = require('./toolkit-setup-test-support.cjs');
 
 const { canonicalPath } = require('../scripts/toolkit-canonical-path.cjs');
+const { plantOldTaskRecord } = require('./support/old-task-record.cjs');
 const VERSION = JSON.parse(fs.readFileSync(path.join(repoRoot, '.claude-plugin', 'plugin.json'), 'utf8')).version;
 
 const CURRENT_GLOBAL_RULES = Object.freeze({ status: 'current', files: [], covered: [], backup_dir: null, detail: '' });
@@ -208,10 +209,14 @@ test('setup removes the value Toolkit used to set, and reports it gone', () => {
 test('a clean Claude setup passes the install check and exits 0', () => {
   const root = tmpRoot();
   const { origin, setupRepo } = createGitBackedSetupRepo(root);
+  // An old task record an earlier Toolkit left (owner decision of 8 Dec 2026): setup no longer reads it,
+  // so its closing output has no Scheduled tasks line on any platform.
+  plantOldTaskRecord(root);
   // Even with the Codex limit answer given, setup in Claude Code manages and reports only Claude Code;
   // Codex refreshes its own file and limit at its own session start.
   const result = claudeSetup(root, setupRepo, origin, ['--enable-codex-doc-limit']);
   assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.doesNotMatch(result.stdout, /Scheduled tasks:|old Toolkit task/);
   assert.match(result.stdout, /## Install check\nInstall check: passed\nClaude Code plugin: Claude Code runs Toolkit .+ from the managed checkout\.\nUpdate record: .+\nToolkit helpers: no Toolkit helper files; none are needed[^\n]*\nGlobal rules: Claude Code \(~\/\.claude\/CLAUDE\.md\): created\nClaude Code depth setting: not set by Toolkit; Claude Code's own subagent limit applies./);
   assert.equal(fs.existsSync(path.join(root, '.claude', 'settings.json')) && /CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH/.test(fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8')), false, 'a clean run leaves no depth key in settings.json');
   assert.match(fs.readFileSync(path.join(root, '.claude', 'CLAUDE.md'), 'utf8'), /^<!-- AI-AGENT-TOOLKIT:repo\/contracts\/agent-rules\/global-rules\.md:BEGIN GLOBAL-RULES v2 /);

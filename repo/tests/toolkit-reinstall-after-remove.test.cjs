@@ -8,7 +8,7 @@ const path = require('node:path');
 const codexSetup = require('../scripts/setup-codex-toolkit-plugin.cjs');
 const parts = require('../scripts/toolkit-remove-parts.cjs');
 const { parseTomlDocument } = require('../scripts/codex-delegation-common.cjs');
-const { leftoverTaskLines, cloudSweepSkipLines } = require('../scripts/setup-toolkit-core.cjs');
+const { cloudSweepSkipLines } = require('../scripts/setup-toolkit-core.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const PLUGIN = 'ai-agent-toolkit@ai-agent-toolkit-local';
@@ -141,20 +141,6 @@ test('an MCP key helper is not named when its folder entry stays: one that is no
     const folder = new parts.ToolkitFolderPart({ home: h.dir, environment: h.environment, plugins: () => ({}) });
     assert.deepEqual(new parts.McpKeyHelpersPart({ environment: h.environment, home: h.dir, folder }).plan(), [], entry);
   }
-});
-
-test('setup names leftover Toolkit tasks once and points to remove toolkit, without touching them', () => {
-  const calls = [];
-  const registry = (tasks) => ({ readRegistry: home => { calls.push(home); return { status: 'ok', tasks }; } });
-  const recorded = [{ host: 'windows', id: 'a' }, { host: 'windows', id: 'b' }, { host: 'windows', adopted: true, id: 'mine' }];
-  const [line, ...rest] = leftoverTaskLines({ home: 'H', platform: 'win32', registry: registry(recorded) });
-  assert.equal(rest.length, 0);
-  assert.equal(line, 'Scheduled tasks: 2 old Toolkit tasks are still recorded on this computer. The cloud runs these jobs now, and setup no longer changes them. Say "remove toolkit" to uninstall Toolkit from this computer after your OK; the old tasks go with it once no app keeps Toolkit.');
-  assert.deepEqual(leftoverTaskLines({ home: 'H', platform: 'win32', registry: registry([{ host: 'windows', adopted: true }]) }), []);
-  assert.deepEqual(leftoverTaskLines({ home: 'H', platform: 'linux', registry: registry(recorded) }), []);
-  assert.deepEqual(leftoverTaskLines({ home: 'H', platform: 'win32', registry: { readRegistry: () => { throw new Error('locked'); } } }), []);
-  assert.deepEqual(leftoverTaskLines({ home: 'H', platform: 'win32', registry: { readRegistry: () => ({ status: 'unreadable' }) } }), []);
-  assert.deepEqual(calls, ['H', 'H']);
 });
 
 test('setup names each governed repository the cloud sweep skips, one line per reason, then points at the online check', () => {
