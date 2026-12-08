@@ -16,7 +16,7 @@ Last reviewed against `main` `51c6bbe`.
 | Bridge contract | `repo/contracts/toolkit-local-bridge/` | Package version and native plugin inputs |
 | Lane map | `repo/contracts/lanes/lane-map.json` | Which files the Claude and Codex lanes own and which stay integration-owned |
 | Scripts | `repo/scripts/` | Setup, bridge, hooks, synchronizers, audits and validators |
-| Tests | `repo/tests/` | Focused contract and runtime tests, run by `repo/scripts/run-tests.cjs` from the shard manifest `repo/contracts/ci/test-shards.json`; every skipped or todo test is listed in `repo/contracts/ci/test-skips.json` |
+| Tests | `repo/tests/` | Focused contract and runtime tests, run by `repo/scripts/run-tests.cjs` through the test-split engine (`repo/scripts/test-split/`) from the shard manifest `repo/contracts/ci/test-shards.json`; every skipped or todo test is listed in `repo/contracts/ci/test-skips.json` |
 | Docs | `repo/docs/` | Human and agent docs, routed by `repo/docs/agent-playbooks/INDEX.md` |
 | Provenance | `repo/source-watch/` | Third-party source locks and the notification-only source watch |
 | Native plugins | `.claude-plugin/`, `.codex-plugin/` | Claude Code and Codex plugin metadata and hooks |
