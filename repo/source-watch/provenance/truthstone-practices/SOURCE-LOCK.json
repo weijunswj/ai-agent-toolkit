@@ -13,7 +13,7 @@
       "source_path": "plugins/truthstone-practices/skills/evidence-before-done/SKILL.md",
       "root_surface_path": "skills/toolkit-playbooks/git-completion.md",
       "source_blob_sha": "fa4895bbc3ee2652389db1297f4cfe84565d2e6d",
-      "notes": "Re-authored by Toolkit, no text copied verbatim; changed by AI Agent Toolkit. Taken: the requirement ledger counting what must not change, proof after the last edit, cut-off or unread output proves nothing, proof by change type, verified / failed / not verified, name what ran (section Evidence Before Done). Not taken: the optional remote check_test_runs call and the four-way task status list."
+      "notes": "Re-authored by Toolkit, no text copied verbatim; changed by AI Agent Toolkit. Taken: the requirement ledger counting what must not change, proof after the last edit, cut-off or unread output proves nothing, proof by change type, verified / failed / not verified, name what ran (section Evidence Before Done). Not taken: the optional remote check_test_runs call and the four-way task status list, which Toolkit's always-on report and hold wording already covers."
     },
     {
       "mode": "adapted",

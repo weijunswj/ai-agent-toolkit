@@ -28,7 +28,7 @@ Before saying work is done, fixed, passing or ready. Adapted from Truthstone Pra
 
 ## Read Your Own Diff
 
-The builder's self-check before review, on what will ship rather than what you remember writing: `git status --porcelain`, the diff against the base and every new file. Adapted from Truthstone Practices ([third-party notes](LICENSE-THIRD-PARTY-NOTES.md)). Record `path:line` for each finding:
+Part of the builder's self-check before review, on what will ship rather than what you remember writing: `git status --porcelain`, the diff against the base and every new file. Adapted from Truthstone Practices ([third-party notes](LICENSE-THIRD-PARTY-NOTES.md)). Record `path:line` for each finding:
 
 - **Old names left behind:** after a rename, move or removal, search code, tests, docs, config and scripts for the old name, string forms included (dynamic imports, route and field names, CLI help text).
 - **Weakened tests:** a deleted test, a new skip, a looser assertion, an expected value edited to fit the new output, a longer timeout or fewer test inputs, unless the request asked for it.
