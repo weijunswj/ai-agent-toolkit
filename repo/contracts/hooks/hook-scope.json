@@ -9,7 +9,7 @@
     "tool_names": ["AskUserQuestion", "Agent", "Bash", "CronCreate", "CronDelete", "CronList", "Edit", "EnterPlanMode", "EnterWorktree", "ExitPlanMode", "ExitWorktree", "Glob", "Grep", "LS", "Monitor", "MultiEdit", "NotebookEdit", "NotebookRead", "PowerShell", "Read", "RemoteTrigger", "ScheduleWakeup", "SendMessage", "Task", "TaskCreate", "TaskGet", "TaskList", "TaskOutput", "TaskStop", "TaskUpdate", "TodoWrite", "ToolSearch", "WebFetch", "WebSearch", "Workflow", "Write", "mcp__terminal__run_in_terminal", "apply_patch", "exec_command", "local_shell", "shell", "spawn_agent", "write_stdin"],
     "env_prefixes": ["CLAUDE_", "CODEX_"],
     "output_fields": ["hookSpecificOutput", "permissionDecision", "permissionDecisionReason", "additionalContext", "systemMessage"],
-    "harness_names": ["claude", "claude-code", "codex"]
+    "harness_names": ["claude", "claude-code", "codex", "opencode", "antigravity"]
   },
   "hard_rules": [
     { "id": "merge-hold", "rule": "No merge without the owner's approval; merge text and closure checks." },

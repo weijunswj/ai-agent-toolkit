@@ -213,8 +213,11 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 //
 // Not covered: a fresh `codex exec` launch from a running Codex shell still keeps standing as it
 // did before, wrapped or nested host launches (bash -lc, timeout, Start-Process and the like),
-// launch text the shell reshapes before the new session reads it (variables, substitutions or
-// split quotes that spell merge wording, or turn upkeep wording into it, only after expansion),
+// launch text the shell reshapes before the new session reads it (variables or substitutions that
+// spell merge wording, or turn upkeep wording into it, only after expansion; quote marks and
+// escapes that split a merge word are read as the shell joins them, launchMergeWording, but other
+// rewrites are not: $'' and $"" pieces, $'...' escapes such as \x65 or \145, PowerShell's `u{65},
+// brace expansion and PowerShell string joins such as ('mer'+'ge')),
 // pushes wrapped in a program that is not a shell (timeout, Start-Process, xargs and the like), a
 // prompt file fed to a hook script, other hook-feed wrappers or Node flags (including node -e
 // loading toolkit-governance-gate.cjs, direct toolkit-codex-session-start.ps1, env FOO=1 node,
@@ -988,6 +991,21 @@ function withoutUpkeep(text) { return normalise(text).replace(UPKEEP_MERGE, ' ')
 // can only take approvals away, never add one. Invariant: a launch the hold lets through carries
 // no text the reader counts, because none of its lines has merge wording.
 function mergeWording(text) { return /\bmerge\b/i.test(withoutUpkeep(text)); }
+// The launch rule also reads the command as the shell joins it: quote marks (PowerShell's too) and
+// backslash, PowerShell backtick and cmd caret escapes dropped, so "mer"ge, m\erge and mer`ge read as
+// merge; and as a tool name parts its words: underscores, and a case change next to "merge", so
+// mcp__github__merge_pull_request and mergePullRequest read as merge too. Branch upkeep wording is
+// set aside only after joining, where the new session reads it: set aside as typed, glue before or
+// after it ("le"'git merge 618' or "merge base"line") would reach the session as merge wording. So
+// upkeep that glue breaks counts as merge wording, a glued apostrophe or backtick too ("merge-base's",
+// `merge-base`s): a false block, the cost of reading the join. It only adds to mergeWording, so a
+// launch that passes still has no merge wording as written, and the invariant above holds.
+// Variables, substitutions and other shell rewrites stay unread (the Not covered list).
+function launchMergeWording(text) {
+  if (mergeWording(text)) return true;
+  const joined = normalise(text).replace(/[\\'"`^]/g, '').replace(/_/g, ' ').replace(/([a-z0-9])(Merge)/g, '$1 $2').replace(/([Mm]erge)([A-Z])/g, '$1 $2');
+  return mergeWording(joined);
+}
 const PROMPT_LINES = /\r\n|[\n\r\v\f\x1c-\x1e\u0085\u2028\u2029]/;
 
 // A fenced code block's opening or closing line (``` or ~~~, after any indent or list marker); a
@@ -1774,7 +1792,7 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   for (const words of parts) {
     let index = 0;
     while (index < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]) || /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start)$/i.test(words[index]) || (words[index].startsWith('-') && index > 0))) index += 1;
-    if (words.slice(0, index + 1).some(word => HOST_WORD.test(path.basename(word))) && mergeWording(text)) {
+    if (words.slice(0, index + 1).some(word => HOST_WORD.test(path.basename(word))) && launchMergeWording(text)) {
       return refuse('a session an agent starts must not approve a merge, so starting another coding-agent session with a command that mentions merging is refused. Ask the user.');
     }
   }
