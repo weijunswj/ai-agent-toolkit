@@ -91,27 +91,46 @@ _STAFF_AND_WORKPLACE_MARKERS = (
 # "switch" is left out: it also names a network switch; "genesis", "vita" and "nes" too, as they also
 # start company and product names ("Genesis billing console app").
 _GAMING_WORDS = (
-    "game", "games", "gaming", "gamer", "gamers", "retro", "handheld", "xbox", "playstation",
-    "ps4", "ps5", "nintendo", "esports", "arcade", "wii", "gamecube", "gameboy", "videogame",
+    "game", "games", "gaming", "gamer", "gamers", "handheld", "xbox", "playstation",
+    "ps4", "ps5", "nintendo", "esports", "wii", "gamecube", "gameboy", "videogame",
     "videogames", "sega", "atari", "steam deck", "play station", "ps vita", "n64",
     "snes", "dreamcast", "ouya", "neo geo",
     "black ops", "spec ops", "black-ops", "spec-ops", "blackops", "specops",
 )
-# "retro" or "arcade" describing the look is a design word, not a game ("console app with a retro look").
-# "PSP" and "3DS" also name a payment service provider and 3-D Secure: gaming only right before console.
-_GAMING_BEFORE_CONSOLE = re.compile(r"\b(?:psp|3ds)(?: xl)?[ -]console\b")
-_GAMING_LOOK = re.compile(r"\b(?:retro|arcade)[ -](?:look|style|styled|theme|themed|feel|aesthetic|vibe)s?\b")
-# Staff and department words after a name-cased tool word say it is a department ("the Operations team",
-# "the Dispatch office").
-_DEPARTMENT_FOLLOWERS = _STAFF_AND_WORKPLACE_MARKERS + (
-    "department", "departments", "division", "divisions", "office", "offices", "unit", "units",
-    "crew", "crews", "desk",
+# Gaming only right before a console or a game: "retro" and "arcade" also describe a look ("console app with
+# retro styling"); "PSP" and "3DS" also name a payment service provider and 3-D Secure.
+_GAMING_BEFORE_CONSOLE = re.compile(
+    r"\b(?:(?:psp|3ds)(?: xl)?[ -]consoles?|(?:retro|arcade)[ -](?:consoles?|games?|gaming))\b"
 )
-# Publication words after a name-cased tool word say it is a name ("the Dispatch newspaper", "Dispatch readers").
-_PUBLICATION_WORDS = (
-    "newspaper", "newspapers", "paper", "magazine", "gazette", "journal", "times", "herald", "tribune",
-    "post", "press", "daily", "weekly", "chronicle", "digest", "news", "readers", "subscribers",
+# Who an app or portal is for. A public audience makes it a consumer app whatever names it holds ("loyalty
+# app for Dispatch customers"); a staff audience makes its tool words count wherever they sit ("rota app
+# for drivers on the Dispatch floor"). Case is never read. Words that are often both are left out
+# ("members", "users", "riders", "leads").
+_STAFF_AUDIENCE = (
+    "staff", "employee", "employees", "team", "teams", "teammates", "colleagues", "crew", "crews",
+    "manager", "managers", "supervisor", "supervisors", "driver", "drivers", "agent", "agents",
+    "operator", "operators", "operative", "operatives", "dispatcher", "dispatchers", "courier", "couriers",
+    "technician", "technicians", "engineer", "engineers", "editor", "editors", "admins", "administrators",
+    "worker", "workers", "picker", "pickers", "packer", "packers", "nurse", "nurses", "clinicians",
+    "teachers", "officers", "reps", "representatives", "personnel", "workforce", "contractors",
+    "moderators", "analysts", "cleaners", "porters", "receptionists", "cashiers", "clerks", "accountants",
+    "auditors", "inspectors", "surveyors", "mechanics", "electricians", "plumbers", "installers", "fitters",
+    "planners", "schedulers", "coordinators", "recruiters", "paramedics", "firefighters", "foremen",
+    "department", "departments", "division", "divisions", "office",
 )
+_PUBLIC_AUDIENCE = (
+    "customer", "customers", "client", "clients", "consumer", "consumers", "shopper", "shoppers", "buyer",
+    "buyers", "guest", "guests", "visitor", "visitors", "fan", "fans", "player", "players", "gamer",
+    "gamers", "reader", "readers", "subscriber", "subscribers", "listener", "listeners", "viewer",
+    "viewers", "passenger", "passengers", "traveller", "travellers", "traveler", "travelers", "tourists",
+    "patient", "patients", "parent", "parents", "kid", "kids", "child", "children", "family", "families",
+    "student", "students", "regulars", "attendee", "attendees", "goers", "diner", "diners", "tenants",
+    "citizens", "residents", "homeowners", "public", "everyone", "followers", "donors", "supporters",
+    "learners", "audiences", "commuters", "teens", "teenagers", "seniors", "pensioners", "adults",
+)
+# Words that end the audience: what follows says what the people do, not who they are ("for drivers to
+# message customers").
+_AUDIENCE_ENDS = ("to", "that", "which", "who", "so", "with", "where", "when", "while", "using", "via", "by", "for")
 # Records a tool keeps: after a site word they say the site is what the tool manages ("admin panel blog posts").
 _RECORD_NOUNS = (
     "posts", "comments", "drafts", "entries", "submissions", "subscribers", "members", "users",
@@ -211,23 +230,26 @@ def _is_listed_noun(word, nouns):
     return word.endswith("s") and (word[:-1] in nouns or word[:-2] in nouns)
 
 
-def _tool_word_is_a_name(tokens, index):
-    """True when the token at index is a tool word written as a publication or brand name: name-cased, not
-    the first word, no department word after it, and "the" before it, a capitalised word beside it or a
-    publication word after it (past an "and"). "the Dispatch newspaper", "Columbus Dispatch" and "Dispatch
-    and Gazette readers" are names; "managers in Operations" and "Admin and Finance staff" are departments."""
-    token = tokens[index]
-    if index == 0 or not (token[0].isupper() and token[1:].islower()) or token.lower() == "console":
-        return False
-    lowered = [word.lower() for word in tokens] + ["", ""]
-    if _singular(lowered[index]) not in _INTERNAL_TOOL_WORDS or lowered[index + 1] in _DEPARTMENT_FOLLOWERS:
-        return False
-    stops = _MAIN_PHRASE_ENDS + ("the", "and")
-    neighbours = (tokens[index - 1], tokens[index + 1] if index + 1 < len(tokens) else "")
-    if lowered[index - 1] == "the" or any(word[:1].isupper() and word.lower() not in stops for word in neighbours):
-        return True
-    after = lowered[index + 2] if lowered[index + 1] == "and" else lowered[index + 1]
-    return after in _PUBLICATION_WORDS
+def _audience(query, phrase_words):
+    """Who an app is for, and the words of its "for" phrase: ("public" | "staff" | None, words). The
+    audience is the phrase after the first "for" that is not a purpose ("for managing ..."), up to a word
+    that ends it. When that phrase names no listed person, the word right before the head decides ("Driver
+    App for Dispatch"). Any public person makes it public ("booking app for guests and staff")."""
+    words = _words(query)
+    spoken = []
+    for index, word in enumerate(words):
+        if word == "for" and index + 1 < len(words) and not words[index + 1].endswith("ing"):
+            for later in words[index + 1:]:
+                if later in _AUDIENCE_ENDS:
+                    break
+                spoken.append(later)
+            break
+    people = spoken if any(word in _STAFF_AUDIENCE + _PUBLIC_AUDIENCE for word in spoken) else phrase_words[-2:-1]
+    if any(word in _PUBLIC_AUDIENCE for word in people):
+        return "public", spoken
+    if any(word in _STAFF_AUDIENCE for word in people):
+        return "staff", spoken
+    return None, spoken
 
 
 def _phrase_names_a_tool(words, query):
@@ -250,23 +272,31 @@ def _phrase_names_a_tool(words, query):
     # for a tool noun only with a staff or workplace word, and never for an app.
     other_tool_words = sum(word in _INTERNAL_TOOL_WORDS and word != "console" for word in query_words) + control_panel
     if _tool_word_before_head(words):
+        # A public audience makes it a consumer app ("The Dispatch app for readers", "console app for kids").
+        if head in _APP_HEAD_WORDS and _audience(query, words)[0] == "public":
+            return False
         before = len(words) - 2
         while words[before] in _ADJACENT_SKIP_WORDS:
             before -= 1
         if head in _APP_HEAD_WORDS and _singular(words[before]) == "console":
-            unlooked = _GAMING_LOOK.sub(" ", (query or "").lower())
-            if not (_matches_phrase(unlooked, _GAMING_WORDS) or _GAMING_BEFORE_CONSOLE.search(unlooked)):
+            lowered = (query or "").lower()
+            if not (_matches_phrase(lowered, _GAMING_WORDS) or _GAMING_BEFORE_CONSOLE.search(lowered)):
                 return True
             # A game title holds "ops" ("Black Ops console app"): it is no staff word there.
-            unplayed = re.sub(r"\b(?:black|spec)[ -]ops\b", " ", (query or "").lower())
+            unplayed = re.sub(r"\b(?:black|spec)[ -]ops\b", " ", lowered)
             return other_tool_words > 0 or _matches_phrase(unplayed, _STAFF_AND_WORKPLACE_MARKERS)
         return head in _TOOL_HEAD_WORDS
     if head in _APP_HEAD_WORDS:
-        # A tool word written as a name ("for the Dispatch newspaper") is no tool word; a capitalised
-        # department ("for the Operations team", "for managers in Operations") still is.
-        tokens = re.findall(r"[A-Za-z0-9]+", query or "")
-        named = sum(_tool_word_is_a_name(tokens, index) for index in range(len(tokens)))
-        return other_tool_words - named > 0 and staff
+        # Who the app is for decides, never how a word is written: a public audience makes it a consumer
+        # app, a staff audience makes its tool words count, and tool words inside an audience that names
+        # no one name what it is for ("courier tracking app for the dispatch newspaper"). A tool word is still
+        # needed.
+        who, spoken = _audience(query, words)
+        if who == "public":
+            return False
+        named = [_singular(word) for word in spoken] if who != "staff" else []
+        inside = sum(word in _INTERNAL_TOOL_WORDS and word != "console" for word in named)
+        return other_tool_words - inside > 0 and (staff or who == "staff")
     if head in _TOOL_HEAD_WORDS:
         return other_tool_words > 0 or (tool_words > 0 and staff)
     return False

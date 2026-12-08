@@ -280,63 +280,123 @@ class Upstream9b553f6Tests(unittest.TestCase):
         self.assert_reading(("Black Ops console app", "Spec Ops console app"), internal=False)
         self.assert_reading(("ops console app", "admin console app", "cloud ops console app"), internal=True)
 
-    def test_a_tool_word_written_as_a_name_is_no_tool_word_for_an_app(self):
-        # "the Dispatch newspaper" and "the Operations magazine" are publications, not tools; the same
-        # words in lower case still make a staff app internal.
+    def test_a_staff_audience_makes_its_tool_words_count_in_any_case(self):
+        # Who the app is for decides: staff, drivers, managers or engineers make a tool word anywhere in the
+        # query count, capitalised or not (G2 PR 1851 M1: main lost the app shell for the first five).
         self.assert_reading((
-            "courier tracking app for the Dispatch newspaper", "quiz app for staff of the Operations magazine",
-        ), internal=False)
-        self.assert_reading((
+            "rota app for drivers on the Dispatch floor", "Roster App For Drivers In The Dispatch Room",
+            "approval app for managers in Operations EMEA", "handover notes app for the Dispatch evening crew",
+            "Fault Log App For Operations Engineers",
             "dispatch app for field technicians", "mobile app for dispatch drivers", "field app for the dispatch team",
-        ), internal=True)
-
-    def test_a_capitalised_department_before_a_staff_word_still_counts(self):
-        # "the Operations team" and "Admin staff" are departments, not publications: a name-cased tool
-        # word right before a staff or workplace word, or "department", still counts.
-        self.assert_reading((
             "shift handover app for the Operations team", "timesheet app for Admin staff",
             "route planning app for Dispatch drivers", "incident app for the Dispatch team",
             "field service app for technicians in the Operations department", "Field App for the Dispatch Team",
-        ), internal=True)
-        self.assert_reading((
-            "courier tracking app for the Dispatch newspaper", "delivery app for couriers of the Dispatch Gazette",
-        ), internal=False)
-
-    def test_a_capitalised_department_with_no_staff_word_after_it_still_counts(self):
-        # With no "the", capitalised neighbour or publication word, a capitalised tool word is a department
-        # (G2 finding on PR 1840: main gave these the app shell, the name rule took it away).
-        self.assert_reading((
             "scheduling app for managers in the Operations division", "roster app for drivers in the Dispatch office",
             "timesheet app for Admin and Finance staff", "shift app for the Operations crew managers",
-            "route app for Dispatch's drivers", "Driver App for Dispatch", "approval app for managers in Operations",
-            "Approval App For Managers In Operations",
-        ), internal=True)
-
-    def test_the_a_capitalised_neighbour_or_a_publication_word_marks_a_name(self):
-        # "the" before it, a capitalised word beside it, or a publication word after it (past "and") make a
-        # capitalised tool word a publication or brand name.
-        self.assert_reading((
-            "app for drivers featured in the Dispatch", "news app for editors in The Dispatch group",
-            "Columbus Dispatch delivery app for couriers", "parcel app for drivers from Dispatch Media",
-            "reader app for couriers in Dispatch magazine", "courier booking app for Dispatch readers",
-            "courier app for Dispatch and Gazette readers",
-        ), internal=False)
-
-    def test_a_first_tool_word_is_no_name_even_beside_a_capitalised_word(self):
-        self.assert_reading(("Operations North app for drivers",), internal=True)
-
-    def test_a_capitalised_console_is_never_a_name(self):
-        self.assert_reading(("admin approval app for managers of the Console",), internal=True)
-
-    def test_a_title_case_and_is_no_capitalised_neighbour(self):
-        self.assert_reading(("Approval App For Operations And Finance Managers",), internal=True)
-
-    def test_an_all_caps_or_first_tool_word_is_no_name(self):
-        # "ERP" in capitals and a tool word that starts the query are not publication names.
-        self.assert_reading((
+            "route app for Dispatch's drivers", "approval app for managers in Operations",
+            "Approval App For Managers In Operations", "Operations North app for drivers",
+            "admin approval app for managers of the Console", "Approval App For Operations And Finance Managers",
             "app for technicians to update the ERP", "scanning app for warehouse staff in the ERP",
             "Dispatch tracker app for drivers",
         ), internal=True)
+
+    def test_a_staff_audience_decides_even_when_the_tool_word_is_in_a_name(self):
+        # Owner decision INT-TK421-1637: no publication or company-name exception. Most of these are a
+        # firm's own staff app; a consumer app "for drivers" or "for staff" that names a brand is the cost.
+        self.assert_reading((
+            "courier app for drivers at Dispatch Records", "Columbus Dispatch delivery app for couriers",
+            "news app for editors in The Dispatch group", "parcel app for drivers from Dispatch Media",
+            "delivery app for couriers of the Dispatch Gazette", "quiz app for staff of the Operations magazine",
+            "app for drivers featured in the Dispatch", "reader app for couriers in Dispatch magazine",
+            "commuter app by the Dispatch for drivers",
+            # The "for" phrase names no one, so "courier" before the app says who it is for.
+            "courier app for the Dispatch newspaper", "courier app for the dispatch newspaper",
+        ), internal=True)
+
+    def test_a_public_audience_keeps_a_consumer_app(self):
+        # Customers, readers, guests, kids and clients make it a consumer app whatever names it holds
+        # (G2 PR 1840 L7 and PR 1851 M1: main gave the first three the app shell).
+        self.assert_reading((
+            "loyalty app for Dispatch customers and drivers", "parcel tracking app for Dispatch Logistics customers",
+            "booking app for Operations guests and staff", "subscriber app for Columbus Dispatch cloud readers",
+            "customer portal for Dispatch Logistics clients", "courier booking app for Dispatch readers",
+            "courier app for Dispatch and Gazette readers", "dispatch app for drivers and customers",
+        ), internal=False)
+
+    def test_a_public_audience_outweighs_a_tool_word_and_a_staff_word_elsewhere(self):
+        # The tool word and "logistics" or "courier" sit outside the audience; the customers still decide
+        # (main gave the first the app shell).
+        self.assert_reading((
+            "Dispatch Logistics parcel tracking app for customers", "Seattle Dispatch courier tracking app for customers",
+        ), internal=False)
+
+    def test_only_the_first_for_phrase_is_the_audience(self):
+        # "for customer site visits" says what the engineers do, not who the app is for.
+        self.assert_reading(("dispatch app for engineers for customer site visits",), internal=True)
+
+    def test_a_console_in_the_audience_takes_no_tool_word_away(self):
+        # "console" is never counted as a tool word for an app, so it is never taken away either.
+        self.assert_reading(("warehouse admin stock app for a console repair shop",), internal=True)
+
+    def test_an_app_still_needs_a_tool_word(self):
+        # A staff audience alone is not enough: a parking or navigation app for drivers is a consumer app.
+        self.assert_reading((
+            "parking app for drivers", "navigation app for truck drivers", "customer support app for agents",
+            "fuel price app for drivers",
+        ), internal=False)
+
+    def test_tool_words_in_an_audience_that_names_no_one_do_not_count(self):
+        # "for the dispatch newspaper" names what the app is for, not a tool or a staff group (main gave the
+        # lower-case one the app shell).
+        self.assert_reading((
+            "courier tracking app for the dispatch newspaper", "courier tracking app for the Dispatch newspaper",
+        ), internal=False)
+        self.assert_reading(("courier app for the dispatch team",), internal=True)
+
+    def test_the_audience_ends_at_a_linking_word(self):
+        # "to", "that", "who", "with" and similar end the audience: the customers here are who the drivers
+        # serve, not who the app is for.
+        self.assert_reading((
+            "dispatch app for drivers to message customers", "dispatch app for drivers that alerts customers",
+            "dispatch app for couriers who deliver to readers",
+        ), internal=True)
+
+    def test_for_and_an_ing_word_is_a_purpose_not_an_audience(self):
+        # "for tracking customer orders" says what the app does; the audience is the next "for" phrase.
+        self.assert_reading((
+            "operations app for tracking customer orders for warehouse staff",
+            "dispatch app for scheduling customer visits for engineers",
+        ), internal=True)
+
+    def test_the_people_word_before_the_app_decides_when_the_for_phrase_names_no_one(self):
+        # "Driver App for Dispatch": the "for" phrase names no one, so "Driver" says who it is for.
+        self.assert_reading(("Driver App for Dispatch", "Operations engineer app for site visits"), internal=True)
+        self.assert_reading(("Reader App for Dispatch",), internal=False)
+
+    def test_a_public_audience_wins_over_staff(self):
+        # A mixed audience is a consumer app.
+        self.assert_reading(("booking app for Operations guests and staff", "dispatch app for staff and fans"), internal=False)
+        self.assert_reading(("booking app for Operations staff",), internal=True)
+
+    def test_a_public_audience_overrides_a_tool_word_right_before_the_app(self):
+        # "The Dispatch app" and "console app" name a tool only when the audience is not public.
+        self.assert_reading(("The Dispatch app for readers", "console app for kids", "console app for players"), internal=False)
+        self.assert_reading(("The Dispatch app for editors", "console app for engineers"), internal=True)
+
+    def test_case_is_never_read(self):
+        # The same words in any case get the same reading.
+        for query in ("rota app for drivers on the Dispatch floor", "loyalty app for Dispatch customers and drivers",
+                      "courier app for the Dispatch newspaper", "Driver App for Dispatch"):
+            with self.subTest(query=query):
+                reading = self.design_system._query_wants_app_shell(query)
+                self.assertIs(self.design_system._query_wants_app_shell(query.lower()), reading)
+                self.assertIs(self.design_system._query_wants_app_shell(query.upper()), reading)
+                self.assertIs(self.design_system._query_wants_app_shell(query.title()), reading)
+
+    def test_the_name_rule_is_gone(self):
+        for name in ("_tool_word_is_a_name", "_DEPARTMENT_FOLLOWERS", "_PUBLICATION_WORDS", "_GAMING_LOOK"):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(self.design_system, name))
 
     def test_console_platform_names_are_gaming_words(self):
         # Platforms and spellings beyond the first gaming list make a console a game console.
@@ -371,9 +431,21 @@ class Upstream9b553f6Tests(unittest.TestCase):
         ), internal=True)
         self.assert_reading(("PSP console app", "3DS console app", "3DS XL console app"), internal=False)
 
-    def test_only_the_word_right_after_a_name_makes_it_a_department(self):
-        # A staff word later in the query does not make "the Dispatch" a department.
-        self.assert_reading(("commuter app by the Dispatch for drivers",), internal=False)
+    def test_retro_or_arcade_is_a_gaming_word_only_before_a_console_or_game(self):
+        # "retro styling" and "a retro 80s look" describe the design (G2 PR 1840 L10); "retro console" and
+        # "arcade games" are games.
+        self.assert_reading((
+            "management console app with retro styling", "retro management console app",
+            "billing console app with a retro 80s look", "arcade management console app",
+        ), internal=True)
+        self.assert_reading((
+            "retro console companion app for collectors", "arcade games console app", "retro gaming console app",
+            "arcade-console app",
+        ), internal=False)
+
+    def test_psp_and_3ds_before_consoles_are_gaming_words(self):
+        # The plural and hyphenated forms too (G2 PR 1851 L6: main gave the first two the app shell).
+        self.assert_reading(("PSP consoles app", "3DS consoles app", "PSP-console app", "3DS XL consoles app"), internal=False)
 
     def test_a_hyphenated_look_is_no_gaming_word(self):
         self.assert_reading(("billing console app with an arcade-style theme",), internal=True)
