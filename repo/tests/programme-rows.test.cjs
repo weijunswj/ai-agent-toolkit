@@ -75,6 +75,10 @@ test('a record comment that names the PR and says which rows it settled resolves
   assert.match(report.findings.find(entry => entry.code === 'ROWS_UNTICKED').detail, /^merged PR #23 names/, 'only the unsettled PR is left');
   f.github.addComment(2, { body: 'TEST-51 GATE-RECORD: PR #23 finished row two\n\nRows: 2\n', createdAt: new Date(epoch + 3 * HOUR).toISOString() });
   f.time(epoch + 4 * HOUR);
+  // The record stands in for PR #23's rows line, so row two, which it settled whole, is still to tick.
+  assert.equal(f.pass().findings.find(entry => entry.code === 'ROWS_UNTICKED').detail, 'merged PR #23 settled row 2 still unticked on the page');
+  f.github.issues.get(2).body = PAGE.replace('- [ ] Row two', '- [x] Row two');
+  f.time(epoch + 5 * HOUR);
   f.pass();
   assert.deepEqual(f.open(), []);
 });
