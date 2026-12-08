@@ -1,9 +1,9 @@
 'use strict';
 
 // The OOP design playbook ships with the plugin (skills/toolkit-playbooks/), so every repository the
-// global rules bind can read it. It holds the full design policy the gate rules and the global
-// principle line point at, and its "Not covered, and why" list names exactly the six cases the owner
-// agreed, each with its reason. Both playbook indexes route every code change to it.
+// global rules bind can read it. It holds the full design policy, and its "Not covered, and why" list
+// names exactly the six cases the owner agreed, each with its reason (skill text is exempt, the scripts
+// a skill ships are not). Both playbook indexes route every code change to it.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -30,7 +30,7 @@ const NOT_COVERED = [
   ['Generated and third-party code', [/never refactored/, /change the generator/, /licence and pin/]],
   ['CLI entry scripts', [/thin shells/, /tested without a command line/]],
   ['Tests', [/step by step/, /fakes that implement the real interfaces/, /easiest to read/]],
-  ['Docs, skills, playbooks and hook config', [/not code/]],
+  ['Docs, skills, playbooks and hook config', [/their text is not code/, /scripts a skill ships are code and follow the policy/]],
 ];
 
 test('the OOP design playbook ships with the plugin', () => {
@@ -47,7 +47,7 @@ test('its "Not covered, and why" list names exactly the six cases, each with its
   }
 });
 
-test('it holds the full design policy the gate rules point at', () => {
+test('it holds the full design policy', () => {
   const policy = section(read(PLAYBOOK), 'Design policy');
   for (const rule of [
     // The gate rules' design-policy paragraph, kept word for word so the gate rules can point here.
@@ -61,14 +61,14 @@ test('it holds the full design policy the gate rules point at', () => {
   for (const rule of [
     // The owner's OOP-by-default rules.
     /domain objects that own their state and rules/,
-    /an interface for each kind of plug-in: host, store, GitHub transport and model route/,
+    /an interface for each kind of plug-in the code supports \(in Toolkit: host, store, GitHub transport and model route\)/,
     /constructor/,
     /small immutable value objects for SHAs, versions, issue references and rows/,
     /composition over inheritance/i,
     /no anemic objects, static-only classes, deep inheritance or hidden global state/i,
     /pure helpers stay plain functions as the objects' internals/i,
     /thin shells/,
-    /The generic core never names a harness; each harness is one adapter behind the host interface\./,
+    /In Toolkit, the generic core never names a harness; each harness is one adapter behind the host interface\./,
   ]) assert.match(policy, rule);
 });
 
