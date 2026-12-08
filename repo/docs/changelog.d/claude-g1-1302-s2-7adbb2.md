@@ -1,0 +1,6 @@
+### Added
+
+- **Operation report check:** `external-operation-preflight` checks the report written after a live change against the approved plan (`preflight-check.cjs --report report.json --plan plan.json`). The report lists every route tried, in order (`transport_attempts`: route, outcome, failure class, effect, fallback used, needs repair) and whether the user was told, so a fallback that worked never hides a route that failed.
+- **Refusals:** a success with no list, a first attempt marked as a fallback, or a route the plan records as failed left out (`TRANSPORT_ATTEMPTS_MISSING`); a failed route marked healthy after only a fallback worked, an unmarked fallback, or a failure the user was not told about (`TRANSPORT_FAILURE_HIDDEN`); a route the plan does not name or a success off the selected route (`ROUTE_FALLBACK_REFUSED`); an attempt after one that may have changed something (`PRIOR_ATTEMPT_AMBIGUOUS`). Identical failures count once, with how many attempts.
+- **No free-text failure reasons:** each attempt holds closed fields only, the failure reason is a class from a fixed list, and a secret-shaped value anywhere in the report refuses as `SECRET_IN_PLAN` without echoing it.
+- **New reference and example:** `references/operation-report.md` and `templates/operation-report.example.json`; SKILL.md stays within its 6,144-byte budget.

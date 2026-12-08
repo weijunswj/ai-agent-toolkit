@@ -12,15 +12,21 @@
 // own read-back, never from a name or label. It fails closed: a missing, unknown or malformed field
 // that could restrict the change holds the plan instead of being read as "no restriction".
 //
+// After the change it also checks the operation report (references/operation-report.md) against the
+// approved plan: every route tried, in order, so a fallback that worked never hides a failed route.
+//
 // Usage: node preflight-check.cjs <plan.json> [--now <YYYY-MM-DD>]
 //        node preflight-check.cjs --stdin [--now <YYYY-MM-DD>]
-// Exit codes: 0 ALLOW or ALLOW_WITH_NOTICE, 2 HOLD, 1 usage error.
+//        node preflight-check.cjs --report <report.json> --plan <plan.json> [--now <YYYY-MM-DD>]
+// Exit codes: 0 ALLOW, ALLOW_WITH_NOTICE, ACCEPT or ACCEPT_WITH_NOTICE; 2 HOLD or REFUSE; 1 usage error.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 
 const PLAN_SCHEMA = 'toolkit.external-operation-plan.v1';
 const RESULT_SCHEMA = 'toolkit.external-operation-preflight.v1';
+const REPORT_SCHEMA = 'toolkit.external-operation-report.v1';
+const REPORT_RESULT_SCHEMA = 'toolkit.external-operation-report-check.v1';
 
 const ROUTES = Object.freeze(['connector', 'mcp', 'api', 'cli', 'ssh', 'browser', 'computer_use']);
 const ROUTE_OUTCOMES = Object.freeze(['selected', 'failed_before_effect', 'failed_after_effect', 'outcome_unknown']);
@@ -73,6 +79,17 @@ const MOVING_NAMES = Object.freeze([
 ]);
 const SHA256 = /^[0-9a-f]{64}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
+// One attempt in the operation report. Fields are closed, so a failure reason is a class from a
+// list, never free text that could carry a secret or a private value.
+const ATTEMPT_OUTCOMES = Object.freeze(['succeeded', 'failed_before_effect', 'failed_after_effect', 'outcome_unknown']);
+const FAILURE_CLASSES = Object.freeze(['auth', 'network', 'not_found', 'permission', 'rate_limit', 'timeout', 'tool_error', 'other']);
+const ATTEMPT_EFFECTS = Object.freeze(['none', 'some', 'unknown']);
+// The effects each outcome can have: a success may have changed nothing (already in place).
+const OUTCOME_EFFECTS = Object.freeze({
+  succeeded: ['none', 'some'], failed_before_effect: ['none'], failed_after_effect: ['some'], outcome_unknown: ['unknown']
+});
+const ATTEMPT_KEYS = Object.freeze(['route', 'outcome', 'failure_class', 'effect', 'fallback_used', 'needs_repair']);
+const REPORT_KEYS = Object.freeze(['schema', 'plan_sha256', 'transport_attempts', 'notice_given']);
 
 const REASONS = Object.freeze({
   PLAN_INVALID: 'PLAN_INVALID',
@@ -90,7 +107,9 @@ const REASONS = Object.freeze({
   PRIOR_ATTEMPT_AMBIGUOUS: 'PRIOR_ATTEMPT_AMBIGUOUS',
   RELEASE_UAT_MISSING: 'RELEASE_UAT_MISSING',
   RELEASE_UAT_STALE: 'RELEASE_UAT_STALE',
-  TEST_APP_UNGUARDED: 'TEST_APP_UNGUARDED'
+  TEST_APP_UNGUARDED: 'TEST_APP_UNGUARDED',
+  TRANSPORT_ATTEMPTS_MISSING: 'TRANSPORT_ATTEMPTS_MISSING',
+  TRANSPORT_FAILURE_HIDDEN: 'TRANSPORT_FAILURE_HIDDEN'
 });
 
 // Secrets never enter a plan: only names and references. These shapes refuse the whole plan.
@@ -740,8 +759,203 @@ function checkPlan(plan, options = {}) {
   return result;
 }
 
+// The operation report (references/operation-report.md): what ran after the owner approved the
+// plan. It lists every route tried, in order, so a fallback that worked never hides a failed route.
+function reportShapeProblems(report) {
+  if (!isObject(report)) return ['the report must be a JSON object'];
+  const problems = [];
+  // Unknown keys are named by position only: a key could itself be private text.
+  if (Object.keys(report).some((key) => !REPORT_KEYS.includes(key))) {
+    problems.push(`the report may hold only ${REPORT_KEYS.join(', ')}`);
+  }
+  if (report.schema !== REPORT_SCHEMA) problems.push(`schema must be ${REPORT_SCHEMA}`);
+  if (typeof report.plan_sha256 !== 'string' || !SHA256.test(report.plan_sha256)) {
+    problems.push('plan_sha256 must be the SHA-256 the checker printed for the approved plan');
+  }
+  if (typeof report.notice_given !== 'boolean') problems.push('notice_given must be true or false');
+  const attempts = report.transport_attempts;
+  if (attempts !== undefined && attempts !== null && !Array.isArray(attempts)) problems.push('transport_attempts must be a list');
+  if (Array.isArray(attempts)) attempts.forEach((item, index) => problems.push(...attemptProblems(item, index)));
+  return problems;
+}
+
+function attemptProblems(item, index) {
+  const at = `transport_attempts entry ${index + 1}`;
+  if (!isObject(item)) return [`${at} must be an object`];
+  const problems = [];
+  if (Object.keys(item).some((key) => !ATTEMPT_KEYS.includes(key))) {
+    problems.push(`${at} may hold only ${ATTEMPT_KEYS.join(', ')}; a failure reason is a failure_class, never free text`);
+  }
+  if (!ROUTES.includes(item.route)) problems.push(`${at}: route must be one of ${ROUTES.join(', ')}`);
+  if (!ATTEMPT_OUTCOMES.includes(item.outcome)) {
+    problems.push(`${at}: outcome must be one of ${ATTEMPT_OUTCOMES.join(', ')}`);
+  } else {
+    const effects = OUTCOME_EFFECTS[item.outcome];
+    if (!effects.includes(item.effect)) problems.push(`${at}: an outcome of ${item.outcome} needs effect ${effects.join(' or ')}`);
+    if (item.outcome === 'succeeded') {
+      if (item.failure_class !== undefined && item.failure_class !== null) problems.push(`${at}: a success has no failure_class`);
+    } else if (!FAILURE_CLASSES.includes(item.failure_class)) {
+      problems.push(`${at}: a failure needs failure_class, one of ${FAILURE_CLASSES.join(', ')}`);
+    }
+  }
+  for (const flag of ['fallback_used', 'needs_repair']) {
+    if (typeof item[flag] !== 'boolean') problems.push(`${at}: ${flag} must be true or false`);
+  }
+  return problems;
+}
+
+// The approved plan the report belongs to: a valid plan whose hash the report names.
+function reportPlanProblems(report, plan) {
+  if (!isObject(plan)) return ['check the report with the approved plan it ran (--plan plan.json)'];
+  if (findSecrets(plan, '', []).length) return ['the plan given holds a secret-shaped value; check the plan first'];
+  if (validateShape(plan).length) return ['the plan given is not a valid operation plan; check the plan first'];
+  const routes = plan.routes || [];
+  if (routes.length && (routes.filter((route) => route.outcome === 'selected').length !== 1 || routes[routes.length - 1].outcome !== 'selected')) {
+    return ['the plan\'s routes must end with exactly one selected route; check the plan first'];
+  }
+  if (report.plan_sha256 !== planHash(plan)) return ['the report names another plan: plan_sha256 differs from the plan given'];
+  return [];
+}
+
+const FAILURE_TEXT = Object.freeze({
+  failed_before_effect: 'failed before doing anything',
+  failed_after_effect: 'failed after changing something',
+  outcome_unknown: 'failed with an unknown outcome'
+});
+
+function checkAttempts(report, plan, reasons) {
+  const attempts = report.transport_attempts;
+  const first = attempts[0];
+  const last = attempts[attempts.length - 1];
+  const failed = (item) => item.outcome !== 'succeeded';
+  // Order: nothing runs after a success, nor after an attempt that may have changed something.
+  const success = attempts.findIndex((item) => !failed(item));
+  if (success !== -1 && success !== attempts.length - 1) {
+    hold(reasons, REASONS.PLAN_INVALID, `attempt ${success + 2} ran after attempt ${success + 1} succeeded; nothing runs after the attempt that succeeded`);
+  }
+  const unclear = attempts.findIndex((item, index) => index < attempts.length - 1 &&
+    (item.outcome === 'failed_after_effect' || item.outcome === 'outcome_unknown'));
+  if (unclear !== -1) {
+    hold(reasons, REASONS.PRIOR_ATTEMPT_AMBIGUOUS,
+      `attempt ${unclear + 2} ran after attempt ${unclear + 1} (${attempts[unclear].route}) may have changed something; recover and read back before any retry`);
+  }
+  // A fallback is any attempt on another route than the first; the first is never one.
+  if (first.fallback_used) {
+    hold(reasons, REASONS.TRANSPORT_ATTEMPTS_MISSING,
+      'attempt 1 is marked as a fallback, so the route that failed before it is missing; list every route tried, in order');
+  }
+  attempts.forEach((item, index) => {
+    if (index === 0) return;
+    if (item.route !== first.route && !item.fallback_used) {
+      hold(reasons, REASONS.TRANSPORT_FAILURE_HIDDEN, `attempt ${index + 1} ran on ${item.route} after ${first.route}; mark it fallback_used: true`);
+    } else if (item.route === first.route && item.fallback_used) {
+      hold(reasons, REASONS.PLAN_INVALID, `attempt ${index + 1} retries ${first.route}, the first route, so it is not a fallback`);
+    }
+  });
+  // The plan's routes: each one it records as failed is listed before the selected route ran, and
+  // only its routes run.
+  const routes = plan.routes || [];
+  if (routes.length) {
+    const selected = routes[routes.length - 1].route;
+    const selectedAt = attempts.findIndex((item) => item.route === selected);
+    const beforeSelected = selectedAt === -1 ? attempts : attempts.slice(0, selectedAt);
+    for (const route of routes.slice(0, -1)) {
+      // A failure on the selected route itself (a retry the plan recorded) is listed before it worked.
+      const pool = route.route === selected ? attempts : beforeSelected;
+      if (!pool.some((item) => item.route === route.route && failed(item))) {
+        hold(reasons, REASONS.TRANSPORT_ATTEMPTS_MISSING, `the plan records that ${route.route} failed; list that attempt, in order`);
+      }
+    }
+    attempts.forEach((item, index) => {
+      if (!routes.some((route) => route.route === item.route)) {
+        hold(reasons, REASONS.ROUTE_FALLBACK_REFUSED, `attempt ${index + 1} used ${item.route}, which the approved plan does not name; a new route needs its own plan`);
+      } else if (!failed(item) && item.route !== selected) {
+        hold(reasons, REASONS.ROUTE_FALLBACK_REFUSED, `attempt ${index + 1} succeeded on ${item.route}, but the approved plan selected ${selected}`);
+      }
+    });
+  }
+  // A failed route stays broken until it works again itself; a fallback that worked does not repair it.
+  attempts.forEach((item, index) => {
+    if (!failed(item) || item.needs_repair) return;
+    const healed = attempts.slice(index + 1).some((later) => later.route === item.route && !failed(later));
+    if (!healed) {
+      hold(reasons, REASONS.TRANSPORT_FAILURE_HIDDEN,
+        `attempt ${index + 1}: ${item.route} failed and did not later succeed, so needs_repair stays true; a fallback that worked does not repair it`);
+    }
+  });
+  if (attempts.some(failed) && report.notice_given !== true) {
+    hold(reasons, REASONS.TRANSPORT_FAILURE_HIDDEN, 'a route failed: tell the user, then set notice_given: true');
+  }
+  return { first, last };
+}
+
+function checkReport(report, options = {}) {
+  const now = options.now === undefined ? Date.now() : options.now;
+  const plan = options.plan;
+  const result = {
+    schema: REPORT_RESULT_SCHEMA,
+    verdict: 'REFUSE',
+    checked_at: new Date(now).toISOString(),
+    reasons: [],
+    notices: [],
+    operation_outcome: null,
+    failed_routes: [],
+    report_sha256: isObject(report) ? planHash(report) : null,
+    plan_sha256: isObject(plan) ? planHash(plan) : null
+  };
+  // Secrets first, so no later message can echo one.
+  const secrets = findSecrets(report, '', []);
+  if (secrets.length) {
+    for (const where of secrets) {
+      hold(result.reasons, REASONS.SECRET_IN_PLAN, `${where} looks like a secret value; reports carry key names and references only`);
+    }
+    return result;
+  }
+  const problems = reportShapeProblems(report);
+  if (!problems.length) problems.push(...reportPlanProblems(report, plan));
+  if (problems.length) {
+    for (const problem of problems) hold(result.reasons, REASONS.PLAN_INVALID, problem);
+    return result;
+  }
+  const attempts = report.transport_attempts;
+  if (!Array.isArray(attempts) || attempts.length === 0) {
+    hold(result.reasons, REASONS.TRANSPORT_ATTEMPTS_MISSING, 'the report needs transport_attempts: every route tried, in order, including each one that failed');
+    return result;
+  }
+  const { first, last } = checkAttempts(report, plan, result.reasons);
+  if (result.reasons.length) return result;
+
+  // Identical failures count once, with how many times they happened.
+  const groups = new Map();
+  for (const item of attempts.filter((entry) => entry.outcome !== 'succeeded')) {
+    const key = canonicalJson(item);
+    if (groups.has(key)) groups.get(key).attempts += 1;
+    else groups.set(key, { ...item, attempts: 1 });
+  }
+  result.failed_routes = [...groups.values()];
+  for (const group of result.failed_routes) {
+    const times = group.attempts > 1 ? `, ${group.attempts} attempts` : '';
+    const state = group.needs_repair ? 'it still needs repair' : `a later attempt on ${group.route} succeeded`;
+    result.notices.push(`${group.route} ${FAILURE_TEXT[group.outcome]} (${group.failure_class}${times}); ${state}`);
+  }
+  if (last.outcome === 'succeeded' && last.route !== first.route) {
+    const broken = [...new Set(result.failed_routes.filter((group) => group.route !== last.route).map((group) => group.route))].join(', ');
+    result.notices.push(`the change ran through fallback ${last.route} after ${broken} failed; the user was told`);
+  } else if (last.outcome !== 'succeeded') {
+    result.notices.push(`the change did not succeed (last attempt: ${last.route}, ${last.outcome}); ` +
+      (last.outcome === 'failed_before_effect' ? 'nothing changed' : 'recover and read back before anything else'));
+  }
+  result.operation_outcome = last.outcome;
+  result.verdict = result.notices.length ? 'ACCEPT_WITH_NOTICE' : 'ACCEPT';
+  return result;
+}
+
 function parseArgs(argv) {
-  const args = { file: '', stdin: false, now: undefined };
+  const args = { file: '', stdin: false, now: undefined, report: '', plan: '' };
+  const valueOf = (name, index) => {
+    if (index + 1 >= argv.length || argv[index + 1].startsWith('-')) throw new Error(`${name} needs a value`);
+    return argv[index + 1];
+  };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--stdin') args.stdin = true;
@@ -749,10 +963,18 @@ function parseArgs(argv) {
       if (index + 1 >= argv.length) throw new Error('--now needs a date such as 2026-10-25');
       args.now = argv[++index];
     } else if (arg.startsWith('--now=')) args.now = arg.slice('--now='.length);
-    else if (!arg.startsWith('-') && !args.file) args.file = arg;
+    else if (arg === '--report' || arg === '--plan') {
+      const key = arg.slice(2);
+      if (args[key]) throw new Error(`${arg} is given twice`);
+      args[key] = valueOf(arg, index);
+      index += 1;
+    } else if (!arg.startsWith('-') && !args.file) args.file = arg;
     else throw new Error('unknown argument');
   }
-  if (args.stdin === Boolean(args.file)) throw new Error('usage: preflight-check.cjs <plan.json> | --stdin [--now <YYYY-MM-DD>]');
+  const usage = 'usage: preflight-check.cjs <plan.json> | --stdin | --report <report.json> --plan <plan.json> [--now <YYYY-MM-DD>]';
+  if (args.report || args.plan) {
+    if (!args.report || !args.plan || args.file || args.stdin) throw new Error(usage);
+  } else if (args.stdin === Boolean(args.file)) throw new Error(usage);
   if (args.now !== undefined) {
     const now = parseDate(args.now);
     if (now === null) throw new Error('--now needs a real date such as 2026-10-25');
@@ -769,29 +991,37 @@ function main(argv) {
     process.stderr.write(`${error.message}\n`);
     return 1;
   }
-  let raw;
+  const read = (source, label) => {
+    let raw;
+    try {
+      raw = fs.readFileSync(source, 'utf8').replace(/^﻿/, '');
+    } catch (error) {
+      throw new Error(`could not read the ${label} file (${error.code || 'read error'})`);
+    }
+    try {
+      return JSON.parse(raw);
+    } catch {
+      // Never echo the input: a pasted secret would end up in the log.
+      throw new Error(`the ${label} is not valid JSON`);
+    }
+  };
+  let result;
   try {
-    raw = fs.readFileSync(args.stdin ? 0 : args.file, 'utf8').replace(/^﻿/, '');
+    result = args.report
+      ? checkReport(read(args.report, 'report'), { plan: read(args.plan, 'plan'), now: args.now })
+      : checkPlan(read(args.stdin ? 0 : args.file, 'plan'), { now: args.now });
   } catch (error) {
-    process.stderr.write(`could not read the plan file (${error.code || 'read error'})\n`);
+    process.stderr.write(`${error.message}\n`);
     return 1;
   }
-  let plan;
-  try {
-    plan = JSON.parse(raw);
-  } catch {
-    // Never echo the input: a pasted secret would end up in the log.
-    process.stderr.write('the plan is not valid JSON\n');
-    return 1;
-  }
-  const result = checkPlan(plan, { now: args.now });
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-  return result.verdict === 'HOLD' ? 2 : 0;
+  return result.verdict === 'HOLD' || result.verdict === 'REFUSE' ? 2 : 0;
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
 module.exports = {
-  ACCESS_LIMITS, BACKUP_LEVELS, DATA_RULES, NON_PRODUCTION_WORDS, OTHER_PRODUCTION_ACTIONS, PLAN_SCHEMA, PRODUCTION_WORDS, REASONS,
-  NO_REVISION_WAIVABLE, REVISION_ACTIONS, ROUTES, TEMPORARY_WORDS, TRIGGERS, checkPlan, findSecrets, parseDate, planHash
+  ACCESS_LIMITS, ATTEMPT_EFFECTS, ATTEMPT_OUTCOMES, BACKUP_LEVELS, DATA_RULES, FAILURE_CLASSES, NON_PRODUCTION_WORDS, OTHER_PRODUCTION_ACTIONS,
+  PLAN_SCHEMA, PRODUCTION_WORDS, REASONS, REPORT_SCHEMA, NO_REVISION_WAIVABLE, REVISION_ACTIONS, ROUTES, TEMPORARY_WORDS, TRIGGERS,
+  checkPlan, checkReport, findSecrets, parseDate, planHash
 };

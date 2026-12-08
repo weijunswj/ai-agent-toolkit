@@ -1305,3 +1305,339 @@ test('release UAT: example test-app and live plans allow, and the live plan cite
   assert.deepEqual(live.operation.release_uat.test_app.revision, testApp.operation.revision);
   assert.equal(live.operation.release_uat.test_app.id, testApp.operation.targets[0]);
 });
+
+// Transport attempts (references/operation-report.md): after a live change, the operation report lists
+// every route tried, in order, so a fallback that worked never hides a route that failed. The checker
+// reads the report with the plan the owner approved (--report report.json --plan plan.json).
+const REPORT_SCHEMA = 'toolkit.external-operation-report.v1';
+// The spec's lists, written out here so the test fails on a checker that lacks them.
+const SPEC_ATTEMPT_OUTCOMES = ['succeeded', 'failed_before_effect', 'failed_after_effect', 'outcome_unknown'];
+const SPEC_FAILURE_CLASSES = ['auth', 'network', 'not_found', 'permission', 'rate_limit', 'timeout', 'tool_error', 'other'];
+const SPEC_ATTEMPT_EFFECTS = ['none', 'some', 'unknown'];
+const TRANSPORT_CODES = { missing: 'TRANSPORT_ATTEMPTS_MISSING', hidden: 'TRANSPORT_FAILURE_HIDDEN' };
+const ROUTE_FIELDS = { target: 'app', privilege: 'deploy', credential: 'PLATFORM_ALPHA_TOKEN', effect: 'deploy' };
+// One approved plan per case: mcp alone, or mcp failed before doing anything and api runs instead.
+const MCP_PLAN = plan({ routes: [{ ...ROUTE_FIELDS, route: 'mcp', outcome: 'selected', pre_approved: true }] });
+const FALLBACK_PLAN = plan({
+  routes: [{ ...ROUTE_FIELDS, route: 'mcp', outcome: 'failed_before_effect' }, { ...ROUTE_FIELDS, route: 'api', outcome: 'selected', pre_approved: true }]
+});
+
+function attempt(route, outcome, extra = {}) {
+  const effect = { succeeded: 'some', failed_before_effect: 'none', failed_after_effect: 'some', outcome_unknown: 'unknown' }[outcome];
+  const failed = outcome !== 'succeeded';
+  return { route, outcome, ...(failed ? { failure_class: 'timeout' } : {}), effect, fallback_used: false, needs_repair: failed, ...extra };
+}
+
+const MCP_TIMEOUT = attempt('mcp', 'failed_before_effect');
+const API_FALLBACK = attempt('api', 'succeeded', { fallback_used: true });
+
+function report(attempts, extra = {}, planValue = FALLBACK_PLAN) {
+  return { schema: REPORT_SCHEMA, plan_sha256: planHash(planValue), transport_attempts: attempts, notice_given: true, ...extra };
+}
+
+function checkReportOf(reportValue, planValue = FALLBACK_PLAN) {
+  const { checkReport } = require(checkerPath);
+  assert.equal(typeof checkReport, 'function', 'the checker should export checkReport for operation reports');
+  return checkReport(reportValue, { plan: planValue, now: NOW });
+}
+
+function runReport(reportValue, planValue = FALLBACK_PLAN, extraArgs = []) {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'preflight-report-'));
+  try {
+    const reportFile = path.join(dir, 'report.json');
+    const planFile = path.join(dir, 'plan.json');
+    fs.writeFileSync(reportFile, typeof reportValue === 'string' ? reportValue : JSON.stringify(reportValue));
+    fs.writeFileSync(planFile, JSON.stringify(planValue));
+    return spawnSync(process.execPath, [checkerPath, '--report', reportFile, '--plan', planFile, '--now', '2026-10-25', ...extraArgs], { encoding: 'utf8' });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('transport attempts: success after a failed route with no list refuses', async (t) => {
+  const rows = [
+    ['no transport_attempts at all', withoutKey(report([]), 'transport_attempts')],
+    ['an empty list', report([])],
+    ['only the fallback that worked', report([API_FALLBACK])],
+    ['only the fallback, not marked as one', report([attempt('api', 'succeeded')])],
+    ['a list that leaves out the route the plan shows failed', report([attempt('api', 'failed_before_effect'), attempt('api', 'succeeded')])],
+    ['a list that puts the route the plan shows failed after the selected one',
+      report([attempt('api', 'failed_before_effect'), attempt('mcp', 'failed_before_effect', { fallback_used: true }), attempt('api', 'succeeded')])]
+  ];
+  for (const [name, value] of rows) {
+    await t.test(name, () => {
+      const result = checkReportOf(value);
+      assert.equal(result.verdict, 'REFUSE', JSON.stringify(result.reasons));
+      assert.deepEqual(codes(result), [TRANSPORT_CODES.missing]);
+    });
+  }
+  await t.test('a single-route plan: a success marked as a fallback names no failed route', () => {
+    const result = checkReportOf(report([attempt('mcp', 'succeeded', { fallback_used: true })], {}, MCP_PLAN), MCP_PLAN);
+    assert.deepEqual(codes(result), [TRANSPORT_CODES.missing], JSON.stringify(result.reasons));
+  });
+  await t.test('the command line refuses it with exit 2', () => {
+    const cli = runReport(report([API_FALLBACK]));
+    assert.equal(cli.status, 2, `${cli.stdout}${cli.stderr}`);
+    assert.equal(JSON.parse(cli.stdout).verdict, 'REFUSE');
+  });
+});
+
+test('transport attempts: a clean fallback with the list and notice passes and is noted', async (t) => {
+  await t.test('the failed route and the fallback are both listed', () => {
+    const result = checkReportOf(report([MCP_TIMEOUT, API_FALLBACK]));
+    assert.equal(result.verdict, 'ACCEPT_WITH_NOTICE', JSON.stringify(result.reasons));
+    assert.equal(result.operation_outcome, 'succeeded');
+    assert.deepEqual(result.failed_routes, [{ ...MCP_TIMEOUT, attempts: 1 }]);
+    assert.ok(result.notices.some((notice) => /mcp/.test(notice) && /timeout/.test(notice) && /needs repair/.test(notice)), JSON.stringify(result.notices));
+    assert.ok(result.notices.some((notice) => /api/.test(notice) && /fallback/.test(notice)), JSON.stringify(result.notices));
+    assert.equal(result.plan_sha256, planHash(FALLBACK_PLAN));
+  });
+  await t.test('one clean attempt on the planned route passes with no notice', () => {
+    const result = checkReportOf(report([attempt('mcp', 'succeeded')], { notice_given: false }, MCP_PLAN), MCP_PLAN);
+    assert.equal(result.verdict, 'ACCEPT', JSON.stringify(result.reasons));
+    assert.deepEqual(result.notices, []);
+    assert.deepEqual(result.failed_routes, []);
+  });
+  await t.test('a run that ends in a failure is an honest report: accepted with a notice', () => {
+    const result = checkReportOf(report([attempt('mcp', 'failed_before_effect')], {}, MCP_PLAN), MCP_PLAN);
+    assert.equal(result.verdict, 'ACCEPT_WITH_NOTICE', JSON.stringify(result.reasons));
+    assert.equal(result.operation_outcome, 'failed_before_effect');
+    assert.ok(result.notices.some((notice) => /did not succeed/.test(notice)), JSON.stringify(result.notices));
+  });
+  await t.test('the command line accepts it with exit 0', () => {
+    const cli = runReport(report([MCP_TIMEOUT, API_FALLBACK]));
+    assert.equal(cli.status, 0, `${cli.stdout}${cli.stderr}`);
+    assert.equal(JSON.parse(cli.stdout).verdict, 'ACCEPT_WITH_NOTICE');
+  });
+});
+
+test('transport attempts: identical repeated failures count once', async (t) => {
+  await t.test('three identical timeouts are one failed route with three attempts', () => {
+    const result = checkReportOf(report([MCP_TIMEOUT, MCP_TIMEOUT, MCP_TIMEOUT, API_FALLBACK]));
+    assert.equal(result.verdict, 'ACCEPT_WITH_NOTICE', JSON.stringify(result.reasons));
+    assert.deepEqual(result.failed_routes, [{ ...MCP_TIMEOUT, attempts: 3 }]);
+    assert.equal(result.notices.filter((notice) => /\bmcp\b/.test(notice) && /timeout/.test(notice)).length, 1, JSON.stringify(result.notices));
+    assert.ok(result.notices.some((notice) => /3 attempts/.test(notice)), JSON.stringify(result.notices));
+  });
+  await t.test('failures of another class are counted apart', () => {
+    const auth = attempt('mcp', 'failed_before_effect', { failure_class: 'auth' });
+    const result = checkReportOf(report([MCP_TIMEOUT, auth, MCP_TIMEOUT, API_FALLBACK]));
+    assert.deepEqual(result.failed_routes, [{ ...MCP_TIMEOUT, attempts: 2 }, { ...auth, attempts: 1 }]);
+  });
+  await t.test('a retry that works on the same route may clear needs_repair, and is still reported', () => {
+    const transient = attempt('mcp', 'failed_before_effect', { needs_repair: false });
+    const result = checkReportOf(report([transient, attempt('mcp', 'succeeded')], {}, MCP_PLAN), MCP_PLAN);
+    assert.equal(result.verdict, 'ACCEPT_WITH_NOTICE', JSON.stringify(result.reasons));
+    assert.deepEqual(result.failed_routes, [{ ...transient, attempts: 1 }]);
+  });
+});
+
+test('transport attempts: a fallback success never marks the failed route healthy', async (t) => {
+  const rows = [
+    ['the failed route marked needs_repair false', report([{ ...MCP_TIMEOUT, needs_repair: false }, API_FALLBACK])],
+    ['one of two identical failures marked healthy', report([MCP_TIMEOUT, { ...MCP_TIMEOUT, needs_repair: false }, API_FALLBACK])],
+    ['no notice given after a failure', report([MCP_TIMEOUT, API_FALLBACK], { notice_given: false })],
+    ['the fallback not marked as one', report([MCP_TIMEOUT, { ...API_FALLBACK, fallback_used: false }])]
+  ];
+  for (const [name, value] of rows) {
+    await t.test(name, () => {
+      const result = checkReportOf(value);
+      assert.equal(result.verdict, 'REFUSE', JSON.stringify(result.reasons));
+      assert.deepEqual(codes(result), [TRANSPORT_CODES.hidden]);
+    });
+  }
+});
+
+test('transport attempts: the report stays inside the approved plan', async (t) => {
+  await t.test('nothing runs after an attempt that may have changed something', () => {
+    for (const outcome of ['failed_after_effect', 'outcome_unknown']) {
+      const result = checkReportOf(report([attempt('mcp', outcome), attempt('mcp', 'succeeded')], {}, MCP_PLAN), MCP_PLAN);
+      assert.deepEqual(codes(result), [REASONS.PRIOR_ATTEMPT_AMBIGUOUS], `${outcome}: ${JSON.stringify(result.reasons)}`);
+    }
+  });
+  await t.test('a success through a route the approved plan did not select', () => {
+    const result = checkReportOf(report([attempt('mcp', 'failed_before_effect'), attempt('ssh', 'succeeded', { fallback_used: true })], {}, MCP_PLAN), MCP_PLAN);
+    assert.deepEqual(codes(result), [REASONS.ROUTE_FALLBACK_REFUSED], JSON.stringify(result.reasons));
+  });
+  await t.test('a report for another plan', () => {
+    const result = checkReportOf(report([MCP_TIMEOUT, API_FALLBACK], {}, MCP_PLAN));
+    assert.deepEqual(codes(result), [REASONS.PLAN_INVALID], JSON.stringify(result.reasons));
+  });
+  await t.test('a plan the plan check would refuse as malformed', () => {
+    const bad = { ...FALLBACK_PLAN, downstream: undefined };
+    const result = checkReportOf(report([MCP_TIMEOUT, API_FALLBACK], {}, bad), bad);
+    assert.deepEqual(codes(result), [REASONS.PLAN_INVALID], JSON.stringify(result.reasons));
+  });
+  await t.test('a plan holding a secret-shaped value is refused, never echoed', () => {
+    const token = `ghp_${'n'.repeat(36)}`;
+    const secretPlan = { ...FALLBACK_PLAN, note: token };
+    const result = checkReportOf(report([MCP_TIMEOUT, API_FALLBACK], {}, secretPlan), secretPlan);
+    assert.deepEqual(codes(result), [REASONS.PLAN_INVALID], JSON.stringify(result.reasons));
+    assert.equal(JSON.stringify(result).includes(token), false);
+  });
+  await t.test('a plan whose routes do not end with one selected route', () => {
+    const unfinished = plan({ routes: [{ ...ROUTE_FIELDS, route: 'mcp', outcome: 'failed_before_effect' }] });
+    const result = checkReportOf(report([MCP_TIMEOUT], {}, unfinished), unfinished);
+    assert.deepEqual(codes(result), [REASONS.PLAN_INVALID], JSON.stringify(result.reasons));
+  });
+  await t.test('a plan that recorded a failure on the route it then selected', () => {
+    const retried = plan({
+      routes: [{ ...ROUTE_FIELDS, route: 'mcp', outcome: 'failed_before_effect' }, { ...ROUTE_FIELDS, route: 'mcp', outcome: 'selected', pre_approved: true }]
+    });
+    const listed = checkReportOf(report([MCP_TIMEOUT, attempt('mcp', 'succeeded')], {}, retried), retried);
+    assert.equal(listed.verdict, 'ACCEPT_WITH_NOTICE', JSON.stringify(listed.reasons));
+    assert.deepEqual(codes(checkReportOf(report([attempt('mcp', 'succeeded')], {}, retried), retried)), [TRANSPORT_CODES.missing]);
+  });
+  await t.test('a plan with no routes still gets the list checks', () => {
+    const bare = plan();
+    assert.equal(checkReportOf(report([MCP_TIMEOUT, API_FALLBACK], {}, bare), bare).verdict, 'ACCEPT_WITH_NOTICE');
+    assert.deepEqual(codes(checkReportOf(report([{ ...MCP_TIMEOUT, needs_repair: false }, API_FALLBACK], {}, bare), bare)), [TRANSPORT_CODES.hidden]);
+    assert.deepEqual(codes(checkReportOf(report([API_FALLBACK], {}, bare), bare)), [TRANSPORT_CODES.missing]);
+  });
+  await t.test('no plan at all', () => {
+    const { checkReport } = require(checkerPath);
+    assert.equal(typeof checkReport, 'function');
+    assert.deepEqual(codes(checkReport(report([MCP_TIMEOUT, API_FALLBACK]), { now: NOW })), [REASONS.PLAN_INVALID]);
+  });
+});
+
+test('transport attempts: closed fields, and no free-text failure reason', async (t) => {
+  const rows = [
+    ['not an object', []],
+    ['wrong schema', report([MCP_TIMEOUT, API_FALLBACK], { schema: 'toolkit.external-operation-report.v0' })],
+    ['plan hash that is not a hash', report([MCP_TIMEOUT, API_FALLBACK], { plan_sha256: 'abc' })],
+    ['notice_given left out', withoutKey(report([MCP_TIMEOUT, API_FALLBACK]), 'notice_given')],
+    ['notice_given written as "yes"', report([MCP_TIMEOUT, API_FALLBACK], { notice_given: 'yes' })],
+    ['transport_attempts written as text', report('mcp failed, api worked')],
+    ['an extra report field', report([MCP_TIMEOUT, API_FALLBACK], { summary: 'mcp timed out' })],
+    ['a free-text failure reason', report([{ ...MCP_TIMEOUT, reason: 'connection reset by the platform' }, API_FALLBACK])],
+    ['an attempt that is not an object', report(['mcp', API_FALLBACK])],
+    ['an unknown route', report([{ ...MCP_TIMEOUT, route: 'telnet' }, API_FALLBACK])],
+    ['an unknown outcome', report([{ ...MCP_TIMEOUT, outcome: 'skipped' }, API_FALLBACK])],
+    ['an unknown failure class', report([{ ...MCP_TIMEOUT, failure_class: 'flaky' }, API_FALLBACK])],
+    ['a failure with no failure class', report([withoutKey(MCP_TIMEOUT, 'failure_class'), API_FALLBACK])],
+    ['a success with a failure class', report([MCP_TIMEOUT, { ...API_FALLBACK, failure_class: 'timeout' }])],
+    ['an unknown effect', report([{ ...MCP_TIMEOUT, effect: 'partial' }, API_FALLBACK])],
+    ['a failure before any effect that had an effect', report([{ ...MCP_TIMEOUT, effect: 'some' }, API_FALLBACK])],
+    ['a failure after an effect with no effect', report([attempt('mcp', 'failed_after_effect', { effect: 'none' })], {}, MCP_PLAN), MCP_PLAN],
+    ['an unknown outcome with a known effect', report([attempt('mcp', 'outcome_unknown', { effect: 'none' })], {}, MCP_PLAN), MCP_PLAN],
+    ['a success whose effect is unknown', report([MCP_TIMEOUT, { ...API_FALLBACK, effect: 'unknown' }])],
+    ['fallback_used written as "yes"', report([MCP_TIMEOUT, { ...API_FALLBACK, fallback_used: 'yes' }])],
+    ['needs_repair left out', report([withoutKey(MCP_TIMEOUT, 'needs_repair'), API_FALLBACK])],
+    ['an attempt after the one that succeeded', report([attempt('mcp', 'succeeded'), attempt('mcp', 'succeeded')], {}, MCP_PLAN), MCP_PLAN],
+    ['a retry on the first route marked as a fallback', report([MCP_TIMEOUT, attempt('mcp', 'succeeded', { fallback_used: true })], {}, MCP_PLAN), MCP_PLAN]
+  ];
+  for (const [name, value, planValue] of rows) {
+    await t.test(name, () => {
+      const result = checkReportOf(value, planValue);
+      assert.equal(result.verdict, 'REFUSE', JSON.stringify(result.reasons));
+      assert.deepEqual(codes(result), [REASONS.PLAN_INVALID]);
+    });
+  }
+  await t.test('the checker lists match the spec', () => {
+    const checker = require(checkerPath);
+    assert.deepEqual(checker.ATTEMPT_OUTCOMES, SPEC_ATTEMPT_OUTCOMES);
+    assert.deepEqual(checker.FAILURE_CLASSES, SPEC_FAILURE_CLASSES);
+    assert.deepEqual(checker.ATTEMPT_EFFECTS, SPEC_ATTEMPT_EFFECTS);
+  });
+  await t.test('every failure class passes as a closed value', () => {
+    for (const failureClass of SPEC_FAILURE_CLASSES) {
+      const result = checkReportOf(report([{ ...MCP_TIMEOUT, failure_class: failureClass }, API_FALLBACK]));
+      assert.equal(result.verdict, 'ACCEPT_WITH_NOTICE', `${failureClass}: ${JSON.stringify(result.reasons)}`);
+    }
+  });
+});
+
+test('transport attempts: closed values refuse look-alikes, hidden characters and other spellings', async (t) => {
+  const cp = (...points) => String.fromCodePoint(...points);
+  const spoofs = (word) => [
+    ...variants(word).filter((variant) => variant.text !== word).map((variant) => [variant.id, variant.text]),
+    ['zero-width space', `${word}${cp(0x200b)}`],
+    ['no-break space', `${word}${cp(0xa0)}`],
+    ['trailing space', `${word} `],
+    ['upper case', word.toUpperCase()],
+    ['Cyrillic look-alike', word.replace(/a|e|o|p/, (letter) => cp({ a: 0x430, e: 0x435, o: 0x43e, p: 0x440 }[letter]))]
+  ];
+  const places = [
+    ['failed route', 'mcp', (value) => report([{ ...MCP_TIMEOUT, route: value }, API_FALLBACK])],
+    ['failure outcome', 'failed_before_effect', (value) => report([{ ...MCP_TIMEOUT, outcome: value }, API_FALLBACK])],
+    ['success outcome', 'succeeded', (value) => report([MCP_TIMEOUT, { ...API_FALLBACK, outcome: value }])],
+    ['failure class', 'timeout', (value) => report([{ ...MCP_TIMEOUT, failure_class: value }, API_FALLBACK])],
+    ['effect', 'none', (value) => report([{ ...MCP_TIMEOUT, effect: value }, API_FALLBACK])],
+    ['schema', REPORT_SCHEMA, (value) => report([MCP_TIMEOUT, API_FALLBACK], { schema: value })]
+  ];
+  for (const [place, word, build] of places) {
+    assert.notEqual(checkReportOf(build(word)).verdict, 'REFUSE', `${place}: the real value ${word} should pass`);
+    for (const [name, value] of spoofs(word)) {
+      await t.test(`${place}: ${name}`, () => {
+        const result = checkReportOf(build(value));
+        assert.equal(result.verdict, 'REFUSE', JSON.stringify(result.reasons));
+      });
+    }
+  }
+});
+
+test('transport attempts: a secret anywhere in the report refuses as SECRET_IN_PLAN without echo', async (t) => {
+  const places = [
+    ['an extra report field', (value) => report([MCP_TIMEOUT, API_FALLBACK], { note: value })],
+    ['the failure class', (value) => report([{ ...MCP_TIMEOUT, failure_class: value }, API_FALLBACK])],
+    ['a free-text failure reason', (value) => report([{ ...MCP_TIMEOUT, reason: value }, API_FALLBACK])],
+    ['the route', (value) => report([{ ...MCP_TIMEOUT, route: value }, API_FALLBACK])],
+    ['the plan hash', (value) => report([MCP_TIMEOUT, API_FALLBACK], { plan_sha256: value })]
+  ];
+  for (const [place, build] of places) {
+    for (const [name, value] of SECRET_SAMPLES) {
+      await t.test(`${place}: ${name}`, () => {
+        const result = checkReportOf(build(value));
+        assert.equal(result.verdict, 'REFUSE', JSON.stringify(result.reasons));
+        assert.deepEqual(codes(result), [REASONS.SECRET_IN_PLAN]);
+        assert.equal(JSON.stringify(result).includes(value), false, 'the result must not echo the secret value');
+      });
+    }
+  }
+  await t.test('a value under a secret-named key, and the command line, never echo', () => {
+    const value = 'synthetic-value-for-tests';
+    const result = checkReportOf(report([MCP_TIMEOUT, API_FALLBACK], { api_token: value }));
+    assert.deepEqual(codes(result), [REASONS.SECRET_IN_PLAN]);
+    const token = `ghp_${'m'.repeat(36)}`;
+    const cli = runReport(report([{ ...MCP_TIMEOUT, failure_class: token }, API_FALLBACK]));
+    assert.equal(cli.status, 2, `${cli.stdout}${cli.stderr}`);
+    assert.deepEqual(codes(JSON.parse(cli.stdout)), [REASONS.SECRET_IN_PLAN]);
+    assert.equal(`${cli.stdout}${cli.stderr}`.includes(token), false, 'stdout and stderr must not echo the secret value');
+  });
+});
+
+test('transport attempts: command line usage, and the example report passes with the example plan', () => {
+  const examplePlan = JSON.parse(fs.readFileSync(examplePath, 'utf8'));
+  const exampleReport = JSON.parse(fs.readFileSync(path.join(skillRoot, 'templates', 'operation-report.example.json'), 'utf8'));
+  assert.equal(exampleReport.plan_sha256, planHash(examplePlan), 'the example report should cite the example plan hash');
+  const accepted = runReport(exampleReport, examplePlan);
+  assert.equal(accepted.status, 0, `${accepted.stdout}${accepted.stderr}`);
+  assert.equal(JSON.parse(accepted.stdout).verdict, 'ACCEPT');
+  assert.equal(JSON.parse(accepted.stdout).schema, 'toolkit.external-operation-report-check.v1');
+
+  const run = (args, input) => spawnSync(process.execPath, [checkerPath, ...args], { encoding: 'utf8', input });
+  assert.equal(run(['--report', examplePath]).status, 1, 'a report needs --plan');
+  assert.equal(run(['--plan', examplePath]).status, 1, '--plan alone is a usage error');
+  assert.equal(run(['--report', examplePath, '--plan', examplePath, '--stdin']).status, 1, 'a report reads files, not --stdin');
+  assert.equal(run(['--report']).status, 1);
+  assert.equal(run([examplePath, '--report', examplePath, '--plan', examplePath]).status, 1, 'a plan file and a report together are a usage error');
+  const notJson = runReport('COOLIFY_TOKEN=abc123 not json', examplePlan);
+  assert.equal(notJson.status, 1);
+  assert.equal(notJson.stderr.includes('COOLIFY'), false, 'a parse error must not echo the input');
+});
+
+test('transport attempts: the skill links the report and its reference names every closed value', () => {
+  const skill = fs.readFileSync(path.join(skillRoot, 'SKILL.md'), 'utf8');
+  assert.ok(skill.includes('(references/operation-report.md)'), 'SKILL.md should link the operation report reference');
+  assert.ok(skill.includes('--report'), 'SKILL.md should say how to check the report');
+  assert.ok(skill.includes('Tell the user it failed'), 'SKILL.md should keep the failed-route notice');
+  const reference = fs.readFileSync(path.join(skillRoot, 'references', 'operation-report.md'), 'utf8');
+  assert.ok(reference.includes('(../templates/operation-report.example.json)'), 'operation-report.md should link the example report');
+  for (const word of [...SPEC_ATTEMPT_OUTCOMES, ...SPEC_FAILURE_CLASSES, ...SPEC_ATTEMPT_EFFECTS, ...ROUTES, 'fallback_used', 'needs_repair', 'notice_given']) {
+    assert.ok(reference.includes('`' + word + '`'), 'operation-report.md should name ' + word);
+  }
+  for (const code of [TRANSPORT_CODES.missing, TRANSPORT_CODES.hidden, REASONS.ROUTE_FALLBACK_REFUSED, REASONS.PRIOR_ATTEMPT_AMBIGUOUS, REASONS.PLAN_INVALID, REASONS.SECRET_IN_PLAN]) {
+    assert.ok(reference.includes('`' + code + '`'), 'operation-report.md should explain ' + code);
+  }
+});
