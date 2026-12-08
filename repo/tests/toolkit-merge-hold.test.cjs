@@ -1082,6 +1082,34 @@ test('PowerShell quote marks quote an approval line, and a launch written with t
   }
 });
 
+// PR 1818 G2 L5: the launch rule read the command as written, so a merge word the shell joins from
+// quoted pieces or escapes, or one that is only part of a tool name, started a session. Red before:
+// every launch below started.
+test('a launch whose merge word the shell joins, or whose only merge word is a merge tool name, is refused', t => {
+  const ctx = context(t);
+  const shell = (tool, command) => decide(ctx, { cwd: ctx.repo, tool_name: tool, tool_input: { command } });
+  const [lsq, rsq, low, rev] = Object.values(hostile.POWERSHELL_QUOTES);
+  const joined = [
+    // Quoted pieces and escapes the shell joins into "merge 618".
+    ['Bash', 'claude -p "mer"ge" 618"'], ['Bash', "claude -p 'mer''ge 618'"], ['Bash', 'codex exec m\\erge 618'], ['Bash', 'codex exec "me"\'rge\' 618'],
+    ['PowerShell', 'claude -p "mer`ge 618"'], ['PowerShell', 'codex exec mer`ge 618'], ['PowerShell', `claude -p ${lsq}mer${rsq}ge${low} 618${rev}`],
+    // A cmd caret escape, as a shim run through cmd reads it.
+    ['Bash', 'codex exec m^erge 618'],
+    // A merge tool name is the only merge word, in each spelling the hold reads as a connector merge.
+    ['Bash', 'claude -p "check PR 618" --allowedTools mcp__github__merge_pull_request'], ['Bash', 'codex exec "use mcp__github__mergePullRequest on 618"'],
+    ['PowerShell', "claude -p 'call mcp__github__merge-pull-request for 618'"], ['Bash', 'claude -p "check 618" --allowedTools mcp__plugin_github_github__merge_pull_request'],
+  ];
+  for (const [tool, command] of joined) assert.match(shell(tool, command)?.deny || '', /must not approve a merge/, `${tool}: ${command}`);
+  // Controls: launches with no merge word once joined, separate arguments the shell keeps apart, a
+  // non-merge tool name and branch upkeep, joined or not, still start.
+  const plain = [
+    ['Bash', 'claude -p "run the tests"'], ['Bash', "codex exec 'fix the lint in README.md'"], ['Bash', 'claude -p "mer" "ge 618"'],
+    ['Bash', 'claude -p "check mcp__github__get_pull_request for 618"'], ['Bash', 'claude -p "the change emerged from review"'],
+    ['Bash', 'claude -p "git mer"ge" origin/main into the branch"'], ['PowerShell', 'codex exec "fix the li`nt in 618"'],
+  ];
+  for (const [tool, command] of plain) assert.equal(shell(tool, command), null, `${tool}: ${command}`);
+});
+
 // The closure table for the launch rule: a launch the hold lets through must never carry text
 // the approval reader counts. Both read merge wording through one definition (mergeWording).
 test('upkeep wording by pull request target: no launch that passes is read as an approval', (t) => {
