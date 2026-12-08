@@ -1356,14 +1356,6 @@
       "reason": "Linux-only behaviour (the workflow runs on Linux only); the test runs on the Linux leg"
     },
     {
-      "file": "repo/tests/toolkit-remove.test.cjs",
-      "test": "the record is written with mode 600",
-      "systems": [
-        "windows"
-      ],
-      "reason": "Windows keeps no POSIX file mode, so mode 600 cannot be checked; the test runs on the Linux leg"
-    },
-    {
       "file": "repo/tests/toolkit-setup-orchestrator-4.test.cjs",
       "test": "Windows drive-letter path with spaces remains line-by-line detail input",
       "systems": [

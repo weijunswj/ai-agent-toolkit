@@ -487,7 +487,7 @@ function removeReference(code, repositories) {
 function removeTicketContext(entry, ticket, what) {
   return [
     `Toolkit removal: ${what} It is their first since the remove toolkit list asked Turn governance off first?. It may answer that, answer the removal itself, or be ordinary work. Read what they mean first.`,
-    '- If it answers Turn governance off first?: put it as A (turn off all), C (keep all on), or B with the owner/name of each repository they chose, such as B example-owner/example-repo. Tell them "Sending: <answer>" and run exactly this once, with --app (and any --include) and --confirm as the plan\'s own agent steps gave them and the answer in place of ANSWER:',
+    '- If it answers Turn governance off first?: put it as A (turn off all), C (keep all on), or B with the owner/name of each repository they chose, such as B example-owner/example-repo. Tell them "Sending: <answer>" and run exactly this once, with --app and --confirm as the plan\'s own agent steps gave them and the answer in place of ANSWER:',
     `  node "${removeScript()}" turn-off --app <app> --confirm <plan code> --answers "${entry.bank_reference}: ANSWER" --ticket ${ticket}`,
     '- Toolkit checks it and prints what it did; do what its Agents line says. If it is clearly about something else, run nothing with the ticket and carry on.',
     'The ticket works once, only in this session, and only for this list. Never act as the user: never answer for them or change their answer.',
@@ -495,7 +495,7 @@ function removeTicketContext(entry, ticket, what) {
 }
 
 // Whether a shell command is exactly the turn-off command with a live remove ticket of this session.
-const REMOVE_COMMAND = /^[ \t]*(?:&[ \t]*)?node(?:\.exe)?[ \t]+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"']+))[ \t]+turn-off[ \t]+--app[ \t]+(?:codex|claude-code|all)(?:[ \t]+--include[ \t]+[^\s"']+)?[ \t]+--confirm[ \t]+[a-f0-9]{64}[ \t]+--answers[ \t]+"([^"\r\n]{1,400})"[ \t]+--ticket[ \t]+([0-9a-f]{32})[ \t]*$/;
+const REMOVE_COMMAND = /^[ \t]*(?:&[ \t]*)?node(?:\.exe)?[ \t]+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"']+))[ \t]+turn-off[ \t]+--app[ \t]+(?:codex|claude-code|all)[ \t]+--confirm[ \t]+[a-f0-9]{64}[ \t]+--answers[ \t]+"([^"\r\n]{1,400})"[ \t]+--ticket[ \t]+([0-9a-f]{32})[ \t]*$/;
 // Any run of the remove script's turn-off (its first word; apply's --turn-off is another thing).
 const REMOVE_TURN_OFF = /toolkit-remove\b[^\r\n]*?(?<![-\w/.])turn-off(?=$|[\s"'])/i;
 function removeTicketCommand(text, sessionId, tickets) {

@@ -86,7 +86,7 @@ test('Windows prints Bash and PowerShell twins with the path in forward slashes 
   assert.ok(plain.blocks[0].allow.includes('PowerShell(node "C:/Users/dev/.ai-agent-toolkit/checkout/skills/github-program-reconciler/scripts/programme.cjs" refresh *)'));
   // Toolkit runs no scheduled tasks on a computer any more, so no block carries a task line.
   assert.ok(!plain.blocks[0].allow.some(line => /toolkit-(?:windows-tasks|tasks)\.cjs/.test(line)));
-  // The task scripts are deleted or only remove toolkit's legacy cleaner, so no block names them at all.
+  // The task scripts are deleted, so no block names them at all.
   const codex = new permissions.PermissionBlocks({ ...computer(t, { managed: 'C:\\Users\\dev\\.ai-agent-toolkit\\checkout', claude: false, platform: 'win32' }), fs: exists }).build({ host: 'codex', scope: 'computer' });
   assert.ok(![...codex.blocks[0].allow, ...codex.blocks[0].ask].some(line => /toolkit-(?:windows-tasks|tasks)\.cjs/.test(line)));
   const spaced = new permissions.PermissionBlocks({ ...computer(t, { managed: 'C:\\Users\\A Dev\\tk', claude: false, platform: 'win32' }), fs: exists }).build({ scope: 'computer' });
