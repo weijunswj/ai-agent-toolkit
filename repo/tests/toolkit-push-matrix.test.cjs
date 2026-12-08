@@ -14,7 +14,7 @@ const { FORCE_MESSAGE, MESSAGE, attributionDecision, outgoingRefusal } = require
 const repoRoot = path.resolve(__dirname, '..', '..');
 const trailer = 'Co-Authored-By: Claude <noreply@anthropic.com>';
 const fakeToken = () => ['gh', 'p_', 'A1b2C3d4E5f6G7h8'.repeat(2), 'Q9r0'].join('');
-const quiet = () => ({ notes: [] });
+const quiet = () => ({});
 const claudeHook = path.join(repoRoot, 'repo', 'scripts', 'toolkit-claude-attribution-hook.cjs');
 const codexHook = path.join(repoRoot, 'repo', 'scripts', 'toolkit-codex-helper-hook.cjs');
 const runHook = (hook, tool, cwd, command, env = process.env) => spawnSync(process.execPath, [hook], { input: JSON.stringify({ tool_name: tool, cwd, tool_input: { command } }), encoding: 'utf8', env });
@@ -402,18 +402,18 @@ test('matrix: a Codex call that names no folder is checked in the working tree i
   const claude = runHook(claudeHook, 'Bash', repo, command, env);
   assert.deepEqual([claude.status, claude.stdout.trim()], [0, ''], `the Claude hook: ${claude.stderr}`);
   assert.match(pushCheck.FOLDER_UNCONFIRMED, /name the branch \(`git push <remote> <branch>`\), or name the folder first with `git -C <full path>` or `cd <full path>`/);
-  // Every reachable working tree shares the one budget: running out part way is a note, which the
-  // Codex hook turns into a refusal, never a pass.
+  // Every reachable working tree shares the one budget: running out part way is a cause the check
+  // could not check for, which the guard turns into a refusal, never a pass.
   let calls = 0;
   const slow = (program, args, options) => (++calls > 4 ? { status: null, signal: 'SIGTERM', stdout: '', stderr: '' } : spawnSync(program, args, options));
-  assert.match(pushCheck.checkOutgoing({ folder: clean, folderConfirmed: false, plainGit: true }, { spawn: slow }).note || '', /longer than 30 seconds/);
+  assert.match(pushCheck.checkOutgoing({ folder: clean, folderConfirmed: false, plainGit: true }, { spawn: slow }).unchecked || '', /longer than 30 seconds/);
   assert.ok(calls > 4, 'the budget ran out inside the per-tree checks');
 });
 
 test('push check: every target of one command shares one deadline', () => {
   const deadlines = [];
   const check = (target, options) => { deadlines.push(options.deadline); return {}; };
-  assert.equal(outgoingRefusal('git push origin a; git push origin b; gh pr create --fill', os.tmpdir(), { notes: [], budgetMs: 5000, check }), '');
+  assert.equal(outgoingRefusal('git push origin a; git push origin b; gh pr create --fill', os.tmpdir(), { budgetMs: 5000, check }), '');
   assert.equal(deadlines.length, 3);
   assert.equal(new Set(deadlines).size, 1, 'one deadline');
   assert.ok(deadlines[0] > Date.now() && deadlines[0] <= Date.now() + 5000);
@@ -458,7 +458,7 @@ test('two readings: a force push hidden from bash by backslash quoting is refuse
   for (const [command, ...refused] of rows) {
     shapes.forEach(([label, host, tool_name], index) => {
       const input = { tool_name, cwd: governed, tool_input: { command } };
-      const reason = attributionDecision(input, { notes: [], host, check: () => ({}) }).hookSpecificOutput?.permissionDecisionReason || '';
+      const reason = attributionDecision(input, { host, check: () => ({}) }).hookSpecificOutput?.permissionDecisionReason || '';
       assert.equal(reason, refused[index] ? FORCE_MESSAGE : '', `${label}: ${command}`);
     });
   }
@@ -479,8 +479,8 @@ test('two readings: a push hidden from bash by backslash quoting still gets the 
   git(repo, 'add', '-A');
   git(repo, 'commit', '--quiet', '-m', 'x');
   const hidden = 'echo "a\\" ; git push origin feature ; echo \\"b"';
-  for (const shell of [null, 'powershell']) assert.match(outgoingRefusal(hidden, repo, { notes: [], shell }), /uat-config\.txt:1 /, String(shell));
-  assert.equal(outgoingRefusal(hidden, repo, { notes: [], shell: 'posix' }), '', 'bash cannot run the hidden push');
-  const reason = attributionDecision({ tool_name: 'exec_command', cwd: repo, tool_input: { cmd: hidden, workdir: repo } }, { notes: [], sessionFolderOnly: true }).hookSpecificOutput?.permissionDecisionReason || '';
+  for (const shell of [null, 'powershell']) assert.match(outgoingRefusal(hidden, repo, { shell }), /uat-config\.txt:1 /, String(shell));
+  assert.equal(outgoingRefusal(hidden, repo, { shell: 'posix' }), '', 'bash cannot run the hidden push');
+  const reason = attributionDecision({ tool_name: 'exec_command', cwd: repo, tool_input: { cmd: hidden, workdir: repo } }, { sessionFolderOnly: true }).hookSpecificOutput?.permissionDecisionReason || '';
   assert.match(reason, /uat-config\.txt:1 /);
 });
