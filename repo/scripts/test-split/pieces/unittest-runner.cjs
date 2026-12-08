@@ -1,0 +1,94 @@
+#!/usr/bin/env node
+'use strict';
+
+// Runs Python unittest units for the unittest piece (unittest.cjs):
+//
+//   node unittest-runner.cjs --results <file> --jobs <n> --python <command> <unit>...
+//
+// Each unit (a repo-relative test*.py file) runs from the repository root as
+// `<python> -m unittest discover -v -s <folder> -p <file>`, the way `discover -s <folder>` runs it, at
+// most <n> at a time. unittest.cjs refuses a unit that discover would run together with a
+// same-named file in a package below its folder. Its output is passed through once it finishes, and its counts are
+// read from unittest's summary (readUnittestOutput). One result record per unit goes to <file>, plus
+// one per skipped test; a unit whose output has no readable summary (it did not import, or something
+// wrote after the summary) gets no record, so the engine reports it as missing and the run fails.
+// Exits 0 only when every unit's Python exited 0 and every summary was read.
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { readUnittestOutput } = require('./unittest.cjs');
+
+const USAGE = 'Usage: node unittest-runner.cjs --results <file> --jobs <n> --python <command> <unit>...';
+
+function parseArgs(argv) {
+  const options = { units: [] };
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (['--results', '--jobs', '--python'].includes(arg)) {
+      const value = argv[index + 1];
+      if (value === undefined) throw new Error(`${arg} needs a value. ${USAGE}`);
+      index += 1;
+      options[arg.slice(2)] = value;
+    } else if (arg.startsWith('-')) throw new Error(`Unknown option ${arg}. ${USAGE}`);
+    else options.units.push(arg);
+  }
+  if (!options.results || !options.python || !/^[1-9][0-9]?$/.test(options.jobs || '') || !options.units.length) throw new Error(USAGE);
+  options.jobs = Number(options.jobs);
+  return options;
+}
+
+// Runs one unit; resolves to { ok, lines } with the result records for it.
+function runUnit(unit, { python, env, root }) {
+  return new Promise((resolve) => {
+    const started = process.hrtime.bigint();
+    const out = [];
+    const err = [];
+    const child = spawn(python, ['-m', 'unittest', 'discover', '-v', '-s', path.posix.dirname(unit), '-p', path.posix.basename(unit)], { cwd: root, env, windowsHide: true });
+    child.stdout.on('data', (chunk) => out.push(chunk));
+    child.stderr.on('data', (chunk) => err.push(chunk));
+    child.on('error', (error) => {
+      process.stderr.write(`${unit}: could not start ${python}: ${error.message}\n`);
+      resolve({ ok: false, lines: [] });
+    });
+    child.on('close', (code) => {
+      const durationMs = Number(process.hrtime.bigint() - started) / 1e6;
+      const errText = Buffer.concat(err).toString('utf8');
+      process.stdout.write(Buffer.concat(out));
+      process.stderr.write(errText);
+      const read = readUnittestOutput(errText);
+      if (!read) {
+        process.stderr.write(`${unit}: no readable unittest summary (the module did not import, or output followed the summary), so it has no result.\n`);
+        resolve({ ok: false, lines: [] });
+        return;
+      }
+      const lines = read.skippedTests.map((item) => ({ skipped_test: { file: unit, ...item } }));
+      lines.push({ file: unit, counts: { tests: read.tests, passed: read.passed, failed: read.failed, skipped: read.skipped, todo: 0, cancelled: 0 }, duration_ms: durationMs });
+      resolve({ ok: code === 0, lines });
+    });
+  });
+}
+
+async function main(argv = process.argv.slice(2)) {
+  const options = parseArgs(argv);
+  // Plain UTF-8 text without colour (FORCE_COLOR would colour the summary), and no bytecode files.
+  const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONIOENCODING: 'utf-8', PYTHON_COLORS: '0' };
+  const queue = [...options.units];
+  let ok = true;
+  const worker = async () => {
+    while (queue.length) {
+      const unit = queue.shift();
+      const result = await runUnit(unit, { python: options.python, env, root: process.cwd() });
+      if (!result.ok) ok = false;
+      if (result.lines.length) fs.appendFileSync(options.results, result.lines.map((line) => `${JSON.stringify(line)}\n`).join(''));
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(options.jobs, queue.length) }, worker));
+  return ok ? 0 : 1;
+}
+
+if (require.main === module) {
+  main().then((code) => { process.exitCode = code; }, (error) => { process.stderr.write(`${error.message}\n`); process.exitCode = 2; });
+}
+
+module.exports = Object.freeze({ main, parseArgs });

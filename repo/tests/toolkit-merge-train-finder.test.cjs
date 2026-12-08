@@ -233,6 +233,18 @@ test('find never boards a dependency update: its own workflow or the owner\'s me
 const trainBody = (...members) => `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n${members.map(n => `| #${n} | \`${sha(n)}\` | NORMAL | patch | x |\n`).join('')}`;
 const openTrain = (number, branch, base, ...members) => ({ number, draft: false, base: { ref: base }, head: { sha: sha(number), ref: branch, repo: { full_name: 'example/repo' } }, body: trainBody(...members) });
 
+// A PR the train body lists under "### Ejected" never boarded: the body says it lands on its own or
+// rejoins the next train, so find judges it like any other PR instead of skipping it as held.
+test('find does not hold a pull request listed only under an open train\'s "### Ejected" table', t => {
+  const f = fixture(t);
+  const ejected = { ...openTrain(50, 'toolkit/train-50', 'main', 1, 2) };
+  ejected.body += `\n### Ejected\n\nThese did not board.\n\n| Pull request | Head | Reason | Next step |\n|---|---|---|---|\n| #3 | \`${sha(3)}\` | already on the train base | land it on its own |\n`;
+  const { result } = find(f, facts(f, [1, 2, 3].map(n => ready(n)), { pulls: [ejected] }));
+  assert.ok(result.skipped.includes('#1: already on an open train'), result.skipped.join('\n'));
+  assert.ok(!result.skipped.some(line => line.startsWith('#3:')), result.skipped.join('\n'));
+  assert.deepEqual(result.ready, ['#3']);
+});
+
 test('find leaves out pull requests an open train holds, stacks the rest onto it, caps at six and writes nothing for one alone', t => {
   const f = fixture(t);
   let live = facts(f, [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => ready(n)), { pulls: [openTrain(50, 'toolkit/train-50', 'main', 1, 2)] });

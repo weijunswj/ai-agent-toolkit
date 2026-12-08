@@ -12,6 +12,7 @@ const os = require('node:os');
 const path = require('node:path');
 const shards = require('../scripts/ci-test-shards.cjs');
 const runner = require('../scripts/run-tests.cjs');
+const nodeTest = require('../scripts/test-split/pieces/node-test.cjs');
 const { holdOnRemove } = require('./support/remove-temp-folder.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -96,7 +97,7 @@ test('discovery finds every *.test.cjs entry and every runner mode refuses one t
     const out = sink();
     const err = sink();
     assert.equal(runner.main(args, { root: work, out, err }), 1, args.join(' '));
-    assert.match(err.text(), /Rename or remove these entries in repo\/tests[\s\S]*_x\.test\.cjs/, args.join(' '));
+    assert.match(err.text(), /Rename or remove these test entries[\s\S]*repo\/tests\/_x\.test\.cjs/, args.join(' '));
   }
   // The CI aggregate check reports them too, next to its other errors.
   const err = sink();
@@ -886,10 +887,10 @@ test('the clock-ahead run picks the test files that pin a date, in the file or i
     'repo/tests/loop-b.cjs': "require('./loop-a.cjs');",
   };
   const discovered = Object.keys(texts).filter((file) => file.endsWith('.test.cjs')).sort();
-  const picked = shards.dateBoundTestFiles(discovered, (file) => (file in texts ? texts[file] : null));
+  const picked = nodeTest.dateBoundUnits(discovered, (file) => (file in texts ? texts[file] : null));
   assert.deepEqual(picked, ['repo/tests/iso.test.cjs', 'repo/tests/nested.test.cjs', 'repo/tests/utc.test.cjs']);
   // The live suite: the custody tests pin dates through the fake GitHub clock helper.
-  const live = shards.dateBoundTestFiles(DISCOVERED, (file) => {
+  const live = nodeTest.dateBoundUnits(DISCOVERED, (file) => {
     try { return fs.readFileSync(path.join(ROOT, file), 'utf8'); }
     catch (error) { if (error.code === 'ENOENT') return null; throw error; }
   });
