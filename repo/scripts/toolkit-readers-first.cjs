@@ -715,6 +715,38 @@ function baseGates(workspace, base) {
   return held;
 }
 
+// The readers gates this branch adds or changes (its `<name>@<version>` is not held at the base), each
+// set to `version`, the release the merge bump picks: [{ rel, name, from }]. A gate written at review
+// time names a next version of the base it saw; once main ships that release first, or a merge train
+// bumps above the branch's own level, only the bump knows the release the branch becomes, and a merge
+// train's verify reruns this same bump. Reads the plain gate lines only, with no parser: what the
+// readers-first check cannot read it still fails. Throws when git cannot read the base's gates.
+function setBranchGates(workspace, base, version) {
+  const held = baseGates(workspace, base);
+  if (!held) throw new Error(`cannot read the readers gates at the base ${base}; fetch full history`);
+  const dirs = ['repo/scripts'];
+  try {
+    for (const skill of fs.readdirSync(path.join(workspace, 'skills')).sort()) dirs.push(`skills/${skill}/scripts`);
+  } catch { /* no skills folder */ }
+  const set = [];
+  for (const rel of dirs.flatMap(dir => scriptsUnder(workspace, dir))) {
+    const file = path.join(workspace, ...rel.split('/'));
+    const text = fs.readFileSync(file, 'utf8');
+    if (!text.includes('_READERS_SINCE')) continue;
+    const lines = text.split('\n');
+    let changed = false;
+    for (const [index, line] of lines.entries()) {
+      const match = GATE.exec(line.replace(/\r$/, ''));
+      if (!match || match[2] === version || held.has(`${match[1]}@${match[2]}`)) continue;
+      lines[index] = line.replace(`'${match[2]}'`, `'${version}'`);
+      set.push({ rel, name: match[1], from: match[2] });
+      changed = true;
+    }
+    if (changed) fs.writeFileSync(file, lines.join('\n'));
+  }
+  return set;
+}
+
 const listed = labels => (labels.length > LISTED ? `${labels.slice(0, LISTED).join(', ')} and ${labels.length - LISTED} more` : labels.join(', '));
 // A name counts only in backticks, exactly: a common value (`PENDING`, `open`) is never named by an
 // unrelated use of the word, and an empty value is named only as ``.
@@ -738,7 +770,10 @@ function readersFirstProblems({ workspace, base }) {
   if (!baseVersion || !headVersion || headChangelog === null) {
     return [`the readers-first check cannot read ${VERSION_REL_PATH} or ${CHANGELOG_REL_PATH} at the base ${base} and on this branch; fetch full history`];
   }
-  const bumped = headVersion !== baseVersion;
+  // Bumped only to one of the base's next versions: a tree behind the base (a local run against a newer
+  // main) is not bumped, so the gate advice never names a release that already shipped.
+  const nextVersions = LEVELS.map(level => nextVersion(baseVersion, level));
+  const bumped = nextVersions.includes(headVersion);
 
   // This branch's own notes: its fragments, any "## Unreleased" notes and, once bumped, its release entry.
   const notes = fragmentFiles(workspace).map(rel => parseFragment(fs.readFileSync(path.join(workspace, ...rel.split('/')), 'utf8')).body);
@@ -802,7 +837,6 @@ function readersFirstProblems({ workspace, base }) {
   // exactly the bumped version after it. A release that already shipped lacks those readers, and its
   // copies would refuse what the gate lets through.
   const newest = readersFirstRelease(headChangelog) || firstRelease(headChangelog)?.release || headVersion;
-  const nextVersions = LEVELS.map(level => nextVersion(baseVersion, level));
   const gates = readersGates(workspace, parser.read);
   problems.push(...gates.problems);
   const held = gates.gates.length ? baseGates(workspace, base) : new Set();
@@ -824,5 +858,5 @@ function readersFirstProblems({ workspace, base }) {
 }
 
 module.exports = Object.freeze({
-  STORED_VALUE_LISTS, neededRelease, readersFirstProblems, readersFirstRelease,
+  STORED_VALUE_LISTS, neededRelease, readersFirstProblems, readersFirstRelease, setBranchGates,
 });

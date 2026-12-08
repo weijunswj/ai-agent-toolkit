@@ -1011,7 +1011,8 @@ function foldAttention(current, options) {
 }
 
 // foldAttention without the bound: the next list, or `current` itself when nothing changes.
-function foldList(current, { source, seen = [], complete, now, hold = [], finished = [] }) {
+// `dropHeldReasons`: min_toolkit is below FREEZE_REASONS_READERS_SINCE, so no FREEZE_HELD keeps its reasons.
+function foldList(current, { source, seen = [], complete, now, hold = [], finished = [], dropHeldReasons = false }) {
   const list = Array.isArray(current) ? current.map(entry => ({ ...entry })) : [];
   const byId = new Map(list.map(entry => [entry.id, entry]));
   const seenIds = new Set();
@@ -1061,11 +1062,6 @@ function foldList(current, { source, seen = [], complete, now, hold = [], finish
       if (diagnosticsChanged) {
         existing.diagnostics = clone(diagnostics);
         changed = true;
-      } else if (code === 'FREEZE_HELD' && !diagnostics && existing.diagnostics !== undefined) {
-        // Held reasons are written only while every copy reads them: a pass that reports the finding
-        // without them (min_toolkit back below the gate) takes the stored ones away.
-        delete existing.diagnostics;
-        changed = true;
       }
       return;
     }
@@ -1082,6 +1078,13 @@ function foldList(current, { source, seen = [], complete, now, hold = [], finish
     add(finding.code, issue, HEAD_BOUND_CODES.has(finding.code) && isSha(finding.head) ? finding.head : null, typeof finding.since === 'string' ? finding.since : null,
       [...PAGE_CODES, 'ARCHIVE_COMMENT_UNTRUSTED', 'ARCHIVE_SECTION_UNSAFE', 'PASS_STOPPED', 'SETUP_TASK_FILED', 'FREEZE_HELD'].includes(finding.code) ? finding.diagnostics : null,
       KIND_CODES.has(finding.code) ? finding.kind : null, FACT_TIME_CODES.has(finding.code) && typeof finding.fact_at === 'string' ? finding.fact_at : null);
+  }
+  // Held reasons stay only while every copy the binding allows reads them: below the gate they go from
+  // every FREEZE_HELD, open, answered or resolved, or those copies refuse the parent document.
+  for (const entry of dropHeldReasons ? list : []) {
+    if (entry.code !== 'FREEZE_HELD' || entry.diagnostics === undefined) continue;
+    delete entry.diagnostics;
+    changed = true;
   }
   // After this run's reports, so a fresh event reopens as itself, not as a missed promise.
   if (expireAcknowledged(list, now)) changed = true;
@@ -10322,7 +10325,9 @@ class Reconciler {
     const finished = openFindings(parent.attention).filter(entry => finishedWork(entry.code, entry.issue)).map(entry => entry.id);
     const handoverUnjudged = (parent.attention || []).filter(entry => entry.code === 'HANDOVER_STALE' && !taskClosed(entry.issue)
       && (!this.handoverSeen?.has(entry.issue) || this.handoverCandidates?.has(entry.issue) || this.handoverOutOfStep?.has(entry.issue))).map(entry => entry.id);
+    const readers = require('./programme-readers.cjs');
     if (!override) folds.push({ source: 'reconcile', complete: !only, seen: seen(), finished,
+      dropHeldReasons: !readers.readersReady(this.binding, readers.FREEZE_REASONS_READERS_SINCE),
       hold: [...this.oneTimeHolds(parent.attention, projected), ...incompletePrHolds,
         ...refreshHolds, ...unreadOpenPrHolds, ...adoptionHolds, ...stoppedHolds, ...sweepStuckHolds, ...layoutHolds, ...unread, ...handoverUnjudged, ...(this.closeDueHolds || []), ...(this.openPrHolds || []), ...(this.mergeWaitHolds || []), ...(this.reviewDueHolds || []), ...(observed.prGraph?.holdWithoutTask || []),
         ...(parent.attention || []).filter(entry=>entry.code==='CLOSING_COMMENT_MISSING' && !observed.closing?.checked.has(`${entry.kind}:${entry.issue}`)).map(entry=>entry.id)] });
