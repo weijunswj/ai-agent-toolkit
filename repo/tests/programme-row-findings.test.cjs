@@ -232,3 +232,74 @@ test('red-first (#1808 S2 M3): a task with rows set, one done by a merged PR its
   assert.deepEqual(fx.child().private.done_when, { ticked: 1, total: 3 });
   assert.deepEqual(board(fx), { band: { status: 'NOW · LANE HELD', reason: 'Merged; 2 of 3 rows left to build', chore: null }, chore: null });
 });
+
+// G2 round 1 on PR 1888. A `Rows:` id is the row's place on the page when the PR merged, so a row added
+// above it later moves it (M1, the #1467 and #1546 shapes). A record comment on the task that names the PR
+// with its rows now stands in for the ids its body gave.
+const pageOf = rows => PAGE.replace('- [ ] One\n', rows.map(([tick, text]) => `- [${tick ? 'x' : ' '}] ${text}\n`).join(''));
+const detailOf = run => run.findings.find(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === 30)?.detail ?? null;
+const recordOn = (fx, id, text) => fx.github.addComment(30, { body: `Task 30 rows\n---\nINT-TK421-${id}: ${text}` });
+
+test('red-first (#1808 S2 G2 M1): a record naming a merged PR with its rows now replaces the ids its body gave', () => {
+  const fx = fixture({ page: pageOf([[true, 'Row A'], [false, 'Row B, built by PR 60'], [false, 'Row C']]) });
+  fx.pr(60, '2');
+  assert.equal(detailOf(fx.pass()), 'merged PR #60 settled row 2 still unticked on the page');
+  fx.github.issues.get(30).body = pageOf([[true, 'Row A'], [true, 'Row B, built by PR 60'], [false, 'Row C']]);
+  fx.pass();
+  assert.deepEqual(unticked(fx), [], 'ticked: resolved');
+  // The owner adds a rule above row B: PR 60's row is 3 now, and row 2 is the new rule, unbuilt.
+  fx.github.issues.get(30).body = pageOf([[true, 'Row A'], [false, 'New owner rule'], [true, 'Row B, built by PR 60'], [false, 'Row C']]);
+  assert.equal(detailOf(fx.pass()), 'merged PR #60 settled row 2 still unticked on the page', 'the body\'s id now names the new rule');
+  recordOn(fx, 200, 'PR #60 built the row now at 3; a rule was added above it.\n\nRows: 3');
+  assert.equal(detailOf(fx.pass()), null, 'the record moves PR #60\'s claim to row 3, which is ticked');
+  assert.deepEqual(unticked(fx), []);
+  assert.deepEqual(board(fx), { band: { status: 'NOW · LANE HELD', reason: 'Merged; 2 of 4 rows left to build', chore: null }, chore: null }, 'the new rule and row C are lane work');
+  const next = state.FINDING_CODES.ROWS_UNTICKED.next_action;
+  assert.ok(next.length <= 300 && /moved/.test(next) && /record comment/.test(next), 'the next action says to check moved ids and record them');
+});
+
+test('#1808 S2 G2 M1: the newest record naming the PR wins, and a row it names that the page shows unticked raises', () => {
+  const fx = fixture({ page: pageOf([[false, 'Row A'], [true, 'Row B']]) });
+  fx.pr(60, '2');
+  fx.pass();
+  assert.deepEqual(unticked(fx), []);
+  recordOn(fx, 201, 'PR #60 built row A, not row B.\n\nRows: 1');
+  assert.equal(detailOf(fx.pass()), 'merged PR #60 settled row 1 still unticked on the page');
+  recordOn(fx, 202, 'PR #60 only started row A.\n\nRows: 1 (part)');
+  assert.equal(detailOf(fx.pass()), null, 'the newer record wins');
+  recordOn(fx, 203, 'PR #61 is another pull request.\n\nRows: none');
+  assert.equal(detailOf(fx.pass()), null, 'a record naming another PR changes nothing');
+});
+
+// M2: a `You` row is the owner's own test (OWNER_OK_CLOSE already leaves it out); it is never build work.
+test('red-first (#1808 S2 G2 M2): a task with rows set whose only rows left are the owner\'s test stays the rows chore, never a lane\'s pick', () => {
+  const fx = fixture();
+  fx.setRows();
+  fx.pr(50, '1, 2');
+  fx.verdict(50, '1, 2');
+  fx.pass();
+  assert.deepEqual(fx.child().private.done_when, { ticked: 2, total: 3 });
+  assert.deepEqual(board(fx), { band: { status: 'NOW · LANE HELD', reason: 'Merged; 1 of 3 rows left: the owner\'s test', chore: 'rows' }, chore: 'rows' });
+  const parent = fx.store.read('parent', 421).doc;
+  const docs = new Map([[30, fx.child()]]);
+  assert.equal(state.freeLanePick(parent, docs, state.boardFacts(parent, docs, { now: fx.github.clock })), null);
+});
+
+// L1: one finding per task (code and issue) covers every merged PR on it. A dispose answers the merges it
+// saw; a PR that merges after it is a changed fact (fact_at), so the finding opens again for it.
+test('red-first (#1808 S2 G2 L1): a dispose answers the merges it saw; a PR that merges after it opens the finding again', () => {
+  const fx = fixture({ page: pageOf([[true, 'Row A'], [false, 'Row B']]) });
+  fx.pr(60, '2');
+  fx.github.clock = Date.UTC(2026, 11, 3);
+  fx.pass();
+  const entry = unticked(fx)[0];
+  assert.ok(entry);
+  const disposed = fx.run(['dispose', '--finding', entry.id, '--reason', 'row B waits for a later slice', '--session', controller.session, '--controller']);
+  assert.equal(disposed.error ?? null, null, JSON.stringify(disposed));
+  fx.pass();
+  assert.deepEqual(unticked(fx), [], 'the merge it saw stays answered');
+  fx.github.addPr(61, { head: sha(61), merged: true, mergedAt: '2026-12-04T01:00:00Z', body: 'Refs #30' });
+  fx.github.clock = Date.UTC(2026, 11, 5);
+  assert.match(detailOf(fx.pass()), /merged PR #61 names this task with no rows line/);
+  assert.deepEqual(unticked(fx).map(item => item.state), ['new'], 'PR #61 needs its own answer');
+});
