@@ -239,27 +239,33 @@ function callArguments(text, open) {
 // computers without node_modules, never need it. A parser that cannot be loaded is a problem naming
 // the fix, never a skip. `ecmaVersion` is always given (acorn warns on the console without it).
 const PARSE_OPTIONS = Object.freeze({ ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true, allowReturnOutsideFunction: true });
+// The parser, built once per process on the first check that loads it: a parser class built afresh
+// for every check made each read about three times slower (220 ms more on the state module).
+let loadedParser = null;
 // One check's code reader: readCode through the loaded parser, each text read once (the base and the
 // branch usually hold the same state module, which also holds readers gates).
 function loadParser() {
-  let acorn;
-  try {
-    acorn = require('acorn');
-  } catch (error) {
-    return { problem: `the readers-first check needs its JavaScript parser, the acorn dev dependency, which cannot be loaded here (${error && error.code ? error.code : 'unknown error'}); run npm ci` };
+  if (!loadedParser) {
+    let acorn;
+    try {
+      acorn = require('acorn');
+    } catch (error) {
+      return { problem: `the readers-first check needs its JavaScript parser, the acorn dev dependency, which cannot be loaded here (${error && error.code ? error.code : 'unknown error'}); run npm ci` };
+    }
+    // acorn reads a keyword-named property after `.` as a name (`counts.new / 2` is a division) but
+    // not after `?.`, so `counts?.new / 2` fails as an unterminated regular expression. This
+    // extension, through acorn's own plugin interface, applies its `.` rule after `?.` too.
+    loadedParser = Object.freeze({
+      tokTypes: acorn.tokTypes,
+      Parser: acorn.Parser.extend(Base => class extends Base {
+        updateContext(prevType) {
+          if (this.type.keyword && prevType === acorn.tokTypes.questionDot) this.exprAllowed = false;
+          else super.updateContext(prevType);
+        }
+      }),
+    });
   }
-  // acorn reads a keyword-named property after `.` as a name (`counts.new / 2` is a division) but not
-  // after `?.`, so `counts?.new / 2` fails as an unterminated regular expression. This extension,
-  // through acorn's own plugin interface, applies its `.` rule after `?.` too.
-  const parser = {
-    tokTypes: acorn.tokTypes,
-    Parser: acorn.Parser.extend(Base => class extends Base {
-      updateContext(prevType) {
-        if (this.type.keyword && prevType === acorn.tokTypes.questionDot) this.exprAllowed = false;
-        else super.updateContext(prevType);
-      }
-    }),
-  };
+  const parser = loadedParser;
   const read = new Map();
   return {
     read: text => {
@@ -280,21 +286,26 @@ function loadParser() {
 function readCode(parser, text) {
   const tt = parser.tokTypes;
   const spans = [];
-  const lineBreaks = from => '\n'.repeat((from.match(/\n/g) || []).length);
+  // The line breaks between two offsets, as text (most spans hold none).
+  const lineBreaks = (start, end) => {
+    let breaks = '';
+    for (let index = text.indexOf('\n', start); index !== -1 && index < end; index = text.indexOf('\n', index + 1)) breaks += '\n';
+    return breaks;
+  };
   let tree;
   try {
     tree = parser.Parser.parse(text, {
       ...PARSE_OPTIONS,
       onComment: (block, _body, start, end) => {
         if (start === 0 && text.startsWith('#!')) return;
-        spans.push({ start, end, with: block ? `${lineBreaks(text.slice(start, end))} ` : '' });
+        spans.push({ start, end, with: block ? `${lineBreaks(start, end)} ` : '' });
       },
       onToken: (() => {
         const braces = [];
         return token => {
-          if (token.type === tt.string) spans.push({ start: token.start, end: token.end, with: `${text[token.start]}${lineBreaks(text.slice(token.start, token.end))}${text[token.start]}` });
+          if (token.type === tt.string) spans.push({ start: token.start, end: token.end, with: `${text[token.start]}${lineBreaks(token.start, token.end)}${text[token.start]}` });
           else if (token.type === tt.regexp) spans.push({ start: token.start, end: token.end, with: `/ /${token.value.flags}` });
-          else if (token.type === tt.template || token.type === tt.invalidTemplate) spans.push({ start: token.start, end: token.end, with: lineBreaks(text.slice(token.start, token.end)) });
+          else if (token.type === tt.template || token.type === tt.invalidTemplate) spans.push({ start: token.start, end: token.end, with: lineBreaks(token.start, token.end) });
           else if (token.type === tt.dollarBraceL) {
             braces.push(true);
             spans.push({ start: token.start, end: token.end, with: '${ ' });
