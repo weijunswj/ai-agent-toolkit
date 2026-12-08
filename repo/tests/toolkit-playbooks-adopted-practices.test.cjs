@@ -71,6 +71,11 @@ test('the playbook index routes the new triggers to their playbooks', () => {
   assert.match(index, /- [^\n]*done[^\n]*own diff[^\n]*: read \[Git completion\]\(git-completion\.md\)\./);
   assert.match(index, /- [^\n]*not in the code[^\n]*: read \[Local docs\]\(local-docs\.md\)\./);
   assert.match(index, /- [^\n]*variable or glob target[^\n]*: read \[Safety gates\]\(safety-gates\.md\)\./);
+  // This repository routes through its own index, which points at the shipped sections.
+  const repoIndex = read('repo/docs/agent-playbooks/INDEX.md');
+  for (const pointer of ['Evidence Before Done and Read Your Own Diff in `skills/toolkit-playbooks/git-completion.md`',
+    'Claims About The Code in `skills/toolkit-playbooks/local-docs.md`',
+    'Destructive Command Targets in `skills/toolkit-playbooks/safety-gates.md`']) assert.ok(repoIndex.includes(pointer), pointer);
 });
 
 test('the Truthstone lock pins every adopted file, excludes the rest and watches only the plugin folder', () => {
@@ -115,6 +120,13 @@ test('attribution sits beside every adapted section and the review cursor sits a
   for (const rel of ['repo/docs/THIRD-PARTY-SOURCE-NOTES.md', 'repo/docs/SAFE-UPDATES.md', 'repo/docs/SKILL-SAFETY-MATRIX.md']) {
     assert.match(read(rel), /tohin003\/Truthstone/, rel);
   }
+});
+
+test('the leftover scan never takes the third-party notes for a playbook Toolkit copied into repositories', () => {
+  const shipped = require('../scripts/toolkit-playbooks.cjs').repositoryPlaybooks();
+  assert.ok(exists('skills/toolkit-playbooks/LICENSE-THIRD-PARTY-NOTES.md'));
+  assert.equal(Object.hasOwn(shipped, 'LICENSE-THIRD-PARTY-NOTES.md'), false);
+  for (const name of ['INDEX.md', 'git-completion.md', 'local-docs.md', 'safety-gates.md']) assert.ok(Object.hasOwn(shipped, name), name);
 });
 
 test('no shipped skill text carries the rejected remote check calls', () => {

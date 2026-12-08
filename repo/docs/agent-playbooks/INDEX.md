@@ -136,6 +136,8 @@ Triggers: PR review, CI status, merge readiness, test failure verification, diff
 
 Read: `repo/docs/agent-playbooks/pr-review-and-ci.md`.
 
+Before a done or ready claim, and for the builder's own diff read: also read Evidence Before Done and Read Your Own Diff in `skills/toolkit-playbooks/git-completion.md`; before calling something absent from the code, Claims About The Code in `skills/toolkit-playbooks/local-docs.md`.
+
 Do not claim CI passed unless checked. Do not do reviews from metadata alone.
 
 ## Match: Test Speed, Runner Or Shards
@@ -157,5 +159,7 @@ Only lightweight preflight is allowed before explicit confirmation. Stop before 
 Triggers: governance decision merges, credentials, secrets, customer/private data, production behavior, external service writes, destructive commands, deployments, runtime state, live databases, auth/security settings, Docker, n8n live actions, SSH, or firewall changes.
 
 Read: `repo/docs/agent-playbooks/safety-gates.md`.
+
+A delete or reset with a variable or glob target: also read Destructive Command Targets in `skills/toolkit-playbooks/safety-gates.md`.
 
 Stop before the risky action. Require explicit current-turn approval naming the target and operation.

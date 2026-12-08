@@ -16,6 +16,25 @@ Use this for requested repo edits that should be committed, pushed, opened as a 
 
 Keep the PR body aligned with the full branch diff when you can update it directly.
 
+## Evidence Before Done
+
+Before saying work is done, fixed, passing or ready. Adapted from Truthstone Practices ([third-party notes](LICENSE-THIRD-PARTY-NOTES.md)).
+
+- **List what was asked:** every checkable item in the request and brief, including what must not change (files to leave alone, tests not to edit, no push). Taste goals such as "cleaner" stay judgement calls you report as such.
+- **Proof after the last edit:** a run made before a later edit proves nothing, so run it again. Output that timed out, was cut off or went unread proves nothing either.
+- **Proof that fits the change:** a fix gets a test that fails without it; a refactor keeps the old tests unchanged and green; a rename or removal gets a whole-repository search for the old name; a speed claim gets a before and after measurement; a "leave X alone" item gets `git status` or `git diff --stat` showing X untouched.
+- **One status per item:** **verified** (quote the command and its result line, or `path:line`), **failed**, or **not verified** (what blocked the check and the command that would run it). Not verified is never reported as passed. The work is done only when every item is verified or the owner waived it.
+- **Name what ran:** "ran `x.test.cjs`: 12 passed; full suite not run", never "all tests pass" unless every test ran. A failure blamed on the base needs the base run that shows it.
+
+## Read Your Own Diff
+
+The builder's self-check before review, on what will ship rather than what you remember writing: `git status --porcelain`, the diff against the base and every new file. Adapted from Truthstone Practices ([third-party notes](LICENSE-THIRD-PARTY-NOTES.md)). Record `path:line` for each finding:
+
+- **Old names left behind:** after a rename, move or removal, search code, tests, docs, config and scripts for the old name, string forms included (dynamic imports, route and field names, CLI help text).
+- **Weakened tests:** a deleted test, a new skip, a looser assertion, an expected value edited to fit the new output, a longer timeout or fewer test inputs, unless the request asked for it.
+- **Swallowed errors:** a new catch that hides a failure, a wider catch-all or removed validation.
+- **Say what you checked:** "checked 6 files: no old references to `x`, no test changes". A bare "looks fine" is not a review.
+
 Before opening a PR or editing its body, run `node <Toolkit>/repo/scripts/toolkit-pr-body.cjs --body-file <draft> --title "<title>" --out <clean file>` from the repository's folder and write only a body it passed (exit 0). It removes AI footers, session links and attribution lines and checks the personal-data guard (a default config where the repository has none), the UAT line, the Bump line and, in a governed repository, the 3,000-character page budget, so a body it passed meets CI's body checks; it also notes, without failing, `Bump: patch` beside a changelog fragment with an Added section. In a cloud session write the body with the GitHub connector, never cloud `gh`, and read it back.
 
 ## UAT Line

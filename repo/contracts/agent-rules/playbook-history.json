@@ -22,7 +22,8 @@
       "c96090af0aa4825a",
       "cab5be4eec6ebfd1",
       "cff7f17868feec1b",
-      "f7c90dc9718d29da"
+      "f7c90dc9718d29da",
+      "17019445868ecdbc"
     ],
     "baseline-workflow.md": [
       "0431e8d289df2646"
@@ -92,14 +93,16 @@
       "8fdd9d16b716e57d",
       "6633f29080450d5a",
       "a84411880465faf8",
-      "eb1ec01a6c936eab"
+      "eb1ec01a6c936eab",
+      "f3af056758dd086f"
     ],
     "invariant-models.md": [
       "f87337e54146ebb5"
     ],
     "local-docs.md": [
       "295e82fcff87ad56",
-      "798b66ac475a74d0"
+      "798b66ac475a74d0",
+      "9738005dd85af2c6"
     ],
     "managed-memory.md": [
       "2f27a2fa9e4b0df7",
@@ -177,7 +180,8 @@
       "eaaf95cf480a65f7",
       "7ec08a3c3b02e963",
       "f974e19cbd41e3dd",
-      "af4c8167991d2399"
+      "af4c8167991d2399",
+      "b9ed5575ed18a996"
     ],
     "windows-command-hygiene.md": [
       "82560ee1a6693611",
