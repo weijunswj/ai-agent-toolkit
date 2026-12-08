@@ -1106,12 +1106,16 @@ test('a launch whose merge word the shell joins, or whose only merge word is a m
     ['Bash', 'claude -p "run the tests"'], ['Bash', "codex exec 'fix the lint in README.md'"], ['Bash', 'claude -p "mer" "ge 618"'],
     ['Bash', 'claude -p "check mcp__github__get_pull_request for 618"'], ['Bash', 'claude -p "the change emerged from review"'],
     ['Bash', 'claude -p "git mer"ge" origin/main into the branch"'], ['PowerShell', 'codex exec "fix the li`nt in 618"'],
+    // Upkeep wording is set aside as typed, so a glued apostrophe or backtick after it joins nothing.
+    ['Bash', 'claude -p "print the merge-base\'s output"'], ['Bash', 'claude -p "the merge base\'s commit"'],
+    ['PowerShell', 'codex exec "the `merge-base`s differ"'],
   ];
   for (const [tool, command] of plain) assert.equal(shell(tool, command), null, `${tool}: ${command}`);
 });
 
 // The closure table for the launch rule: a launch the hold lets through must never carry text
-// the approval reader counts. Both read merge wording through one definition (mergeWording).
+// the approval reader counts. Both read merge wording through one definition (mergeWording); the
+// launch rule reads more on top of it (launchMergeWording), so it refuses every text with it.
 test('upkeep wording by pull request target: no launch that passes is read as an approval', (t) => {
   const ctx = context(t);
   const sha = '0123456789abcdef0123456789abcdef01234567';
@@ -1182,7 +1186,9 @@ test('one definition: every text the launch rule passes reads as no approval, li
     const launched = decide(ctx, bash(ctx.repo, `codex exec '${prompt}'`)) === null;
     if (launched) { passed += 1; assert.deepEqual(hold.approvalsIn(prompt), [], `launch passes but reads as an approval: ${JSON.stringify(prompt)}`); }
     else refused += 1;
-    assert.equal(hold.mergeWording(prompt), !launched, JSON.stringify(prompt));
+    // One way only: merge wording always refuses the launch. The launch rule also refuses some text
+    // without it (a merge word the shell joins), which is checked above to approve nothing.
+    if (hold.mergeWording(prompt)) assert.equal(launched, false, JSON.stringify(prompt));
   }
   assert.ok(passed > 300 && refused > 300, `${passed} passed, ${refused} refused`);
   // The upkeep test reads each line as typed, before the length limit, so a cut never turns

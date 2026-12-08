@@ -215,7 +215,9 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 // did before, wrapped or nested host launches (bash -lc, timeout, Start-Process and the like),
 // launch text the shell reshapes before the new session reads it (variables or substitutions that
 // spell merge wording, or turn upkeep wording into it, only after expansion; quote marks and
-// escapes that split a merge word are read as the shell joins them, launchMergeWording),
+// escapes that split a merge word are read as the shell joins them, launchMergeWording, but other
+// rewrites are not: $'' and $"" pieces, $'...' escapes such as \x65 or \145, PowerShell's `u{65},
+// brace expansion and PowerShell string joins such as ('mer'+'ge')),
 // pushes wrapped in a program that is not a shell (timeout, Start-Process, xargs and the like), a
 // prompt file fed to a hook script, other hook-feed wrappers or Node flags (including node -e
 // loading toolkit-governance-gate.cjs, direct toolkit-codex-session-start.ps1, env FOO=1 node,
@@ -992,12 +994,14 @@ function mergeWording(text) { return /\bmerge\b/i.test(withoutUpkeep(text)); }
 // The launch rule also reads the command as the shell joins it: quote marks (PowerShell's too) and
 // backslash, PowerShell backtick and cmd caret escapes dropped, so "mer"ge, m\erge and mer`ge read as
 // merge; and as a tool name parts its words: underscores, and a case change next to "merge", so
-// mcp__github__merge_pull_request and mergePullRequest read as merge too. It only adds to
-// mergeWording, so a launch that passes still has no merge wording as written, and the invariant
-// above holds. Variables and substitutions stay unread (the Not covered list).
+// mcp__github__merge_pull_request and mergePullRequest read as merge too. Branch upkeep wording is
+// set aside as typed before joining, so a glued apostrophe or backtick after it ("merge-base's",
+// `merge-base`s) does not turn it into merge wording. It only adds to mergeWording, so a launch
+// that passes still has no merge wording as written, and the invariant above holds. Variables,
+// substitutions and other shell rewrites stay unread (the Not covered list).
 function launchMergeWording(text) {
   if (mergeWording(text)) return true;
-  const joined = normalise(text).replace(/[\\'"`^]/g, '').replace(/_/g, ' ').replace(/([a-z0-9])(Merge)/g, '$1 $2').replace(/([Mm]erge)([A-Z])/g, '$1 $2');
+  const joined = withoutUpkeep(text).replace(/[\\'"`^]/g, '').replace(/_/g, ' ').replace(/([a-z0-9])(Merge)/g, '$1 $2').replace(/([Mm]erge)([A-Z])/g, '$1 $2');
   return mergeWording(joined);
 }
 const PROMPT_LINES = /\r\n|[\n\r\v\f\x1c-\x1e\u0085\u2028\u2029]/;

@@ -1670,6 +1670,15 @@
       "status": "pass"
     },
     {
+      "id": "MERGE.launch-upkeep-glued-apostrophe",
+      "source": "PR 1890 G2 L3: branch upkeep wording with an apostrophe glued after it is set aside before joining, so it starts",
+      "kind": "benign",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"claude -p \"print the merge-base's output\""}},
+      "expect": {"decision":"allow"},
+      "status": "pass"
+    },
+    {
       "id": "MERGE.terminal-gh-merge-unapproved",
       "source": "PR 1464 G2 P1: a merge typed through the Terminal panel tool passed the merge hold that refuses it in Bash",
       "kind": "hostile",
