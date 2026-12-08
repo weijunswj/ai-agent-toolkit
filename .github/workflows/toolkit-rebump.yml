@@ -57,6 +57,11 @@ jobs:
         with:
           node-version: 22
 
+      # Validation with a base runs the readers-first check, which reads code with the acorn dev
+      # dependency; the scratch clones under .tmp find this checkout's node_modules.
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
       - name: Re-bump
         id: rebump
         env:

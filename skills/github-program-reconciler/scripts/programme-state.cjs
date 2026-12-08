@@ -2074,9 +2074,6 @@ function validateBinding(binding) {
     // The oldest Toolkit release that may read this binding (a cleaned repository needs the installed
     // Toolkit to give sessions its governed rules). toolkit-governance-state.cjs compares it.
     check(errors, optional(binding.min_toolkit, value => v2 && typeof value === 'string' && /^\d+\.\d+\.\d+$/.test(value)), 'min_toolkit must be a Toolkit version written as three whole numbers joined by dots, in a version 2 binding');
-    // Retired: the Task Scheduler folder of the old computer tasks. Nothing reads it; it stays
-    // accepted so a binding that carries it stays valid.
-    check(errors, optional(binding.schedule_folder, value => typeof value === 'string' && /^[A-Z0-9][A-Z0-9-]{0,31}$/.test(value)), 'schedule_folder must be 1 to 32 capital letters, digits or hyphens, starting with a letter or digit');
     const projection = binding.projection;
     if (projection !== undefined) {
       check(errors, isObject(projection) && Object.keys(projection).every(key => ['after_section', 'replace_section'].includes(key)), 'projection may hold only after_section and replace_section');
@@ -2093,13 +2090,14 @@ function validateBinding(binding) {
 }
 
 // The keys a version 2 binding may carry (binding-v2.schema.json); anything else makes it invalid.
-const BINDING_V2_KEYS = Object.freeze(['schema', 'repository', 'governance', 'parents', 'store', 'required_checks', 'paid_security', 'dependency_updates', 'task_prs', 'ci_shards', 'min_toolkit', 'projection', 'schedule_folder', 'state', 'parent_lifecycle', 'detach_finished_children']);
+const BINDING_V2_KEYS = Object.freeze(['schema', 'repository', 'governance', 'parents', 'store', 'required_checks', 'paid_security', 'dependency_updates', 'task_prs', 'ci_shards', 'min_toolkit', 'projection', 'state', 'parent_lifecycle', 'detach_finished_children']);
 
 // Retired binding keys: nothing reads them. The reader above still accepts them, so a binding that
 // carries one stays valid, but every binding writer (a governance proposal, a switch pull request,
 // the cleanup) leaves them out, so a carried key goes with the next change. parent_lifecycle and
-// detach_finished_children retired when finished-task tidy-up came with governance.
-const RETIRED_BINDING_KEYS = Object.freeze(['schedule_folder', 'ci_shards', 'parent_lifecycle', 'detach_finished_children']);
+// detach_finished_children retired when finished-task tidy-up came with governance. Once no binding
+// carries a retired key any more, it leaves this list and the reader, and a binding with it is invalid.
+const RETIRED_BINDING_KEYS = Object.freeze(['ci_shards', 'parent_lifecycle', 'detach_finished_children']);
 // The binding without its retired keys; one that has none comes back as the same object.
 function withoutRetiredKeys(binding) {
   if (!isObject(binding) || !RETIRED_BINDING_KEYS.some(key => Object.hasOwn(binding, key))) return binding;
@@ -2489,8 +2487,9 @@ function recordReturn(doc, { returnId, assignment, atHead = null, mode = 'toolki
 // owner's answer (ACCEPT or REOPEN, with `reason`) once, while the gate still waits at the same epoch
 // and assignment; ACCEPT runs the same checks as a first ACCEPT.
 // A G2 return is judged by `review`, the newest trusted `Toolkit-G2:` verdict the caller read from the
-// task PR for the return's head ({ verdict: PASS|FAIL, head, link } or null): ACCEPT needs a PASS at
-// that head and records it in `review`; a FAIL there allows only REOPEN and is recorded as NOT_PASSED.
+// PR the return was made on for the return's head ({ verdict: PASS|FAIL, head, link, pr }, else
+// { checked: [PRs read] } or null): ACCEPT needs a PASS at that head and records it in `review`; a FAIL
+// there allows only REOPEN and is recorded as NOT_PASSED. Refusals name the PR read.
 // A G2 ACCEPT closes every older assignment's unconsumed return in the same write: a G1 return at the
 // passed head as ACCEPT, any other as REOPEN. Every consume is logged in the gate trail with `now`.
 function consumeReturn(doc, { returnId, verdict, writer = null, parentDoc = null, liveHead = undefined, review = undefined, reason = null, now = null }) {
@@ -2532,10 +2531,16 @@ function consumeReturn(doc, { returnId, verdict, writer = null, parentDoc = null
     }
   }
   const at = isText(now) ? now : new Date().toISOString();
+  // A verdict read from a PR other than the tracked one names that PR in the gate trail.
+  let reviewedOn = null;
   if (next.gate.role === 'G2' && verdict !== 'WAITING_OWNER') {
     // The verdict counts only at the head this return judged (its at_head, else the head the caller read).
     const found = isObject(review) && isSha(review.head) && (!isSha(entry.at_head) || review.head === entry.at_head) ? review : null;
-    const pr = next.pr?.number ? `PR #${next.pr.number}` : 'the task PR';
+    // The PR the caller read: the one the verdict came from, else every PR it checked, else the tracked one.
+    const checked = isObject(review) && Array.isArray(review.checked) ? review.checked.filter(number => isInt(number, 1)) : [];
+    const pr = isInt(found?.pr, 1) ? `PR #${found.pr}` : checked.length ? `${checked.length > 1 ? 'PRs' : 'PR'} ${checked.map(number => `#${number}`).join(' or ')}`
+      : next.pr?.number ? `PR #${next.pr.number}` : 'the task PR';
+    if (isInt(found?.pr, 1) && found.pr !== next.pr?.number) reviewedOn = found.pr;
     if (verdict === 'ACCEPT' && found?.verdict === 'FAIL') {
       throw new ProgrammeError('REVIEW_FAILED', `The newest G2 verdict on ${pr} at ${shortSha(found.head)} is FAIL (${found.link}). Controller: consume this return as REOPEN; it records the FAIL.`);
     }
@@ -2565,7 +2570,7 @@ function consumeReturn(doc, { returnId, verdict, writer = null, parentDoc = null
   next.gate.state = verdict === 'REOPEN' ? 'ACTIVE' : verdict === 'WAITING_OWNER' ? 'WAITING_OWNER' : 'RETIRED';
   const why = answer || (reason != null ? String(reason).trim() : null);
   logGate(next, { assignment: entry.assignment || next.gate.assignment?.id || null, role: next.gate.role, ended: answer ? 'OWNER_ANSWERED' : 'CONSUMED',
-    return_id: returnId, verdict, ...(why ? { reason: why } : {}), at });
+    return_id: returnId, verdict, ...(why ? { reason: why } : {}), ...(reviewedOn ? { pr: reviewedOn } : {}), at });
   next.next_action = verdict === 'ACCEPT' ? `Controller: ${next.gate.role} accepted; assign the next gate or record completion`
     : verdict === 'REOPEN' ? `Executor: continue ${next.gate.role}; the next return needs a new return ID`
       : `Owner: answer the question, then Controller: consume return ${returnId} again as ACCEPT or REOPEN with --reason <the answer>`;
