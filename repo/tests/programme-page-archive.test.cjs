@@ -55,30 +55,79 @@ test('archive trust guidance covers duplicates and keeps findings open until dis
   assert.match(text, /finding stays open until disposed/);
 });
 
-for (const route of ['apply', 'recovery']) test(`D3: six changing graph parts across alternating accounts retire prior ids quietly, ${route}`, () => {
+// One archive writer: where the governance App's sweep runs, only it posts or edits archive comments.
+// A cloud pass signs in as the App (a `[bot]` login) and carries the explicit cloud flag; a local pass
+// is a computer's run under the owner's login.
+const BOT = 'toolkit-bot[bot]';
+const ARCHIVE_PREFIX = '<!-- programme-page-archive key=';
+const cloudPass = (f, options = { apply: true }) => { f.github.login = BOT; return f.make({ cloud: true }).run(options); };
+const localPass = (f, options = { apply: true }) => { f.github.login = 'owner'; return f.make().run(options); };
+const archiveComments = f => [...f.github.comments.values()].filter(comment => comment.issue === 12 && comment.body.startsWith(ARCHIVE_PREFIX));
+const keyOf = comment => comment.body.slice(ARCHIVE_PREFIX.length, comment.body.indexOf(' -->'));
+const untrustedFindings = f => (f.parent().attention || []).filter(entry => entry.code === 'ARCHIVE_COMMENT_UNTRUSTED');
+// A small page whose RETIRED rows the first cloud pass archives in one bot-written part.
+function botPage(hand = '# Programme\n\nKept.\n') {
+  const f = pageFixture(state, { count: 6, groups: ['RETIRED', 'QUEUED'], hand });
+  assert.deepEqual(cloudPass(f).holds, []);
+  assert.deepEqual(f.parent().page_archive.map(entry => [entry.key, entry.login, entry.state]), [['graph-retired-1', BOT, 'moved']]);
+  return f;
+}
+
+for (const route of ['apply', 'recovery']) test(`D3: six changing graph parts across alternating cloud and local passes leave one bot comment per part, ${route}`, () => {
+  const f = archiveFixture();
+  assert.deepEqual(cloudPass(f).holds, []);
+  assert.equal(f.parent().page_archive.length, 1);
+  const first = f.parent().page_archive[0];
+  assert.equal(first.login, BOT);
+  const issue = Number(/\|[^|\n]*\|#(\d+)\|/.exec(f.github.comments.get(first.comment_id).body)[1]);
+  for (let pass = 0; pass < 6; pass++) {
+    const cloud = pass % 2 === 1;
+    f.store.mutate('parent', 12, { writer: f.writer, change: doc => {
+      doc.outcomes.find(outcome => outcome.issue === issue).name = `Revision ${pass}`; return doc;
+    } });
+    const posts = f.posts().length, edits = f.edits().length;
+    if (route === 'recovery' && cloud) {
+      // The edit lands but its reply is lost: the next cloud pass reads it back, never writing twice.
+      let lost = false;
+      f.github.intercept(call => {
+        if (!lost && call.method === 'PATCH' && /issues\/comments\//.test(call.path)) {
+          lost = true; f.github.route(call.method, call.path, call.body);
+          throw Object.assign(new Error('Lost edit reply'), { code: 'PASS_LOCK_LOST' });
+        }
+      });
+      f.github.login = BOT;
+      assert.throws(() => f.make({ cloud: true }).run({ apply: true }), { code: 'PASS_LOCK_LOST' });
+      f.github.hooks = [];
+    }
+    assert.deepEqual((cloud ? cloudPass(f) : localPass(f)).holds, []);
+    const current = f.parent().page_archive[0];
+    assert.equal(f.posts().length, posts, 'no pass posts a second copy of the part');
+    assert.equal(f.edits().length, edits + (cloud ? 1 : 0), cloud ? 'the cloud pass edits its own part in place' : 'a local pass edits no archive comment');
+    assert.equal(current.comment_id, first.comment_id);
+    assert.equal(current.login, BOT);
+    assert.deepEqual(archiveComments(f).map(comment => comment.id), [first.comment_id], 'one comment per part');
+    assert.equal(current.untrusted_ids, undefined);
+    assert.deepEqual(untrustedFindings(f), []);
+    // The renamed row stays on the page until the next cloud pass archives it; nothing links a placeholder.
+    assert.equal(f.page().includes(`Revision ${pass}`), !cloud);
+    assert.doesNotMatch(f.page(), /issuecomment-9{15}/);
+    assert.ok(f.page().includes(`#issuecomment-${first.comment_id}`));
+  }
+});
+
+test('A7: with no sweep App, alternating owner accounts keep posting a fresh copy and retire prior ids quietly', () => {
   const f = archiveFixture();
   assert.deepEqual(f.make().run({ apply: true }).holds, []);
   assert.equal(f.parent().page_archive.length, 1);
   const issue = Number(/\|[^|\n]*\|#(\d+)\|/.exec(f.github.comments.get(f.parent().page_archive[0].comment_id).body)[1]);
   const replaced = [];
-  for (let pass = 0; pass < 6; pass++) {
+  for (let pass = 0; pass < 4; pass++) {
     f.github.login = pass % 2 ? 'owner' : 'second-login';
     const previous = f.parent().page_archive[0], oldBody = f.github.comments.get(previous.comment_id).body;
     f.store.mutate('parent', 12, { writer: f.writer, change: doc => {
       doc.outcomes.find(outcome => outcome.issue === issue).name = `Revision ${pass}`; return doc;
     } });
     const posts = f.posts().length, edits = f.edits().length;
-    if (route === 'recovery') {
-      let lost = false;
-      f.github.intercept(call => {
-        if (!lost && call.method === 'POST' && /issues\/12\/comments$/.test(call.path)) {
-          lost = true; f.github.route(call.method, call.path, call.body);
-          throw Object.assign(new Error('Lost replacement reply'), { code: 'PASS_LOCK_LOST' });
-        }
-      });
-      assert.throws(() => f.make().run({ apply: true }), { code: 'PASS_LOCK_LOST' });
-      f.github.hooks = [];
-    }
     assert.deepEqual(f.make().run({ apply: true }).holds, []);
     const current = f.parent().page_archive[0];
     assert.equal(f.posts().length, posts + 1, 'exactly one post per content change');
@@ -92,6 +141,187 @@ for (const route of ['apply', 'recovery']) test(`D3: six changing graph parts ac
     assert.equal((f.parent().attention || []).some(entry => entry.code === 'ARCHIVE_COMMENT_UNTRUSTED'), false);
   }
   assert.ok(replaced.every(id => f.parent().page_archive[0].untrusted_ids.includes(id)));
+});
+
+test('A1/A4: an unchanged bot page is left alone by cloud and local passes, and keeps its links', () => {
+  const f = botPage();
+  const [entry] = f.parent().page_archive;
+  for (const pass of [cloudPass, localPass, localPass, cloudPass]) {
+    const posts = f.posts().length, edits = f.edits().length;
+    assert.deepEqual(pass(f).holds, []);
+    assert.equal(f.posts().length, posts);
+    assert.equal(f.edits().length, edits);
+    assert.deepEqual(f.parent().page_archive, [entry]);
+    assert.ok(f.page().includes(`#issuecomment-${entry.comment_id}`));
+    assert.doesNotMatch(f.page(), /\|#100\|/, 'the archived row stays archived');
+  }
+});
+
+test('A5: a task retired between bot runs stays on the page under a local pass; the next cloud pass edits it into the part', () => {
+  const f = botPage();
+  const [entry] = f.parent().page_archive;
+  f.store.mutate('parent', 12, { writer: f.writer, change: doc => { doc.outcomes.find(outcome => outcome.issue === 101).class = 'RETIRED'; return doc; } });
+  Object.assign(f.github.issues.get(101), { state: 'closed', state_reason: 'not_planned', closed_at: f.NOW });
+  const posts = f.posts().length, edits = f.edits().length;
+  assert.deepEqual(localPass(f).holds, []);
+  assert.equal(f.posts().length, posts, 'a local pass posts no archive comment');
+  assert.equal(f.edits().length, edits, 'a local pass edits no archive comment');
+  assert.match(f.page(), /\|#101\|/, 'the retired row stays on the page');
+  assert.doesNotMatch(f.page(), /issuecomment-9{15}/);
+  assert.deepEqual(untrustedFindings(f), []);
+  assert.deepEqual(f.parent().page_archive, [entry]);
+  assert.deepEqual(cloudPass(f).holds, []);
+  assert.equal(f.posts().length, posts);
+  assert.equal(f.edits().length, edits + 1);
+  assert.doesNotMatch(f.page(), /\|#101\|/);
+  assert.match(f.github.comments.get(entry.comment_id).body, /\|#101\|/);
+  assert.deepEqual(archiveComments(f).map(comment => comment.id), [entry.comment_id]);
+});
+
+test('A3: the cloud pass takes over a part another login wrote with one copy, then edits in place; local passes then post nothing', () => {
+  const f = pageFixture(state, { count: 6, groups: ['RETIRED', 'QUEUED'], hand: '# Programme\n\nKept.\n' });
+  assert.deepEqual(localPass(f).holds, []);
+  const [owned] = f.parent().page_archive;
+  assert.equal(owned.login, 'owner', 'before any bot run the owner archives as today');
+  const rename = text => f.store.mutate('parent', 12, { writer: f.writer, change: doc => { doc.outcomes.find(outcome => outcome.issue === 100).name = text; return doc; } });
+  rename('Taken over');
+  const posts = f.posts().length;
+  assert.deepEqual(cloudPass(f).holds, []);
+  const [taken] = f.parent().page_archive;
+  assert.equal(f.posts().length, posts + 1, 'one bot copy');
+  assert.equal(taken.login, BOT);
+  assert.ok(taken.untrusted_ids.includes(owned.comment_id));
+  assert.deepEqual(untrustedFindings(f), []);
+  rename('Local change');
+  const edits = f.edits().length;
+  assert.deepEqual(localPass(f).holds, []);
+  assert.equal(f.posts().length, posts + 1);
+  assert.equal(f.edits().length, edits);
+  rename('Cloud change');
+  assert.deepEqual(cloudPass(f).holds, []);
+  assert.equal(f.posts().length, posts + 1);
+  assert.equal(f.edits().length, edits + 1);
+  assert.equal(f.parent().page_archive[0].comment_id, taken.comment_id);
+});
+
+test('A9: a local pass detaches an edited bot part without posting, and keeps posting nothing until the bot reposts it', () => {
+  const f = botPage();
+  const [entry] = f.parent().page_archive;
+  f.github.comments.get(entry.comment_id).body += '\nOwner edit.';
+  const posts = f.posts().length, edits = f.edits().length;
+  for (let pass = 0; pass < 2; pass++) {
+    assert.deepEqual(localPass(f).holds, []);
+    assert.equal(f.posts().length, posts, 'the detached part waits for the bot');
+    assert.equal(f.edits().length, edits);
+    assert.equal(f.parent().page_archive[0].comment_id, null);
+    assert.ok(f.parent().page_archive[0].untrusted_ids.includes(entry.comment_id));
+    assert.match(f.page(), /\|#100\|/, 'its rows are back on the page');
+  }
+  assert.equal(untrustedFindings(f).length, 1);
+  assert.deepEqual(cloudPass(f).holds, []);
+  assert.equal(f.posts().length, posts + 1);
+  assert.equal(f.edits().length, edits, 'the edited comment is never edited back');
+  const [fresh] = f.parent().page_archive;
+  assert.equal(fresh.login, BOT);
+  assert.notEqual(fresh.comment_id, entry.comment_id);
+  assert.doesNotMatch(f.page(), /\|#100\|/);
+});
+
+test('the refresh command tells the reconciler whether it is the cloud sweep: a local refresh on a bot page posts nothing', t => {
+  const os = require('node:os');
+  const cli = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme.cjs'));
+  const f = pageFixture(state, { count: 6, groups: ['RETIRED', 'QUEUED'], hand: '# Programme\n\nKept.\n' });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'programme-archive-writer-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const refresh = cloud => {
+    f.github.login = cloud ? BOT : 'owner';
+    let output = '';
+    const code = cli.main(['refresh', '--json'], { transport: f.github, binding: f.binding, originUrl: 'https://github.com/example.test/app.git', repoRoot: '.',
+      toolkitVersion: '3.57.0', now: () => f.NOW, lockFile: cloud ? null : path.join(dir, 'pass.lock'),
+      environment: cloud ? { GITHUB_ACTIONS: 'true', TOOLKIT_PROGRAMME_CLOUD_SWEEP: '1', SWEEP_LOGIN: BOT } : {}, stdout: { write: text => { output += text; } } });
+    return { code, report: JSON.parse(output) };
+  };
+  assert.deepEqual(refresh(true).report.holds, []);
+  const [entry] = f.parent().page_archive;
+  assert.equal(entry.login, BOT, 'the cloud sweep archives under the App');
+  f.store.mutate('parent', 12, { writer: f.writer, change: doc => { doc.outcomes.find(outcome => outcome.issue === 100).name = 'Renamed locally'; return doc; } });
+  const posts = f.posts().length, edits = f.edits().length;
+  assert.deepEqual(refresh(false).report.holds, []);
+  assert.equal(f.posts().length, posts, 'a local refresh posts no archive comment');
+  assert.equal(f.edits().length, edits, 'a local refresh edits no archive comment');
+  assert.match(f.page(), /Renamed locally/);
+  assert.deepEqual(refresh(true).report.holds, []);
+  assert.equal(f.posts().length, posts);
+  assert.equal(f.edits().length, edits + 1, 'the next cloud sweep edits its part in place');
+  assert.deepEqual(archiveComments(f).map(comment => comment.id), [entry.comment_id]);
+});
+
+test('A8: a local pass whose waiting rows would fill the page holds only its body with a plain detail; the next cloud pass draws it', () => {
+  const f = pageFixture(state, { count: 84, groups: SIZE_GROUPS, hand: '# Programme\n\n' + 'Notes. '.repeat(5700) });
+  assert.deepEqual(cloudPass(f).holds, []);
+  const archived = f.parent().page_archive.filter(entry => entry.kind === 'graph');
+  assert.ok(archived.length && archived.every(entry => entry.login === BOT));
+  // Every archived row changes, so none of them is still in a verified part.
+  f.store.mutate('parent', 12, { writer: f.writer, change: doc => { for (const outcome of doc.outcomes) outcome.name = `Renamed ${outcome.issue} ${'y'.repeat(200)}`; return doc; } });
+  const page = f.page(), posts = f.posts().length, edits = f.edits().length;
+  const result = localPass(f);
+  assert.deepEqual(result.holds.map(hold => [hold.code, hold.target]), [['ARCHIVE_WAITS', '#12']]);
+  assert.match(result.holds[0].detail, /archive moves wait for the next sweep run/);
+  // No sweep may ever come (the App or its workflow removed), so the detail names where to look.
+  assert.match(result.holds[0].detail, /if no sweep has run for an hour, check the last run of the Toolkit Programme Sweep workflow/);
+  assert.doesNotMatch(result.holds[0].detail, /shorten/);
+  assert.equal(f.page(), page);
+  assert.equal(f.posts().length, posts);
+  assert.equal(f.edits().length, edits);
+  assert.equal((f.parent().attention || []).some(entry => entry.code === 'BODY_TOO_LARGE'), false, 'not an ask to shorten the page');
+  assert.deepEqual(cloudPass(f).holds, []);
+  assert.notEqual(f.page(), page);
+  assert.match(f.page(), /Renamed/);
+});
+
+const nearLimit = f => (f.parent().attention || []).filter(entry => entry.code === 'BODY_NEAR_LIMIT').map(entry => entry.state);
+
+test('A10: a local pass on a bot page keeps the sweep\'s BODY_NEAR_LIMIT open while a full pass would still be near the limit', () => {
+  const f = pageFixture(state, { count: 30, groups: SIZE_GROUPS, hand: '# Programme\n\n' + 'Notes. '.repeat(7900) });
+  assert.deepEqual(cloudPass(f).holds, []);
+  assert.ok(f.parent().page_archive.every(entry => entry.login === BOT));
+  assert.deepEqual(nearLimit(f), ['new'], 'the sweep raises it');
+  const length = f.page().length;
+  assert.ok(length >= 55000 && length < 60000, `the page sits between the safe and the hard limit (${length})`);
+  assert.deepEqual(localPass(f).holds, []);
+  assert.equal(f.page().length, length);
+  assert.deepEqual(nearLimit(f), ['new'], 'a local pass drawing the same near-limit page leaves the finding open');
+  assert.deepEqual(cloudPass(f).holds, []);
+  assert.deepEqual(nearLimit(f), ['new']);
+});
+
+test('A10: rows waiting for the sweep that take the local page past the safe limit raise no BODY_NEAR_LIMIT when a full pass fits', () => {
+  const f = pageFixture(state, { count: 84, groups: SIZE_GROUPS, hand: '# Programme\n\n' + 'Notes. '.repeat(5700) });
+  assert.deepEqual(cloudPass(f).holds, []);
+  assert.ok(f.page().length < 55000);
+  // Eight archived rows change, so they wait on the page for the sweep to archive them again.
+  f.store.mutate('parent', 12, { writer: f.writer, change: doc => { for (const outcome of doc.outcomes.slice(0, 8)) outcome.name = `Renamed ${outcome.issue} ${'y'.repeat(150)}`; return doc; } });
+  assert.deepEqual(localPass(f).holds, []);
+  assert.ok(f.page().length >= 55000 && f.page().length < 60000, `the waiting rows take the page past the safe limit (${f.page().length})`);
+  assert.deepEqual(nearLimit(f), [], 'the sweep restores the headroom, so there is nothing for the controller to reduce');
+  assert.deepEqual(cloudPass(f).holds, []);
+  assert.ok(f.page().length < 55000);
+  assert.deepEqual(nearLimit(f), []);
+});
+
+test('A11: once the only bot archive comment is deleted, the registry still keeps the next local pass from posting', () => {
+  const f = botPage();
+  const [entry] = f.parent().page_archive;
+  f.github.comments.delete(entry.comment_id);
+  assert.deepEqual(archiveComments(f), [], 'no bot comment is left on the page');
+  const posts = f.posts().length, edits = f.edits().length;
+  localPass(f);
+  assert.equal(f.posts().length, posts, 'the local pass posts no copy under the owner');
+  assert.equal(f.edits().length, edits);
+  assert.deepEqual(f.parent().page_archive.map(part => [part.key, part.comment_id, part.login]), [['graph-retired-1', null, null]], 'the missing part is detached');
+  assert.deepEqual(cloudPass(f).holds, []);
+  assert.equal(f.posts().length, posts + 1, 'the sweep reposts the part once');
+  assert.deepEqual(archiveComments(f).map(comment => comment.login), [BOT]);
 });
 
 test('a marked Archive area is inert on issue-scoped redraws, and ambiguous Markdown never moves on any redraw', () => {
@@ -550,20 +780,21 @@ for (const [group, row] of [['OPTIONAL', 'OPTIONAL · QUEUED'], ['LATER', 'LATER
   assert.deepEqual(state.validateParent(f.parent()), []);
 });
 
-for (const several of [false, true]) test(`N1: six alternating logins retain verified read-only parts, several=${several}`, () => {
+for (const several of [false, true]) test(`N1: six alternating local and cloud passes retain verified bot parts, several=${several}`, () => {
   const padding = 'Notes. '.repeat(several ? 6560 : 5700);
   const f = pageFixture(state, { count: 84, groups: SIZE_GROUPS, hand: '# Programme\n\n' + padding });
-  assert.deepEqual(f.make().run({ apply: true }).holds, []);
+  assert.deepEqual(cloudPass(f).holds, []);
   const initial = f.parent().page_archive;
   assert.equal(initial.filter(entry => entry.kind === 'graph').length, several ? 2 : 1);
+  assert.ok(initial.every(entry => entry.login === BOT));
   assert.ok(f.posts().length <= 5);
   const count = f.github.comments.size, posts = f.posts().length, edits = f.edits().length;
   for (let pass = 0; pass < 6; pass++) {
-    f.github.login = pass % 2 ? 'owner' : 'second-login';
+    const cloud = pass % 2 === 1;
     const start = f.github.calls.length;
-    const plan = f.make().run();
+    const plan = cloud ? cloudPass(f, {}) : localPass(f, {});
     assert.equal(plan.effects.some(effect => effect.kind === 'replace_block' && effect.target.issue === 12), false);
-    assert.deepEqual(f.make().run({ apply: true }).holds, []);
+    assert.deepEqual((cloud ? cloudPass(f) : localPass(f)).holds, []);
     assert.equal(f.github.comments.size, count);
     assert.equal(f.posts().length, posts);
     assert.equal(f.edits().length, edits);
@@ -573,16 +804,20 @@ for (const several of [false, true]) test(`N1: six alternating logins retain ver
     assert.ok(f.parent().page_archive.every(entry => (entry.untrusted_ids || []).length <= 32));
     assert.equal(f.github.calls.slice(start).filter(call => call.method === 'POST' && /issues\/12\/comments$/.test(call.path)).length, 0);
   }
-  // A genuine graph change under the other login posts fresh content without editing
-  // any recorded owner's comment. Every pass stays <=5.
-  f.github.login = 'second-login';
+  // A genuine graph change (the page shrinks, so fewer rows need archiving) under a local login
+  // posts and edits nothing: the verified bot parts stay linked. The next cloud pass edits them in place.
   f.github.issues.get(12).body = f.page().replace(padding, 'Short notes.');
-  const before = f.posts().length;
-  assert.deepEqual(f.make().run({ apply: true }).holds, []);
-  assert.ok(f.posts().length > before && f.posts().length - before <= 5);
+  assert.deepEqual(localPass(f).holds, []);
+  assert.equal(f.posts().length, posts);
   assert.equal(f.edits().length, edits);
+  assert.deepEqual(f.parent().page_archive, initial);
+  assert.ok(initial.every(entry => f.page().includes(`#issuecomment-${entry.comment_id}`)));
   assert.equal(f.parent().attention.some(entry => entry.code === 'ARCHIVE_COMMENT_UNTRUSTED'), false, 'a legitimate content change is not a trust failure');
-  for (const entry of initial) assert.equal(f.github.comments.get(entry.comment_id).login, 'owner');
+  assert.deepEqual(cloudPass(f).holds, []);
+  assert.equal(f.posts().length, posts, 'the bot edits its own parts, never posts a copy');
+  assert.ok(f.edits().length > edits && f.edits().length - edits <= initial.length);
+  assert.ok(f.parent().page_archive.every(entry => entry.login === BOT && initial.some(old => old.comment_id === entry.comment_id)));
+  assert.equal(f.parent().attention.some(entry => entry.code === 'ARCHIVE_COMMENT_UNTRUSTED'), false);
 });
 
 

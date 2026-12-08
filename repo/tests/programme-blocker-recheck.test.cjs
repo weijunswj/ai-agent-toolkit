@@ -77,6 +77,13 @@ test('red-first: a #1546-shaped task blocked on `task #1592: ...` raises UNBLOCK
   assert.deepEqual(f.open('UNBLOCKED'), []);
 });
 
+// #1467 R2 (row 49): a task that waited only on its own pull request never left its lane, so UNBLOCKED's
+// step says it resumes in its own lane, and the next free lane only otherwise. Red on main: the next free
+// lane for every task.
+test('red-first (#1467 R2, row 49): UNBLOCKED resumes a task in its own lane when its wait was its own pull request', () => {
+  assert.equal(state.FINDING_CODES.UNBLOCKED.next_action, 'Controller: every blocker this task lists is met now (it reads NOW · LANE HELD, Ready): remove them with update --patch and resume the task in its own lane when it waited only on its own pull request, else in the next free lane');
+});
+
 test('`pr #n:` is met when the PR merges', () => {
   const f = fixture(['pr #1600: the governance setup step lands']);
   f.github.addPr(1600, { head: 'b'.repeat(40), body: 'Refs #9' });
@@ -212,7 +219,7 @@ test('status --turn-end rechecks each blocked task live, `toolkit` against the i
   assert.equal(below.installed, '3.213.3');
   out = ''; cli.main(['status', '--turn-end'], deps('3.213.4'));
   assert.match(out, /^Turn-end check of #1 \(state revision \d+\); installed Toolkit: 3\.213\.4\.$/m);
-  assert.match(out, /^#2 NOW · BLOCKED: UNBLOCKED: remove its blockers and resume it in the next free lane\n- met: toolkit 3\.213\.4: the account copy ships the fix\n- met: task #1592: setup lands$/m);
+  assert.match(out, /^#2 NOW · BLOCKED: UNBLOCKED: remove its blockers and resume it in its own lane when it waited only on its own pull request, else in the next free lane\n- met: toolkit 3\.213\.4: the account copy ships the fix\n- met: task #1592: setup lands$/m);
   assert.match(out, /^Open findings to answer: BLOCKED_RECHECK #2$/m, 'the sweep, with no version file here, asked for a hand recheck');
   assert.equal(writes(), before, 'read-only');
   assert.deepEqual(fs.readdirSync(dir), []);

@@ -187,7 +187,7 @@ function formatTurnEnd(result) {
   const lines = [`Turn-end check of #${result.parent} (state revision ${result.revision}); installed Toolkit: ${result.installed || 'unknown'}.`];
   if (!result.blocked.length) lines.push('No started task lists a blocker.');
   for (const task of result.blocked) {
-    const verdict = task.unblocked ? 'UNBLOCKED: remove its blockers and resume it in the next free lane' : task.dead ? 'a pull request it waits on was closed unmerged: rewrite that blocker'
+    const verdict = task.unblocked ? 'UNBLOCKED: remove its blockers and resume it in its own lane when it waited only on its own pull request, else in the next free lane' : task.dead ? 'a pull request it waits on was closed unmerged: rewrite that blocker'
       : task.unreadable ? 'recheck its free-text blocker by hand' : 'still blocked';
     lines.push('', `#${task.issue} ${task.status}: ${verdict}`);
     for (const entry of task.entries) lines.push(`- ${entry.result}: ${entry.text}`);

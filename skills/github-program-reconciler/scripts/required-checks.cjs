@@ -1,8 +1,9 @@
 'use strict';
 
 // The one strict reader of "are the required checks green at this head", shared by every Toolkit merge
-// path: the programme (READY_TO_CLOSE, boarding and main's CI), the merge-train finder and `land`, and
-// the refresh landing. Pure: the callers read GitHub and pass the check contexts in.
+// path: the programme (READY_TO_CLOSE, boarding and main's CI), the merge-train finder and `land`, the
+// refresh landing and the merge card check. Pure: it starts no process and reads nothing itself; the
+// callers read GitHub and pass the check contexts in (readRest reads through the caller's own REST GET).
 //
 // The failure it prevents: a merge path reading GREEN while a required check is red or still running,
 // because a second run, a second workflow, another app or a commit status reports the same name and the
@@ -35,9 +36,11 @@
 // its workflow skipped): it fails a required check all the same, but is not a failing job to name.
 //
 // Which workflow file and event made an Actions run comes from the workflow runs at the head (REST
-// `actions/runs`, GraphQL `checkSuite.workflowRun`). An App installation token reads them only with the
-// Actions (read) permission on a private repository; a refused read is never read as passed or as done:
-// the callers stop with RUNS_REFUSED, which names the permission.
+// `actions/runs`, GraphQL `checkSuite.workflowRun`). A token reads them only with the Actions (read)
+// permission on a private repository; a refused read is never read as passed or as done: the callers
+// stop with RUNS_REFUSED (code RUNS_REFUSED_CODE), which names the permission. GitHub answers a spent
+// rate limit with 403 too, so a 403 or 404 counts as that refusal only when it is not a rate limit
+// (runsReadFailure); a rate-limited read stops as the failed read it is, never naming the permission.
 //
 // evaluate() turns those into one state: RED (a failed check), PENDING (a pending or missing check),
 // UNKNOWN (an unknown check; or the read is not at the exact head, is cut short, or lists no required
@@ -51,7 +54,28 @@ const STATUS_FAILED = new Set(['FAILURE', 'ERROR']);
 const STATUS_PENDING = new Set(['PENDING', 'EXPECTED']);
 
 const RUNS_PERMISSION = 'Actions (read)';
+const RUNS_REFUSED_CODE = 'CHECKS_NEED_ACTIONS_READ';
 const RUNS_REFUSED = `GitHub refused the workflow runs at the head, which say which workflow made each check run; the token needs the ${RUNS_PERMISSION} permission. No check reads as passed or done without them.`;
+const RATE_LIMIT = /rate limit/i;
+
+// How a failed REST read of the workflow runs reads, from the answer GitHub gave ({ status, message,
+// headers }; `gh` gives the status and message on stderr, without headers): 'rate-limited' for a 429, or
+// a 403 whose message names a rate limit (primary or secondary) or whose headers show the limit spent
+// (x-ratelimit-remaining 0) or ask to retry later (retry-after); 'refused' for any other 403 or 404 (the
+// token may not read the runs); else 'failed'.
+function runsReadFailure(answer) {
+  const status = Number(answer?.status);
+  const headers = answer?.headers || {};
+  if (status === 429 || (status === 403 && (RATE_LIMIT.test(String(answer?.message || '')) || String(headers['x-ratelimit-remaining'] ?? '') === '0' || headers['retry-after'] !== undefined))) return 'rate-limited';
+  return status === 403 || status === 404 ? 'refused' : 'failed';
+}
+
+// The error a failed workflow-runs read stops with: the permission stop (RUNS_REFUSED) when the answer
+// kept on `error.answer` is a refusal, else the error itself.
+function runsReadError(error) {
+  if (runsReadFailure(error?.answer) !== 'refused') return error;
+  return Object.assign(new Error(RUNS_REFUSED), { code: RUNS_REFUSED_CODE });
+}
 
 // Whether a GraphQL answer's errors refuse a check run's workflow run (`checkSuite.workflowRun`).
 function runsRefused(errors) {
@@ -95,6 +119,33 @@ function fromRest({ checkRuns = [], workflowRuns = [], statuses = [] } = {}) {
     }),
     ...statuses.map(status => ({ kind: 'StatusContext', name: status?.context || '', state: upper(status?.state), required: false })),
   ];
+}
+
+// One commit's contexts read through the caller's REST GET, `get(endpoint)` (parsed JSON; it throws when
+// GitHub cannot be read, keeping GitHub's answer on `error.answer`): up to ten pages of 100 of its check
+// runs and of the workflow runs at it, and its combined status. { contexts, complete }: `complete` is
+// false when a list runs past ten pages or its total cannot be read. A refused workflow-runs read throws
+// the permission stop (runsReadError); any other failure throws as `get` threw.
+function readRest(get, repository, sha) {
+  const pages = (endpoint, key) => {
+    const items = [];
+    let total = null;
+    for (let page = 1; page <= 10; page += 1) {
+      const read = get(`${endpoint}${endpoint.includes('?') ? '&' : '?'}per_page=100&page=${page}`) || {};
+      const list = Array.isArray(read[key]) ? read[key] : [];
+      items.push(...list);
+      total = Number(read.total_count);
+      if (list.length < 100 || items.length >= total) break;
+    }
+    return { items, complete: Number.isSafeInteger(total) && items.length === total };
+  };
+  const checks = pages(`repos/${repository}/commits/${sha}/check-runs`, 'check_runs');
+  let runs;
+  try { runs = pages(`repos/${repository}/actions/runs?head_sha=${sha}`, 'workflow_runs'); } catch (error) { throw runsReadError(error); }
+  const status = get(`repos/${repository}/commits/${sha}/status`) || {};
+  const statuses = Array.isArray(status.statuses) ? status.statuses : [];
+  return { contexts: fromRest({ checkRuns: checks.items, workflowRuns: runs.items, statuses }),
+    complete: checks.complete && runs.complete && Number(status.total_count || 0) === statuses.length };
 }
 
 function runResult(run) {
@@ -178,4 +229,5 @@ function evaluate({ head, rollupOid, contexts = [], complete = true, required = 
   return { state, required_total: names.length, required_passed: named('passed').length, at_head: head, missing, failing, pending, unknown, reason: null };
 }
 
-module.exports = Object.freeze({ ACTIONS_APP, ROLLUP_CHECK_RUN, RUNS_PERMISSION, RUNS_REFUSED, checkResult, checkResults, contextName, evaluate, fromRest, fromRollup, runsRefused });
+module.exports = Object.freeze({ ACTIONS_APP, ROLLUP_CHECK_RUN, RUNS_PERMISSION, RUNS_REFUSED, RUNS_REFUSED_CODE, checkResult, checkResults, contextName, evaluate, fromRest, fromRollup, readRest,
+  runsReadError, runsReadFailure, runsRefused });

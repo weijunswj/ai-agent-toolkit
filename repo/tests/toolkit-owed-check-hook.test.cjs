@@ -580,7 +580,7 @@ test('O-24 gate records that cannot be read are one note, and never an owed entr
   fs.writeFileSync(folder, 'not a folder');
   const first = fx.run();
   assert.equal(first.outcome, 'NOTE');
-  assert.match(first.output.systemMessage, /the gate sessions recorded on this computer could not be read, so gate launches and closes were not checked/);
+  assert.match(first.output.systemMessage, /the gate sessions recorded on this computer could not be read, so gate launches, closes and assignments with no launch recorded were not checked/);
   assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null });
   // One broken file among good ones is left out alone.
   const broken = fixture(t).launch(1).launch(2).record(1, 'g1-9-a1').record(2, 'g1-9-a2').writeTranscript().net([]).desktop();
@@ -2658,4 +2658,104 @@ test('the start scan reads a background that opens with a pasted context tag as 
     const want = sessionGate(background);
     assert.deepEqual(hook.scanTranscript(file, SESSION, NOW).launches.map(launch => launch.gate), want ? [want] : [], name);
   }
+});
+
+// ---- #1467 R2: records, waiting starts and wording ----------------------------------------------------
+
+// What `programme.cjs assign` and `reopen` now leave on this computer (#1467 R2, rows 4 and 15): the
+// assignment's gate record with no host, at the time of the assignment.
+const assigned = (fx, assignment, minutesAgo, { issue = 9 } = {}) => {
+  assert.equal(cache.writeGateSession(fx.repository, { issue, assignment, host: null }, { home: fx.home, now: () => iso(NOW - minutesAgo * 60000) }), true);
+  return fx;
+};
+const UNLAUNCHED = /Gate assignments with no launch recorded \(1\):\n- #9 assignment g1-9-a1: assigned 31 min ago, no launch recorded here: start, record or close it\n/;
+
+// Red on main: assign kept no record here, so a planned launch the controller never tried was listed
+// nowhere (row 15's "planned launches it never tried").
+test('red-first (#1467 R2, row 15): an assignment with no host 30 minutes on and no launch here is listed once as having no launch recorded', t => {
+  const fx = assigned(fixture(t).controller().writeTranscript().desktop().net([]), 'g1-9-a1', 31);
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
+  assert.match(first.output.reason, UNLAUNCHED);
+  assert.match(first.output.reason, /Start each gate now in its lane with its brief, or stop a live one: node "[^"]*programme\.cjs" interrupt --issue <n> --reason <why>\. If its session already runs \(an earlier chat may have launched it\), record it: node "[^"]*programme\.cjs" gate-session --issue <n> --assignment <id> --host <host> \[--host-session <id>\]\. If the assignment already ended \(accepted, replaced or interrupted from another computer\), close it here: node "[^"]*programme\.cjs" gate-session --issue <n> --assignment <id> --closed\./);
+  assert.doesNotMatch(first.output.reason, /never launched/, 'G2 PR 1877 L1: after a takeover an earlier chat may have launched it unrecorded');
+  assert.equal(fx.run().outcome, 'SHOWN', 'it stops the turn once');
+  // Under 30 minutes: not yet.
+  assert.deepEqual(assigned(fixture(t).controller().writeTranscript().desktop().net([]), 'g1-9-a1', 29).run(), { outcome: 'NOTHING_OWED', output: null });
+  // Launched from this chat (its brief names the assignment): its launch record is owed instead.
+  const here = assigned(fixture(t).controller().launch(1, { brief: 'Assignment: g1-9-a1' }).writeTranscript().desktop().net([]), 'g1-9-a1', 31).run();
+  assert.match(here.output.reason, new RegExp(`Gate launches with no gate-session record \\(1\\):\\n- G1 "Gate 1": session_id ${CHILD(1)}\\n`));
+  assert.doesNotMatch(here.output.reason, /no launch recorded/);
+  // Waiting for the owner's next message: it starts then, so it is not owed as having no launch.
+  const waits = refuseStart(fixture(t).controller(), 'G1 a1', { prompt: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-9-a1\nBuild it.' });
+  assert.deepEqual(assigned(waits.writeTranscript().desktop().net([]), 'g1-9-a1', 31).run(), nextLine('Starts on your next message: G1 a1'));
+});
+
+test('#1467 R2 guard: a launched, recorded, closed or older record is never listed as having no launch recorded', t => {
+  const at = { now: () => iso(NOW - 31 * 60000) };
+  const rows = [
+    // assign, launch, gate-session --host: the record has its host and session (red on main: passes already).
+    ['launched and recorded', fx => fx.launch(1, { brief: 'Assignment: g1-9-a1' }), { issue: 9, assignment: 'g1-9-a1', host: 'claude-code', session: CHILD(1) }],
+    ['recorded with a host that gives no session id', fx => fx, { issue: 9, assignment: 'g1-9-a1', host: 'codex' }],
+    ['interrupted before its launch, or closed here by gate-session --closed (G2 PR 1877 L1)', fx => fx, { issue: 9, assignment: 'g1-9-a1', host: null, closed: true }],
+    ['a record an older Toolkit wrote (no host field)', fx => fx, { issue: 9, assignment: 'g1-9-a1' }],
+  ];
+  for (const [name, build, record] of rows) {
+    const fx = build(fixture(t).controller()).writeTranscript().desktop().net([]);
+    assert.equal(cache.writeGateSession(fx.repository, record, { home: fx.home, ...at }), true, name);
+    // A launch in this chat adds a lane-hop note (no lanes in this cache), never a stop.
+    const result = fx.run();
+    assert.notEqual(result.outcome, 'BLOCK', `${name}: ${JSON.stringify(result)}`);
+    assert.doesNotMatch(said(result), /no launch recorded|gate-session record/, name);
+  }
+});
+
+// Row 39 (PR 1815 G2 L2): a turn end right after a Stop-hook block returned before anything was read, so a
+// stopped turn told the owner nothing about the starts waiting for their next message. Red on main: null.
+test('red-first (#1467 R2, row 39): a turn end right after a stop shows the owner only the waiting-starts line', t => {
+  const due = [{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }];
+  const fx = refuseStart(fixture(t).controller(), 'A').writeTranscript().desktop().net(due);
+  assert.deepEqual(fx.run({ stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: { systemMessage: `Starts on your next message: A` } });
+  // Nothing waiting, a chat the owner did not start, and a gate session: silent, as before.
+  assert.deepEqual(fixture(t).controller().writeTranscript().desktop().net(due).run({ stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: null });
+  const side = refuseStart(fixture(t).controller(), 'A').writeTranscript().desktop({ spawnedFrom: { sessionId: CHILD(99) } }).net(due);
+  assert.deepEqual(side.run({ stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: null });
+  const gate = refuseStart(fixture(t).brief('Gate: G2\nRoute: owner-claude BUILDER opus-5.5/high\nReview it.').controller(), 'A').writeTranscript().desktop().net(due);
+  assert.deepEqual(gate.run({ stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: null });
+  // A start the app shows began after the refusal clears it here too.
+  const begun = refuseStart(fixture(t).controller(), 'B', { hoursAgo: 2 }).writeTranscript()
+    .desktop({}, [{ isArchived: false, createdAt: NOW - HOUR, spawnedFrom: { sessionId: SELF, title: 'B' }, title: 'B' }]).net(due);
+  assert.deepEqual(begun.run({ stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: null });
+});
+
+// Row 49 (PR 1823 G2 round 2 L6): a task whose wait was its own pull request never left its lane, so the
+// step says it continues in its own lane; "the next free lane" is only for a task freed by another task.
+// Red on main: every freed task was named for the next free lane.
+test('red-first (#1467 R2, row 49): a task freed by its own pull request merging continues in its own lane', t => {
+  const freed = waits => {
+    const fx = fixture(t).controller().writeTranscript().desktop();
+    fx.waits = waits;
+    fx.github.addIssue(30, { state: 'closed' });
+    fx.github.addPr(31, { head: 'b'.repeat(40), state: 'MERGED', merged: true });
+    fx.github.addPr(32, { head: 'c'.repeat(40), state: 'MERGED', merged: true });
+    fx.net([]);
+    return fx.run().output.reason;
+  };
+  const own = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }] }]);
+  assert.match(own, /\(read live from GitHub\) \(1\):\n- #12: PR #31 merged \(its own pull request: it continues in its own lane\)\n/);
+  assert.match(own, /Each waited only on its own pull request, so it never left its lane: it continues in its own lane\. Remove its met blockers \(node "[^"]*programme\.cjs" update --issue <n> --patch <file>\), then resume its gate there\./);
+  assert.doesNotMatch(own, /next free lane/);
+  const both = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }] }, { issue: 13, on: [{ kind: 'task', number: 30 }] }]);
+  assert.match(both, /\(2\):\n- #12: PR #31 merged \(its own pull request: it continues in its own lane\)\n- #13: #30 closed\n/);
+  assert.match(both, /Name each other one first for the next free lane, ahead of the pick order/);
+  assert.match(both, /The one marked as its own pull request waited only on that, so it never left its lane: it continues in its own lane once its met blockers are removed\./);
+  // G2 PR 1877 L2: two such tasks beside another are counted, never "One".
+  const two = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }] }, { issue: 14, on: [{ kind: 'pr', number: 32, own: true }] }, { issue: 13, on: [{ kind: 'task', number: 30 }] }]);
+  assert.match(two, /The 2 marked as their own pull request waited only on that, so they never left their lanes: each continues in its own lane once its met blockers are removed\./);
+  assert.doesNotMatch(two, /The one marked/);
+  // Another task's pull request, or a mix of its own and another wait: the next free lane, as before.
+  const mixed = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }, { kind: 'task', number: 30 }] }]);
+  assert.match(mixed, /- #12: PR #31 merged, #30 closed\n/);
+  assert.match(mixed, /Name each first for the next free lane, ahead of the pick order/);
+  assert.doesNotMatch(mixed, /own lane/);
 });
