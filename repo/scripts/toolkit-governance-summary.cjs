@@ -220,7 +220,7 @@ function finishRows(finish, drift, unread = 'GitHub was not read') {
     security = [securityOn.length ? `On: ${listed(securityOn)}` : '', securityHeld.length ? `Waiting for you: ${listed(securityHeld)}` : ''].filter(Boolean).join('. ');
   } else {
     if (securityDrift.length) recordOf.security = 'per the last background check';
-    security = securityDrift.length ? `Drift found (${securityDrift.length}); the agent runs toolkit governance security` : `Not checked here yet: ${unread}`;
+    security = securityDrift.length ? `Drift found (${securityDrift.length}); refresh governance shows it once it can read GitHub` : `Not checked here yet: ${unread}`;
   }
   return { protection, free, security, fix: null, recordOf };
 }
@@ -293,12 +293,15 @@ function settingsRows(reads) {
   let protectionForController = false;
   // Whether protection waits on a step of the owner's, listed above the security settings.
   let protectionForOwner = false;
-  if (!branch) rules.unread.push({ name, why: 'the programme file\'s required checks could not be read' });
+  // Why else dependency auto-merge waits on protection: GitHub Free cannot enforce it, it was not read,
+  // or it is on and only this working tree's required checks are not merged yet.
+  let protectionCause = null;
+  if (!branch) { rules.unread.push({ name, why: 'the programme file\'s required checks could not be read' }); protectionCause = 'unread'; }
   else if (branch.status === 'not-applicable') { /* not a github.com repository: nothing to show */ }
-  else if (branch.status === 'not-enforceable') rules.free.push(name);
+  else if (branch.status === 'not-enforceable') { rules.free.push(name); protectionCause = 'free'; }
   else if (branch.reason === 'binding-has-no-required-checks') {
     // As the finish says it: where GitHub cannot enforce rulesets at all, it is named with them.
-    if (rules.free.length && !rules.on.length) rules.free.push(name);
+    if (rules.free.length && !rules.on.length) { rules.free.push(name); protectionCause = 'free'; }
     else {
       // The merge settings are still read (`branchRead`, the default branch's protection read), so
       // squash or rebase merges show here before Toolkit's ruleset can be offered.
@@ -309,8 +312,8 @@ function settingsRows(reads) {
         ? `${name}: ${merge.join('; ')}. Toolkit's ruleset fixes this once the programme file lists required checks (the programme file update adds them); then refresh governance offers it`
         : `${name}: the programme file lists no required checks yet, so there is nothing for it to require`);
     }
-  } else if (branch.reason === 'identity-unreadable') rules.unread.push({ name, why: unreadWhy(branch.reason) });
-  else if (branch.status === 'conformant') rules.on.push(name);
+  } else if (branch.reason === 'identity-unreadable') { rules.unread.push({ name, why: unreadWhy(branch.reason) }); protectionCause = 'unread'; }
+  else if (branch.status === 'conformant') { rules.on.push(name); protectionCause = 'on'; }
   else {
     const unreadCheck = protection.SETTINGS_CHECKS.map(id => branch.checks[id]).find(check => check && check.status === 'unverified');
     const offer = protectionOffer(branch);
@@ -321,7 +324,7 @@ function settingsRows(reads) {
     // same one yes, each with its before and after.
     const own = !unreadCheck && Array.isArray(branch.own_rulesets) ? branch.own_rulesets : [];
     for (const entry of own) { changes.push(protection.ownRulesetWords(entry)); ownRulesets.push(entry); }
-    if (unreadCheck) rules.unread.push({ name, why: unreadWhy(unreadCheck.details[0]) });
+    if (unreadCheck) { rules.unread.push({ name, why: unreadWhy(unreadCheck.details[0]) }); protectionCause = 'unread'; }
     else if (offer.offered) {
       protectionInYes = true;
       rules.drift.push(...settingsDrift);
@@ -381,9 +384,14 @@ function settingsRows(reads) {
     // L5, then SQAG on 5 December 2026): "Waiting for you: change by hand" for both lines.
     const inYes = follows.length ? follows : result.fixes.allow_auto_merge ? [noAutoMerge] : [];
     const protectionWaits = waitsOnProtection.filter(detail => !inYes.includes(detail));
+    // Red before (G2 round 1, g2-1546-s4 L1): "Waiting for you: ... until default-branch protection is in
+    // place" on GitHub Free, with protection unread, and with protection on but the checks not merged.
     if (protectionWaits.length) {
       const then = protectionWaits.includes(noAutoMerge) ? ', then Toolkit turns on allow auto-merge' : '';
-      if (protectionForController && protectionWaits.includes(unprotected)) secure.held.push(`dependency auto-merge: ${unprotected}; it waits until your controller's workflow fix above has landed${then}`);
+      if (protectionCause === 'free') secure.free.push('dependency auto-merge, which needs default-branch protection');
+      else if (protectionCause === 'unread') secure.unread.push({ name: 'dependency auto-merge, which waits on default-branch protection', why: null });
+      else if (protectionCause === 'on') secure.held.push(`dependency auto-merge waits until the required checks in this working tree's programme file are merged${then}`);
+      else if (protectionForController && protectionWaits.includes(unprotected)) secure.held.push(`dependency auto-merge: ${unprotected}; it waits until your controller's workflow fix above has landed${then}`);
       else secure.waiting.push(`dependency auto-merge waits until default-branch protection is ${protectionForOwner ? 'set (its step is above)' : 'in place'}${then}`);
     }
     const byHand = security.byHandNotes(result).filter(note => !waitsOnProtection.includes(note));

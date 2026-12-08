@@ -139,14 +139,19 @@ function cleanStore(repository, store) {
 }
 // The parent's programme state as read: { state: 'present' | 'missing' }, or null.
 const cleanParent = parent => (parent && (parent.state === 'present' || parent.state === 'missing') ? { state: parent.state } : null);
-// { drift: [known ids], unread } from the settings findings (or a saved entry); null when there are none.
-function cleanSettings(settings) {
+// { drift: [known ids], unread, fix } from the settings findings (or a saved entry); null when there are
+// none. `fix` (kept only beside drift from a read with nothing unread) says whether the governance summary asks its
+// settings question for that read (`fix` with findings, the saved entry's own otherwise); without it the
+// session-start note promises no yes.
+function cleanSettings(settings, fix = null) {
   if (!settings) return null;
   const findings = Array.isArray(settings) ? settings : null;
   const drift = findings ? findings.filter(item => item && item.severity === 'drift' && SETTINGS[item.id]).map(item => item.id)
     : Array.isArray(settings.drift) ? settings.drift.filter(id => typeof id === 'string' && SETTINGS[id]) : null;
   if (!drift) return null;
-  return { drift: [...new Set(drift)], unread: findings ? findings.some(item => item && item.severity === 'unverified') : settings.unread === true };
+  const unread = findings ? findings.some(item => item && item.severity === 'unverified') : settings.unread === true;
+  const asked = findings ? fix : settings.fix;
+  return { drift: [...new Set(drift)], unread, ...(drift.length && !unread && typeof asked === 'boolean' ? { fix: asked } : {}) };
 }
 
 // The kept list of rows not read: [{ key, why }] with known keys, or null for none.
@@ -255,11 +260,11 @@ function cleanStart(list, slug = null) {
 }
 
 // Saves a result of the background check, unread parts included (they are read again after an hour).
-// `settings` is the governance check's settings findings. A part GitHub answered for leaves the rows
-// not read.
-function record(registryOptions, repositoryId, { app = null, store = null, storeRepository = null, settings = null, parent = null, start = null } = {}, { now = new Date() } = {}) {
+// `settings` is the governance check's settings findings, and `settingsFix` whether the governance
+// summary asks its settings question for them. A part GitHub answered for leaves the rows not read.
+function record(registryOptions, repositoryId, { app = null, store = null, storeRepository = null, settings = null, settingsFix = null, parent = null, start = null } = {}, { now = new Date() } = {}) {
   if (typeof repositoryId !== 'string' || !repositoryId) return null;
-  const saved = { app: cleanApp(app), store: cleanStore(storeRepository, store), settings: cleanSettings(settings), parent: cleanParent(parent), start_failures: cleanStart(start) };
+  const saved = { app: cleanApp(app), store: cleanStore(storeRepository, store), settings: cleanSettings(settings, settingsFix), parent: cleanParent(parent), start_failures: cleanStart(start) };
   if (!saved.app && !saved.store && !saved.settings && !saved.parent && !saved.start_failures) return null;
   const read = [...(saved.app && !unknown(saved.app) ? ['app'] : []), ...(saved.store && saved.store.state !== 'unverified' ? ['store'] : []),
     ...(saved.settings && !saved.settings.unread ? ['protection', 'security'] : [])];
@@ -293,10 +298,17 @@ function unreadOf(registryOptions, repository) {
   return null;
 }
 
+// The settings as the governance summary reads them: { findings, fix } (whether it asks its settings question).
+function summarySettings(state, registryOptions) {
+  const keepsState = Boolean(require('./toolkit-governance-state.cjs').mergedBinding(state.root, registryOptions)?.state);
+  const reads = require('./toolkit-governance-conformance.cjs').summaryReads(state, registryOptions, { keepsState });
+  return { findings: reads.findings, fix: Boolean(require('./toolkit-governance-summary.cjs').settingsRows(reads).fix) };
+}
+
 // The background check: reads the parts and the settings for the repository checked out at `root` and
-// saves them. `settings(state)` gives the settings findings (by default read from GitHub as the
-// governance check reads them).
-function check(root, { registryOptions = {}, reader, now = new Date(), settings = state => require('./toolkit-governance-conformance.cjs').settingsReads(state, registryOptions).findings } = {}) {
+// saves them. `settings(state)` gives { findings, fix } (by default read from GitHub as the governance
+// summary reads them).
+function check(root, { registryOptions = {}, reader, now = new Date(), settings = state => summarySettings(state, registryOptions) } = {}) {
   const governance = require('./toolkit-governance-state.cjs');
   const state = governance.governanceState(root, registryOptions);
   if (state.state !== 'ENABLED' || !state.repository_id || !state.repository) return null;
@@ -306,7 +318,7 @@ function check(root, { registryOptions = {}, reader, now = new Date(), settings 
   let found = null;
   try { found = settings(state); } catch { found = null; }
   const start = registryOptions.offline === true ? null : startFailures(state.repository, reader ? { reader } : {});
-  return record(registryOptions, state.repository_id, { app, store, storeRepository, settings: found, start }, { now });
+  return record(registryOptions, state.repository_id, { app, store, storeRepository, settings: found?.findings || null, settingsFix: found?.fix ?? null, start }, { now });
 }
 
 // Saves the governance bank's own reads: only the parts GitHub answered, so a bank read that could not
@@ -373,10 +385,15 @@ function sessionLines(state, registryOptions = {}, deps = {}) {
     const settings = entry && cleanSettings(entry.settings);
     if (settings && settings.drift.length) {
       // One route for every kind of drift: refresh governance asks one question for what Toolkit can fix,
-      // so the owner's yes is always that question's answer. The failure this prevents (owner decision
-      // INT-TK421-1574, SQAG, 5 December 2026): the line also offered a yes for `toolkit governance
-      // security`, the agent sent that yes to the open summary as an answer, and it was refused.
-      lines.push(`Toolkit governance: ${slug}'s settings have drifted from what governance needs: ${settings.drift.map(id => SETTINGS[id]).join('; ')}. In your first reply, tell the user once, in one line, what drifted and that refresh governance shows it, with one question for what Toolkit can fix: their yes to that question fixes it (you run refresh governance and send their yes as its answer; they run no command). Never change these settings without that yes; nothing waits on it.`);
+      // so the owner's yes is always that question's answer, and is promised only where the read saw it
+      // asked. The failures this prevents: the line also offered a yes for `toolkit governance security`,
+      // the agent sent that yes to the open summary as an answer, and it was refused (owner decision
+      // INT-TK421-1574, SQAG, 5 December 2026); then it promised a yes where the summary asked nothing,
+      // since the drift waited on the controller's fix (G2 round 1, g2-1546-s4 M1).
+      const step = settings.fix === true
+        ? 'In your first reply, tell the user once, in one line, what drifted and that refresh governance shows it, with one question for what Toolkit can fix: their yes to that question fixes it (you run refresh governance and send their yes as its answer; they run no command). Never change these settings without that yes; nothing waits on it.'
+        : 'In your first reply, tell the user once, in one line, what drifted and that refresh governance shows who it waits on, and ask them nothing about it: refresh governance asks its own question only when Toolkit can fix it now. Never change these settings yourself.';
+      lines.push(`Toolkit governance: ${slug}'s settings have drifted from what governance needs: ${settings.drift.map(id => SETTINGS[id]).join('; ')}. ${step}`);
     }
     // Toolkit workflows GitHub refused at start: the agent's to fix at the root.
     const refused = entry && cleanStart(entry.start_failures);

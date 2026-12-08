@@ -262,15 +262,17 @@ test('P-8 the background check reads only the App names, the store and the workf
     return { ok: false, reason: 'repository-not-visible' };
   };
   const settingsRead = [];
-  parts.check(repo, { registryOptions, reader, now: new Date(NOW), settings: state => { settingsRead.push(state.repository); return []; } });
+  parts.check(repo, { registryOptions, reader, now: new Date(NOW), settings: state => { settingsRead.push(state.repository); return { findings: [{ id: 'SECURITY_AUTO_MERGE', severity: 'drift' }], fix: true }; } });
   assert.deepEqual(asked, ['repos/toolkit-test-fixture/parts/actions/variables?per_page=100', 'repos/toolkit-test-fixture/parts/actions/secrets?per_page=100', 'repos/toolkit-test-fixture/store', 'repos/toolkit-test-fixture/parts/actions/workflows?per_page=100']);
   assert.deepEqual(settingsRead, ['toolkit-test-fixture/parts'], 'the settings are read once, for this repository');
   const state = require('../scripts/toolkit-governance-state.cjs').governanceState(repo, registryOptions);
   assert.equal(state.programme_records_bind, true);
   const lines = parts.sessionLines(state, registryOptions, { now: () => new Date(NOW).toISOString() });
-  assert.equal(lines.length, 2);
+  assert.equal(lines.length, 3);
   assert.match(lines[0], /Governance App is not set up on toolkit-test-fixture\/parts/);
   assert.match(lines[1], /evidence store toolkit-test-fixture\/store named in the programme file cannot be found/);
+  // The read says whether refresh governance asks its settings question, so the line keeps that promise.
+  assert.match(lines[2], /Dependabot auto-merge is not fully set up\. [^]*their yes to that question fixes it/);
   // Governance off: nothing is read.
   // By default the settings are the governance check's own reads (here offline, so nothing reaches
   // GitHub and every setting is unread).
@@ -292,16 +294,26 @@ test('P-11 settings drift from the daily read gives one line with what drifted a
     finding('PROTECTION_PRODUCER'), finding('RULESET_BYPASS_ALLOWED', 'info'), finding('SECURITY_CODE_SCANNING_UNVERIFIED', 'unverified')] });
   const lines = fx.lines();
   assert.equal(lines.length, 1);
-  assert.equal(lines[0], "Toolkit governance: acme/app's settings have drifted from what governance needs: no ruleset blocks force pushes; merge methods other than merge commits are allowed; Dependabot alerts are off. In your first reply, tell the user once, in one line, what drifted and that refresh governance shows it, with one question for what Toolkit can fix: their yes to that question fixes it (you run refresh governance and send their yes as its answer; they run no command). Never change these settings without that yes; nothing waits on it.");
+  // A read with a part unread cannot say whether refresh governance asks its settings question, so the
+  // line promises no yes (G2 round 1, g2-1546-s4 M1).
+  const askNothing = "In your first reply, tell the user once, in one line, what drifted and that refresh governance shows who it waits on, and ask them nothing about it: refresh governance asks its own question only when Toolkit can fix it now. Never change these settings yourself.";
+  assert.equal(lines[0], `Toolkit governance: acme/app's settings have drifted from what governance needs: no ruleset blocks force pushes; merge methods other than merge commits are allowed; Dependabot alerts are off. ${askNothing}`);
   // One route for every kind of drift, so the owner's yes always reaches the summary's question (owner
   // decision INT-TK421-1574: the line also named `toolkit governance security`, so SQAG's agent asked a
   // yes for that command and sent it to the summary as an answer, which refused it).
   assert.doesNotMatch(lines[0], /governance security/);
   // Only the saved ids, nothing else from the findings.
-  const entry = JSON.parse(fs.readFileSync(path.join(fx.registryOptions.stateDirectory, parts.BASENAME), 'utf8')).repositories['repo-id-1'];
-  assert.deepEqual(entry.settings, { drift: ['RULESET_NO_FORCE_PUSH_MISSING', 'PROTECTION_MERGE_METHODS', 'SECURITY_DEPENDABOT_ALERTS'], unread: true });
+  const entry = () => JSON.parse(fs.readFileSync(path.join(fx.registryOptions.stateDirectory, parts.BASENAME), 'utf8')).repositories['repo-id-1'];
+  assert.deepEqual(entry().settings, { drift: ['RULESET_NO_FORCE_PUSH_MISSING', 'PROTECTION_MERGE_METHODS', 'SECURITY_DEPENDABOT_ALERTS'], unread: true });
+  // A full read whose summary asks the settings question promises the owner's yes to it; one that asks
+  // nothing (held for the controller's fix, or a step of the owner's) promises none.
+  fx.save({ settings: [finding('RULESET_NO_FORCE_PUSH_MISSING')], settingsFix: true });
+  assert.deepEqual(entry().settings, { drift: ['RULESET_NO_FORCE_PUSH_MISSING'], unread: false, fix: true });
+  assert.equal(fx.lines()[0], "Toolkit governance: acme/app's settings have drifted from what governance needs: no ruleset blocks force pushes. In your first reply, tell the user once, in one line, what drifted and that refresh governance shows it, with one question for what Toolkit can fix: their yes to that question fixes it (you run refresh governance and send their yes as its answer; they run no command). Never change these settings without that yes; nothing waits on it.");
+  fx.save({ settings: [finding('SECURITY_AUTO_MERGE')], settingsFix: false });
+  assert.equal(fx.lines()[0], `Toolkit governance: acme/app's settings have drifted from what governance needs: Dependabot auto-merge is not fully set up. ${askNothing}`);
   // One kind of step only.
-  fx.save({ settings: [finding('PROTECTION_CHECKS_MISMATCH')] });
+  fx.save({ settings: [finding('PROTECTION_CHECKS_MISMATCH')], settingsFix: true });
   // Never a command for the owner's own terminal (SQAG, 28 Nov): refresh governance asks, the agent runs it.
   assert.match(fx.lines()[0], /: the required checks differ from the programme file\. [^]*that refresh governance shows it, with one question [^]*\. Never change/);
   assert.doesNotMatch(fx.lines()[0], /migrate|own terminal/);
