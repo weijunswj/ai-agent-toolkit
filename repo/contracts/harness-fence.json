@@ -106,7 +106,6 @@
     { "path": "repo/scripts/toolkit-session-shell-check.cjs", "count": 1, "reason": "Reads Claude Code's session id to tell an agent shell from the owner's own.", "owner": "#1678 host interface" },
     { "path": "repo/scripts/toolkit-shell-call.cjs", "count": 13, "reason": "Reads each harness's shell tool call shape.", "owner": "#1474 S1 and #1254 (shell names per host adapter)" },
     { "path": "repo/scripts/toolkit-staging-generations.cjs", "count": 2, "reason": "Names each harness's plugin folder when it stages a release.", "owner": "#1678 release (plugin folders from the host adapters)" },
-    { "path": "repo/scripts/toolkit-tasks.cjs", "count": 3, "reason": "The tasks list names each harness id where a task runs.", "owner": "#1678 host interface (host ids from the adapters)" },
     { "path": "repo/scripts/toolkit-update-notice.cjs", "count": 9, "reason": "The update notice compares each harness's plugin hooks file.", "owner": "#1678 bridge (hooks paths from the host adapters)" },
     { "path": "repo/scripts/toolkit-usage-report.cjs", "count": 27, "reason": "The usage report reads Claude Code and Codex transcripts by their own formats.", "owner": "#1678 host interface (one transcript reader per host)" },
     { "path": "repo/scripts/toolkit-version-at-merge.cjs", "count": 1, "reason": "Names the Claude Projects folder whose version line a merge bumps.", "owner": "#1678 release (paths from the Claude Projects adapter)" },
