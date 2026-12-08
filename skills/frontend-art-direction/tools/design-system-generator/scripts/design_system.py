@@ -88,17 +88,30 @@ _STAFF_AND_WORKPLACE_MARKERS = (
     "developer", "developers", "devops", "ops", "cloud", "server", "network",
 )
 # Words that make a console a game console ("game console app"); "Black Ops" and "Spec Ops" are game titles.
-# "switch" is left out: it also names a network switch.
+# "switch" is left out: it also names a network switch; "genesis", "vita" and "nes" too, as they also
+# start company and product names ("Genesis billing console app").
 _GAMING_WORDS = (
     "game", "games", "gaming", "gamer", "gamers", "retro", "handheld", "xbox", "playstation",
     "ps4", "ps5", "nintendo", "esports", "arcade", "wii", "gamecube", "gameboy", "videogame",
-    "videogames", "sega", "atari", "steam deck", "play station",
+    "videogames", "sega", "atari", "steam deck", "play station", "ps vita", "n64",
+    "snes", "dreamcast", "ouya", "neo geo",
     "black ops", "spec ops", "black-ops", "spec-ops", "blackops", "specops",
 )
 # "retro" or "arcade" describing the look is a design word, not a game ("console app with a retro look").
+# "PSP" and "3DS" also name a payment service provider and 3-D Secure: gaming only right before console.
+_GAMING_BEFORE_CONSOLE = re.compile(r"\b(?:psp|3ds)(?: xl)?[ -]console\b")
 _GAMING_LOOK = re.compile(r"\b(?:retro|arcade)[ -](?:look|style|styled|theme|themed|feel|aesthetic|vibe)s?\b")
-# Staff words, and "department", after a name-cased tool word say it is a department ("the Operations team").
-_DEPARTMENT_FOLLOWERS = _STAFF_AND_WORKPLACE_MARKERS + ("department", "departments")
+# Staff and department words after a name-cased tool word say it is a department ("the Operations team",
+# "the Dispatch office").
+_DEPARTMENT_FOLLOWERS = _STAFF_AND_WORKPLACE_MARKERS + (
+    "department", "departments", "division", "divisions", "office", "offices", "unit", "units",
+    "crew", "crews", "desk",
+)
+# Publication words after a name-cased tool word say it is a name ("the Dispatch newspaper", "Dispatch readers").
+_PUBLICATION_WORDS = (
+    "newspaper", "newspapers", "paper", "magazine", "gazette", "journal", "times", "herald", "tribune",
+    "post", "press", "daily", "weekly", "chronicle", "digest", "news", "readers", "subscribers",
+)
 # Records a tool keeps: after a site word they say the site is what the tool manages ("admin panel blog posts").
 _RECORD_NOUNS = (
     "posts", "comments", "drafts", "entries", "submissions", "subscribers", "members", "users",
@@ -165,9 +178,15 @@ def _singular(word):
 def _main_phrase_words(query):
     """The query's words before the first comma, "for", "about" and similar, without trailing design
     words: "ERP for a shoe shop" -> ["erp"], "admin dashboard UI" -> ["admin", "dashboard"]."""
-    words = _words((query or "").split(",", 1)[0])
+    words, joined = [], set()
+    for chunk in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", (query or "").split(",", 1)[0].lower()):
+        parts = chunk.split("-")
+        if len(parts) > 1:
+            joined.update(range(len(words), len(words) + len(parts)))
+        words.extend(parts)
+    # A first word, or one inside a hyphenated word, never ends the phrase ("an in-house admin dashboard").
     for index, word in enumerate(words):
-        if word in _MAIN_PHRASE_ENDS:
+        if index > 0 and index not in joined and word in _MAIN_PHRASE_ENDS:
             words = words[:index]
             break
     while words and words[-1] in _TRAILING_DESIGN_WORDS:
@@ -190,6 +209,25 @@ def _is_listed_noun(word, nouns):
     if word.endswith("ies"):
         return word[:-3] + "y" in nouns
     return word.endswith("s") and (word[:-1] in nouns or word[:-2] in nouns)
+
+
+def _tool_word_is_a_name(tokens, index):
+    """True when the token at index is a tool word written as a publication or brand name: name-cased, not
+    the first word, no department word after it, and "the" before it, a capitalised word beside it or a
+    publication word after it (past an "and"). "the Dispatch newspaper", "Columbus Dispatch" and "Dispatch
+    and Gazette readers" are names; "managers in Operations" and "Admin and Finance staff" are departments."""
+    token = tokens[index]
+    if index == 0 or not (token[0].isupper() and token[1:].islower()) or token.lower() == "console":
+        return False
+    lowered = [word.lower() for word in tokens] + ["", ""]
+    if _singular(lowered[index]) not in _INTERNAL_TOOL_WORDS or lowered[index + 1] in _DEPARTMENT_FOLLOWERS:
+        return False
+    stops = _MAIN_PHRASE_ENDS + ("the", "and")
+    neighbours = (tokens[index - 1], tokens[index + 1] if index + 1 < len(tokens) else "")
+    if lowered[index - 1] == "the" or any(word[:1].isupper() and word.lower() not in stops for word in neighbours):
+        return True
+    after = lowered[index + 2] if lowered[index + 1] == "and" else lowered[index + 1]
+    return after in _PUBLICATION_WORDS
 
 
 def _phrase_names_a_tool(words, query):
@@ -216,23 +254,18 @@ def _phrase_names_a_tool(words, query):
         while words[before] in _ADJACENT_SKIP_WORDS:
             before -= 1
         if head in _APP_HEAD_WORDS and _singular(words[before]) == "console":
-            if not _matches_phrase(_GAMING_LOOK.sub(" ", (query or "").lower()), _GAMING_WORDS):
+            unlooked = _GAMING_LOOK.sub(" ", (query or "").lower())
+            if not (_matches_phrase(unlooked, _GAMING_WORDS) or _GAMING_BEFORE_CONSOLE.search(unlooked)):
                 return True
             # A game title holds "ops" ("Black Ops console app"): it is no staff word there.
-            unplayed = re.sub(r"\b(?:black|spec)[ -]?ops\b", " ", (query or "").lower())
+            unplayed = re.sub(r"\b(?:black|spec)[ -]ops\b", " ", (query or "").lower())
             return other_tool_words > 0 or _matches_phrase(unplayed, _STAFF_AND_WORKPLACE_MARKERS)
         return head in _TOOL_HEAD_WORDS
     if head in _APP_HEAD_WORDS:
-        # A tool word written as a name after the first word ("for the Dispatch newspaper") is no tool word,
-        # unless a staff word or "department" follows it ("for the Operations team").
+        # A tool word written as a name ("for the Dispatch newspaper") is no tool word; a capitalised
+        # department ("for the Operations team", "for managers in Operations") still is.
         tokens = re.findall(r"[A-Za-z0-9]+", query or "")
-        following = [token.lower() for token in tokens[1:]] + [""]
-        named = sum(
-            index > 0 and token[0].isupper() and token[1:].islower()
-            and token.lower() != "console" and _singular(token.lower()) in _INTERNAL_TOOL_WORDS
-            and following[index] not in _DEPARTMENT_FOLLOWERS
-            for index, token in enumerate(tokens)
-        )
+        named = sum(_tool_word_is_a_name(tokens, index) for index in range(len(tokens)))
         return other_tool_words - named > 0 and staff
     if head in _TOOL_HEAD_WORDS:
         return other_tool_words > 0 or (tool_words > 0 and staff)

@@ -92,7 +92,7 @@ test('land names the auto route only with task auto-merge on, a clean scope and 
   let landed = land(plain.out, plain.result.head);
   assert.equal(landed.ok, true, landed.problems.join('\n'));
   assert.deepEqual([landed.merge.route, landed.merge.route_reasons], ['auto', []]);
-  assert.equal(landed.merge_step, `run gh pr merge 50 --repo example/repo --merge --match-head-commit ${plain.result.head} with no ask, then post one short notice: what landed, its effect and how to undo it`);
+  assert.equal(landed.merge_step, `run gh pr merge 50 --repo example/repo --merge --match-head-commit ${plain.result.head} with no ask, then start node repo/scripts/toolkit-landed-check.cjs --pr 50 --wait 45 as one background wait (it reads main's push checks at the landed commit) and report a red main this turn, naming the failing jobs it names, before the next train or merge lands on it, and post one short notice once it reports: what landed, main's push checks result, its effect and how to undo it`);
 
   f.governed({ auto_merge: 'off' });
   landed = land(plain.out, plain.result.head);
