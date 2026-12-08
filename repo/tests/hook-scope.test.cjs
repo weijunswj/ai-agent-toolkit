@@ -9,7 +9,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
-const { SCOPE, check, inventory, readScope } = require('../scripts/check-hook-scope.cjs');
+const { SCOPE, check, inventory, ownerGraph, readScope } = require('../scripts/check-hook-scope.cjs');
+const { TreeReader, edgesOf } = require('../scripts/toolkit-hook-graph.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const SCRIPT = path.join(ROOT, 'repo', 'scripts', 'check-hook-scope.cjs');
@@ -27,13 +28,14 @@ const tempRoot = (t, name) => {
   return root;
 };
 
-// A throwaway copy of the real hooks.json files, the scope file and every script the hooks load.
+// A throwaway copy of the real hooks.json files, the scope file and every script the hooks load or
+// start (the owner-merge graph, which holds every harness graph).
 function realCopy(t) {
   const root = tempRoot(t, 'real');
   const scope = realScope();
   const files = new Set([SCOPE, ...Object.values(scope.hook_files).flat()]);
-  for (const nodes of inventory(ROOT, scope).graphs.values()) for (const [rel, node] of nodes) for (const file of [rel, ...(node.data || [])]) files.add(file);
-  for (const item of scope.dynamic_requires) for (const rel of item.loads) files.add(rel);
+  for (const [rel, node] of ownerGraph(ROOT, scope)) for (const file of [rel, ...(node.data || [])]) files.add(file);
+  for (const item of [...scope.dynamic_requires, ...scope.dynamic_spawns]) for (const rel of item.loads) files.add(rel);
   for (const rel of files) write(root, rel, fs.readFileSync(path.join(ROOT, ...rel.split('/'))));
   return { root, scope, tracked: Object.values(scope.hook_files).flat() };
 }
@@ -276,6 +278,85 @@ test('a require the check cannot follow fails closed unless declared with what i
   has(sharedLib(t, lib, undefined, declared(2))(), /declares 2 require\(s\) the check cannot follow, but it has 1/);
 });
 
+test('a node child process the check cannot follow fails closed unless declared, also through a boundary', t => {
+  // The shared library starts a script it names by a variable: the merge scope check could not follow
+  // it, so the CI check fails until it is declared with what it starts.
+  const lib = "'use strict';\nconst { spawnSync } = require('node:child_process');\nmodule.exports = script => spawnSync(process.execPath, [script]);\n";
+  has(sharedLib(t, lib)(), /lib\.cjs: spawnSync\(process\.execPath, \[script\]\) names no script the check can follow: this node child process cannot be followed/);
+  const declared = count => ({ dynamic_spawns: [{ file: 'repo/scripts/lib.cjs', count, loads: ['repo/scripts/c.cjs'], reason: 'Starts the script it is given.' }] });
+  assert.deepEqual(sharedLib(t, lib, undefined, declared(1))({ baseScope: null }).errors, []);
+  has(sharedLib(t, lib, undefined, declared(2))(), /dynamic_spawns repo\/scripts\/lib\.cjs declares 2 child process\(es\) the check cannot follow, but it has 1/);
+  has(sharedLib(t, lib, undefined, { dynamic_spawns: [{ file: 'repo/scripts/lib.cjs', count: 1, loads: ['repo/scripts/gone.cjs'], reason: 'x' }] })(), /dynamic_spawns repo\/scripts\/lib\.cjs loads repo\/scripts\/gone\.cjs, which is missing/);
+  // Inside a boundary the harness rules are not walked, but the owner-merge graph still is.
+  const files = { 'repo/scripts/c.cjs': ENTRY('./updater.cjs'), 'repo/scripts/x.cjs': ENTRY('./updater.cjs'), 'repo/scripts/updater.cjs': ENTRY('./inner.cjs'), 'repo/scripts/inner.cjs': lib };
+  const scope = { hooks: [row('claude', 'repo/scripts/c.cjs', ['Stop']), row('codex', 'repo/scripts/x.cjs', ['Stop'])], modules: [{ path: 'repo/scripts/updater.cjs', kind: 'library', reason: 'The updater.' }], boundaries: [{ path: 'repo/scripts/updater.cjs', reason: 'The updater serves every harness.' }] };
+  has(fixture(t, { claude: { Stop: ['repo/scripts/c.cjs'] }, codex: { Stop: ['repo/scripts/x.cjs'] }, files, scope })(), /inner\.cjs: spawnSync\(process\.execPath.* this node child process cannot be followed/);
+  // In the real hook files: an undeclared one added to a module a hook reaches fails.
+  const copy = realCopy(t);
+  assert.deepEqual(runReal(copy).errors, [], 'the copy starts clean');
+  fs.appendFileSync(path.join(copy.root, 'repo', 'scripts', 'toolkit-gate-route.cjs'), "\nfunction later(name) { return require('node:child_process').spawnSync(process.execPath, [name]); }\n");
+  has(runReal(copy), /toolkit-gate-route\.cjs: spawnSync\(process\.execPath, \[name\]\) names no script the check can follow/);
+});
+
+test('node child-process edges: node with a script path through any call, fork and workers, not other programs', t => {
+  const root = tempRoot(t, 'spawn');
+  for (const rel of ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map(name => `repo/scripts/${name}.cjs`)) write(root, rel, "'use strict';\n");
+  const edges = source => edgesOf(new TreeReader(root), 'repo/scripts/a.cjs', source);
+  const source = [
+    "const path = require('node:path');",
+    "const cp = require('node:child_process');",
+    "const B = path.join(__dirname, 'b.cjs');",
+    "cp.spawnSync(process.execPath, [B, '--json']);",
+    "cp.spawn(process.execPath, ['--no-warnings', path.join(__dirname, 'c.cjs')], { detached: true });",
+    "cp.execFileSync(process.execPath, [__filename, 'check']);",
+    "cp.fork(path.join(__dirname, 'd'));",
+    "cp.spawnSync('git', ['status']);",
+    "cp.execFile('gh', [path.join(__dirname, 'e.cjs')]);",
+    "class Runner { fork(name) { return name; } }",
+    // A launch helper of the file's own, given node as process.execPath or by name.
+    'const run = (program, list) => cp.spawnSync(program, list);',
+    "run(process.execPath, [path.join(__dirname, 'f.cjs')]);",
+    "run('node', ['--no-warnings', path.join(__dirname, 'g.cjs')]);",
+    "const { Worker } = require('node:worker_threads');",
+    "new Worker(path.join(__dirname, 'h.cjs'));",
+    // Node's own folder, a lookup by name and a message are not launches.
+    'const home = path.dirname(process.execPath);',
+    "which('node');",
+    "console.log('node a.cjs');",
+  ].join('\n');
+  const found = edges(source);
+  assert.deepEqual(found.spawned, ['a', 'b', 'c', 'd', 'f', 'g', 'h'].map(name => `repo/scripts/${name}.cjs`));
+  assert.deepEqual(found.unresolvedSpawns, []);
+  assert.deepEqual(found.loads, [], 'a child process is not a require');
+  const bad = edges([
+    "const cp = require('node:child_process');",
+    "const path = require('node:path');",
+    'cp.spawnSync(process.execPath, args);',
+    'cp.spawnSync(process.execPath, [...args]);',
+    "cp.spawnSync(process.execPath, ['relative.cjs']);",
+    "cp.spawnSync(process.execPath, [path.join(__dirname, 'missing.cjs')]);",
+    "cp.spawnSync(process.execPath, [path.join(__dirname, '..', '..', '..', 'outside.cjs')]);",
+    'cp.fork(script);',
+    // Node held as a value, launched through a helper with no list, by name with no list, a shell
+    // command line, and a worker named by a variable.
+    'const spec = { command: process.execPath, args: [] };',
+    'run(process.execPath, list);',
+    "run('node', list);",
+    "cp.execSync('node tool.cjs --check');",
+    'cp.exec(`node ${tool}`);',
+    'new Worker(file);',
+  ].join('\n'));
+  assert.deepEqual(bad.spawned, []);
+  const said = bad.unresolvedSpawns.join('\n');
+  assert.equal(bad.unresolvedSpawns.length, 12, said);
+  for (const pattern of [
+    /spawnSync\(process\.execPath, args\) has no literal argument list/, /spawnSync\(process\.execPath, \[\.\.\.args\]\) names no script/,
+    /spawnSync\('relative\.cjs'\) is relative to the working folder/, /missing\.cjs'\) finds no file/, /outside\.cjs'\) leaves the repository/, /fork\(script\) names no script/,
+    /process\.execPath held as a value \(\{command:process\.execPath\)/, /run\(process\.execPath, list\) has no literal argument list/, /run\('node', list\) has no literal argument list/,
+    /execSync\('node tool\.cjs --check\.\.\.'\) is a shell command line/, /exec\('node \.\.\.'\) is a shell command line/, /new Worker\(file\) names no script/,
+  ]) assert.match(said, pattern);
+});
+
 test('a boundary is not walked, and a tracked hooks.json no harness lists fails', t => {
   const files = { 'repo/scripts/c.cjs': ENTRY('./updater.cjs'), 'repo/scripts/x.cjs': ENTRY('./updater.cjs'), 'repo/scripts/updater.cjs': ENTRY('./inner.cjs'), 'repo/scripts/inner.cjs': "'use strict';\nconst SHELLS = ['Bash'];\n" };
   const scope = { hooks: [row('claude', 'repo/scripts/c.cjs', ['Stop']), row('codex', 'repo/scripts/x.cjs', ['Stop'])], modules: [{ path: 'repo/scripts/updater.cjs', kind: 'library', reason: 'The updater.' }] };
@@ -308,4 +389,10 @@ test('the scope file lists every hook entry with an event reason, and the playbo
   const unenforced = scope.hard_rules.map(rule => rule.id).filter(id => !enforced.has(id)).map(id => named[id]).sort();
   const note = playbook.match(/Not yet enforced by any module or hook: ([^.]*)\./)?.[1];
   assert.deepEqual(note === undefined ? [] : note.split(', ').map(item => item.replace(/^and /, '')).sort(), unenforced, 'the playbook names exactly the hard rules no hook or module enforces yet');
+  // A rule hooks enforce with no policy module row is named as such, so "lives in one shared policy module"
+  // stays true of the rest (review of the one-chat-per-job rule: coding gate routes had hooks and no row).
+  const inPolicy = new Set(scope.modules.filter(item => item.kind === 'policy').flatMap(item => item.rules));
+  const hookOnly = scope.hard_rules.map(rule => rule.id).filter(id => enforced.has(id) && !inPolicy.has(id)).map(id => named[id]).sort();
+  const hookNote = playbook.match(/Checked only in one harness's own hook code so far, with no shared policy module yet: ([^.]*)\./)?.[1];
+  assert.deepEqual(hookNote === undefined ? [] : hookNote.split(', ').map(item => item.replace(/^and /, '')).sort(), hookOnly, 'the playbook names exactly the hard rules hooks check with no policy module row');
 });

@@ -48,7 +48,7 @@ test('join refuses a joiner inside a member that boarded before the join, and le
     const add = f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: first.result.head }, members: [f.member(7, j, { bump })] }, `add-${bump}.json`);
     const joined = run(f, 'join', '--manifest', first.out, '--add', add, '--main', 'main', '--live', openPulls(f, `open-${bump}`, [[7, j], [2, m]]));
     assert.equal(joined.ok, false, `main carried #7 (${bump}) and the joined train no longer verified`);
-    assert.deepEqual(joined.problems, ['nothing joined', `#7 is inside #2, which boarded before this join, so it cannot join this train. To board it, run find for it alone (node repo/scripts/toolkit-merge-train.cjs find --pr 7 --out <file>), add the member entry it writes for #7 to the members in ${first.out}, then rebuild the train with it (node repo/scripts/toolkit-merge-train.cjs build --manifest ${first.out} --branch toolkit-train/one --out ${first.out}), where it boards as carried`]);
+    assert.deepEqual(joined.problems, ['nothing joined', '#7 is inside #2, which boarded before this join, so it cannot join this train: rebuild the train with it listed (node repo/scripts/toolkit-merge-train.cjs find --pr 2,7), then build again']);
     assert.equal(f.git('rev-parse', 'toolkit-train/one'), first.result.head);
     assert.equal(fs.readFileSync(first.out, 'utf8'), before);
   }

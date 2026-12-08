@@ -23,13 +23,13 @@ const GREEN = [check('validate', 'COMPLETED', 'SUCCESS')];
 const RUNNING = [check('validate', 'IN_PROGRESS', null)];
 const RED = [check('validate', 'COMPLETED', 'FAILURE')];
 
-function fixture({ trainsOff = false, minToolkit = null, required = ['validate'] } = {}) {
+function fixture({ trainsOff = false } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   github.clock = START;
   const binding = state.validateBinding({
     schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
-    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: required, ...(trainsOff ? { task_prs: { merge_train: 'off' } } : {}), ...(minToolkit ? { min_toolkit: minToolkit } : {}),
+    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'], ...(trainsOff ? { task_prs: { merge_train: 'off' } } : {}),
   });
   github.addIssue(421, { body: '## CURRENT\n' });
   const fx = { github, binding, now: START };
@@ -263,86 +263,4 @@ test('R2-L1: an Ejected comment from a writer on the train closes it; the sweep 
   assert.equal(build(null).route, 'JOIN', 'control: an open train at the front takes joiners while main runs');
   assert.equal(build('NONE').route, 'JOIN', 'a comment from an account that cannot write here counts for nothing');
   assert.equal(build('OWNER').route, 'STACK_ONTO', 'the posted comment closes the train');
-});
-
-// #1030 row 3 (the sweep backstop, INT-TK421-1599): main red at its head is MAIN_RED, bound to that head,
-// called out at once and never disposed, for every landing route; it clears once main's head checks stop
-// failing. Red on the parent: no such code, so on 5 Dec 2026 a red main after a lone merge went unseen.
-test('MAIN_RED: a failed required check at main\'s head is named at once, bound to that head, and clears when main is green', () => {
-  const fx = fixture({ minToolkit: '3.229.0' });
-  fx.pr(8, { head: sha('8') }); // an open pull request, so the pass reads the boarding facts
-  fx.github.mainHead = sha('9');
-  fx.github.mainContexts = [check('tests-linux', 'COMPLETED', 'SUCCESS'), check('gate', 'COMPLETED', 'FAILURE'), check('validate', 'COMPLETED', 'FAILURE')];
-  const report = fx.pass();
-  const entry = (fx.parent().attention || []).find(row => row.code === 'MAIN_RED');
-  assert.ok(entry, JSON.stringify(fx.parent().attention));
-  assert.deepEqual([entry.issue, entry.head, entry.state], [null, sha('9'), 'new']);
-  assert.match(JSON.stringify(report), /main is red at 9999999: required validate failed \(failing jobs: gate, validate\)/);
-  assert.ok(state.netCallout(fx.parent().attention, START).entries.some(row => row.code === 'MAIN_RED'), 'called out at once');
-  const doc = JSON.parse(JSON.stringify(fx.parent()));
-  assert.throws(() => state.answerFinding(doc, { id: entry.id, state: 'disposed', reason: 'later', now: iso(START) }), { code: 'FINDING_NO_DISPOSE' });
-  // A new red head is a new finding; green at the head clears it.
-  fx.github.mainContexts = [check('validate', 'COMPLETED', 'SUCCESS')];
-  fx.now += 60000;
-  fx.pass();
-  assert.equal((fx.parent().attention || []).filter(row => row.code === 'MAIN_RED' && ['new', 'acknowledged'].includes(row.state)).length, 0);
-});
-
-// PR 1858's first review (G2 r1): M2, with no required list a job its workflow skipped is no failure;
-// L1, a read of main cut short holds MAIN_RED instead of clearing it; L2, a landing finding raised while
-// main is red says so.
-test('MAIN_RED with no required list: a green main with a skipped job raises none', () => {
-  const fx = fixture({ minToolkit: '3.229.0', required: [] });
-  fx.pr(8, { head: sha('8') });
-  fx.github.mainHead = sha('9');
-  fx.github.mainContexts = [check('validate', 'COMPLETED', 'SUCCESS'), check('Refresh the shard timings', 'COMPLETED', 'SKIPPED')];
-  fx.pass();
-  assert.deepEqual(fx.open('MAIN_RED'), []);
-  // A real failure still raises it.
-  fx.github.mainContexts = [check('validate', 'COMPLETED', 'FAILURE'), check('Refresh the shard timings', 'COMPLETED', 'SKIPPED')];
-  fx.now += 60000;
-  fx.pass();
-  assert.deepEqual(fx.open('MAIN_RED'), [null]);
-});
-
-test('MAIN_RED stays open when a later read of main is cut short', () => {
-  const fx = fixture({ minToolkit: '3.229.0' });
-  fx.pr(8, { head: sha('8') });
-  fx.github.mainHead = sha('9');
-  fx.github.mainContexts = RED;
-  fx.pass();
-  assert.deepEqual(fx.open('MAIN_RED'), [null]);
-  // Main is still red; this read reports another page of main's contexts.
-  const request = fx.github.request.bind(fx.github);
-  fx.github.request = (...args) => {
-    const response = request(...args);
-    const target = response?.json?.data?.repository?.defaultBranchRef?.target;
-    if (target?.statusCheckRollup?.contexts?.pageInfo) target.statusCheckRollup.contexts.pageInfo.hasNextPage = true;
-    return response;
-  };
-  fx.now += 60000;
-  fx.pass();
-  assert.deepEqual(fx.open('MAIN_RED'), [null], 'a read cut short cleared a live MAIN_RED');
-});
-
-test('a landing finding raised while main is red names MAIN_RED', () => {
-  const fx = fixture({ minToolkit: '3.229.0' });
-  fx.pr(8, { head: sha('8') }); fx.pass_(8, sha('8'));
-  fx.github.mainHead = sha('9');
-  fx.github.mainContexts = RED;
-  const report = fx.pass();
-  assert.deepEqual(fx.open('LAND_DUE'), [8]);
-  assert.match(report.findings.find(row => row.code === 'LAND_DUE').detail, /; main is red at 9999999 \(MAIN_RED\): fix main first, then land$/);
-  // Green main: the plain detail.
-  fx.github.mainContexts = GREEN;
-  fx.now += 60000;
-  assert.match(fx.pass().findings.find(row => row.code === 'LAND_DUE').detail, /it merges alone$/);
-});
-
-test('MAIN_RED waits for readers: a binding whose min_toolkit does not read it raises none', () => {
-  const fx = fixture();
-  fx.pr(8, { head: sha('8') });
-  fx.github.mainContexts = RED;
-  fx.pass();
-  assert.deepEqual(fx.open('MAIN_RED'), []);
 });

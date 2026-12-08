@@ -54,19 +54,20 @@ function fixture(t, { count = 6, prs = 0, discussion = 0, cached = true, closed 
   assert.deepEqual(holds, []);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'programme-sweep-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const lockFile = path.join(dir, 'pass.lock');
   // One hourly sweep: an hour passes on GitHub and on the computer first.
   const run = (extra = {}, argv = []) => {
     clock += HOUR; github.clock += HOUR;
     const start = github.calls.length;
     let output = '';
     const code = cli.main(['refresh', ...argv, '--json'], { transport: github, binding, originUrl: 'https://github.com/example.test/app.git', repoRoot: '.', toolkitVersion: '3.66.0',
-      now, passClock: () => clock, lockFile: cached ? path.join(dir, 'pass.lock') : null, environment: {}, stdout: { write: text => { output += text; } }, ...extra });
+      now, passClock: () => clock, lockFile: cached ? lockFile : null, environment: {}, stdout: { write: text => { output += text; } }, ...extra });
     const report = JSON.parse(output.slice(output.lastIndexOf('\n{') + 1));
     return { code, report, requests: github.calls.length - start, calls: github.calls.slice(start) };
   };
   const parent = () => store.read('parent', 421).doc;
   const page = number => github.issues.get(number).body;
-  return { github, store, binding, run, parent, page, outcomes, tick: () => github.tick() };
+  return { github, store, binding, run, parent, page, outcomes, lockFile, tick: () => github.tick() };
 }
 
 test('request cap / I4: reading stops at the reserve, saving stops at the cap', () => {
@@ -86,6 +87,49 @@ test('request cap / I4: reading stops at the reserve, saving stops at the cap', 
   for (let i = 0; i < 30; i += 1) after.request('GET', 'plan');
   assert.throws(() => after.request('GET', 'plan'), { code: 'PASS_STOPPED' });
   assert.equal(after.count, 70, 'forty in the task loop, thirty more after it, thirty kept');
+});
+
+// PR 1843 G2 M2: a computer refresh runs another pass when a change came in during one, and each pass
+// takes the lease afresh. The grace the first pass's task loop ended with (planning may spend half the
+// reserve) must not carry into the second pass, or that pass reads into its reserve from its first
+// request. GitHub's hourly count binds here: the wrapper answers its rate-limit headers (REST counts
+// down, GraphQL answers its own resource) from 500 + `above`, and 500 is the margin other jobs keep.
+// Each level leaves the first pass enough to finish and stops the second at GitHub's limit.
+test('a second pass in one run starts without the grace of the first and never reads into the margin', t => {
+  for (const above of [120, 140, 200]) {
+    const f = fixture(t, { count: 20 });
+    for (let pass = 0; pass < 10; pass += 1) { f.run({ requestCap: 3000 }); if (!f.parent().sweep.queue.length) break; }
+    // The first pass takes its lease, a change is flagged, and the late comments land as that pass
+    // gives its lease back, so the first pass reads little and the second has every task to read.
+    let leaseWrites = 0;
+    f.github.intercept(call => {
+      if (call.method !== 'PUT' || !String(call.path).endsWith('/sweep-lease.json')) return undefined;
+      leaseWrites += 1;
+      if (leaseWrites === 1) fs.writeFileSync(cli.againFile(f.lockFile), 'again');
+      if (leaseWrites === 2) { f.tick(); for (const outcome of f.outcomes) f.github.addComment(outcome.issue, { body: 'late' }); }
+      return undefined;
+    });
+    let core = 500 + above;
+    let belowMargin = 0;
+    const transport = { request(method, endpoint, body, options) {
+      const graphql = method === 'POST' && endpoint === 'graphql';
+      const response = f.github.request(method, endpoint, body, options);
+      if (!graphql) { core -= 1; if (core < 500) belowMargin += 1; }
+      return { ...response, headers: { ...(response?.headers || {}), 'x-ratelimit-remaining': String(graphql ? 4000 : core), 'x-ratelimit-limit': '5000', 'x-ratelimit-resource': graphql ? 'graphql' : 'core' } };
+    } };
+    // The grace each lease write sees: a pass takes its lease (writes 1 and 3) before it reads.
+    const graces = [];
+    const original = SweepRequests.prototype.request;
+    SweepRequests.prototype.request = function (method, endpoint, ...rest) {
+      if (method === 'PUT' && String(endpoint).endsWith('/sweep-lease.json')) graces.push(this.grace);
+      return original.call(this, method, endpoint, ...rest);
+    };
+    try { f.run({ requestCap: 3000, transport }); } finally { SweepRequests.prototype.request = original; }
+    const takes = graces.filter((_, index) => index % 2 === 0);
+    assert.ok(takes.length >= 2, `${above}: the run took a second pass (${takes.length})`);
+    assert.deepEqual(takes, takes.map(() => 0), `${above}: every pass takes its lease with no grace`);
+    assert.equal(belowMargin, 0, `${above}: no REST request inside GitHub's margin`);
+  }
 });
 
 test('requests are serial: a request inside a request is refused', () => {
