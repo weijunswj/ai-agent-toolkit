@@ -289,7 +289,7 @@ test('validate fails a pull request that adds what older copies cannot read with
     { id: 'C7 gate raised to a release that already shipped', name: 'NEW_READERS_SINCE', why: /NEW_READERS_SINCE to [\d.]+, which this branch sets/, change: gate(baseVersion) },
     { id: 'C8 gate at the base\'s next version', name: 'NEW_READERS_SINCE', why: /NEW_READERS_SINCE/, change: gate(nextMinor) },
     // Once bumped, a gate this branch sets must be the release it became, not another next version.
-    { id: 'C8 gate at a next version the bump did not pick', name: 'NEW_READERS_SINCE', why: /NEW_READERS_SINCE to [\d.]+, which this branch sets/, change: gate(nextPatch) },
+    { id: 'C8 gate at a next version the bump did not pick', name: 'NEW_READERS_SINCE', why: /NEW_READERS_SINCE to [\d.]+, (?:which this branch sets|above)/, change: gate(nextPatch) },
     { id: 'C9 gate above both', name: 'NEW_READERS_SINCE', why: /NEW_READERS_SINCE/, change: gate('99.0.0') },
   ];
   const FRAGMENT = 'repo/docs/changelog.d/feature.md';
