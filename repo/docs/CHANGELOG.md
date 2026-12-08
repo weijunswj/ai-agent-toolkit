@@ -1,10 +1,25 @@
 # Toolkit Changelog
 
-## 3.261.1
+## 3.262.0
+
+### Changed
+
+- **The readers-first check reads code with a real parser:** the CI check that keeps writers behind what older Toolkit copies can read now reads the programme state module and readers gates with acorn, a vetted JavaScript parser pinned exactly as a dev dependency, instead of a hand-written line scanner. A variable named `of`, `await` or `yield` before a division no longer hides the rest of its line, a destructuring or loop target that sets a list element is read across lines, and code the parser cannot read fails with its line and column. Only the check against a pull request base loads the parser; setup, the bridge and the version bump never do, so installed computers need nothing new.
+- **CI installs dependencies for the gate job:** the job that runs validation now runs `npm ci --ignore-scripts` first, as the test jobs already do.
+- **Dependabot never moves acorn:** this repository's Dependabot settings ignore acorn for every version and for security updates too, so no acorn update can merge by itself. Each new acorn version is vetted first and lands as a hand pull request through the owner's merge card; Dependabot alerts still report a known vulnerability in it.
+- **Required checks pinned to GitHub Actions:** the governance check now counts a required check as pinned only when it is pinned to GitHub Actions; a check pinned to another app is drift, like an unpinned one. Toolkit's ruleset is offered to fix a wrong pin only when that pin is in its own ruleset.
+- **Setup confirms every required check:** after Toolkit adds or updates its default-branch ruleset, it says "read back" only when that ruleset holds every required check from the programme file, each pinned to GitHub Actions. A write that drops a check, or pins one to another app, is reported as written, not confirmed, and is tried again.
+- **`schedule_folder` leaves the programme file reader:** the binding reader and its schema no longer know this retired key, the Task Scheduler folder of the old computer tasks. Every binding writer already dropped it, and no programme file found on GitHub still carries it, so a version 2 programme file that does is now invalid and its error names the key. To fix one, delete the `schedule_folder` line from `.github/toolkit-programme.json`.
+- **A refused turn-on names what is wrong with the programme file:** when the governance setup stops because the programme file would not be valid once turned on (such as a version 1 file holding a key version 2 does not know), it now lists the problems instead of the general not-ready line.
 
 ### Fixed
 
-- **The check for the old folder retry reads a parenthesised for-of binding:** the test that stops scripts going back to `fs.rmSync`'s `maxRetries` option now also reads a `/` right after the `of` of a for-of whose binding is in brackets (`for ((p) of /,/[Symbol.split](s))`) as a regex, as it already did after a plain, `[...]` or `{...}` binding. It still reads that `/` as a division when the binding is `await`, `yield` or `let` used as a plain name in a sloppy script; the test names that gap. No script has either shape.
+- **Merge hold, cut long briefs:** a brief over 7,000 characters is now refused when its cut line is one code span padded with spaces inside (`` `   #N merge` `` cut at the closing backtick), or when the cut keeps only `git merge` and a number while the line merges later (`Run git merge 123456789 to merge the branch` cut after six digits). The new session counted both as the owner's approval.
+- **Correction to 3.258.0:** "with any hyphen" overstated which hyphens make "merge" another word. The ones covered are the plain hyphen-minus, the soft hyphen, the Unicode hyphen and non-breaking hyphen, the minus sign and the small and full-width hyphen-minus. Other hyphens and dashes, such as the figure dash or the Armenian hyphen, still end the merge word, so a brief naming one is refused.
+
+### Added
+
+- **One run per commit (P7):** the governance check now flags a required check whose workflow can run twice on the same commit: a push to every or another branch, a tag push, both pull request events (each starts a run for the same commit), a manual, scheduled or chained run, or any other trigger beside pull requests, the merge queue and pushes to the default branch. `push: branches: [main]`, the form Toolkit's templates ship, is accepted in every repository. It is a workflow fix for the repository's controller (filed as a task, never a step by hand), and it does not hold back Toolkit's ruleset. An older plain-text workflow edited by hand, which the refresh leaves as it is, is named here.
 
 ## 3.261.0
 
@@ -253,7 +268,7 @@
 ### Changed
 
 - **Each required check runs once per commit:** the plain-text check and the personal data guard now run on pull requests and on pushes to main only, here and in the templates every governed repository copies. Before, a push to any branch (and, for the guard, any tag) added a second run of the same required check to a pull request's commit, which GitHub calls ambiguous. A repository whose default branch is not main runs them on pull requests only.
-- **Refresh updates an older plain-text workflow:** the refresh pull request now brings a `.github/workflows/plain-text.yml` that is exactly an earlier Toolkit template (action pins aside) to the current one, so governed repositories drop the old push trigger. A copy changed by hand stays as it is.
+- **Refresh updates an older plain-text workflow:** the refresh pull request now brings a `.github/workflows/plain-text.yml` that is exactly an earlier Toolkit template (full-SHA action pins aside) to the current one, so governed repositories drop the old push trigger. A copy changed by hand, a tag or branch pin included, stays as it is.
 
 ### Added
 

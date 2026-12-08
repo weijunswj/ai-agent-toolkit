@@ -14,25 +14,30 @@ const v1 = (overrides = {}) => ({ schema: 'toolkit.programme-binding.v1', reposi
 const v2 = (overrides = {}) => ({ schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'enabled', parents: [{ issue: 7, record_prefix: 'INT-ER7-' }], store: STORE, required_checks: ['validate'], ...overrides });
 const without = (binding, key) => { const copy = { ...binding }; delete copy[key]; return copy; };
 
-// `state_exception: true` marks the only bindings whose answer may change: invalid on main, valid
-// now, because their one new key is a well-formed `state` block and they carry a valid store.
+// `state_exception: true` marks bindings whose answer may change: invalid on main, valid now, because
+// their one new key is a well-formed `state` block and they carry a valid store.
+// `retired_key_exception: '<key>'` marks the others whose answer may change, each with its `reason`:
+// the reader dropped that retired key after every binding writer had left it out, so a version 2
+// binding carrying it is now invalid with exactly one error naming it, and the same binding without it
+// is valid (with main's own answer, where main read it as valid).
+const DROPPED = 'schedule_folder';
 const BINDINGS = [
   { name: 'v1 basic', binding: v1() },
   { name: 'v1 with a state key (v1 ignores unknown keys)', binding: v1({ state: STATE }) },
   { name: 'v1 with projection and paid_security', binding: v1({ projection: { after_section: 'CURRENT' }, paid_security: 'off' }) },
   { name: 'v1 with a broken state key', binding: v1({ state: { kind: 'branch', branch: 'main', path: 'x/' } }) },
   { name: 'v2 enabled basic', binding: v2() },
-  { name: 'v2 enabled with schedule_folder', binding: v2({ schedule_folder: 'TOOLKIT' }) },
+  { name: 'v2 enabled with schedule_folder', binding: v2({ schedule_folder: 'TOOLKIT' }), retired_key_exception: DROPPED, reason: 'valid on main; the reader no longer knows the retired key' },
   { name: 'v2 enabled with projection', binding: v2({ projection: { after_section: 'CURRENT', replace_section: 'Programme index' } }) },
   { name: 'v2 enabled with dependency_updates', binding: v2({ dependency_updates: { auto_merge: 'patch-minor', github_actions: 'owner' } }) },
   { name: 'v2 enabled with paid_security', binding: v2({ paid_security: 'on' }) },
-  { name: 'v2 enabled with every optional key', binding: v2({ schedule_folder: 'TOOLKIT', projection: { after_section: 'CURRENT' }, dependency_updates: { auto_merge: 'off' }, paid_security: 'off' }) },
+  { name: 'v2 enabled with every optional key', binding: v2({ schedule_folder: 'TOOLKIT', projection: { after_section: 'CURRENT' }, dependency_updates: { auto_merge: 'off' }, paid_security: 'off' }), retired_key_exception: DROPPED, reason: 'valid on main, when the retired key was still optional' },
   { name: 'v2 enabled with two parents and a writer prefix', binding: v2({ parents: [{ issue: 7, record_prefix: 'INT-ER7-', writer_prefix: 'INT-ERW-' }, { issue: 9, record_prefix: 'INT-ER9-' }] }) },
   { name: 'v2 disabled minimal', binding: { schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'disabled' } },
   { name: 'v2 disabled with store and parents', binding: v2({ governance: 'disabled' }) },
   { name: 'v2 enabled with state and a valid store', binding: v2({ state: STATE }), state_exception: true },
   { name: 'v2 disabled with state and a valid store', binding: v2({ governance: 'disabled', state: STATE }), state_exception: true },
-  { name: 'v2 enabled with state and every optional key', binding: v2({ state: STATE, schedule_folder: 'TOOLKIT', projection: { after_section: 'CURRENT' } }), state_exception: true },
+  { name: 'v2 enabled with state and every optional key', binding: v2({ state: STATE, schedule_folder: 'TOOLKIT', projection: { after_section: 'CURRENT' } }), retired_key_exception: DROPPED, reason: 'invalid on main for its state block, valid with it until the retired key was dropped; its state block alone is still valid' },
   { name: 'v2 enabled with state and no store', binding: without(v2({ state: STATE }), 'store') },
   { name: 'v2 disabled with state and no store', binding: { schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'disabled', state: STATE } },
   { name: 'v2 enabled with state on another branch', binding: v2({ state: { ...STATE, branch: 'main' } }) },
@@ -47,7 +52,7 @@ const BINDINGS = [
   { name: 'v2 enabled with the store in the same repository', binding: v2({ store: { ...STORE, repository: SLUG } }) },
   { name: 'v2 enabled with no store', binding: without(v2(), 'store') },
   { name: 'v2 with a v1 field', binding: v2({ parent_issue: 7 }) },
-  { name: 'v2 with a bad schedule_folder', binding: v2({ schedule_folder: 'lower' }) },
+  { name: 'v2 with a bad schedule_folder', binding: v2({ schedule_folder: 'lower' }), retired_key_exception: DROPPED, reason: 'still invalid, now as an unknown key rather than a badly formed one' },
   { name: 'v2 with a secret-shaped value', binding: v2({ projection: { after_section: `ghp_${'a'.repeat(36)}` } }) },
   { name: 'v1 missing writer_prefix', binding: without(v1(), 'writer_prefix') },
   { name: 'v1 with governance', binding: v1({ governance: 'enabled' }) },

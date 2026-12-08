@@ -23,3 +23,9 @@ updates:
     groups:
       npm-patch-and-minor:
         update-types: ["patch", "minor"]
+    # acorn (the readers-first check's parser) is never moved by Dependabot, version or security
+    # update, so no acorn update can auto-merge: each new version is vetted first (the acorn vet
+    # checklist in the evidence store, evidence/vet-acorn) and lands as a hand pull request through
+    # the owner's merge card. Dependabot alerts still report a known vulnerability in it.
+    ignore:
+      - dependency-name: "acorn"

@@ -2074,9 +2074,6 @@ function validateBinding(binding) {
     // The oldest Toolkit release that may read this binding (a cleaned repository needs the installed
     // Toolkit to give sessions its governed rules). toolkit-governance-state.cjs compares it.
     check(errors, optional(binding.min_toolkit, value => v2 && typeof value === 'string' && /^\d+\.\d+\.\d+$/.test(value)), 'min_toolkit must be a Toolkit version written as three whole numbers joined by dots, in a version 2 binding');
-    // Retired: the Task Scheduler folder of the old computer tasks. Nothing reads it; it stays
-    // accepted so a binding that carries it stays valid.
-    check(errors, optional(binding.schedule_folder, value => typeof value === 'string' && /^[A-Z0-9][A-Z0-9-]{0,31}$/.test(value)), 'schedule_folder must be 1 to 32 capital letters, digits or hyphens, starting with a letter or digit');
     const projection = binding.projection;
     if (projection !== undefined) {
       check(errors, isObject(projection) && Object.keys(projection).every(key => ['after_section', 'replace_section'].includes(key)), 'projection may hold only after_section and replace_section');
@@ -2093,13 +2090,14 @@ function validateBinding(binding) {
 }
 
 // The keys a version 2 binding may carry (binding-v2.schema.json); anything else makes it invalid.
-const BINDING_V2_KEYS = Object.freeze(['schema', 'repository', 'governance', 'parents', 'store', 'required_checks', 'paid_security', 'dependency_updates', 'task_prs', 'ci_shards', 'min_toolkit', 'projection', 'schedule_folder', 'state', 'parent_lifecycle', 'detach_finished_children']);
+const BINDING_V2_KEYS = Object.freeze(['schema', 'repository', 'governance', 'parents', 'store', 'required_checks', 'paid_security', 'dependency_updates', 'task_prs', 'ci_shards', 'min_toolkit', 'projection', 'state', 'parent_lifecycle', 'detach_finished_children']);
 
 // Retired binding keys: nothing reads them. The reader above still accepts them, so a binding that
 // carries one stays valid, but every binding writer (a governance proposal, a switch pull request,
 // the cleanup) leaves them out, so a carried key goes with the next change. parent_lifecycle and
-// detach_finished_children retired when finished-task tidy-up came with governance.
-const RETIRED_BINDING_KEYS = Object.freeze(['schedule_folder', 'ci_shards', 'parent_lifecycle', 'detach_finished_children']);
+// detach_finished_children retired when finished-task tidy-up came with governance. Once no binding
+// carries a retired key any more, it leaves this list and the reader, and a binding with it is invalid.
+const RETIRED_BINDING_KEYS = Object.freeze(['ci_shards', 'parent_lifecycle', 'detach_finished_children']);
 // The binding without its retired keys; one that has none comes back as the same object.
 function withoutRetiredKeys(binding) {
   if (!isObject(binding) || !RETIRED_BINDING_KEYS.some(key => Object.hasOwn(binding, key))) return binding;
