@@ -37,7 +37,14 @@
 // - gate records owed: a gate this session launched with no `programme.cjs gate-session` record, and an
 //   archived gate session whose close is not recorded. A record is what programme.cjs accepted, read
 //   from this computer's own cache (programme-attention-cache.cjs), never the words of a command. A
-//   gate held at its first turn (HELD_LINE) owes its record only once it was sent its go-ahead.
+//   gate held at its first turn (HELD_LINE) owes its record only once it was sent its go-ahead. Also an
+//   assignment with no launch recorded (#1467): `assign` and `reopen` keep the assignment on this computer
+//   with no host, and one still with no host and no session 30 minutes on, that no launch or waiting start of
+//   this chat names, is listed ("no launch recorded here: start, record or close it") until its launch, an
+//   interrupt, a successor or its close is recorded. The failure it prevents: a planned launch the controller
+//   never tried was listed nowhere. It says "no launch recorded", not "never launched": after a takeover an
+//   earlier chat may have launched it unrecorded, and an assignment that ended on another computer is closed
+//   here with gate-session --closed (the step names both).
 // - ready pull requests left waiting: read live from GitHub at this turn end (landingRead: the open list
 //   and one batched boarding read with gh, within 8 seconds), each ready pull request the landing rule
 //   says should be landing now (LAND_DUE with main free, TRAIN_BOARD_DUE while a landing is in flight).
@@ -76,7 +83,8 @@
 //   live and read-only in one GraphQL request (unblockRead, sharing one 8-second deadline with the parent
 //   re-check, so with the landing read's own 8 seconds the live reads take at most 16 of the hook's 30);
 //   a task whose every prerequisite cleared is named first for the next free lane, before the next sweep
-//   raises UNBLOCKED. The failure it prevents: a task freed between sweeps sat for up to a
+//   raises UNBLOCKED; one that waited only on its own pull request never left its lane, so it is named to
+//   continue in its own lane (#1467). The failure it prevents: a task freed between sweeps sat for up to a
 //   sweep while lanes idled.
 // Apart from those bounded gh reads (the landing read, the parent re-check and the prerequisite read), made
 // only for a controller's session, it reads only local files (no git or other network call), and it never
@@ -95,8 +103,9 @@
 // controller's session, CLAUDE_CODE_HOST_SESSION_ID finds the desktop app's session files; they add the
 // finished side sessions section (which can stop a turn by itself) and drop launch records owed for
 // sessions the app shows archived. Without them that part is skipped and the rest still runs.
-// It never stops a turn when the host says this stop already follows a hook block. Anything it cannot
-// read is one visible note and never a block.
+// It never stops a turn when the host says this stop already follows a hook block; that turn end shows the
+// owner only the line naming the session starts their next message starts (#1467), when one waits.
+// Anything it cannot read is one visible note and never a block.
 //
 // Separately, any governed local chat (not only the controller's) gets one line to the owner at its first
 // turn end while this computer's Toolkit permission lines are out of date (permissionsNote); never a stop.
@@ -129,6 +138,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // checked (an older one predates the check or was settled long ago); archives are checked for a week.
 const LAUNCH_WINDOW_MS = 24 * 60 * 60 * 1000;
 const ARCHIVE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+// An assignment kept on this computer with no launch recorded this long after it was given is owed (#1467).
+const UNLAUNCHED_MS = 30 * 60 * 1000;
 
 const oneLine = (text, max = 80) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const sha = text => crypto.createHash('sha256').update(text).digest('hex');
@@ -311,6 +322,8 @@ function scanTranscript(file, sessionId, nowMs = Date.now()) {
       out.records.push({ command: input.command, at: call.at });
     }
   }
+  // Every assignment a launch here named, at any age: such an assignment was launched (#1467).
+  out.launchedAssignments = [...new Set(out.launches.map(launch => launch.assignment).filter(Boolean))];
   out.launches = out.launches.filter(launch => launch.age <= LAUNCH_WINDOW_MS);
   out.peers = peers;
   return out;
@@ -646,7 +659,8 @@ function liveLanesHere(root, repository, deps) {
 // Unblocks seen at the next turn (INT-TK421-1529, #1467 S6): the cache's tasks that wait only on a close or
 // a merge (programme-state.cjs prerequisiteWaits), every prerequisite read live in one GraphQL request
 // within the deadline it shares with the parent re-check (recheckTransport). A task whose every prerequisite cleared (its issue closed, its pull request
-// merged) is listed, named first for the next free lane. Returns { items, notes }; where governance reads
+// merged) is listed, named first for the next free lane, or, when it waited only on its own pull request,
+// to continue in its own lane. Returns { items, notes }; where governance reads
 // are off (a test run) it reads nothing unless a transport is given.
 function unblockRead({ root, cache, env, deps }) {
   if (!cache || !Array.isArray(cache.net)) return { items: [], notes: [] };
@@ -680,9 +694,13 @@ function unblockRead({ root, cache, env, deps }) {
   if (!found) return failed('refused');
   // Met: the issue is closed (completed or not planned), the pull request merged. Anything unread is unmet.
   const met = wait => (wait.kind === 'task' ? found[`t${wait.number}`]?.state === 'CLOSED' : found[`p${wait.number}`]?.merged === true);
+  // A task whose every wait was its own pull request never left its lane (#1467 row 49): it continues in
+  // its own lane; only a task another task or pull request held is named for the next free lane.
   const items = cache.waits.filter(entry => entry.on.every(met)).map(entry => {
     const what = entry.on.map(wait => (wait.kind === 'task' ? `#${wait.number} closed` : `PR #${wait.number} merged`)).join(', ');
-    return { key: `unblocked:${entry.issue}:${entry.on.map(wait => `${wait.kind}${wait.number}`).join(',')}`, section: 'unblocked', text: `#${entry.issue}: ${what}` };
+    const own = entry.on.every(wait => wait.own === true);
+    return { key: `unblocked:${entry.issue}:${entry.on.map(wait => `${wait.kind}${wait.number}`).join(',')}`, section: 'unblocked', own,
+      text: `#${entry.issue}: ${what}${own ? ' (its own pull request: it continues in its own lane)' : ''}` };
   });
   return { items, notes };
 }
@@ -1006,9 +1024,9 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
       notes.push(...work.notes);
     }
   }
-  const owing = transcript && (transcript.launches.length || transcript.archived.length);
-  const recorded = owing ? cacheModule.readGateSessions(repository, deps) : [];
-  if (recorded === null) notes.push('the gate sessions recorded on this computer could not be read, so gate launches and closes were not checked');
+  // Read at every controller turn end: an assignment kept here with no launch is owed too (#1467).
+  const recorded = transcript ? cacheModule.readGateSessions(repository, deps) : [];
+  if (recorded === null) notes.push('the gate sessions recorded on this computer could not be read, so gate launches, closes and assignments with no launch recorded were not checked');
   else if (transcript) {
     for (const launch of transcript.launches) {
       // A session still held at its first turn owes no record yet, and one already archived none any more.
@@ -1021,6 +1039,16 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     for (const { assignment, sessions, closed } of recorded) {
       if (closed || !gone.has(sessions.at(-1))) continue;
       items.push({ key: `closed:${assignment}`, section: 'closed', daily: true, text: `assignment ${assignment} (its session was archived)` });
+    }
+    // An assignment kept on this computer with no host UNLAUNCHED_MS after it was given, and no session for it
+    // here: none this chat launched or is waiting to start names it (#1467 row 15). A launch this chat
+    // made owes its record above instead; a record an older Toolkit wrote (no host) is never listed.
+    const named = new Set([...(transcript.launchedAssignments || []), ...[...transcript.launches, ...waitingStarts].map(entry => entry.assignment)].filter(Boolean));
+    for (const { issue, assignment, host, sessions, closed, at } of recorded) {
+      const age = nowMs - Date.parse(at);
+      if (host !== null || sessions.length || closed || named.has(assignment) || !(age >= UNLAUNCHED_MS)) continue;
+      items.push({ key: `unlaunched:${issue}:${assignment}`, section: 'unlaunched', daily: true,
+        text: `#${issue} assignment ${assignment}: assigned ${cacheModule.ageText(age)} ago, no launch recorded here: start, record or close it` });
     }
   }
   return { items, notes, command, full: lanes.full, live: landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set(), waiting: waitingStarts };
@@ -1125,7 +1153,7 @@ const RETRY = 'If the app refuses and quotes an input, call it once more with ex
 const UAT_EVIDENCE = 'Before naming an owner test (UAT), check whether evidence you can read settles it (an agent UAT that passed, the merged pull request\'s UAT: line, the checks at its head); if it does, record that instead of asking.';
 const SECTIONS = Object.freeze({
   waitmiss: { title: 'Owner turn ended without the waiting session starts', step: () => `Start each first at the owner's next message, before any other tool call, with its same title and brief (${require('./toolkit-claude-waiting-launches.cjs').listCommand()} prints them); the prompt hook lists them at the top of that turn. Never retry it in this turn: a start after this stop may be refused because of the stop. While starts wait keep chained background work short: an owner message sent into a running turn opens no turn. It is not the owner's step: keep it off the Needs you list: the owner owes no go-ahead for it.` },
-  unblocked: { title: 'Tasks whose prerequisites cleared since the last sweep (read live from GitHub)', step: command => `Name each first for the next free lane, ahead of the pick order: remove its met blockers (${command('update --issue <n> --patch <file>')}), then start or resume its gate in that lane. A task that only waited on its \`after\` list starts as it stands.` },
+  unblocked: { title: 'Tasks whose prerequisites cleared since the last sweep (read live from GitHub)', step: (command, rows) => unblockedStep(command, rows) },
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: () => 'Land each this turn by the landing rule: run node repo/scripts/toolkit-merge-train.cjs find --pr <n>. With main free one ready pull request merges alone and two or more go as one train; while a landing is in flight it joins or starts a train. Where its merge waits for the owner\'s merge card, put the card up this turn.' },
   reviewcap: { title: 'G2 findings with no row, or verdicts that cannot land (round cap, read live from GitHub)', step: () => 'For each finding with no row, add the DONE WHEN row on the named task page this turn, its text starting `**PR <n> G2 <id> (` (one row may name several ids, `L1 and L2`; a delta review writes `G2d`), so the pull request lands; never send round-2-or-later findings back to the builder for a fix round. For a verdict that cannot land, ask its reviewer to post it again with `Lows:`, `Mediums:` and one `Finding:` line per finding.' },
   agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
@@ -1144,7 +1172,22 @@ const SECTIONS = Object.freeze({
   refused: { title: 'Archive refused by the app', step: () => 'Give the owner, in one plain message, each chat\'s name and its link (the app\'s get_session tool gives its `link`) and ask them to archive it themselves in the app. Never call archive_session for these again: this check lists each one once and never asks for it again.' },
   record: { title: 'Gate launches with no gate-session record', step: command => `Record each: ${command('gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>')}. If it answers STALE_ASSIGNMENT, the assignment predates session records and needs nothing more.` },
   closed: { title: 'Archived gate sessions with no close record', step: command => `Record each: ${command(`gate-session ${CLOSED}`)}.` },
+  unlaunched: { title: 'Gate assignments with no launch recorded', step: command => `Start each gate now in its lane with its brief, or stop a live one: ${command('interrupt --issue <n> --reason <why>')}. If its session already runs (an earlier chat may have launched it), record it: ${command('gate-session --issue <n> --assignment <id> --host <host> [--host-session <id>]')}. If the assignment already ended (accepted, replaced or interrupted from another computer), close it here: ${command('gate-session --issue <n> --assignment <id> --closed')}.` },
 });
+
+// The unblocked step (#1467 row 49): a task freed by another task or pull request is named first for
+// the next free lane; one whose wait was only its own pull request never left its lane and continues there.
+function unblockedStep(command, rows) {
+  const update = command('update --issue <n> --patch <file>');
+  const own = rows.filter(item => item.own).length;
+  const free = `Name each${own ? ' other one' : ''} first for the next free lane, ahead of the pick order: remove its met blockers (${update}), then start or resume its gate in that lane. A task that only waited on its \`after\` list starts as it stands.`;
+  if (!own) return free;
+  if (own === rows.length) return `Each waited only on its own pull request, so it never left its lane: it continues in its own lane. Remove its met blockers (${update}), then resume its gate there.`;
+  // The count decides the words (G2 PR 1877 L2): one such task, or several.
+  return own === 1
+    ? `${free} The one marked as its own pull request waited only on that, so it never left its lane: it continues in its own lane once its met blockers are removed.`
+    : `${free} The ${own} marked as their own pull request waited only on that, so they never left their lanes: each continues in its own lane once its met blockers are removed.`;
+}
 
 function reasonText(items, notes, command, cacheAge = null, waiting = []) {
   // The owner reads none of this (INT-TK421-1365). The reply after a stop is only a Needs-you list or a
@@ -1334,22 +1377,20 @@ function check(input, deps = {}) {
   return { ...result, output };
 }
 
-// Returns { output } (the JSON the host reads, or null to stay silent) and an outcome for tests.
-function owedCheck(input, deps = {}) {
-  const env = deps.env || process.env;
-  if (!input || typeof input !== 'object') return { outcome: 'NO_INPUT', output: null };
-  if (input.hook_event_name !== undefined && input.hook_event_name !== 'Stop') return { outcome: 'NOT_STOP', output: null };
-  if (input.stop_hook_active === true) return { outcome: 'ALREADY_BLOCKED', output: null };
+// Which chat this turn end is in: { done } (the outcome for a chat this check never stops: an executor, a
+// gate, an ungoverned checkout, a chat that has not acted as the controller) or the controller chat's
+// { root, repository, sessionId, transcript, notes }.
+function controllerChat(input, env, deps) {
   // A session a Toolkit launcher started (a gate, a pinned helper or task profile) is an executor.
   const { LAUNCHER_MARKERS } = require('./toolkit-governed-repo.cjs');
-  if (LAUNCHER_MARKERS.some(name => String(env[name] || '').trim())) return { outcome: 'EXECUTOR', output: null };
+  if (LAUNCHER_MARKERS.some(name => String(env[name] || '').trim())) return { done: { outcome: 'EXECUTOR', output: null } };
   const sessionId = typeof input.session_id === 'string' && input.session_id.trim() ? input.session_id : null;
-  if (!sessionId) return { outcome: 'NO_SESSION', output: null };
+  if (!sessionId) return { done: { outcome: 'NO_SESSION', output: null } };
   const root = require(path.join(SCRIPTS, 'programme-refresh-trigger.cjs')).governedRoot(input.cwd);
-  if (!root) return { outcome: 'NOT_GOVERNED', output: null };
+  if (!root) return { done: { outcome: 'NOT_GOVERNED', output: null } };
   const repository = boundRepository(root);
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) return { outcome: 'NOT_GOVERNED', output: null };
-  if (!require(path.join(SCRIPTS, 'programme-checkpoint.cjs')).githubGovernanceOn(root, deps)) return { outcome: 'NOT_GOVERNED', output: null };
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) return { done: { outcome: 'NOT_GOVERNED', output: null } };
+  if (!require(path.join(SCRIPTS, 'programme-checkpoint.cjs')).githubGovernanceOn(root, deps)) return { done: { outcome: 'NOT_GOVERNED', output: null } };
   const notes = [];
   let transcript = null;
   const transcriptPath = typeof input.transcript_path === 'string' && input.transcript_path ? input.transcript_path : null;
@@ -1358,7 +1399,7 @@ function owedCheck(input, deps = {}) {
     // A gate session (its first message is a gate brief) is never stopped by this check.
     try {
       const brief = route.readTranscript(transcriptPath, { brief: true, served: false }).brief;
-      if (route.declaredGate(route.parseBrief(brief))) return { outcome: 'GATE', output: null };
+      if (route.declaredGate(route.parseBrief(brief))) return { done: { outcome: 'GATE', output: null } };
     } catch { /* an unreadable brief is caught by the scan below */ }
     try { transcript = scanTranscript(transcriptPath, sessionId, deps.nowMs ?? Date.now()); } catch (error) { notes.push(error.note || 'this session\'s transcript could not be read, so gate launches and records were not checked'); }
   } else {
@@ -1366,7 +1407,38 @@ function owedCheck(input, deps = {}) {
   }
   // Only a session that acted as the controller is stopped; a transcript that could not be read is
   // reported once as a note, never a block.
-  if (transcript && !transcript.controller) return { outcome: 'NOT_CONTROLLER', output: null };
+  if (transcript && !transcript.controller) return { done: { outcome: 'NOT_CONTROLLER', output: null } };
+  return { root, repository, sessionId, transcript, notes };
+}
+
+// The turn end right after a hook block (the host's stop_hook_active): never a stop and no owed list, only
+// the owner's line naming the session starts their next message starts (#1467 row 39), in a
+// controller's chat the owner started. The failure it prevents: a stopped turn told the owner nothing about
+// the starts waiting for them. Anything it cannot read drops the line.
+function waitingOnly(chat, env, deps) {
+  try {
+    if (!chat.transcript) return null;
+    const waiting = require('./toolkit-claude-waiting-launches.cjs');
+    const nowMs = deps.nowMs ?? Date.now();
+    const given = { ...chat.transcript.starts, turns: chat.transcript.turns, blocks: chat.transcript.blocks, nowMs };
+    const first = waiting.waitingLaunches(given).entries;
+    if (!first.length) return null;
+    // Only the desktop session files written since the oldest refusal can clear one, as `list` reads them.
+    const startedTitles = waiting.startedFromHere(env, Math.min(...first.map(entry => entry.at)), { localAppData: deps.localAppData });
+    const text = waiting.line(waiting.waitingLaunches({ ...given, startedTitles }).entries);
+    return text && ownerStartedChat(env, deps) ? { systemMessage: text } : null;
+  } catch { return null; }
+}
+
+// Returns { output } (the JSON the host reads, or null to stay silent) and an outcome for tests.
+function owedCheck(input, deps = {}) {
+  const env = deps.env || process.env;
+  if (!input || typeof input !== 'object') return { outcome: 'NO_INPUT', output: null };
+  if (input.hook_event_name !== undefined && input.hook_event_name !== 'Stop') return { outcome: 'NOT_STOP', output: null };
+  const chat = controllerChat(input, env, deps);
+  if (input.stop_hook_active === true) return { outcome: 'ALREADY_BLOCKED', output: chat.done ? null : waitingOnly(chat, env, deps) };
+  if (chat.done) return chat.done;
+  const { root, repository, sessionId, transcript, notes } = chat;
   const hostSession = String(env.CLAUDE_CODE_HOST_SESSION_ID || '');
   const self = CLAUDE_SESSION.test(hostSession) ? hostSession : null;
   const cacheModule = require(path.join(SCRIPTS, 'programme-attention-cache.cjs'));
