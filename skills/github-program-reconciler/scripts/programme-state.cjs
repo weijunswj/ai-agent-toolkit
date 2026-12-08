@@ -502,7 +502,7 @@ const FINDING_CODES = Object.freeze({
   OWNER_OK_CLOSE: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: the task\'s PR merged, its agent UAT PASSED, no gate is open and every DONE WHEN row is ticked, so only the owner\'s OK to close is left: put "reply ok to close" for it in your next ask to the owner and ack this finding, then close the task with its closing comment on the owner\'s OK' },
   PAGE_SHAPE: { source: 'reconcile', net: true, next_action: 'Controller: this task page lacks a fixed part (the detail names it). Write PROBLEM, FIX, IF WE SKIP, DONE WHEN rows and a `Nearest child:` line from the task\'s own words, mark what nobody wrote as `Not written yet.` and ask the owner; new tasks are filed with the file command of the reconciler' },
   POLISH_CAP: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: the polish task is full (8 rows) or over its cap (more rows, or more than one polish task open): ship it as one PR and open a fresh one, or move rows out until it is under the cap and only one polish task is open' },
-  ROWS_UNTICKED: { source: 'reconcile', queue: true, next_action: 'Controller: say which rows each merged PR named here settled, in a record comment on the task that names the PR and says `Rows #<task>: <row ids>` or `Rows #<task>: none`, or edit the PR body; it resolves on the next pass' },
+  ROWS_UNTICKED: { source: 'reconcile', queue: true, next_action: 'Controller: check each named row is the one its merged PR built (ids move when a row is added above), then tick it, or mark it `(part)` in the PR body if unfinished; if the ids moved or the PR has no rows line, add a record comment on the task naming the PR with `Rows #<task>: <row ids>` or `: none`' },
   CLOSED_ROWS_UNTICKED: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this task closed as completed with a DONE WHEN or ROWS checkbox row unticked: tick each row its merged PRs delivered, tick a row moved to another task with where it went (moved to #n), or reopen the task for the rest. It resolves once every row is ticked' },
   ROWS_CLAIM: { source: 'reconcile', net: true, next_action: 'Controller: a PR claims a row of this task that it does not have or that is dropped, or merged claiming a row its newest G2 verdict does not list. Have its builder fix the Rows line, or settle the row with a record line on the task. It resolves once the claims read clean' },
   FREEZE_HELD: { source: 'reconcile', net: true, next_action: 'Controller: a day after this task closed its page is not frozen, for the reason the finding names. Clear that reason (close the gate, record the UAT, add a Plan in short paragraph to the closing story), and the next pass freezes it' },
@@ -963,8 +963,9 @@ function validateUnknownKept(errors, id, record, at) {
 }
 
 // Codes whose report carries the time of the fact it reports (`fact_at`): the close a finding about a
-// closed task sees, the merge READY_TO_CLOSE sees. A disposal made before that time is reopened.
-const FACT_TIME_CODES = new Set(['CLOSED_WITHOUT_ACCEPTANCE', 'CHILD_STATE_CONFLICT', 'READY_TO_CLOSE']);
+// closed task sees, the merge READY_TO_CLOSE sees, the newest merge ROWS_UNTICKED names. A disposal made
+// before that time is reopened.
+const FACT_TIME_CODES = new Set(['CLOSED_WITHOUT_ACCEPTANCE', 'CHILD_STATE_CONFLICT', 'READY_TO_CLOSE', 'ROWS_UNTICKED']);
 
 // Codes the reconciler reports once, on the pass that first reads a journal; the next pass no longer
 // sees them although nobody acted. The reconcile pass keeps such a finding open (`hold`) until it is
@@ -3381,7 +3382,9 @@ function explainQueue(parent, children, facts) {
 // the newest checkpoint journal write (`at`, an ISO time or null when none) of the current gate
 // assignment of every unfinished task whose gate is in LIVE_GATE_STATES (journalNeeded;
 // BoardFactsReader reads them); `unblocked`, the tasks with an open or disposed UNBLOCKED finding (every readable
-// blocker met); `finished`, the tasks finished in their documents. `docs` maps issue -> child document.
+// blocker met); `rowsDue`, the tasks with an open (new or acknowledged) ROWS_UNTICKED finding (a merged PR's
+// rows wait for the controller to tick or name them); `finished`, the tasks finished in their documents. `docs`
+// maps issue -> child document.
 function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, verdictsUnread = null, owedMerged = null } = {}) {
   const at = typeof now === 'number' ? now : Date.parse(String(now ?? ''));
   if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
@@ -3396,6 +3399,9 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
     // pass to raise it again.
     unblocked: new Set((parent?.attention || []).filter(entry => entry.code === 'UNBLOCKED' && [...OPEN_FINDING_STATES, 'disposed'].includes(entry.state)
       && !(Date.parse(docs?.get(entry.issue)?.private?.blockers_at || '') > Date.parse(entry.changed_at))).map(entry => entry.issue)),
+    // Open states only, unlike `unblocked`: a disposed ROWS_UNTICKED is the controller leaving those rows, so
+    // the task's rows left are lane work again.
+    rowsDue: new Set((parent?.attention || []).filter(entry => entry.code === 'ROWS_UNTICKED' && OPEN_FINDING_STATES.includes(entry.state)).map(entry => entry.issue)),
     finished: new Set(outcomes.filter(outcome => isFinished(outcome, docs.get(outcome.issue))).map(outcome => outcome.issue)),
     // The pull request heads whose newest G2 verdict a pass read is a PASS the round cap reads as a fix owed
     // (`<number>:<head>`, boardingOf's state fix): the builder owes a fix first (FIX_DUE), as the landing read
@@ -3678,8 +3684,10 @@ function pausedFact(outcome, child, facts, { waits, met, ower }) {
 // Why a started task nobody is on waits, the first that applies: what it waits on (pausedFact), a
 // returned gate, on hold (holding the task is the controller's confirmation of a quiet gate, so it is no
 // chore: G2 L2 on PR 1733), its gate's state (session closed, assigned and never started, active with no
-// checkpoint, quiet since its last checkpoint, interrupted), a free-text blocker, rows left after a merge,
-// set back to planned, else nobody on it.
+// checkpoint, quiet since its last checkpoint, interrupted), a free-text blocker, rows a merged PR settled
+// still to tick (an open ROWS_UNTICKED, facts.rowsDue: the controller's chore), set back to planned, rows
+// set with only the owner's test rows left after a merge (the rows chore), rows left after a merge that no
+// merged PR settled (lane work: rows nobody built yet), else nobody on it.
 function pausedReason(outcome, child, facts, { waits, met, ower }) {
   const lane = text => ({ text, chore: null });
   const chore = (text, kind) => ({ text, chore: kind });
@@ -3701,9 +3709,14 @@ function pausedReason(outcome, child, facts, { waits, met, ower }) {
   const notes = waits.filter(entry => !entry.wait);
   if (notes.length) return chore(`Note: ${notes.map(entry => publicText(entry.text)).join('; ')} (replace with a readable blocker)`, 'note');
   const count = child.private?.done_when;
-  if ([child.pr, ...(child.prs || [])].some(entry => entry?.state === 'MERGED') && count && count.ticked < count.total) return chore(`Merged; ${count.total - count.ticked} of ${count.total} rows not ticked`, 'rows');
+  const left = [child.pr, ...(child.prs || [])].some(entry => entry?.state === 'MERGED') && count && count.ticked < count.total ? count.total - count.ticked : 0;
+  if (left && facts.rowsDue?.has(outcome.issue)) return chore(`Merged; ${left} of ${count.total} rows not ticked`, 'rows');
   // A planned task with its task PR open has not been set back: it is started by that PR.
   if (child.lifecycle === 'PLANNED' && !['OPEN', 'DRAFT'].includes(pr.state)) return lane('Set back to planned');
+  // A `You` row is the owner's own test, never build work (G2 M2 on PR 1888): rows set with only those left
+  // stay the controller's rows chore. A page row cannot be told apart as the owner's.
+  if (left && child.private?.rows && !rowsReader().rowsLeft(child.private.rows, { except: ['You'] }).length) return chore(`Merged; ${left} of ${count.total} rows left: the owner's test`, 'rows');
+  if (left) return lane(`Merged; ${left} of ${count.total} rows left to build`);
   return lane('Nobody on it');
 }
 
@@ -9000,28 +9013,54 @@ class Reconciler {
     if (read.problems.length) findings.push({ code: 'ROWS_CLAIM', issue: outcome.issue, detail: read.problems.join('; ') });
   }
 
-  // ROWS_UNTICKED (work queue, INT-TK421-1427): a PR that names this task (programme-rows.cjs namedTasks)
-  // merged on or after ROWS_LINE_SINCE with no rows line for it, raised on the first pass that sees the
-  // merge. A record comment on the task (a record ID of the binding's prefix, from an account that can
-  // write here) that names the PR and holds a readable rows line for the task settles it, as does an
-  // edited body. Train carriers are left out (their members answer). A pass that did not read the task's
-  // PRs or comments decides nothing: its open finding is carried as it stands.
-  rowsUnticked(parent, outcome, observed, findings) {
-    const { prClaims, recordSettles } = require('./programme-rows.cjs');
+  // ROWS_UNTICKED (work queue, INT-TK421-1427), raised on the first pass that sees the merge, for a PR that
+  // names this task (programme-rows.cjs namedTasks) and merged on or after ROWS_LINE_SINCE:
+  //   - with no rows line for it. A record comment on the task (a record ID of the binding's prefix, from an
+  //     account that can write here) that names the PR and holds a readable rows line for the task settles
+  //     it, as does an edited body;
+  //   - (#1808 S2, INT-TK421-1631) whose rows line settles a DONE WHEN row whole, with no later merged PR
+  //     taking it back `(undo)`, that the page (`page`: the task's body as this pass read it, null for a
+  //     task with rows set, which tick themselves) still shows unticked. Row ids are DONE WHEN checkbox rows
+  //     in page order (doneWhenChecks); an id past the last row claims nothing here (ROWS_CLAIM and the PR
+  //     body check own bad claims). Ticking the rows resolves it.
+  // A record comment that names a PR stands in for its body's line on both counts, the newest such record
+  // winning: an id is the row's place when the PR merged, so once a row is added above it the controller
+  // records the PR's rows as the page numbers them now (G2 M1 on PR 1888).
+  // One finding per task, its detail naming each PR; its `fact_at` is the newest merge it names, so a dispose
+  // answers the merges it saw and a later one opens it again. Train carriers are left out (their members
+  // answer). A pass that did not read the task's PRs or comments decides nothing: its open finding is carried
+  // as it stands. The pick reads an open one as the rows chore (boardFacts rowsDue).
+  rowsUnticked(parent, outcome, observed, findings, { page = null } = {}) {
+    const { prClaims, recordClaim } = require('./programme-rows.cjs');
     const seen = observed.prGraph?.discovery?.get(outcome.issue);
     const carry = () => findings.push(...openFindings(parent.attention || []).filter(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === outcome.issue)
       .map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
     if (!seen?.complete || !Array.isArray(seen.merged)) return carry();
     const due = seen.merged.filter(pr => Date.parse(pr.merged_at || '') >= ROWS_LINE_SINCE).map(pr => ({ ...pr, body: this.prBody(pr) }));
     if (due.some(pr => pr.body === null)) return carry();
-    const unlined = due.filter(pr => { const { tasks, claims } = prClaims(pr.body, { parent: parent.parent_issue, repository: this.binding.repository }); return tasks.includes(outcome.issue) && !claims.has(outcome.issue); });
-    if (!unlined.length) return undefined;
+    const read = due.map(pr => ({ pr, ...prClaims(pr.body, { parent: parent.parent_issue, repository: this.binding.repository }) })).filter(entry => entry.tasks.includes(outcome.issue));
+    const unlined = read.filter(entry => !entry.claims.has(outcome.issue));
+    if (!unlined.length && (page === null || !read.length)) return undefined;
     const comments = observed.comments.get(outcome.issue);
     if (!comments) return carry();
     const { entriesFromComments, writerComments } = require('./decision-history.cjs');
-    const records = entriesFromComments(outcome.issue, writerComments(comments), { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries.filter(entry => entry.record);
-    const open = unlined.filter(pr => !records.some(entry => recordSettles(entry.text, { task: outcome.issue, pr: pr.number })));
-    if (open.length) findings.push({ code: 'ROWS_UNTICKED', issue: outcome.issue, detail: `merged PR ${open.map(pr => `#${pr.number}`).join(', ')} names this task with no rows line` });
+    const records = entriesFromComments(outcome.issue, writerComments(comments), { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries
+      .filter(entry => entry.record).sort((a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0));
+    const recorded = entry => records.map(record => recordClaim(record.text, { task: outcome.issue, pr: entry.pr.number })).filter(Boolean).at(-1) || null;
+    const parts = [];
+    const named = [];
+    const open = unlined.filter(entry => !recorded(entry));
+    if (open.length) { parts.push(`merged PR ${open.map(entry => `#${entry.pr.number}`).join(', ')} names this task with no rows line`); named.push(...open); }
+    if (page !== null) {
+      const checks = childRows().doneWhenChecks(page);
+      const items = entry => (recorded(entry) || entry.claims.get(outcome.issue))?.items || [];
+      const undone = (id, at) => read.some(entry => Date.parse(entry.pr.merged_at) > at && items(entry).some(item => item.id === id && item.kind === 'undo'));
+      for (const entry of [...read].sort((a, b) => Date.parse(a.pr.merged_at) - Date.parse(b.pr.merged_at) || a.pr.number - b.pr.number)) {
+        const ids = items(entry).filter(item => item.kind === 'done' && checks[item.id - 1] && !checks[item.id - 1].ticked && !undone(item.id, Date.parse(entry.pr.merged_at))).map(item => item.id);
+        if (ids.length) { parts.push(`merged PR #${entry.pr.number} settled row${ids.length === 1 ? '' : 's'} ${ids.join(', ')} still unticked on the page`); named.push(entry); }
+      }
+    }
+    if (parts.length) findings.push({ code: 'ROWS_UNTICKED', issue: outcome.issue, detail: parts.join('; '), fact_at: new Date(Math.max(...named.map(entry => Date.parse(entry.pr.merged_at)))).toISOString() });
     return undefined;
   }
 
@@ -9092,7 +9131,7 @@ class Reconciler {
 //                    with no `Nearest child:` line;
   //   POLISH_CAP       an open task titled `Polish...` with POLISH_CAP rows or more, or any open one while
   //                    two or more are open;
-  //   ROWS_UNTICKED    an open task with a merged PR and DONE WHEN or ROWS checkbox rows, none ticked;
+  //   ROWS_UNTICKED    a merged PR's rows line missing, or its whole rows still unticked (rowsUnticked);
   //   CLOSED_ROWS_UNTICKED a task closed as completed with any DONE WHEN or ROWS checkbox row unticked
   //                    (rowTicks). GitHub closes a task on any `Closes` merge (the Merge button, task
   //                    auto-merge, a train, a cloud thread) and anyone can close one by hand, so no
@@ -9143,7 +9182,7 @@ class Reconciler {
         const several = polish.length > 1 ? `${polish.length} polish tasks open (${polish.map(row => `#${row.outcome.issue}`).join(', ')})` : null;
         if (state || several) findings.push({ code: 'POLISH_CAP', issue: outcome.issue, detail: [state ? `${state}: ${count} rows (${under}), cap ${rows.POLISH_CAP}` : null, several].filter(Boolean).join('; ') });
       }
-      this.rowsUnticked(parent, outcome, observed, findings);
+      this.rowsUnticked(parent, outcome, observed, findings, { page: rowsSet ? null : body });
       if (rowsSet) this.rowsClaims(parent, outcome, observed, findings);
       const ticks = rows.rowTicks(body);
       if (!ticks.done_when.total && !rowsSet) {
