@@ -1044,33 +1044,50 @@ function markJournalsSeen(doc, files) {
 const FULL_SHA = /^[0-9a-f]{40}$/;
 
 // The PR a return was made on: { number, live, checked }. A task with one PR (its tracked `pr`, else the
-// PR of its candidate branch) gets that PR, as before. A task that also lists other open PRs in `prs`
-// gets the open one whose live head is the return's `at_head`, else the open one holding a `Toolkit-G2:`
-// verdict for that head (a PR that moved on after its review). `live` is the PR as read, where it was.
-// With no match `number` is null and `checked` lists the PRs looked at. When it cannot tell (no
-// `at_head`, or two PRs match) it refuses with PR_AMBIGUOUS before anything is written. The failure it
-// prevents: a return judged by the tracked PR's verdicts when the reviewer reviewed the task's other PR.
+// PR of its candidate branch) gets that PR, as before. A task that also lists other PRs in `prs` gets the
+// open one whose live head is the return's `at_head`, else the open one holding a `Toolkit-G2:` verdict
+// for that head (a PR that moved on after its review). When no open PR matches a named head, the task's
+// merged PRs are matched the same way (a reviewed PR a train merged on its verdict before the consume);
+// a PR closed without merging never counts. `live` is the PR as read, where it was. With no match the one
+// open PR is used as before, else `number` is null; `checked` lists the PRs looked at. When it cannot tell
+// (no `at_head` with two open PRs, or two PRs match) it refuses with PR_AMBIGUOUS before anything is
+// written. The failure it prevents: a return judged by the tracked PR's verdicts when the reviewer
+// reviewed the task's other PR.
 function reviewedPr(context, reader, child, atHead, what) {
   const tracked = child.pr.number || (child.candidate.branch ? reader.pullRequestForBranch(child.candidate.branch) : null);
-  const others = [...new Set((child.prs || []).filter(pr => pr?.state === 'OPEN' && pr.number !== tracked).map(pr => pr.number))];
-  if (!others.length) return { number: tracked || null, live: null, checked: tracked ? [tracked] : [] };
+  const named = FULL_SHA.test(String(atHead || '')) ? atHead : null;
+  const listed = kind => [...new Set((child.prs || []).filter(pr => pr?.state === kind && pr.number !== tracked).map(pr => pr.number))];
+  const others = listed('OPEN');
+  const merged = named ? listed('MERGED') : [];
+  if (!others.length && !merged.length) return { number: tracked || null, live: null, checked: tracked ? [tracked] : [] };
   const read = [...(tracked ? [tracked] : []), ...others].map(number => ({ number, live: reader.pullRequest(number) }));
   const open = read.filter(entry => entry.number === tracked || ['OPEN', 'DRAFT'].includes(entry.live?.state));
+  const mergedSince = read.filter(entry => entry.number !== tracked && entry.live?.state === 'MERGED');
   const checked = open.map(entry => entry.number);
-  if (open.length === 1) return { ...open[0], checked };
-  const list = checked.map(number => `#${number}`).join(', ');
-  if (!FULL_SHA.test(String(atHead || ''))) {
-    throw new ProgrammeError('PR_AMBIGUOUS', `#${child.issue} has more than one open PR (${list}) and this return names no head, so the PR it was made on is unknown. Nothing was written. Controller: consume this return as REOPEN, record the executor's next return with a new ID and --at-head <the head it was made at>, then consume that one.`);
+  if (!named) {
+    if (open.length > 1) {
+      throw new ProgrammeError('PR_AMBIGUOUS', `#${child.issue} has more than one open PR (${checked.map(number => `#${number}`).join(', ')}) and this return names no head, so the PR it was made on is unknown. Nothing was written. Controller: consume this return as REOPEN, record the executor's next return with a new ID and --at-head <the head it was made at>, then consume that one.`);
+    }
+    return open.length ? { ...open[0], checked } : { number: null, live: null, checked };
   }
-  let found = open.filter(entry => entry.live?.head === atHead);
-  if (!found.length) {
-    const finder = verdictFinder(what);
-    found = open.filter(entry => finder.verdictFor(prComments(context, entry.number), atHead));
+  if (open.length === 1 && !merged.length && !mergedSince.length) return { ...open[0], checked };
+  const finder = verdictFinder(what);
+  const match = entries => {
+    let found = entries.filter(entry => entry.live?.head === named);
+    if (!found.length) found = entries.filter(entry => finder.verdictFor(prComments(context, entry.number), named));
+    if (found.length > 1) {
+      throw new ProgrammeError('PR_AMBIGUOUS', `More than one PR of #${child.issue} (${found.map(entry => `#${entry.number}`).join(', ')}) matches head ${named.slice(0, 7)}, so the PR this return was made on is unknown. Nothing was written. Controller: close the duplicate PR or move its branch on, then consume again.`);
+    }
+    return found[0] || null;
+  };
+  let found = match(open);
+  if (!found) {
+    const late = [...mergedSince, ...merged.map(number => ({ number, live: reader.pullRequest(number) })).filter(entry => entry.live?.state === 'MERGED')];
+    checked.push(...late.map(entry => entry.number));
+    found = match(late);
   }
-  if (found.length > 1) {
-    throw new ProgrammeError('PR_AMBIGUOUS', `More than one open PR of #${child.issue} (${found.map(entry => `#${entry.number}`).join(', ')}) matches head ${atHead.slice(0, 7)}, so the PR this return was made on is unknown. Nothing was written. Controller: close the duplicate PR or move its branch on, then consume again.`);
-  }
-  return found.length ? { ...found[0], checked } : { number: null, live: null, checked };
+  if (found) return { ...found, checked };
+  return open.length === 1 ? { ...open[0], checked } : { number: null, live: null, checked };
 }
 
 // The live head of the PR a G1 return was made on, for a G1 acceptance check ({ number, head }); head is
@@ -1736,7 +1753,14 @@ const commands = {
       const review = known && child.gate.role === 'G2' && ['ACCEPT', 'REOPEN'].includes(args.verdict) ? g2()
         : head && !child.review.verdicts.some(item => item.verdict === 'PASSED' && item.head === head) ? g1Carry(context, built.number, head) : undefined;
       const now = nowText(deps);
-      change = doc => state.consumeReturn(doc, { returnId: args.consume, verdict: args.verdict, writer, parentDoc, liveHead: head, review, reason: args.reason ?? null, now });
+      change = doc => {
+        // The PR reads above ran only for a return the first read held. One recorded since then would be
+        // judged without them (a G1 ACCEPT by the stored head, not the live one), so it is consumed again.
+        if (!known && doc.gate?.returns.some(entry => entry.return_id === args.consume)) {
+          throw new ProgrammeError('STATE_CONFLICT', `Return ${args.consume} was recorded on #${args.issue} while this consume ran. Nothing was written. Consume it again.`);
+        }
+        return state.consumeReturn(doc, { returnId: args.consume, verdict: args.verdict, writer, parentDoc, liveHead: head, review, reason: args.reason ?? null, now });
+      };
     }
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change });
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);

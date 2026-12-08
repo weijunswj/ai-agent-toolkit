@@ -413,7 +413,7 @@ test('a G2 consume reads the newest trusted Toolkit-G2 verdict for its head from
 // A task with two open PRs (#1808 S5): `return --consume` judges the PR the return reviewed, named by
 // its at_head, never just the tracked PR. Shapes copied from the live cases: #886 (tracked PR 1863, G2
 // PASS posted on PR 1864 at its head) and #1807 (tracked PR 1857 holds a FAIL, the G2 reviewed PR 1862).
-test('a consume on a task with two open PRs reads the PR its return names by at_head (C1-C8)', async t => {
+test('a consume on a task with more than one PR reads the PR its return names by at_head (C1-C11)', async t => {
   const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
   const verdict = (word, head) => `Toolkit-G2: ${word} ${head} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/REVIEWER`;
   const sha = prefix => prefix.padEnd(40, '0');
