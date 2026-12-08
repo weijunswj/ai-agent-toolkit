@@ -30,15 +30,15 @@ const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+issue-closure', 'cl
 
 // Every test unit the pieces find, repo-relative with forward slashes, sorted. A unit two pieces
 // claim stops every runner mode.
-function discoverTestFiles(root = ROOT) {
-  const { units, errors } = engine.discoverUnits(root, PIECES);
+function discoverTestFiles(root = ROOT, pieces = PIECES) {
+  const { units, errors } = engine.discoverUnits(root, pieces);
   if (errors.length) throw new Error(`Test units claimed by more than one runner piece:\n- ${errors.join('\n- ')}`);
   return units;
 }
 
 // Entries named like a test that would not run; every runner mode refuses to run while one exists.
-function testFileErrors(root = ROOT) {
-  return PIECES.flatMap((piece) => piece.unitErrors(root)).sort();
+function testFileErrors(root = ROOT, pieces = PIECES) {
+  return pieces.flatMap((piece) => piece.unitErrors(root)).sort();
 }
 
 // The engine's CI check, requiring the validate job's needs unless the call names other jobs.
@@ -535,6 +535,7 @@ function workflowErrors(source, manifest) {
 
 module.exports = Object.freeze({
   MANIFEST_REL: engine.MANIFEST_REL,
+  PIECES,
   MANIFEST_SCHEMA: engine.MANIFEST_SCHEMA,
   ROOT,
   SUMMARY_SCHEMA: engine.SUMMARY_SCHEMA,

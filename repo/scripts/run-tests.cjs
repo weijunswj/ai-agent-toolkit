@@ -2,7 +2,9 @@
 'use strict';
 
 // Runs Toolkit's tests, locally and in CI, from one shard manifest (repo/contracts/ci/test-shards.json),
-// through the test-split engine (repo/scripts/test-split/engine.cjs) and its node --test piece.
+// through the test-split engine (repo/scripts/test-split/engine.cjs) and the runner pieces Toolkit's
+// binding names (ci-test-shards.cjs PIECES: node --test). A test unit two pieces claim stops every
+// mode before anything runs, and one run starts only the runner of the piece that claims its units.
 //
 //   node repo/scripts/run-tests.cjs                    the test files your change affects (same as --changed)
 //   node repo/scripts/run-tests.cjs --all              every test file
@@ -107,9 +109,9 @@ function parseArgs(argv) {
   return options;
 }
 
-function verifyCi(root, options, out, err) {
+function verifyCi(root, options, out, err, pieces) {
   const manifest = shards.loadManifest(root);
-  const discovered = shards.discoverTestFiles(root);
+  const discovered = shards.discoverTestFiles(root, pieces);
   let needs = null;
   try { needs = JSON.parse(process.env.TEST_LEGS || 'null'); }
   catch { needs = null; }
@@ -119,7 +121,7 @@ function verifyCi(root, options, out, err) {
   try { skipList = shards.loadSkipList(root); }
   catch (error) { skipList = null; err.write(`${shards.SKIPS_REL} could not be read: ${error.message}\n`); }
   const { errors, totals } = shards.verifyCiSummaries({ manifest, discovered, summaries, needs, requiredJobs, commit: verifyCommit(), skipList });
-  errors.push(...shards.testFileErrors(root));
+  errors.push(...shards.testFileErrors(root, pieces));
   errors.push(...shards.workflowErrors(fs.readFileSync(path.join(root, '.github', 'workflows', 'validate.yml'), 'utf8'), manifest));
   for (const system of Object.keys(totals)) {
     const total = totals[system];
@@ -133,9 +135,9 @@ function verifyCi(root, options, out, err) {
   return 0;
 }
 
-function plan(root, out) {
+function plan(root, out, pieces) {
   const manifest = shards.loadManifest(root);
-  const discovered = shards.discoverTestFiles(root);
+  const discovered = shards.discoverTestFiles(root, pieces);
   for (const system of shards.SYSTEMS) {
     const durations = (manifest.durations_seconds || {})[system] || {};
     for (const shard of shards.systemShards(manifest, system, discovered)) {
@@ -146,8 +148,8 @@ function plan(root, out) {
   return 0;
 }
 
-function selectFiles(root, options, out) {
-  const discovered = shards.discoverTestFiles(root);
+function selectFiles(root, options, out, pieces, owner) {
+  const discovered = shards.discoverTestFiles(root, pieces);
   if (options.mode === 'all') return { files: discovered, label: 'all' };
   if (options.mode === 'shard') {
     const system = shards.platformSystem();
@@ -164,10 +166,14 @@ function selectFiles(root, options, out) {
     return { files: [...new Set(files)], label: 'named files' };
   }
   if (options.mode === 'clock-ahead') {
-    const files = shards.dateBoundTestFiles(discovered, (file) => {
+    const readText = (file) => {
       try { return fs.readFileSync(path.join(root, file), 'utf8'); }
       catch (error) { if (error.code === 'ENOENT') return null; throw error; }
-    });
+    };
+    // Only a piece that can move its tests' clock names date-bound units (node --test today).
+    const files = pieces.filter((piece) => piece.dateBoundUnits)
+      .flatMap((piece) => piece.dateBoundUnits(discovered.filter((file) => owner.get(file) === piece.id), readText))
+      .sort();
     return { files, label: `test files that pin a date, clock ${options.clockOffsetDays} days ahead` };
   }
   const affected = shards.affectedTestFiles(changedPaths(root, options.base), discovered, (file) => fs.readFileSync(path.join(root, file), 'utf8'));
@@ -175,27 +181,42 @@ function selectFiles(root, options, out) {
   return { files: affected.map((item) => item.file), label: `changed since ${options.base}` };
 }
 
-function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.stdout, err = process.stderr } = {}) {
+// pieces: the runner pieces whose units this run finds (Toolkit's binding unless a test names others).
+function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.stdout, err = process.stderr, pieces = shards.PIECES } = {}) {
   let options;
   try {
     options = parseArgs(argv);
     if (options.mode === 'help') { out.write(`${USAGE}\n`); return 0; }
-    if (options.mode === 'verify-ci') return verifyCi(root, options, out, err);
-    const fileErrors = shards.testFileErrors(root);
+    // A unit two pieces claim stops every mode before anything is read or run.
+    const claims = engine.discoverUnits(root, pieces);
+    if (claims.errors.length) {
+      err.write(`Test units claimed by more than one runner piece, so nothing runs until one piece gives each up:\n- ${claims.errors.join('\n- ')}\n`);
+      return 1;
+    }
+    if (options.mode === 'verify-ci') return verifyCi(root, options, out, err, pieces);
+    const fileErrors = shards.testFileErrors(root, pieces);
     if (fileErrors.length) {
       err.write(`Rename or remove these entries in repo/tests before running tests:\n- ${fileErrors.join('\n- ')}\n`);
       return 1;
     }
-    if (options.mode === 'plan') return plan(root, out);
-    const selection = selectFiles(root, options, out);
+    if (options.mode === 'plan') return plan(root, out, pieces);
+    const selection = selectFiles(root, options, out, pieces, claims.owner);
     if (!selection.files.length) {
       out.write('No test file is affected by the change. Use --all to run every test file.\n');
       return 0;
     }
+    // One run starts one piece's runner; a run over units of several pieces is refused, never run
+    // under the wrong runner.
+    const owners = [...new Set(selection.files.map((file) => claims.owner.get(file)))].sort();
+    if (owners.length > 1) {
+      err.write(`These test files belong to more than one runner piece (${owners.join(', ')}); a run starts one piece's runner, so run each piece's files on their own.\n`);
+      return 1;
+    }
+    const piece = pieces.find((item) => item.id === owners[0]);
     const system = shards.platformSystem();
     const manifest = shards.loadManifest(root);
     const durations = (manifest.durations_seconds || {})[system] || {};
-    const newRun = () => new TestRun({ root, system, tempRoot: options.tempRoot || path.join(os.homedir(), 't'), clockOffsetDays: options.clockOffsetDays, out, err });
+    const newRun = () => new TestRun({ root, system, tempRoot: options.tempRoot || path.join(os.homedir(), 't'), piece, clockOffsetDays: options.clockOffsetDays, out, err });
     let { exitCode, summary } = newRun().run(shards.runOrder(selection.files, durations), { concurrency: options.concurrency, label: selection.label });
     if (selection.shard) exitCode = new ShardRemeasure({ budgets: manifest.budgets, system, newRun, out, err }).apply(summary, exitCode);
     if (summary) {
