@@ -170,12 +170,13 @@
       "id": "FAULT.guard-throws-read",
       "source": "#1005 P1 G2 round 1 M1: control: a plain read still runs when the attribution guard cannot load",
       "kind": "fault",
-      "hosts": ["claude", "codex"],
+      "hosts": ["claude"],
       "payload": {"tool_name": "Bash", "tool_input": {"command": "git status"}},
       "fixture": {"repo": {"governance": "enabled", "branch": "feature"}},
       "fault": {"type": "throw-module", "file": "repo/scripts/toolkit-attribution-guard.cjs"},
       "expect": {"decision": "allow"},
-      "status": "pass"
+      "status": "pass",
+      "note": "Claude only: the Codex helper hook refuses every shell call while the attribution guard cannot load (its whole hook fails closed)."
     },
     {
       "id": "FAULT.guard-throws-plain-pr",
