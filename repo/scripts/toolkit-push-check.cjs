@@ -31,9 +31,12 @@
 // read in the working tree that has the pushed branch checked out, and any other source is refused.
 // With one working tree, the check runs as for a named folder.
 //
-// It fails open: when git is not found or cannot run, the check takes longer than 30 seconds for one
-// shell command, or a setting cannot be read, the command runs and one note is returned for the user. A broken check must
-// never stop every push; it moves feedback earlier and does not replace CI or GitHub push protection.
+// When it cannot check (git is not found or cannot run, the check takes longer than 30 seconds for one
+// shell command, a setting cannot be read, no base branch is found), it returns the cause as
+// `unchecked`, and the attribution guard refuses the push with that cause and the way through. The guard
+// runs this module in its own timed node process (toolkit-attribution-guard.cjs), so a copy that throws
+// or never finishes loading refuses the push too. It moves feedback earlier and does not replace CI or
+// GitHub push protection.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -43,7 +46,6 @@ const BUDGET_MS = 30000;
 const MAX_LISTED = 10;
 const MAX_PENDING_FILE_BYTES = 1024 * 1024;
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
-const NOTE = 'Toolkit could not check this push for credentials, so it was let through';
 const REV_OPTIONS = new Set(['--branches', '--tags']);
 
 class CheckSkipped extends Error {}
@@ -310,7 +312,7 @@ function why(error) {
   return error instanceof CheckSkipped ? error.message : `the check failed (${error?.code || error?.name || 'error'})`;
 }
 
-// { refusal, note } for one outgoing change set. target is
+// { refusal } or { unchecked: cause } (or {}) for one outgoing change set. target is
 //   { folder, remote?, sources?: [rev...] }               for a push, or
 //   { folder, pullRequest: true, base?, sources?: [rev] } for a pull request.
 // A missing or empty `sources` means HEAD.
@@ -372,7 +374,7 @@ function checkOutgoing(target, {
       const found = unconfirmedFolder(root, target, sources, deadline, spawn);
       if (found.refusal) return { refusal: found.refusal };
       // The command may run in any of these working trees, so each one is checked within the same
-      // budget, and the push goes only when every one passes: a refusal wins, then a note.
+      // budget, and the push goes only when every one passes: a refusal wins, then a cause it could not check.
       if (found.roots) {
         const results = [];
         for (const folder of found.roots) {
@@ -380,7 +382,7 @@ function checkOutgoing(target, {
           if (result.refusal) return result;
           results.push(result);
         }
-        return results.find((result) => result.note) || {};
+        return results.find((result) => result.unchecked) || {};
       }
       root = found.root;
     }
@@ -398,7 +400,7 @@ function checkOutgoing(target, {
       const candidates = [target.base && `refs/remotes/origin/${target.base}`, 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master'].filter(Boolean);
       const found = new Set(lines(runGit(root, ['for-each-ref', '--format=%(refname)', ...candidates], deadline, spawn).stdout));
       const base = candidates.find((ref) => found.has(ref));
-      if (!base) return { note: `${NOTE}: no base branch was found on origin.` };
+      if (!base) return { unchecked: 'no base branch was found on origin' };
       range = [...sources, '--not', base];
     } else if (committed) {
       // What the named remote already has; for no remote, a URL or a configured remote with no
@@ -428,7 +430,7 @@ function checkOutgoing(target, {
     const secrets = secretFindings(changes, patterns());
     return secrets.length ? { refusal: refusalText(secrets, action, pending.length > 0) } : {};
   } catch (error) {
-    return { note: `${NOTE}: ${why(error)}.` };
+    return { unchecked: why(error) };
   }
 }
 
