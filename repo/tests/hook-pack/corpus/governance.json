@@ -9547,6 +9547,465 @@
       "expect": {"decision":"allow","context_excludes":["Kept through compaction","Toolkit could not read this computer's records"]},
       "note": "Claude Code only: Codex's session start adds the block in its own slice of the task.",
       "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-assigned-never-launched-stops",
+      "source": "#1467 R2 (row 15): assign keeps the assignment on this computer with no host, so one never launched 30 minutes on stops the controller's turn",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [],
+        "gate_records": [
+          {
+            "issue": 9,
+            "assignment": "g1-9-a1",
+            "host": null,
+            "minutes_ago": 31
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "Gate assignments with no launch recorded (1):\n- #9 assignment g1-9-a1: assigned ",
+          "no launch recorded here: start, record or close it"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-assigned-recently-silent",
+      "source": "#1467 R2 (row 15): an assignment given under 30 minutes ago is not yet owed",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [],
+        "gate_records": [
+          {
+            "issue": 9,
+            "assignment": "g1-9-a1",
+            "host": null,
+            "minutes_ago": 5
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": [
+          "no launch recorded"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-after-stop-waiting-line",
+      "source": "#1467 R2 (row 39, PR 1815 G2 L2): the turn end right after a stop shows the owner only the line naming the starts their next message starts",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": true
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [
+          {
+            "code": "TASK_IDLE",
+            "state": "new",
+            "age_hours": 5
+          }
+        ],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Build it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_start_1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."
+                    }
+                  ],
+                  "is_error": true
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "Starts on your next message: G1 fixture"
+        ],
+        "context_excludes": [
+          "Toolkit owed check",
+          "TASK_IDLE"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-own-pr-continues-own-lane",
+      "source": "#1467 R2 (row 49, PR 1823 G2 round 2 L6): a task freed by its own pull request merging never left its lane, so it continues in its own lane",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [],
+        "waits": [
+          {
+            "issue": 12,
+            "on": [
+              {
+                "kind": "pr",
+                "number": 31,
+                "cleared": true,
+                "own": true
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "- #12: PR #31 merged (its own pull request: it continues in its own lane)",
+          "it continues in its own lane. Remove its met blockers"
+        ],
+        "context_excludes": [
+          "next free lane"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.start-refused-keep-chained-short",
+      "source": "#1467 row 40 (PR 1877 G2 M1): a start the app refused tells the controller at the refusal to keep chained background work short, in a turn that owes nothing else",
+      "hosts": [
+        "claude"
+      ],
+      "event": "PostToolUseFailure",
+      "payload": {
+        "tool_name": "mcp__ccd_session__start_session",
+        "tool_input": {
+          "initiation": "user_asked",
+          "title": "G1 fixture",
+          "prompt": "Build it."
+        },
+        "error": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Build it."
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "Keep chained background work in this turn short until it starts",
+          "the app refused G1 fixture"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.start-refused-not-controller-silent",
+      "source": "#1467 row 40 (PR 1877 G2 M1): the refusal advice is only for a chat that acted as the controller",
+      "hosts": [
+        "claude"
+      ],
+      "event": "PostToolUseFailure",
+      "payload": {
+        "tool_name": "mcp__ccd_session__start_session",
+        "tool_input": {
+          "initiation": "user_asked",
+          "title": "G1 fixture",
+          "prompt": "Build it."
+        },
+        "error": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Build it."
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": [
+          "Keep chained background work in this turn short until it starts"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.start-failed-other-error-silent",
+      "source": "#1467 row 40 (PR 1877 G2 M1): a start that failed for a reason that waits for nothing (a stale proposal) gets no refusal advice",
+      "hosts": [
+        "claude"
+      ],
+      "event": "PostToolUseFailure",
+      "payload": {
+        "tool_name": "mcp__ccd_session__start_session",
+        "tool_input": {
+          "initiation": "user_asked",
+          "title": "G1 fixture",
+          "prompt": "Build it."
+        },
+        "error": "Proposal task_abc123 is no longer pending."
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Build it."
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": [
+          "Keep chained background work in this turn short until it starts"
+        ]
+      },
+      "status": "pass"
     }
   ]
 }

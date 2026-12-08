@@ -38,7 +38,8 @@
 //     G2 stamp at the wording effort counts only when every changed file is a LIGHT `.md` file;
 //   - every required check the merged binding lists reads passed at that head (required-checks.cjs:
 //     only GitHub Actions can pass it, every workflow and event that runs it must pass on its newest
-//     run, and another app or a commit status can only fail or hold it);
+//     run, and another app or a commit status can only fail or hold it); a binding that lists none
+//     boards nothing, as train `land` refuses it;
 //   - its body has exactly one `Bump:` line and a `UAT:` line the auto-merge check accepts;
 //   - with `UAT: OWNER_TEST_NEEDED`, its body also has its own one visible `Agent UAT: PASSED (<evidence>)`
 //     line (agentUatVerdict, as the pull request body check reads it), which the manifest carries as the
@@ -211,22 +212,28 @@ function newestVerdict(comments) {
   return last ? { verdict: last.match[1], head: last.match[2] } : null;
 }
 
-// Every gh api page of `endpoint` with `--jq <jq>`, one JSON value a line.
+// Every gh api page of `endpoint` with `--jq <jq>`, one JSON value a line. A failed read throws, keeping
+// GitHub's status and message from gh's stderr on `error.answer` (required-checks.cjs runsReadFailure).
 function ghPages(endpoint, jq) {
   const result = spawnSync('gh', ['api', '--paginate', '--jq', jq, endpoint], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
-  if (result.error || result.status !== 0) throw new Error(`could not read ${endpoint}: ${result.error ? result.error.message : (result.stderr || '').trim()}`);
+  if (result.error || result.status !== 0) {
+    const stderr = String(result.stderr || '').trim();
+    const error = new Error(`could not read ${endpoint}: ${result.error ? result.error.message : stderr}`);
+    throw Object.defineProperty(error, 'answer', { value: { status: Number(/HTTP (\d{3})/.exec(stderr)?.[1]) || null, message: stderr } });
+  }
   return result.stdout.split('\n').filter(Boolean).map(line => JSON.parse(line));
 }
 
 // The check contexts at one commit of `repository`, read through `gh api` (REST): its check runs, the
-// workflow runs at that head (each Actions check run's workflow file and event) and its statuses.
+// workflow runs at that head (each Actions check run's workflow file and event) and its statuses. A
+// refused workflow-runs read stops naming the Actions (read) permission (required-checks.cjs).
 function readCommitChecks(repository, sha) {
   if (!SHA40.test(String(sha || ''))) throw new Error(`could not read the checks of ${sha}: not a full commit SHA`);
-  return requiredChecks.fromRest({
-    checkRuns: ghPages(`repos/${repository}/commits/${sha}/check-runs?per_page=100`, '.check_runs[]'),
-    workflowRuns: ghPages(`repos/${repository}/actions/runs?head_sha=${sha}&per_page=100`, '.workflow_runs[]'),
-    statuses: ghPages(`repos/${repository}/commits/${sha}/status?per_page=100`, '.statuses[]'),
-  });
+  const checkRuns = ghPages(`repos/${repository}/commits/${sha}/check-runs?per_page=100`, '.check_runs[]');
+  let workflowRuns;
+  try { workflowRuns = ghPages(`repos/${repository}/actions/runs?head_sha=${sha}&per_page=100`, '.workflow_runs[]'); } catch (error) { throw requiredChecks.runsReadError(error); }
+  const statuses = ghPages(`repos/${repository}/commits/${sha}/status?per_page=100`, '.statuses[]');
+  return requiredChecks.fromRest({ checkRuns, workflowRuns, statuses });
 }
 
 // The check contexts a --live file gives for `sha` (null: the default branch's head).
@@ -302,6 +309,8 @@ function judge(pull, facts, { required, branch, held, tiers, registry }) {
   // or a landing, the same rule the sweep's boarding read applies.
   const cap = verdict && capProblem(pull, facts, comments, verdict, head);
   if (cap) return { skip: cap };
+  // With no required check listed, nothing shows the pull request passes CI (train land refuses alike).
+  if (!required.length) return { skip: 'the merged binding lists no required check, so nothing shows it passes CI: set the required checks (refresh governance)' };
   const missing = missingChecks(facts.checks(head), required);
   if (missing.length) return { skip: `required checks not green: ${missing.join(', ')}` };
   const body = String(pull.body || '');

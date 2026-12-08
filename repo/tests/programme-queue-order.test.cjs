@@ -137,15 +137,18 @@ test('red-first: a queued task waiting on another keeps its place, marked; the p
 });
 
 // Controller chores never take a lane (INT-TK421-1529, #1467 S6): paused tasks whose next step is the
-// controller's (a merge due, a free-text note to rewrite, rows to tick after a merge) keep their place in the
+// controller's (a merge due, a free-text note to rewrite, rows a merged PR settled to tick) keep their place in the
 // pick order, marked as the controller's to-do now, and the pick skips them for the first lane work. Red on
-// the S4 head: the pick took the P0 merge due.
+// the S4 head: the pick took the P0 merge due. The rows chore needs an open ROWS_UNTICKED for the task (the
+// sweep's word that a merged PR's rows wait to be ticked, #1808 S2 matrix M1).
+const ROWS_DUE = { id: 'd'.repeat(12), code: 'ROWS_UNTICKED', issue: 4, state: 'new', changed_at: new Date(epoch).toISOString() };
+const rowsBoard = (f, attention = []) => { const parent = { ...f.parent(), attention }; const children = new Map(parent.outcomes.map(outcome => [outcome.issue, f.child(outcome.issue)])); return { parent, children, facts: state.boardFacts(parent, children, { now: epoch }) }; };
 test('red-first: a paused task whose next step is a controller chore keeps its place, is marked the controller\'s to-do, and the pick skips it', () => {
   const f = fixture([{ issue: 2, priority: 'P0' }, { issue: 3, priority: 'P0' }, { issue: 4, priority: 'P0' }, { issue: 5, lifecycle: 'ACTIVE' }, { issue: 6 }]);
   f.mutate(2, doc => ({ lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 20, state: 'OPEN', head: SHA }, review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SHA, verdict: 'PASSED' }] } }));
   f.mutate(3, () => ({ lifecycle: 'ACTIVE', blockers: ['after the design review'] }));
   f.mutate(4, doc => ({ lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 40, state: 'MERGED', head: SHA }, private: { ...doc.private, done_when: { ticked: 1, total: 3 } } }));
-  const { parent, children, facts } = boardOf(f);
+  const { parent, children, facts } = rowsBoard(f, [ROWS_DUE]);
   const queue = state.explainQueue(parent, children, facts);
   assert.deepEqual(queue.rows.map(row => [row.issue, row.band, row.chore]),
     [[2, 'NOW · LANE HELD', 'merge'], [3, 'NOW · LANE HELD', 'note'], [4, 'NOW · LANE HELD', 'rows'], [5, 'NOW · LANE HELD', null], [6, 'QUEUED', null]]);
@@ -153,6 +156,27 @@ test('red-first: a paused task whose next step is a controller chore keeps its p
   assert.match(queue.rows[0].why, /, controller's to-do now \(merge due\), skipped by the pick$/);
   assert.deepEqual(queue.chores, [{ issue: 2, kind: 'merge', step: state.CONTROLLER_CHORES.merge }, { issue: 3, kind: 'note', step: state.CONTROLLER_CHORES.note }, { issue: 4, kind: 'rows', step: state.CONTROLLER_CHORES.rows }]);
   assert.deepEqual(state.pickOrder(parent, children, facts).rows.map(row => row.chore?.kind ?? null), ['merge', 'note', 'rows', null, null], 'pickOrder carries the same test');
+});
+
+// #1808 S2 (matrix M2, M3; shaped like #466, #1030 and #1005 on 7 Dec): a started task with a merged PR and
+// rows left, but no open ROWS_UNTICKED, has rows nobody built yet. That is lane work: the pick offers it, held
+// by its lane, ahead of queued work. Red on main: chore `rows`, skipped by the pick.
+test('red-first (#1808 S2): a merged task with rows left and no open ROWS_UNTICKED is lane work the pick offers; an acknowledged one stays a chore, a disposed or resolved one does not', () => {
+  const f = fixture([{ issue: 4, priority: 'P0' }, { issue: 5 }, { issue: 6 }]);
+  f.mutate(4, doc => ({ lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 40, state: 'MERGED', head: SHA }, private: { ...doc.private, done_when: { ticked: 1, total: 3 } } }));
+  const free = rowsBoard(f);
+  const queue = state.explainQueue(free.parent, free.children, free.facts);
+  assert.deepEqual(queue.rows.map(row => [row.issue, row.band, row.chore]), [[4, 'NOW · LANE HELD', null], [5, 'QUEUED', null], [6, 'QUEUED', null]]);
+  assert.equal(queue.next, 4, 'the held task first, ahead of queued work');
+  assert.deepEqual(queue.chores, []);
+  assert.equal(state.taskBand(free.parent.outcomes[0], free.children.get(4), free.facts).reason, 'Merged; 2 of 3 rows left to build');
+  assert.equal(state.controllerChore(free.parent.outcomes[0], free.children.get(4), free.facts), null);
+  for (const [findingState, chore] of [['acknowledged', 'rows'], ['disposed', null], ['resolved', null]]) {
+    const board = rowsBoard(f, [{ ...ROWS_DUE, state: findingState }]);
+    assert.equal(state.pickOrder(board.parent, board.children, board.facts).rows[0].chore?.kind ?? null, chore, findingState);
+  }
+  const other = rowsBoard(f, [{ ...ROWS_DUE, issue: 5 }]);
+  assert.equal(state.pickOrder(other.parent, other.children, other.facts).rows[0].chore, null, 'another task\'s finding does not make this one a chore');
 });
 
 test('a never-started task listing a blocker (shaped like #1223) keeps its place, shows its blocker, and the pick skips it', () => {
