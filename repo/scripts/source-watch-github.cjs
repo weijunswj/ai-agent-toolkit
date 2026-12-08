@@ -87,8 +87,9 @@ async function latestCommitOnRef({ repo, ref, label, userAgent }, env = process.
   return response.sha;
 }
 
-// The newest commit reachable from `ref` that touched `path`. A path with no history fails
-// loudly, so a moved or deleted upstream folder never reads as "no change".
+// The newest commit reachable from `ref` that touched `path`. A path with no history on the
+// ref (never there, or a typo) fails the run. A moved or deleted folder keeps its history, so
+// its removal commit comes back as the newest change and raises a notice.
 async function latestCommitForPath({ repo, ref, path, label, userAgent }, env = process.env) {
   const url = repoUrl(env, repo, 'commits');
   url.searchParams.set('sha', ref);
