@@ -1,5 +1,77 @@
 # Toolkit Changelog
 
+## 3.260.0
+
+### Added
+
+- **Landed check:** `node repo/scripts/toolkit-landed-check.cjs --pr <n>` reads main's push checks at the commit a merged pull request landed as, waiting up to 45 minutes (`--wait`) for the required checks to finish. It exits 0 green, 1 red or not finished, 2 not merged or unreadable; a red main names each failing job, its failing steps and the `gh run view <run> --log-failed` line. With no required list it leaves out a check whose runs were all skipped. It works for a train or a pull request that landed alone.
+- **Merge train landing steps name the landed check:** `land`'s merge step starts the landed check as one background wait and reports a red main the same turn, before the next train or merge lands on it; the auto route's notice says main's result.
+- **`MAIN_RED` sweep finding:** a failed required check at the default branch's head, bound to that head, called out at once, never disposed, and cleared once main's head checks stop failing. A read of main cut short holds it, and a `LAND_DUE` or `TRAIN_BOARD_DUE` raised beside it says main is red. It backstops landings whose landed check was missed and merges outside a train, once the binding's `min_toolkit` reads it.
+
+### Fixed
+
+- **Merge train recovery steps:** for an open pull request inside an open train's member, `join`, `land` and a rebuild of that train print the step that boards it (find for it alone, add its entry to the train's manifest, rebuild that train with `--out` writing the manifest back), where the old `find --pr <members>,<it>` line looped back to join. A stacked build no longer tells a pull request the train below does not list that it lands with that train.
+- **Merge train `land` and `join` count a row ejected before boarding by its live head:** one whose head moved inside a member refuses, named as listed as ejected, so GitHub never marks it merged uncounted.
+- **Merge train restore check reads the tree:** a pull request built on an ejected head boards only while main holds that change again, not once a restore commit merely exists on main.
+- **Join refusal wording:** a joiner inside a member ejected after boarding is told to rebuild the train without that member, with `--out` writing the manifest back.
+
+### Older copies must update
+
+- **Governed repositories keep min_toolkit at the readers-first release or later:** this adds the finding code `MAIN_RED`, which copies from the readers-first release on read as a code they do not know; the sweep raises it only once the binding's `min_toolkit` reaches that release.
+
+## 3.259.1
+
+### Fixed
+
+- **A chat the Claude desktop app rewinds keeps its session-start mark:** the app's Rewind moves a chat onto a new Claude Code session ID and runs no session start for it, so the owner's own chat lost its mark and the merge card refused with "no readable session-start mark". The Claude Code hook now reads the app's own record of the chat (`toolkit-claude-desktop-chat.cjs`, default deny) and, only when it proves a Rewind of an earlier session of the same chat, the rewound session takes that session's mark exactly, restrictions and standing task auto-merge included. The carry happens while the app runs the chat (the merge hold's read or the chat's own compaction), never at a resume, and a mark that only lost its start record at a compaction or clear heals. A chat that was never marked keeps the refusal, typed text never creates a mark, and a rewound chat whose earlier session has no readable mark, or whose record cannot be trusted, says which. Codex and cloud sessions are unchanged.
+- **An agent's run in a rewound chat's shell cannot approve merges:** a rewound chat's commands never get Toolkit's host-session variable, so a session started or resumed there (a fresh `claude -p`, or a resume of the rewound session, the earlier one or another chat's) looked like the owner, some of it before this change too. Any session start or resume while the chat's record shows a Rewind is now treated as a launch from that shell and refused with its own plain reason, and so is any later resume of a carried mark. This includes the app reopening a rewound chat after a restart or update: approve in a fresh chat or on GitHub then.
+- **One home for the desktop app's session files and the host-session variable name:** the session-file listing moved from the turn-end owed check into the same Claude-only module, which the owed check and the waiting-launches reader now load, and the variable's name is shared from `toolkit-governed-repo.cjs` (the governance gate keeps a checked copy).
+
+## 3.259.0
+
+### Added
+
+- **Release UAT hold in the external operation preflight checker:** a new revision going live on production (deploy, promote, release, publish, activate, upgrade, migrate, create, restore, an accepted auto-deploy, a rollback not marked as the last live revision, or any action carrying `operation.revision`) now holds as `RELEASE_UAT_MISSING` unless `operation.release_uat` shows a passed agent UAT and owner UAT on a test app outside production, or the owner's typed `operation.uat_waiver` for that exact revision, dated no later than the check (shown as a notice). Only a create or restore with no revision may be waived without one.
+- **Revision binding:** `operation.revision` names the source commit SHA and one exact built artefact going live (an image by digest, never a moving name such as `latest`). Any UAT or test app at another revision holds as `RELEASE_UAT_STALE`; a platform rebuild from the same source commit (`artefact: null`, `rebuilds_from_source: true`) passes with a notice. On ALLOW the checker asks for a read-back of the running revision, and for the removal of a temporary test app with a read-back.
+- **Test app guards:** a target marked `test_app: true`, and the test app named in `release_uat`, need an access limit (`platform_auth`, `ip_allowlist`, `private_network`) and a data rule (`synthetic`, `schema_only`, `live_copy`); a live data copy also needs the owner's OK for the run, outbound off, `temporary: true` and an end date no later than the next day. Otherwise the plan holds as `TEST_APP_UNGUARDED`.
+- **New reference and examples:** `references/release-uat.md` (the flow, what a test app is, access and data rules, the action lists, merges that auto-deploy become a separate promote, the waiver) and two example plans, a test app plan and a live deploy plan that cites its hash.
+- **Claude Code chats keep their key facts through a compaction:** the session start that follows a compaction now adds a short "Kept through compaction" block after the governance text, read only from this computer's Toolkit records. A gate chat gets its own job back (gate, task, assignment, pull request and handover link, matched to its gate-session record by the app's session id). A chat the owner started in a repository whose GitHub governance is on gets the controller's lists: lanes in use against the live-lanes setting, held tasks and next picks, steps waiting on the owner, landings held on purpose, owed agent UATs and controller chores. The block says how old its oldest list is (marked stale past an hour), names any list the last refresh could not read and names the command that reads live state. It holds at most 2,000 bytes within the session start's 10,000-character limit, drops its lowest-priority lines first and never shortens the governance text. It holds no free text from a record, never writes, starts a process or reads the network, and adds nothing at other session starts, in plain folders, with governance off or with no records; a record it cannot read gives one line telling the chat to read live state. Codex does not add it yet.
+
+### Changed
+
+- **Production actions are a closed list:** an action on production outside the release UAT lists holds as `PLAN_INVALID`.
+- **SKILL.md:** the "Also" notes (trigger pauses, host resizes, SSH, backups) moved to a new `references/live-change-rules.md`, linked from SKILL.md, to keep the skill within its size budget.
+
+### Fixed
+
+- **A launcher's brief that opens with a pasted spawn relay reads the same at launch as in the started session:** a start_session background or prompt that opens with a pasted spawn relay (a desktop relay, a copied cloud spawn opening, or a context tag and then a relay) is now read as quoting that relay, as the started session reads it after its own reminder blocks and Background line. Before, the gate launch check, the owed-check start scan and the waiting-launches reader took the quoted note's `Gate:` line as the brief's, so a `Gate: none` note skipped every launch check and a G1 note refused a G2 brief, while the started session ran the brief's own gate. Side sessions started from a proposal card open the same way, with the proposal's background.
+- **A quoted relay no longer hides a missing Route line at launch:** a brief whose own `Gate:` line names a gate but has no `Route:` line is refused for that line even when a quoted spawn relay whose note names no gate stands before it. Before, the launch read the note instead, so it let the start through, or under a gate title refused it as having no `Gate:` line. The started session reads no gate either way.
+- **Tests hold the owed-check start scan and the waiting-launches reader to the launcher's reading:** each fails if its reader takes a session-context tag at the start of a background as the host's.
+- **Wording:** the hook design playbook ties the cloud smoke row's reason to the nonce case, and says what a bare context or a raw `<` in the note or wake changes, without claiming the cloud host escapes its notes.
+
+## 3.258.0
+
+### Added
+
+- **One gate chat per job (Claude Code):** the governance hook now keeps a record on this computer of which job each gate chat (a session whose brief starts with a `Gate:` line) works on, and refuses a second job's effects from the same chat. A G2 chat ties to the first head it gives a verdict on and is done after it, so a reused review chat cannot give a second verdict on another head; the same head may be stated again. A verdict body sent on standard input is read from its literal heredoc, and a G2 comment whose body is a variable, a pipe or generated input is refused. A G1 chat ties to the branch it first pushes or opens a pull request for in its own repository, so it cannot start a second pull request; the default branch never ties, whether pushed by remote name or by URL. A G0 chat ties to its plan, by its `Job:` or `Assignment:` line, when it saves under `evidence/<plan>/` or binds an assignment. One chat holds a G0 or G1 job, open or done, until it is marked lost. The check needs no governance, programme records or evidence store; the record lives in `~/.ai-agent-toolkit/user-state/gate-chats/` and is kept 30 days after its last change, refreshed while the chat acts for its job. A record that exists and cannot be read is refused for a possible second verdict, and so is a verdict when the check cannot run; everything else passes with a note. Codex gate chats are not checked yet.
+- **`toolkit-gate-chats.cjs`:** `show` lists this computer's gate chat records; `lost --chat <id> --reason <words>` marks a chat that failed, stopped or cannot be found, or one a required model, effort or app switch replaces, as lost, after which its job may go to one new chat and the lost chat is refused every gate effect; `done --chat <id>` ends a chat by hand, and its job stays held.
+
+### Fixed
+
+- **A second refresh pass in one run keeps its full reserve:** when a change comes in during a computer refresh and the run takes another pass, that pass no longer starts with the first pass's planning allowance, so it stops reading at its reserve instead of reading into GitHub's hourly margin.
+- **Merge hold, long briefs cut inside a word:** a session brief or message over 7,000 characters may reach the new session cut at the approval reader's 8,000-character limit, even inside a word, so "see #N merges" can arrive as "see #N merge" and count as an approval. The hold now refuses such a brief when any cut of a line would count, not only a cut at a space, however far the line is indented. It reads only the cuts that can count (right after "merge", a number or a code span's closing backtick), so a 1 MB brief of plain merge-worded lines that took about 9 seconds now takes under one; a brief near 1 MB packed with short numbers can take 10 to 25 seconds, over the hook's 10-second limit, and is refused, as one such shape already was before.
+- **Merge hold, hyphenated merge words:** a target right before "merge-guard", "merge-train", "merge-queue" or "merge's" (with any hyphen, the soft, minus and full-width ones included) no longer reads as an approval, so a brief such as "Task #N merge-guard rules" starts through the app. The owner's typed `#N merge` still counts, also before punctuation, a spaced dash or an en or em dash.
+- **Merge hold, PowerShell quote marks:** a line quoted with a low or reversed quote mark (which PowerShell also reads as quotes) no longer counts as a typed approval, as curly quotes already did not.
+- **Remove toolkit, kept folder:** the result now says the Toolkit folder stays whenever the folder part keeps it, even for a reason this build does not name, and gives the agent the general next step.
+- **Docs:** the bridge doc's note that `validate-toolkit.cjs` includes the instruction sync check is back after step 8's validation commands, and the merge-hold section says which words may stand between "merge" and its target ("the PR" and "PR at" included).
+- **Modules a hook loads now wait for the owner's merge:** in the Toolkit repository the task auto-merge check finds the scripts a host hook entry requires or starts as a node process (static requires and the JSON files they read, declared dynamic loads, the updater's own modules, and node scripts started through any call, a launch helper included) at the merge base, the base branch tip and the head, and a change to any of them waits for the owner like the hook entry itself. Data files a hook reads with a file read, not a require, are not counted yet. A load graph the check cannot follow, or one that runs past the merge hold's time, makes the pull request wait too. A version-stamp-only change and a file no hook reaches still land under task auto-merge.
+- **The hook scope check follows child processes:** `check-hook-scope.cjs` and the merge check share one load-graph reader (`repo/scripts/toolkit-hook-graph.cjs`); a require or node launch the reader cannot follow (a launch with no literal script list, node's path held in a variable or launch spec, a shell command line that starts node), anywhere a hook reaches, fails CI until the hook scope file declares it (`dynamic_requires` or the new `dynamic_spawns` list).
+
+### Changed
+
+- **A compaction no longer rotates any thread:** long-lived non-gate workers (integrators, review runners, record keepers) rotate after a milestone, and Claude Projects standing threads at 15 PRs, records or review rounds or a day old; a summarised or compacted context, or a share of the context window, is no longer a trigger. The Projects scheduled home thread is rebuilt only when a step could not finish for lack of context or when it reaches its age limit.
+- **Guard test:** a test now fails when any rule or contract, the controller's own rules included, asks a chat to rotate, rebuild, hand off or start a successor because it compacted.
+
 ## 3.257.3
 
 ### Fixed
