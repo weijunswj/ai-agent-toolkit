@@ -1,4 +1,0 @@
-### Fixed
-
-- **Merge hold, cut long briefs:** a brief over 7,000 characters is now refused when its cut line is one code span padded with spaces inside (`` `   #N merge` `` cut at the closing backtick), or when the cut keeps only `git merge` and a number while the line merges later (`Run git merge 123456789 to merge the branch` cut after six digits). The new session counted both as the owner's approval.
-- **Correction to 3.258.0:** "with any hyphen" overstated which hyphens make "merge" another word. The ones covered are the plain hyphen-minus, the soft hyphen, the Unicode hyphen and non-breaking hyphen, the minus sign and the small and full-width hyphen-minus. Other hyphens and dashes, such as the figure dash or the Armenian hyphen, still end the merge word, so a brief naming one is refused.
