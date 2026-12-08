@@ -1205,7 +1205,9 @@ test('coordinators act on task warnings: backlog, rotation and missing set-up ar
   assert.ok(first.includes('"NEEDS SETUP: <check>: <what to add, and where> | "'));
   for (const kind of ['hourly-nudge', 'daily-check-in']) {
     const text = rendered(kind);
-    assert.match(text, /or a step could not finish for lack of context, write \S+\/handoff\.md/, kind);
+    assert.match(text, /If a step could not finish for lack of context, write \S+\/handoff\.md/, kind);
+    // A compaction alone never rebuilds a home thread (owner, 8 Dec 2026).
+    assert.doesNotMatch(text, /summarised or compacted/, kind);
     assert.match(text, /never reports a bare "unknown": add "NEEDS SETUP: <check>: <what to add, and where> \| "/, kind);
   }
   const dir = path.join(ROOT, 'repo', 'contracts', 'claude-projects', 'web-controller-projects');
@@ -1225,7 +1227,7 @@ test('coordinators act on task warnings: backlog, rotation and missing set-up ar
   assert.doesNotMatch(rotation, /disables the old task/, 'a rotation leaves no disabled copy behind');
   assert.doesNotMatch(rotation, /test-fires/, 'a rotation never fires the new task');
   const rotate = nudge.split('\n').find(line => line.startsWith('   Rotate:'));
-  for (const required of ['any long-lived lane, Remote Control lanes included', 'that still take new work and have handled 15 or more PRs, records or review rounds, started over a day ago, or show summarised context',
+  for (const required of ['any long-lived lane, Remote Control lanes included', 'that still take new work and have handled 15 or more PRs, records or review rounds or started over a day ago, with the count or age as evidence',
     'never one only waiting on the owner (a test, a decision card, an open ask or a watched PR) until that clears',
     'any thread the coordinator reused for a new task after its own finished', '"ROTATE DUE: <n> | "']) assert.ok(rotate.includes(required), required);
   assert.ok(first.includes('"ROTATE DUE: <n> | "'), 'ROTATE DUE is a first-line prefix');
@@ -1248,7 +1250,7 @@ test('coordinators act on task warnings: backlog, rotation and missing set-up ar
   assert.ok(skill.includes('Post to the owner only what changed, is stuck or needs them: a quiet run posts nothing'), 'the Projects skill posts nothing on a quiet run');
   assert.doesNotMatch(skill, /"nothing changed" included|It always reaches you/);
   assert.match(skill, /\*\*Every task run reaches the project chat\.\*\*[^\n]*a prefixed line is work, never `no_reply_needed`\./);
-  assert.match(skill, /each new task gets a fresh thread, linking the old one\. Rotate every standing non-gate thread \(integrator, review runner, record keeper, any long-lived lane\) per `agent-cost-control`, and at the latest at 15 PRs, records or review rounds, a day old or summarised context:/);
+  assert.match(skill, /each new task gets a fresh thread, linking the old one\. Rotate every standing non-gate thread \(integrator, review runner, record keeper, any long-lived lane\) per `agent-cost-control`, and at the latest at 15 PRs, records or review rounds or a day old:/);
 });
 
 test('the check-in turns stuck work into prefixes the coordinator must act on, and the controller owns every finding', () => {
