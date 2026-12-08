@@ -380,6 +380,18 @@ test('validate fails a pull request that adds what older copies cannot read with
   assert.match(validate(missing).join('\n'), /fetch full history/);
   assert.match(readers.readersFirstProblems({ workspace: root, base: missing }).join('\n'), /cannot read the base [0-9a-f]{40}.*fetch full history/);
 
+  // C11: a tree behind the base (a local run against a newer main) is not bumped, so the gate advice
+  // names the base's next versions, never the older release it holds, which already shipped.
+  const shipped = realEntries(2).versions[1];
+  write(VERSION_REL_PATH, `${JSON.stringify({ ...JSON.parse(read(VERSION_REL_PATH)), version: shipped }, null, 2)}\n`);
+  write(FRAGMENT, naming('NEW_READERS_SINCE'));
+  gate(baseVersion)();
+  const behind = readers.readersFirstProblems({ workspace: root, base }).filter(problem => problem.includes('NEW_READERS_SINCE to'));
+  assert.equal(behind.length, 1, behind.join(' | '));
+  assert.match(behind[0], new RegExp(`set it to the base ${baseVersion.replace(/\./g, '\\.')}'s next version \\(${nextPatch.replace(/\./g, '\\.')}, `), behind[0]);
+  assert.ok(!behind[0].includes(`set it to ${shipped}`), behind[0]);
+  restore();
+
   // What the check cannot read on this branch is a problem, never a skip.
   const unreadable = [
     ['a finding code over two lines', /FINDING_CODES is not one entry on one line/,

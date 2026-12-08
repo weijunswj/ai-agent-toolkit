@@ -12,7 +12,7 @@ const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
 const { pinPendingGates } = require('./support/pending-readers-gates.cjs');
-const { neededRelease } = require('../scripts/toolkit-readers-first.cjs');
+const { neededRelease, readersFirstProblems } = require('../scripts/toolkit-readers-first.cjs');
 const { TOOLKIT_VERSION, VERSION_REL_PATH, compareVersions, readToolkitVersion } = require('../scripts/toolkit-version.cjs');
 const { MANIFEST_REL_PATHS, parseArgs } = require('../scripts/bump-version.cjs');
 const {
@@ -286,6 +286,71 @@ test('--next refuses without writing when the lane is not ready', (t) => {
   const taken = lane.bump('--next', 'patch', '--base', 'main');
   assert.equal(taken.status, 1);
   assert.ok(taken.stderr.includes(`the CHANGELOG already has a ${next} heading`), taken.stderr);
+});
+
+// A readers gate a branch adds or changes names the release that branch becomes, which only the merge
+// bump knows: main can ship the release the gate named at review first, and a merge train can bump
+// above the branch's own level. Red before the bump set it: the gate stayed at the review-time value,
+// a release that shipped without its readers (or not the one the branch became), and every later run
+// of readers-first refused the head, with no bump able to fix it.
+const GATED = 'skills/github-program-reconciler/scripts/programme-readers.cjs';
+const GATED_NOTES = '### Lane\n\n- **A change:** what it does.\n\n### Older copies must update\n\n- **Governed repositories raise min_toolkit to this release:** `FREEZE_REASONS_READERS_SINCE` waits for readers it brings.\n';
+const gateOf = (text, name) => new RegExp(`^const ${name} = '([^']+)';`, 'm').exec(text)?.[1];
+function gatedLane(t, version) {
+  const lane = gitCopy(t);
+  lane.untouched = gateOf(lane.read(GATED), 'NEW_READERS_SINCE');
+  assert.ok(lane.untouched, 'the copy holds a gate this branch leaves alone');
+  lane.write(GATED, lane.read(GATED).replace(/^(const FREEZE_REASONS_READERS_SINCE = ')[^']+(';)/m, `$1${version}$2`));
+  lane.write(FRAGMENT, GATED_NOTES);
+  lane.commit('lane work at review');
+  return lane;
+}
+
+test('red-first: --next sets a gate the branch changed to the release it becomes after main ships the reviewed release first', (t) => {
+  const reviewed = nextVersion(TOOLKIT_VERSION, 'patch');
+  const lane = gatedLane(t, reviewed);
+  assert.deepEqual(readersFirstProblems({ workspace: lane.copy, base: 'base' }), [], 'the review head passes against the base it saw');
+  // Another branch lands first and ships the release this branch's gate names.
+  lane.run('checkout', '-q', '-b', 'other', 'base');
+  lane.write('repo/docs/changelog.d/other.md', '### Other\n\n- **Another change:** landed first.\n');
+  lane.commit('other work');
+  const other = lane.bump('--next', 'patch', '--base', 'base');
+  assert.equal(other.status, 0, other.stderr || other.stdout);
+  lane.commit('other bump');
+  lane.run('checkout', '-q', 'main');
+  lane.run('merge', '-q', '--ff-only', 'other');
+  lane.run('checkout', '-q', 'lane');
+  lane.run('merge', '-q', '--no-edit', 'main');
+  assert.equal(readToolkitVersion(path.join(lane.copy, ...VERSION_REL_PATH.split('/'))), reviewed, 'main shipped the reviewed release');
+  assert.match(readersFirstProblems({ workspace: lane.copy, base: 'main' }).join('\n'), /FREEZE_REASONS_READERS_SINCE to [\d.]+, which this branch sets/, 'the backstop refuses the stale gate before the bump');
+
+  const landed = lane.bump('--next', 'patch', '--base', 'main');
+  assert.equal(landed.status, 0, landed.stderr || landed.stdout);
+  const becomes = nextVersion(reviewed, 'patch');
+  assert.equal(gateOf(lane.read(GATED), 'FREEZE_REASONS_READERS_SINCE'), becomes, 'the gate names the release this branch becomes');
+  assert.equal(gateOf(lane.read(GATED), 'NEW_READERS_SINCE'), lane.untouched, 'a gate this branch left alone stays');
+  assert.ok(landed.stdout.includes(`Set FREEZE_REASONS_READERS_SINCE in ${GATED} from ${reviewed} to ${becomes}, the release this branch becomes.`), landed.stdout);
+  lane.commit('bump');
+  assert.deepEqual(readersFirstProblems({ workspace: lane.copy, base: 'main' }), [], 'the bumped head passes readers-first');
+});
+
+test('red-first: a merge train bump above the branch\'s own level sets the gate to the release it picks, the same on every run', (t) => {
+  const lane = gatedLane(t, nextVersion(TOOLKIT_VERSION, 'patch'));
+  const reviewHead = lane.run('rev-parse', 'HEAD');
+  const train = lane.bump('--next', 'minor', '--base', 'base');
+  assert.equal(train.status, 0, train.stderr || train.stdout);
+  const becomes = nextVersion(TOOLKIT_VERSION, 'minor');
+  assert.equal(gateOf(lane.read(GATED), 'FREEZE_REASONS_READERS_SINCE'), becomes);
+  lane.run('add', '-A');
+  const tree = lane.run('write-tree');
+  lane.commit('train bump');
+  assert.deepEqual(readersFirstProblems({ workspace: lane.copy, base: 'base' }), [], 'the train head passes readers-first');
+  // A merge train's verify reruns the bump command on the same members and needs the same tree.
+  lane.run('checkout', '-q', '-b', 'fresh', reviewHead);
+  const again = lane.bump('--next', 'minor', '--base', 'base');
+  assert.equal(again.status, 0, again.stderr || again.stdout);
+  lane.run('add', '-A');
+  assert.equal(lane.run('write-tree'), tree, 'a fresh run of the bump gives the same tree');
 });
 
 test('--next folds an older "## Unreleased" section with the fragments', (t) => {

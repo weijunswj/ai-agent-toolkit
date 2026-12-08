@@ -298,6 +298,32 @@ test('red-first S6-7: once min_toolkit goes back below the gate, the next pass t
   assert.deepEqual(state.validateParent(fx.store.read('parent', 421).doc), []);
 });
 
+test('red-first S6-8: a FREEZE_HELD that resolved with its reasons loses them once min_toolkit goes back below the gate', () => {
+  const secret = `ghp_${'A1b2C3d4'.repeat(5)}`;
+  const fx = fixture({ minToolkit: readersGate() });
+  const clean = fx.github.issues.get(30).body;
+  // A secret-shaped value holds the freeze, with its reason stored.
+  fx.github.issues.get(30).body = `${clean}\nA pasted token ${secret}\n`;
+  fx.later(25);
+  for (let n = 0; n < 4; n += 1) fx.pass();
+  const held = () => fx.store.read('parent', 421).doc.attention.find(entry => entry.code === 'FREEZE_HELD' && entry.issue === 30);
+  assert.deepEqual(held()?.diagnostics, { reasons: ['secret_shaped'] });
+  // The value goes, the page freezes and the finding resolves, still holding its reasons.
+  fx.github.issues.get(30).body = clean;
+  fx.later(1);
+  for (let n = 0; n < 3; n += 1) fx.pass();
+  assert.equal(fx.frozen(30), true);
+  assert.equal(held().state, 'resolved');
+  assert.deepEqual(held().diagnostics, { reasons: ['secret_shaped'] }, 'a resolved finding keeps what it was raised for while every copy reads it');
+  // Below the gate, older copies refuse a FREEZE_HELD with diagnostics in any state.
+  fx.binding = { ...fx.binding, min_toolkit: '3.9.0' };
+  fx.later(1);
+  for (let n = 0; n < 2; n += 1) fx.pass();
+  assert.equal(held().state, 'resolved');
+  assert.equal(held().diagnostics, undefined, 'older copies would refuse the parent document');
+  assert.deepEqual(state.validateParent(fx.store.read('parent', 421).doc), []);
+});
+
 test('S6-2: while the binding\'s min_toolkit is below the release that reads them, no reasons are stored and the document reads as before', () => {
   const fx = heldFixture({ minToolkit: '3.9.0' });
   fx.later(25);
