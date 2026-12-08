@@ -388,7 +388,7 @@ test('validate fails a pull request that adds what older copies cannot read with
   gate(baseVersion)();
   const behind = readers.readersFirstProblems({ workspace: root, base }).filter(problem => problem.includes('NEW_READERS_SINCE to'));
   assert.equal(behind.length, 1, behind.join(' | '));
-  assert.match(behind[0], new RegExp(`set it to the base ${baseVersion.replace(/\./g, '\\.')}'s next version \\(${nextPatch.replace(/\./g, '\\.')}, `), behind[0]);
+  assert.ok(behind[0].includes(`set it to the base ${baseVersion}'s next version (${nextPatch}, `), behind[0]);
   assert.ok(!behind[0].includes(`set it to ${shipped}`), behind[0]);
   restore();
 
