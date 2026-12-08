@@ -1173,7 +1173,7 @@ const commands = {
       queue: parentDoc.sweep?.queue || [], pass: lease.record.pass, record: lease.record, findings: [...lease.findings(), ...(layout || [])], layoutChecked: Array.isArray(layout), host: lease.host,
       // The board's stuck rule, counting this pass's own reads.
       stuck: read => lease.stuck(read),
-      canRead: (pages, needsPage, extra = 0) => context.requests.canStartTask(pages, needsPage, extra) &&context.pass.left() > state.PAGE_RESERVE_MS + state.END_RESERVE_MS,
+      canRead: (pages, needsPage, extra = 0) => context.requests.canStartTask(pages, needsPage, extra) && context.pass.left() > state.PAGE_RESERVE_MS + state.END_RESERVE_MS,
       // Why reading stopped once canRead says no: the time left, or the request limit that binds.
       pausedBy: () => (context.pass.left() > state.PAGE_RESERVE_MS + state.END_RESERVE_MS ? context.requests.bound() : 'time limit'),
       endTaskReads: () => context.requests.endTaskReads(),
@@ -2150,7 +2150,7 @@ function takeLease(context, host, pass, progress) {
   // under the cap; a later pass in the same run starts a fresh budget.
   if (context.leaseTaken) requests.count = 0;
   context.leaseTaken = true;
-  requests.reading = false; requests.reason = null; requests.limited = false; requests.exhausted = false; requests.serverStart = null;
+  requests.reading = false; requests.reason = null; requests.limited = false; requests.exhausted = false; requests.serverStart = null; requests.grace = 0;
   context.store.graphqlRefused = false;
   const store = typeof context.store.private === 'object' ? context.store.private : context.store;
   const lease = new SweepLease({ store, repository: context.binding.repository, host, nowMs: pass.nowMs, endsBy: pass.endsBy, ...(context.leasePause ? { pause: context.leasePause } : {}) });

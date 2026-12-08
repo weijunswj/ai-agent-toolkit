@@ -299,7 +299,12 @@ const NAMED = new RegExp(`(?:(${SLUG})#|#)(\\d{1,6})\\b`, 'g');
 const LIST_TAIL = '(?:(?:\\s*(?:,|&|\\band\\b)\\s*|\\s+)\\d{1,6}\\b(?!\\s*(?!and\\b|at\\b)[A-Za-z]))*';
 const COUNT_WORD = '(?!\\s*(?:commits?|branch(?:es)?|prs?|pull requests?|files?|issues?|changes?|conflicts?|lines?|times?|ways?|steps?)\\b)';
 const AFTER_MERGE = new RegExp(`\\bmerge\\s+(?:pr\\s+|pull request\\s+)?(\\d{1,6}\\b${COUNT_WORD}${LIST_TAIL})`, 'gi');
-const BEFORE_MERGE = new RegExp(`(?<![.:])\\b(\\d{1,6})\\s+merge\\b(?!\\s*[A-Za-z0-9#])`, 'gi');
+// "merge" ends a merge word before its target only when no letter, digit, underscore, hyphen (soft,
+// minus and full-width ones too) or glued apostrophe ("merge's") follows it: "#1409 merge-guard" and
+// "5 merges" name another word, not the merge. A spaced or glued en or em dash still ends the merge
+// word ("#5 merge—thanks").
+const MERGE_BEFORE_END = '(?![\\w\\u00ad\\u2010\\u2011\\u2212\\ufe63\\uff0d-]|\'\\w)(?!\\s*[A-Za-z0-9#])';
+const BEFORE_MERGE = new RegExp(`(?<![.:])\\b(\\d{1,6})\\s+merge${MERGE_BEFORE_END}`, 'gi');
 // A link or named target stands in the line as a tag ("#qa", "#qb", ...): no digits, so the number
 // rules above never read it, and a "#", so a number before "merge" is not read through it. The merge
 // word's own targets are the tags in a chain right after it (with "pr", "pull request" or "the PR
@@ -307,7 +312,7 @@ const BEFORE_MERGE = new RegExp(`(?<![.:])\\b(\\d{1,6})\\s+merge\\b(?!\\s*[A-Za-
 function targetTag(index) { return `#q${index.toString(26).split('').map(digit => String.fromCharCode(97 + parseInt(digit, 26))).join('')}`; }
 const TAG = /#q[a-z]+/g;
 const MERGE_CHAIN = /\bmerge\s+(?:(?:the\s+)?(?:pr|pull request)\s+(?:at\s+)?)?(?:#q[a-z]+|\d{1,6}\b)(?:(?:\s*(?:,|&|\band\b)\s*|\s+)(?:#q[a-z]+|\d{1,6}\b))*/gi;
-const TAG_BEFORE_MERGE = /(#q[a-z]+)\s+merge\b(?!\s*[A-Za-z0-9#])/gi;
+const TAG_BEFORE_MERGE = new RegExp(`(#q[a-z]+)\\s+merge${MERGE_BEFORE_END}`, 'gi');
 
 const GH_PR_MERGE = /\bgh(?:\.exe)?\s+pr\s+((?:(?:-R|--repo)(?:=|\s+)\S+\s+)*)merge\b([^\n;&|]*)/gi;
 const GH_API = /\bgh(?:\.exe)?\s+api\b([^\n;&|]*)/gi;
@@ -965,9 +970,10 @@ function repositoryOf(cwd) {
 }
 
 // Curly quotes become straight ones, so "don't" typed with smart punctuation still reads as "don't".
-// Guillemets and a full-width ">" read as quotes too.
+// So do the low and reversed quote marks PowerShell also reads as quotes. Guillemets and a
+// full-width ">" read as quotes too.
 function normalise(text) {
-  return String(text || '').replace(/[‘’ʼ′]/g, "'").replace(/[“”«»‹›＂]/g, '"').replace(/＞/g, '>').replace(/：/g, ':');
+  return String(text || '').replace(/[‘’‚‛ʼ′]/g, "'").replace(/[“”„«»‹›＂]/g, '"').replace(/＞/g, '>').replace(/：/g, ':');
 }
 
 // Branch upkeep, not a pull request merge: the `git merge` command (a branch merged in locally),
@@ -2528,14 +2534,36 @@ function inputStrings(value, found = [], depth = 0) {
   return found.length > MOST_PROMPT_STRINGS ? null : found;
 }
 
+// Where a cut can end a prefix that approves: right after "merge", after a pull request number (at
+// most six digits that start after a non-word character) or after a code span's closing backticks.
+// An approving prefix that ends anywhere else still approves when cut back to its merge word or
+// target (what follows them only adds hold words, quotes and counts), so reading these prefixes
+// decides as reading every prefix does, at a fraction of the cost.
+const CUT_END = /(?:merge|(?:^|\W)\d{1,6})$/i;
+const MOST_SPAN_TICKS = 6;
+
 // Whether one line, read alone, holds an approval: the line, and when it may be cut, each prefix
-// that ends at a space. Reading lines alone ignores fences, so a fenced line counts here (tight).
+// that can (a cut can land inside a word, so "#1409 merges" may arrive as "#1409 merge"). Reading
+// lines alone ignores fences, so a fenced line counts here (tight).
 function lineApproves(line, cut) {
   if (!/merge/i.test(line)) return false;
   if (approvalsIn(line).length > 0) return true;
   if (!cut) return false;
-  const head = line.slice(0, MAX_APPROVAL_LINE + 64);
-  for (let at = head.indexOf(' '); at > 0; at = head.indexOf(' ', at + 1)) if (approvalsIn(head.slice(0, at)).length > 0) return true;
+  // The reader trims a line and strips up to five list markers before its length limit, so read the
+  // cut prefixes after them: a long indent must not push the approving words out of what is read.
+  let body = line;
+  for (let strip = 0; strip < 5 && LIST_MARKER.test(body); strip += 1) body = body.replace(LIST_MARKER, '');
+  body = body.trimStart();
+  const head = line.slice(0, line.length - body.length).replace(/\s+/g, ' ') + body.slice(0, MAX_APPROVAL_LINE + 64);
+  const start = head.search(/merge/i) + 5;
+  // Backticks so far: a code span has at most three at each end and none inside.
+  let ticks = (head.slice(0, start).match(/`/g) || []).length;
+  for (let at = start; at > 4 && at < head.length; at += 1) {
+    if (at > start && head[at - 1] === '`') ticks += 1;
+    const prefix = head.slice(0, at);
+    const spanEnd = head[at - 1] === '`' && ticks <= MOST_SPAN_TICKS;
+    if ((spanEnd || CUT_END.test(prefix)) && approvalsIn(prefix).length > 0) return true;
+  }
   return approvalsIn(head).length > 0;
 }
 

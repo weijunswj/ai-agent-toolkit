@@ -13,7 +13,8 @@
 //                     (toolkit-claude-waiting-launches.cjs promptContext, #1467 S1).
 //   PreToolUse        refuses an agent's own answer to that question, everywhere; and in every
 //                     folder refuses a merge the user has not typed "merge N" for (toolkit-merge-hold.cjs),
-//                     and a gate session off its pinned route or a wrong route stamp (toolkit-gate-route.cjs);
+//                     and a gate session off its pinned route or a wrong route stamp (toolkit-gate-route.cjs),
+//                     or a gate chat's verdict, branch or plan for another job (toolkit-gate-chats.cjs);
 //                     points an agent's own merge question (AskUserQuestion) at the merge card; and
 //                     tells Claude Code "allow" for the one exact merge command (head pinned, merge
 //                     commit, nothing else) the merge hold has checked in full, so auto mode does not
@@ -134,9 +135,12 @@ function respond(event, input, options = {}) {
     options = { ...options, evidenceResponses: new Map(), scopeProofs: options.scopeProofs || new Map() };
     const merge = mergeDecision(input, { ...options, consume: false });
     if (merge) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: merge.deny } };
-    // A gate session off its stack-registry pin, or a verdict or G1 body with the wrong route stamp.
-    const route = gateRouteDecision(input, options);
+    // A gate session off its stack-registry pin, a verdict or G1 body with the wrong route stamp, or a
+    // gate chat's effect for another job (one gate chat per job; its fail-open notes ride on the answer).
+    const notes = [];
+    const route = gateRouteDecision(input, { ...options, gateNotes: notes });
     if (route) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: route } };
+    if (notes.length) return withNotes(respondSteady(event, input, options), notes);
   }
   // The bridge hook may be fast-forwarding the Toolkit checkout this hook runs from at this same
   // session start: the whole session-start read runs as a reader, so no move runs during it.
@@ -395,10 +399,16 @@ const TREE_MOVING = "Toolkit: an update was still writing Toolkit's files after 
 // or G1 body write; when the module cannot load, only a launcher-marked gate session is refused.
 function gateRouteDecision(input, options) {
   const environment = options.environment || process.env;
-  try { return (options.gateRoute || require('./toolkit-gate-route.cjs')).preToolUse(input, { environment, registry: options.stackRegistry }); } catch {
+  try { return (options.gateRoute || require('./toolkit-gate-route.cjs')).preToolUse(input, { environment, registry: options.stackRegistry, notes: options.gateNotes, gateChats: options.gateChats }); } catch {
     return ['G0', 'G1', 'G2'].includes(environment.TOOLKIT_GATE_ROLE) && STATE_CHANGING_TOOLS.test(String(input && input.tool_name || ''))
       ? 'Toolkit gate route check: the check is unavailable, so this gate session\'s tools are refused. Run setup toolkit to repair the plugin.' : null;
   }
+}
+
+// A PreToolUse answer with fail-open notes added as a message to the person, unless it refuses.
+function withNotes(output, notes) {
+  if (output && output.hookSpecificOutput && output.hookSpecificOutput.permissionDecision === 'deny') return output;
+  return { ...(output || {}), systemMessage: [output && output.systemMessage, ...notes].filter(Boolean).join('\n') };
 }
 
 function closureDecision(input, options) {
