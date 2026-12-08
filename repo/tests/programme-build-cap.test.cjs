@@ -124,7 +124,7 @@ test('M2 row 13 through assign: builds with no PR yet count toward the cap; one 
   const run = fx.assign('G1', 'g1-a1');
   fx.refuses(run, 'OPEN_PR_CAP', 'five PRs and three builds');
   assert.match(run.error.message, /builds with no PR yet on #430, #431, #432/);
-  assert.match(run.error.message, /A counted build that is no longer running is cleared with `programme\.cjs interrupt --issue <n> --reason <why>`\./);
+  assert.match(run.error.message, /A counted build that is no longer running is cleared with `node "[^"]*programme\.cjs" interrupt --issue <n> --reason <why>`\./);
   // #430's build opens its PR: the PR counts and the build no more, so the work is still 8.
   fx.github.addPr(140, { head: sha(140), contexts: GREEN, branch: 'task/430', body: 'Refs #430' });
   const again = fx.assign('G1', 'g1-a2');
@@ -229,7 +229,7 @@ test('M1 row 24: G1 gates left live on finished tasks (DONE or RETIRED) are no b
   const run = fx.assign('G1', 'g1-b1', { issue: OTHER });
   fx.refuses(run, 'OPEN_PR_CAP', 'seven PRs and one build');
   assert.match(run.error.message, /open task work is 8 of 8 \(PRs #101, #102, #103, #104, #105, #106, #107; builds with no PR yet on #424; not counted: G1 gates left live on finished tasks #430, #431, #432\)/);
-  assert.match(run.error.message, /programme\.cjs interrupt --issue <n>/);
+  assert.match(run.error.message, /programme\.cjs" interrupt --issue <n>/);
 });
 
 test('M1 rows 14, 15: an open list that cannot be read refuses a G1 build with a retry line, never a G0 or G2', () => {

@@ -148,17 +148,18 @@ function openPrLoad({ open = [], builds = [], repository, isBot }) {
 // Why a new G1 build may not start now, or null when it may: a ready pull request waits to land
 // (LAND_FIRST: ready PRs land before new builds), or the open task work is at the cap (OPEN_PR_CAP).
 // `load` is openPrLoad's; `ready` the ready pull requests left waiting: { number, head }; `skipped` the
-// tasks whose G1 gate is still live though the task is finished, which count as nothing. The message names
-// the count, what counts, what is left out and what to land, how to clear a counted build that is no
-// longer running, and that fix rounds, G0 and G2 still start.
-function buildRefusal({ load, ready = [], skipped = [], cap = OPEN_PR_CAP }) {
+// tasks whose G1 gate is still live though the task is finished, which count as nothing; `interruptStep`
+// the runnable interrupt command the caller builds (programmeCommand), which clears a counted build that
+// is no longer running. The message names the count, what counts, what is left out and what to land, that
+// step when a build is counted, and that fix rounds, G0 and G2 still start.
+function buildRefusal({ load, ready = [], skipped = [], interruptStep = null, cap = OPEN_PR_CAP }) {
   const over = load.count >= cap;
   if (!ready.length && !over) return null;
   const list = numbers => numbers.map(number => `#${number}`).join(', ');
   const counted = [load.prs.length ? `PRs ${list(load.prs)}` : 'no PRs', ...(load.builds.length ? [`builds with no PR yet on ${list(load.builds)}`] : [])].join('; ');
   const left = skipped.length ? `; not counted: G1 gates left live on finished tasks ${list(skipped)}` : '';
   const work = `Open task work is ${load.count} of ${cap} (${counted}${left})`;
-  const clear = load.builds.length ? ' A counted build that is no longer running is cleared with `programme.cjs interrupt --issue <n> --reason <why>`.' : '';
+  const clear = load.builds.length && interruptStep ? ` A counted build that is no longer running is cleared with \`${interruptStep}\`.` : '';
   const rest = 'A fix round, main merge or CI fix on an open PR starts with --for-pr <n>; G0 and G2 always start. Nothing was written.';
   if (ready.length) {
     const land = ready.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} (\`node repo/scripts/toolkit-merge-train.cjs find --pr ${entry.number}\`)`).join(', ');

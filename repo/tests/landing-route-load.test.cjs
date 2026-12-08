@@ -84,9 +84,11 @@ test('buildRefusal: null under the cap with nothing ready; LAND_FIRST names ever
   assert.equal(route.buildRefusal({ load: { count: 8, prs: [], builds: [1, 2, 3, 4, 5, 6, 7, 8] } }).code, 'OPEN_PR_CAP', 'exactly 8 is at the cap');
   // Leftover gates on finished tasks never make a hold by themselves, and a hold names them.
   assert.equal(route.buildRefusal({ load: under, skipped: [40, 41, 42] }), null);
-  const named = route.buildRefusal({ load: { count: 8, prs: [1, 2, 3, 4, 5, 6], builds: [7, 8] }, skipped: [40, 41] });
+  const load = { count: 8, prs: [1, 2, 3, 4, 5, 6], builds: [7, 8] };
+  const named = route.buildRefusal({ load, skipped: [40, 41], interruptStep: 'node "/t/programme.cjs" interrupt --issue <n> --reason <why>' });
   assert.match(named.message, /\(PRs #1, .*#6; builds with no PR yet on #7, #8; not counted: G1 gates left live on finished tasks #40, #41\), at the cap/);
-  assert.match(named.message, /cleared with `programme\.cjs interrupt --issue <n> --reason <why>`/);
+  assert.match(named.message, /cleared with `node "\/t\/programme\.cjs" interrupt --issue <n> --reason <why>`\./);
+  assert.doesNotMatch(route.buildRefusal({ load }).message, /cleared with/, 'no step given, none named');
 });
 
 test('the automation branches match the branches their writers open, whole', () => {

@@ -595,7 +595,8 @@ function refuseNewBuild(context, parentDoc, { issue, role, forPr = null, success
     }
     const snapshot = context.store.readSnapshot();
     const children = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
-    refusal = buildRefusal(reader.read({ parent: parentDoc, children }));
+    const interruptStep = require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('interrupt --issue <n> --reason <why>');
+    refusal = buildRefusal({ ...reader.read({ parent: parentDoc, children }), interruptStep });
   } catch (error) {
     if (!error.code || error.code === 'USAGE') throw error;
     throw new ProgrammeError('READ_FAILED', `G1 build not assigned: the live read of the open PRs and task states did not finish (${error.code}), so the open-PR cap and the ready PRs could not be checked. Nothing was written; run it again.`);
