@@ -302,6 +302,35 @@ class Upstream9b553f6Tests(unittest.TestCase):
             "courier tracking app for the Dispatch newspaper", "delivery app for couriers of the Dispatch Gazette",
         ), internal=False)
 
+    def test_a_capitalised_department_with_no_staff_word_after_it_still_counts(self):
+        # With no "the", capitalised neighbour or publication word, a capitalised tool word is a department
+        # (G2 finding on PR 1840: main gave these the app shell, the name rule took it away).
+        self.assert_reading((
+            "scheduling app for managers in the Operations division", "roster app for drivers in the Dispatch office",
+            "timesheet app for Admin and Finance staff", "shift app for the Operations crew managers",
+            "route app for Dispatch's drivers", "Driver App for Dispatch", "approval app for managers in Operations",
+            "Approval App For Managers In Operations",
+        ), internal=True)
+
+    def test_the_a_capitalised_neighbour_or_a_publication_word_marks_a_name(self):
+        # "the" before it, a capitalised word beside it, or a publication word after it (past "and") make a
+        # capitalised tool word a publication or brand name.
+        self.assert_reading((
+            "app for drivers featured in the Dispatch", "news app for editors in The Dispatch group",
+            "Columbus Dispatch delivery app for couriers", "parcel app for drivers from Dispatch Media",
+            "reader app for couriers in Dispatch magazine", "courier booking app for Dispatch readers",
+            "courier app for Dispatch and Gazette readers",
+        ), internal=False)
+
+    def test_a_first_tool_word_is_no_name_even_beside_a_capitalised_word(self):
+        self.assert_reading(("Operations North app for drivers",), internal=True)
+
+    def test_a_capitalised_console_is_never_a_name(self):
+        self.assert_reading(("admin approval app for managers of the Console",), internal=True)
+
+    def test_a_title_case_and_is_no_capitalised_neighbour(self):
+        self.assert_reading(("Approval App For Operations And Finance Managers",), internal=True)
+
     def test_an_all_caps_or_first_tool_word_is_no_name(self):
         # "ERP" in capitals and a tool word that starts the query are not publication names.
         self.assert_reading((
@@ -324,6 +353,50 @@ class Upstream9b553f6Tests(unittest.TestCase):
         # "with a retro look" or "arcade style" describes the design, not a game console.
         self.assert_reading(("management console app with a retro look", "billing console app, arcade style"), internal=True)
         self.assert_reading(("retro console app download", "arcade console app"), internal=False)
+
+    def test_older_and_handheld_console_platforms_are_gaming_words(self):
+        # More platforms make a console a game console; "Genesis" and "NES" alone are left out, as they
+        # also start company and product names.
+        self.assert_reading((
+            "PSP console app", "PS Vita console app", "3DS console app", "N64 console app", "SNES console app",
+            "Dreamcast console app", "Ouya console app", "Neo Geo console app",
+        ), internal=False)
+        self.assert_reading(("Genesis billing console app", "NES energy console app"), internal=True)
+
+    def test_psp_and_3ds_are_gaming_words_only_right_before_console(self):
+        # "PSP" and "3DS" also name a payment service provider, 3-D Secure and 3ds Max (G2 finding on PR 1851).
+        self.assert_reading((
+            "PSP routing console app", "PSP reconciliation console app", "3DS challenge console app",
+            "3DS authentication console app for merchants", "3ds Max render farm console app",
+        ), internal=True)
+        self.assert_reading(("PSP console app", "3DS console app", "3DS XL console app"), internal=False)
+
+    def test_only_the_word_right_after_a_name_makes_it_a_department(self):
+        # A staff word later in the query does not make "the Dispatch" a department.
+        self.assert_reading(("commuter app by the Dispatch for drivers",), internal=False)
+
+    def test_a_hyphenated_look_is_no_gaming_word(self):
+        self.assert_reading(("billing console app with an arcade-style theme",), internal=True)
+
+    def test_plural_and_joined_platform_and_title_words_are_gaming_words(self):
+        self.assert_reading(("videogames console app for collectors", "specops console app"), internal=False)
+
+    def test_a_query_starting_with_on_in_or_to_keeps_its_tool_phrase(self):
+        # "on-call", "in-house" and "to-do" open the query; the phrase ends at a later "on", "in" or "to".
+        self.assert_reading((
+            "on-call admin panel", "in-house admin dashboard", "to-do admin dashboard", "on-call ERP dashboard",
+            "on call admin panel",
+        ), internal=True)
+        self.assert_reading(("on-call dashboard for gamers", "to-do app"), internal=False)
+
+    def test_on_in_or_to_inside_a_hyphenated_word_never_ends_the_phrase(self):
+        # "in-house", "on-call", "to-do", "clock-in" and "sign-in" are single words, wherever they stand.
+        self.assert_reading((
+            "an in-house admin dashboard", "simple on-call admin panel", "modern in-house ERP dashboard",
+            "our to-do admin dashboard", "clock-in app for drivers assigned to Dispatch",
+            "sign-in app for technicians visiting the Operations office",
+        ), internal=True)
+        self.assert_reading(("check-in app for hotel guests",), internal=False)
 
     def test_a_site_word_before_records_is_what_the_tool_manages(self):
         # Blog posts, newsletter campaigns and webinar attendees are records an admin tool keeps; a site

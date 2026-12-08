@@ -1,5 +1,98 @@
 # Toolkit Changelog
 
+## 3.262.0
+
+### Changed
+
+- **The readers-first check reads code with a real parser:** the CI check that keeps writers behind what older Toolkit copies can read now reads the programme state module and readers gates with acorn, a vetted JavaScript parser pinned exactly as a dev dependency, instead of a hand-written line scanner. A variable named `of`, `await` or `yield` before a division no longer hides the rest of its line, a destructuring or loop target that sets a list element is read across lines, and code the parser cannot read fails with its line and column. Only the check against a pull request base loads the parser; setup, the bridge and the version bump never do, so installed computers need nothing new.
+- **CI installs dependencies for the gate job:** the job that runs validation now runs `npm ci --ignore-scripts` first, as the test jobs already do.
+- **Dependabot never moves acorn:** this repository's Dependabot settings ignore acorn for every version and for security updates too, so no acorn update can merge by itself. Each new acorn version is vetted first and lands as a hand pull request through the owner's merge card; Dependabot alerts still report a known vulnerability in it.
+- **Required checks pinned to GitHub Actions:** the governance check now counts a required check as pinned only when it is pinned to GitHub Actions; a check pinned to another app is drift, like an unpinned one. Toolkit's ruleset is offered to fix a wrong pin only when that pin is in its own ruleset.
+- **Setup confirms every required check:** after Toolkit adds or updates its default-branch ruleset, it says "read back" only when that ruleset holds every required check from the programme file, each pinned to GitHub Actions. A write that drops a check, or pins one to another app, is reported as written, not confirmed, and is tried again.
+- **`schedule_folder` leaves the programme file reader:** the binding reader and its schema no longer know this retired key, the Task Scheduler folder of the old computer tasks. Every binding writer already dropped it, and no programme file found on GitHub still carries it, so a version 2 programme file that does is now invalid and its error names the key. To fix one, delete the `schedule_folder` line from `.github/toolkit-programme.json`.
+- **A refused turn-on names what is wrong with the programme file:** when the governance setup stops because the programme file would not be valid once turned on (such as a version 1 file holding a key version 2 does not know), it now lists the problems instead of the general not-ready line.
+
+### Fixed
+
+- **Merge hold, cut long briefs:** a brief over 7,000 characters is now refused when its cut line is one code span padded with spaces inside (`` `   #N merge` `` cut at the closing backtick), or when the cut keeps only `git merge` and a number while the line merges later (`Run git merge 123456789 to merge the branch` cut after six digits). The new session counted both as the owner's approval.
+- **Correction to 3.258.0:** "with any hyphen" overstated which hyphens make "merge" another word. The ones covered are the plain hyphen-minus, the soft hyphen, the Unicode hyphen and non-breaking hyphen, the minus sign and the small and full-width hyphen-minus. Other hyphens and dashes, such as the figure dash or the Armenian hyphen, still end the merge word, so a brief naming one is refused.
+
+### Added
+
+- **One run per commit (P7):** the governance check now flags a required check whose workflow can run twice on the same commit: a push to every or another branch, a tag push, both pull request events (each starts a run for the same commit), a manual, scheduled or chained run, or any other trigger beside pull requests, the merge queue and pushes to the default branch. `push: branches: [main]`, the form Toolkit's templates ship, is accepted in every repository. It is a workflow fix for the repository's controller (filed as a task, never a step by hand), and it does not hold back Toolkit's ruleset. An older plain-text workflow edited by hand, which the refresh leaves as it is, is named here.
+
+## 3.261.0
+
+### Added
+
+- **Source watch can follow one upstream folder:** an active `SOURCE-LOCK.json` may name `watch_path`, one upstream folder or file. The scheduled source-watch notifier then reports a lock only when a commit on its source ref touched that path since the reviewed-through cursor (else the locked commit), so commits elsewhere in a large upstream repository no longer open a review notice. Locks without the key are compared on the whole branch as before.
+- **The lock audit checks `watch_path`:** `npm run audit:source-locks` refuses a `watch_path` on a retired lock, one that is not a canonical repo-relative POSIX path (absolute, drive, backslash, `.` or `..` segments, doubled or trailing slashes), one with characters other than letters, digits and `. _ @ + -` in a segment, and one that does not cover every tracked `source_path`. The notifier runs the same check on every lock before its first GitHub request and stops on a bad one.
+
+### Changed
+
+- **One GitHub commits reader for source watch:** the lock notifier and the advisory targets now share one module for the latest commit on a ref and the latest commit that touched a path, instead of two copies. A watched path with no history on the source ref (never there, or a typo) fails the run; a moved or deleted folder raises a notice at its removal commit.
+
+### Fixed
+
+- **`return --consume` checks the PR the return was made on:** on a task with more than one open PR, the consume used to read only the tracked PR, so a G2 that passed the task's other PR was refused with `EVIDENCE_MISSING` naming the wrong PR. It now picks the open PR whose head is the return's `--at-head`, else the one holding a `Toolkit-G2:` verdict for that head, else a merged PR matched the same way (a reviewed PR a merge train landed before the consume), and a G1 acceptance checks that PR's live head. When it cannot tell (two open PRs and no head recorded, or two PRs at the same head) it refuses with `PR_AMBIGUOUS` and writes nothing; a `REOPEN` still sends the gate back. Refusals name the PR or PRs it read, and the gate trail names the PR when it is not the tracked one. A return recorded while a consume runs is refused with `STATE_CONFLICT` instead of being judged by the stored head. A task with one PR works as before.
+
+## 3.260.1
+
+### Fixed
+
+- **Capitalised departments keep the app layout more often:** for an app, a capitalised tool word now reads as a publication or brand name only when "the" comes before it, a capitalised word stands beside it or a publication word such as "newspaper" or "readers" follows it, so "roster app for drivers in the Dispatch office", "timesheet app for Admin and Finance staff", "Driver App for Dispatch" and "approval app for managers in Operations" get the sidebar and data table again, while "courier tracking app for the Dispatch newspaper" and "Columbus Dispatch delivery app for couriers" keep their own pattern. Trade-offs: a name with none of those beside it, such as "courier app for Dispatch fans", now gets the app shell, and a department with "the" or a capitalised word beside it and no listed department word after it, such as "rota app for drivers on the Dispatch floor", still keeps its own pattern.
+- **More consoles read as game consoles:** PS Vita, Nintendo 64, SNES, Dreamcast, Ouya and Neo Geo console apps keep their own pattern, as do PSP and 3DS right before "console"; payment and other tools such as "PSP routing console app", "3DS challenge console app" and "Genesis billing console app" still get the app shell.
+- **Queries with on, in or to at the start or in a hyphenated word:** "on-call admin panel", "an in-house admin dashboard", "our to-do admin dashboard" and "clock-in app for drivers assigned to Dispatch" now get the app shell; the first word, or a word inside a hyphenated word, no longer ends the phrase the generator reads.
+
+## 3.260.0
+
+### Added
+
+- **Landed check:** `node repo/scripts/toolkit-landed-check.cjs --pr <n>` reads main's push checks at the commit a merged pull request landed as, waiting up to 45 minutes (`--wait`) for the required checks to finish. It exits 0 green, 1 red or not finished, 2 not merged or unreadable; a red main names each failing job, its failing steps and the `gh run view <run> --log-failed` line. With no required list it leaves out a check whose runs were all skipped. It works for a train or a pull request that landed alone.
+- **Merge train landing steps name the landed check:** `land`'s merge step starts the landed check as one background wait and reports a red main the same turn, before the next train or merge lands on it; the auto route's notice says main's result.
+- **`MAIN_RED` sweep finding:** a failed required check at the default branch's head, bound to that head, called out at once, never disposed, and cleared once main's head checks stop failing. A read of main cut short holds it, and a `LAND_DUE` or `TRAIN_BOARD_DUE` raised beside it says main is red. It backstops landings whose landed check was missed and merges outside a train, once the binding's `min_toolkit` reads it.
+
+### Fixed
+
+- **Merge train recovery steps:** for an open pull request inside an open train's member, `join`, `land` and a rebuild of that train print the step that boards it (find for it alone, add its entry to the train's manifest, rebuild that train with `--out` writing the manifest back), where the old `find --pr <members>,<it>` line looped back to join. A stacked build no longer tells a pull request the train below does not list that it lands with that train.
+- **Merge train `land` and `join` count a row ejected before boarding by its live head:** one whose head moved inside a member refuses, named as listed as ejected, so GitHub never marks it merged uncounted.
+- **Merge train restore check reads the tree:** a pull request built on an ejected head boards only while main holds that change again, not once a restore commit merely exists on main.
+- **Join refusal wording:** a joiner inside a member ejected after boarding is told to rebuild the train without that member, with `--out` writing the manifest back.
+
+### Older copies must update
+
+- **Governed repositories keep min_toolkit at the readers-first release or later:** this adds the finding code `MAIN_RED`, which copies from the readers-first release on read as a code they do not know; the sweep raises it only once the binding's `min_toolkit` reaches that release.
+
+## 3.259.1
+
+### Fixed
+
+- **A chat the Claude desktop app rewinds keeps its session-start mark:** the app's Rewind moves a chat onto a new Claude Code session ID and runs no session start for it, so the owner's own chat lost its mark and the merge card refused with "no readable session-start mark". The Claude Code hook now reads the app's own record of the chat (`toolkit-claude-desktop-chat.cjs`, default deny) and, only when it proves a Rewind of an earlier session of the same chat, the rewound session takes that session's mark exactly, restrictions and standing task auto-merge included. The carry happens while the app runs the chat (the merge hold's read or the chat's own compaction), never at a resume, and a mark that only lost its start record at a compaction or clear heals. A chat that was never marked keeps the refusal, typed text never creates a mark, and a rewound chat whose earlier session has no readable mark, or whose record cannot be trusted, says which. Codex and cloud sessions are unchanged.
+- **An agent's run in a rewound chat's shell cannot approve merges:** a rewound chat's commands never get Toolkit's host-session variable, so a session started or resumed there (a fresh `claude -p`, or a resume of the rewound session, the earlier one or another chat's) looked like the owner, some of it before this change too. Any session start or resume while the chat's record shows a Rewind is now treated as a launch from that shell and refused with its own plain reason, and so is any later resume of a carried mark. This includes the app reopening a rewound chat after a restart or update: approve in a fresh chat or on GitHub then.
+- **One home for the desktop app's session files and the host-session variable name:** the session-file listing moved from the turn-end owed check into the same Claude-only module, which the owed check and the waiting-launches reader now load, and the variable's name is shared from `toolkit-governed-repo.cjs` (the governance gate keeps a checked copy).
+
+## 3.259.0
+
+### Added
+
+- **Release UAT hold in the external operation preflight checker:** a new revision going live on production (deploy, promote, release, publish, activate, upgrade, migrate, create, restore, an accepted auto-deploy, a rollback not marked as the last live revision, or any action carrying `operation.revision`) now holds as `RELEASE_UAT_MISSING` unless `operation.release_uat` shows a passed agent UAT and owner UAT on a test app outside production, or the owner's typed `operation.uat_waiver` for that exact revision, dated no later than the check (shown as a notice). Only a create or restore with no revision may be waived without one.
+- **Revision binding:** `operation.revision` names the source commit SHA and one exact built artefact going live (an image by digest, never a moving name such as `latest`). Any UAT or test app at another revision holds as `RELEASE_UAT_STALE`; a platform rebuild from the same source commit (`artefact: null`, `rebuilds_from_source: true`) passes with a notice. On ALLOW the checker asks for a read-back of the running revision, and for the removal of a temporary test app with a read-back.
+- **Test app guards:** a target marked `test_app: true`, and the test app named in `release_uat`, need an access limit (`platform_auth`, `ip_allowlist`, `private_network`) and a data rule (`synthetic`, `schema_only`, `live_copy`); a live data copy also needs the owner's OK for the run, outbound off, `temporary: true` and an end date no later than the next day. Otherwise the plan holds as `TEST_APP_UNGUARDED`.
+- **New reference and examples:** `references/release-uat.md` (the flow, what a test app is, access and data rules, the action lists, merges that auto-deploy become a separate promote, the waiver) and two example plans, a test app plan and a live deploy plan that cites its hash.
+- **Claude Code chats keep their key facts through a compaction:** the session start that follows a compaction now adds a short "Kept through compaction" block after the governance text, read only from this computer's Toolkit records. A gate chat gets its own job back (gate, task, assignment, pull request and handover link, matched to its gate-session record by the app's session id). A chat the owner started in a repository whose GitHub governance is on gets the controller's lists: lanes in use against the live-lanes setting, held tasks and next picks, steps waiting on the owner, landings held on purpose, owed agent UATs and controller chores. The block says how old its oldest list is (marked stale past an hour), names any list the last refresh could not read and names the command that reads live state. It holds at most 2,000 bytes within the session start's 10,000-character limit, drops its lowest-priority lines first and never shortens the governance text. It holds no free text from a record, never writes, starts a process or reads the network, and adds nothing at other session starts, in plain folders, with governance off or with no records; a record it cannot read gives one line telling the chat to read live state. Codex does not add it yet.
+
+### Changed
+
+- **Production actions are a closed list:** an action on production outside the release UAT lists holds as `PLAN_INVALID`.
+- **SKILL.md:** the "Also" notes (trigger pauses, host resizes, SSH, backups) moved to a new `references/live-change-rules.md`, linked from SKILL.md, to keep the skill within its size budget.
+
+### Fixed
+
+- **A launcher's brief that opens with a pasted spawn relay reads the same at launch as in the started session:** a start_session background or prompt that opens with a pasted spawn relay (a desktop relay, a copied cloud spawn opening, or a context tag and then a relay) is now read as quoting that relay, as the started session reads it after its own reminder blocks and Background line. Before, the gate launch check, the owed-check start scan and the waiting-launches reader took the quoted note's `Gate:` line as the brief's, so a `Gate: none` note skipped every launch check and a G1 note refused a G2 brief, while the started session ran the brief's own gate. Side sessions started from a proposal card open the same way, with the proposal's background.
+- **A quoted relay no longer hides a missing Route line at launch:** a brief whose own `Gate:` line names a gate but has no `Route:` line is refused for that line even when a quoted spawn relay whose note names no gate stands before it. Before, the launch read the note instead, so it let the start through, or under a gate title refused it as having no `Gate:` line. The started session reads no gate either way.
+- **Tests hold the owed-check start scan and the waiting-launches reader to the launcher's reading:** each fails if its reader takes a session-context tag at the start of a background as the host's.
+- **Wording:** the hook design playbook ties the cloud smoke row's reason to the nonce case, and says what a bare context or a raw `<` in the note or wake changes, without claiming the cloud host escapes its notes.
+
 ## 3.258.0
 
 ### Added
@@ -175,7 +268,7 @@
 ### Changed
 
 - **Each required check runs once per commit:** the plain-text check and the personal data guard now run on pull requests and on pushes to main only, here and in the templates every governed repository copies. Before, a push to any branch (and, for the guard, any tag) added a second run of the same required check to a pull request's commit, which GitHub calls ambiguous. A repository whose default branch is not main runs them on pull requests only.
-- **Refresh updates an older plain-text workflow:** the refresh pull request now brings a `.github/workflows/plain-text.yml` that is exactly an earlier Toolkit template (action pins aside) to the current one, so governed repositories drop the old push trigger. A copy changed by hand stays as it is.
+- **Refresh updates an older plain-text workflow:** the refresh pull request now brings a `.github/workflows/plain-text.yml` that is exactly an earlier Toolkit template (full-SHA action pins aside) to the current one, so governed repositories drop the old push trigger. A copy changed by hand, a tag or branch pin included, stays as it is.
 
 ### Added
 

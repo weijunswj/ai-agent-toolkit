@@ -151,15 +151,16 @@ test('min_toolkit goes into the programme file in its own layout, so the pull re
   assert.equal(read(older.root, '.github/toolkit-programme.json'), BINDING.replace('"enabled"', `"enabled",\n  "min_toolkit": "${cleanup.MIN_TOOLKIT}"`), 'an older value is raised in place');
 });
 
-test('setting min_toolkit also deletes a retired key\'s line (schedule_folder, ci_shards) in the file\'s own layout, and the preview says so', t => {
+test('setting min_toolkit also deletes a retired key\'s line (detach_finished_children, ci_shards) in the file\'s own layout, and the preview says so', t => {
   const crlf = BINDING.replace(/\n  /g, '\n    ').replace(/\n/g, '\r\n');
   for (const [layout, base, indent, newline] of [['two spaces', BINDING, '  ', '\n'], ['four spaces and CRLF', crlf, '    ', '\r\n']]) {
     const plain = repo(t, { 'AGENTS.md': BLOCK, '.github/toolkit-programme.json': base });
     assert.match(cleanup.run({ root: plain.root, write: false, governance: plain.governance }).lines.join('\n'), /- \.github\/toolkit-programme\.json: set min_toolkit to \d+\.\d+\.\d+\.\n/, 'without the key, the line is as before');
     assert.equal(cleanup.run({ root: plain.root, write: true, governance: plain.governance }).ok, true);
     const expected = read(plain.root, '.github/toolkit-programme.json');
-    // ci_shards is the retired parallel CI shards answer an older Toolkit wrote: an object on one line.
-    for (const [name, key] of [['schedule_folder', '"schedule_folder": "TOOLKIT"'], ['ci_shards', '"ci_shards": { "answer": "yes", "offered_at": "2026-11-01T00:00:00Z" }']]) {
+    // detach_finished_children is a retired plain value; ci_shards is the retired parallel CI shards
+    // answer an older Toolkit wrote: an object on one line.
+    for (const [name, key] of [['detach_finished_children', '"detach_finished_children": false'], ['ci_shards', '"ci_shards": { "answer": "yes", "offered_at": "2026-11-01T00:00:00Z" }']]) {
       for (const carried of [base.replace('"enabled"', `"enabled",${newline}${indent}${key}`), base.replace('"governance"', `${key},${newline}${indent}"governance"`)]) {
         const r = repo(t, { 'AGENTS.md': BLOCK, '.github/toolkit-programme.json': carried });
         const preview = cleanup.run({ root: r.root, write: false, governance: r.governance });

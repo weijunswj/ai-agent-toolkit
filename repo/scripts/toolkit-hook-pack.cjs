@@ -135,7 +135,8 @@ function rowErrors(row) {
     if (!Array.isArray(row.steps) || row.steps.length < 1 || row.steps.length > 24) errors.push('steps must list 1 to 24 preceding hook events');
     else row.steps.forEach((step, index) => {
       if (!step || typeof step !== 'object' || Array.isArray(step)) { errors.push(`step ${index + 1} must be an object`); return; }
-      for (const key of Object.keys(step)) if (!['event', 'payload', 'expect', 'expect_by_host', 'note', 'host_session'].includes(key)) errors.push(`step ${index + 1} has unknown key ${key}`);
+      for (const key of Object.keys(step)) if (!['event', 'payload', 'expect', 'expect_by_host', 'note', 'host_session', 'desktop_self'].includes(key)) errors.push(`step ${index + 1} has unknown key ${key}`);
+      if (step.desktop_self !== undefined && (!step.desktop_self || typeof step.desktop_self !== 'object' || Array.isArray(step.desktop_self) || row.fixture?.desktop_self === undefined)) errors.push(`step ${index + 1}: desktop_self must be an object of fields, in a row whose fixture has desktop_self`);
       const candidate = { id: row.id, source: row.source, hosts: row.hosts, kind: row.kind, status: 'pass',
         event: step.event, payload: step.payload, expect: step.expect, expect_by_host: step.expect_by_host, note: step.note, host_session: step.host_session };
       errors.push(...rowErrors(candidate).map(error => `step ${index + 1}: ${error}`));
@@ -616,8 +617,7 @@ class Fixture {
     if (spec.desktop_sessions || spec.desktop_self) {
       const folder = path.join(this.home, 'AppData', 'Local', 'Claude-Data', 'claude_fixture', 'claude-code-sessions', 'a', 'b');
       fs.mkdirSync(folder, { recursive: true });
-      // desktop_self adds fields to this session's own file, such as spawnedFrom for a side session.
-      fs.writeFileSync(path.join(folder, `${DESKTOP_SELF}.json`), JSON.stringify({ sessionId: DESKTOP_SELF, isArchived: false, createdAt: this.#now(86400000).getTime(), ...(spec.desktop_self || {}) }));
+      this.desktopSelf(spec.desktop_self || {});
       (spec.desktop_sessions || []).forEach((entry, index) => {
         const sessionId = desktopSessionId(index);
         // A field given as "{minutes_ago:N}" is that many minutes before now, in milliseconds.
@@ -656,6 +656,13 @@ class Fixture {
         fs.writeFileSync(path.join(folder, `${id}.jsonl`), rows.map(row => JSON.stringify(this.expand(dated(row)))).join('\n') + '\n');
       }
     }
+  }
+
+  // This session's own desktop app session file, with these fields added, such as spawnedFrom for a
+  // side session or the Rewind fields the app adds mid-chat (a step's desktop_self writes it again).
+  desktopSelf(fields) {
+    const folder = path.join(this.home, 'AppData', 'Local', 'Claude-Data', 'claude_fixture', 'claude-code-sessions', 'a', 'b');
+    fs.writeFileSync(path.join(folder, `${DESKTOP_SELF}.json`), JSON.stringify({ sessionId: DESKTOP_SELF, isArchived: false, createdAt: this.#now(86400000).getTime(), ...fields }));
   }
 
   // Windows can hold a file for a moment after its process ends, so retry before failing the row.
@@ -1169,6 +1176,8 @@ async function runOnHost(row, host, fixture, roots) {
   // Every event uses the real host matcher and process, sharing only this row's isolated home.
   // A mismatch in an earlier step fails the row, even if the final merge happens to be refused.
   for (const [index, step] of (row.steps || []).entries()) {
+    // The app's record of this chat changing before this step (its Rewind adds fields mid-chat).
+    if (step.desktop_self) fixture.desktopSelf(step.desktop_self);
     // A next-release row's earlier steps run on the release as installed; only its final event runs
     // after the move.
     const observed = await runOnHost({ ...row, steps: undefined, expect_by_host: undefined, host_session: undefined, ...(row.fault?.type === 'next-release' ? { fault: undefined } : {}), ...step }, host, fixture, roots);

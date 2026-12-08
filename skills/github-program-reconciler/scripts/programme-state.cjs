@@ -420,7 +420,7 @@ const FINDING_ID = /^[0-9a-f]{12}$/;
 const ATTENTION_KEEP = 200;
 const ATTENTION_LIMIT = 500;
 // Codes whose finding speaks for one PR head; a new head is a new finding.
-const HEAD_BOUND_CODES = new Set(['PR_HEAD_MOVED', 'CHECKS_RED', 'AGENT_UAT_UNSTARTED', 'OWNER_OK_CLOSE', 'PR_RED_UNOWNED', 'TRAIN_BOARD_DUE', 'LAND_DUE', 'REVIEW_DUE']);
+const HEAD_BOUND_CODES = new Set(['PR_HEAD_MOVED', 'CHECKS_RED', 'AGENT_UAT_UNSTARTED', 'OWNER_OK_CLOSE', 'PR_RED_UNOWNED', 'TRAIN_BOARD_DUE', 'LAND_DUE', 'REVIEW_DUE', 'MAIN_RED']);
 // A row may also carry, for the stale-work net (one lifecycle for every check of work left undone):
 //   net: true          a stale-work net member: one unanswered for NET_CALLOUT_HOURS is called out to the
 //                      controller (netCallout); every work-queue code is a member too;
@@ -536,6 +536,12 @@ const FINDING_CODES = Object.freeze({
   // A pull request ready to land while main is free and nothing is landing (landing-route.cjs): one
   // ready merges alone, two or more go as one train. Act-only, like TRAIN_BOARD_DUE.
   LAND_DUE: { source: 'reconcile', queue: true, callout_now: true, next_action: 'Controller: land it this turn (`node repo/scripts/toolkit-merge-train.cjs find --pr <n>`): one ready PR merges alone, two or more go as one train; put up the owner\'s merge card if it waits for one. If it cannot land (its review failed, or the owner said hold), dispose it with that reason' },
+  // The default branch's head with a required check (every check when none is required) failed, read
+  // from the boarding read: the backstop for a landing whose landed check (toolkit-landed-check.cjs) was
+  // missed, a lone merge or a merge outside a train (5 Dec 2026: main went red after a lone merge and
+  // another pull request merged on top unseen). Bound to main's head, no issue; it clears once main's head
+  // checks stop failing. Raised only once readers know the code (readersReady).
+  MAIN_RED: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: main is red at its head (the detail names the failing jobs). This turn, read why (gh run list --commit <head>, then gh run view <run> --log-failed), fix main or revert the change that broke it, and land nothing else on it until it is green; it clears once main\'s head checks stop failing' },
   // inventory source: open issues and registered parents.
   NEEDS_PLACEMENT: { source: 'inventory', catch_all: true, next_action: 'Controller: place the issue under a registered parent, or mark it programme:outside' },
   CLOSED_PARENT_OPEN_CHILD: { source: 'inventory', net: true, next_action: 'Controller: reopen the parent, or move or close its open descendants' },
@@ -615,6 +621,7 @@ const kindFits = (code, kind) => (typeof code === 'string' && Object.hasOwn(KIND
 const OPEN_PR_CODES = new Set(['PR_UNOWNED', 'PR_RED_UNOWNED', 'BOT_PR_OPEN', 'DEPENDENCY_PR_OWNER', 'TRAIN_BOARD_DUE', 'LAND_DUE']);
 // The landing findings, raised from the boarding read (boardingOf).
 const LANDING_CODES = new Set(['TRAIN_BOARD_DUE', 'LAND_DUE']);
+// Main red at its head (boardingOf main_red): decided only by a pass that read the boarding facts.
 const PR_UNOWNED_HOURS = 24;
 // How a finding's kind and number read after its code in a line of text. A store pull request has no
 // `#`, so its number never links to a task here.
@@ -624,7 +631,7 @@ function refText(entry) {
   return `${kind}${entry.issue ? ` #${entry.issue}` : ''}`;
 }
 // Findings with no issue of their own.
-const ISSUELESS_CODES = new Set(['INVENTORY_INCOMPLETE', 'ATTENTION_FULL']);
+const ISSUELESS_CODES = new Set(['INVENTORY_INCOMPLETE', 'ATTENTION_FULL', 'MAIN_RED']);
 const ATTENTION_NOTE_LIMIT = 200;
 // An acknowledgement is a promise with a deadline: it names the next step (kept with the dispose
 // reasons in `private.attention_notes`) and a due time, at most 24 hours ahead, so a step still waiting
@@ -2067,9 +2074,6 @@ function validateBinding(binding) {
     // The oldest Toolkit release that may read this binding (a cleaned repository needs the installed
     // Toolkit to give sessions its governed rules). toolkit-governance-state.cjs compares it.
     check(errors, optional(binding.min_toolkit, value => v2 && typeof value === 'string' && /^\d+\.\d+\.\d+$/.test(value)), 'min_toolkit must be a Toolkit version written as three whole numbers joined by dots, in a version 2 binding');
-    // Retired: the Task Scheduler folder of the old computer tasks. Nothing reads it; it stays
-    // accepted so a binding that carries it stays valid.
-    check(errors, optional(binding.schedule_folder, value => typeof value === 'string' && /^[A-Z0-9][A-Z0-9-]{0,31}$/.test(value)), 'schedule_folder must be 1 to 32 capital letters, digits or hyphens, starting with a letter or digit');
     const projection = binding.projection;
     if (projection !== undefined) {
       check(errors, isObject(projection) && Object.keys(projection).every(key => ['after_section', 'replace_section'].includes(key)), 'projection may hold only after_section and replace_section');
@@ -2086,13 +2090,14 @@ function validateBinding(binding) {
 }
 
 // The keys a version 2 binding may carry (binding-v2.schema.json); anything else makes it invalid.
-const BINDING_V2_KEYS = Object.freeze(['schema', 'repository', 'governance', 'parents', 'store', 'required_checks', 'paid_security', 'dependency_updates', 'task_prs', 'ci_shards', 'min_toolkit', 'projection', 'schedule_folder', 'state', 'parent_lifecycle', 'detach_finished_children']);
+const BINDING_V2_KEYS = Object.freeze(['schema', 'repository', 'governance', 'parents', 'store', 'required_checks', 'paid_security', 'dependency_updates', 'task_prs', 'ci_shards', 'min_toolkit', 'projection', 'state', 'parent_lifecycle', 'detach_finished_children']);
 
 // Retired binding keys: nothing reads them. The reader above still accepts them, so a binding that
 // carries one stays valid, but every binding writer (a governance proposal, a switch pull request,
 // the cleanup) leaves them out, so a carried key goes with the next change. parent_lifecycle and
-// detach_finished_children retired when finished-task tidy-up came with governance.
-const RETIRED_BINDING_KEYS = Object.freeze(['schedule_folder', 'ci_shards', 'parent_lifecycle', 'detach_finished_children']);
+// detach_finished_children retired when finished-task tidy-up came with governance. Once no binding
+// carries a retired key any more, it leaves this list and the reader, and a binding with it is invalid.
+const RETIRED_BINDING_KEYS = Object.freeze(['ci_shards', 'parent_lifecycle', 'detach_finished_children']);
 // The binding without its retired keys; one that has none comes back as the same object.
 function withoutRetiredKeys(binding) {
   if (!isObject(binding) || !RETIRED_BINDING_KEYS.some(key => Object.hasOwn(binding, key))) return binding;
@@ -2482,8 +2487,9 @@ function recordReturn(doc, { returnId, assignment, atHead = null, mode = 'toolki
 // owner's answer (ACCEPT or REOPEN, with `reason`) once, while the gate still waits at the same epoch
 // and assignment; ACCEPT runs the same checks as a first ACCEPT.
 // A G2 return is judged by `review`, the newest trusted `Toolkit-G2:` verdict the caller read from the
-// task PR for the return's head ({ verdict: PASS|FAIL, head, link } or null): ACCEPT needs a PASS at
-// that head and records it in `review`; a FAIL there allows only REOPEN and is recorded as NOT_PASSED.
+// PR the return was made on for the return's head ({ verdict: PASS|FAIL, head, link, pr }, else
+// { checked: [PRs read] } or null): ACCEPT needs a PASS at that head and records it in `review`; a FAIL
+// there allows only REOPEN and is recorded as NOT_PASSED. Refusals name the PR read.
 // A G2 ACCEPT closes every older assignment's unconsumed return in the same write: a G1 return at the
 // passed head as ACCEPT, any other as REOPEN. Every consume is logged in the gate trail with `now`.
 function consumeReturn(doc, { returnId, verdict, writer = null, parentDoc = null, liveHead = undefined, review = undefined, reason = null, now = null }) {
@@ -2525,10 +2531,16 @@ function consumeReturn(doc, { returnId, verdict, writer = null, parentDoc = null
     }
   }
   const at = isText(now) ? now : new Date().toISOString();
+  // A verdict read from a PR other than the tracked one names that PR in the gate trail.
+  let reviewedOn = null;
   if (next.gate.role === 'G2' && verdict !== 'WAITING_OWNER') {
     // The verdict counts only at the head this return judged (its at_head, else the head the caller read).
     const found = isObject(review) && isSha(review.head) && (!isSha(entry.at_head) || review.head === entry.at_head) ? review : null;
-    const pr = next.pr?.number ? `PR #${next.pr.number}` : 'the task PR';
+    // The PR the caller read: the one the verdict came from, else every PR it checked, else the tracked one.
+    const checked = isObject(review) && Array.isArray(review.checked) ? review.checked.filter(number => isInt(number, 1)) : [];
+    const pr = isInt(found?.pr, 1) ? `PR #${found.pr}` : checked.length ? `${checked.length > 1 ? 'PRs' : 'PR'} ${checked.map(number => `#${number}`).join(' or ')}`
+      : next.pr?.number ? `PR #${next.pr.number}` : 'the task PR';
+    if (isInt(found?.pr, 1) && found.pr !== next.pr?.number) reviewedOn = found.pr;
     if (verdict === 'ACCEPT' && found?.verdict === 'FAIL') {
       throw new ProgrammeError('REVIEW_FAILED', `The newest G2 verdict on ${pr} at ${shortSha(found.head)} is FAIL (${found.link}). Controller: consume this return as REOPEN; it records the FAIL.`);
     }
@@ -2558,7 +2570,7 @@ function consumeReturn(doc, { returnId, verdict, writer = null, parentDoc = null
   next.gate.state = verdict === 'REOPEN' ? 'ACTIVE' : verdict === 'WAITING_OWNER' ? 'WAITING_OWNER' : 'RETIRED';
   const why = answer || (reason != null ? String(reason).trim() : null);
   logGate(next, { assignment: entry.assignment || next.gate.assignment?.id || null, role: next.gate.role, ended: answer ? 'OWNER_ANSWERED' : 'CONSUMED',
-    return_id: returnId, verdict, ...(why ? { reason: why } : {}), at });
+    return_id: returnId, verdict, ...(why ? { reason: why } : {}), ...(reviewedOn ? { pr: reviewedOn } : {}), at });
   next.next_action = verdict === 'ACCEPT' ? `Controller: ${next.gate.role} accepted; assign the next gate or record completion`
     : verdict === 'REOPEN' ? `Executor: continue ${next.gate.role}; the next return needs a new return ID`
       : `Owner: answer the question, then Controller: consume return ${returnId} again as ACCEPT or REOPEN with --reason <the answer>`;
@@ -7407,7 +7419,7 @@ function boardingOf(read, open, required, now, options = {}) {
     const waiting = lone.length ? Math.min(...lone) : null;
     return { inflight: waiting ? `#${waiting} landing alone` : null, main: waiting ? 'lone' : running ? 'running' : 'free', route: waiting ? 'WAIT_FOR' : ready.length ? 'LAND_ALONE' : 'NONE',
       ready: waiting ? [] : ready.map(({ tier, ...entry }) => ({ ...entry, code: 'LAND_DUE', detail: `ready at ${shortSha(entry.head)} ${basis} with merge trains off here: it merges alone` })),
-      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed };
+      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed, main_red: mainRedOf(read.main, required) };
   }
   const trains = trainPrs.map(pr => ({ pr: pr.number, branch: read.pulls.get(pr.number)?.branch || pr.branch || null, base: read.pulls.get(pr.number)?.base || branch,
     head: pr.head, aboard: pr.train.length, closed: failedBoarding(pr.body, read.pulls.get(pr.number)?.comments || []) }));
@@ -7421,7 +7433,21 @@ function boardingOf(read, open, required, now, options = {}) {
     }
     return { ...entry, code: 'TRAIN_BOARD_DUE', detail: `${at} while ${inflight} ${inflight.startsWith('train') ? 'is open' : 'run'}, and no train holds it` };
   });
-  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed };
+  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed,
+    main_red: mainRedOf(read.main, required) };
+}
+
+// Main red at its head, from the boarding read's default-branch facts: { head, failing, jobs } when a
+// required check (every check there when none is required) failed, else null. `failing` names the
+// required checks that failed, `jobs` every failing job (failingJobs: the job that broke, such as `gate`,
+// beside the `validate` that reports it). With no required list, a name whose runs were all skipped or
+// neutral is no failure (failingJobs's rule). A read cut short or missing decides nothing: { unread: true },
+// which holds MAIN_RED as it stands. Pure.
+function mainRedOf(main, required) {
+  if (!main || !isSha(main.head) || main.complete !== true || !Array.isArray(main.contexts)) return { unread: true };
+  const failing = [...requiredChecks().checkResults(main.contexts, required.length ? required : null)]
+    .filter(([, check]) => check.result === 'failed' && (required.length > 0 || !check.skipped)).map(([name]) => name).sort();
+  return failing.length ? { head: main.head, failing, jobs: failingJobs(main.contexts, required) } : null;
 }
 
 // Whether a pull request body owes its Agent UAT line before it lands: `UAT: OWNER_TEST_NEEDED` with no
@@ -9130,10 +9156,19 @@ class Reconciler {
     const openRead = Boolean(facts) && observed.prGraph.openComplete;
     const storeRead = Boolean(facts) && facts.store !== null;
     const boardRead = openRead && Boolean(facts?.boarding);
-    this.openPrHolds = attentionEntries(parent).filter(entry => OPEN_PR_CODES.has(entry.code) && !(entry.kind === 'store' ? storeRead : LANDING_CODES.has(entry.code) ? boardRead : openRead)).map(entry => entry.id);
+    this.openPrHolds = attentionEntries(parent).filter(entry => (OPEN_PR_CODES.has(entry.code) && !(entry.kind === 'store' ? storeRead : LANDING_CODES.has(entry.code) ? boardRead : openRead))
+      || (entry.code === 'MAIN_RED' && (!boardRead || facts?.boarding?.main_red?.unread === true))).map(entry => entry.id);
     if (!facts) return;
     if (boardRead) {
-      for (const entry of facts.boarding.ready) findings.push({ code: entry.code, issue: entry.number, head: entry.head, detail: entry.detail });
+      // MAIN_RED is a code older Toolkit copies do not know: raised once the binding's min_toolkit reads it.
+      const red = facts.boarding.main_red;
+      const mainRed = Boolean(red && !red.unread && newReadersReady(this.binding));
+      // While main is red at its head, a landing finding says so: nothing lands on it until it is green.
+      const redNote = mainRed ? `; main is red at ${shortSha(red.head)} (MAIN_RED): fix main first, then land` : '';
+      for (const entry of facts.boarding.ready) findings.push({ code: entry.code, issue: entry.number, head: entry.head, detail: `${entry.detail}${redNote}` });
+      if (mainRed) {
+        findings.push({ code: 'MAIN_RED', issue: null, head: red.head, detail: `main is red at ${shortSha(red.head)}: required ${red.failing.join(', ')} failed${red.jobs.length ? ` (failing jobs: ${red.jobs.join(', ')})` : ''}` });
+      }
     }
     const now = this.now();
     for (const row of openPrRows({ open: openRead ? observed.prGraph.openListed : [], storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding })) {

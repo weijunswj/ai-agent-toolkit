@@ -986,6 +986,37 @@ test('a long brief whose cut line sits after a long indent or list marker is ref
   assert.equal(decide(ctx, prompted(ctx, 'SendMessage', cutBrief(longWords, 'merges'))), null);
 });
 
+// PR 1853 G2 L4 and L5: the reader trims the whitespace inside a line that is one code span before its
+// 200-character limit, and reads branch upkeep ("git merge") on the whole typed line, not on what the
+// cut leaves. So a padded span cut at its closing backtick, or "git merge 123456789 ... merge" cut
+// after six digits, counts in the new session and must be refused here too. Red before: each started.
+test('a long brief whose cut line is a padded code span or keeps only git merge is refused', t => {
+  const ctx = context(t);
+  const sp = ' '.repeat(300);
+  // [line, the text the reader's cut ends with, the pull request the new session counts]
+  const cases = [
+    [`\`${sp}#1409 merge\`s and more text`, '`', 1409],
+    [`\`#1409 merge${sp}\`s and more text`, '`', 1409],
+    [`- \`${sp}merge 1409\`s and more text`, '`', 1409],
+    ['Run git merge 123456789 to merge the branch', 'git merge 123456', 123456],
+  ];
+  const at = (line, end) => (end === '`' ? line.lastIndexOf('`') + 1 : line.indexOf(end) + end.length);
+  const brief = (line, end) => `${cutBrief(line, line.slice(at(line, end) - 5, at(line, end)))}\nMore brief text after the line.`;
+  for (const [line, end, pr] of cases) {
+    const text = brief(line, end);
+    assert.deepEqual(hold.approvalsIn(line), [], `uncut: ${JSON.stringify(line.trim())}`);
+    assert.deepEqual(hold.approvalsIn(text).map(item => item.pr), [pr], `the new session counts the cut line: ${JSON.stringify(line.trim())}`);
+    for (const tool of ['mcp__ccd_session__start_session', 'SendMessage']) assert.match(decide(ctx, prompted(ctx, tool, text))?.deny || '', PLANTED_REFUSAL, `${tool}: ${JSON.stringify(line.trim())}`);
+  }
+  // Controls: a cut that keeps only "git merge" and a number, with a hold word or no other merge word on
+  // the line, counts nothing in the new session and starts.
+  for (const line of ['Then git merge 1409files and merge them later on', 'Run git merge 123456789 for the branch']) {
+    const text = brief(line, line.startsWith('Then') ? 'git merge 1409' : 'git merge 123456');
+    assert.deepEqual(hold.approvalsIn(text), [], `the new session counts nothing: ${line}`);
+    for (const tool of ['mcp__ccd_session__start_session', 'SendMessage']) assert.equal(decide(ctx, prompted(ctx, tool, text)), null, `${tool}: ${line}`);
+  }
+});
+
 // The hold reads a long brief's prefixes only where a cut can end an approving one (after "merge", a
 // number or a closing backtick). This checks it against reading every prefix, on a seeded mix of the
 // pieces approval lines are made of, some behind a long indent or list marker.
