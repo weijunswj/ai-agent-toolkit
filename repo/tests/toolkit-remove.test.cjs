@@ -512,6 +512,23 @@ test('closing lines: a folder that waits for a plugin is named with its reason, 
   assert.match(closing, /- \*\*Still to do:\*\* the Toolkit plugin is still installed in Claude Code, so the Toolkit folder stays\. Once it is uninstalled, say `remove toolkit` again to remove the folder/);
 });
 
+// PR 1818 G2 L2: the kept flag comes from the folder part's kept result, not from its reason, so a
+// kept folder with a reason the closing lines do not know still says the folder stays, and the agent
+// still gets the general next step.
+test('closing lines: a kept Toolkit folder with no known wait still reads as kept, with the general next step', () => {
+  const folder = { key: 'toolkit_folder', title: 'Toolkit folder', plan: () => [{ what: '~/.ai-agent-toolkit', action: 'remove' }],
+    apply: () => [{ what: '~/.ai-agent-toolkit', result: 'kept', reason: 'a later reason this build does not name' }] };
+  const make = () => new removal.ToolkitRemoval({ parts: [folder], plugins: () => ({}) });
+  const result = make().apply(make().plan().code);
+  assert.equal(result.folder_kept, true, JSON.stringify(result));
+  assert.equal('folder_wait' in result, false);
+  const [closing, steps] = removal.describeResult(result).join('\n').split(removal.AGENT_LINE);
+  assert.match(closing, /^\*\*Toolkit removal: the Toolkit folder stays for now\*\*\n/);
+  assert.match(closing, /- \*\*Still to do:\*\* the Toolkit folder stays for the reason under Kept\./);
+  assert.doesNotMatch(closing, /New session/);
+  assert.match(steps, /- Once the reason on the folder line under Kept is resolved and the owner says `remove toolkit` again, run: node "[^"]*toolkit-remove\.cjs" plan --app all/);
+});
+
 test('the Toolkit folder: an older backup that changes after the plan read is not deleted, and apply without its own plan read removes nothing', t => {
   const home = tempHome(t);
   const folder = path.join(home, '.ai-agent-toolkit');

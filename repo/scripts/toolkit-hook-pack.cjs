@@ -166,7 +166,11 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'gate_chats'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  if (fixture.gate_chats !== undefined && fixture.gate_chats !== 'unreadable' && (!Array.isArray(fixture.gate_chats) || !fixture.repo
+    || fixture.gate_chats.some(entry => !entry || typeof entry !== 'object' || typeof entry.chat !== 'string' || !['G0', 'G1', 'G2'].includes(entry.gate)
+      || (entry.state !== undefined && !['open', 'done', 'lost'].includes(entry.state)) || [entry.head, entry.branch, entry.plan].filter(value => value !== undefined).length > 1
+      || Object.keys(entry).some(key => !['chat', 'gate', 'state', 'head', 'branch', 'plan', 'broken'].includes(key))))) errors.push('fixture.gate_chats is unreadable, or a list of { chat, gate, state?, head|branch|plan?, broken? } with a repository');
   if (fixture.owed_check_aged_hours !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || typeof fixture.owed_check_aged_hours !== 'number'
     || !(fixture.owed_check_aged_hours > 0) || fixture.owed_check_aged_hours > 24 * 30)) errors.push('fixture.owed_check_aged_hours needs an enabled repository and a number of hours above 0, at most 720');
   if (fixture.slow_ci !== undefined && !['shards', 'lopsided'].includes(fixture.slow_ci)) errors.push('fixture.slow_ci is shards or lopsided: a daily slow-CI result not shown yet');
@@ -562,6 +566,25 @@ class Fixture {
       const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
       const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
       for (const entry of spec.gate_records) cache.writeGateSession(repository, entry, { home: this.home });
+    }
+    // This computer's gate chat records, as toolkit-gate-chats.cjs writes them: `self` is this session's
+    // own chat, `broken` a record file that cannot be read; `unreadable` puts a file where the folder goes.
+    if (spec.gate_chats) {
+      const chats = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-chats.cjs'));
+      const directory = path.join(this.home, '.ai-agent-toolkit', 'user-state');
+      fs.mkdirSync(directory, { recursive: true });
+      if (spec.gate_chats === 'unreadable') fs.writeFileSync(path.join(directory, 'gate-chats'), 'not a folder\n');
+      else {
+        const store = new chats.GateChats({ directory, now: () => this.#now().getTime() });
+        for (const entry of spec.gate_chats) {
+          const id = entry.chat === 'self' ? HOOK_SESSION_ID : entry.chat;
+          const hash = chats.chatHash(id);
+          if (entry.broken) { fs.mkdirSync(store.folder, { recursive: true }); fs.writeFileSync(store.fileOf(hash), '{'); continue; }
+          const tie = entry.head ? { head: entry.head } : entry.plan ? { plan: entry.plan }
+            : entry.branch ? { repo: chats.branchTarget({ kind: 'push', folder: this.work, remote: 'origin', destinations: [entry.branch] }).repo, branch: entry.branch } : null;
+          store.write({ schema: chats.SCHEMA, hash, id, gate: entry.gate, job: null, state: entry.state || 'open', opened_at: this.#now().toISOString(), ...(tie ? { tie } : {}), ...(entry.state === 'lost' ? { lost_reason: 'the fixture marked it lost' } : {}) });
+        }
+      }
     }
     // The last background check of the Governance App and the evidence store, as
     // toolkit-governance-parts.cjs saves it, for the enabled fixture's merged binding.
