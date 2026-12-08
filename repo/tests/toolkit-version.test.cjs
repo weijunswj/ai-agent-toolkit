@@ -101,7 +101,10 @@ test('bump-version refuses a non-semver version without writing', () => {
   assert.equal(readToolkitVersion(), TOOLKIT_VERSION);
 });
 
-// A git copy of the repository with one "base" commit, as main would be at merge time.
+// A git copy of the repository with one "base" commit, as main would be at merge time. The copy has
+// no node_modules, so a validation run with a base finds the readers-first check's parser through
+// this checkout's own.
+const withParser = env => ({ ...env, NODE_PATH: [path.join(repoRoot, 'node_modules'), env.NODE_PATH].filter(Boolean).join(path.delimiter) });
 function gitCopy(t) {
   const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-next-'));
   t.after(() => removeTempFolder(copy));
@@ -186,7 +189,7 @@ test('--next sets the base version plus one, folds the fragment and bumps a chan
 
   lane.commit('bump');
   assert.deepEqual(versionProblems({ workspace: lane.copy, base: 'base' }), [], 'the bumped head passes CI');
-  const validation = spawnSync(process.execPath, [path.join(lane.copy, 'repo', 'scripts', 'validate-toolkit.cjs')], { cwd: lane.copy, encoding: 'utf8', env: { ...process.env, DIFF_BASE: 'base' } });
+  const validation = spawnSync(process.execPath, [path.join(lane.copy, 'repo', 'scripts', 'validate-toolkit.cjs')], { cwd: lane.copy, encoding: 'utf8', env: withParser({ ...process.env, DIFF_BASE: 'base' }) });
   assert.equal(validation.status, 0, validation.stderr || validation.stdout);
 });
 
@@ -434,7 +437,7 @@ test('the validator runs the CI guard against DIFF_BASE and fails closed', (t) =
   lane.write(FRAGMENT, NOTES);
   lane.commit('lane work');
   const validate = (base) => spawnSync(process.execPath, [path.join(lane.copy, 'repo', 'scripts', 'validate-toolkit.cjs')], {
-    cwd: lane.copy, encoding: 'utf8', env: { ...process.env, DIFF_BASE: base },
+    cwd: lane.copy, encoding: 'utf8', env: withParser({ ...process.env, DIFF_BASE: base }),
   });
   const held = validate('base');
   assert.equal(held.status, 0, held.stderr || held.stdout);

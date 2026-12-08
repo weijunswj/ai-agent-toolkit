@@ -77,7 +77,7 @@ function statuses(result) {
 test('P-01: binding checks required, pinned, one producer, aggregate reads its needs, merge only: conformant', (t) => {
   const result = check(repo(t));
   assert.equal(result.status, 'conformant');
-  assert.deepEqual(statuses(result), { P1: 'ok', P2: 'ok', P3: 'ok', P4: 'ok', P5: 'ok', P6: 'ok' });
+  assert.deepEqual(statuses(result), { P1: 'ok', P2: 'ok', P3: 'ok', P4: 'ok', P5: 'ok', P6: 'ok', P7: 'ok' });
 });
 
 test('P-02: P1 drifts on a missing or an extra required check, from rulesets or classic protection', (t) => {
@@ -526,7 +526,7 @@ test('P-19: the shared hostile inputs are unverified, except the shapes the read
     assert.equal(protection.producerVerdict(['1.1'], [{ file: 'ci.yml', workflow: protection.readWorkflow(numbered) }], 'main').P3.status, 'unverified', spelling);
   }
   const quotedNumber = ['on: [pull_request]', 'jobs:', '  a:', `    name: "1.10"`, '    runs-on: x', ''].join('\n');
-  assert.deepEqual(Object.values(statuses({ checks: protection.producerVerdict(['1.10'], [{ file: 'ci.yml', workflow: protection.readWorkflow(quotedNumber) }], 'main') })), ['ok', 'ok'], 'a quoted number is text');
+  assert.deepEqual(Object.values(statuses({ checks: protection.producerVerdict(['1.10'], [{ file: 'ci.yml', workflow: protection.readWorkflow(quotedNumber) }], 'main') })), ['ok', 'ok', 'ok'], 'a quoted number is text');
   // Matrix jobs and reusable calls: GitHub adds " (values)" or " / <called job>", and a skipped
   // one reports its bare name, so any that could report a required check leaves P3 unverified.
   const derived = (literal, job) => ['on: [pull_request]', 'jobs:', '  a:', `    name: ${quoted(literal)}`, '    runs-on: x', '  b:', ...job, '    runs-on: x', ''].join('\n');
@@ -550,7 +550,7 @@ test('P-19: the shared hostile inputs are unverified, except the shapes the read
   assert.equal(p3('ci (x)', derived('ci (x)', ['    name: ci', '    strategy: ${{ fromJSON(needs.s.outputs.strategy) }}'])).status, 'unverified', 'an expression strategy');
   // A strategy that only sets fail-fast is not a matrix: the job is still the one producer.
   const failFast = ['on: [pull_request]', 'jobs:', '  validate:', '    strategy:', '      fail-fast: false', '    runs-on: x', ''].join('\n');
-  assert.deepEqual(Object.values(statuses({ checks: protection.producerVerdict(['validate'], [{ file: 'ci.yml', workflow: protection.readWorkflow(failFast) }], 'main') })), ['ok', 'ok'], 'fail-fast only');
+  assert.deepEqual(Object.values(statuses({ checks: protection.producerVerdict(['validate'], [{ file: 'ci.yml', workflow: protection.readWorkflow(failFast) }], 'main') })), ['ok', 'ok', 'ok'], 'fail-fast only');
   // An expression that never closes could produce any name.
   assert.equal(p3('ci', derived('ci', ['    name: x${{ y'])).status, 'unverified', 'an unclosed expression');
   // A matrix job or reusable call that cannot report the check, and an expression name that
@@ -619,14 +619,14 @@ test('P-08: GitHub unreadable is unverified, a Free private repository is not-en
   for (const reason of ['gh-unavailable', 'classic-protection-not-visible', 'not-visible']) {
     const result = check(root, () => ({ ok: false, reason }));
     assert.equal(result.status, 'unverified', reason);
-    assert.deepEqual(statuses(result), { P1: 'unverified', P2: 'unverified', P3: 'ok', P4: 'ok', P5: 'unverified', P6: 'unverified' });
+    assert.deepEqual(statuses(result), { P1: 'unverified', P2: 'unverified', P3: 'ok', P4: 'ok', P5: 'unverified', P6: 'unverified', P7: 'ok' });
   }
   assert.equal(check(root, () => { throw new Error('boom'); }).status, 'unverified');
   assert.equal(check(root, () => ({ ok: false, reason: 'plan-has-no-protection' })).status, 'not-enforceable');
   let called = false;
   const offline = check(root, () => { called = true; return github()(); }, { offline: true });
   assert.equal(called, false);
-  assert.deepEqual(statuses(offline), { P1: 'not-checked', P2: 'not-checked', P3: 'ok', P4: 'ok', P5: 'not-checked', P6: 'not-checked' });
+  assert.deepEqual(statuses(offline), { P1: 'not-checked', P2: 'not-checked', P3: 'ok', P4: 'ok', P5: 'not-checked', P6: 'not-checked', P7: 'ok' });
   assert.equal(offline.status, 'unverified');
   // Offline with a branch filter: the default branch comes from origin/HEAD, else the filter is unverified.
   const filtered = repo(t, { 'ci.yml': AGGREGATE.replace('  pull_request:', '  pull_request:\n    branches: [trunk]') });
@@ -942,4 +942,126 @@ test('P-21: the repository\'s own ruleset changes are exact, never touch Toolkit
   } });
   assert.deepEqual(reader.rulesets.map(entry => [entry.id, entry.branches]), [[7, branches], [8, undefined], [9, undefined], [99, undefined]], 'only the repository ruleset with rules on the branch, never Toolkit\'s or an organization\'s');
   assert.ok(readCalls.every(args => args[0] === 'api' && !args.includes('-X')), 'only GET requests');
+});
+
+// #466 S3: P2 counts a pin only to GitHub Actions (app 15368), the one app whose run can pass a
+// required check in Toolkit's readers; a pin to another app is drift, in a ruleset or classic protection.
+test('P-22: P2 drifts on a required check pinned to another app; Toolkit\'s ruleset is offered only for a pin in its own rules', (t) => {
+  const root = repo(t);
+  const otherApp = check(root, github({ checks: [{ context: 'validate', integration_id: 99 }] }));
+  assert.equal(otherApp.checks.P2.status, 'drift');
+  assert.deepEqual(otherApp.checks.P2.details, ['"validate" (ruleset 7, pinned to app 99) is not pinned to GitHub Actions']);
+  const classicOther = check(root, github({ checks: [], classic: { checks: [{ context: 'validate', app_id: 99 }] } }));
+  assert.equal(classicOther.checks.P2.status, 'drift');
+  assert.deepEqual(classicOther.checks.P2.details, ['"validate" (classic branch protection, pinned to app 99) is not pinned to GitHub Actions']);
+  // Pinned to GitHub Actions in a ruleset and in classic protection: ok.
+  assert.equal(check(root, github({ classic: { checks: [{ context: 'validate', app_id: 15368 }] } })).checks.P2.status, 'ok');
+  const { protectionOffer } = require(path.join(scripts, 'toolkit-governance-migration.cjs'));
+  // A wrong pin in Toolkit's own ruleset is one its update fixes.
+  assert.equal(protectionOffer(check(root, github({ checks: [{ context: 'validate', integration_id: 99 }], own: { id: 7 } }))).fixes, true);
+  // A wrong pin in ruleset 17 is not one in Toolkit's ruleset 1: updating Toolkit's would leave it.
+  const seventeen = () => ({ ...github({ checks: [] })(), toolkit_ruleset: { id: 1 }, rules: [
+    { type: 'pull_request', ruleset_id: 17, parameters: { allowed_merge_methods: ['merge'] } },
+    { type: 'required_status_checks', ruleset_id: 17, parameters: { strict_required_status_checks_policy: true, required_status_checks: [{ context: 'validate' }] } },
+  ] });
+  const other = check(root, seventeen);
+  assert.equal(other.checks.P2.status, 'drift');
+  assert.equal(protectionOffer(other).fixes, false);
+});
+
+// #466 S3: P7, one run family per head. A required check's workflow may run only on pull requests, a
+// push to exactly the default branch (or `main`, the form Toolkit's templates ship) and the merge queue;
+// any other trigger can give the same commit a second run of the check, so one run can hide the other.
+test('P-23: P7 allows only pull request, default-branch push and merge queue triggers; anything else drifts or is unverified', (t) => {
+  const ON = 'on:\n  pull_request:\n  push:\n    branches:\n      - main\n';
+  assert.ok(AGGREGATE.includes(ON));
+  const withOn = on => AGGREGATE.replace(ON, on);
+  const p7 = (on, reader = github(), extra = {}) => check(repo(t, { 'ci.yml': withOn(on) }), reader, extra).checks.P7;
+  const trunk = () => ({ ...github()(), default_branch: 'trunk' });
+  for (const on of [
+    ON,
+    'on:\n  pull_request:\n',
+    'on: [pull_request, merge_group]\n',
+    'on:\n  pull_request:\n  merge_group:\n    types: [checks_requested]\n',
+    'on:\n  pull_request_target:\n  push:\n    branches: ["main"]\n    paths: [src/**]\n',
+  ]) assert.deepEqual(p7(on), { status: 'ok', details: [], findings: [] }, on);
+  const drifts = [
+    ['on: [push, pull_request]\n', /its push trigger runs on pushes to every branch/],
+    ['on:\n  pull_request:\n  push:\n', /its push trigger runs on pushes to every branch/],
+    ['on:\n  pull_request:\n  push:\n    branches: ["**"]\n', /its push trigger runs on pushes to \*\*, not only main/],
+    ['on:\n  pull_request:\n  push:\n    branches: [main, release/**]\n', /pushes to main, release\/\*\*, not only main/],
+    ['on:\n  pull_request:\n  push:\n    branches: [trunk]\n', /pushes to trunk, not only main/],
+    ['on:\n  pull_request:\n  push:\n    branches: [ma*n]\n', /pushes to ma\*n, not only main/],
+    ['on:\n  pull_request:\n  push:\n    branches-ignore: [docs/**]\n', /its push trigger runs on pushes to every branch/],
+    ['on:\n  pull_request:\n  push:\n    branches: [main]\n    tags: [v*]\n', /its push trigger runs on tag pushes/],
+    ['on:\n  pull_request:\n  push:\n    branches: [main]\n    tags-ignore: [v*]\n', /its push trigger runs on tag pushes/],
+    ['on:\n  pull_request:\n  workflow_dispatch:\n', /its workflow_dispatch trigger/],
+    ['on:\n  pull_request:\n  schedule:\n    - cron: "0 0 * * *"\n', /its schedule trigger/],
+    ['on:\n  pull_request:\n  workflow_run:\n    workflows: [Other]\n', /its workflow_run trigger/],
+    ['on: [pull_request, repository_dispatch]\n', /its repository_dispatch trigger/],
+    // PR 1855 G2 L1: both pull request events start a run for the same pull request commit.
+    ['on: [pull_request, pull_request_target]\n', /its pull_request and pull_request_target triggers each start a run for the same pull request commit/],
+    ['on:\n  pull_request_target:\n    types: [opened, synchronize]\n  pull_request:\n  push:\n    branches: [main]\n', /its pull_request and pull_request_target triggers each start a run/],
+  ];
+  for (const [on, pattern] of drifts) {
+    const result = p7(on);
+    assert.equal(result.status, 'drift', on);
+    assert.match(result.details.join('\n'), pattern, on);
+    assert.match(result.details[0], /^"validate" \(\.github\/workflows\/ci\.yml\): .*, so one commit can get two runs of this required check, and a passing one can hide the other$/, on);
+    assert.deepEqual(result.findings.map(item => [item.kind, item.check, item.file, item.unverified]), [['second-run', 'validate', '.github/workflows/ci.yml', false]], on);
+  }
+  // A repository whose default branch is not main: the template's `[main]` and the default branch
+  // itself are both accepted (PR 1822 G2 L2); any other branch still drifts.
+  assert.equal(p7(ON, trunk).status, 'ok');
+  assert.equal(p7('on:\n  pull_request:\n  push:\n    branches: [trunk]\n', trunk).status, 'ok');
+  assert.match(p7('on:\n  pull_request:\n  push:\n    branches: [dev]\n', trunk).details[0], /pushes to dev, not only trunk/);
+  // What cannot be read is unverified, never ok: an unknown push filter, an empty branch list, and a
+  // branch that is not main while the default branch is unknown (offline, no origin/HEAD).
+  for (const [on, extra, pattern] of [
+    ['on:\n  pull_request:\n  push:\n    branches: [main]\n    branch: [dev]\n', {}, /its push trigger has a filter this check does not read \(branch\)/],
+    ['on:\n  pull_request:\n  push:\n    branches: []\n', {}, /its push branch filter could not be read/],
+    ['on:\n  pull_request:\n  push:\n    branches: [trunk]\n', { offline: true }, /the default branch is unknown/],
+  ]) {
+    const result = p7(on, github(), extra);
+    assert.equal(result.status, 'unverified', on);
+    assert.match(result.details[0], pattern, on);
+    assert.equal(result.findings[0].unverified, true, on);
+  }
+  assert.equal(p7(ON, github(), { offline: true }).status, 'ok', 'push to main needs no default branch');
+  // An unreadable workflow leaves P7 unverified, as it does P3 and P4.
+  assert.equal(check(repo(t, { 'ci.yml': AGGREGATE, 'other.yml': 'on: {pull_request: {}}\n' })).checks.P7.status, 'unverified');
+  // P7 drift is the repository's controller's work in a pull request (a workflow weakness), never
+  // the owner's by hand, and it does not hold back Toolkit's ruleset.
+  const migration = require(path.join(scripts, 'toolkit-governance-migration.cjs'));
+  const pushAll = check(repo(t, { 'ci.yml': withOn('on: [push, pull_request]\n') }), github({ checks: [] }));
+  assert.equal(pushAll.status, 'drift');
+  assert.equal(migration.protectionOffer(pushAll).offered, true, 'the ruleset is still offered');
+  assert.ok(migration.workflowNotes(pushAll).some(note => /its push trigger runs on pushes to every branch/.test(note)));
+  const weakness = require(path.join(scripts, 'toolkit-governance-weakness.cjs'));
+  const task = weakness.taskFor(migration.workflowFindings(pushAll).find(item => item.kind === 'second-run'));
+  assert.match(task.title, /^CI: Required check "validate" can run twice on the same commit \(\.github\/workflows\/ci\.yml\)$/);
+  assert.match(task.body, /\*\*The fix:\*\* .*refresh governance/);
+  // PR 1822 G2 round 2 S1: an older plain-text workflow edited by hand (a tag pin) keeps the push to
+  // every branch, and the refresh leaves it as it is; P7 names it.
+  const olderEdited = ['name: Plain text', 'on:', '  pull_request:', '  push:', "    branches: ['**']", 'permissions:', '  contents: read', 'jobs:', '  plain-text:', '    runs-on: ubuntu-latest', '    steps:', '      - uses: actions/checkout@v4', '      - run: node .github/scripts/plain-text-check.cjs', ''].join('\n');
+  const editedRoot = repo(t, { 'plain-text.yml': olderEdited });
+  const editedResult = protection.defaultBranchProtection(editedRoot, { requiredChecks: ['plain-text'], reader: github({ checks: [{ context: 'plain-text', integration_id: 15368 }] }), commit: headOf(editedRoot) });
+  assert.equal(editedResult.checks.P7.status, 'drift');
+  assert.match(editedResult.checks.P7.details[0], /^"plain-text" \(\.github\/workflows\/plain-text\.yml\): its push trigger runs on pushes to \*\*, not only main/);
+});
+
+test('P-23: each shared hostile input placed among the push filters or the events leaves P7 not ok', () => {
+  const ON = 'on:\n  pull_request:\n  push:\n    branches: [main]\n';
+  const base = AGGREGATE.replace('on:\n  pull_request:\n  push:\n    branches:\n      - main\n', ON);
+  const p7 = text => protection.producerVerdict(['validate'], [{ file: 'ci.yml', workflow: protection.readWorkflow(text) }], 'main').P7.status;
+  assert.equal(p7(base), 'ok', 'the base workflow is ok');
+  const families = ['line-breaks', 'continued-lines', 'quoting', 'yaml-structure', 'indents', 'invisible'];
+  for (const depth of [4, 2]) {
+    // depth 4: a filter of the push trigger; depth 2: an event of its own.
+    const place = shape => shape.place === 'start' ? `${shape.text}${base}` : shape.place === 'end' ? `${base}${shape.text}` : base.replace(ON, `${ON}${hostile.indent(shape.text, depth)}\n`);
+    hostile.expectDefaultDeny(assert, (text, shape) => p7(place(shape)) === 'ok', hostile.cases(families, ['yaml']), {
+      // A leading byte order mark is removed before reading, as YAML does: the workflow is unchanged.
+      allow: ['bom-at-start'],
+    });
+  }
 });

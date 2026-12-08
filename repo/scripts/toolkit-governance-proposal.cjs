@@ -17,7 +17,7 @@ const PROMPT_BUDGET_MS = 3000;
 const PROMPT_INTERVAL_MS = 60000;
 const SHA = /^[a-f0-9]{40}$/;
 const EPOCH = /^[a-f0-9]{32}$/;
-function fail(code) { throw Object.assign(new Error(code), { code }); }
+function fail(code, details = {}) { throw Object.assign(new Error(code), details, { code }); }
 // The branch a programme file update is prepared on (publishProgrammeUpdate).
 const UPDATE_BRANCH = /^toolkit\/programme-update-[0-9a-f]{32}$/;
 const cloudFiles = () => require('./toolkit-cloud-workflows.cjs').DEFAULT_FILES;
@@ -279,7 +279,11 @@ class GovernanceProposals {
     // A retired key (nothing reads it) is left out, so a turn-on or refresh never carries it forward.
     const { withoutRetiredKeys } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
     const proposal = request.answer === 'no' ? { schema: BINDING_V2, repository, governance: 'disabled' } : withoutRetiredKeys(bindingV2(binding));
-    if (!proposal || governance.bindingProblems(proposal, identity).length || (request.answer === 'yes' && proposal.governance === 'disabled')) fail('PROPOSAL_ADOPTION_INCOMPLETE');
+    // A binding that would not be valid carries its problems, so the refusal can name them (a key a
+    // version 1 file held that version 2 does not know, for one).
+    const problems = proposal ? governance.bindingProblems(proposal, identity) : [];
+    if (problems.length) fail('PROPOSAL_ADOPTION_INCOMPLETE', { problems });
+    if (!proposal || (request.answer === 'yes' && proposal.governance === 'disabled')) fail('PROPOSAL_ADOPTION_INCOMPLETE');
     return { identity, request, repository, binding: proposal, text: `${JSON.stringify(proposal, null, 2)}\n` };
   }
   // Before a turn-off changes anything on GitHub: the reads publish starts with, so an unread GitHub, a

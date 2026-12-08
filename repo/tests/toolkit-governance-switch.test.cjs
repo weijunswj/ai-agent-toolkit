@@ -579,11 +579,11 @@ test('an open programme file update is read with its file and raised in place on
   assert.equal(wrote(moved.calls), false, 'nothing written over a moved default branch');
 });
 
-// schedule_folder is retired: the reader still accepts it, but a switch pull request drops it.
-const RETIRED = '  "schedule_folder": "TOOLKIT",\n';
+// ci_shards is retired: the reader still accepts it, but a switch pull request drops it.
+const RETIRED = '  "ci_shards": { "answer": "yes", "offered_at": "2026-11-01T00:00:00Z" },\n';
 const withRetired = text => text.replace('  "required_checks"', `${RETIRED}  "required_checks"`);
 
-test('a switch pull request drops the retired schedule_folder line in the same diff and changes nothing else', async t => {
+test('a switch pull request drops the retired ci_shards line in the same diff and changes nothing else', async t => {
   const ctx = fixture(t);
   const calls = [];
   const switchTransport = { publishSwitch: (...args) => { calls.push(args); return { number: 4, url: `https://github.com/${SLUG}/pull/4`, head: 'a'.repeat(40) }; } };
@@ -598,10 +598,10 @@ test('a switch pull request drops the retired schedule_folder line in the same d
     assert.equal((await answerBank(ctx, change, { switchTransport })).code, 0, layout);
     const [, mergedText, text] = calls.at(-1);
     assert.equal(mergedText, carried, `${layout}: the pull request starts from the exact merged text`);
-    assert.equal(text, before, `${layout}: the only other change is the removed schedule_folder line`);
+    assert.equal(text, before, `${layout}: the only other change is the removed ci_shards line`);
   }
   // A compact or CRLF binding keeps its layout too, and a key at the end takes the comma before it.
-  const compact = JSON.stringify({ ...JSON.parse(bindingText()), schedule_folder: 'TOOLKIT' });
+  const compact = JSON.stringify({ ...JSON.parse(bindingText()), ci_shards: { answer: 'yes', offered_at: '2026-11-01T00:00:00Z' } });
   ctx.merge(compact);
   assert.equal((await answerBank(ctx, 'task auto-merge on', { switchTransport })).code, 0);
   assert.equal(calls.at(-1)[2], `${JSON.stringify(JSON.parse(bindingText())).slice(0, -1)},"task_prs":{"auto_merge":"after-gates","merge_train":"on"},"dependency_updates":{"auto_merge":"patch-minor","github_actions":"owner"}}`);
@@ -629,7 +629,7 @@ test('the switch pull request text names the retired line it deletes, and only w
     return gh.calls.find(call => /pulls$/.test(call.args[1]) && call.input).input.body;
   };
   const changed = 'This changes only `task_prs\\.auto_merge`, `task_prs\\.merge_train`, `dependency_updates\\.auto_merge` and `dependency_updates\\.github_actions` in `\\.github\\/toolkit-programme\\.json`';
-  assert.match(body(withRetired(bindingText())), new RegExp(`^${changed}, and deletes the retired \`schedule_folder\`, which nothing reads any more\\. These are`));
+  assert.match(body(withRetired(bindingText())), new RegExp(`^${changed}, and deletes the retired \`ci_shards\`, which nothing reads any more\\. These are`));
   assert.match(body(bindingText()), new RegExp(`^${changed}\\. These are`));
 });
 
