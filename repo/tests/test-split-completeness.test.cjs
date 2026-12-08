@@ -226,8 +226,8 @@ test('completeness model: a passing leg re-runs at most three over-budget units,
 });
 
 // Claims at the runner: a unit two pieces claim stops every run-tests.cjs mode before anything is
-// read or run. The second piece here claims a real Toolkit unit, so only the claim rule can stop it.
-
+// read or run. Each piece a runner test builds refuses to start, so a run the rule should have
+// stopped fails the test instead of running anything.
 const fakePiece = (id, units, extra = {}) => ({
   id,
   discover: () => [...units],
@@ -252,13 +252,14 @@ const RUNNER_MODES = [
 ];
 
 test('completeness model: a unit two pieces claim stops every runner mode', () => {
-  const pieces = [nodeTest, fakePiece('other', [SELF])];
-  assert.throws(() => shards.discoverTestFiles(engine.ROOT, pieces), /claimed by more than one runner piece:\n- repo\/tests\/test-split-completeness\.test\.cjs is claimed by both node-test and other/);
+  // Toolkit's own piece and a second piece claiming one of its units.
+  assert.throws(() => shards.discoverTestFiles(engine.ROOT, [nodeTest, fakePiece('other', [SELF])]), /claimed by more than one runner piece:\n- repo\/tests\/test-split-completeness\.test\.cjs is claimed by both node-test and other/);
+  const pieces = [fakePiece('first', [SELF]), fakePiece('second', [SELF])];
   for (const [name, argv] of RUNNER_MODES) {
     const out = sink();
     const err = sink();
     assert.equal(runTests.main(argv, { root: engine.ROOT, out, err, pieces }), 1, name);
-    assert.match(err.text(), /Test units claimed by more than one runner piece, so nothing runs until one piece gives each up:\n- repo\/tests\/test-split-completeness\.test\.cjs is claimed by both node-test and other/, name);
+    assert.match(err.text(), /Test units claimed by more than one runner piece, so nothing runs until one piece gives each up:\n- repo\/tests\/test-split-completeness\.test\.cjs is claimed by both first and second/, name);
     assert.doesNotMatch(out.text() + err.text(), /Running|Every test leg passed|file\(s\), about/, `${name}: nothing was read or run`);
   }
 });
@@ -266,25 +267,27 @@ test('completeness model: a unit two pieces claim stops every runner mode', () =
 test('completeness model: one run starts one piece, the one that claims its units', (t) => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-piece-run-'));
   t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
-  const unitOf = 'other/unit_a.py';
-  // A runner that reports its one unit as passed: run-tests.cjs must start it, not node --test.
-  const record = JSON.stringify({ file: unitOf, counts: { tests: 1, passed: 1 }, duration_ms: 5 });
-  const other = fakePiece('other', [unitOf], {
+  const firstUnit = 'first/unit_1.x';
+  const otherUnit = 'other/unit_a.py';
+  // A runner that reports its one unit as passed: run-tests.cjs must start it, not the first piece's.
+  const record = JSON.stringify({ file: otherUnit, counts: { tests: 1, passed: 1 }, duration_ms: 5 });
+  const other = fakePiece('other', [otherUnit], {
     command: ({ resultsFile }) => ({ command: process.execPath, args: ['-e', `require('node:fs').writeFileSync(process.argv[1], ${JSON.stringify(`${record}\n`)})`, resultsFile] }),
     readResults: nodeTest.readResults,
     summaryFields: () => ({ runner: 'other' }),
   });
-  const pieces = [nodeTest, other];
+  const pieces = [fakePiece('first', [firstUnit]), other];
+  const runs = path.join(tempRoot, 'runs');
   const summaryFile = path.join(tempRoot, 'summary.json');
   const out = sink();
-  assert.equal(runTests.main([unitOf, '--temp-root', path.join(tempRoot, 'runs'), '--summary', summaryFile], { root: engine.ROOT, out, err: sink(), pieces }), 0, out.text());
+  assert.equal(runTests.main([otherUnit, '--temp-root', runs, '--summary', summaryFile], { root: engine.ROOT, out, err: sink(), pieces }), 0, out.text());
   const written = JSON.parse(fs.readFileSync(summaryFile, 'utf8'));
   assert.equal(written.runner, 'other');
-  assert.deepEqual(written.files.map((item) => [item.file, item.tests]), [[unitOf, 1]]);
+  assert.deepEqual(written.files.map((item) => [item.file, item.tests]), [[otherUnit, 1]]);
 
   const err = sink();
-  assert.equal(runTests.main([SELF, unitOf, '--temp-root', path.join(tempRoot, 'runs')], { root: engine.ROOT, out: sink(), err, pieces }), 1);
-  assert.match(err.text(), /These test files belong to more than one runner piece \(node-test, other\); a run starts one piece's runner/);
+  assert.equal(runTests.main([firstUnit, otherUnit, '--temp-root', runs], { root: engine.ROOT, out: sink(), err, pieces }), 1);
+  assert.match(err.text(), /These test files belong to more than one runner piece \(first, other\); a run starts one piece's runner/);
 });
 
 // A run's summary, from a piece whose runner the test stands in for: [name, piece fields, units the
