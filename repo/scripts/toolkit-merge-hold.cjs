@@ -1193,11 +1193,8 @@ function recordPromptNote(input, { environment = process.env, registryOptions = 
 // Keeps the approvals a typed message carries; returns how many were kept.
 function recordPrompt(input, options = {}) { return recordPromptNote(input, options).count; }
 
-// The words of a command line as a shell joins them: quoted and bare parts that touch make one word
-// and the quotes go, so "g"it, 'g'it and g"it" are all git. Backslashes stay (Windows paths).
 function wordsOf(text) {
-  return [...String(text).matchAll(/(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"'])+/g)]
-    .map(match => match[0].replace(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g, (_, double, single) => double ?? single));
+  return [...String(text).matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g)].map(match => match[1] ?? match[2] ?? match[3]);
 }
 
 
@@ -1218,25 +1215,56 @@ function segments(text) {
   return String(text).split(SEGMENT_BREAK).map(part => wordsOf(part)).filter(words => words.length > 0);
 }
 
-// Whether a segment runs `gh pr merge` in a form the merge reader (GH_PR_MERGE) does not read: a
-// gh, pr or merge word spelled with quotes or escapes the shell removes (g"h", gh pr me\rge), or a
-// gh option before pr. Such a merge would pass unjudged, so it is refused instead.
+// The commands the shared shell reader (scriptCommands) finds in `text`: quotes and escapes read as
+// the shell reads them (O\'Brien is one word), wrappers (env, nohup, time, then, !, ( ), $( )) and
+// nested scripts (bash -c, pwsh -Command) unwrapped. null when it cannot read the text (too deep).
+function sharedCommands(text, shell) {
+  const context = shell === 'posix' ? { powershell: false, uncertainShell: false } : shell === 'powershell' ? { powershell: true, uncertainShell: false } : { powershell: false, uncertainShell: true };
+  try { return scriptCommands(String(text), context); } catch { return null; }
+}
+
+// A shared-reader command as the push and launch checks read a segment: its leading environment
+// assignments (GIT_DIR=, which those checks read) and its program words, wrappers dropped. A
+// PowerShell assignment ($d = 'C:\path', which the reader drops as a wrapper) keeps every word, so
+// the folder checks still see the variable.
+function sharedSegment(command) {
+  const source = command.sourceWords || command.words;
+  const program = command.allWords || command.words;
+  const at = source.length - program.length;
+  if (!program.length || at < 0 || source[at] !== program[0]) return source;
+  const lead = source.slice(0, at);
+  if (lead.some(word => /^\$|^[+*/%?-]?=$/.test(word))) return source;
+  return [...lead.filter(word => /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)), ...program];
+}
+
+// Whether words run `gh pr merge`, each word read without the quotes and escapes a shell removes. A
+// program path (a quoted "C:/Program Files/GitHub CLI/gh.exe") is not a bare gh word: the merge
+// reader's unquoted reading judges it.
+function runsPrMerge(words) {
+  const plain = at => withoutSpellingMarks(words[at] ?? '');
+  let index = 0;
+  while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index])) index += 1;
+  if (!/^gh(?:\.exe)?$/i.test(plain(index))) return false;
+  index += 1;
+  while (index < words.length && plain(index).startsWith('-')) index += /^(?:-R|--repo)$/.test(plain(index)) ? 2 : 1;
+  if (plain(index) !== 'pr') return false;
+  index += 1;
+  while (index < words.length && plain(index).startsWith('-')) index += /^(?:-R|--repo)$/.test(plain(index)) ? 2 : 1;
+  return plain(index) === 'merge';
+}
+
+// Whether a segment runs `gh pr merge` in a form the merge reader (GH_PR_MERGE, which reads raw
+// text) does not read: a gh, pr or merge word spelled with quotes or escapes the shell removes
+// (g"h", gh pr me\rge), a gh option before pr, or either behind a wrapper or in a nested script
+// (env g"h" pr merge, bash -c 'g"h" pr merge'). Such a merge would pass unjudged, so it is refused.
+// A segment the shared reader cannot read is refused when it mentions merge.
 const PLAIN_PR_MERGE = new RegExp(GH_PR_MERGE.source, 'i');
-function spelledMerge(text) {
+function spelledMerge(text, shell) {
   return String(text).split(SEGMENT_BREAK).some(part => {
-    const words = wordsOf(part);
-    let index = 0;
-    while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index])) index += 1;
-    // A program path (a quoted "C:/Program Files/GitHub CLI/gh.exe") is read by the merge reader's
-    // unquoted reading, so only a bare gh word counts here.
-    if (!/^gh(?:\.exe)?$/i.test(withoutSpellingMarks(words[index] || ''))) return false;
-    index += 1;
-    const plain = at => withoutSpellingMarks(words[at] ?? '');
-    while (index < words.length && plain(index).startsWith('-')) index += /^(?:-R|--repo)$/.test(plain(index)) ? 2 : 1;
-    if (plain(index) !== 'pr') return false;
-    index += 1;
-    while (index < words.length && plain(index).startsWith('-')) index += /^(?:-R|--repo)$/.test(plain(index)) ? 2 : 1;
-    return plain(index) === 'merge' && !PLAIN_PR_MERGE.test(part);
+    if (PLAIN_PR_MERGE.test(part) || !/merge/i.test(withoutSpellingMarks(part))) return false;
+    const commands = sharedCommands(part, shell);
+    if (commands === null) return /merge/i.test(part);
+    return runsPrMerge(wordsOf(part)) || commands.some(command => runsPrMerge(command.words));
   });
 }
 
@@ -1816,7 +1844,13 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   const sessionStartFeed = hookStartFeed(text);
   if (HOOK_FEED.test(text) && clearedEnvironment(text)) return refuse('merge authority must come from the user, so a command that names Toolkit\'s hook scripts and starts with an empty environment is refused.');
   if (HOOK_FEED.test(text) && ((PROMPT_HOOK_FEED.test(text) && (FEED_WORDS.test(text) || (TOOL_FEED_WORDS.test(text) && runsScript(text)))) || sessionStartFeed)) return refuse('merge authority must come from the user, so commands that load Toolkit\'s hook scripts or feed them a prompt, tool or session-start event are refused.');
-  const parts = segments(text);
+  // Launches and pushes are judged on two readings, and a refusal under either stands: the split
+  // reading (segments) and the shared shell reader's (sharedCommands), which reads quotes and escapes
+  // as the shell does (O\'Brien, "g"it, "HEAD:ma"in) and unwraps wrappers and nested scripts.
+  const shared = sharedCommands(text, shell);
+  if (shared === null && /\b(?:push|merge)\b/i.test(text)) return refuse('Toolkit\'s shell reader cannot read this command (shells nested too deeply), and it may push or merge, so it is refused. Split it into plain commands.');
+  const sharedParts = (shared || []).filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
+  const parts = [...segments(text), ...sharedParts];
   for (const words of parts) {
     let index = 0;
     while (index < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]) || /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start)$/i.test(words[index]) || (words[index].startsWith('-') && index > 0))) index += 1;
@@ -1826,7 +1860,7 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   }
   if (GH_ALIAS_MERGE.test(text)) return refuse('a gh alias would hide a merge from Toolkit\'s check, so it is refused.');
   if (GH_REPO_SYNC.test(text)) return refuse('`gh repo sync` writes to a default branch without a pull request, so it is refused. Ask the user to run it themselves.');
-  if (spelledMerge(text)) return refuse('this command writes `gh pr merge` with quotes, escapes or options between its words, so Toolkit cannot read which pull request it merges and it is refused. Write it plainly: `gh pr merge <number> --match-head-commit <sha>`.');
+  if (spelledMerge(text, shell)) return refuse('this command writes `gh pr merge` with quotes, escapes or options between its words, so Toolkit cannot read which pull request it merges and it is refused. Write it plainly: `gh pr merge <number> --match-head-commit <sha>`.');
   // Checked across the whole command, so a GraphQL query or path on a later line still counts.
   if (/\bgh(?:\.exe)?\s+api\b/i.test(text)) {
     const branch = defaultBranchOf(cwd);
@@ -1834,7 +1868,7 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
       return refuse('this API call merges or moves a branch in a way an approval cannot cover (GraphQL merges, the merge queue, branch merges or a ref write to the default branch), so it is refused. Use `gh pr merge <number> --match-head-commit <sha>` after the user approves, or ask the user to do it.');
     }
   }
-  const reasons = pushReasons(text, cwd, { registryOptions, shell });
+  const reasons = [...new Set([...pushReasons(segments(text), cwd, { registryOptions, shell }), ...pushReasons(sharedParts, cwd, { registryOptions, shell })])];
   if (reasons.length) return refuse(reasons.join(' Also: '));
   return new ToolkitFolders(registryOptions).reaches(text, cwd, shell) ? refuse(STATE_FOLDER_MESSAGE) : '';
 }
@@ -1843,11 +1877,11 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
 // behind `"user"-state` or `user\-state` in the whole-text check (stateWords).
 function unescaped(text) { return String(text).replace(/\\(.)/gs, '$1').replace(/['"`]/g, ''); }
 
-// The reasons each default-branch push in the command is refused, each once: a command that pushes
-// both a default branch and a bound store gets the pull request advice and the store-command message.
-function pushReasons(text, cwd, { registryOptions, shell }) {
+// The reasons each default-branch push in a reading of the command (its segments, each as words) is
+// refused, each once: a command that pushes both a default branch and a bound store gets the pull
+// request advice and the store-command message.
+function pushReasons(parts, cwd, { registryOptions, shell }) {
   const variables = new Map();
-  const parts = segments(text);
   const reasons = [];
   // The folders the command could be in at each point: usually one, more after a `cd -` whose
   // target depends on the shell, and null for a folder Toolkit cannot see from this command alone
