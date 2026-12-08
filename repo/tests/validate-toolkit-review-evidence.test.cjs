@@ -186,7 +186,8 @@ test('valid append-only portfolio migration ledger passes', () => {
     'secure-ci-cd-rename',
     'frontend-art-direction-rename',
     'windows-local-dev-services-rename',
-    'n8n-workflow-templates-removal'
+    'n8n-workflow-templates-removal',
+    'n8n-workflow-transport-removal'
   ]);
   assert.deepEqual(validator.validate(), []);
 });

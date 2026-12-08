@@ -1,14 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
 
-# Exact source-locked helper copies preserve upstream source bytes too.
-skills/n8n-workflow-transport/templates/helper-scripts/sanitizer/*.cmd -text whitespace=cr-at-eol
-skills/n8n-workflow-transport/templates/helper-scripts/sanitizer/*.js -text whitespace=cr-at-eol
-skills/n8n-workflow-transport/templates/helper-scripts/sanitizer/*.ps1 -text whitespace=cr-at-eol
-skills/n8n-workflow-transport/templates/helper-scripts/import-export-sync/*.cmd -text whitespace=cr-at-eol
-skills/n8n-workflow-transport/templates/helper-scripts/import-export-sync/*.cjs -text whitespace=cr-at-eol
-skills/n8n-workflow-transport/templates/helper-scripts/import-export-sync/*.ps1 -text whitespace=cr-at-eol
-
 # Generated CI workflow templates are compared byte-for-byte by sync checks.
 skills/skill-product-review/templates/ci/*.yml text eol=lf
 

@@ -291,20 +291,20 @@
     "n8n-safety-router": {
       "public_id": "n8n-safety-router",
       "public_name": "n8n Safety Router",
-      "existing_skill_review": "Reviewed n8n-safety-router against n8n-environment-setup, n8n-workflow-transport, test-only n8n workflow fixtures, and generic repository safety; no other current product owns the mandatory cross-cutting operating contract for all n8n workflow, MCP, helper, import/export, credential, and live-instance work.",
+      "existing_skill_review": "Reviewed n8n-safety-router against n8n-environment-setup and generic repository safety; no other current product owns the mandatory cross-cutting operating contract for all n8n workflow, MCP, helper, import/export, credential, and live-instance work.",
       "native_capability_review": "Official n8n Skills and available MCP tools provide product-specific knowledge and operations but do not replace the Toolkit's approval, credential, static-data, webhook, execution, exposure, and untrusted-input safety contract.",
       "trigger": "Use before any n8n workflow, workflow-template, helper-script, official n8n Skills, MCP, live-instance, import/export, validation, credential, webhook, activation, execution, or repository/live-sync task.",
       "positive_routing_examples": [
         "Help me design and validate an n8n workflow using the official n8n Skills.",
         "Inspect this proposed live n8n import and explain the approval and credential boundaries before any action.",
-        "Validate that this test-only n8n workflow fixture is inactive, generic, sanitised, and credential-free."
+        "Validate that this n8n workflow JSON is inactive, generic, sanitised, and credential-free."
       ],
       "negative_routing_examples": [
         "Implement ordinary application code with no n8n workflow, helper, setup, MCP, or live-instance scope.",
         "Set up a generic non-n8n self-hosted service that does not interact with n8n.",
         "Review a generic JSON fixture that has no n8n nodes, workflow semantics, helper, MCP, or live-instance scope."
       ],
-      "overlap_boundary": "Load n8n-safety-router first, then route environment work to n8n-environment-setup and transport or helper work to n8n-workflow-transport. Test-only workflow fixtures may only be inspected as test or validation evidence; fixtures cannot satisfy reusable or public workflow-template requests and are not selectable or installable templates.",
+      "overlap_boundary": "Load n8n-safety-router first, then route environment work to n8n-environment-setup. Workflow-file sanitising, validation, comparison and import or export preparation stay under these rules; no companion product owns them.",
       "invocation_mode": "implicit",
       "invocation_mode_reason": "Packaged metadata permits implicit discovery after the behavioural routing corpus proves positive, negative, and adversarial discrimination; discovery never grants mutation authority.",
       "decision": "retain_current_product",
@@ -313,7 +313,7 @@
       "runtime_footprint": "Concise router plus one full local rules contract; no live connection or package installation occurs by default.",
       "local_assets": "Canonical skill, full n8n operating-rules reference, host metadata, and portable safety derivatives.",
       "output_contract": "Return a safe n8n plan or result that names available capabilities, validation status, target instance when live work is requested, required approvals, credential boundaries, and manual configuration without exposing secrets.",
-      "anti_bloat_review": "The product owns only cross-cutting n8n operating safety and routes environment, helper, and template detail to companion products instead of duplicating it.",
+      "anti_bloat_review": "The product owns only cross-cutting n8n operating safety and routes environment detail to n8n-environment-setup instead of duplicating it.",
       "safety_boundary": "Never use live n8n tools speculatively. Live inspection or mutation, Docker, import/export, execution, activation, publication, credentials, data tables, deployment, or production actions require explicit target-specific approval.",
       "canonical_ownership": "Direct-canonical maintenance: skills/n8n-safety-router/ owns the portable product; coupled contracts, policy, provenance, validation, and tests are maintained under canonical repo/** paths.",
       "source_provenance": "first_party",
@@ -321,41 +321,6 @@
       "validation": [
         "node repo/scripts/validate-toolkit.cjs",
         "node --test repo/tests/n8n-safety-router.test.cjs repo/tests/skill-routing.test.cjs"
-      ]
-    },
-    "n8n-workflow-transport": {
-      "public_id": "n8n-workflow-transport",
-      "public_name": "n8n Workflow Transport",
-      "existing_skill_review": "Reviewed n8n-workflow-transport against n8n-safety-router, n8n-environment-setup, test-only n8n workflow fixtures, and CI/CD guidance; no other current product owns reusable offline sanitisation, validation, comparison, import/export preparation, and repository/live workflow hygiene helpers.",
-      "native_capability_review": "Official n8n APIs and MCP tools can inspect or mutate an instance but do not replace offline sanitisation, deterministic comparison, local credential-binding preservation, or reviewed import preparation in a consumer repository.",
-      "trigger": "Use when copying, reviewing, adapting, or explaining n8n workflow sanitizer, validation, comparison, export, import-preparation, and repository/live hygiene helper scripts.",
-      "positive_routing_examples": [
-        "Copy the approved n8n workflow validation and import-preparation helpers into this consumer repository.",
-        "Review a local sanitizer helper before using it on an exported workflow candidate.",
-        "Compare a sanitised workflow file with a candidate export and prepare a manual inactive import bundle."
-      ],
-      "negative_routing_examples": [
-        "Select an actual reusable n8n workflow JSON template without changing helper scripts.",
-        "Execute a live n8n import directly without a separately approved target instance and workflow set.",
-        "Set up the local n8n Docker and Postgres environment without copying or changing workflow transport helpers."
-      ],
-      "overlap_boundary": "Apply n8n-safety-router first and route environment setup to n8n-environment-setup; this product owns helper transport and hygiene. Workflow fixtures remain test-only evidence; they cannot satisfy reusable or public workflow-template requests and are not selectable or installable templates.",
-      "invocation_mode": "implicit",
-      "invocation_mode_reason": "Packaged metadata permits implicit discovery after the behavioural routing corpus proves positive, negative, and adversarial discrimination; discovery never grants mutation authority.",
-      "decision": "retain_current_product",
-      "decision_reason": "Offline workflow transport and sanitation helpers have a distinct code-review, scratch-data, credential-binding, and live-boundary contract.",
-      "unique_value": "Provides reviewed manual helpers for sanitising exports, validating JSON, comparing workflow state, preserving local bindings, preparing imports, and keeping temporary payloads untracked.",
-      "runtime_footprint": "Instruction router plus substantial local helper-script templates and focused references; helpers run manually and never automatically in CI or against live n8n.",
-      "local_assets": "Sanitizer and import/export helper scripts, workflow transport references, credential-safety notes, README, SKILL.md, metadata, and a local n8n rules derivative.",
-      "output_contract": "Return source inspected, helper files copied or reviewed, consumer-repository write scope, excluded files, validation, scratch-state handling, and any live operation still requiring confirmation.",
-      "anti_bloat_review": "The product retains scripts only where deterministic offline transport adds value and does not duplicate environment setup, public templates, or the cross-cutting n8n safety contract.",
-      "safety_boundary": "Do not run live import/export in Toolkit or CI, commit scratch payloads or credentials, activate workflows, or touch a live instance without explicit repository, instance, operation, and workflow-set approval.",
-      "canonical_ownership": "Direct-canonical maintenance: skills/n8n-workflow-transport/ owns the portable product; coupled contracts, policy, provenance, validation, and tests are maintained under canonical repo/** paths.",
-      "source_provenance": "first_party",
-      "third_party_audit": "Not applicable first-party helper material; no private workflow export, credential binding, or third-party executable is part of the product evidence.",
-      "validation": [
-        "node repo/scripts/validate-toolkit.cjs",
-        "node --test repo/tests/n8n-workflow-transport.test.cjs repo/tests/n8n-portable-import.test.cjs repo/tests/skill-routing.test.cjs"
       ]
     },
     "release-readiness-audit": {

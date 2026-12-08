@@ -283,15 +283,11 @@ Templates are canonical material. Review them before copying into a consumer rep
 - n8n work with AI agents uses the [official n8n Skills](https://github.com/n8n-io/skills) and the n8n API.
 - [n8n local stack templates](../../skills/n8n-environment-setup/templates/.n8n-local/) contain the localhost/ngrok dev Docker Compose, placeholder environment, launcher, and menu files.
 - [n8n production Cloudflare stack templates](../../skills/n8n-environment-setup/templates/.n8n-production-cloudflare/) contain the separate production Docker Compose, placeholder environment, launcher, and menu files for local/CGNAT self-hosting through Cloudflare Tunnel.
-- [n8n import/export sync helpers](../../skills/n8n-workflow-transport/templates/helper-scripts/import-export-sync/) contain n8n import/export, validation, compare, prepare, and sync helper templates.
-- [n8n sanitizer helpers](../../skills/n8n-workflow-transport/templates/helper-scripts/sanitizer/) contain sanitizer tooling.
 - [CI/CD templates](../../skills/secure-ci-cd/templates/cicd/) contain CI/CD installer prompts and status templates.
 
 Managed template outputs are intentional. `node repo/scripts/sync-agent-instruction-shims.cjs --write` updates the n8n safety derivatives from `repo/contracts/agent-rules/`. Other skill templates are maintained directly in their skill folders.
 
 For n8n work, install or load `skills/n8n-safety-router`. The global rules that setup installs carry its short n8n section, so no repository instruction file needs an n8n block; an older one in `AGENTS.md` is a leftover. Do not copy the full n8n rules into global always-on instructions unless you intentionally accept the context cost.
-
-n8n helper templates may write scoped local outputs after they are copied into a reviewed consumer repo: `n8n-workflows/*.json`, ignored `.tmp/**`, ignored `.n8n-local/**`, and sanitizer staging folders. Keep those local folders ignored.
 
 ## Codex Setup
 
@@ -366,8 +362,8 @@ Use [skills/frontend-art-direction/tools/design-system-generator/](../../skills/
 - Do not copy live n8n exports into this toolkit.
 - Pause before installing pack files: review the target writes, name the exact files, and ask for explicit current-turn approval.
 - Do not copy the full n8n rules into global always-on instructions unless the extra context cost is intentional.
-- Do not run live import/export helpers from this toolkit repo.
-- Do not run live n8n import/export helpers in CI.
+- Do not run live n8n import/export from this toolkit repo.
+- Do not run live n8n import/export in CI.
 - Do not auto-merge or auto-apply upstream updates. Treat upstream changes as review prompts, then use a separate human-approved PR for any source update.
 - Edit the direct canonical AI-facing skill or contract surface; run retained synchronizer checks only for managed root blocks and derivatives.
 

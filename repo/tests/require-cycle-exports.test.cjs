@@ -8,8 +8,8 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '../..');
-// Runtime scripts and the helper-script templates repositories copy and run.
-const SCANNED = /^(?:repo\/scripts\/.*|skills\/.*\/scripts\/.*|skills\/.*\/templates\/helper-scripts\/.*)\.cjs$/;
+// Runtime scripts, in Toolkit's own folder and in each skill.
+const SCANNED = /^(?:repo\/scripts\/.*|skills\/.*\/scripts\/.*)\.cjs$/;
 
 // Two same-length views of a source: `code` blanks comments; `bare` also blanks the bodies of strings,
 // template literals and regular expressions, so a word inside one never counts as code. One misread
@@ -180,7 +180,6 @@ function trackedFiles() {
 test('scripts in require cycles export before running their CLI', () => {
   const files = trackedFiles();
   assert.ok(files.includes('repo/scripts/toolkit-tasks.cjs'), 'tracked runtime scripts must be scanned');
-  assert.ok(files.includes('skills/n8n-workflow-transport/templates/helper-scripts/import-export-sync/n8n-workflow-transport.cjs'), 'helper-script templates must be scanned');
   const sources = new Map(files.map(file => [file, fs.readFileSync(path.join(ROOT, file), 'utf8')]));
   // A token the lexer could not close blanks the rest of its file, which would hide that file's
   // requires, CLI check and exports line from the guard.

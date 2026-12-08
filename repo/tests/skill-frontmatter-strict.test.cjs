@@ -24,10 +24,9 @@ const codeName = (point) => `U+${point.toString(16).toUpperCase().padStart(4, '0
 const repoRoot = path.resolve(__dirname, '..', '..');
 const read = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8').replace(/\r\n/g, '\n');
 
-// The five lines Antigravity (or any strict parser) refused, by file and key.
+// The lines Antigravity (or any strict parser) refused, by file and key, for the skills still shipped.
 const FIXED = [
   ['skills/external-operation-preflight/SKILL.md', 'description'],
-  ['skills/n8n-workflow-transport/SKILL.md', 'description'],
   ['skills/github-program-reconciler/SKILL.md', 'description'],
   ['skills/toolkit-setup/SKILL.md', 'description'],
   ['skills/github-program-reconciler/agents/openai.yaml', 'default_prompt']

@@ -21,7 +21,6 @@ Allowed writes must be declared and deterministic, such as:
 
 - Updating canonical skills, contracts, docs, scripts, and tests during Toolkit maintenance.
 - Updating the managed source-of-truth block or repo-local instruction shims through their synchronizers.
-- A reviewed n8n sync helper writing `n8n-workflows/*.json` in a consumer repo.
 - Ignored consumer-repo staging writes such as `.tmp/**` or `.n8n-local/**` when a helper explicitly declares them.
 - Optional design-generator output when explicitly requested.
 

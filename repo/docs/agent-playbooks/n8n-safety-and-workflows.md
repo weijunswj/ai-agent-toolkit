@@ -24,6 +24,6 @@ Committed n8n workflow export JSON belongs under the repo root `n8n-workflows/`.
 
 If `n8n-workflows/` exists, include `n8n-workflows/README.md`. Use stable lowercase hyphenated workflow filenames, and use `archived/` only for intentionally retained old exports.
 
-When Toolkit creates or manages root `n8n-workflows/`, install or sync the approved import/export helper scripts into `n8n-workflows/scripts/`. Helpers must be manual only and must not run live import/export/sync/activation/execution without explicit current-turn approval naming the target and allowed operation.
+Any n8n helper scripts in a repository must be manual only and must not run live import/export/sync/activation/execution without explicit current-turn approval naming the target and allowed operation.
 
 Before adding or editing workflow JSON, inspect `n8n-workflows/README.md` and existing workflow names, validate JSON syntax after editing, and summarize changed workflows by filename and purpose.

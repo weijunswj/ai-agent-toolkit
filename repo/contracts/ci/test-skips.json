@@ -1044,22 +1044,6 @@
       "reason": "Windows-only behaviour (CMD launcher integration requires Windows); the test runs on the Windows leg"
     },
     {
-      "file": "repo/tests/n8n-workflow-transport.test.cjs",
-      "test": "import command wrapper forwards arguments without a restart configuration prompt",
-      "systems": [
-        "linux"
-      ],
-      "reason": "Windows-only behaviour (Windows-only cmd wrapper behavior); the test runs on the Windows leg"
-    },
-    {
-      "file": "repo/tests/n8n-workflow-transport.test.cjs",
-      "test": "import command wrapper runs exactly once without stdin after successful import",
-      "systems": [
-        "linux"
-      ],
-      "reason": "Windows-only behaviour (Windows-only cmd wrapper behavior); the test runs on the Windows leg"
-    },
-    {
       "file": "repo/tests/plain-text-check.test.cjs",
       "test": "findings in file names the baseline cannot store stay findings: install leaves them out and says so",
       "systems": [

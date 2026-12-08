@@ -30,7 +30,7 @@ Before adding a new persistent document, check for an existing relevant doc and 
 - `cicd/`: CI/CD and GitHub Actions safety material.
 - `design/`: UI/UX and frontend design material.
 - `development/`: general development workflow helpers.
-- `n8n/`: n8n setup, workflow helper scripts, and workflow templates.
+- `n8n/`: n8n environment setup and the n8n safety rules.
 - `repo-methodology/`: source-preserving skill surfaces, audit strategy, and anti-drift methodology.
 
 ## Task Routing
@@ -46,7 +46,6 @@ Use installed skills only when they clearly match the task and improve correctne
 | `toolkit-env` | Seeing, adding, changing, rotating, removing, or connecting the user's own local API keys and tokens for Claude Code or Codex, including `toolkit env` commands and MCP entries that read those keys. Server-side secrets and Toolkit installation are excluded. |
 | `n8n-safety-router` | Any n8n task, including [official n8n Skills](https://github.com/n8n-io/skills), their entry-point meta-skill currently named `using-n8n-skills`, workflow JSON, official n8n MCP, `n8n_live`, workflow creation or updates, helper scripts, import/export, validation, credentials, webhook IDs, activation, execution, repo/live sync, or n8n safety. |
 | `n8n-environment-setup` | Safe n8n environment setup with the localhost/ngrok dev stack, the separate production Cloudflare Tunnel self-hosting stack for local/CGNAT machines, hosted n8n Hostinger Coolify VPS notes, stack templates, [official n8n Skills](https://github.com/n8n-io/skills) setup, or platform-specific n8n agent-rule setup. |
-| `n8n-workflow-transport` | Safe n8n workflow import/export hygiene, template sanitation, credential safety, validation, comparison, and repo/live sync planning. |
 | `secure-ci-cd` | Secure CI/CD installer planning, GitHub Actions setup, CI security gates, approval-gated writes, or safe status tracking. |
 | `skill-product-review` | Reviewing third-party agent skills, `SKILL.md` folders, skill packs, or GitHub skill repositories for provenance, license, safety, toolkit conversion fit, and usefulness/token-bloat risk before import. |
 | `local-ai-safety` | Reviewing local AI runtime, model download, GPU/runtime, local AI web UI, or local AI endpoint exposure risk before setup. |
@@ -117,16 +116,14 @@ Never commit or install:
 
 Scoped writes are allowed only when the relevant template or helper is being run intentionally:
 
-- `node repo/scripts/sync-agent-instruction-shims.cjs --write` updates the retained instruction templates/root shims and the exact three portable n8n safety derivatives from `repo/contracts/agent-rules/`. Skills are maintained directly under `skills/**`; there is no project publishing step or generic Toolkit sync command.
+- `node repo/scripts/sync-agent-instruction-shims.cjs --write` updates the retained instruction templates/root shims and the exact two portable n8n safety derivatives from `repo/contracts/agent-rules/`. Skills are maintained directly under `skills/**`; there is no project publishing step or generic Toolkit sync command.
 - `n8n-safety-router` owns the full n8n operating ruleset. Other n8n skills depend on it; optional adapters are brief pointers and are not automatically appended to generic always-on templates.
-- n8n sanitizer templates may write ignored `.to-sanitise/**` and `.sanitised/**` staging folders.
-- n8n sync helper templates may write `n8n-workflows/*.json`, ignored `.tmp/**`, and ignored `.n8n-local/**` in a consumer repo after review.
 
 Managed delegation launches the child before waiting for non-TTY stdin EOF and streams input as exact bytes under a fixed limit. The child emits the bank before reading unresolved input and binds its bounded stdout payload to exact byte length, SHA-256, marker counts, and question count. The parent assembles and validates that exact payload regardless of stdout/control pipe ordering, forwards it once, and acknowledges only afterward. Length/digest mismatch or oversized input, output, or metadata fails closed with a fixed privacy-safe diagnosis.
 
 ## n8n Template Safety
 
-Treat n8n workflow JSON as high risk. Prefer policy docs, sanitizer scripts, and helper templates. If a workflow JSON file is ever added, it must be generic, inactive, credential-free, and validated.
+Treat n8n workflow JSON as high risk. If a workflow JSON file is ever added, it must be generic, inactive, credential-free, and validated.
 
 Do not run live n8n actions from this toolkit repo. In consumer repos, pause before live n8n import/export, name the target instance and workflow set, explain the risk, and ask for explicit current-turn confirmation. Live n8n import/export must never run in CI.
 
