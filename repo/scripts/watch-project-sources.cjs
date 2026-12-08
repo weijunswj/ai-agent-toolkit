@@ -24,6 +24,13 @@ const allowlists = {
     'src/ui-ux-pro-max/scripts/design_system.py',
     'src/ui-ux-pro-max/data/**/*.csv',
     'LICENSE'
+  ],
+  'tohin003/Truthstone': [
+    'plugins/truthstone-practices/skills/evidence-before-done/SKILL.md',
+    'plugins/truthstone-practices/skills/diff-review/SKILL.md',
+    'plugins/truthstone-practices/skills/ground-claims/SKILL.md',
+    'plugins/truthstone-practices/skills/safe-shell/SKILL.md',
+    'plugins/truthstone-practices/LICENSE'
   ]
 };
 

@@ -163,12 +163,12 @@ test('active source locks allow one source mapping to different root surfaces', 
   }
 });
 
-test('the three canonical active source locks pass unchanged', () => {
+test('the four canonical active source locks pass unchanged', () => {
   const cwd = copyRepo();
   try {
     const result = runAudit(cwd);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /passed for 3 lock file\(s\)/);
+    assert.match(result.stdout, /passed for 4 lock file\(s\)/);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
   }
