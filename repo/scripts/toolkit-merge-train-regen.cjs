@@ -35,6 +35,8 @@ const TRAILER = 'Train-Regenerated';
 const MARKER_SIZE = 40;
 const MARK = Object.freeze({ ours: `${'<'.repeat(MARKER_SIZE)} train`, base: `${'|'.repeat(MARKER_SIZE)} base`, split: '='.repeat(MARKER_SIZE), theirs: `${'>'.repeat(MARKER_SIZE)} member` });
 const HASH = /^[0-9a-f]{16}$/;
+// A playbook list's name: a playbook file name such as INDEX.md, nothing else (no path, no object key such as __proto__).
+const PLAYBOOK_NAME = /^[A-Za-z0-9][A-Za-z0-9.-]*\.md$/;
 
 const rebuildable = file => Object.prototype.hasOwnProperty.call(REBUILDABLE, file);
 
@@ -111,7 +113,9 @@ function historyUnion(baseText, oursText, theirsText) {
       return value;
     };
     const [was, train, member] = [lists(base), lists(ours), lists(theirs)];
-    const playbooks = {};
+    const odd = [was, train, member].flatMap(Object.keys).find(name => !PLAYBOOK_NAME.test(name));
+    if (odd !== undefined) return { reason: `${JSON.stringify(odd)} is not a playbook file name` };
+    const playbooks = Object.create(null);
     const names = [...Object.keys(train), ...Object.keys(member).filter(name => !Object.prototype.hasOwnProperty.call(train, name))];
     for (const name of Object.keys(was)) {
       if (!Object.prototype.hasOwnProperty.call(train, name) || !Object.prototype.hasOwnProperty.call(member, name)) return { reason: `a side removed the ${name} list` };
@@ -188,13 +192,22 @@ class GeneratedFileRebuild {
 
   // After a merge stopped on conflicts in `tree` (a scratch worktree the train owns), rebuilds every
   // conflicted file and stages it: { paths } (sorted), or { reason } when any conflict is not one the
-  // train may rebuild. The caller commits the merge, or aborts it and cleans the tree on a reason.
+  // train may rebuild. The reason carries `listed: true` when every conflict was on the list but the
+  // rebuild still failed (its rule, a generator or the check after it), so the eject can say why.
+  // The caller commits the merge, or aborts it and cleans the tree on a reason.
   resolve(tree) {
+    const state = { listed: false };
+    const result = this.#attempt(tree, state);
+    return result.reason && state.listed ? { ...result, listed: true } : result;
+  }
+
+  #attempt(tree, state) {
     try {
       const conflicts = this.#conflicts(tree);
       if (!conflicts.size) return { reason: 'the merge stopped without a file conflict' };
       const outside = [...conflicts.keys()].filter(file => !rebuildable(file)).sort();
       if (outside.length) return { reason: `${outside.join(', ')} ${outside.length > 1 ? 'are' : 'is'} not rebuildable` };
+      state.listed = true;
       const paths = [...conflicts.keys()].sort();
       const texts = new Map();
       for (const file of paths) {

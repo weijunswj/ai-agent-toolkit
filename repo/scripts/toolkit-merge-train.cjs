@@ -467,7 +467,8 @@ const SCRATCH_IDENTITY = Object.freeze(['-c', 'commit.gpgsign=false', '-c', 'use
 // Merges `head` into the scratch worktree `tree` as one merge commit with `message`. A merge that stops
 // only on files the train rebuilds commits with them rebuilt and a trailer naming them; any other stop
 // leaves the tree as it was. `config` goes before the git command (identity), `flags` after it.
-// { ok: true, regenerated: [paths] | null } or { ok: false, reason }.
+// { ok: true, regenerated: [paths] | null } or { ok: false, reason, listed } (listed: every conflict was a
+// file the train rebuilds, but the rebuild failed).
 function mergeRebuilding(tree, head, message, { config = [], flags = [] } = {}) {
   const merged = git(tree, ['-c', 'rerere.enabled=false', ...config, 'merge', '--no-ff', '--no-edit', ...flags, '-m', message, head], { allowFail: true });
   if (merged.status === 0) return { ok: true, regenerated: null };
@@ -479,7 +480,13 @@ function mergeRebuilding(tree, head, message, { config = [], flags = [] } = {}) 
   git(tree, ['merge', '--abort'], { allowFail: true });
   git(tree, ['reset', '--quiet', '--hard', 'HEAD'], { allowFail: true });
   git(tree, ['clean', '--quiet', '-fd'], { allowFail: true });
-  return { ok: false, reason: rebuilt.reason };
+  return { ok: false, reason: rebuilt.reason, listed: Boolean(rebuilt.listed) };
+}
+
+// Why a member whose every conflict is a file the train rebuilds still could not board, for its eject
+// reason (the reason's start stays the same for readers that match it); empty for any other conflict.
+function notRebuilt(merged) {
+  return merged.listed ? `; its generated files were not rebuilt: ${String(merged.reason).replace(/\s+/g, ' ').slice(0, 120)}` : '';
 }
 
 // The open pull requests (finder.readOpenPulls), or the problem that refuses when they cannot be read:
@@ -618,7 +625,7 @@ function makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, 
     // A conflict only in files the train rebuilds boards with them rebuilt; any other conflict ejects.
     const merged = mergeRebuilding(tree, member.head, memberMessage(member));
     if (!merged.ok) {
-      ejected.push({ ...member, reason: 'conflicts with the train; land it on its own or rejoin after a delta review of the resolution' });
+      ejected.push({ ...member, reason: `conflicts with the train; land it on its own or rejoin after a delta review of the resolution${notRebuilt(merged)}` });
       continue;
     }
     boarded.push(merged.regenerated ? { ...member, regenerated: merged.regenerated } : member);
@@ -1052,7 +1059,7 @@ function freshBuildTree(cwd, manifest, main, bump) {
     return inScratchTree(cwd, main, tree => {
       for (const member of manifest.members) {
         const merged = mergeRebuilding(tree, member.head, memberMessage(member), { config: SCRATCH_IDENTITY, flags: ['--no-verify'] });
-        if (!merged.ok) return { tree: null, reason: `#${member.pr} does not merge cleanly onto main` };
+        if (!merged.ok) return { tree: null, reason: `#${member.pr} does not merge cleanly onto main${notRebuilt(merged)}` };
       }
       const argv = bump ? bumpArgv(cwd, manifest, trainLevel(landing(manifest)), main) : null;
       if (argv) { runBump(tree, argv); git(tree, ['add', '--all']); }

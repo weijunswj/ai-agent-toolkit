@@ -116,6 +116,11 @@ test('the rules: a history side that drops or reorders a hash, or differs outsid
   const other = `${JSON.stringify({ schema: 'toolkit.playbook-history.v2', playbooks: { 'INDEX.md': [a, b, d] } }, null, 2)}\n`;
   assert.match(regen.historyUnion(base, doc({ 'INDEX.md': [a, b, c] }), other).reason, /differ outside the playbook lists/);
   assert.match(regen.historyUnion(base, '{ broken', doc({ 'INDEX.md': [a, b, d] })).reason, /train side is not a JSON object/);
+  // A list name JSON can carry but a plain object would swallow, or any name not shaped like a playbook file.
+  const raw = extra => `{"schema":"toolkit.playbook-history.v1","playbooks":{"INDEX.md":["${a}","${b}"],${extra}}}\n`;
+  assert.match(regen.historyUnion(base, doc({ 'INDEX.md': [a, b, c] }), raw(`"__proto__":["${d}"]`)).reason, /"__proto__" is not a playbook file name/);
+  assert.match(regen.historyUnion(base, raw(`"constructor":["${d}"]`), doc({ 'INDEX.md': [a, b, d] })).reason, /"constructor" is not a playbook file name/);
+  assert.match(regen.historyUnion(base, doc({ 'INDEX.md': [a, b, c] }), doc({ 'INDEX.md': [a, b, d], '../x.md': [d] })).reason, /"\.\.\/x\.md" is not a playbook file name/);
 
   const mark = (version, digest, name = 'SOURCE-OF-TRUTH-CONTRACT') => `<!-- AI-AGENT-TOOLKIT:repo/contracts/source-of-truth-contract.md:BEGIN ${name} v2 toolkit=${version} sha256=${digest} -->`;
   const [open, mid, split, close] = [`${'<'.repeat(40)} train`, `${'|'.repeat(40)} base`, '='.repeat(40), `${'>'.repeat(40)} member`];

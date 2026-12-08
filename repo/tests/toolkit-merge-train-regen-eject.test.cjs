@@ -54,7 +54,29 @@ test('a marker hunk that also holds a body line ejects', t => {
   f.onMain('Heading', () => f.write('README.md', heading(f.read('README.md'), '## Contract, main')));
   const { result } = f.build([f.member(9, member)]);
   assert.equal(result.ok, false);
-  assert.deepEqual(result.ejected.map(row => [row.pr, row.reason]), [[9, REASON]]);
+  assert.deepEqual(result.ejected.map(row => [row.pr, row.reason]),
+    [[9, `${REASON}; its generated files were not rebuilt: README.md: a conflict hunk holds more than Toolkit marker lines`]]);
+});
+
+test('a rebuild whose generator fails, is missing or writes another file ejects, saying why, and leaves no tree behind', t => {
+  const f = regenFixture(t);
+  const SYNC = 'repo/scripts/sync-repo-doc-contract.cjs';
+  const real = f.read(SYNC);
+  // Each member edits the contract (README's marker line then conflicts with main's bump) and changes the generator.
+  const failing = f.branch('pr-21', () => { f.editContract(2, '(21)'); f.write(SYNC, "process.stderr.write('generator broke\\n');\nprocess.exit(1);\n"); });
+  const missing = f.branch('pr-22', () => { f.editContract(2, '(22)'); fs.rmSync(path.join(f.repo, SYNC)); });
+  const stray = f.branch('pr-23', () => { f.editContract(2, '(23)'); f.write(SYNC, real.replace("'use strict';", "'use strict';\nrequire('node:fs').writeFileSync('a.txt', 'stray\\n');")); });
+  f.bumpMain();
+  const { result } = f.build([f.member(21, failing), f.member(22, missing), f.member(23, stray)]);
+  assert.equal(result.ok, false);
+  const not = `${REASON}; its generated files were not rebuilt: `;
+  assert.deepEqual(result.ejected.map(row => [row.pr, row.reason]), [
+    [21, `${not}${SYNC} --write failed: generator broke`],
+    [22, `${not}${SYNC} is not in the combined tree`],
+    [23, `${not}the rebuild changed a.txt, which the train may not touch`],
+  ]);
+  assert.equal(f.git('worktree', 'list', '--porcelain').split('\n\n').filter(Boolean).length, 1, 'no scratch tree left');
+  assert.equal(f.git('status', '--porcelain'), '', 'the caller checkout is untouched');
 });
 
 test('verify refuses a rebuilt boarding edited after the rebuild, and one recorded where Git merges cleanly', t => {
