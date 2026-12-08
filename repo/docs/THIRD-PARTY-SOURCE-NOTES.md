@@ -31,6 +31,35 @@ This toolkit does not vendor or execute external:
 
 License: Apache-2.0. Public attribution is required.
 
+## Truthstone Practices
+
+The external `tohin003/Truthstone` project (folder `plugins/truthstone-practices`) is used only as an attribution source for practice text Toolkit re-authored into its playbooks.
+
+The active lock at `repo/source-watch/provenance/truthstone-practices/SOURCE-LOCK.json` records the upstream repo, ref, pinned commit (tag `practices-v1.1.0`), file pins, attribution requirement, the watched folder and the manual-review update policy.
+
+Reviewed source:
+
+- `tohin003/Truthstone`, `plugins/truthstone-practices` at commit `7a25a66dc0a0fa31e5f571ef9ec6b4be0927ff17`
+- The six skill files, plugin README, security policy, licence and manifests
+- Reviewed date: 2026-12-08
+
+### What Was Used
+
+Toolkit re-authored, in its own words, parts of four skills into `skills/toolkit-playbooks/`:
+
+- `evidence-before-done` and `diff-review`: the Evidence Before Done and Read Your Own Diff sections of the git completion playbook.
+- `ground-claims`: the Claims About The Code section of the local docs playbook.
+- `safe-shell`, target step only: the Destructive Command Targets section of the safety gates playbook.
+
+### What Was Not Used
+
+- The optional remote "Truthstone checks" MCP calls, which send repository content to an outside service.
+- safe-shell's step that asks before every irreversible step a request did not name; it clashes with the standing-permission ledger and approval rule.
+- The `proportional-planning` and `scope-discipline` skills, which repeat Toolkit's risk tiers and scope rules.
+- The sibling hook and script plugins, manifests, icons and display metadata.
+
+License: Apache-2.0. Public attribution is required; the adapted text says it was changed by AI Agent Toolkit.
+
 ## UI/UX Pro Max
 
 The external `nextlevelbuilder/ui-ux-pro-max-skill` project is used only for the safe local-search subset documented in `skills/frontend-art-direction/tools/design-system-generator/`.

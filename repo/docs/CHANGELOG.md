@@ -1,5 +1,25 @@
 # Toolkit Changelog
 
+## 3.267.0
+
+### Added
+
+- **Evidence before a done claim:** the git completion playbook now asks for a list of what was asked (including what must not change), proof gathered after the last edit, and one status per item (verified, failed or not verified), and names what actually ran.
+- **Reading your own diff:** the git completion playbook adds part of the builder's own diff read before review: old names left in string forms, weakened tests (deleted, skipped, looser, edited expected values, longer timeouts, fewer inputs) and swallowed errors.
+- **Claims about the code:** the local docs playbook says a claim that something is absent needs a complete search, and a challenged claim gets the code read again before it is kept or dropped.
+- **Destructive command targets:** the safety gates playbook adds resolving the real target first (expanded path, glob listing or dry-run) and the `${VAR:?}` empty-variable stop; whether the step may run still follows the approval rule and standing permissions.
+- **Third-party source:** these four sections are re-authored from Truthstone Practices (`tohin003/Truthstone`, Apache-2.0) with attribution, a pinned source lock that watches only `plugins/truthstone-practices`, a source-watch allowlist of the four adopted skill files and the licence, and a review cursor at the pin. Its remote checks calls, its ask-before-every-irreversible-step rule and two duplicate skills are rejected.
+- **Python unittest runner piece:** `repo/scripts/test-split/pieces/unittest.cjs` finds the `test*.py` files in the folders a repository names and runs each from the repository root as `python -m unittest discover -v -s <folder> -p <file>` through `unittest-runner.cjs`, as `discover -s <folder>` runs it, and reads each file's test, pass, fail and skip counts and its skipped tests from unittest's own summary, refusing any summary it cannot read exactly. Toolkit ships no Python file for it. A file that does not import is reported as missing and fails the run; a file with no tests fails the CI check. Each skipped subtest is named, and colour settings such as FORCE_COLOR do not change the output it reads. It refuses a test file that discover would run together with a same-named file in a package below it, folder names that are not plain repo-relative paths and moving the test clock. Toolkit's own test legs do not use it yet.
+
+### Changed
+
+- **Runner pieces at the runner level:** `run-tests.cjs` stops every mode with a plain message, not a stack trace, when two runner pieces claim one test file, and one run starts only the runner of the piece that claims its files. The table test now covers that stop in every mode, and the run rules no earlier test isolated: a piece's own summary fields never replace the engine's file lists, and a run whose runner exits 0 with a file unreported fails.
+
+### Fixed
+
+- **A merge train's G2 review can be consumed on its member's task:** a G2 return made at a merge train PR's head was refused as missing evidence on every member task, because a train is in no task's PR list, so the gate stayed submitted for good. When no task PR sits at the return's head or holds a verdict for it, `return --consume` now asks GitHub which PRs hold that commit and reads each one live. A train counts only when its head is the return's head, its member table lists one of the task's PRs (a PR the train body lists under `### Ejected` never boarded, so it never counts), the train really carried that PR (merged with it, or open at the head its table names), and it holds a G2 verdict for the head from an account that can write. The verdict is recorded at that head and the gate trail names the train PR. Two such trains refuse as `PR_AMBIGUOUS`, a commit GitHub does not hold names no train (so a `REOPEN` of such a return still sends the gate back), any other failed GitHub read refuses with nothing written, and a G1 return or a return with no head never takes this path.
+- **Merge train members are read from the member table only:** the shared train reader also read the rows of a train's `### Ejected` table, which lists PRs that never boarded, as members. It now stops at that heading, as the merge train tool's own reader does, so the sweep's carrier check and the merge train finder no longer treat an ejected PR as carried or as already on an open train. The issue-closure hook no longer refuses to close a task when a merged train's `### Ejected` table lists a PR that also references the task: that PR never boarded, so it no longer holds the train's release and is judged by its own UAT line.
+
 ## 3.266.0
 
 ### Fixed

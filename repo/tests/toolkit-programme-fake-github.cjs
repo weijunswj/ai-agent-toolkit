@@ -42,6 +42,8 @@ class FakeGitHub {
     this.prs = new Map();
     // The store's open pull requests as its REST list shows them: { number, title?, draft?, created_at }.
     this.storePulls = [];
+    // GitHub's commit-to-PR list (`commits/<sha>/pulls`): commit SHA -> PR numbers, set by a test.
+    this.commitPulls = new Map();
     this.issuePrLinks = new Map();
     this.commits = 0;
     this.snapshots = new Map();
@@ -227,6 +229,10 @@ class FakeGitHub {
       rows.sort((a,b) => Date.parse(b.updated_at)-Date.parse(a.updated_at) || b.number-a.number);
       if (params.get('direction') === 'asc') rows.reverse();
       return ok(200, rows.slice((page-1)*100,page*100));
+    }
+    if ((match = /^commits\/([0-9a-f]{40})\/pulls$/.exec(rest)) && method === 'GET') {
+      // On GitHub: the merged PR that brought the commit to the default branch, else the open PRs holding it.
+      return ok(200, (this.commitPulls.get(match[1]) || []).map(number => ({ number, state: this.prs.get(number)?.merged || this.prs.get(number)?.state === 'CLOSED' ? 'closed' : 'open' })));
     }
     if ((match = /^pulls\/(\d+)$/.exec(rest)) && method === 'GET') {
       const pr=this.prs.get(Number(match[1]));
