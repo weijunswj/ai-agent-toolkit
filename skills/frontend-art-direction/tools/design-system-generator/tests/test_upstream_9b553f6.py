@@ -413,11 +413,51 @@ class Upstream9b553f6Tests(unittest.TestCase):
             "dispatch app for drivers from the passenger fleet",
         ), internal=True)
 
+    def test_an_ing_word_inside_a_role_name_ends_nothing(self):
+        # A singular public word followed by another word of its group describes the role, so it names no one
+        # yet and the -ing word after it is part of the role (G2 PR 1887 M2: main gave these the app shell).
+        self.assert_reading((
+            "dispatch app for patient scheduling staff", "operations app for customer billing teams",
+            "dispatch app for passenger ticketing clerks", "operations app for guest booking agents",
+            "console app for customer onboarding engineers", "operations portal for client accounting staff",
+            "dispatch app for student housing officers", "dispatch app for visitor parking officers",
+            "dispatch app for drivers and passenger boarding agents", "dispatch app for patient booking clerks",
+            "operations app for customer onboarding managers", "dispatch app for passenger boarding agents",
+            "operations app for guest housekeeping staff", "dispatch app for customer ticketing agents",
+            "operations app for client training coordinators",
+        ), internal=True)
+
+    def test_a_group_that_only_describes_a_role_shares_the_next_groups_people(self):
+        # "customer support and billing staff" are all staff (main gave these the app shell); a group that
+        # names public people still wins.
+        self.assert_reading((
+            "operations app for customer support and billing staff",
+            "dispatch app for client onboarding and training coordinators",
+            "operations app for guest relations and housekeeping teams",
+        ), internal=True)
+        self.assert_reading(("dispatch app for passenger transport and patients",), internal=False)
+
+    def test_people_doing_something_still_end_the_group(self):
+        # Plural people before an -ing word are the audience; staff doing something to the public stay staff.
+        self.assert_reading((
+            "dispatch app for customers booking taxis", "operations app for guests checking in",
+            "dispatch app for passengers boarding trains", "dispatch app for parents meeting teachers",
+            "operations app for patients seeing nurses", "dispatch app for passengers contacting drivers",
+            "dispatch app for children meeting teachers", "dispatch app for customer and driver",
+            "dispatch app for customers self-booking drivers",
+        ), internal=False)
+        self.assert_reading((
+            "operations app for agents booking guest rooms", "dispatch app for clerks ticketing passengers",
+            "operations app for staff onboarding customers",
+        ), internal=True)
+
     def test_each_group_of_people_counts_and_public_still_wins(self):
-        # "and" and "or" split the audience into groups; any public group makes it a consumer app.
+        # "and" and "or" split the audience into groups; any public group makes it a consumer app. "to" and
+        # "by" inside a hyphenated word end nothing, so the people after them are still read.
         self.assert_reading((
             "booking app for customer service staff and guests", "dispatch app for drivers or passengers",
             "delivery app for customers of Dispatch Logistics", "news app for Dispatch readers in Ohio",
+            "dispatch app for door-to-door customers", "dispatch app for drop-by visitors",
         ), internal=False)
 
     def test_case_is_never_read(self):

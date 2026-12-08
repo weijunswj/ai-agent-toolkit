@@ -236,38 +236,45 @@ def _audience(query, phrase_words):
     that ends it. "and" and "or" split it into groups of people, and each group is read by its last listed
     person word ("customer support staff" are staff); once a group names someone, an -ing word or "of",
     "at", "in", "on" or "from" starts what they do or where they are ("agents handling customer calls").
-    A word inside a hyphenated word ends nothing ("customer-facing engineers"). When the phrase names no
-    listed person, the word right before the head decides ("Driver App for Dispatch"). Any public group
-    makes it public ("booking app for guests and staff")."""
+    A singular public word that describes the role names no one ("patient scheduling staff",
+    "customer-facing engineers"), and a group that only describes a role shares the people of another
+    ("customer support and billing staff"). A word inside a hyphenated word never ends the phrase
+    ("door-to-door customers"). When the phrase names no listed person, the word right before the head
+    decides ("Driver App for Dispatch"). Any public group makes it public ("booking app for guests and
+    staff")."""
     words, joined = [], set()
     for chunk in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", (query or "").lower()):
         parts = chunk.split("-")
         if len(parts) > 1:
             joined.update(range(len(words) + 1, len(words) + len(parts)))
         words.extend(parts)
-    spoken, ends = [], []
+    spoken = []
     for index, word in enumerate(words):
         if word == "for" and index + 1 < len(words) and not words[index + 1].endswith("ing"):
             for later in range(index + 1, len(words)):
                 if words[later] in _AUDIENCE_ENDS and later not in joined:
                     break
                 spoken.append(words[later])
-                ends.append(later not in joined)
             break
     listed = _STAFF_AUDIENCE + _PUBLIC_AUDIENCE
-    groups, group = [], []
-    for word, can_end in zip(spoken, ends):
-        if word in ("and", "or") and can_end:
-            groups.append(group)
-            group = []
+    groups, group, named = [], [], False
+    for position, word in enumerate(spoken):
+        if word in ("and", "or"):
+            groups.append((group, named))
+            group, named = [], False
             continue
-        if can_end and any(person in listed for person in group) and (
-            word.endswith("ing") or word in ("of", "at", "in", "on", "from")
-        ):
+        if named and (word.endswith("ing") or word in ("of", "at", "in", "on", "from")):
             break
         group.append(word)
-    groups.append(group)
-    heads = [next((word for word in reversed(each) if word in listed), None) for each in groups]
+        # A singular public word with more of its group after it describes the role ("patient scheduling
+        # staff"), so it names no one yet.
+        describes = (word in _PUBLIC_AUDIENCE and not word.endswith("s") and word not in ("children", "everyone", "public")
+                     and position + 1 < len(spoken) and spoken[position + 1] not in ("and", "or"))
+        named = named or (word in listed and not describes)
+    groups.append((group, named))
+    if any(said for _, said in groups):
+        groups = [(each, said) for each, said in groups if said]
+    heads = [next((word for word in reversed(each) if word in listed), None) for each, _ in groups]
     people = [head for head in heads if head] or phrase_words[-2:-1]
     if any(word in _PUBLIC_AUDIENCE for word in people):
         return "public", spoken
