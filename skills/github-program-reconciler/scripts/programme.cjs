@@ -446,7 +446,7 @@ function openContext(args, deps = {}) {
   store.verify();
   // The session comes from --session only; an inherited environment never makes a session a writer.
   const writer = args.session ? { session: args.session, prefix: args.prefix || binding.writer_prefix } : null;
-  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, login: cloud ? environment.SWEEP_LOGIN : null, settingsHome: settingsHomeOf(repoRoot, cloud, deps) };
+  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, cloud, login: cloud ? environment.SWEEP_LOGIN : null, settingsHome: settingsHomeOf(repoRoot, cloud, deps) };
 }
 
 // Where this computer keeps the controller settings for the repository (toolkit-controller-settings.cjs
@@ -1118,17 +1118,52 @@ function liveHead(context, child, returnId) {
 
 // The verdict a G2 return is judged by: the newest `Toolkit-G2:` verdict comment on the PR the return was
 // made on (reviewedPr) for the head the return names (else that PR's live head), from an account that can
-// write here, read with the merge train finder's own parser and trust rule. { verdict, head, link, pr }
-// when found, else { checked: [PR numbers looked at] } so the refusal names them.
+// write here, read with the merge train finder's own parser and trust rule. When the return names a head
+// and no task PR holds a verdict for it or sits at it, the verdict may be on a merge train that carried
+// one of the task's PRs (trainReview). { verdict, head, link, pr } when found, else { checked: [PR
+// numbers looked at] } so the refusal names them.
 function g2Review(context, child, returnId) {
   const finder = verdictFinder('a G2 return');
   const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
   const named = child.gate.returns.find(entry => entry.return_id === returnId)?.at_head;
   const pr = reviewedPr(context, reader, child, named, 'a G2 return');
-  if (!pr.number) return { checked: pr.checked };
-  const head = FULL_SHA.test(String(named || '')) ? named : (pr.live || reader.pullRequest(pr.number))?.head || null;
-  const found = head ? finder.verdictFor(prComments(context, pr.number), head) : null;
-  return found ? { verdict: found.verdict, head, link: found.link, pr: pr.number } : { checked: pr.checked };
+  const full = FULL_SHA.test(String(named || '')) ? named : null;
+  const head = full || (pr.number ? (pr.live || reader.pullRequest(pr.number))?.head || null : null);
+  const found = pr.number && head ? finder.verdictFor(prComments(context, pr.number), head) : null;
+  if (found) return { verdict: found.verdict, head, link: found.link, pr: pr.number };
+  // A task PR at the named head is the reviewed PR, verdict or not: no train is read for it.
+  if (!full || (pr.number && (pr.live || reader.pullRequest(pr.number))?.head === full)) return { checked: pr.checked };
+  return trainReview(context, reader, child, full, pr.checked, finder);
+}
+
+// The verdict of a merge train PR that carried one of this task's PRs, for a G2 return made at the
+// train's head (a train's G2 is recorded on a member's task; the train itself is in no task's PR list).
+// GitHub's commit-to-PR list for the head only finds candidates; each counts only when, read live, its
+// head is the return's head, its member table lists one of the task's PRs (the tracked one, or one the
+// task lists not stored CLOSED), the train really carried that PR (issue-closure.cjs trainCarried) and
+// it holds a trusted verdict for the head. Two candidates that count refuse with PR_AMBIGUOUS; none
+// gives { checked } with the candidates added. A failed read throws GH_FAILED: there is no fallback.
+// The failure it prevents: a train's G2 that can never be consumed, or another task's review read here.
+function trainReview(context, reader, child, head, checked, finder) {
+  const { trainCarried } = require('./issue-closure.cjs');
+  const tracked = child.pr?.number ? [child.pr.number] : [];
+  const own = new Set([...tracked, ...checked, ...(child.prs || []).filter(pr => pr?.state !== 'CLOSED').map(pr => pr.number)].filter(number => Number.isSafeInteger(number)));
+  if (!own.size) return { checked };
+  const candidates = reader.commitPullRequests(head).filter(number => !checked.includes(number));
+  const members = new Map();
+  const member = number => { if (!members.has(number)) members.set(number, reader.pullRequest(number)); return members.get(number); };
+  const counted = [];
+  for (const number of candidates) {
+    const train = reader.pullRequest(number);
+    if (train?.head !== head || !Array.isArray(train.train)) continue;
+    if (!train.train.some(row => own.has(row.pr) && trainCarried(train, member(row.pr), row.head))) continue;
+    const found = finder.verdictFor(prComments(context, number), head);
+    if (found) counted.push({ verdict: found.verdict, head, link: found.link, pr: number });
+  }
+  if (counted.length > 1) {
+    throw new ProgrammeError('PR_AMBIGUOUS', `More than one merge train PR (${counted.map(entry => `#${entry.pr}`).join(', ')}) carried a PR of #${child.issue} at head ${head.slice(0, 7)} and holds a G2 verdict for it, so the train this return was made on is unknown. Nothing was written. Controller: consume this return as REOPEN and have the G2 return again on the one train it reviewed.`);
+  }
+  return counted[0] || { checked: [...checked, ...candidates] };
 }
 
 // The merge train finder, which reads G2 verdicts and review carries; a copy without it cannot judge one.
@@ -1178,6 +1213,8 @@ function makeReconciler(context) {
     binding: context.binding, writer: context.writer, toolkitVersion: context.version,
     refreshFacts: context.writer?.by_hash === true, now: context.now,
     pass: context.pass, readCache: context.readCache || null, pageWriter: context.pageWriter || 'refresh',
+    // Only the cloud sweep writes a bot-archived programme page's archive comments (archiveReadOnly).
+    cloud: context.cloud === true,
   });
 }
 

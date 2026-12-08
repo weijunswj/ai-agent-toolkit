@@ -78,7 +78,10 @@ function ghApi(endpoint, { method = null, input = undefined, missing = false } =
   if (result.status !== 0) {
     if (missing && /HTTP 404/.test(String(result.stderr || ''))) return null;
     const status = /HTTP (\d{3})/.exec(String(result.stderr || ''));
-    throw new RefreshError(`GitHub refused ${method || 'GET'} ${endpoint.split('?')[0]}${status ? ` (HTTP ${status[1]})` : ''}.`);
+    // GitHub's own status and message stay on `answer` (never printed), so a reader can tell a rate limit
+    // from a refused read (required-checks.cjs runsReadFailure).
+    throw Object.defineProperty(new RefreshError(`GitHub refused ${method || 'GET'} ${endpoint.split('?')[0]}${status ? ` (HTTP ${status[1]})` : ''}.`),
+      'answer', { value: { status: status ? Number(status[1]) : null, message: String(result.stderr || '').trim() } });
   }
   return String(result.stdout || '').trim() ? JSON.parse(result.stdout) : null;
 }

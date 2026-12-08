@@ -1,0 +1,14 @@
+{
+  "schema": "toolkit.external-operation-report.v1",
+  "plan_sha256": "c9d5e95b8aae554e5e0bc1c4a5268a5ef09376b3e4725895b137e4dba950ebe2",
+  "transport_attempts": [
+    {
+      "route": "mcp",
+      "outcome": "succeeded",
+      "effect": "some",
+      "fallback_used": false,
+      "needs_repair": false
+    }
+  ],
+  "notice_given": false
+}

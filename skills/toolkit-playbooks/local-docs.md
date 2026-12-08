@@ -12,6 +12,13 @@ Use this when repo conventions are documented or the task touches an unfamiliar 
 
 Read the smallest relevant docs needed to avoid violating repo conventions. Do not read all docs by default.
 
+## Claims About The Code
+
+Adapted from Truthstone Practices ([third-party notes](LICENSE-THIRD-PARTY-NOTES.md)).
+
+- **Absence needs a complete search:** before saying a function, field, route or test does not exist, look in every place it could live: the type and each base class, the module and anything that re-exports it, and every package of a monorepo. Generated code, plugins and dynamic attributes can hide real members; if the search could have missed it, say not verified rather than absent.
+- **Recheck when challenged:** when the owner, a reviewer or a tool questions a claim, read the code again before answering. Keep the claim and cite `path:line` if the code supports it; otherwise say so and change course. Never concede or defend from memory.
+
 ## Documentation Closure
 
 For broad docs, audit, planning, migration, readiness, cleanup, architecture, security, production-readiness, source-of-truth, or repo-wide work, do a documentation closure pass before claiming completion.

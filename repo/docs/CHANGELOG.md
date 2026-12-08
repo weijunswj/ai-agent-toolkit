@@ -1,5 +1,79 @@
 # Toolkit Changelog
 
+## 3.267.0
+
+### Added
+
+- **Evidence before a done claim:** the git completion playbook now asks for a list of what was asked (including what must not change), proof gathered after the last edit, and one status per item (verified, failed or not verified), and names what actually ran.
+- **Reading your own diff:** the git completion playbook adds part of the builder's own diff read before review: old names left in string forms, weakened tests (deleted, skipped, looser, edited expected values, longer timeouts, fewer inputs) and swallowed errors.
+- **Claims about the code:** the local docs playbook says a claim that something is absent needs a complete search, and a challenged claim gets the code read again before it is kept or dropped.
+- **Destructive command targets:** the safety gates playbook adds resolving the real target first (expanded path, glob listing or dry-run) and the `${VAR:?}` empty-variable stop; whether the step may run still follows the approval rule and standing permissions.
+- **Third-party source:** these four sections are re-authored from Truthstone Practices (`tohin003/Truthstone`, Apache-2.0) with attribution, a pinned source lock that watches only `plugins/truthstone-practices`, a source-watch allowlist of the four adopted skill files and the licence, and a review cursor at the pin. Its remote checks calls, its ask-before-every-irreversible-step rule and two duplicate skills are rejected.
+- **Python unittest runner piece:** `repo/scripts/test-split/pieces/unittest.cjs` finds the `test*.py` files in the folders a repository names and runs each from the repository root as `python -m unittest discover -v -s <folder> -p <file>` through `unittest-runner.cjs`, as `discover -s <folder>` runs it, and reads each file's test, pass, fail and skip counts and its skipped tests from unittest's own summary, refusing any summary it cannot read exactly. Toolkit ships no Python file for it. A file that does not import is reported as missing and fails the run; a file with no tests fails the CI check. Each skipped subtest is named, and colour settings such as FORCE_COLOR do not change the output it reads. It refuses a test file that discover would run together with a same-named file in a package below it, folder names that are not plain repo-relative paths and moving the test clock. Toolkit's own test legs do not use it yet.
+
+### Changed
+
+- **Runner pieces at the runner level:** `run-tests.cjs` stops every mode with a plain message, not a stack trace, when two runner pieces claim one test file, and one run starts only the runner of the piece that claims its files. The table test now covers that stop in every mode, and the run rules no earlier test isolated: a piece's own summary fields never replace the engine's file lists, and a run whose runner exits 0 with a file unreported fails.
+
+### Fixed
+
+- **A merge train's G2 review can be consumed on its member's task:** a G2 return made at a merge train PR's head was refused as missing evidence on every member task, because a train is in no task's PR list, so the gate stayed submitted for good. When no task PR sits at the return's head or holds a verdict for it, `return --consume` now asks GitHub which PRs hold that commit and reads each one live. A train counts only when its head is the return's head, its member table lists one of the task's PRs (a PR the train body lists under `### Ejected` never boarded, so it never counts), the train really carried that PR (merged with it, or open at the head its table names), and it holds a G2 verdict for the head from an account that can write. The verdict is recorded at that head and the gate trail names the train PR. Two such trains refuse as `PR_AMBIGUOUS`, a commit GitHub does not hold names no train (so a `REOPEN` of such a return still sends the gate back), any other failed GitHub read refuses with nothing written, and a G1 return or a return with no head never takes this path.
+- **Merge train members are read from the member table only:** the shared train reader also read the rows of a train's `### Ejected` table, which lists PRs that never boarded, as members. It now stops at that heading, as the merge train tool's own reader does, so the sweep's carrier check and the merge train finder no longer treat an ejected PR as carried or as already on an open train. The issue-closure hook no longer refuses to close a task when a merged train's `### Ejected` table lists a PR that also references the task: that PR never boarded, so it no longer holds the train's release and is judged by its own UAT line.
+
+## 3.266.0
+
+### Fixed
+
+- **Merge hold, split merge words in a session launch:** a command that starts a Claude or Codex session is now refused when the shell would join quoted pieces or escapes into a merge word, such as `"mer"ge`, `m\erge`, PowerShell's ``mer`ge`` or a cmd `m^erge`, and when its only merge word is a merge tool name, such as `mcp__github__merge_pull_request` or `mergePullRequest`. Before, these launches started. Separate arguments the shell keeps apart, other tool names and branch upkeep wording still start, unless glue breaks the upkeep wording once joined (`"le"'git merge 618'`, and also `merge-base's`); variables, substitutions and other shell rewrites (`$'...'` escapes, brace expansion, PowerShell string joins) are still not read.
+
+### Added
+
+- **Harness fence:** a new CI check, `repo/scripts/check-harness-fence.cjs`, fails when a generic file names a harness in code (a name, string, template or regular expression, or a code line of a PowerShell, shell or Python script) and names the file, line and term. Comments, model ids, harness adapters (files whose path names a harness, and hook entries the hook scope file lists under one harness), tests and third-party code are left alone. It runs beside the hook scope check in the validation gate.
+- **Harness fence list:** `repo/contracts/harness-fence.json` records the 84 generic files that hold harness code today, each with its exact count, its reason and the issue that clears it. A count only goes down: a higher count fails naming the new lines, a lower one asks for the new number, and an entry for a file that no longer needs one is refused. The skip globs, model id pattern and data exceptions only narrow: a change to them that stops counting harness code the base counted fails, and one that covers only new text or a new file leaves a note for the reviewer. A broken list exits 2 with one line. Three kinds of data that name a harness but are not harness code (the personal-data guard's AI tool list, the plain-text check's Codex mode-name rule and a repository name) are permanent exceptions with their reasons.
+- **OOP design playbook:** a "Harness fence" section says what fails, where the code goes instead and how to lower or move an allowlist entry.
+
+### Changed
+
+- **Hook scope vocabulary:** the harness names now include `opencode` and `antigravity`, so both checks read one list.
+- **Correction to the 3.263.0 notes on the OOP design playbook:** the playbook leaves the text of docs, skills, playbooks and hook config alone, but scripts a skill ships are code and follow the policy; and the four plug-in kinds (host, store, GitHub transport, model route) are Toolkit's own case of the general rule that each plug-in kind gets an interface.
+
+## 3.265.1
+
+### Fixed
+
+- **Refresh governance never hands allow auto-merge to the owner by hand:** Toolkit turns allow auto-merge on itself once default-branch protection reads back, so the Security settings row no longer lists it as "change by hand". Where protection is already in place, the one settings question turns it on, and a plain yes runs it. Where protection still waits, auto-merge waits with it, said once.
+- **Protection waiting on the controller's workflow fix keeps Dependabot auto-merge with that fix:** when the only thing protection lacks is a fix to the repository's own workflow files (such as a required job that can be skipped), the Security settings row says Dependabot auto-merge is held for that controller fix, never "Waiting for you: change by hand". The same holds after a turn-on's finish.
+- **No pointer to findings that are not shown:** the auto-merge line no longer says "see the default-branch protection findings"; where protection is the owner's step, it says auto-merge waits until that step is done.
+- **One route for the owner's yes on settings drift:** the session note about drifted GitHub settings now names only refresh governance, and promises the owner's yes only where refresh governance asks its settings question; where the drift waits on the controller's fix or a step of the owner's, the agent asks nothing. Before, it also offered a yes for `toolkit governance security`, and it promised a yes where refresh governance asked nothing, so the owner's yes was refused. The governance check and the not-read-yet security row name the same one route.
+- **Dependabot auto-merge names why it waits:** on GitHub Free (private) it is listed as not available there, never as an owner step that cannot be done; with protection unread it is listed as not checked yet; with protection on but this working tree's required checks not merged, it says it waits for them to be merged.
+
+## 3.265.0
+
+### Fixed
+
+- **One writer for the programme page's archive comments:** where the governance App's cloud sweep archives the programme page, only that sweep now posts or edits its archive comments. A controller's local refresh draws the page from the parts already archived and verified, posts and edits no archive comment and moves no marked notes; rows and notes that would move stay on the page until the next sweep run. Before this, every switch between the owner's account and the App posted a full fresh copy of each changed part, so the parent filled with duplicates. If the rows a local run leaves would take the page to the size limit, it holds only the page write (`ARCHIVE_WAITS`, "archive moves wait for the next sweep run", and where to look if no sweep has run for an hour) instead of asking to shorten the page. A local run raises or resolves `BODY_NEAR_LIMIT` only as the sweep's full pass would, so it no longer clears a near-limit finding that still holds. A repository with no sweep App keeps archiving from any run.
+- **The pick offers tasks with rows still to build after a merge:** a started task with a merged pull request and DONE WHEN rows left used to read `Merged; <n> of <m> rows not ticked`, a controller chore that `show --queue` and the free-lane pick skipped, even when nobody had built those rows yet. It now reads `Merged; <n> of <m> rows left to build`, lane work the pick offers, unless an open `ROWS_UNTICKED` says a merged pull request's rows are waiting to be ticked or named; only then is it the rows chore.
+- **`ROWS_UNTICKED` also names settled rows left unticked:** besides a merged pull request with no rows line, the sweep now raises it when a merged pull request's rows line settles a DONE WHEN row whole (not taken back by a later merged `(undo)`) that the task page still shows unticked, naming the pull request and rows. Ticking them resolves it on the next pass. Tasks with rows set tick themselves and are not read this way.
+- **Moved row ids can be recorded, and owner tests stay off the pick:** a row id in a `Rows:` line is the row's place when the pull request merged, so a row added above it later moves it. A record comment on the task naming the pull request with its rows as the page numbers them now stands in for the line, and the finding's next step says to check the ids before ticking. A dispose answers the merges it saw, so a later merge opens the finding again. A task with rows set whose only rows left are the owner's own test reads `Merged; <n> of <m> rows left: the owner's test`, the controller's rows chore, never build work for a lane.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** it adds the one archive writer rule and its `ARCHIVE_WAITS` hold; older copies still post a fresh copy of each changed archive part under their own login on a page the governance App archives.
+
+### Added
+
+- **Operation report check:** `external-operation-preflight` checks the report written after a live change against the approved plan (`preflight-check.cjs --report report.json --plan plan.json`). The report lists every route tried, in order (`transport_attempts`: route, outcome, failure class, effect, fallback used, needs repair) and whether the user was told, so a fallback that worked never hides a route that failed.
+- **Refusals:** a success with no list, a first attempt marked as a fallback, or a route the plan records as failed left out (`TRANSPORT_ATTEMPTS_MISSING`); a failed route marked healthy after only a fallback worked, an unmarked fallback, or a failure the user was not told about (`TRANSPORT_FAILURE_HIDDEN`); a route the plan does not name, a success off the selected route, or a fallback the plan never approved (`ROUTE_FALLBACK_REFUSED`); an attempt after one that may have changed something (`PRIOR_ATTEMPT_AMBIGUOUS`). Identical failures count once, with how many attempts.
+- **No free-text failure reasons:** each attempt holds closed fields only, the failure reason is a class from a fixed list, and a secret-shaped value anywhere in the report refuses as `SECRET_IN_PLAN` without echoing it.
+- **New reference and example:** `references/operation-report.md` and `templates/operation-report.example.json`; SKILL.md stays within its 6,144-byte budget.
+
+### Changed
+
+- **The merge card check reads every required check the strict way:** `toolkit-merge-card-ready.cjs` now judges the pull request's head with the same reader as every other merge path, against every required check the merged programme binding lists, instead of reading only the newest Validate run. A red or running `plain-text` or `personal-data` check, another app's failure, a failing commit status or a second workflow's failing run now holds the card. A binding that lists no required check is never ready. Outside a governed repository, or run from a clone of another repository than `--repo`, it does not apply and stops (exit 2) without reading GitHub; the PR review playbook says to read `gh pr checks` and ask there instead. The `--workflow` option is gone, and the `--json` answer carries the checks' state in place of `validate_run`.
+- **The merge-train finder boards nothing while the merged binding lists no required check:** each pull request is skipped with the reason, as train `land` already refuses such a train.
+- **A rate limit is no longer called a missing permission:** where GitHub answers the workflow-runs read with its rate limit (a 429, or a 403 naming a rate limit or showing the limit spent), the programme's REST fallback stops as a failed read instead of naming the Actions (read) permission.
+- **The permission is named on every merge path:** where the person's own `gh` sign-in is refused the workflow runs, the merge-train finder, train `land`, the refresh landing and the merge card check now say the sign-in needs the Actions (read) permission, as the programme already did.
+
 ## 3.264.1
 
 ### Fixed

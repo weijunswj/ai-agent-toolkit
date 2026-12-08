@@ -1,0 +1,130 @@
+{
+  "source_repo": "tohin003/Truthstone",
+  "source_ref": "master",
+  "source_commit": "7a25a66dc0a0fa31e5f571ef9ec6b4be0927ff17",
+  "source_lifecycle": "active",
+  "source_role": "third_party_attribution_source",
+  "source_update_policy": "manual_review_required",
+  "public_attribution_required": true,
+  "watch_path": "plugins/truthstone-practices",
+  "files": [
+    {
+      "mode": "adapted",
+      "source_path": "plugins/truthstone-practices/skills/evidence-before-done/SKILL.md",
+      "root_surface_path": "skills/toolkit-playbooks/git-completion.md",
+      "source_blob_sha": "fa4895bbc3ee2652389db1297f4cfe84565d2e6d",
+      "notes": "Re-authored by Toolkit, no text copied verbatim; changed by AI Agent Toolkit. Taken: the requirement ledger counting what must not change, proof after the last edit, cut-off or unread output proves nothing, proof by change type, verified / failed / not verified, name what ran (section Evidence Before Done). Not taken: the optional remote check_test_runs call and the four-way task status list, which Toolkit's always-on report and hold wording already covers."
+    },
+    {
+      "mode": "adapted",
+      "source_path": "plugins/truthstone-practices/skills/diff-review/SKILL.md",
+      "root_surface_path": "skills/toolkit-playbooks/git-completion.md",
+      "source_blob_sha": "832592d57563dd82c62738e4dc7d84b3c7203847",
+      "notes": "Re-authored by Toolkit, no text copied verbatim; changed by AI Agent Toolkit. Taken: old names in string forms after a rename, the weakened-test list, swallowed errors, say what was checked (section Read Your Own Diff). Not taken: the optional remote check_test_edit call and items Toolkit's global rules already cover (scope, dependencies, new files)."
+    },
+    {
+      "mode": "adapted",
+      "source_path": "plugins/truthstone-practices/skills/ground-claims/SKILL.md",
+      "root_surface_path": "skills/toolkit-playbooks/local-docs.md",
+      "source_blob_sha": "56391c2be005bece18529164a8cf7501c4e1a60c",
+      "notes": "Re-authored by Toolkit, no text copied verbatim; changed by AI Agent Toolkit. Taken: absence needs a complete search, and recheck the code when a claim is challenged (section Claims About The Code). Not taken: the claim lookup table, assumption list and dependency advice, which Toolkit's Accuracy-first rule already covers."
+    },
+    {
+      "mode": "adapted",
+      "source_path": "plugins/truthstone-practices/skills/safe-shell/SKILL.md",
+      "root_surface_path": "skills/toolkit-playbooks/safety-gates.md",
+      "source_blob_sha": "ab72e57fc1cf9c98e4bcf4ace55553680d3493a3",
+      "notes": "Re-authored by Toolkit, no text copied verbatim; changed by AI Agent Toolkit. Taken: the target step only, resolve the target or dry-run first and the empty-variable stop (section Destructive Command Targets). Not taken: the authorisation step that asks before every irreversible step a request did not name, which clashes with Toolkit's standing-permission ledger and approval rule; the optional remote check_shell_command call."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/truthstone-practices/skills/proportional-planning/SKILL.md",
+      "notes": "Rejected: duplicates Toolkit risk tiers and G0 sizing, and its ask-before-deep-work step conflicts with the gate flow."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/truthstone-practices/skills/scope-discipline/SKILL.md",
+      "notes": "Rejected: duplicates the global Scope And Hygiene and Change-local hygiene rules."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/truthstone-practices/skills/evidence-before-done/agents/openai.yaml",
+      "notes": "Display metadata only."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/truthstone-practices/skills/diff-review/agents/openai.yaml",
+      "notes": "Display metadata only."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/truthstone-practices/skills/ground-claims/agents/openai.yaml",
+      "notes": "Display metadata only."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/truthstone-practices/skills/safe-shell/agents/openai.yaml",
+      "notes": "Display metadata only."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/truthstone-practices/skills/proportional-planning/agents/openai.yaml",
+      "notes": "Display metadata only for a rejected skill."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/truthstone-practices/skills/scope-discipline/agents/openai.yaml",
+      "notes": "Display metadata only for a rejected skill."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/truthstone-practices/.claude-plugin/plugin.json",
+      "notes": "Plugin manifest; Toolkit installs nothing from this plugin."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/truthstone-practices/.codex-plugin/plugin.json",
+      "notes": "Plugin manifest, including the optional remote checks MCP server, which Toolkit rejects: it sends command lines and test files off the machine."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/truthstone-practices/LICENSE",
+      "notes": "Apache-2.0 licence, summarised in the co-located Toolkit third-party notes; the full text is not vendored."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/truthstone-practices/README.md",
+      "notes": "Orientation and install text only; not copied."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/truthstone-practices/SECURITY.md",
+      "notes": "Upstream security policy; read for the vet, not copied."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/truthstone-practices/assets/icon.svg",
+      "notes": "Branding asset; not used."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/truthstone-practices/assets/icon-dark.svg",
+      "notes": "Branding asset; not used."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/truthstone-practices/assets/logo.svg",
+      "notes": "Branding asset; not used."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/truthstone-practices/assets/logo-dark.svg",
+      "notes": "Branding asset; not used."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/truthstone-practices/assets/logo.png",
+      "notes": "Binary branding asset; not used."
+    }
+  ]
+}

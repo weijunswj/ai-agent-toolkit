@@ -30,6 +30,17 @@
       "owning_tracker": "#473"
     },
     {
+      "target_key": "source-lock:repo/source-watch/provenance/truthstone-practices",
+      "target_kind": "source_lock",
+      "repository": "tohin003/Truthstone",
+      "ref": "master",
+      "source_lock_path": "repo/source-watch/provenance/truthstone-practices/SOURCE-LOCK.json",
+      "reviewed_through_sha": "7a25a66dc0a0fa31e5f571ef9ec6b4be0927ff17",
+      "reviewed_at": "2026-12-08",
+      "disposition": "NO_ACTION",
+      "owning_tracker": "#1336"
+    },
+    {
       "target_key": "source-lock:repo/source-watch/provenance/ui-ux-pro-max",
       "target_kind": "source_lock",
       "repository": "nextlevelbuilder/ui-ux-pro-max-skill",
