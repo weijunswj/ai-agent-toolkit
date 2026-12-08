@@ -52,7 +52,7 @@ test('the Toolkit folder stays while Toolkit lines are left, and goes once they 
   assert.ok(fs.existsSync(path.join(pc.home, '.ai-agent-toolkit', 'current', 'state.json')));
   // The closing lines name the waiting folder with this reason, not a plugin.
   const { ToolkitRemoval, describeResult } = require('../scripts/toolkit-remove.cjs');
-  const make = () => new ToolkitRemoval({ home: pc.home, parts: [lines, new parts.ToolkitFolderPart({ home: pc.home, environment: pc.environment, plugins: () => ({}), linesLeft: () => lines.left() })], plugins: () => ({}) });
+  const make = () => new ToolkitRemoval({ parts: [lines, new parts.ToolkitFolderPart({ home: pc.home, environment: pc.environment, plugins: () => ({}), linesLeft: () => lines.left() })], plugins: () => ({}) });
   const closing = describeResult(make().apply(make().plan().code)).join('\n');
   assert.match(closing, /- \*\*Toolkit folder:\*\* ~\/\.ai-agent-toolkit: Toolkit's permission lines are still in your settings/);
   assert.match(closing, /- \*\*Still to do:\*\* the Toolkit folder stays for the reason under Kept\./);
@@ -78,7 +78,7 @@ test('a settings file that cannot be read holds the folder and says so', t => {
   assert.match(folder.apply(folder.plan())[0].reason, /permission settings could not be read/);
   // The agent's step names the unreadable settings, not the owner's --remove command (PR 1584 G2 L3).
   const removal = require('../scripts/toolkit-remove.cjs');
-  const make = () => new removal.ToolkitRemoval({ home: pc.home, parts: [lines, new parts.ToolkitFolderPart({ home: pc.home, environment: pc.environment, plugins: () => ({}), linesLeft: () => lines.left() })], plugins: () => ({}) });
+  const make = () => new removal.ToolkitRemoval({ parts: [lines, new parts.ToolkitFolderPart({ home: pc.home, environment: pc.environment, plugins: () => ({}), linesLeft: () => lines.left() })], plugins: () => ({}) });
   const result = make().apply(make().plan().code);
   const [, steps] = removal.describeResult(result).join('\n').split(removal.AGENT_LINE);
   assert.match(steps, /- Once the owner has fixed the permission settings file that could not be read \(see the folder line under Kept\) and says `remove toolkit` again, run: node "[^"]*toolkit-remove\.cjs" plan --app all/);
@@ -93,7 +93,7 @@ test('a one-app removal whose folder waits for another app\'s plugin names that 
   // Claude Code removal's plugin list is filtered to Claude Code, so it lists none, but the folder part
   // checks every app when it runs (PR 1584 G2 L3).
   const folder = () => new parts.ToolkitFolderPart({ home: pc.home, environment: pc.environment, plugins: () => ({ codex: true }), linesLeft: () => [] });
-  const make = () => new removal.ToolkitRemoval({ home: pc.home, app: 'claude-code', parts: [folder()], plugins: () => ({}) });
+  const make = () => new removal.ToolkitRemoval({ app: 'claude-code', parts: [folder()], plugins: () => ({}) });
   const result = make().apply(make().plan().code);
   assert.deepEqual(result.plugins, []);
   const [owner, steps] = removal.describeResult(result).join('\n').split(removal.AGENT_LINE);

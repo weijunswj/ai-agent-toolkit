@@ -10,7 +10,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const support = require('./toolkit-governed-fixture-support.cjs');
-const tasks = require('../scripts/toolkit-tasks.cjs');
+const { plantOldTaskRecord, oldTaskEntry } = require('./support/old-task-record.cjs');
 const pack = require('../scripts/toolkit-hook-pack.cjs');
 const ROOT = path.resolve(__dirname, '../..');
 const RETIRED = /Toolkit tasks:|toolkit-windows-tasks|see toolkit tasks/;
@@ -22,8 +22,7 @@ test('both SessionStart entries keep advisory context without the retired task l
   fs.mkdirSync(home, { recursive: true });
   support.makeGoverned(work, 'advisory-load', { home, enable: false });
   support.recordMerged(work, { home, text: JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: 'toolkit-test-fixture/advisory-load', governance: 'disabled' }) });
-  tasks.writeRegistry(home, [{ id: 'fixture-p', job: 'programme-sweep', host: 'windows', folder: 'FIXTURE', name: 'PROGRAMME SWEEP',
-    repository: 'toolkit-test-fixture/advisory-load', purpose: 'fixture', schedule: 'hourly', created: new Date().toISOString(), created_by: 'fixture', model: null, effort: null }]);
+  plantOldTaskRecord(home, [oldTaskEntry({ name: 'PROGRAMME SWEEP', repository: 'toolkit-test-fixture/advisory-load' })]);
   for (const rel of ['repo/scripts/toolkit-codex-session-start.ps1', 'repo/scripts/toolkit-codex-session-start.cjs']) {
     const dest = path.join(plugin, rel); fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.copyFileSync(path.join(ROOT, rel), dest);
   }
@@ -35,7 +34,7 @@ const Module = require('node:module'), fs = require('node:fs'), path = require('
 const load = Module._load;
 Module._load = function(request, parent, main) {
   const name = path.basename(request);
-  if (/^(?:toolkit-windows-tasks|programme|setup-toolkit(?:-core)?)\\.cjs$/.test(name)) {
+  if (/^(?:toolkit-windows-tasks|toolkit-tasks|programme|setup-toolkit(?:-core)?)\\.cjs$/.test(name)) {
     fs.appendFileSync(${JSON.stringify(denied)}, name + '\\n'); throw new Error('forbidden runtime load');
   }
   // Optional bridge maintenance is outside this load-boundary test. The full pack runs it.
