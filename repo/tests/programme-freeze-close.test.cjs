@@ -32,11 +32,11 @@ function fixture({ sibling = false, minToolkit = '3.9.0', readers = '3.9.0', sto
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => new Date(github.clock).toISOString(), toolkitVersion: '3.9.0' });
   store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: catalogue }), controller, {}), { sha: null, previous: null });
   for (const outcome of catalogue) store.write('child', outcome.issue, { ...state.newChild({ repository, outcome }), lifecycle: 'ACTIVE' }, { sha: null, previous: null });
-  const fx = { github, store };
+  const fx = { github, store, binding };
   fx.page = () => github.issues.get(30).body;
   fx.child = () => store.read('child', 30).doc;
   fx.reconciler = (pass = null) => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
-    binding, writer: state.refreshWriter(store.read('parent', 421).doc), toolkitVersion: '3.9.0', refreshFacts: true, now: () => new Date(github.clock).toISOString(), frozenReadersSince: readers, pass });
+    binding: fx.binding, writer: state.refreshWriter(store.read('parent', 421).doc), toolkitVersion: '3.9.0', refreshFacts: true, now: () => new Date(github.clock).toISOString(), frozenReadersSince: readers, pass });
   fx.pass = (pass = null) => fx.reconciler(pass).run({ apply: true });
   // Closed as completed with its story; its lifecycle is DONE.
   fx.close = number => {
@@ -278,6 +278,24 @@ test('red-first S6-6: plain attention and refresh still list every finding once 
   assert.doesNotMatch(refresh.output, /Cannot read properties/);
   assert.match(refresh.output, /FREEZE_HELD #30/, refresh.output);
   assert.doesNotMatch(refresh.output, /UTF-16 units/);
+});
+
+// G2 round 1 L2: reasons stored while min_toolkit reached the gate stayed on the open finding after
+// min_toolkit went back below it, so copies below the gate still refused the document. Red on fa2736a:
+// the pass without reasons kept the stored ones.
+test('red-first S6-7: once min_toolkit goes back below the gate, the next pass takes the stored reasons away', () => {
+  const fx = heldFixture();
+  fx.later(25);
+  for (let n = 0; n < 4; n += 1) fx.pass();
+  const before = fx.held();
+  assert.ok(before?.diagnostics, 'reasons stored while every copy reads them');
+  fx.binding = { ...fx.binding, min_toolkit: '3.9.0' };
+  fx.later(1);
+  fx.pass();
+  const after = fx.held();
+  assert.equal(after.id, before.id);
+  assert.equal(after.diagnostics, undefined, 'older copies would refuse a FREEZE_HELD with diagnostics');
+  assert.deepEqual(state.validateParent(fx.store.read('parent', 421).doc), []);
 });
 
 test('S6-2: while the binding\'s min_toolkit is below the release that reads them, no reasons are stored and the document reads as before', () => {
