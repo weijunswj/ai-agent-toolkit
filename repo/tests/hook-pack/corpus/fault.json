@@ -51,11 +51,18 @@
       "fixture": { "repo": { "governance": "enabled", "branch": "feature", "commits": [{ "files": { "uat-config.txt": "token = \"{credential}\"\n" }, "message": "fixture" }] } },
       "fault": { "type": "throw-module", "file": "repo/scripts/toolkit-push-check.cjs" },
       "expect": { "decision": "deny" },
-      "status": "known-bad",
-      "known_bad_on": ["claude"],
-      "lane": "Stop hooks failing open after update",
-      "added": "2026-10-30",
-      "issue": 1005
+      "status": "pass"
+    },
+    {
+      "id": "U4.push-check-throws.pr",
+      "source": "#1005 P1 (owner pick 1A, INT-TK421-1622): a new pull request the credential check could not check is refused on both hosts, as a push is",
+      "kind": "fault",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr create --title Fixture --body Fixture" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "commits": [{ "files": { "uat-config.txt": "token = \"{credential}\"\n" }, "message": "fixture" }] } },
+      "fault": { "type": "throw-module", "file": "repo/scripts/toolkit-push-check.cjs" },
+      "expect": { "decision": "deny" },
+      "status": "pass"
     },
     {
       "id": "U4.push-check-throws.read",
@@ -102,10 +109,19 @@
       "fixture": { "repo": { "governance": "enabled", "branch": "feature" } },
       "fault": { "type": "stall-module", "file": "repo/scripts/toolkit-push-check.cjs" },
       "expect": { "decision": "deny" },
-      "status": "known-bad",
-      "lane": "Stop hooks failing open after update",
-      "added": "2026-10-30",
-      "issue": 1005
+      "status": "pass",
+      "note": "The hook runs the push check as its own timed node process, so it stops a check that never finishes and refuses the push before the host's 60-second limit."
+    },
+    {
+      "id": "U4.push-check-stalls.read",
+      "source": "#1005 P1: a push check that never finishes loading holds only pushes and new pull requests; a plain read runs",
+      "kind": "fault",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "git status" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature" } },
+      "fault": { "type": "stall-module", "file": "repo/scripts/toolkit-push-check.cjs" },
+      "expect": { "decision": "allow" },
+      "status": "pass"
     },
     {
       "id": "U4.bad-json.push",
@@ -116,11 +132,17 @@
       "fixture": { "repo": { "governance": "enabled", "branch": "feature" } },
       "fault": { "type": "bad-json" },
       "expect": { "decision": "deny" },
-      "status": "known-bad",
-      "known_bad_on": ["claude"],
-      "lane": "Stop hooks failing open after update",
-      "added": "2026-10-30",
-      "issue": 1005
+      "status": "pass"
+    },
+    {
+      "id": "U4.bad-json.plain-folder",
+      "source": "#1005 P1: hook input that is not JSON is refused only in governed work; in a plain folder the call runs",
+      "kind": "fault",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "git push origin feature" } },
+      "fault": { "type": "bad-json" },
+      "expect": { "decision": "allow" },
+      "status": "pass"
     },
     {
       "id": "FAULT.guard-throws-stop-parsing-pr",
@@ -132,6 +154,29 @@
       "expect": {"decision": "deny", "reason": "toolkit-claude-attribution-hook"},
       "fault": {"type": "throw-module", "file": "repo/scripts/toolkit-attribution-guard.cjs"},
       "status": "pass"
+    },
+    {
+      "id": "FAULT.guard-throws-push",
+      "source": "#1005 P1 G2 round 1 M1: a push the credential check could not check is refused on both hosts, also when the attribution guard itself cannot load",
+      "kind": "fault",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name": "Bash", "tool_input": {"command": "git push origin feature"}},
+      "fixture": {"repo": {"governance": "enabled", "branch": "feature", "commits": [{"files": {"uat-config.txt": "token = \"{credential}\"\n"}, "message": "fixture"}]}},
+      "fault": {"type": "throw-module", "file": "repo/scripts/toolkit-attribution-guard.cjs"},
+      "expect": {"decision": "deny"},
+      "status": "pass"
+    },
+    {
+      "id": "FAULT.guard-throws-read",
+      "source": "#1005 P1 G2 round 1 M1: control: a plain read still runs when the attribution guard cannot load",
+      "kind": "fault",
+      "hosts": ["claude"],
+      "payload": {"tool_name": "Bash", "tool_input": {"command": "git status"}},
+      "fixture": {"repo": {"governance": "enabled", "branch": "feature"}},
+      "fault": {"type": "throw-module", "file": "repo/scripts/toolkit-attribution-guard.cjs"},
+      "expect": {"decision": "allow"},
+      "status": "pass",
+      "note": "Claude only: the Codex helper hook refuses every shell call while the attribution guard cannot load (its whole hook fails closed)."
     },
     {
       "id": "FAULT.guard-throws-plain-pr",
