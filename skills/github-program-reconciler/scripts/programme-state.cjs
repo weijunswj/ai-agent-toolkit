@@ -2864,7 +2864,7 @@ function requiredChecks() {
 // never reads as passed or done (required-checks.cjs). stopIfRunsRefused checks a GraphQL answer; every
 // GraphQL transport and batched read calls it before its own error handling.
 function runsRefusedError() {
-  return new ProgrammeError('CHECKS_NEED_ACTIONS_READ', requiredChecks().RUNS_REFUSED);
+  return new ProgrammeError(requiredChecks().RUNS_REFUSED_CODE, requiredChecks().RUNS_REFUSED);
 }
 function stopIfRunsRefused(response) {
   if (response?.json?.errors?.length && requiredChecks().runsRefused(response.json.errors)) throw runsRefusedError();
@@ -6492,7 +6492,7 @@ class ProgrammeGraphReader {
   restPullRequest(number) {
     const request = (endpoint, refused = null) => {
       const response = this.transport.request('GET', `repos/${this.repository}/${endpoint}`);
-      if (refused && (response.status === 403 || response.status === 404)) throw refused();
+      if (refused && requiredChecks().runsReadFailure({ status: response.status, message: response.json?.message, headers: response.headers }) === 'refused') throw refused();
       if (response.status !== 200) throw ghFailure(response, 'Reading pull request facts');
       return response.json;
     };
@@ -6500,7 +6500,8 @@ class ProgrammeGraphReader {
     if (!isSha(pr.head?.sha)) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'The pull request head is unreadable.');
     const checks = request(`commits/${pr.head.sha}/check-runs?per_page=100`);
     // The workflow runs at the head say which workflow file and event made each Actions check run. The pull
-    // request and its check runs were just read, so a refusal here is the token's missing permission.
+    // request and its check runs were just read, so a 403 or 404 here that is not GitHub's rate limit is
+    // the token's missing permission; a rate limit stops as GH_FAILED.
     const runs = request(`actions/runs?head_sha=${pr.head.sha}&per_page=100`, runsRefusedError);
     const status = request(`commits/${pr.head.sha}/status`);
     const all = (read, key) => Array.isArray(read?.[key]) && read.total_count === read[key].length;
