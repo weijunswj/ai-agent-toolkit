@@ -231,7 +231,7 @@ function respondSteady(event, input, options) {
     }
     exportHostSession(input, options.environment || process.env, gate);
     let fresh = null;
-    gate.startSession(input, { ...options, host: 'claude-code', continuation: continuationOf(options), onRefresh: read => { fresh = read; } });
+    gate.startSession(input, { ...options, host: 'claude-code', continuation: continuationOf(options), shellUnproven: shellUnprovenOf(options), onRefresh: read => { fresh = read; } });
     let text;
     if (cloud) {
       // The start folder's repository, or each repository cloned directly under it (a Projects
@@ -278,6 +278,17 @@ function continuationOf(options) {
   if (options.continuation !== undefined) return options.continuation;
   if (options.cloud === true) return null;
   try { return require('./toolkit-claude-desktop-chat.cjs').continuation(options.environment || process.env, { localAppData: options.localAppData }); } catch { return null; }
+}
+
+// The session start's `shellUnproven` input: the desktop app's record shows this chat was rewound, so
+// its shell never got the host-session variable and a start or resume here may be an agent's run
+// (toolkit-claude-desktop-chat.cjs movedChat). Local sessions only; a reader that cannot load gives
+// no fact, so the start keeps the rules it had before.
+function shellUnprovenOf(options) {
+  if (options.shellUnproven !== undefined) return options.shellUnproven;
+  if (options.cloud === true) return null;
+  const environment = options.environment || process.env;
+  return () => require('./toolkit-claude-desktop-chat.cjs').movedChat(environment, { localAppData: options.localAppData });
 }
 
 // The session-start catch-up's one line (toolkit-repo-catchup.cjs), from this start's fresh read of

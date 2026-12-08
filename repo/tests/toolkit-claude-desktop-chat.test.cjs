@@ -83,6 +83,62 @@ test('the Rewind proof reader follows the S2 invariant model, row by row', t => 
   }
 });
 
+// Whether the app's record shows the chat this environment names was moved by a Rewind, whatever
+// session asks (#1807 S2 round 2): a start or resume there may be an agent's run from the chat's
+// shell, which never got the host-session variable. [name, environment, files, expected]
+const MOVED_ROWS = [
+  ['a Rewind edge, the asking session the chat\'s current one', ENV, [[record()]], true],
+  ['a Rewind edge, the record now run by another session', ENV, [[record({ cliSessionId: A })]], true],
+  ['a chain of Rewinds', ENV, [[record({ rewindEdges: [edge(P, S1), edge(S1, S)] })]], true],
+  ['a launcher marker or the variable is the gate\'s own rule, not this reader\'s', { ...ENV, TOOLKIT_GATE_ROLE: 'G1', TOOLKIT_HOST_SESSION: P }, [[record()]], true],
+  ['no Rewind edge (a chat never rewound)', ENV, [[record({ rewindEdges: undefined })]], false],
+  ['an empty rewindEdges list', ENV, [[record({ rewindEdges: [] })]], false],
+  ['no desktop chat id', {}, [[record()]], false],
+  ['a chat id not in the app form', { CLAUDE_CODE_HOST_SESSION_ID: CHAT.toUpperCase() }, [[record()]], false],
+  ['no record for the chat (a new chat before the app writes one)', ENV, [], false],
+  ['a record whose sessionId is another chat\'s', ENV, [[record({ sessionId: OTHER_CHAT })]], false],
+  ['the chat\'s record in two accounts', ENV, [[record()], [record(), { account: 'claude_second' }]], false],
+  ['a record over 4 MB', ENV, [[JSON.stringify({ ...record(), padding: 'x'.repeat(desktop.MAX_RECORD_BYTES) })]], false],
+  ['a record that is not JSON', ENV, [['{"sessionId":']], false],
+  ['rewindEdges not a list', ENV, [[record({ rewindEdges: { parent: P, child: S } })]], false],
+  ['an edge with no child', ENV, [[record({ rewindEdges: [{ parent: P }, edge(P, S)] })]], false],
+  ['two parents for one session', ENV, [[record({ rewindEdges: [edge(P, S), edge(A, S)] })]], false],
+  ['a cycle', ENV, [[record({ rewindEdges: [edge(P, S), edge(S, P)] })]], false],
+  ['a longer cycle away from the current session', ENV, [[record({ rewindEdges: [edge(P, S), edge(A, B), edge(B, C), edge(C, A)] })]], false],
+];
+
+test('the moved-chat reader says true only when the app\'s record shows a Rewind of this chat', t => {
+  for (const [name, environment, files, expected] of MOVED_ROWS) {
+    const w = world(t);
+    for (const [content, options] of files) w.write(content, options);
+    assert.equal(desktop.movedChat(environment, w.deps), expected, name);
+  }
+  const w = world(t);
+  fs.mkdirSync(path.join(w.folder(), `${CHAT}.json`));
+  assert.equal(desktop.movedChat(ENV, w.deps), false, 'a folder named like the record');
+  const failing = { get CLAUDE_CODE_HOST_SESSION_ID() { throw new Error('fixture failure'); } };
+  assert.equal(desktop.movedChat(failing, {}), false, 'a reader failure gives no fact');
+  // Hostile shapes in the record's ids or the chat id never make a record count as moved.
+  const list = hostile.cases(hostile.FAMILIES).filter(shape => typeof shape.text === 'string');
+  for (const build of [text => record({ rewindEdges: [edge(text, S)] }), text => record({ rewindEdges: [edge(P, `${S}${text}`)] }), text => record({ sessionId: `${CHAT}${text}` })]) {
+    hostile.expectDefaultDeny(assert, text => desktop.recordMoved(build(text), CHAT), list);
+  }
+  hostile.expectDefaultDeny(assert, text => desktop.recordMoved(record(), `${CHAT}${text}`), list);
+});
+
+// L1: a rename in one place must reach the reader, or its "absent or naming this session" rule
+// would check a name nobody sets.
+test('the host-session variable name has one home that both readers use', t => {
+  const { HOST_SESSION_VARIABLE } = require('../scripts/toolkit-governed-repo.cjs');
+  const gate = require('../scripts/toolkit-governance-gate.cjs');
+  assert.equal(HOST_SESSION_VARIABLE, gate.HOST_SESSION_VARIABLE, 'the gate\'s kept copy matches the shared name');
+  const source = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'toolkit-claude-desktop-chat.cjs'), 'utf8');
+  assert.doesNotMatch(source, /'TOOLKIT_HOST_SESSION'/, 'the reader keeps no copy of its own');
+  const w = world(t);
+  w.write(record());
+  assert.equal(desktop.rewindAncestors(S, { ...ENV, [HOST_SESSION_VARIABLE]: P }, w.deps), null, 'the shared name is the one the reader checks');
+});
+
 test('a folder or a non-file named like the chat\'s record proves nothing', t => {
   const w = world(t);
   fs.mkdirSync(path.join(w.folder(), `${CHAT}.json`));

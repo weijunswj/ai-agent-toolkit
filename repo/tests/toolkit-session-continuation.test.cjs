@@ -21,7 +21,9 @@ const P = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const S1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const S = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const SHA = '62405ebd4c27859d66036e18f13c856c645d366d';
-const PROVENANCE = ['origin', 'resumed', 'forked', 'resumedFromSessionShell', 'resumeNeedsTypedMerge', 'resumeHostSessionPresent', 'startRecord', 'continued'];
+const N = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const X = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+const PROVENANCE = ['origin', 'resumed', 'forked', 'resumedFromSessionShell', 'resumeNeedsTypedMerge', 'resumeHostSessionPresent', 'movedChatShell', 'startRecord', 'continued'];
 
 // One temporary home per case; `repo` is a shared git folder with a GitHub origin for the merge
 // hold's rows (made once per test: a git start costs most of a case's time on Windows).
@@ -75,19 +77,22 @@ const PARENTS = {
     make: w => w.epochs().start(P, 'fork'),
     carried: { origin: 'unknown', resumed: true, forked: true, continued: true },
   },
+  'started in a moved chat\'s shell': {
+    make: w => w.epochs({ shellUnproven: () => true }).start(P, 'startup'),
+    carried: { origin: 'automation', resumed: true, movedChatShell: true, continued: true },
+  },
   'a Codex reconnect': {
     make: w => { w.epochs({ host: 'codex' }).start(P, 'startup'); w.epochs({ host: 'codex' }).start(P, 'resume'); },
     carried: { origin: 'user-started', resumed: true, resumeNeedsTypedMerge: true, continued: true },
   },
 };
 
-// The ways the continued session S gets its mark: the merge hold's read, or S's own later
-// resume, compaction or clear (the app runs no session start for the Rewind itself).
+// The ways the continued session S gets its mark, both inside the app's own process: the merge
+// hold's read, or S's own compaction (the app runs no session start for the Rewind itself). A resume
+// may be an agent's run from the chat's shell, so it never carries (the moved-chat rows below).
 const ROUTES = {
   read: w => w.epochs({ continuation: proves(P) }).continueFrom(S),
-  resume: w => w.epochs({ continuation: proves(P) }).start(S, 'resume'),
   compact: w => w.epochs({ continuation: proves(P) }).start(S, 'compact'),
-  clear: w => w.epochs({ continuation: proves(P) }).start(S, 'clear'),
 };
 
 test('a continued session carries exactly the earlier session\'s mark, restrictions included, on every route', t => {
@@ -116,8 +121,8 @@ test('without a proof the session keeps the old rules: no mark, or a start recor
   assert.deepEqual(w.provenance(S), { origin: 'unknown', startRecord: 'missing' });
 });
 
-test('a fresh startup or fork of a new id never takes an earlier mark', t => {
-  for (const source of ['startup', 'fork']) {
+test('a startup, fork, resume or clear never takes an earlier mark', t => {
+  for (const source of ['startup', 'fork', 'resume', 'clear']) {
     const w = world(t);
     w.epochs({ environment: { TOOLKIT_GATE_ROLE: 'G1' } }).start(P, 'startup');
     w.epochs({ continuation: proves(P) }).start(S, source);
@@ -129,7 +134,6 @@ test('a chain of continuations carries the nearest earlier mark, skipping sessio
   const cases = [
     ['the middle session never got a mark', () => {}],
     ['the middle session\'s own compaction found no mark', w => w.epochs().start(S1, 'compact')],
-    ['the middle session\'s own resume found no mark', w => w.epochs().start(S1, 'resume')],
   ];
   for (const [name, middle] of cases) {
     const w = world(t);
@@ -143,6 +147,12 @@ test('a chain of continuations carries the nearest earlier mark, skipping sessio
   w.epochs({ environment: { TOOLKIT_GATE_ROLE: 'G1' } }).start(S1, 'startup');
   w.epochs({ continuation: proves(S1, P) }).continueFrom(S);
   assert.equal(w.provenance(S).origin, 'automation', 'the nearest real mark wins, never a looser one further back');
+  // A mark a resume wrote is a real mark (I3): the walk stops there and never skips to a looser one.
+  const resumed = world(t);
+  resumed.epochs().start(P, 'startup');
+  resumed.epochs().start(S1, 'resume');
+  resumed.epochs({ continuation: proves(S1, P) }).continueFrom(S);
+  assert.deepEqual(resumed.provenance(S), { origin: 'unknown', resumed: true, startRecord: 'missing', continued: true });
 });
 
 test('a mark that only says its start record was missing is healed on the next read, once', t => {
@@ -164,6 +174,8 @@ test('a real mark is never replaced: marked, restricted or unreadable sessions s
     'started by a launcher': w => w.epochs({ environment: { TOOLKIT_GATE_ROLE: 'G1' } }).start(S, 'startup'),
     'resumed from a session\'s shell with a lost start record': w => w.epochs({ environment: { TOOLKIT_HOST_SESSION: S } }).start(S, 'resume'),
     'a fork': w => w.epochs().start(S, 'fork'),
+    'resumed with a lost start record (row 7: the record was unreadable at the resume)': w => w.epochs().start(S, 'resume'),
+    'started in a moved chat\'s shell': w => w.epochs({ shellUnproven: () => true }).start(S, 'startup'),
     'an unreadable mark file': w => { fs.mkdirSync(w.folder, { recursive: true }); fs.writeFileSync(w.markFile(S), '{broken'); },
   };
   for (const [name, make] of Object.entries(cases)) {
@@ -207,6 +219,90 @@ test('a launcher marker or another session\'s variable at the moment of carrying
     w.epochs().start(P, 'startup');
     w.epochs({ environment, continuation: proves(P) }).continueFrom(S);
     assert.equal(w.provenance(S).origin, 'automation', JSON.stringify(environment));
+  }
+});
+
+// ---- a chat the host moved: its shell never got the session variable (#1807 S2 round 2) ---------
+
+// The host entry's `shellUnproven` input says the host's own record shows this chat was moved (the
+// Claude desktop app's Rewind), so a start or resume in it may be an agent's run from the chat's
+// shell, which never received the host-session variable. `owner` is the app's own process before
+// the move; `shell` is any start or resume after it, record readable; `blind` is one whose record
+// could not be read. Each row is a row of the revised S2 matrix.
+const owner = w => w.epochs();
+const shell = (w, environment = {}) => w.epochs({ shellUnproven: () => true, continuation: proves(P), environment });
+const blind = w => w.epochs({ continuation: () => ({ refused: 'continuation-record-unreadable' }) });
+const carry = w => { owner(w).start(P, 'startup'); w.epochs({ continuation: proves(P) }).continueFrom(S); };
+const MOVED = [
+  { row: 6, name: 'Rt1: the shell resumes the rewound session before any carry', id: S,
+    make: w => { owner(w).start(P, 'startup'); shell(w).start(S, 'resume'); },
+    mark: { origin: 'automation', resumed: true, movedChatShell: true, startRecord: 'missing' }, reason: 'moved-chat-shell' },
+  { row: 7, name: 'Rt1 with the record unreadable at the resume: never healed later', id: S,
+    make: w => { owner(w).start(P, 'startup'); blind(w).start(S, 'resume'); w.epochs({ continuation: proves(P) }).continueFrom(S); },
+    mark: { origin: 'unknown', resumed: true, startRecord: 'missing' }, reason: 'resumed-start-record-lost' },
+  { row: 8, name: 'Rt2: the shell resumes the rewound session after the owner\'s read carried the mark', id: S,
+    make: w => { carry(w); shell(w).start(S, 'resume'); },
+    mark: { origin: 'automation', resumed: true, movedChatShell: true, continued: true }, reason: 'moved-chat-shell' },
+  { row: 9, name: 'Rt2 with the record unreadable: a resume of a carried mark is restricted anyway', id: S,
+    make: w => { carry(w); blind(w).start(S, 'resume'); },
+    mark: { origin: 'automation', resumed: true, movedChatShell: true, continued: true }, reason: 'moved-chat-shell' },
+  { row: 10, name: 'Rt3: the shell resumes the Rewind parent', id: P,
+    make: w => { owner(w).start(P, 'startup'); shell(w).start(P, 'resume'); },
+    mark: { origin: 'automation', resumed: true, movedChatShell: true }, reason: 'moved-chat-shell' },
+  { row: 11, name: 'Rt3b: the shell resumes another chat\'s session', id: X,
+    make: w => { owner(w).start(X, 'startup'); shell(w).start(X, 'resume'); },
+    mark: { origin: 'automation', resumed: true, movedChatShell: true }, reason: 'moved-chat-shell' },
+  { row: 12, name: 'Rt4: the shell starts a fresh session', id: N,
+    make: w => { owner(w).start(P, 'startup'); shell(w).start(N, 'startup'); },
+    mark: { origin: 'automation', movedChatShell: true }, reason: 'moved-chat-shell' },
+  { row: 15, name: 'Q3 A: the app reopens the rewound chat after a restart (same events as row 8)', id: S,
+    make: w => { carry(w); shell(w).start(S, 'resume'); },
+    mark: { origin: 'automation', resumed: true, movedChatShell: true, continued: true }, reason: 'moved-chat-shell' },
+  { row: 22, name: 'the variable present as well (the shell after the chat\'s own compaction exported it)', id: S,
+    make: w => { carry(w); shell(w, { TOOLKIT_HOST_SESSION: S }).start(S, 'resume'); },
+    mark: { origin: 'automation', resumed: true, movedChatShell: true, resumedFromSessionShell: true, resumeHostSessionPresent: true, continued: true }, reason: 'resume-from-session-shell' },
+];
+
+test('a start or resume in a moved chat is marked as a launch from its shell, for any session id', t => {
+  for (const { row, name, id, make, mark } of MOVED) {
+    const w = world(t);
+    make(w);
+    assert.deepEqual(w.provenance(id), mark, `row ${row}: ${name}`);
+    // Sticky: a later start that no longer sees the record keeps the restriction.
+    if (mark.movedChatShell) {
+      owner(w).start(id, 'startup');
+      owner(w).start(id, 'compact');
+      assert.equal(w.mark(id).movedChatShell, true, `row ${row}: kept on later starts`);
+      assert.equal(w.mark(id).origin, 'automation', `row ${row}: never user-started again`);
+    }
+  }
+});
+
+test('the moved-chat input is read only for a startup or resume, never for a fork, compaction or clear', t => {
+  for (const source of ['fork', 'compact', 'clear']) {
+    const w = world(t);
+    let asked = 0;
+    w.epochs({ shellUnproven: () => { asked += 1; return true; } }).start(S, source);
+    assert.equal(asked, 0, source);
+    assert.equal(w.mark(S).movedChatShell, undefined, source);
+  }
+  const w = world(t);
+  w.epochs({ shellUnproven: () => { throw new Error('fixture failure'); } }).start(N, 'startup');
+  assert.deepEqual(w.provenance(N), { origin: 'user-started' }, 'a failing input proves nothing (base behaviour)');
+});
+
+test('the merge hold refuses a typed line, card tap or standing answer from a moved chat\'s shell', t => {
+  const repo = repository(t);
+  const card = hold.mergeCard('owner/a', 5, SHA);
+  for (const { row, name, id, make, reason } of MOVED) {
+    const w = world(t, repo);
+    make(w);
+    const options = { registryOptions: w.registryOptions, environment: {}, host: 'claude', continuation: proves(P) };
+    const result = hold.recordPromptNote({ cwd: w.repo, prompt: 'merge 5', session_id: id }, options);
+    assert.equal(result.count, 0, `row ${row}: ${name}`);
+    if (reason === 'moved-chat-shell') assert.match(result.note, /a chat the app rewound/, `row ${row}`);
+    assert.equal(hold.cardAsked({ cwd: w.repo, session_id: id, tool_name: 'AskUserQuestion', tool_use_id: 'toolu_card', tool_input: card }, options), false, `row ${row}: no card`);
+    assert.equal(hold.standingAnswer({ session_id: id }, w.repo, options).typedBlock, reason, `row ${row}`);
   }
 });
 

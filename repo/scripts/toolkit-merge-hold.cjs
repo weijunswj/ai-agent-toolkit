@@ -42,6 +42,13 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 // session marks' continuation, so the rewound session takes the earlier session's mark exactly,
 // restrictions and standing task auto-merge included (owner decision of 7 Dec 2026), and one whose
 // earlier session has no readable mark, or whose record cannot be trusted, says which (sessionChecks).
+// The carry happens only inside the app's own process: at this hold's read and at the session's own
+// compaction, never at a resume. The rewound chat's shell never gets the host-session variable, so
+// a session started or resumed with that chat's record showing a Rewind (any session id: an agent's
+// `claude -p`, its resume of the rewound session, the earlier one or another chat's) is marked a
+// launch from that shell and refused (moved-chat-shell), and so is any resume of a carried mark;
+// the app reopening a rewound chat after a restart or update is refused the same way (Toolkit
+// cannot tell it from an agent's resume there): approve in a fresh chat or on GitHub.
 // A session nothing proves, and every Codex or cloud session, keeps no mark. The host is the hook entry point's own (the Claude Code
 // hook passes 'claude', the Codex hook 'codex'), never a payload field. Where a line is read but
 // not recorded, the hook says so in the turn's context with the reason and where to approve
@@ -199,7 +206,10 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 // Not covered for the rewound chat: an agent that deliberately edits the desktop app's session
 // record to add a Rewind edge naming its own session borrows the earlier session's mark (the same
 // class as hand-editing Toolkit's user state); a fork the app records anywhere but that record's
-// Rewind edges, and the terminal's own --fork-session, stay without a mark.
+// Rewind edges, and the terminal's own --fork-session, stay without a mark. A start or resume from
+// the rewound chat's shell while its record cannot be read, or with the chat id removed from the
+// environment, gets the rules a shell without the variable had before (the same class as removing
+// the variable itself).
 //
 // Not covered: a fresh `codex exec` launch from a running Codex shell still keeps standing as it
 // did before, wrapped or nested host launches (bash -lc, timeout, Start-Process and the like),
@@ -1077,6 +1087,7 @@ function sessionChecks(sessionId, environment, registryOptions, now, nativeHost 
     resumed: epochs.resumed(sessionId),
     resumeHostSessionPresent: epochs.resumeHostSessionPresent(sessionId),
     resumedFromSessionShell: epochs.resumedFromSessionShell(sessionId),
+    movedChatShell: epochs.movedChatShell(sessionId),
     resumeNeedsTypedMerge: epochs.resumeNeedsTypedMerge(sessionId) || (epochs.resumed(sessionId) && gate.normaliseHost(nativeHost) !== 'claude-code'),
     userStartedOrigin: epochs.origin(sessionId) === 'user-started',
     startRecordLost: epochs.startRecord(sessionId) !== null,
@@ -1087,7 +1098,7 @@ function sessionChecks(sessionId, environment, registryOptions, now, nativeHost 
 // Why this run of the session cannot take the user's typed line, card tap or (standing) standing
 // answer, as a reason code; null when it can. One rule for all three: the session was marked at
 // start, no launcher marker, no host-session mismatch, not a fork, not resumed from a session's
-// shell, and not a Codex or unknown-host reconnect. A resume must also keep a recorded user-started
+// shell, not started or resumed in a moved chat's shell, and not a Codex or unknown-host reconnect. A resume must also keep a recorded user-started
 // origin, so a Claude Code chat the user started and the app reopened approves again, while a
 // resume of an id another process started does not. A fresh typed or card run needs no recorded
 // origin (the fresh-run rule before origin existed); standing always does. A resume that found no
@@ -1099,6 +1110,7 @@ function sessionBlock(checks, standing = false) {
   if (checks.launcherMarker) return 'launcher-marker';
   if (!checks.hostSessionMatches) return 'host-session-mismatch';
   if (checks.resumedFromSessionShell) return 'resume-from-session-shell';
+  if (checks.movedChatShell) return 'moved-chat-shell';
   if (checks.forked) return 'fork';
   if (checks.resumeNeedsTypedMerge) return 'resume-needs-typed-merge';
   if (checks.resumed && !checks.userStartedOrigin && checks.startRecordLost) return 'resumed-start-record-lost';
@@ -2145,6 +2157,7 @@ function standingReason(reason) {
     'launcher-marker': 'a Toolkit launcher marker is present',
     'host-session-mismatch': 'the host session does not match this session',
     'resume-from-session-shell': `a resume carried the host-session variable from a running session, so standing authority is revoked for this session; approve ${MERGE_ROUTES}; typing in this revoked chat records no approval`,
+    'moved-chat-shell': `this session was started or resumed inside a chat the app rewound, whose commands do not carry Toolkit's session variable, so Toolkit cannot tell it from an agent's own run (a rewound chat the app reopens after a restart or update is one too); approve ${MERGE_ROUTES}; typing in this chat records no approval`,
     'fork': 'this session is a fork',
     'resume-needs-typed-merge': `Codex and unknown-host reconnects need a typed merge because they have no reliable signal to distinguish a user reconnect from an agent resume; approve ${MERGE_ROUTES}; typing in this reconnected chat records no approval`,
     'resumed-start-record-lost': `this resumed session has no recorded user-started origin: ${RECORD_LOST}`,
