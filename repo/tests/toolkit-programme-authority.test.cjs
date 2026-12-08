@@ -814,6 +814,23 @@ test('a G2 return made on a merge train PR is consumed on the task whose PR the 
   });
 });
 
+test('the commit-to-PR reader asks only for a full SHA, keeps only PR numbers and fails loudly on a bad answer', () => {
+  const answers = [];
+  const calls = [];
+  const reader = new state.ProgrammeGraphReader({ repository: 'acme/app', transport: { request: (method, apiPath) => { calls.push(`${method} ${apiPath}`); return answers.shift(); } } });
+  for (const sha of ['b4cde26', `${'a'.repeat(39)}G`, `${'a'.repeat(40)}/../../issues`, 'A'.repeat(40), null]) {
+    assert.throws(() => reader.commitPullRequests(sha), { code: 'GH_FAILED' }, String(sha));
+  }
+  assert.deepEqual(calls, [], 'nothing is asked for a head that is not a full lowercase SHA');
+  answers.push({ status: 200, json: [{ number: 1872 }, { number: 1872 }, { number: '1880' }, { number: -1 }, { number: 1.5 }, null, { number: 1890 }] });
+  assert.deepEqual(reader.commitPullRequests('b'.repeat(40)), [1872, 1890]);
+  assert.deepEqual(calls, [`GET repos/acme/app/commits/${'b'.repeat(40)}/pulls?per_page=100`]);
+  for (const answer of [{ status: 404, json: { message: 'Not Found' } }, { status: 200, json: { number: 1872 } }]) {
+    answers.push(answer);
+    assert.throws(() => reader.commitPullRequests('b'.repeat(40)), { code: 'GH_FAILED' });
+  }
+});
+
 test('the close list shows evidence at an older head as STALE_HEAD', () => {
   const { github, store, reconciler, parentDoc } = setup();
   store.mutate('child', 423, { writer: controller, parentDoc: parentDoc(), create: () => state.newChild({ repository: 'acme/app', outcome: CATALOGUE[0] }), authorise: true,
