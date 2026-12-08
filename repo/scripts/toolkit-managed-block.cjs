@@ -40,6 +40,13 @@ function renderBlock(block) {
   return [beginLine(block), normalizeBody(block.body), endLine(block)].join('\n');
 }
 
+// One BEGIN marker line, without its line ending, as { source, name, format, version, digest }, or
+// null when the line is no BEGIN marker.
+function parseBeginLine(line) {
+  const begin = BEGIN.exec(String(line));
+  return begin ? { source: begin[1], name: begin[2], format: Number(begin[3]), version: begin[4] || null, digest: begin[5] || null } : null;
+}
+
 function eolOf(text) {
   return /\r\n/.test(text) ? '\r\n' : '\n';
 }
@@ -159,4 +166,4 @@ function hasLineOutsideFences(text, line) {
   return false;
 }
 
-module.exports = Object.freeze({ FORMAT, bodyDigest, beginLine, endLine, renderBlock, findBlocks, blockState, sameText, upsertBlock, removeBlock, normalizeBody, hasLineOutsideFences });
+module.exports = Object.freeze({ FORMAT, bodyDigest, beginLine, endLine, parseBeginLine, renderBlock, findBlocks, blockState, sameText, upsertBlock, removeBlock, normalizeBody, hasLineOutsideFences });
