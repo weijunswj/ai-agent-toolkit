@@ -124,6 +124,7 @@ test('M2 row 13 through assign: builds with no PR yet count toward the cap; one 
   const run = fx.assign('G1', 'g1-a1');
   fx.refuses(run, 'OPEN_PR_CAP', 'five PRs and three builds');
   assert.match(run.error.message, /builds with no PR yet on #430, #431, #432/);
+  assert.match(run.error.message, /A counted build that is no longer running is cleared with `programme\.cjs interrupt --issue <n> --reason <why>`\./);
   // #430's build opens its PR: the PR counts and the build no more, so the work is still 8.
   fx.github.addPr(140, { head: sha(140), contexts: GREEN, branch: 'task/430', body: 'Refs #430' });
   const again = fx.assign('G1', 'g1-a2');
@@ -199,6 +200,36 @@ test('M1 rows 12, 13: superseding a live G1 is its successor and starts; a G1 su
   assert.equal(run.error, null, run.error?.message);
   fx.setGate(OTHER, { role: 'G2', state: 'ACTIVE', assignment: { id: 'g2-live', role: 'G2' } });
   fx.refuses(fx.assign('G1', 'g1-other', { issue: OTHER, extra: ['--supersede', '--reason', 'build again'] }), 'LAND_FIRST', 'G1 over a live G2');
+});
+
+test('M1 row 12b: only a G1 still being built (ASSIGNED or ACTIVE) has a successor; a new G1 over a submitted or owner-waiting G1 is held', () => {
+  for (const [gateState, held] of [['ASSIGNED', false], ['ACTIVE', false], ['SUBMITTED', true], ['WAITING_OWNER', true]]) {
+    const fx = fixture();
+    fx.openPrs(OPEN_PR_CAP + 1);
+    fx.ready(300);
+    fx.setGate(TASK, { role: 'G1', state: gateState, assignment: { id: 'g1-old', role: 'G1' } });
+    const before = snapshotOf(fx);
+    const run = fx.assign('G1', 'g1-next', { extra: ['--supersede', '--reason', 'next slice'] });
+    if (!held) { assert.equal(run.error, null, `${gateState}: ${run.error?.message}`); continue; }
+    fx.refuses(run, 'LAND_FIRST', `G1 over a ${gateState} G1`);
+    assert.equal(snapshotOf(fx), before, `${gateState}: nothing written`);
+  }
+});
+
+test('M1 row 24: G1 gates left live on finished tasks (DONE or RETIRED) are no builds, and the hold names them', () => {
+  const fx = fixture();
+  fx.openPrs(OPEN_PR_CAP - 3);
+  fx.setGate(430, { role: 'G1', state: 'ASSIGNED', assignment: { id: 'g1-430-old', role: 'G1' } }, { lifecycle: 'DONE' });
+  fx.setGate(431, { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-431-old', role: 'G1' } }, { lifecycle: 'RETIRED' });
+  fx.setGate(432, { role: 'G1', state: 'SUBMITTED', assignment: { id: 'g1-432-old', role: 'G1' } }, { lifecycle: 'DONE' });
+  assert.equal(fx.assign('G1', 'g1-a1').error, null, 'five open PRs and no running build: assigned');
+  // #424's new build counts; at the cap the hold names the leftover gates it did not count, beside the
+  // step that clears a counted build no longer running.
+  fx.openPrs(2, 106);
+  const run = fx.assign('G1', 'g1-b1', { issue: OTHER });
+  fx.refuses(run, 'OPEN_PR_CAP', 'seven PRs and one build');
+  assert.match(run.error.message, /open task work is 8 of 8 \(PRs #101, #102, #103, #104, #105, #106, #107; builds with no PR yet on #424; not counted: G1 gates left live on finished tasks #430, #431, #432\)/);
+  assert.match(run.error.message, /programme\.cjs interrupt --issue <n>/);
 });
 
 test('M1 rows 14, 15: an open list that cannot be read refuses a G1 build with a retry line, never a G0 or G2', () => {

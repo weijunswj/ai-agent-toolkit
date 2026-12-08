@@ -5,7 +5,7 @@
 // fails, split). It is the one home of that rule: the merge-train finder (`toolkit-merge-train.cjs find`)
 // builds its manifest from it, and attention builds its ready-pull-request findings from it. It is also
 // the home of the open-PR cap and land before launch (INT-TK421-1643: ready PRs land before new builds,
-// and past 8 open task PRs new builds wait): openPrLoad counts the open task work and buildRefusal says
+// and at 8 open task PRs new builds wait): openPrLoad counts the open task work and buildRefusal says
 // why a new G1 build waits, for `programme.cjs assign` and `reopen`. Pure: it reads only what it is
 // given, and it never reads GitHub.
 //
@@ -147,20 +147,24 @@ function openPrLoad({ open = [], builds = [], repository, isBot }) {
 
 // Why a new G1 build may not start now, or null when it may: a ready pull request waits to land
 // (LAND_FIRST: ready PRs land before new builds), or the open task work is at the cap (OPEN_PR_CAP).
-// `load` is openPrLoad's; `ready` the ready pull requests left waiting: { number, head }. The message
-// names the count, what counts and what to land, and says that fix rounds, G0 and G2 still start.
-function buildRefusal({ load, ready = [], cap = OPEN_PR_CAP }) {
+// `load` is openPrLoad's; `ready` the ready pull requests left waiting: { number, head }; `skipped` the
+// tasks whose G1 gate is still live though the task is finished, which count as nothing. The message names
+// the count, what counts, what is left out and what to land, how to clear a counted build that is no
+// longer running, and that fix rounds, G0 and G2 still start.
+function buildRefusal({ load, ready = [], skipped = [], cap = OPEN_PR_CAP }) {
   const over = load.count >= cap;
   if (!ready.length && !over) return null;
   const list = numbers => numbers.map(number => `#${number}`).join(', ');
   const counted = [load.prs.length ? `PRs ${list(load.prs)}` : 'no PRs', ...(load.builds.length ? [`builds with no PR yet on ${list(load.builds)}`] : [])].join('; ');
-  const work = `Open task work is ${load.count} of ${cap} (${counted})`;
+  const left = skipped.length ? `; not counted: G1 gates left live on finished tasks ${list(skipped)}` : '';
+  const work = `Open task work is ${load.count} of ${cap} (${counted}${left})`;
+  const clear = load.builds.length ? ' A counted build that is no longer running is cleared with `programme.cjs interrupt --issue <n> --reason <why>`.' : '';
   const rest = 'A fix round, main merge or CI fix on an open PR starts with --for-pr <n>; G0 and G2 always start. Nothing was written.';
   if (ready.length) {
     const land = ready.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} (\`node repo/scripts/toolkit-merge-train.cjs find --pr ${entry.number}\`)`).join(', ');
     return { code: 'LAND_FIRST', message: `G1 build not assigned: ready PRs land before new builds, and ${list(ready.map(entry => entry.number))} ${ready.length === 1 ? 'waits' : 'wait'} to land: ${land}. ${work}${over ? ', at the cap, so new builds also wait for that to drop' : ''}. ${rest}` };
   }
-  return { code: 'OPEN_PR_CAP', message: `G1 build not assigned: ${work.charAt(0).toLowerCase()}${work.slice(1)}, at the cap, so new builds wait until it drops below ${cap}. Land or close open PRs first (\`node repo/scripts/toolkit-merge-train.cjs find\` names the ready ones). ${rest}` };
+  return { code: 'OPEN_PR_CAP', message: `G1 build not assigned: ${work.charAt(0).toLowerCase()}${work.slice(1)}, at the cap, so new builds wait until it drops below ${cap}. Land or close open PRs first (\`node repo/scripts/toolkit-merge-train.cjs find\` names the ready ones).${clear} ${rest}` };
 }
 
 module.exports = { ROUTES, TRAIN_CAP, OPEN_PR_CAP, AUTOMATION_BRANCHES, buildRefusal, failedBoarding, landingRoute, openPrLoad, stackTip, waitsForOwner };

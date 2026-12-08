@@ -572,9 +572,12 @@ function refuseUnstartedAgentUat(context, parentDoc, role) {
 // refused while a ready pull request waits to land (LAND_FIRST) or while the open task work is at the cap
 // (OPEN_PR_CAP), naming the count and what to land. Nothing is written, and there is no override. Never
 // held: a G0 or G2, a fix round, main merge or CI fix on the task's open pull request (`--for-pr <n>`,
-// checked live by BuildCapReader fixRoundPr), and a successor that supersedes a live G1 on the same task
-// (it replaces a build already counted). A read that fails refuses the build (READ_FAILED); a G0 or G2
-// reads nothing.
+// checked live by BuildCapReader fixRoundPr), and a successor that supersedes a G1 still being built
+// (SUCCESSOR_STATES: ASSIGNED or ACTIVE, a lost builder session) on the same open task, since it replaces a
+// build already counted. A G1 that returned (SUBMITTED) or waits on the owner (WAITING_OWNER) is no build
+// to replace: a new G1 over it is held like any other, or goes as a fix round with --for-pr. A read that
+// fails refuses the build (READ_FAILED); a G0 or G2 reads nothing.
+const SUCCESSOR_STATES = Object.freeze(['ASSIGNED', 'ACTIVE']);
 function refuseNewBuild(context, parentDoc, { issue, role, forPr = null, successor = false }, deps) {
   if (role !== 'G1') {
     if (forPr !== null) throw usage(`--for-pr goes with a G1 fix round; a ${role} always starts without it.`);
@@ -1633,7 +1636,7 @@ const commands = {
     // An assignment already issued (a repeated order) is not a new gate start.
     if (current?.gate?.assignment?.id !== args.assignment) {
       refuseUnstartedAgentUat(context, parentDoc, args.role);
-      const successor = Boolean(args.supersede) && current?.gate?.role === 'G1' && state.LIVE_GATE_STATES.includes(current.gate.state);
+      const successor = Boolean(args.supersede) && current?.gate?.role === 'G1' && SUCCESSOR_STATES.includes(current.gate.state) && !state.isFinished(outcome, current);
       refuseNewBuild(context, parentDoc, { issue: args.issue, role: args.role, forPr: args['for-pr'] ?? null, successor }, deps);
     }
     const files = context.store.listJournals(args.issue);

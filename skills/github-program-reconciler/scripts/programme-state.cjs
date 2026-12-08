@@ -7680,7 +7680,9 @@ class BuildCapReader {
 
   openList() { return this.reader.graphPullRequests('open', () => {}).filter(pr => pr.state === 'OPEN'); }
 
-  // { load, ready }: `children` maps each task number to its document.
+  // { load, ready, skipped }: `children` maps each task number to its document. A build is a live G1 gate
+  // on a task still open (isFinished false: its catalogue class and lifecycle); a G1 gate left live on a
+  // finished task builds nothing and is only named, in `skipped`, ascending.
   read({ parent, children }) {
     const { openPrLoad } = require('./landing-route.cjs');
     const open = this.openList();
@@ -7689,9 +7691,13 @@ class BuildCapReader {
     const ready = (due.ready || []).filter(entry => !held.has(`${entry.number}:${entry.head}`)).map(entry => ({ number: entry.number, head: entry.head }));
     const claims = referencedIssues(open, { repository: this.binding.repository });
     const listed = new Set(open.map(pr => pr.number));
-    const builds = [...children].filter(([, doc]) => doc?.gate?.role === 'G1' && LIVE_GATE_STATES.includes(doc.gate.state))
+    const outcomes = new Map((parent?.outcomes || []).map(outcome => [outcome.issue, outcome]));
+    const live = [...children].filter(([, doc]) => doc?.gate?.role === 'G1' && LIVE_GATE_STATES.includes(doc.gate.state));
+    const finished = ([issue, doc]) => isFinished(outcomes.get(issue) || {}, doc);
+    const builds = live.filter(entry => !finished(entry))
       .map(([issue, doc]) => ({ issue, prs: [...(claims.get(issue) || []), ...(listed.has(doc.pr?.number) ? [doc.pr.number] : [])] }));
-    return { load: openPrLoad({ open, builds, repository: this.binding.repository, isBot: author => BOT_ACCOUNT.test(author) }), ready };
+    const skipped = live.filter(finished).map(([issue]) => issue).sort((a, b) => a - b);
+    return { load: openPrLoad({ open, builds, repository: this.binding.repository, isBot: author => BOT_ACCOUNT.test(author) }), ready, skipped };
   }
 
   // A fix round works on an open pull request of this repository (its head here, not a fork's) that the
