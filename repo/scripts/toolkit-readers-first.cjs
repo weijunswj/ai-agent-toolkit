@@ -33,6 +33,7 @@ const RELEASE = /^## (\d+\.\d+\.\d+)(?:\s.*)?$/;
 // What older copies read, checked here from text so a base commit is judged without running it.
 const STATE_REL_PATH = 'skills/github-program-reconciler/scripts/programme-state.cjs';
 const ARCHIVE_REL_PATH = 'skills/github-program-reconciler/scripts/programme-page-archive.cjs';
+const FREEZE_REL_PATH = 'skills/github-program-reconciler/scripts/programme-freeze.cjs';
 const SCHEMA_DIR_REL_PATH = 'repo/contracts/programme-state';
 const SCHEMA_SUFFIX = '.schema.json';
 // The stored value lists the programme state reader checks documents against, by file: each is every
@@ -48,6 +49,7 @@ const STORED_VALUE_LISTS = Object.freeze({
     'HEAD_BOUND_CODES', 'ISSUELESS_CODES',
   ]),
   [ARCHIVE_REL_PATH]: Object.freeze(['NOTE_REASONS', 'GROUPS', 'LEGACY_GROUPS']),
+  [FREEZE_REL_PATH]: Object.freeze(['HELD_REASONS']),
 });
 // Two of those lists work the other way round: a value in them makes a check require more of a
 // document (HEAD_BOUND_UAT an at_head, DECIDED_REVIEW a verdict). Adding one asks less of older

@@ -248,13 +248,13 @@ test('red-first S6-1: FREEZE_HELD stores its reasons as fixed kinds with the ope
   assert.equal(fx.frozen(30), false);
   const held = fx.held();
   assert.ok(held && ['new', 'acknowledged'].includes(held.state), 'FREEZE_HELD is open');
-  assert.deepEqual(held.diagnostics, { reasons: ['open_prs', 'live_gate'], prs: [7] });
+  assert.deepEqual(held.diagnostics, { reasons: ['open_prs', 'live_gate', 'under_parent'], prs: [7] });
   assert.deepEqual(state.validateParent(fx.store.read('parent', 421).doc), []);
   const text = state.findingText(held);
-  assert.match(text, /^FREEZE_HELD #30: held because open PR #7 still names or tracks it; a gate is still live on it; clear that and the next pass freezes it$/);
+  assert.match(text, /^FREEZE_HELD #30: held because open PR #7 still names or tracks it; a gate is still live on it; it is still a sub-issue of its parent, which it leaves before it freezes \(open work under it waits first\); clear that and the next pass freezes it$/);
   const listed = fx.attention();
   assert.deepEqual(listed.diagnostics, held.diagnostics);
-  assert.match(listed.next_action, /held because open PR #7 still names or tracks it; a gate is still live on it; clear that and the next pass freezes it/);
+  assert.match(listed.next_action, /held because open PR #7 still names or tracks it; a gate is still live on it; it is still a sub-issue/);
 });
 
 test('S6-2: while the binding\'s min_toolkit is below the release that reads them, no reasons are stored and the document reads as before', () => {
@@ -291,7 +291,7 @@ test('red-first S6-4: when the reasons change between passes the open finding\'s
   fx.later(25);
   for (let n = 0; n < 4; n += 1) fx.pass();
   const before = fx.held();
-  assert.deepEqual(before?.diagnostics?.reasons, ['open_prs', 'live_gate']);
+  assert.deepEqual(before?.diagnostics?.reasons, ['open_prs', 'live_gate', 'under_parent']);
   const { doc, sha } = fx.store.read('child', 30);
   fx.store.write('child', 30, { ...doc, gate: { ...doc.gate, state: 'RETIRED' } }, { sha, previous: doc });
   fx.later(1);
@@ -299,7 +299,7 @@ test('red-first S6-4: when the reasons change between passes the open finding\'s
   const after = fx.held();
   assert.equal(after.id, before.id);
   assert.ok(['new', 'acknowledged'].includes(after.state));
-  assert.deepEqual(after.diagnostics, { reasons: ['open_prs'], prs: [7] });
+  assert.deepEqual(after.diagnostics, { reasons: ['open_prs', 'under_parent'], prs: [7] }, 'the closed gate leaves the reasons; the open PR still holds the unlink');
 });
 
 test('F: a pass that cannot read the parent tree unlinks nothing, so the last task stays until the parent completes', () => {

@@ -169,6 +169,13 @@ test('red-first S6-5: FREEZE_HELD diagnostics are fixed reason kinds and PR numb
     assert.notDeepEqual(state.validateParent(held(diagnostics)), [], `the validator refuses ${name}`);
     assert.equal(validateParent(held(diagnostics)), false, `the schema refuses ${name}`);
   }
+  // One list of reasons: the schema states the module's.
+  const freeze = require('../../skills/github-program-reconciler/scripts/programme-freeze.cjs');
+  const stated = schema('parent-state-v1.schema.json').$defs.freezeHeldDiagnostics.properties;
+  assert.deepEqual(stated.reasons.items.enum, [...freeze.HELD_REASONS]);
+  assert.equal(stated.prs.maxItems, freeze.HELD_PRS_LIMIT);
+  // Every stored reason reads as words.
+  for (const kind of freeze.HELD_REASONS) assert.match(freeze.heldText({ reasons: [kind], prs: [7] }), /^held because \S.*; clear that and the next pass freezes it$/, kind);
 });
 
 test('the content digest ignores the revision, timestamps and pending effects', () => {
