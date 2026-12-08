@@ -169,8 +169,9 @@ function buildersOf(value) {
   return out;
 }
 
-// The tasks that wait only on tasks closing or pull requests merging, { issue, on: [{ kind, number }] }
+// The tasks that wait only on tasks closing or pull requests merging, { issue, on: [{ kind, number, own? }] }
 // with `kind` 'task' or 'pr', one per task, when the list and every entry are well formed, else null.
+// `own: true` marks a wait on the task's own pull request (#1467): that task never left its lane.
 const WAIT_KINDS = Object.freeze(['task', 'pr']);
 function waitsOf(value) {
   if (!Array.isArray(value) || value.length > WAIT_LIMIT) return null;
@@ -181,7 +182,8 @@ function waitsOf(value) {
     const on = [];
     for (const wait of entry.on) {
       if (!wait || !WAIT_KINDS.includes(wait.kind) || !positive(wait.number) || on.some(other => other.kind === wait.kind && other.number === wait.number)) return null;
-      on.push({ kind: wait.kind, number: wait.number });
+      if (wait.own !== undefined && (wait.own !== true || wait.kind !== 'pr')) return null;
+      on.push({ kind: wait.kind, number: wait.number, ...(wait.own ? { own: true } : {}) });
     }
     out.push({ issue: entry.issue, on });
   }
@@ -490,39 +492,50 @@ const gateSessionHash = session => sha(String(session));
 const gateFiles = folder => fs.readdirSync(folder).filter(name => /^[0-9a-f]{32}\.json$/.test(name));
 const gateFolder = (repository, deps) => { const file = cacheFile(repository, deps); return file ? file.replace(/\.json$/, '.gates') : null; };
 
+// A record's host (#1467): the host the task's gate session entry names, or null while no launch is
+// recorded (assign and reopen keep the assignment so). A record an older Toolkit wrote has none.
+const GATE_HOST = /^[a-z][a-z0-9-]{0,39}$/;
+
 // A whole, well-formed record, or null.
 function gateRecordOf(text) {
   let value;
   try { value = JSON.parse(text); } catch { return null; }
   if (!value || value.schema !== GATE_SCHEMA || !Number.isInteger(value.issue) || value.issue < 1 || !ASSIGNMENT.test(String(value.assignment)) || typeof value.closed !== 'boolean' || !ISO(value.at)
-    || !Array.isArray(value.sessions) || value.sessions.length > GATE_SESSIONS_KEPT || value.sessions.some(hash => !/^[0-9a-f]{32}$/.test(String(hash)))) return null;
-  return { issue: value.issue, assignment: value.assignment, sessions: value.sessions, closed: value.closed, at: value.at };
+    || !Array.isArray(value.sessions) || value.sessions.length > GATE_SESSIONS_KEPT || value.sessions.some(hash => !/^[0-9a-f]{32}$/.test(String(hash)))
+    || (Object.hasOwn(value, 'host') && value.host !== null && !GATE_HOST.test(String(value.host)))) return null;
+  return { issue: value.issue, assignment: value.assignment, ...(Object.hasOwn(value, 'host') ? { host: value.host } : {}), sessions: value.sessions, closed: value.closed, at: value.at };
 }
 
-// Keeps one accepted gate-session result: the assignment's host session (null when the host gave none)
-// and whether its close is recorded. Two commands at once write different files unless they name one
-// assignment. Never throws: a record that cannot be kept only means the check may list it.
-function writeGateSession(repository, { issue, assignment, session = null, closed = false }, deps = {}) {
+// Keeps one accepted gate-session result: the assignment's host (null while no launch is recorded; left
+// out by a caller that does not know it), its host session (null when the host gave none) and whether its
+// close is recorded. A record with no host written again unchanged (a repeated assignment) keeps its first
+// time, so the owed check counts an assignment with no launch from when it was given. Two commands at once
+// write different files unless they name one assignment. Never throws: a record that cannot be kept only
+// means the check may list it.
+function writeGateSession(repository, { issue, assignment, host, session = null, closed = false }, deps = {}) {
   const folder = gateFolder(repository, deps);
-  if (!folder || !Number.isInteger(issue) || issue < 1 || !ASSIGNMENT.test(String(assignment))) return false;
+  if (!folder || !Number.isInteger(issue) || issue < 1 || !ASSIGNMENT.test(String(assignment)) || (host !== undefined && host !== null && !GATE_HOST.test(String(host)))) return false;
   const file = path.join(folder, `${sha(`${issue}:${assignment}`)}.json`);
-  const at = (deps.now || (() => new Date().toISOString()))();
+  const now = (deps.now || (() => new Date().toISOString()))();
   try {
     let before = null;
     try { before = gateRecordOf(fs.readFileSync(file, 'utf8')); } catch { /* the first record */ }
     const own = session ? gateSessionHash(session) : null;
     const sessions = [...(before ? before.sessions : []).filter(hash => hash !== own), ...(own ? [own] : [])].slice(-GATE_SESSIONS_KEPT);
-    writeAtomically(file, { schema: GATE_SCHEMA, issue, assignment, sessions, closed: closed === true, at });
+    const unchanged = host === null && before?.host === null && !before.sessions.length && !sessions.length && before.closed === (closed === true);
+    const at = unchanged ? before.at : now;
+    writeAtomically(file, { schema: GATE_SCHEMA, issue, assignment, ...(host !== undefined ? { host } : {}), sessions, closed: closed === true, at });
     for (const name of gateFiles(folder)) {
       const other = path.join(folder, name);
-      try { if (Date.parse(gateRecordOf(fs.readFileSync(other, 'utf8')).at) < Date.parse(at) - GATE_KEEP_MS) fs.rmSync(other); } catch { /* not a whole record, or the next write tries again */ }
+      try { if (Date.parse(gateRecordOf(fs.readFileSync(other, 'utf8')).at) < Date.parse(now) - GATE_KEEP_MS) fs.rmSync(other); } catch { /* not a whole record, or the next write tries again */ }
     }
     return true;
   } catch { return false; }
 }
 
-// The gate sessions recorded from this computer ({ issue, assignment, sessions, closed, at }; the last hash
-// in `sessions` is the current session), [] when none was, or null when the folder cannot be read. A
+// The gate sessions recorded from this computer ({ issue, assignment, host?, sessions, closed, at }; the last
+// hash in `sessions` is the current session; `host` is null for an assignment with no launch recorded and
+// absent from a record an older Toolkit wrote), [] when none was, or null when the folder cannot be read. A
 // file that is not a whole record is left out.
 function readGateSessions(repository, deps = {}) {
   const folder = gateFolder(repository, deps);

@@ -325,6 +325,62 @@ test('marked notes move byte for byte: saved copy first, verified comment, one c
   assert.equal(copies(f).length, 1);
 });
 
+test('A6: on a page the governance bot archives, a local pass leaves marked notes on the page; the next cloud pass moves them', () => {
+  const BOT = 'toolkit-bot[bot]';
+  const f = pageFixture(state, { count: 4, groups: ['RETIRED', 'QUEUED'], hand: HEAD + TAIL });
+  f.github.login = BOT;
+  assert.deepEqual(f.make({ cloud: true }).run({ apply: true }).holds, []);
+  assert.deepEqual(f.parent().page_archive.map(entry => entry.login), [BOT]);
+  f.github.issues.get(12).body = f.page().replace(TAIL, AREA + TAIL);
+  const posts = f.posts().length, edits = f.edits().length;
+  f.github.login = 'owner';
+  assert.deepEqual(f.make().run({ apply: true }).holds, []);
+  assert.equal(f.posts().length, posts, 'no note comment from a local pass');
+  assert.equal(f.edits().length, edits);
+  assert.equal(copies(f).length, 0, 'no page copy saved for a move that does not happen');
+  assert.ok(f.page().includes(AREA), 'the notes stay on the page');
+  assert.deepEqual(noteEntries(f), []);
+  assert.deepEqual(unsafe(f), []);
+  f.github.login = BOT;
+  assert.deepEqual(f.make({ cloud: true }).run({ apply: true }).holds, []);
+  assert.equal(f.page().includes('Keep every byte.'), false);
+  assert.deepEqual(noteEntries(f).map(entry => [entry.login, entry.state]), [[BOT, 'moved']]);
+  assert.equal(copies(f).length, 1);
+});
+
+test('A12: a local pass on a bot page leaves the sweep\'s pending archive parts as they are, even when the owner then changes the notes', () => {
+  const BOT = 'toolkit-bot[bot]';
+  const f = pageFixture(state, { count: 4, groups: ['RETIRED', 'QUEUED'], hand: HAND });
+  // The sweep's note post lands but its reply is lost, so the pass stops before the cut.
+  let lost = false;
+  f.github.intercept((call, github) => {
+    if (!lost && call.method === 'POST' && /issues\/12\/comments$/.test(call.path) && JSON.stringify(call.body).includes('Keep every byte.')) {
+      lost = true; github.route(call.method, call.path, call.body);
+      throw Object.assign(new Error('Lost reply'), { code: 'PASS_LOCK_LOST' });
+    }
+    return null;
+  });
+  f.github.login = BOT;
+  assert.throws(() => f.make({ cloud: true }).run({ apply: true }), { code: 'PASS_LOCK_LOST' });
+  f.github.hooks = [];
+  const issue = f.github.issues.get(12);
+  issue.body = issue.body.replace('Keep every byte.', 'Keep every byte. Owner addition.');
+  issue.updated_at = f.github.tick();
+  const posts = f.posts().length;
+  f.github.login = 'owner';
+  assert.deepEqual(f.make().run({ apply: true }).holds, []);
+  assert.equal(f.posts().length, posts);
+  // The lost reply is settled by read-back, but setting the part aside, and marking any part moved,
+  // is left to the sweep, the page's one archive writer.
+  assert.deepEqual(f.parent().page_archive.map(entry => [entry.kind, entry.login, entry.state]), [['graph', BOT, 'pending'], ['note', BOT, 'pending']]);
+  assert.ok(f.page().includes('Keep every byte. Owner addition.'));
+  f.github.login = BOT;
+  assert.deepEqual(f.make({ cloud: true }).run({ apply: true }).holds, []);
+  assert.deepEqual(f.parent().page_archive.map(entry => [entry.kind, entry.state]), [['graph', 'moved'], ['note', 'withdrawn'], ['note', 'moved']]);
+  assert.equal(f.page().includes('Owner addition.'), false);
+  assert.deepEqual(state.validateParent(f.parent()), []);
+});
+
 test('dry runs and single-issue passes post nothing, save nothing and cut nothing', () => {
   for (const options of [{ apply: false }, { apply: true, issue: 100 }]) {
     const f = pageFixture(state, { count: 3, groups: ACTIVE, hand: HAND });
