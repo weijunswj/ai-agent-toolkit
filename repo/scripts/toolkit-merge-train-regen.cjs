@@ -22,7 +22,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { findBlocks, parseBeginLine } = require('./toolkit-managed-block.cjs');
+const { findBlocks } = require('./toolkit-managed-block.cjs');
 
 const REBUILDABLE = Object.freeze({
   'README.md': Object.freeze({ kind: 'marker', blocks: Object.freeze(['SOURCE-OF-TRUTH-CONTRACT']), command: Object.freeze(['repo/scripts/sync-repo-doc-contract.cjs', '--write']) }),
@@ -37,6 +37,15 @@ const MARK = Object.freeze({ ours: `${'<'.repeat(MARKER_SIZE)} train`, base: `${
 const HASH = /^[0-9a-f]{16}$/;
 
 const rebuildable = file => Object.prototype.hasOwnProperty.call(REBUILDABLE, file);
+
+// One line read as a Toolkit BEGIN marker by the shared parser (toolkit-managed-block.cjs), closed with
+// its own END line: { source, name, format, version, digest }, or null when it is no BEGIN marker.
+function parseBeginLine(line) {
+  const named = /^<!-- AI-AGENT-TOOLKIT:(\S+):BEGIN (\S+) /.exec(line);
+  if (!named) return null;
+  const { blocks, errors } = findBlocks(`${line}\n<!-- AI-AGENT-TOOLKIT:${named[1]}:END ${named[2]} -->`);
+  return errors.length || blocks.length !== 1 ? null : blocks[0];
+}
 
 // The marker kind's resolution of `merged` (git merge-file --diff3 output with MARK lines) for a file
 // whose generator rewrites `blocks`: { text } with each hunk taking the train's lines, or { reason }.
