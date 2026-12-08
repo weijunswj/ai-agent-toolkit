@@ -734,16 +734,21 @@ function describeOutcome(slug, root, result, outcome) {
 }
 
 // The S7 lines that wait only on default-branch protection: once Toolkit's ruleset protects the branch,
-// the next read offers allow auto-merge as a fix, so a yes that adds that ruleset fixes them too.
-const PROTECTION_WAITS = Object.freeze(['the repository does not allow auto-merge', 'the default branch is not protected the way auto-merge needs (see the default-branch protection findings)']);
+// the next read offers allow auto-merge as a fix, so a yes that adds that ruleset fixes them too. The
+// protection line points nowhere: the reader of it is not always shown the protection findings (owner
+// decision INT-TK421-1574).
+const PROTECTION_WAITS = Object.freeze(['the repository does not allow auto-merge', 'the default branch is not protected the way auto-merge needs']);
 
 // The drift in a dependencySecurity verdict that applySecurity does not fix and that only a person can
 // change on GitHub: a Dependabot auto-merge setting problem, and secret scanning or CodeQL it does not
-// turn on here. A file in the repository is never here (repositoryFileFindings).
+// turn on here. A file in the repository is never here (repositoryFileFindings), nor is allow auto-merge:
+// Toolkit turns that on itself once default-branch protection reads back (`fixes.allow_auto_merge`), so
+// it waits on that protection, never on the owner by hand (owner decision INT-TK421-1574, SQAG, 5
+// December 2026).
 function byHandNotes(result) {
   const checks = (result && result.checks) || {};
   const notes = [];
-  if (checks.S7 && checks.S7.status === 'drift') notes.push(...checks.S7.details.filter(detail => !detail.includes(WORKFLOW_REL)));
+  if (checks.S7 && checks.S7.status === 'drift') notes.push(...checks.S7.details.filter(detail => !detail.includes(WORKFLOW_REL) && detail !== PROTECTION_WAITS[0]));
   for (const id of ['S4', 'S5']) if (checks[id] && checks[id].status === 'drift' && !(result.fixes && (id === 'S4' ? result.fixes.secret_scanning : result.fixes.code_scanning))) notes.push(...checks[id].details);
   return notes;
 }
