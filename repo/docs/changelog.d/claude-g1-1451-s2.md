@@ -1,6 +1,6 @@
 ### Added
 
-- **Python unittest runner piece:** `repo/scripts/test-split/pieces/unittest.cjs` finds the `test*.py` files in the folders a repository names and runs each in its own Python process through `unittest-runner.py`, which reports each file's test, pass, fail and skip counts, its time and its skipped tests by name to the test-split engine. A file that does not import is reported as missing and fails the run; a file with no tests fails the CI check. It refuses folder names that are not plain repo-relative paths and refuses to move the test clock. Toolkit's own test legs do not use it yet.
+- **Python unittest runner piece:** `repo/scripts/test-split/pieces/unittest.cjs` finds the `test*.py` files in the folders a repository names and runs each as `python -m unittest -v <module>` through `unittest-runner.cjs`, and reads each file's test, pass, fail and skip counts and its skipped tests from unittest's own summary, refusing any summary it cannot read exactly. Toolkit ships no Python file for it. A file that does not import is reported as missing and fails the run; a file with no tests fails the CI check. It refuses folder names that are not plain repo-relative paths and refuses to move the test clock. Toolkit's own test legs do not use it yet.
 
 ### Changed
 

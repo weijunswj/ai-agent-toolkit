@@ -2,10 +2,10 @@
 
 // The Python unittest runner piece of the test-split engine (repo/scripts/test-split/engine.cjs).
 // A repository names the folders that hold its unittest files; the piece's units are the test*.py
-// files directly in those folders (unittest's default pattern), and unittest-runner.py runs each
-// unit in its own Python process, with the unit's folder first on the import path, and writes one
-// result record per unit. These are stateless: the engine's TestRun owns the run folder and the
-// child process.
+// files directly in those folders (unittest's default pattern). unittest-runner.cjs runs each unit as
+// `python -m unittest -v <module>` in the unit's folder, as `python -m unittest discover -s <folder>`
+// imports it, and reads its counts from unittest's own summary. These are stateless: the engine's
+// TestRun owns the run folder and the child process.
 //
 // unittestPiece({ dirs, python }) gives the piece. dirs: repo-relative folders, forward slashes, no
 // `.` or `..` parts; anything else is refused. python: the Python command, by default $PYTHON, else
@@ -15,7 +15,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { readResults } = require('./node-test.cjs');
 
-const RUNNER = path.join(__dirname, 'unittest-runner.py');
+const RUNNER = path.join(__dirname, 'unittest-runner.cjs');
 // unittest's default discovery pattern.
 const NAMED_LIKE_A_TEST = /^test.*\.py$/;
 // A file Python can import by its name.
@@ -41,6 +41,60 @@ function dirsErrors(dirs) {
 
 function defaultPython(env = process.env, platform = process.platform) {
   return env.PYTHON || (platform === 'win32' ? 'python' : 'python3');
+}
+
+// unittest's closing lines: `Ran <n> test(s) in <s>s`, then the status line, nothing after them.
+const RAN_LINE = /^Ran (0|[1-9][0-9]*) tests? in [0-9]+\.[0-9]{3}s$/;
+const STATUS_LINE = /^(OK|FAILED|NO TESTS RAN)(?: \(([a-z =,0-9]+)\))?$/;
+const STATUS_PART = /^([a-z ]+)=(0|[1-9][0-9]*)$/;
+// What each count in the status line adds to: a failed test, a skipped test or a passed one.
+const STATUS_COUNTS = Object.freeze({ failures: 'failed', errors: 'failed', 'unexpected successes': 'failed', skipped: 'skipped', 'expected failures': 'passed' });
+// A verbose result header, `name (module.Class.name)` at the start of a line (subtests are indented).
+const RESULT_HEAD = /^([A-Za-z_][A-Za-z0-9_]*) \(([A-Za-z_][A-Za-z0-9_.]*)\)/;
+// A skip result, on the header line or, for a test with a docstring, on the line after it.
+const SKIPPED = / \.\.\. skipped (['"]).*\1$/;
+// The loader's stand-in test for a module that did not import.
+const NOT_IMPORTED = /\(unittest\.loader\._FailedTest[.)]/;
+
+// One unit's results from what `python -m unittest -v` wrote to stderr: { tests, passed, failed,
+// skipped, skippedTests: [{ name, kind, suite }] }, or null when the text does not end with
+// unittest's summary exactly as unittest writes it, or the module did not import. Default-deny: a
+// changed line, an unknown or repeated count, or anything after the status line refuses. Only CRLF
+// line ends are read as LF (Python writes them on Windows). A test that fails in several subtests
+// counts once per failing subtest, as unittest's own summary does.
+function readUnittestOutput(text) {
+  if (typeof text !== 'string') return null;
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  while (lines.length && lines[lines.length - 1] === '') lines.pop();
+  if (lines.length < 3 || lines[lines.length - 2] !== '') return null;
+  const status = STATUS_LINE.exec(lines[lines.length - 1]);
+  const ran = RAN_LINE.exec(lines[lines.length - 3]);
+  if (!status || !ran || lines.some((line) => NOT_IMPORTED.test(line))) return null;
+  const tests = Number(ran[1]);
+  const counts = { failed: 0, skipped: 0, passed: 0 };
+  const seen = new Set();
+  for (const part of status[2] === undefined ? [] : status[2].split(', ')) {
+    const match = STATUS_PART.exec(part);
+    if (!match || !Object.hasOwn(STATUS_COUNTS, match[1]) || seen.has(match[1])) return null;
+    seen.add(match[1]);
+    counts[STATUS_COUNTS[match[1]]] += Number(match[2]);
+  }
+  if (status[1] === 'OK' && counts.failed > 0) return null;
+  if (status[1] === 'FAILED' && counts.failed === 0) return null;
+  if (status[1] === 'NO TESTS RAN' && (tests !== 0 || status[2] !== undefined)) return null;
+  const skippedTests = [];
+  let current = null;
+  for (const line of lines.slice(0, -3)) {
+    const head = RESULT_HEAD.exec(line);
+    if (head) current = { name: head[1], id: head[2] };
+    if (current && SKIPPED.test(line)) {
+      const parts = current.id.split('.');
+      const suite = parts[parts.length - 1] === current.name ? parts[parts.length - 2] : parts[parts.length - 1];
+      skippedTests.push({ name: current.name, kind: 'skip', suite: suite ? [suite] : [] });
+      current = null;
+    }
+  }
+  return { tests, passed: Math.max(0, tests - counts.failed - counts.skipped), failed: counts.failed, skipped: counts.skipped, skippedTests };
 }
 
 function unittestPiece({ dirs, python = defaultPython() } = {}) {
@@ -76,7 +130,7 @@ function unittestPiece({ dirs, python = defaultPython() } = {}) {
       return problems.sort();
     },
     command({ files, concurrency, resultsFile }) {
-      return { command: python, args: [RUNNER, '--results', resultsFile, '--jobs', String(concurrency), ...files] };
+      return { command: process.execPath, args: [RUNNER, '--results', resultsFile, '--jobs', String(concurrency), '--python', python, ...files] };
     },
     // Moving the clock is a node --test feature (test-clock-offset.cjs); a Python run refuses it.
     clockEnv() {
@@ -89,4 +143,4 @@ function unittestPiece({ dirs, python = defaultPython() } = {}) {
   });
 }
 
-module.exports = Object.freeze({ RUNNER, defaultPython, dirsErrors, unittestPiece });
+module.exports = Object.freeze({ RUNNER, defaultPython, dirsErrors, readUnittestOutput, unittestPiece });

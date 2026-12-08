@@ -2,7 +2,7 @@
 
 // The Python unittest runner piece (repo/scripts/test-split/pieces/unittest.cjs) end to end: it
 // finds test*.py units in the folders it is given, the engine's TestRun runs them with real Python
-// through unittest-runner.py, and the summary and the CI check read back counts, times and skips.
+// through unittest-runner.cjs, and the summary and the CI check read back counts, times and skips.
 // Each test builds its own small repository of unittest files in a temp folder.
 
 const test = require('node:test');
@@ -11,7 +11,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const engine = require('../scripts/test-split/engine.cjs');
-const { RUNNER, defaultPython, dirsErrors, unittestPiece } = require('../scripts/test-split/pieces/unittest.cjs');
+const { RUNNER, defaultPython, dirsErrors, readUnittestOutput, unittestPiece } = require('../scripts/test-split/pieces/unittest.cjs');
+const hostile = require('./support/hostile-inputs.cjs');
 
 const DIR = 'pkg/tests';
 const unitPath = (name) => `${DIR}/${name}`;
@@ -131,11 +132,88 @@ test('the unittest piece picks its Python command and runner script', () => {
   assert.equal(defaultPython({}, 'linux'), 'python3');
   const piece = unittestPiece({ dirs: [DIR], python: 'py-cmd' });
   assert.deepEqual(piece.command({ files: [PASS, SKIP], concurrency: 2, resultsFile: 'r.jsonl' }), {
-    command: 'py-cmd',
-    args: [RUNNER, '--results', 'r.jsonl', '--jobs', '2', PASS, SKIP],
+    command: process.execPath,
+    args: [RUNNER, '--results', 'r.jsonl', '--jobs', '2', '--python', 'py-cmd', PASS, SKIP],
   });
   assert.deepEqual(piece.summaryFields(), { python: 'py-cmd' });
+  const runner = require('../scripts/test-split/pieces/unittest-runner.cjs');
+  assert.deepEqual(runner.parseArgs(['--results', 'r.jsonl', '--jobs', '2', '--python', 'py-cmd', PASS]), { units: [PASS], results: 'r.jsonl', jobs: 2, python: 'py-cmd' });
+  for (const argv of [[], ['--results', 'r', '--jobs', '2', '--python', 'p'], ['--results', 'r', '--jobs', '0', '--python', 'p', PASS], ['--results', 'r', '--python', 'p', PASS], ['--results', 'r', '--jobs', '2', PASS], ['--results', 'r', '--jobs', '2', '--python', 'p', '--other', PASS], ['--results']]) {
+    assert.throws(() => runner.parseArgs(argv), /Usage: node unittest-runner\.cjs/, JSON.stringify(argv));
+  }
   assert.throws(() => piece.clockEnv({}, 400), /cannot move the test clock/);
+});
+
+// What `python -m unittest -v test_skip` writes to stderr (Python 3.14, traceback trimmed): a skip
+// with a docstring, a plain skip, a test that printed to stderr, two failing subtests and an
+// expected failure.
+const MIXED = [
+  'test_doc (test_skip.SkipTests.test_doc)',
+  "Has a docstring. ... skipped 'doc skip'",
+  "test_later (test_skip.SkipTests.test_later) ... skipped 'needs a real network'",
+  'test_runs (test_skip.SkipTests.test_runs) ... noise ok',
+  'test_sub (test_skip.SkipTests.test_sub) ... ',
+  '  test_sub (test_skip.SkipTests.test_sub) (i=0) ... FAIL',
+  '  test_sub (test_skip.SkipTests.test_sub) (i=1) ... FAIL',
+  'test_xf (test_skip.SkipTests.test_xf) ... expected failure',
+  '',
+  '======================================================================',
+  'FAIL: test_sub (test_skip.SkipTests.test_sub) (i=0)',
+  '----------------------------------------------------------------------',
+  'AssertionError: 0 != 5',
+  '',
+  '----------------------------------------------------------------------',
+  'Ran 5 tests in 0.005s',
+  '',
+  'FAILED (failures=2, skipped=2, expected failures=1)',
+  '',
+].join('\n');
+const closing = (ran, status) => ['test_a (test_x.T.test_a) ... ok', '', '-'.repeat(70), ran, '', status, ''].join('\n');
+const PASSED = closing('Ran 1 test in 0.001s', 'OK');
+
+test('the unittest reader takes counts and skipped tests from unittest\'s own summary', () => {
+  const mixed = { tests: 5, passed: 1, failed: 2, skipped: 2, skippedTests: [{ name: 'test_doc', kind: 'skip', suite: ['SkipTests'] }, { name: 'test_later', kind: 'skip', suite: ['SkipTests'] }] };
+  assert.deepEqual(readUnittestOutput(MIXED), mixed);
+  assert.deepEqual(readUnittestOutput(MIXED.split('\n').join('\r\n')), mixed, 'Windows line ends');
+  assert.deepEqual(readUnittestOutput(PASSED), { tests: 1, passed: 1, failed: 0, skipped: 0, skippedTests: [] });
+  // Python before 3.11 names the class, not the test, in the parentheses.
+  assert.deepEqual(readUnittestOutput(['test_later (test_skip.SkipTests) ... skipped \'later\'', '', 'Ran 1 test in 0.000s', '', 'OK (skipped=1)'].join('\n')).skippedTests, [{ name: 'test_later', kind: 'skip', suite: ['SkipTests'] }]);
+  assert.equal(readUnittestOutput(closing('Ran 0 tests in 0.000s', 'NO TESTS RAN')).tests, 0, 'Python 3.12 and later');
+  assert.equal(readUnittestOutput(closing('Ran 0 tests in 0.000s', 'OK')).tests, 0, 'Python before 3.12');
+  assert.equal(readUnittestOutput(closing('Ran 1 test in 0.002s', 'FAILED (errors=1)').replace('test_a (test_x.T.test_a) ... ok', 'test_broken (unittest.loader._FailedTest.test_broken) ... ERROR')), null, 'a module that did not import has no result');
+});
+
+test('the unittest reader refuses any summary it does not read exactly', () => {
+  const NBSP = String.fromCodePoint(0xa0);
+  const ZWSP = String.fromCodePoint(0x200b);
+  const FULLWIDTH_TWO = String.fromCodePoint(0xff12);
+  const refused = [
+    ['output after the status line', `${PASSED}ResourceWarning: unclosed file\n`],
+    ['no blank line before the status', PASSED.replace('s\n\nOK', 's\nOK')],
+    ['a line between Ran and the status', PASSED.replace('s\n\nOK', 's\nprinted at exit\nOK')],
+    ['no Ran line', PASSED.replace('Ran 1 test in 0.001s', 'Ran tests')],
+    ['an unknown count', closing('Ran 1 test in 0.001s', 'OK (todo=1)')],
+    ['a count given twice', closing('Ran 2 tests in 0.001s', 'FAILED (failures=1, failures=1)')],
+    ['OK with failures', closing('Ran 1 test in 0.001s', 'OK (failures=1)')],
+    ['FAILED with no failures', closing('Ran 1 test in 0.001s', 'FAILED')],
+    ['NO TESTS RAN after tests ran', closing('Ran 2 tests in 0.001s', 'NO TESTS RAN')],
+    ['a count with a leading zero', closing('Ran 1 test in 0.001s', 'OK (skipped=01)')],
+    ['a test count with a leading zero', closing('Ran 02 tests in 0.001s', 'OK')],
+    ['a negative test count', closing('Ran -1 tests in 0.001s', 'OK')],
+    ['a time without milliseconds', closing('Ran 1 test in 1s', 'OK')],
+    ['a lower-case status', closing('Ran 1 test in 0.001s', 'ok')],
+    ['a space after the status', closing('Ran 1 test in 0.001s', 'OK ')],
+    ['a space before Ran', closing(' Ran 1 test in 0.001s', 'OK')],
+    ['a no-break space in the Ran line', closing(`Ran${NBSP}1 test in 0.001s`, 'OK')],
+    ['a zero-width space in the status', closing('Ran 1 test in 0.001s', `O${ZWSP}K`)],
+    ['a full-width digit', closing(`Ran ${FULLWIDTH_TWO} tests in 0.001s`, 'OK')],
+    ['empty output', ''],
+  ].map(([id, text]) => ({ id, text }));
+  // CRLF is how Python ends lines on Windows; a byte-order mark or tabs before the verbose lines
+  // leave the closing lines, which carry the counts, as unittest wrote them.
+  const list = [...hostile.variants(PASSED), ...refused];
+  hostile.expectDefaultDeny(assert, (text) => readUnittestOutput(text) !== null, list, { allow: ['crlf', 'bom', 'tabs'] });
+  assert.equal(readUnittestOutput(null), null);
 });
 
 test('a unittest run reads back each unit\'s counts, time and skipped tests', (t) => {
