@@ -10,7 +10,8 @@ const path = require('node:path');
 const test = require('node:test');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
-const read = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+// Windows CI checks files out with CRLF line endings; sections are found on LF text.
+const read = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8').replace(/\r\n/g, '\n');
 const exists = (rel) => fs.existsSync(path.join(repoRoot, rel));
 
 const LOCK = 'repo/source-watch/provenance/truthstone-practices/SOURCE-LOCK.json';
