@@ -267,6 +267,8 @@ test('A8: a local pass whose waiting rows would fill the page holds only its bod
   const result = localPass(f);
   assert.deepEqual(result.holds.map(hold => [hold.code, hold.target]), [['ARCHIVE_WAITS', '#12']]);
   assert.match(result.holds[0].detail, /archive moves wait for the next sweep run/);
+  // No sweep may ever come (the App or its workflow removed), so the detail names where to look.
+  assert.match(result.holds[0].detail, /if no sweep has run for an hour, check the last run of the Toolkit Programme Sweep workflow/);
   assert.doesNotMatch(result.holds[0].detail, /shorten/);
   assert.equal(f.page(), page);
   assert.equal(f.posts().length, posts);
@@ -275,6 +277,51 @@ test('A8: a local pass whose waiting rows would fill the page holds only its bod
   assert.deepEqual(cloudPass(f).holds, []);
   assert.notEqual(f.page(), page);
   assert.match(f.page(), /Renamed/);
+});
+
+const nearLimit = f => (f.parent().attention || []).filter(entry => entry.code === 'BODY_NEAR_LIMIT').map(entry => entry.state);
+
+test('A10: a local pass on a bot page keeps the sweep\'s BODY_NEAR_LIMIT open while a full pass would still be near the limit', () => {
+  const f = pageFixture(state, { count: 30, groups: SIZE_GROUPS, hand: '# Programme\n\n' + 'Notes. '.repeat(7900) });
+  assert.deepEqual(cloudPass(f).holds, []);
+  assert.ok(f.parent().page_archive.every(entry => entry.login === BOT));
+  assert.deepEqual(nearLimit(f), ['new'], 'the sweep raises it');
+  const length = f.page().length;
+  assert.ok(length >= 55000 && length < 60000, `the page sits between the safe and the hard limit (${length})`);
+  assert.deepEqual(localPass(f).holds, []);
+  assert.equal(f.page().length, length);
+  assert.deepEqual(nearLimit(f), ['new'], 'a local pass drawing the same near-limit page leaves the finding open');
+  assert.deepEqual(cloudPass(f).holds, []);
+  assert.deepEqual(nearLimit(f), ['new']);
+});
+
+test('A10: rows waiting for the sweep that take the local page past the safe limit raise no BODY_NEAR_LIMIT when a full pass fits', () => {
+  const f = pageFixture(state, { count: 84, groups: SIZE_GROUPS, hand: '# Programme\n\n' + 'Notes. '.repeat(5700) });
+  assert.deepEqual(cloudPass(f).holds, []);
+  assert.ok(f.page().length < 55000);
+  // Eight archived rows change, so they wait on the page for the sweep to archive them again.
+  f.store.mutate('parent', 12, { writer: f.writer, change: doc => { for (const outcome of doc.outcomes.slice(0, 8)) outcome.name = `Renamed ${outcome.issue} ${'y'.repeat(150)}`; return doc; } });
+  assert.deepEqual(localPass(f).holds, []);
+  assert.ok(f.page().length >= 55000 && f.page().length < 60000, `the waiting rows take the page past the safe limit (${f.page().length})`);
+  assert.deepEqual(nearLimit(f), [], 'the sweep restores the headroom, so there is nothing for the controller to reduce');
+  assert.deepEqual(cloudPass(f).holds, []);
+  assert.ok(f.page().length < 55000);
+  assert.deepEqual(nearLimit(f), []);
+});
+
+test('A11: once the only bot archive comment is deleted, the registry still keeps the next local pass from posting', () => {
+  const f = botPage();
+  const [entry] = f.parent().page_archive;
+  f.github.comments.delete(entry.comment_id);
+  assert.deepEqual(archiveComments(f), [], 'no bot comment is left on the page');
+  const posts = f.posts().length, edits = f.edits().length;
+  localPass(f);
+  assert.equal(f.posts().length, posts, 'the local pass posts no copy under the owner');
+  assert.equal(f.edits().length, edits);
+  assert.deepEqual(f.parent().page_archive.map(part => [part.key, part.comment_id, part.login]), [['graph-retired-1', null, null]], 'the missing part is detached');
+  assert.deepEqual(cloudPass(f).holds, []);
+  assert.equal(f.posts().length, posts + 1, 'the sweep reposts the part once');
+  assert.deepEqual(archiveComments(f).map(comment => comment.login), [BOT]);
 });
 
 test('a marked Archive area is inert on issue-scoped redraws, and ambiguous Markdown never moves on any redraw', () => {
