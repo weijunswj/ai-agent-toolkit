@@ -1057,6 +1057,11 @@ function foldList(current, { source, seen = [], complete, now, hold = [], finish
       if (diagnosticsChanged) {
         existing.diagnostics = clone(diagnostics);
         changed = true;
+      } else if (code === 'FREEZE_HELD' && !diagnostics && existing.diagnostics !== undefined) {
+        // Held reasons are written only while every copy reads them: a pass that reports the finding
+        // without them (min_toolkit back below the gate) takes the stored ones away.
+        delete existing.diagnostics;
+        changed = true;
       }
       return;
     }
