@@ -346,6 +346,19 @@ test('body lists every member with one Bump line, the strictest UAT line and eve
   assert.deepEqual(mergeTrainMembers(text), [1, 2], 'the body is recognised as a merge train carrying its members');
 });
 
+// The closure guard, the sweep, the finder and the programme's train review all read members with the
+// shared reader; a PR listed only under "### Ejected" never boarded and is never read as a member.
+test('the shared train reader reads only the member table, never the "### Ejected" rows the body writes', t => {
+  const f = fixture(t);
+  const text = train.body(train.checkManifest({ members: [f.member(1, '1'.repeat(40)), f.member(2, '2'.repeat(40))],
+    ejected: [{ pr: 3, head: '3'.repeat(40), reason: 'conflicts with the train' }, { pr: 4, head: '4'.repeat(40), reason: 'already on the train base' }] }));
+  assert.match(text, /^### Ejected$[\s\S]*^\| #3 \| `3{40}` \|[\s\S]*^\| #4 \| `4{40}` \|/m, 'the body lists both under its Ejected table');
+  const { mergeTrainRows, mergeTrainMembers } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
+  assert.deepEqual(mergeTrainRows(text), [{ pr: 1, head: '1'.repeat(40) }, { pr: 2, head: '2'.repeat(40) }]);
+  assert.deepEqual(mergeTrainMembers(text), [1, 2]);
+  assert.deepEqual(mergeTrainMembers(text.replace(/^### Ejected$/m, '### Ejected  ')), [1, 2], 'trailing spaces on the heading change nothing');
+});
+
 test('body keeps each member\'s Pack changes lines readable by the hook pack check', t => {
   const f = fixture(t);
   const manifest = train.checkManifest({ members: [
