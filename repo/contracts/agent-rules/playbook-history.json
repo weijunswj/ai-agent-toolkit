@@ -23,7 +23,8 @@
       "cab5be4eec6ebfd1",
       "cff7f17868feec1b",
       "f7c90dc9718d29da",
-      "17019445868ecdbc"
+      "21b3850940d49aec",
+      "4d896731fb1d77ea"
     ],
     "baseline-workflow.md": [
       "0431e8d289df2646"
@@ -114,6 +115,9 @@
     ],
     "n8n-workflows.md": [
       "7b0c4c2f70d00a22"
+    ],
+    "oop-design.md": [
+      "55e93b8054c3bbde"
     ],
     "privacy-safe-checks.md": [
       "04a754ce693103a4",

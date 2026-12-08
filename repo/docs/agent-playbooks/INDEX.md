@@ -55,6 +55,12 @@ Triggers: a feature that touches authority, approvals, custody, state machines o
 
 Read: `skills/toolkit-playbooks/invariant-models.md`.
 
+## Match: OOP Design
+
+Triggers: every code change: writing or changing code, or planning, validating or reviewing a code change.
+
+Read: `skills/toolkit-playbooks/oop-design.md`.
+
 ## Match: Owner Terminal Steps
 
 Triggers: writing or changing a step the owner runs in their own terminal (a prompt, a confirmation or its printed lines).
