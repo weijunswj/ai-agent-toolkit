@@ -82,6 +82,58 @@ test('a known-bad row over 30 days old fails the run unless it names its trackin
   assert.match(pack.rowErrors({ ...tracked, issue: 'soon' }).join('\n'), /issue is the number/);
 });
 
+test('a known-bad row that names an issue fails once that issue is closed, gone or unreadable; each issue is read once', () => {
+  const tracked = (id, issue) => row({ id, status: 'known-bad', lane: 'Some lane', added: '2026-10-30', issue });
+  const rows = [tracked('K1', 7), tracked('K2', 7), tracked('K3', 8), tracked('K4', 9), tracked('K5', 10), tracked('K6', 11),
+    row({ id: 'K7', status: 'known-bad', lane: 'Some lane', added: '2026-10-30' }), row({ id: 'K8' })];
+  const reads = [];
+  const answers = { 7: { state: 'open' }, 8: { state: 'closed' }, 9: { state: 'open', pullRequest: true }, 11: { state: 'open' } };
+  const readIssue = number => {
+    reads.push(number);
+    if (number === 10) throw new Error('GitHub answered 404');
+    return answers[number];
+  };
+  assert.deepEqual(pack.closedIssueRows(rows, readIssue), [
+    'row K3 names issue 8, which is closed: fix the row, or name the open issue that tracks it now',
+    'row K4 names 9, which is a pull request, not an issue: name the issue that tracks the row',
+    'row K5 names issue 10, which could not be read (GitHub answered 404)',
+  ]);
+  assert.deepEqual(reads, [7, 8, 9, 10, 11], 'one read per issue; rows without an issue and passing rows read nothing');
+  assert.deepEqual(pack.closedIssueRows([tracked('K1', 7)], () => ({ state: 'unknown' })), ['row K1 names issue 7, which could not be read (state unknown)']);
+});
+
+test('check-issues reads the corpus\'s named issues for a repository and fails on a closed one', async () => {
+  let text = '';
+  const out = { write(chunk) { text += chunk; } };
+  const named = [...new Set(pack.loadCorpus().rows.filter(entry => entry.status === 'known-bad' && entry.issue !== undefined).map(entry => entry.issue))];
+  const asked = [];
+  assert.equal(await pack.main(['check-issues', '--repo', 'example-owner/example-repo'], out, { readIssue: (number, repository) => { asked.push([number, repository]); return { state: 'open' }; } }), 0, text);
+  assert.deepEqual(asked, named.map(number => [number, 'example-owner/example-repo']));
+  assert.match(text, /every known-bad row that names an issue names an open one|no known-bad row names an issue/);
+  if (named.length) {
+    text = '';
+    assert.equal(await pack.main(['check-issues', '--repo', 'example-owner/example-repo'], out, { readIssue: () => ({ state: 'closed' }) }), 1);
+    assert.match(text, /which is closed/);
+  }
+  text = '';
+  assert.equal(await pack.main(['check-issues', '--repo', 'not a repository'], out, { readIssue: () => ({ state: 'open' }) }), 2);
+  assert.match(text, /--repo is owner\/name/);
+});
+
+test('a stall-module row gives each hook the timeout its host gives it, so a hook that times its own check can answer', async () => {
+  assert.equal(pack.hookTimeoutMs({ timeout: 60 }), 60000);
+  assert.equal(pack.hookTimeoutMs({}), 60000, 'a hook that names no timeout gets the hosts\' 60 seconds');
+  // The real stall row through the runner, with a process starter that records each hook's timeout
+  // and answers at once: a stall cap put back anywhere in the runner shows as a shorter timeout here.
+  const timeouts = [];
+  const start = ({ args, timeout }) => { timeouts.push([args.join(' '), timeout]); return Promise.resolve({ status: 0, stdout: '', stderr: '' }); };
+  const out = { write() {} };
+  await pack.main(['run', '--rows', 'U4.push-check-stalls.push'], out, { start });
+  const attribution = timeouts.filter(([command]) => /toolkit-(?:claude-attribution|codex-helper)-hook\.(?:cjs|ps1)/.test(command));
+  assert.equal(attribution.length, 2, `one attribution hook call per host: ${JSON.stringify(timeouts)}`);
+  for (const [command, timeout] of attribution) assert.equal(timeout, 60000, command);
+});
+
 test('the runner applies the known-bad age check with the clock it is given, after the options', async () => {
   const late = { now: Date.parse('2026-10-30T00:00:00Z') + 400 * 86400000 };
   const known = pack.loadCorpus().rows.filter(entry => entry.status === 'known-bad' && entry.issue === undefined && entry.added <= '2026-11-14');
