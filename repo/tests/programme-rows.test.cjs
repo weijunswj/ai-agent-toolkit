@@ -55,8 +55,9 @@ test('red-first: a merged PR that names the task with no rows line raises ROWS_U
   assert.equal(state.FINDING_CODES.ROWS_UNTICKED.queue, true, 'a work-queue finding, raised at once');
 });
 
-test('a rows line, Rows: none, or a PR merged before the line was asked for raises nothing', () => {
-  for (const prs of [[{ number: 22, body: 'Rows: 2\nRefs #2' }], [{ number: 22, body: 'Rows: none\nCloses #2' }],
+// A whole claim on a row the page still shows unticked raises it too (#1808 S2: programme-row-findings.test.cjs).
+test('a rows line whose rows are ticked or only part done, Rows: none, or a PR merged before the line was asked for raises nothing', () => {
+  for (const prs of [[{ number: 22, body: 'Rows: 1\nRefs #2' }], [{ number: 22, body: 'Rows: none\nCloses #2' }],
     [{ number: 22, body: 'Refs #2', mergedAt: '2026-11-29T00:00:00Z' }], [{ number: 22, body: 'Rows #2: 1 (part)\nRows #9: none\nRefs #2, #9' }]]) {
     const f = fixture(prs);
     f.pass();
@@ -74,6 +75,10 @@ test('a record comment that names the PR and says which rows it settled resolves
   assert.match(report.findings.find(entry => entry.code === 'ROWS_UNTICKED').detail, /^merged PR #23 names/, 'only the unsettled PR is left');
   f.github.addComment(2, { body: 'TEST-51 GATE-RECORD: PR #23 finished row two\n\nRows: 2\n', createdAt: new Date(epoch + 3 * HOUR).toISOString() });
   f.time(epoch + 4 * HOUR);
+  // The record stands in for PR #23's rows line, so row two, which it settled whole, is still to tick.
+  assert.equal(f.pass().findings.find(entry => entry.code === 'ROWS_UNTICKED').detail, 'merged PR #23 settled row 2 still unticked on the page');
+  f.github.issues.get(2).body = PAGE.replace('- [ ] Row two', '- [x] Row two');
+  f.time(epoch + 5 * HOUR);
   f.pass();
   assert.deepEqual(f.open(), []);
 });

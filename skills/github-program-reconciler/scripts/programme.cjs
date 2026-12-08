@@ -446,7 +446,7 @@ function openContext(args, deps = {}) {
   store.verify();
   // The session comes from --session only; an inherited environment never makes a session a writer.
   const writer = args.session ? { session: args.session, prefix: args.prefix || binding.writer_prefix } : null;
-  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, login: cloud ? environment.SWEEP_LOGIN : null, settingsHome: settingsHomeOf(repoRoot, cloud, deps) };
+  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, cloud, login: cloud ? environment.SWEEP_LOGIN : null, settingsHome: settingsHomeOf(repoRoot, cloud, deps) };
 }
 
 // Where this computer keeps the controller settings for the repository (toolkit-controller-settings.cjs
@@ -832,6 +832,7 @@ function stepReaders(context, deps) {
 // start stops the controller's turn end at once, and recording STARTED clears it at once.
 function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
   if (deps.rehearsal || (deps.originUrl && !deps.attentionDir) || !result?.doc) return;
+  cacheGateEnds(context, issue, result.doc, deps);
   const cached = attentionCache.readCache(context.repository, deps);
   const docs = new Map([[issue, result.doc]]);
   if (cached?.agent_uats) attentionCache.patchAgentUats(context.repository, issue, state.agentUatsOwed(parentDoc, docs), deps);
@@ -843,11 +844,27 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
   attentionCache.patchOwnerSteps(context.repository, issue, steps, deps);
 }
 
-// The gate session entry an accepted gate-session left, kept for the turn-end owed check as above.
+// The gate session entry an accepted gate-session, assign or reopen left, kept for the turn-end owed check
+// as above, with its host: null until the launch is recorded, so the check sees an assignment never
+// launched (#1467).
 function cacheGateSession(context, args, doc, deps = {}) {
   if (deps.rehearsal || (deps.originUrl && !deps.attentionDir)) return;
   const entry = (doc?.private?.gate_sessions || []).find(item => item.assignment === args.assignment);
-  if (entry) attentionCache.writeGateSession(context.repository, { issue: args.issue, assignment: entry.assignment, session: entry.session, closed: Boolean(entry.closed_at) }, deps);
+  if (entry) attentionCache.writeGateSession(context.repository, { issue: args.issue, assignment: entry.assignment, host: entry.host, session: entry.session, closed: Boolean(entry.closed_at) }, deps);
+}
+
+// After an accepted controller write on one task: each assignment of that task this computer keeps with no
+// launch recorded that is no longer the task's live gate (interrupted, a successor assigned over it,
+// accepted or reopened) is closed here, so the owed check stops listing it as having no launch (#1467). A
+// launched record is left as it is: its close is gate-session --closed. Never throws.
+function cacheGateEnds(context, issue, doc, deps = {}) {
+  const records = attentionCache.readGateSessions(context.repository, deps);
+  const gate = doc?.gate || {};
+  const live = state.LIVE_GATE_STATES.includes(gate.state) ? gate.assignment?.id : null;
+  for (const record of records || []) {
+    if (record.issue !== Number(issue) || record.host !== null || record.sessions.length || record.closed || record.assignment === live) continue;
+    attentionCache.writeGateSession(context.repository, { issue: record.issue, assignment: record.assignment, host: null, closed: true }, deps);
+  }
 }
 
 const TERMINAL = ['DONE', 'RETIRED'];
@@ -1161,6 +1178,8 @@ function makeReconciler(context) {
     binding: context.binding, writer: context.writer, toolkitVersion: context.version,
     refreshFacts: context.writer?.by_hash === true, now: context.now,
     pass: context.pass, readCache: context.readCache || null, pageWriter: context.pageWriter || 'refresh',
+    // Only the cloud sweep writes a bot-archived programme page's archive comments (archiveReadOnly).
+    cloud: context.cloud === true,
   });
 }
 
@@ -1586,6 +1605,7 @@ const commands = {
         return next && markJournalsSeen(next, files);
       },
     });
+    cacheGateSession(context, args, result.doc, deps);
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
     return { ...writeResult('child', args.issue, result, writer), ...gateDropsResult(sessionsDropped), attention, ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },
@@ -1604,6 +1624,7 @@ const commands = {
       sessionsDropped = gateSessionDrops(doc, next);
       return markJournalsSeen(next, files);
     } });
+    if (args.assignment) cacheGateSession(context, args, result.doc, deps);
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
     return { ...writeResult('child', args.issue, result, writer), ...gateDropsResult(sessionsDropped), ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },

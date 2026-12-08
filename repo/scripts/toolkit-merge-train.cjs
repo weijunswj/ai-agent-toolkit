@@ -1282,30 +1282,34 @@ function livePr(repository, number, liveFile) {
 
 // The check contexts at `sha` (required-checks.cjs): --live's "checks", "workflow_runs" and "statuses"
 // for that SHA (its "main_checks", "main_workflow_runs" and "main_statuses" for main's head, `sha`
-// null), else GitHub's (REST). Null when they cannot be read.
+// null), else GitHub's (REST). { contexts }, with contexts null when they cannot be read and `refused`
+// set when GitHub refused the workflow runs (the sign-in lacks the Actions (read) permission).
 function commitChecks(manifest, sha, options, main = false) {
   try {
-    if (options.live) return finder.liveChecks(JSON.parse(fs.readFileSync(options.live, 'utf8')), main ? null : sha);
-    return manifest.repository ? finder.readCommitChecks(manifest.repository, sha) : null;
-  } catch { return null; }
+    if (options.live) return { contexts: finder.liveChecks(JSON.parse(fs.readFileSync(options.live, 'utf8')), main ? null : sha) };
+    return { contexts: manifest.repository ? finder.readCommitChecks(manifest.repository, sha) : null };
+  } catch (error) { return { contexts: null, refused: error.code === requiredChecks.RUNS_REFUSED_CODE }; }
 }
+
+// Why the checks at `sha` could not be read, for a refusal line.
+const unreadChecks = read => (read.refused ? requiredChecks.RUNS_REFUSED.replace(/\.$/, '') : 'read them again');
 
 const requiredChecksOf = (cwd, options) => governance.mergedBinding(cwd, options.registryOptions || {})?.required_checks || [];
 
-// Whether main's CI is still running at `main`: 'running', 'done' or 'unread'. The required checks are
-// the merged binding's (every check when it lists none); --live's "main_committed_at" stands in for the
-// commit's own time.
+// Whether main's CI is still running at `main`: { state: 'running', 'done' or 'unread', why } (why: what
+// to do when unread). The required checks are the merged binding's (every check when it lists none);
+// --live's "main_committed_at" stands in for the commit's own time.
 function mainCiState(cwd, manifest, main, options) {
   let committedAt;
   if (options.live) committedAt = JSON.parse(fs.readFileSync(options.live, 'utf8')).main_committed_at || null;
   else {
     const time = git(cwd, ['show', '-s', '--format=%cI', main], { allowFail: true });
-    if (time.status !== 0 || !Number.isFinite(Date.parse(time.stdout))) return 'unread';
+    if (time.status !== 0 || !Number.isFinite(Date.parse(time.stdout))) return { state: 'unread', why: 'read them again' };
     committedAt = time.stdout;
   }
-  const checks = commitChecks(manifest, main, options, true);
-  if (!checks) return 'unread';
-  return finder.mainRunning(checks, requiredChecksOf(cwd, options), { committedAt }) ? 'running' : 'done';
+  const read = commitChecks(manifest, main, options, true);
+  if (!read.contexts) return { state: 'unread', why: unreadChecks(read) };
+  return { state: finder.mainRunning(read.contexts, requiredChecksOf(cwd, options), { committedAt }) ? 'running' : 'done' };
 }
 
 // Why the train pull request's own required checks at `head` do not allow the merge, or null: every
@@ -1314,9 +1318,9 @@ function mainCiState(cwd, manifest, main, options) {
 function trainChecksProblem(cwd, manifest, head, options) {
   const required = requiredChecksOf(cwd, options);
   if (!required.length) return 'the merged binding lists no required check, so nothing shows the train passes CI: set the required checks (refresh governance), then land';
-  const contexts = commitChecks(manifest, head, options);
-  if (!contexts) return `the train pull request's checks at ${head.slice(0, 12)} could not be read: read them again, then land`;
-  const read = requiredChecks.evaluate({ head, rollupOid: head, contexts, required });
+  const checks = commitChecks(manifest, head, options);
+  if (!checks.contexts) return `the train pull request's checks at ${head.slice(0, 12)} could not be read: ${unreadChecks(checks)}, then land`;
+  const read = requiredChecks.evaluate({ head, rollupOid: head, contexts: checks.contexts, required });
   if (read.state === 'GREEN') return null;
   const parts = [['failed', read.failing], ['still running', read.pending], ['with no GitHub Actions run', read.missing], ['unreadable', read.unknown]]
     .filter(([, names]) => names.length).map(([word, names]) => `${names.join(', ')} ${word}`);
@@ -1351,9 +1355,9 @@ function land(cwd, manifest, options) {
   const problems = [...checked.problems];
   if (manifest.stacked) problems.push('the train is stacked (built with --onto) and has no bump: catch it up on main first');
   const mainCi = mainCiState(cwd, manifest, checked.main, options);
-  if (mainCi !== 'done') problems.push(mainCi === 'running'
+  if (mainCi.state !== 'done') problems.push(mainCi.state === 'running'
     ? `main's required checks are still running at ${checked.main.slice(0, 12)}: the train takes joiners until they finish (find, then join), then lands`
-    : `main's checks at ${checked.main.slice(0, 12)} could not be read: read them again, then land`);
+    : `main's checks at ${checked.main.slice(0, 12)} could not be read: ${mainCi.why}, then land`);
   if (!isAncestor(cwd, checked.main, checked.head)) problems.push('main moved since the train was built: rebuild it on main and rerun CI');
   const train = livePr(manifest.repository, options.pr, options.live);
   if (train.state !== 'OPEN') problems.push(`the train pull request #${options.pr} is ${train.state}`);
