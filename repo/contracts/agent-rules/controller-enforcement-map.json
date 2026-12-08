@@ -1064,8 +1064,8 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "G2 starts after the working result",
-      "rule_sha": "3ded490217ee",
-      "covers": "Lows as rows: the review hook refuses a verdict with a Low that has no then=row|fix|text mark or a Medium that has one, and the landing reads (review-cap.cjs, read by the train finder, the landing sweep and the turn-end owed check) hold a pull request until its then=row Lows are task rows, its then=text rows are ticked and its then=fix Lows and Mediums are fixed. Coverage, adversarial depth, rating findings and choosing each Low's mark stay the reviewers' judgement.",
+      "rule_sha": "f4337d74e1b8",
+      "covers": "Lows as rows: the review hook refuses a verdict with a Low that has no then=row|fix|text mark or a Medium that has one, and the landing reads (review-cap.cjs, read by the train finder, the landing sweep and the turn-end owed check) hold a pull request until every round's then=row Lows are task rows and its then=text rows are ticked, also after a fix round, and until round 1's then=fix Lows and Mediums are fixed. Coverage, adversarial depth, rating findings and choosing each Low's mark stay the reviewers' judgement.",
       "enforced_by": [
         {
           "kind": "script",

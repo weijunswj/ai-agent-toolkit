@@ -939,6 +939,28 @@ test('O-37e Lows as rows: round-1 then=row and then=text Lows are the controller
   assert.doesNotMatch(rowed.output.reason, /round cap/);
 });
 
+// G2 M1 on the first S3 build: a round-1 verdict with a then=fix finding beside row and text Lows sent only
+// the fix to the builder, and the round-2 PASS with no findings landed without the other Lows' rows.
+test('O-37f a round-1 fix verdict\'s then=row and then=text Lows still hold the round-2 PASS until rowed and ticked', t => {
+  const head = 'a'.repeat(40);
+  const older = 'b'.repeat(40);
+  const roundTwo = taskBody => {
+    const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+    fx.github.mainContexts = GREEN_RUN;
+    fx.github.addIssue(7, { body: taskBody });
+    fx.github.addPr(2, { head, contexts: GREEN_RUN, createdAt: iso(NOW - 3 * HOUR), body: 'Refs #7' });
+    fx.github.addComment(2, { body: `Toolkit-G2: FAIL ${older} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 3\nMediums: 0\nFinding: L1 kind=real family=board-text then=row\nFinding: L2 kind=real family=pr-body then=text\nFinding: L3 kind=real family=reader then=fix`, association: 'OWNER' });
+    fx.github.addComment(2, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
+    return fx;
+  };
+  const held = roundTwo('## DONE WHEN\n\n- [ ] **Board text:** reads plainly.\n').run();
+  assert.equal(held.outcome, 'BLOCK', JSON.stringify(held));
+  assert.match(held.output.reason, /- PR #2 at aaaaaaa: its round-2 G2 PASS lists L1, L2 with no row on #7: add `- \[ \] \*\*PR 2 G2 <id> \(<kind>\):\*\* \.\.\.` DONE WHEN rows \(L1, L2 from an earlier round's verdict\)/);
+  assert.doesNotMatch(held.output.reason, /LAND_DUE on PR #2/, 'not ready');
+  const rowed = roundTwo('## DONE WHEN\n\n- [ ] **PR 2 G2 L1 (board text):** reads plainly.\n- [x] **PR 2 G2 L2 (pr-body):** the UAT line names the check.\n').run();
+  assert.match(rowed.output.reason, /- LAND_DUE on PR #2: ready at aaaaaaa/, 'L1 rowed and L2 ticked: it lands');
+});
+
 // G2 Low on PR 1641 (R2-L4): a ready pull request held on purpose, its LAND_DUE disposed with the
 // reason, still stopped every controller session once per head, because the live read never saw the
 // dispose. The cache now lists disposed landing findings by PR and head, and the live read honours them.

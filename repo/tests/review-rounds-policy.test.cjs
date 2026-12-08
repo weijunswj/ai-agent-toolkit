@@ -39,8 +39,9 @@ test('High and Medium findings block; Low never blocks and is recorded', () => {
   assert.match(GATE, /Medium is a plausible supported-path break/);
   assert.match(GATE, /both block/);
   assert.match(GATE, /Low is the rest and never blocks\. Each finding is fixed now, a row on its task, an accepted risk or a new task \(delivery contract, Follow-ups\)\./);
-  // Lows as rows (#1030 S3, INT-TK421-1643): each Low is marked row, fix or text; every Medium and High is fixed before merge.
-  assert.match(GATE, /Each Low's `Finding:` line ends `then=row` \(the default: a task row, built with its next slice\), `then=fix` \(a real defect in new code: the builder fixes it before merge\) or `then=text` \(a PR body or wording Low: the controller fixes it and ticks its row\); every Medium and High is fixed before merge\./);
+  // Lows as rows (#1030 S3, INT-TK421-1643): each Low is marked row, fix or text; round 1 fixes then=fix Lows,
+  // Mediums and Highs (from round 2 the round cap rows them), and row and text Lows of any round are rowed.
+  assert.match(GATE, /Each Low's `Finding:` line ends `then=row` \(default: a task row for its next slice\), `then=fix` \(a real defect in new code\) or `then=text` \(PR body or wording: the controller fixes it, ticks its row\)\. Round 1 fixes `then=fix` Lows, Mediums and Highs; every round's row and text Lows get rows before merge\./);
   // Lows no longer each open a follow-up record or a Lows-only child.
   assert.doesNotMatch(GATE, /joins one follow-up record per PR|Lows to one in Later/);
   assert.doesNotMatch(GATE, /Medium[^.;]*never blocks/);

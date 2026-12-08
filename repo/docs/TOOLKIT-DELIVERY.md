@@ -75,7 +75,7 @@ The queue is sorted on every sweep, from fields on the parent's task list, in fo
 - **Accept:** rare or theoretical: one line of accepted risk in the review record, with no row and no task. An accepted risk never reopens the task.
 - **New task:** a different area or files, its own design, a blocker outside the task, or a task already closed.
 
-A G2 marks each Low it lists: `then=fix` for a real defect in new code (fix now, by the builder), `then=text` for a pull request body or wording Low (fix now, by the controller, ticked as a row) and `then=row` for the rest (a row); every Medium is fixed now (gate rules, G2 review).
+A G2 marks each Low it lists: `then=fix` for a real defect in new code (fixed in round 1 by the builder), `then=text` for a pull request body or wording Low (fixed by the controller, ticked as a row) and `then=row` for the rest (a row). Round 1 Mediums are fixed now; from round 2 the round cap rows every finding. Row and text Lows hold the merge until rowed, whichever round lands it (gate rules, G2 review and Round cap).
 
 A finding is likely only with a concrete trigger: seen in practice, or on a normal everyday path. A task closes when its rows, the few added ones included, are met.
 

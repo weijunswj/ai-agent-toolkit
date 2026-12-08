@@ -558,10 +558,11 @@ function reviewCapItems(landing) {
       const unticked = entry.unticked || [];
       const on = entry.tasks.map(task => `#${task}`).join(' or ');
       const missing = entry.unrowed.filter(id => !unticked.includes(id));
+      const earlier = entry.unrowed.filter(id => (entry.carried || []).includes(id));
       const parts = [missing.length ? `lists ${missing.join(', ')} with no row on ${on}: add \`- [ ] **PR ${entry.number} G2 <id> (<kind>):** ...\` DONE WHEN rows` : null,
         unticked.length ? `lists ${unticked.join(', ')} (then=text) with ${unticked.length === 1 ? 'its row' : 'their rows'} not ticked on ${on}: fix the pull request body or wording, then tick ${unticked.length === 1 ? 'it' : 'them'}` : null].filter(Boolean);
       out.items.push({ key: `reviewcap:${entry.number}:${entry.head}:rows:${entry.unrowed.join(',')}${unticked.length ? `:unticked:${unticked.join(',')}` : ''}`, section: 'reviewcap',
-        text: `${at}: its round-${entry.round} G2 PASS ${parts.join('; it ')}` });
+        text: `${at}: its round-${entry.round} G2 PASS ${parts.join('; it ')}${earlier.length ? ` (${earlier.join(', ')} from an earlier round's verdict)` : ''}` });
     } else if (entry.state === 'invalid') {
       out.items.push({ key: `reviewcap:${entry.number}:${entry.head}:invalid`, section: 'reviewcap', text: `${at}: its G2 PASS cannot land: ${oneLine(entry.reason, 200)}` });
     } else if (entry.state === 'unread') {

@@ -94,6 +94,16 @@ const ROWS = [
   { row: 34, noTask: true, comments: [{ counts: [1, 0], findings: [F('L1', 'real', ' then=row')] }], find: /cannot land: it names no task/, board: 'invalid' },
   { row: 35, comments: [{ counts: [2, 0], findings: [F('L1', 'real', ' then=row'), F('L2', 'real', ' then=text')] }], tasks: n => ({ 1: page([row(n, 'L1, L2', 'x')]) }), find: 'ready', board: 'ready' },
   { row: 36, comments: [{ counts: [0, 1], findings: [F('M1', 'real', ' then=row')] }], tasks: n => ({ 1: page([row(n, 'M1')]) }), find: /cannot land: Finding M1 is a Medium, so it takes no `then=`/, board: 'invalid' },
+  // A fix round answers only the fix it owed: a round-1 verdict's then=row and then=text Lows still need
+  // their rows (text ones ticked) whichever later round lands the pull request. Rows 37, 39 and 40 read
+  // ready on the first build of S3; then=fix Lows and Mediums of an earlier round are fixed, not carried.
+  ...[[37, [], /round-2 PASS lists L1, L2 with no row on #\d+ \(L1, L2 from an earlier round's verdict\): the controller adds a `\*\*PR \d+ G2 <id> \(\.\.\.\)\*\*` DONE WHEN row for each/, 'rows', ['L1', 'L2'], []],
+    [38, [['L1'], ['L2', 'x']], 'ready', 'ready'],
+    [39, [['L1'], ['L2']], /round-2 PASS lists L2 with its row not ticked on #\d+ \(L2 from an earlier round's verdict\): the controller fixes the pull request body or wording and ticks the row of L2/, 'rows', ['L2'], ['L2']],
+  ].map(([n, rows, find, board, unrowed, unticked]) => ({ row: n, round: 2, comments: [{ k: 1, result: 'FAIL', counts: [3, 1], findings: [F('L1', 'real', ' then=row'), F('L2', 'real', ' then=text'), F('L3', 'real', ' then=fix'), F('M1')] }, {}],
+    tasks: pr => ({ 1: page(rows.map(([ids, tick]) => row(pr, ids, tick))) }), find, board, unrowed, unticked })),
+  { row: 40, comments: [{ k: 1, result: 'FAIL', counts: [2, 0], findings: [F('L1', 'real', ' then=row'), F('L2', 'real', ' then=fix')] }, { counts: [1, 0], findings: [F('L4', 'real', ' then=row')] }], tasks: n => ({ 1: page([row(n, 'L4')]) }), find: /round-2 PASS lists L1 with no row on #\d+ \(L1 from an earlier round's verdict\)/, board: 'rows', unrowed: ['L1'], round: 2 },
+  { row: 41, comments: [{ k: 1, result: 'FAIL', counts: [1, 1], findings: [F('L1', 'real', ' then=fix'), F('M1')] }, {}], find: 'ready', board: 'ready', round: 2 },
 ];
 
 const prOf = spec => 100 + spec.row;
@@ -183,7 +193,7 @@ test('M1 landing table through the sweep\'s boarding read: the same answer as fi
 
 test('M1 row 17: a task-page read that fails leaves a round-2 PASS with findings unread, never ready, and the rest decided', () => {
   const { verdict, ready } = runBoard({ refuseTasks: true });
-  for (const row of [5, 6, 7, 12, 17, 23, 24, 25, 27, 28, 31, 32, 33, 35]) {
+  for (const row of [5, 6, 7, 12, 17, 23, 24, 25, 27, 28, 31, 32, 33, 35, 37, 38, 39, 40]) {
     assert.equal(verdict(100 + row).state, 'unread', `row ${row}`);
     assert.equal(ready.has(100 + row), false, `row ${row}`);
   }
