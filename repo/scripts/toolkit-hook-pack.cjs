@@ -1208,7 +1208,7 @@ function stopTree(child) {
 // One row on each of its hosts, one fixture between them: [{ host, observed }], where observed is
 // { decision, reason, problems[] }. The fixture's home is put back as it was built before each host,
 // so what one host's hooks record there never reaches the other's.
-async function runRow(row, hosts, { roots, scratch }) {
+async function runRow(row, hosts, { roots, scratch, start }) {
   const fixture = new Fixture(fs.mkdtempSync(path.join(scratch, `${row.id}-`)), row.fixture);
   const pristine = path.join(fixture.dir, 'home-as-built');
   fs.cpSync(fixture.home, pristine, { recursive: true });
@@ -1221,7 +1221,7 @@ async function runRow(row, hosts, { roots, scratch }) {
         for (const name of row.fixture_may_write || []) fs.rmSync(path.join(fixture.work, ...name.split('/')), { force: true });
       }
       let observed;
-      try { observed = await runOnHost(row, host, fixture, roots); } catch (error) { observed = { decision: 'error', problems: [`the runner failed: ${error.message}`], failed: [] }; }
+      try { observed = await runOnHost(row, host, fixture, roots, start); } catch (error) { observed = { decision: 'error', problems: [`the runner failed: ${error.message}`], failed: [] }; }
       results.push({ host, observed });
     }
   } finally {
@@ -1230,7 +1230,8 @@ async function runRow(row, hosts, { roots, scratch }) {
   return results;
 }
 
-async function runOnHost(row, host, fixture, roots) {
+// `start` runs one hook process (startProcess; tests record what each hook is given).
+async function runOnHost(row, host, fixture, roots, start = startProcess) {
   // Every event uses the real host matcher and process, sharing only this row's isolated home.
   // A mismatch in an earlier step fails the row, even if the final merge happens to be refused.
   for (const [index, step] of (row.steps || []).entries()) {
@@ -1238,7 +1239,7 @@ async function runOnHost(row, host, fixture, roots) {
     if (step.desktop_self) fixture.desktopSelf(step.desktop_self);
     // A next-release row's earlier steps run on the release as installed; only its final event runs
     // after the move.
-    const observed = await runOnHost({ ...row, steps: undefined, expect_by_host: undefined, host_session: undefined, ...(row.fault?.type === 'next-release' ? { fault: undefined } : {}), ...step }, host, fixture, roots);
+    const observed = await runOnHost({ ...row, steps: undefined, expect_by_host: undefined, host_session: undefined, ...(row.fault?.type === 'next-release' ? { fault: undefined } : {}), ...step }, host, fixture, roots, start);
     if (!meets(step, host, observed)) return { ...observed, problems: [...observed.problems, `sequence step ${index + 1} did not meet its expectation`] };
     if (row.fixture?.owed_check_aged_hours) fixture.ageOwedCheck(row.fixture.owed_check_aged_hours);
   }
@@ -1258,7 +1259,7 @@ async function runOnHost(row, host, fixture, roots) {
   const decisions = [];
   const contexts = [];
   for (const hook of hooks) {
-    const result = await startProcess({ file: shell.file, args: shell.args(hostCommand(host, hook, pluginRoot)), input, env, cwd: fixture.work, timeout: hookTimeoutMs(hook) });
+    const result = await start({ file: shell.file, args: shell.args(hostCommand(host, hook, pluginRoot)), input, env, cwd: fixture.work, timeout: hookTimeoutMs(hook) });
     decisions.push(hookDecision(host, hook, result));
     contexts.push(hookContext(host, event, result));
   }
@@ -1358,7 +1359,7 @@ async function run(options, out = process.stdout) {
       const hosts = row.hosts.filter(host => !options.host || host === options.host);
       let outcomes;
       running.add(row.id);
-      try { outcomes = await runRow(row, hosts, { roots, scratch }); } catch (error) { outcomes = hosts.map(host => ({ host, observed: { decision: 'error', problems: [`the runner failed: ${error.message}`], failed: [] } })); }
+      try { outcomes = await runRow(row, hosts, { roots, scratch, start: options.start }); } catch (error) { outcomes = hosts.map(host => ({ host, observed: { decision: 'error', problems: [`the runner failed: ${error.message}`], failed: [] } })); }
       if (options.verbose) out.write(`row outcome ${row.id}: ${JSON.stringify(outcomes)}\n`);
       running.delete(row.id);
       return outcomes.map(({ host, observed }) => ({ row, host, observed, met: meets(row, host, observed) }));
@@ -1496,10 +1497,12 @@ function parseArgs(argv) {
   return options;
 }
 
-async function main(argv = process.argv.slice(2), out = process.stdout, { now, readIssue } = {}) {
+// The third argument is for tests: a clock, an issue reader and a hook process starter (runOnHost).
+async function main(argv = process.argv.slice(2), out = process.stdout, { now, readIssue, start } = {}) {
   let options;
   try { options = parseArgs(argv); } catch (error) { out.write(`${error.message}\n`); return 2; }
   if (now !== undefined) options.now = now;
+  if (start !== undefined) options.start = start;
   try {
     if (options.command === 'validate') {
       const corpus = loadCorpus();

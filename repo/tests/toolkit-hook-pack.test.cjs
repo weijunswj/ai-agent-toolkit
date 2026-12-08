@@ -129,7 +129,7 @@ test('a stall-module row gives each hook the timeout its host gives it, so a hoo
   const start = ({ args, timeout }) => { timeouts.push([args.join(' '), timeout]); return Promise.resolve({ status: 0, stdout: '', stderr: '' }); };
   const out = { write() {} };
   await pack.main(['run', '--rows', 'U4.push-check-stalls.push'], out, { start });
-  const attribution = timeouts.filter(([command]) => /toolkit-(?:claude-attribution|codex-helper)-hook\.cjs/.test(command));
+  const attribution = timeouts.filter(([command]) => /toolkit-(?:claude-attribution|codex-helper)-hook\.(?:cjs|ps1)/.test(command));
   assert.equal(attribution.length, 2, `one attribution hook call per host: ${JSON.stringify(timeouts)}`);
   for (const [command, timeout] of attribution) assert.equal(timeout, 60000, command);
 });
