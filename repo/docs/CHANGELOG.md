@@ -1,5 +1,29 @@
 # Toolkit Changelog
 
+## 3.263.0
+
+### Changed
+
+- **Unchecked pushes are refused in Claude Code too:** when the credential check cannot check a `git push` or `gh pr create` (git missing or failing, more than 30 seconds, an unreadable setting, no base branch on origin, the check itself missing, throwing or never finishing, or the attribution guard that runs it failing to load), Claude Code now refuses it with the cause and the way through, as Codex already did, instead of letting it run with a note.
+- **A hung push check no longer lets the push through:** the check runs in its own node process with a time limit, so a check that never finishes is stopped and the push refused on both hosts before the host's own 60-second limit.
+- **Unreadable hook input in governed work:** the Claude Code shell hook refuses input that is not JSON inside governed work, where it could be a push, as the Codex hook does; elsewhere it still passes.
+- **Hook pack stall rows:** each hook keeps the timeout its host gives it on a stall row, so a hook that times its own check can answer.
+- The n8n safety rules now sync into two skills, not three, and the migration ledger records the removal.
+- **One test-split engine behind the test runner:** `run-tests.cjs` is now a thin entry to `repo/scripts/test-split/engine.cjs`, which owns splitting, the run folder, summaries, re-measures and the CI completeness check, and runner pieces in `repo/scripts/test-split/pieces/` find, run and time their own tests; Toolkit's own `node --test` piece is the first. Every option, output, shard and CI check works as before. A test unit two pieces claim now stops every runner mode instead of running twice.
+- **Completeness model as a table test:** `repo/tests/test-split-completeness.test.cjs` checks each engine decision row by row: piece claims, leg assignment, CI job results, leg summaries and re-measures.
+
+### Added
+
+- **Closed-issue check for known-bad hook-pack rows:** `toolkit-hook-pack.cjs check-issues` reads each issue a known-bad row names and fails when it is closed, is a pull request or cannot be read; CI's `issue-closure` job runs it on every event with the job's own token.
+- **OOP design playbook:** a new `toolkit-playbooks` playbook, `oop-design.md`, ships with the plugin so every repository can read it. It holds the full design policy: owner objects for stateful or effectful code, an interface for each kind of plug-in (host, store, GitHub transport, model route), dependencies passed through constructors, small immutable value objects, composition over inheritance, pure helpers as the objects' internals, thin CLI shells, and a generic core that never names a harness, each harness being one adapter behind the host interface. Its "Not covered, and why" list names the six cases the policy leaves alone (small pure calculations, plain data, generated and third-party code, CLI entry scripts, tests, and docs, skills, playbooks and hook config), each with its reason, and a test pins that list.
+- **Routing:** the `toolkit-playbooks` index and this repository's playbook index send every code change, and every plan, validation or review of one, to the OOP design playbook.
+
+### Removed
+
+- **The `n8n-workflow-transport` skill is gone:** Toolkit no longer ships the offline n8n sanitise, validate, compare and import/export helper scripts, their references, or their tests. Agents do this work directly, under the `n8n-safety-router` rules. A plugin update drops the skill from Claude Code and Codex; the next Antigravity refresh removes its global copy.
+- **The three test-only n8n workflow fixtures and the n8n CLI export fixture are gone,** with the checks that only tested them.
+- **What stays:** `n8n-environment-setup` with its launchers, the `n8n-safety-router` rules and the copy of n8n's official skills. A repository that copied the helpers keeps a working, self-contained copy; Toolkit no longer updates it.
+
 ## 3.262.0
 
 ### Changed
