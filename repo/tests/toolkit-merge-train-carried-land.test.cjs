@@ -107,7 +107,7 @@ const ROWS = [
       }));
       const landing = landWith(f, built, { pulls });
       assert.equal(landing.ok, false);
-      assert.deepEqual(landing.problems, [`#7 is open and not on this train's manifest, but its head ${built.a1.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. Run find with it added (node repo/scripts/toolkit-merge-train.cjs find --pr 1,2,3,7), then build again; or move #2 off it`]);
+      assert.deepEqual(landing.problems, [`#7 is open and not on this train's manifest, but its head ${built.a1.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. To board it, run find for it alone (node repo/scripts/toolkit-merge-train.cjs find --pr 7 --out <file>), add the member entry it writes for #7 to the members in ${built.out}, then rebuild the train with it (node repo/scripts/toolkit-merge-train.cjs build --manifest ${built.out} --branch pr-70 --out ${built.out}), where it boards as carried; or close #7 or push its next commit first`]);
     },
   },
   {
