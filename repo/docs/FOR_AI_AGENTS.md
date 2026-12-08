@@ -30,7 +30,7 @@ Before adding a new persistent document, check for an existing relevant doc and 
 - `cicd/`: CI/CD and GitHub Actions safety material.
 - `design/`: UI/UX and frontend design material.
 - `development/`: general development workflow helpers.
-- `n8n/`: n8n setup, workflow helper scripts, and workflow templates.
+- `n8n/`: n8n environment setup and the n8n safety rules.
 - `repo-methodology/`: source-preserving skill surfaces, audit strategy, and anti-drift methodology.
 
 ## Task Routing
