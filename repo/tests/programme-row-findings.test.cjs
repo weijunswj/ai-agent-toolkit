@@ -221,3 +221,14 @@ test('#1808 S2 R9: a task with rows set is never read by its page checkboxes for
   fx.pass();
   assert.deepEqual(unticked(fx), []);
 });
+
+test('red-first (#1808 S2 M3): a task with rows set, one done by a merged PR its verdict agrees to, the rest unbuilt, is lane work the pick offers', () => {
+  const fx = fixture();
+  fx.setRows();
+  fx.pr(50, '1');
+  fx.verdict(50, '1');
+  fx.pass();
+  assert.deepEqual(unticked(fx), []);
+  assert.deepEqual(fx.child().private.done_when, { ticked: 1, total: 3 });
+  assert.deepEqual(board(fx), { band: { status: 'NOW · LANE HELD', reason: 'Merged; 2 of 3 rows left to build', chore: null }, chore: null });
+});
