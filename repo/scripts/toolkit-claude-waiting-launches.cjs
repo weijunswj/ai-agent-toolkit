@@ -111,15 +111,19 @@ const titlesOf = entries => entries.length > LIST_LIMIT
   ? `${entries.slice(0, LIST_LIMIT).map(entry => entry.title).join('; ')} and ${entries.length - LIST_LIMIT} more` : entries.map(entry => entry.title).join('; ');
 
 // The one line for the owner, or '' when nothing waits. It says what happens, never asks: the owner's next
-// message starts them. A start the app refused on the owner's own turn adds the app's own fallback.
+// message starts them. A start the app refused on the owner's own turn adds the app's own fallback. It ends
+// by keeping chained background work short until they start (#1467 R2, row 40): an owner message sent into a
+// running turn opens no turn, so the line says it wherever it shows (each turn end that does not stop, the
+// turn end right after a stop, and `list`), not only inside an owed-check stop.
 function line(entries) {
   if (!entries.length) return '';
-  const head = entries.length === 1 ? 'Starts on your next message' : `${entries.length} sessions start on your next message`;
+  const one = entries.length === 1;
+  const head = one ? 'Starts on your next message' : `${entries.length} sessions start on your next message`;
   const desktop = entries.filter(entry => entry.fallback === true);
   let tail = '';
   if (desktop.length === entries.length) tail = desktop.length === 1 ? '; if it is refused again, start it in the desktop app' : '; if they are refused again, start them in the desktop app';
   else if (desktop.length) tail = `; if ${titlesOf(desktop)} ${desktop.length === 1 ? 'is' : 'are'} refused again, start ${desktop.length === 1 ? 'it' : 'them'} in the desktop app`;
-  return `${head}: ${titlesOf(entries)}${tail}`;
+  return `${head}: ${titlesOf(entries)}${tail}; keep chained background work short until ${one ? 'it starts' : 'they start'}`;
 }
 
 function describe(entry) {

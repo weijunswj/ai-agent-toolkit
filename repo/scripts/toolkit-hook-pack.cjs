@@ -180,8 +180,9 @@ function fixtureErrors(fixture) {
       || !Number.isInteger(entry.desktop_session) || entry.desktop_session < 0 || entry.desktop_session >= fixture.desktop_sessions.length || Object.keys(entry).some(key => !['issue', 'pr', 'desktop_session'].includes(key))))) errors.push('fixture.builders needs attention_net and desktop_sessions, and entries { issue, pr, desktop_session (an index into desktop_sessions) }');
   if (fixture.waits !== undefined && (!Array.isArray(fixture.attention_net) || fixture.landing !== undefined || !Array.isArray(fixture.waits) || !fixture.waits.length
     || fixture.waits.some(entry => !entry || !Number.isInteger(entry.issue) || entry.issue < 1 || Object.keys(entry).some(key => !['issue', 'on'].includes(key)) || !Array.isArray(entry.on) || !entry.on.length
-      || entry.on.some(wait => !wait || !['task', 'pr'].includes(wait.kind) || !Number.isInteger(wait.number) || wait.number < 1 || typeof wait.cleared !== 'boolean' || Object.keys(wait).some(key => !['kind', 'number', 'cleared'].includes(key))))))
-    errors.push('fixture.waits needs attention_net and no landing, and entries { issue, on: [{ kind: task|pr, number, cleared }] }: tasks waiting only on a close or a merge, and what the live read finds');
+      || entry.on.some(wait => !wait || !['task', 'pr'].includes(wait.kind) || !Number.isInteger(wait.number) || wait.number < 1 || typeof wait.cleared !== 'boolean' || (wait.own !== undefined && (wait.own !== true || wait.kind !== 'pr'))
+        || Object.keys(wait).some(key => !['kind', 'number', 'cleared', 'own'].includes(key))))))
+    errors.push('fixture.waits needs attention_net and no landing, and entries { issue, on: [{ kind: task|pr, number, cleared, own? }] }: tasks waiting only on a close or a merge, and what the live read finds');
   if (fixture.agent_uats_read_hours_ago !== undefined && (!Array.isArray(fixture.agent_uats) || typeof fixture.agent_uats_read_hours_ago !== 'number'
     || !(fixture.agent_uats_read_hours_ago > 0) || fixture.agent_uats_read_hours_ago > 24 * 30)) errors.push('fixture.agent_uats_read_hours_ago needs an agent_uats list and a number of hours above 0, at most 720');
   if (fixture.landing !== undefined && (!['ready', 'ready_held', 'fail', 'pass_mediums', 'unreadable'].includes(fixture.landing) || fixture.repo?.governance !== 'enabled' || fixture.evidence_merge !== undefined)) errors.push('fixture.landing is ready, ready_held, fail, pass_mediums or unreadable, in an enabled repository: what the live landing read finds on GitHub');
@@ -204,8 +205,10 @@ function fixtureErrors(fixture) {
   // Who holds the parent in the attention cache, as the refresh records it (one of its known kinds).
   if (fixture.attention_holder !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !['setup', 'controller', 'unheld'].includes(fixture.attention_holder))) errors.push('fixture.attention_holder needs an enabled repository and is setup, controller or unheld');
   if (fixture.gate_records !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !Array.isArray(fixture.gate_records)
-    || fixture.gate_records.some(entry => !entry || typeof entry !== 'object' || !Number.isInteger(entry.issue) || typeof entry.assignment !== 'string' || typeof entry.session !== 'string'
-      || Object.keys(entry).some(key => !['issue', 'assignment', 'session', 'closed'].includes(key))))) errors.push('fixture.gate_records needs an enabled repository and entries { issue, assignment, session, closed? }');
+    || fixture.gate_records.some(entry => !entry || typeof entry !== 'object' || !Number.isInteger(entry.issue) || typeof entry.assignment !== 'string'
+      || (entry.host === null ? entry.session !== undefined : typeof entry.session !== 'string')
+      || (entry.minutes_ago !== undefined && (!Number.isInteger(entry.minutes_ago) || entry.minutes_ago < 0 || entry.minutes_ago > 43200))
+      || Object.keys(entry).some(key => !['issue', 'assignment', 'session', 'closed', 'host', 'minutes_ago'].includes(key))))) errors.push('fixture.gate_records needs an enabled repository and entries { issue, assignment, session, closed?, minutes_ago? } or { issue, assignment, host: null, closed?, minutes_ago? }');
   if (fixture.entrypoint !== undefined && (typeof fixture.entrypoint !== 'string' || !/^[a-z0-9_-]+$/.test(fixture.entrypoint))) errors.push('fixture.entrypoint is the name of a Claude Code entry point');
   if (fixture.desktop_sessions !== undefined && (!Array.isArray(fixture.desktop_sessions) || fixture.desktop_sessions.some(entry => !entry || typeof entry !== 'object' || Array.isArray(entry)))) errors.push('fixture.desktop_sessions must list session file objects');
   if (fixture.closure_cloud !== undefined && typeof fixture.closure_cloud !== 'boolean') errors.push('closure_cloud must be boolean');
@@ -562,7 +565,7 @@ class Fixture {
       const builders = (spec.builders || []).map(entry => ({ issue: entry.issue, pr: entry.pr, builder: cache.gateSessionHash(desktopSessionId(entry.desktop_session)) }));
       const ownerSteps = (spec.attention_owner_steps || []).map(entry => ({ issue: entry.issue, kind: entry.kind, ...(entry.merge ? { merge: true } : {}), pr: entry.pr ?? null, at_head: null, needs: entry.kind === 'uat' ? entry.needs ?? null : null }));
       // The tasks waiting only on a close or a merge (none unless given); an older Toolkit's cache has none.
-      const waits = (spec.waits || []).map(entry => ({ issue: entry.issue, on: entry.on.map(wait => ({ kind: wait.kind, number: wait.number })) }));
+      const waits = (spec.waits || []).map(entry => ({ issue: entry.issue, on: entry.on.map(wait => ({ kind: wait.kind, number: wait.number, ...(wait.own ? { own: true } : {}) })) }));
       cache.writeCache(repository, { complete: true, net, ownerSteps, ...(agentUats ? { agentUats, waits } : {}), builders, holder: spec.attention_holder || null, heldLandings: this.#heldLandings(spec) }, { home: this.home });
       // A fresh cache whose agent-UAT list was read earlier, as an ack or dispose leaves it (they rewrite
       // the findings and keep the list as it was read).
@@ -576,7 +579,7 @@ class Fixture {
     if (spec.gate_records) {
       const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
       const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
-      for (const entry of spec.gate_records) cache.writeGateSession(repository, entry, { home: this.home });
+      for (const { minutes_ago: minutes, ...entry } of spec.gate_records) cache.writeGateSession(repository, entry, { home: this.home, now: () => this.#now((minutes || 0) * 60000).toISOString() });
     }
     // This computer's gate chat records, as toolkit-gate-chats.cjs writes them: `self` is this session's
     // own chat, `broken` a record file that cannot be read; `unreadable` puts a file where the folder goes.

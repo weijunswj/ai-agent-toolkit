@@ -580,7 +580,7 @@ test('O-24 gate records that cannot be read are one note, and never an owed entr
   fs.writeFileSync(folder, 'not a folder');
   const first = fx.run();
   assert.equal(first.outcome, 'NOTE');
-  assert.match(first.output.systemMessage, /the gate sessions recorded on this computer could not be read, so gate launches and closes were not checked/);
+  assert.match(first.output.systemMessage, /the gate sessions recorded on this computer could not be read, so gate launches, closes and assignments never launched were not checked/);
   assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null });
   // One broken file among good ones is left out alone.
   const broken = fixture(t).launch(1).launch(2).record(1, 'g1-9-a1').record(2, 'g1-9-a2').writeTranscript().net([]).desktop();
@@ -2752,7 +2752,7 @@ test('red-first (#1467 R2, row 49): a task freed by its own pull request merging
   assert.match(both, /One marked as its own pull request waited only on that, so it never left its lane: it continues in its own lane once its met blockers are removed\./);
   // Another task's pull request, or a mix of its own and another wait: the next free lane, as before.
   const mixed = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }, { kind: 'task', number: 30 }] }]);
-  assert.match(mixed, /- #12: #30 closed, PR #31 merged\n/);
+  assert.match(mixed, /- #12: PR #31 merged, #30 closed\n/);
   assert.match(mixed, /Name each first for the next free lane, ahead of the pick order/);
   assert.doesNotMatch(mixed, /own lane/);
 });

@@ -67,7 +67,7 @@
       "instruction_only": {
         "basis": "planned",
         "why": "No launcher records the controller revision a gate was admitted on, so nothing can compare it.",
-        "planned": "#1265 L4: assign records the CONTROLLER.md blob a gate was admitted on, and handover flags a changed blob."
+        "planned": "#1467 (a DONE WHEN row the controller adds; was #1265 L4, closed unbuilt): assign records the CONTROLLER.md blob a gate was admitted on, and handover flags a changed blob."
       }
     },
     {
@@ -791,7 +791,7 @@
       "instruction_only": {
         "basis": "planned",
         "why": "Which worktrees and branches are safe to remove follows this rule's tests in the workspace residue report; removing them after a lane lands is code-decidable but not yet run by any step.",
-        "planned": "#1225 S7: the merge train's land step prints the lane's safe removal lines, and the daily net raises WORKSPACE_RESIDUE for ready worktrees over a day old."
+        "planned": "#1467 (a DONE WHEN row the controller adds; was #1225 S7, closed unbuilt): the merge train's land step prints the lane's safe removal lines, and the daily net raises WORKSPACE_RESIDUE for ready worktrees over a day old."
       }
     },
     {
@@ -859,18 +859,21 @@
       "instruction_only": {
         "basis": "planned",
         "why": "Promises live in free text (PR, issue comments or project memory); the hourly nudge reads them, but no code parses them.",
-        "planned": "#1225 L2: a structured promise with a trigger (PR merged, PASS, version) and a PROMISE_DUE sweep finding."
+        "planned": "#1467 (a DONE WHEN row the controller adds; was #1225 L2, closed unbuilt): a structured promise with a trigger (PR merged, PASS, version) and a PROMISE_DUE sweep finding."
       }
     },
     {
       "file": "repo/controller/evidence-and-finish.md",
       "rule": "**Findings:**",
       "rule_sha": "e243125af2b6",
-      "instruction_only": {
-        "basis": "planned",
-        "why": "Which action fits a finding, and when a repeat or missed deadline needs the owner, is a judgement per finding; the check-in prefixes and programme attention that feed it are mapped on the core rule.",
-        "planned": "#1225 S2: a turn-end check blocks once on findings due (new for 4 hours or acknowledged past due)."
-      }
+      "covers": "The turn-end owed check stops the controller's turn on findings due (new for 4 hours or more, 24 for the catch-all codes, or acknowledged past their due time) and again daily while one stays unanswered, and lists each acknowledgement whose next step is the owner's once. Which action fits a finding, and when a repeat or missed deadline goes to the owner, stays the controller's judgement.",
+      "enforced_by": [
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-owed-check-hook.cjs",
+          "test": "repo/tests/toolkit-owed-check-hook.test.cjs"
+        }
+      ]
     },
     {
       "file": "repo/controller/evidence-and-finish.md",
@@ -933,8 +936,8 @@
       "rule_sha": "631f872f2b91",
       "instruction_only": {
         "basis": "planned",
-        "why": "Nothing records which job a gate chat holds, so a second review round, pull request or plan in one chat is not caught; whether the controller can reuse or find a chat stays its judgement.",
-        "planned": "#1467 row 31 S2 and S3: a hook keeps this computer's record tying each gate chat to one job and refuses a second job's verdict, branch, plan, brief or message, and S2's `lost` command records the controller marking a chat lost (until then the controller says so in the handover file); S4 to S6 add the governed records and train-finder checks."
+        "why": "A hook keeps this computer's record tying each gate chat to one job and refuses a second job's verdict, branch or plan in a recorded chat, and `lost` records a chat the controller marks lost; the brief sender's check, the governed records and the train finder's chat checks are not built, so a second job begun from a brief the record never saw is not caught. Whether the controller can reuse or find a chat stays its judgement.",
+        "planned": "#1467 GC3-GC6 (the gate-chat plan's S3-S6): the sender refuses a second job's brief (`Job:` line), the governed records hold each chat's job, and the train finder checks the `Chat:` line."
       }
     },
     {
