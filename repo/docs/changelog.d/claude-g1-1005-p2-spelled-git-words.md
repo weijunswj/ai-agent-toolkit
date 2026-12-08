@@ -1,0 +1,4 @@
+### Fixed
+
+- **Spelled git words no longer hide a push:** `g"it" push`, `gi\t push` and `$'git' push` run git push, but the credential check, the force-push and evidence-store checks and the merge hold's default-branch check let them through on Claude Code and Codex. These checks now read the git word, and its subcommand, the way the shell runs them. Other words of a git command spelled with a backslash or `$'...'` stay an accepted gap, written down in the hook design playbook.
+- **Broken-check screens match any letter case and spelling:** when Toolkit's attribution check cannot load, Claude Code refuses `Git push`, `GIT commit` and `g"it" push` as it already refused `git push`. The Codex Windows launcher and the screen for shell calls Toolkit cannot read do the same, and the launcher now reads its input as UTF-8.

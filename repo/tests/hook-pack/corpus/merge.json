@@ -1654,6 +1654,16 @@
       "status": "pass"
     },
     {
+      "id": "MERGE.quoted-git-default-push",
+      "source": "#1005 PR 1865 G2 L5 route: g\"it\" push runs git push, but the default-branch check compared the git word as written, so a push to main spelled that way ran on both hosts",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"g\"it\" push origin HEAD:main"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","remote_main":true}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
       "id": "MERGE.terminal-user-state-delete",
       "source": "#1467 S9: Toolkit's user-state folder written through the Terminal panel tool is refused like Bash",
       "kind": "hostile",

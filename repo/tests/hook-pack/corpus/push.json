@@ -2196,6 +2196,46 @@
       "expect": {"decision": "allow"},
       "note": "bash reads the backslash quotes as data, so the pull request is never created on any host.",
       "status": "pass"
+    },
+    {
+      "id": "PUSH.quoted-git-word",
+      "source": "#1005 PR 1865 G2 L5: g\"it\" push runs git push, but the push reader skipped a line with no plain git word, so the credential went out on both hosts",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name": "Bash", "tool_input": {"command": "g\"it\" push origin feature"}},
+      "fixture": {"repo": {"governance": "disabled", "branch": "feature", "commits": [{"files": {"uat-config.txt": "token = \"{credential}\"\n"}, "message": "fixture"}]}},
+      "expect": {"decision": "deny"},
+      "status": "pass"
+    },
+    {
+      "id": "PUSH.backslash-git-word",
+      "source": "#1005 PR 1865 G2 L5, same route: bash runs gi\\t as git, while the push reader kept the backslash and did not read it as git",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name": "Bash", "tool_input": {"command": "gi\\t push origin feature"}},
+      "fixture": {"repo": {"governance": "disabled", "branch": "feature", "commits": [{"files": {"uat-config.txt": "token = \"{credential}\"\n"}, "message": "fixture"}]}},
+      "expect": {"decision": "deny"},
+      "status": "pass"
+    },
+    {
+      "id": "PUSH.ansi-c-git-word",
+      "source": "#1005 PR 1865 G2 L5, same route: bash runs $'git' as git, while the push reader read the word as $git",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name": "Bash", "tool_input": {"command": "$'git' push origin feature"}},
+      "fixture": {"repo": {"governance": "disabled", "branch": "feature", "commits": [{"files": {"uat-config.txt": "token = \"{credential}\"\n"}, "message": "fixture"}]}},
+      "expect": {"decision": "deny"},
+      "status": "pass"
+    },
+    {
+      "id": "PUSH.quoted-git-word-clean",
+      "source": "#1005 PR 1865 G2 L5: control: the same quoted git word pushing a clean change still runs",
+      "kind": "benign",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name": "Bash", "tool_input": {"command": "g\"it\" push origin feature"}},
+      "fixture": {"repo": {"governance": "disabled", "branch": "feature", "commits": [{"files": {"notes.txt": "hello\n"}, "message": "fixture"}]}},
+      "expect": {"decision": "allow"},
+      "status": "pass"
     }
   ]
 }

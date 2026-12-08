@@ -1403,6 +1403,12 @@ test('a push to the default branch is refused; other branches and evidence store
   for (const [cwd, command] of refused) assert.match(decide(ctx, bash(cwd, command))?.deny || '', /default branch `main`/, command);
   const allowed = [[feature, 'git push'], [feature, 'git push -u origin HEAD'], [feature, 'git push origin work'], [store, 'git push origin main'], [fresh, 'git push -u origin main'], [ctx.repo, `Push-Location ${store}; git push origin main`], [ctx.repo, `pushd ${feature}; pushd ${store}; popd; git push origin work`]];
   for (const [cwd, command] of allowed) assert.equal(decide(ctx, bash(cwd, command)), null, command);
+  // Named failure (#1005, PR 1865 G2 L5 route): g"it" push runs git push, but the reader compared the
+  // git and push words as written, so a push to the default branch spelled that way ran.
+  for (const command of ['g"it" push origin HEAD:main', "g'it' push origin main", 'gi\\t push origin main', "$'git' push origin main", 'git p"ush" origin main', 'git pu\\sh origin main']) {
+    assert.match(decide(ctx, bash(feature, command))?.deny || '', /default branch `main`/, command);
+  }
+  for (const command of ['g"it" push origin work', 'git p"ush" origin work']) assert.equal(decide(ctx, bash(feature, command)), null, command);
   // A pop with nothing saved in this command leaves the folder where it is, as the shell does on an
   // empty stack, whether the command starts outside any repository or in a store.
   const powershell = (cwd, command) => ({ cwd, tool_name: 'PowerShell', tool_input: { command } });

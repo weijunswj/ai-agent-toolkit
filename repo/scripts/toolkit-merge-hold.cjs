@@ -167,6 +167,7 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 //     (a sha field is not read); a call whose fields are missing, not readable or disagree is refused;
 //   - refused when written directly: any connector's auto-merge tool, GraphQL merges (the number cannot be read), the merge queue, branch merges,
 //     writes to the default branch's ref, `gh repo sync`, gh aliases that mention merge, a `git push`
+//     (its git and push words also read with quotes, escapes and `$'...'` undone, as g"it" p\ush)
 //     to the remote's default branch, in the repository that -C, --git-dir or a GIT_DIR= prefix names;
 //     a GIT_DIR set by an earlier segment (export, $env:, set, declare) is judged beside the folder's own (evidence stores excepted, by name; a refused push whose remote is an
 //     evidence store bound on this computer shows the store-command message instead), a merge whose target is
@@ -253,7 +254,7 @@ const MAX_APPROVALS = 100;
 const MAX_PROMPT_CHARS = 8000;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 
-const { STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, shellCommands, shellOf, shellPath, shellReadings, withoutSpellingMarks } = require('./toolkit-shell-call.cjs');
 // A connector's merge or auto-merge tool, whatever its server is called (a claude.ai connector's
 // server name is a UUID): the tool name ends in one of these after a _ or -.
 const AUTO_MERGE_NAME = 'enable[_-]?(?:pr[_-]?|pull[_-]?request[_-]?)?auto[_-]?merge';
@@ -1312,7 +1313,8 @@ function pushRefusal(words, cwd, { registryOptions = {}, variables = new Map(), 
     else if (/^GIT_DIR=/i.test(words[index])) also.push(unquoted(words[index].slice(8)));
     index += 1;
   }
-  if (!/^git(?:\.exe)?$/i.test(path.basename(words[index] || ''))) return '';
+  // The git and push words also count with the quotes and escapes a shell removes (g"it" p\ush).
+  if (!/^git(?:\.exe)?$/i.test(path.basename(words[index] || '')) && !/^git(?:\.exe)?$/i.test(withoutSpellingMarks(words[index] || ''))) return '';
   index += 1;
   while (index < words.length && words[index].startsWith('-')) {
     const option = words[index];
@@ -1323,7 +1325,7 @@ function pushRefusal(words, cwd, { registryOptions = {}, variables = new Map(), 
     else if (option.startsWith('--git-dir=')) named = unquoted(option.slice(10));
     index += GIT_VALUE_OPTIONS.has(option) ? 2 : 1;
   }
-  if (words[index] !== 'push') return '';
+  if (withoutSpellingMarks(words[index] ?? '') !== 'push') return '';
   if (gitDirsUnknown) return UNKNOWN_GIT_DIR_PUSH;
   // git reads a relative git folder from the folder it ends up in after every -C. A named git folder
   // the reader cannot read (a wildcard, substitution, unknown variable or tilde form such as `~+`) is
