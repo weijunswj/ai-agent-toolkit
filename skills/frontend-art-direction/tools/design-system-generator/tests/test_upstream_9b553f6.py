@@ -383,6 +383,43 @@ class Upstream9b553f6Tests(unittest.TestCase):
         self.assert_reading(("The Dispatch app for readers", "console app for kids", "console app for players"), internal=False)
         self.assert_reading(("The Dispatch app for editors", "console app for engineers"), internal=True)
 
+    def test_a_system_word_right_before_the_app_is_a_tool_for_any_audience(self):
+        # "admin", "ERP" and "workbench" name a tool in their own right, as in "admin dashboard for customers":
+        # a public audience takes away only "dispatch", "operations" and "console", which also name papers
+        # and game consoles (G2 PR 1887 L1: main gave these the app shell, the first head did not).
+        self.assert_reading((
+            "admin portal for clients", "admin app for customers", "ERP portal for suppliers and customers",
+            "claims workbench app for patients",
+        ), internal=True)
+
+    def test_a_role_words_own_head_noun_decides(self):
+        # "customer support staff" are staff: the last listed person word of the group decides, so a public
+        # word that describes the staff takes nothing away (G2 PR 1887 M1: main gave these the app shell).
+        self.assert_reading((
+            "dispatch app for customer support staff", "admin app for customer service agents",
+            "dispatch app for patient transport drivers", "operations app for guest services staff",
+            "ERP app for client services managers", "rota app for customer service agents in Operations",
+            "admin portal for customer support teams", "dispatch app for customer-facing engineers",
+        ), internal=True)
+
+    def test_who_the_staff_serve_is_not_the_audience(self):
+        # Once a group has named its people, an -ing word or "of", "at", "in", "on" or "from" starts what
+        # they do or where they are (G2 PR 1887 M1: main gave these the app shell).
+        self.assert_reading((
+            "operations app for agents handling customer calls", "dispatch app for engineers servicing customer sites",
+            "dispatch app for home care workers visiting patients", "admin app for staff managing guest bookings",
+            "dispatch app for technicians at customer homes", "dispatch app for drivers of passenger coaches",
+            "operations app for managers in guest relations", "dispatch app for engineers on customer call-outs",
+            "dispatch app for drivers from the passenger fleet",
+        ), internal=True)
+
+    def test_each_group_of_people_counts_and_public_still_wins(self):
+        # "and" and "or" split the audience into groups; any public group makes it a consumer app.
+        self.assert_reading((
+            "booking app for customer service staff and guests", "dispatch app for drivers or passengers",
+            "delivery app for customers of Dispatch Logistics", "news app for Dispatch readers in Ohio",
+        ), internal=False)
+
     def test_case_is_never_read(self):
         # The same words in any case get the same reading.
         for query in ("rota app for drivers on the Dispatch floor", "loyalty app for Dispatch customers and drivers",

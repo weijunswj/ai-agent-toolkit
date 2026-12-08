@@ -233,18 +233,42 @@ def _is_listed_noun(word, nouns):
 def _audience(query, phrase_words):
     """Who an app is for, and the words of its "for" phrase: ("public" | "staff" | None, words). The
     audience is the phrase after the first "for" that is not a purpose ("for managing ..."), up to a word
-    that ends it. When that phrase names no listed person, the word right before the head decides ("Driver
-    App for Dispatch"). Any public person makes it public ("booking app for guests and staff")."""
-    words = _words(query)
-    spoken = []
+    that ends it. "and" and "or" split it into groups of people, and each group is read by its last listed
+    person word ("customer support staff" are staff); once a group names someone, an -ing word or "of",
+    "at", "in", "on" or "from" starts what they do or where they are ("agents handling customer calls").
+    A word inside a hyphenated word ends nothing ("customer-facing engineers"). When the phrase names no
+    listed person, the word right before the head decides ("Driver App for Dispatch"). Any public group
+    makes it public ("booking app for guests and staff")."""
+    words, joined = [], set()
+    for chunk in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", (query or "").lower()):
+        parts = chunk.split("-")
+        if len(parts) > 1:
+            joined.update(range(len(words) + 1, len(words) + len(parts)))
+        words.extend(parts)
+    spoken, ends = [], []
     for index, word in enumerate(words):
         if word == "for" and index + 1 < len(words) and not words[index + 1].endswith("ing"):
-            for later in words[index + 1:]:
-                if later in _AUDIENCE_ENDS:
+            for later in range(index + 1, len(words)):
+                if words[later] in _AUDIENCE_ENDS and later not in joined:
                     break
-                spoken.append(later)
+                spoken.append(words[later])
+                ends.append(later not in joined)
             break
-    people = spoken if any(word in _STAFF_AUDIENCE + _PUBLIC_AUDIENCE for word in spoken) else phrase_words[-2:-1]
+    listed = _STAFF_AUDIENCE + _PUBLIC_AUDIENCE
+    groups, group = [], []
+    for word, can_end in zip(spoken, ends):
+        if word in ("and", "or") and can_end:
+            groups.append(group)
+            group = []
+            continue
+        if can_end and any(person in listed for person in group) and (
+            word.endswith("ing") or word in ("of", "at", "in", "on", "from")
+        ):
+            break
+        group.append(word)
+    groups.append(group)
+    heads = [next((word for word in reversed(each) if word in listed), None) for each in groups]
+    people = [head for head in heads if head] or phrase_words[-2:-1]
     if any(word in _PUBLIC_AUDIENCE for word in people):
         return "public", spoken
     if any(word in _STAFF_AUDIENCE for word in people):
@@ -272,12 +296,15 @@ def _phrase_names_a_tool(words, query):
     # for a tool noun only with a staff or workplace word, and never for an app.
     other_tool_words = sum(word in _INTERNAL_TOOL_WORDS and word != "console" for word in query_words) + control_panel
     if _tool_word_before_head(words):
-        # A public audience makes it a consumer app ("The Dispatch app for readers", "console app for kids").
-        if head in _APP_HEAD_WORDS and _audience(query, words)[0] == "public":
-            return False
         before = len(words) - 2
         while words[before] in _ADJACENT_SKIP_WORDS:
             before -= 1
+        # A public audience makes it a consumer app when the word before it also names a paper or a game
+        # console ("The Dispatch app for readers", "console app for kids"); "admin", "ERP" and "workbench"
+        # name a tool in their own right ("admin portal for clients").
+        if (head in _APP_HEAD_WORDS and _singular(words[before]) in _TOPIC_HEAD_WORDS
+                and _audience(query, words)[0] == "public"):
+            return False
         if head in _APP_HEAD_WORDS and _singular(words[before]) == "console":
             lowered = (query or "").lower()
             if not (_matches_phrase(lowered, _GAMING_WORDS) or _GAMING_BEFORE_CONSOLE.search(lowered)):
