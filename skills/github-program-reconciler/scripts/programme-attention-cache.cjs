@@ -171,7 +171,7 @@ function buildersOf(value) {
 
 // The tasks that wait only on tasks closing or pull requests merging, { issue, on: [{ kind, number, own? }] }
 // with `kind` 'task' or 'pr', one per task, when the list and every entry are well formed, else null.
-// `own: true` marks a wait on the task's own pull request (#1467 R2): that task never left its lane.
+// `own: true` marks a wait on the task's own pull request (#1467): that task never left its lane.
 const WAIT_KINDS = Object.freeze(['task', 'pr']);
 function waitsOf(value) {
   if (!Array.isArray(value) || value.length > WAIT_LIMIT) return null;
@@ -492,7 +492,7 @@ const gateSessionHash = session => sha(String(session));
 const gateFiles = folder => fs.readdirSync(folder).filter(name => /^[0-9a-f]{32}\.json$/.test(name));
 const gateFolder = (repository, deps) => { const file = cacheFile(repository, deps); return file ? file.replace(/\.json$/, '.gates') : null; };
 
-// A record's host (#1467 R2): the host the task's gate session entry names, or null while no launch is
+// A record's host (#1467): the host the task's gate session entry names, or null while no launch is
 // recorded (assign and reopen keep the assignment so). A record an older Toolkit wrote has none.
 const GATE_HOST = /^[a-z][a-z0-9-]{0,39}$/;
 

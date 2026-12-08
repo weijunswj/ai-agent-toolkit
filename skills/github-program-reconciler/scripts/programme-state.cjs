@@ -3757,7 +3757,7 @@ function blockerRecheckDue(outcome, child) {
 // any other blocker, or more than `limit` prerequisites, waits on more than one read can settle, so the
 // sweep keeps it. A task whose document is not in `docs` is left out. Returns [{ issue, on: [{ kind:
 // 'task' | 'pr', number, own? }] }], lowest issue first; `own: true` marks a wait on one of the task's own
-// pull requests (its tracked one or one it lists), which never freed its lane (#1467 R2).
+// pull requests (its tracked one or one it lists), which never freed its lane (#1467).
 function prerequisiteWaits(parent, docs, { now, limit = 20 } = {}) {
   const { blockerWait } = require('./programme-blockers.cjs');
   const facts = boardFacts(parent, docs, { now });

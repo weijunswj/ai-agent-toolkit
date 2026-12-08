@@ -112,7 +112,7 @@ const titlesOf = entries => entries.length > LIST_LIMIT
 
 // The one line for the owner, or '' when nothing waits. It says what happens, never asks: the owner's next
 // message starts them. A start the app refused on the owner's own turn adds the app's own fallback. It ends
-// by keeping chained background work short until they start (#1467 R2, row 40): an owner message sent into a
+// by keeping chained background work short until they start (#1467 row 40): an owner message sent into a
 // running turn opens no turn, so the line says it wherever it shows (each turn end that does not stop, the
 // turn end right after a stop, and `list`), not only inside an owed-check stop.
 function line(entries) {

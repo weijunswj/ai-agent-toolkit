@@ -38,7 +38,7 @@
 //   archived gate session whose close is not recorded. A record is what programme.cjs accepted, read
 //   from this computer's own cache (programme-attention-cache.cjs), never the words of a command. A
 //   gate held at its first turn (HELD_LINE) owes its record only once it was sent its go-ahead. Also an
-//   assignment never launched (#1467 R2): `assign` and `reopen` keep the assignment on this computer with no
+//   assignment never launched (#1467): `assign` and `reopen` keep the assignment on this computer with no
 //   host, and one still with no host and no session 30 minutes on, that no launch or waiting start of this
 //   chat names, is listed ("assigned, never launched: start it or interrupt it") until its launch, an
 //   interrupt or a successor is recorded. The failure it prevents: a planned launch the controller never
@@ -82,7 +82,7 @@
 //   re-check, so with the landing read's own 8 seconds the live reads take at most 16 of the hook's 30);
 //   a task whose every prerequisite cleared is named first for the next free lane, before the next sweep
 //   raises UNBLOCKED; one that waited only on its own pull request never left its lane, so it is named to
-//   continue in its own lane (#1467 R2). The failure it prevents: a task freed between sweeps sat for up to a
+//   continue in its own lane (#1467). The failure it prevents: a task freed between sweeps sat for up to a
 //   sweep while lanes idled.
 // Apart from those bounded gh reads (the landing read, the parent re-check and the prerequisite read), made
 // only for a controller's session, it reads only local files (no git or other network call), and it never
@@ -102,7 +102,7 @@
 // finished side sessions section (which can stop a turn by itself) and drop launch records owed for
 // sessions the app shows archived. Without them that part is skipped and the rest still runs.
 // It never stops a turn when the host says this stop already follows a hook block; that turn end shows the
-// owner only the line naming the session starts their next message starts (#1467 R2), when one waits.
+// owner only the line naming the session starts their next message starts (#1467), when one waits.
 // Anything it cannot read is one visible note and never a block.
 //
 // Separately, any governed local chat (not only the controller's) gets one line to the owner at its first
@@ -136,7 +136,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // checked (an older one predates the check or was settled long ago); archives are checked for a week.
 const LAUNCH_WINDOW_MS = 24 * 60 * 60 * 1000;
 const ARCHIVE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-// An assignment kept on this computer with no launch recorded this long after it was given is owed (#1467 R2).
+// An assignment kept on this computer with no launch recorded this long after it was given is owed (#1467).
 const UNLAUNCHED_MS = 30 * 60 * 1000;
 
 const oneLine = (text, max = 80) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -320,7 +320,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now()) {
       out.records.push({ command: input.command, at: call.at });
     }
   }
-  // Every assignment a launch here named, at any age: such an assignment was launched (#1467 R2).
+  // Every assignment a launch here named, at any age: such an assignment was launched (#1467).
   out.launchedAssignments = [...new Set(out.launches.map(launch => launch.assignment).filter(Boolean))];
   out.launches = out.launches.filter(launch => launch.age <= LAUNCH_WINDOW_MS);
   out.peers = peers;
@@ -692,7 +692,7 @@ function unblockRead({ root, cache, env, deps }) {
   if (!found) return failed('refused');
   // Met: the issue is closed (completed or not planned), the pull request merged. Anything unread is unmet.
   const met = wait => (wait.kind === 'task' ? found[`t${wait.number}`]?.state === 'CLOSED' : found[`p${wait.number}`]?.merged === true);
-  // A task whose every wait was its own pull request never left its lane (#1467 R2, row 49): it continues in
+  // A task whose every wait was its own pull request never left its lane (#1467 row 49): it continues in
   // its own lane; only a task another task or pull request held is named for the next free lane.
   const items = cache.waits.filter(entry => entry.on.every(met)).map(entry => {
     const what = entry.on.map(wait => (wait.kind === 'task' ? `#${wait.number} closed` : `PR #${wait.number} merged`)).join(', ');
@@ -1022,7 +1022,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
       notes.push(...work.notes);
     }
   }
-  // Read at every controller turn end: an assignment kept here with no launch is owed too (#1467 R2).
+  // Read at every controller turn end: an assignment kept here with no launch is owed too (#1467).
   const recorded = transcript ? cacheModule.readGateSessions(repository, deps) : [];
   if (recorded === null) notes.push('the gate sessions recorded on this computer could not be read, so gate launches, closes and assignments never launched were not checked');
   else if (transcript) {
@@ -1039,7 +1039,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
       items.push({ key: `closed:${assignment}`, section: 'closed', daily: true, text: `assignment ${assignment} (its session was archived)` });
     }
     // An assignment kept on this computer with no host UNLAUNCHED_MS after it was given, and no session for it
-    // here: none this chat launched or is waiting to start names it (#1467 R2, row 15). A launch this chat
+    // here: none this chat launched or is waiting to start names it (#1467 row 15). A launch this chat
     // made owes its record above instead; a record an older Toolkit wrote (no host) is never listed.
     const named = new Set([...(transcript.launchedAssignments || []), ...[...transcript.launches, ...waitingStarts].map(entry => entry.assignment)].filter(Boolean));
     for (const { issue, assignment, host, sessions, closed, at } of recorded) {
@@ -1173,7 +1173,7 @@ const SECTIONS = Object.freeze({
   unlaunched: { title: 'Gate assignments never launched', step: command => `Start each gate now in its lane with its brief, or stop it: ${command('interrupt --issue <n> --reason <why>')}. If its session already runs, record it: ${command('gate-session --issue <n> --assignment <id> --host <host> [--host-session <id>]')}.` },
 });
 
-// The unblocked step (#1467 R2, row 49): a task freed by another task or pull request is named first for
+// The unblocked step (#1467 row 49): a task freed by another task or pull request is named first for
 // the next free lane; one whose wait was only its own pull request never left its lane and continues there.
 function unblockedStep(command, rows) {
   const update = command('update --issue <n> --patch <file>');
@@ -1407,7 +1407,7 @@ function controllerChat(input, env, deps) {
 }
 
 // The turn end right after a hook block (the host's stop_hook_active): never a stop and no owed list, only
-// the owner's line naming the session starts their next message starts (#1467 R2, row 39), in a
+// the owner's line naming the session starts their next message starts (#1467 row 39), in a
 // controller's chat the owner started. The failure it prevents: a stopped turn told the owner nothing about
 // the starts waiting for them. Anything it cannot read drops the line.
 function waitingOnly(chat, env, deps) {

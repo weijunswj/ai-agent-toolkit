@@ -846,7 +846,7 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
 
 // The gate session entry an accepted gate-session, assign or reopen left, kept for the turn-end owed check
 // as above, with its host: null until the launch is recorded, so the check sees an assignment never
-// launched (#1467 R2).
+// launched (#1467).
 function cacheGateSession(context, args, doc, deps = {}) {
   if (deps.rehearsal || (deps.originUrl && !deps.attentionDir)) return;
   const entry = (doc?.private?.gate_sessions || []).find(item => item.assignment === args.assignment);
@@ -855,7 +855,7 @@ function cacheGateSession(context, args, doc, deps = {}) {
 
 // After an accepted controller write on one task: each assignment of that task this computer keeps with no
 // launch recorded that is no longer the task's live gate (interrupted, a successor assigned over it,
-// accepted or reopened) is closed here, so the owed check stops listing it as never launched (#1467 R2). A
+// accepted or reopened) is closed here, so the owed check stops listing it as never launched (#1467). A
 // launched record is left as it is: its close is gate-session --closed. Never throws.
 function cacheGateEnds(context, issue, doc, deps = {}) {
   const records = attentionCache.readGateSessions(context.repository, deps);
