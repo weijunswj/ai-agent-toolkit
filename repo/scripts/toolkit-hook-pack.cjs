@@ -217,7 +217,7 @@ function fixtureErrors(fixture) {
   if (fixture.closure_delay_ms !== undefined && (!Number.isInteger(fixture.closure_delay_ms) || fixture.closure_delay_ms < 1 || fixture.closure_delay_ms > 60000)) errors.push('closure_delay_ms must be bounded');
   if (fixture.start_delay_ms !== undefined && (!Number.isInteger(fixture.start_delay_ms) || fixture.start_delay_ms < 1 || fixture.start_delay_ms > 5000)) errors.push('start_delay_ms must be bounded');
   if (fixture.closure_transport !== undefined && !['missing', 'signed-out'].includes(fixture.closure_transport)) errors.push('closure_transport must name an isolated failure');
-  if (fixture.issue_closure !== undefined && (!['open-child', 'closed-child', 'nested-open', 'unavailable', 'target-pr', 'missing-gone', 'retained-title', 'train-members', 'train-sibling', 'train-sibling-row', 'owner-test-recorded', 'owner-test-unrecorded', 'owner-test-outsider', 'owner-test-edited'].includes(fixture.issue_closure) || !fixture.repo)) errors.push('fixture.issue_closure needs a repository and a supported native child state');
+  if (fixture.issue_closure !== undefined && (!['open-child', 'closed-child', 'nested-open', 'unavailable', 'target-pr', 'missing-gone', 'retained-title', 'train-members', 'train-ejected', 'train-sibling', 'train-sibling-row', 'owner-test-recorded', 'owner-test-unrecorded', 'owner-test-outsider', 'owner-test-edited'].includes(fixture.issue_closure) || !fixture.repo)) errors.push('fixture.issue_closure needs a repository and a supported native child state');
   if (fixture.slow_proposal !== undefined && (fixture.slow_proposal !== true || fixture.repo?.governance !== 'undecided')) errors.push('fixture.slow_proposal needs an undecided repository');
   if (fixture.evidence_merge !== undefined) {
     const spec = fixture.evidence_merge;
@@ -860,24 +860,29 @@ class Fixture {
   // and by its member #21, which owes nothing. The train's commits board #21 and #22 and end in a
   // version-only bump (`members`); with `sibling`, #22's boarding is instead a merge of a branch main
   // never held, and with `sibling-row` the table also lists that branch's head as row #23, a pull
-  // request GitHub does not show merged.
+  // request GitHub does not show merged. With `ejected` the train is `members` and its `### Ejected`
+  // table lists #24, which never boarded, references issue 1 too and owes nothing by its own UAT line.
   #mergedTrainFixture(repository, kind) {
-    const sibling = kind !== 'members';
+    const sibling = !['members', 'ejected'].includes(kind);
     const sha = digit => digit.repeat(40);
-    const [main, head21, head22, other, board21, board22, bump, landed] = ['1', '2', '3', '4', '5', '6', '7', '8'].map(sha);
+    const [main, head21, head22, other, board21, board22, bump, landed, head24] = ['1', '2', '3', '4', '5', '6', '7', '8', '9'].map(sha);
     const second = sibling ? other : head22;
     const body = ['## Merge train', '', '| Member | Reviewed head | Tier | Bump | Review |', '|---|---|---|---|---|',
       `| #21 | \`${head21}\` | NORMAL | patch | G2 PASS |`, `| #22 | \`${head22}\` | NORMAL | patch | G2 PASS |`,
       ...(kind === 'sibling-row' ? [`| #23 | \`${other}\` | NORMAL | patch | G2 PASS |`] : []), '',
-      'Tier: NORMAL', 'Bump: patch', "UAT: OWNER_TEST_NEEDED (each member's own test after the merge: #22)", '', 'Refs #1 (member #21, UAT: NOT_REQUIRED)'].join('\n');
+      'Tier: NORMAL', 'Bump: patch', "UAT: OWNER_TEST_NEEDED (each member's own test after the merge: #22)", '', 'Refs #1 (member #21, UAT: NOT_REQUIRED)',
+      ...(kind === 'ejected' ? ['', '### Ejected', '', 'These did not board.', '', '| Pull request | Head | Reason | Next step |', '|---|---|---|---|',
+        `| #24 | \`${head24}\` | already on the train base | land it on its own |`] : [])].join('\n');
     const reference = (number, text, merged_at) => ({ event: 'cross-referenced', source: { issue: { number, body: text, repository_url: `https://api.github.com/repos/${repository}`, pull_request: { merged_at } } } });
     const commit = (id, parents, message) => ({ sha: id, parents: parents.map(parent => ({ sha: parent })), commit: { message } });
     const added = name => [{ filename: `src/${name}.js`, status: 'added', patch: '@@ -0,0 +1 @@\n+module.exports = 1;' }];
     return {
-      [`repos/${repository}/issues/1/timeline?per_page=100&page=1`]: [reference(20, body, '2026-11-12T10:00:00Z'), reference(21, 'Refs #1\n\nUAT: NOT_REQUIRED (internal)', '2026-11-12T10:00:02Z')],
+      [`repos/${repository}/issues/1/timeline?per_page=100&page=1`]: [reference(20, body, '2026-11-12T10:00:00Z'), reference(21, 'Refs #1\n\nUAT: NOT_REQUIRED (internal)', '2026-11-12T10:00:02Z'),
+        ...(kind === 'ejected' ? [reference(24, 'Refs #1\n\nUAT: NOT_REQUIRED (internal)', '2026-11-12T10:00:02Z')] : [])],
       [`repos/${repository}/pulls/20`]: { number: 20, title: 'Merge train', body, merged: true, head: { sha: bump }, merge_commit_sha: landed, commits: 5 },
       [`repos/${repository}/pulls/21`]: { number: 21, title: 'Member', body: '', merged: true, head: { sha: head21 }, commits: 1 },
       [`repos/${repository}/pulls/22`]: { number: 22, title: 'Member', body: '', merged: true, head: { sha: head22 }, commits: 1 },
+      [`repos/${repository}/pulls/24`]: { number: 24, title: 'Ejected', body: '', merged: true, head: { sha: head24 }, commits: 1 },
       [`repos/${repository}/pulls/23`]: { number: 23, title: 'Sibling', body: '', merged: false, head: { sha: other }, commits: 1 },
       [`repos/${repository}/commits/${landed}`]: { sha: landed, parents: [{ sha: main }, { sha: bump }] },
       [`repos/${repository}/pulls/20/commits?per_page=100&page=1`]: [commit(head21, [main], 'member 21'), commit(second, [main], 'member 22'),

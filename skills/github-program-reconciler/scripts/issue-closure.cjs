@@ -70,11 +70,14 @@ function owedUat(body) {
 const TRAIN_HEADING = /^## Merge train[ \t]*$/m;
 const TRAIN_TABLE = /^\| Member \| Reviewed head \|/m;
 const TRAIN_ROW = /^\| #([1-9][0-9]*) \| `([0-9a-f]{40})` \|/gm;
-// The member rows of a train body ({ pr, head }), or null for any other body.
+// The body's `### Ejected` table lists PRs that never boarded, in the same row shape as the member table.
+const EJECTED_HEADING = /^### Ejected[ \t]*$/m;
+// The member rows of a train body ({ pr, head }), or null for any other body. Only rows above the
+// `### Ejected` heading are members: a PR that never boarded was never carried.
 function mergeTrainRows(body) {
   if (typeof body !== 'string' || body.length > 1024 * 1024 || !TRAIN_HEADING.test(body) || !TRAIN_TABLE.test(body)) return null;
   const rows = new Map();
-  for (const match of body.matchAll(TRAIN_ROW)) if (Number.isSafeInteger(Number(match[1])) && !rows.has(Number(match[1]))) rows.set(Number(match[1]), { pr: Number(match[1]), head: match[2] });
+  for (const match of body.split(EJECTED_HEADING)[0].matchAll(TRAIN_ROW)) if (Number.isSafeInteger(Number(match[1])) && !rows.has(Number(match[1]))) rows.set(Number(match[1]), { pr: Number(match[1]), head: match[2] });
   return rows.size ? [...rows.values()].sort((a, b) => a.pr - b.pr) : null;
 }
 function mergeTrainMembers(body) {

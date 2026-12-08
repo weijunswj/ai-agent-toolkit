@@ -125,6 +125,13 @@ After the owner merges a governance change, the deciding chat immediately reads 
 - Do not touch customer/private data or live databases without approval.
 - Do not remove tests, validation, guardrails, or approval gates to make a check pass.
 
+## Destructive Command Targets
+
+Adapted from Truthstone Practices, target step only ([third-party notes](LICENSE-THIRD-PARTY-NOTES.md)). This adds no ask: whether the step may run still follows the Approval Rule and the standing-permission ledger above.
+
+- Before a delete, overwrite, reset, clean or recursive permission change, resolve the real target first: print the expanded path, list what a glob matches, or use the tool's dry-run or preview mode.
+- Write a variable in a destructive path as `${VAR:?}` so an empty or unset variable stops the shell instead of widening the target; in PowerShell, test it first (`if (-not $target) { throw 'empty target' }`).
+
 ## Personal Data Pushed By Mistake
 
 - Pushed to a public repository means public. Clones, forks, cached views and pull request references can keep it; squashing, rebasing, force-pushing or deleting the branch does not remove it from GitHub.

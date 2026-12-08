@@ -93,6 +93,16 @@ For `google-labs-code/design.md`, the allowlist is:
 
 The Google Labs DESIGN.md source remains documentation/reference-only in this toolkit. Future reviews must not vendor or execute the upstream CLI, package tooling, examples, workflows, lockfiles, generated assets, remote validators, package install paths, or `npx @google/design.md` commands without a separate approved source update.
 
+For `tohin003/Truthstone`, source watch follows `plugins/truthstone-practices` only, and the allowlist is:
+
+- `plugins/truthstone-practices/skills/evidence-before-done/SKILL.md`
+- `plugins/truthstone-practices/skills/diff-review/SKILL.md`
+- `plugins/truthstone-practices/skills/ground-claims/SKILL.md`
+- `plugins/truthstone-practices/skills/safe-shell/SKILL.md`
+- `plugins/truthstone-practices/LICENSE`
+
+The Truthstone source stays re-authored playbook text only. Future reviews must not adopt its remote checks MCP calls, its sibling hook or script plugins, or safe-shell's ask-before-every-irreversible-step rule without a separate approved source update.
+
 ## AI Review
 
 Optional AI review is advisory only. It can help summarize a diff, but it cannot approve or apply changes.
