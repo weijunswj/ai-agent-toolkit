@@ -1157,6 +1157,14 @@
     },
     {
       "file": "repo/tests/toolkit-codex-helper-hook.test.cjs",
+      "test": "broken Windows launcher refuses a commit or push whose git word is spelled with quotes, escapes or capitals",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour; the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/toolkit-codex-helper-hook.test.cjs",
       "test": "Windows launcher treats unreadable, unsupported or relative runtime metadata as a broken install",
       "systems": [
         "linux"
