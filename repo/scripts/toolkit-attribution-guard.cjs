@@ -24,11 +24,13 @@
 //
 // Last, a `git push` or `gh pr create` that passed those checks is refused when what it would send
 // carries a credential (toolkit-push-check.cjs), including what a `git commit`
-// earlier in the same command could add. A push whose folder cannot be found is refused. When the step
-// cannot check for another reason (git missing, too slow, a setting unreadable), Claude Code lets the
-// command run with one note for the user and the Codex hook refuses it (Codex shows no notes). Folders
-// are read as the shell reads them (toolkit-shell-call.cjs shellPath). For a Codex call that names no
-// folder, the push check finds the working tree itself or refuses. The same gaps apply.
+// earlier in the same command could add. A push whose folder cannot be found is refused. A push or new
+// pull request the step could not check (git missing, too slow, a setting unreadable, no base branch,
+// or the check itself missing, throwing or never finishing) is refused too, on every host, with the
+// cause and the way through (outgoingRefusal): a credential that leaves cannot be taken back. The check
+// runs in its own node process with a time limit, so one that hangs is stopped and still refuses.
+// Folders are read as the shell reads them (toolkit-shell-call.cjs shellPath). For a Codex call that
+// names no folder, the push check finds the working tree itself or refuses. The same gaps apply.
 //
 // Where PowerShell may run the command (Claude Code's PowerShell tool, any Codex shell call), the
 // force-push, store-push and credential checks read a line with a backslash both as bash and as
@@ -36,6 +38,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const { STORE_PUSH_MESSAGE, SHELLS, ShellCall, absoluteShellPath, githubSlug, assignVariable, assignmentOf, folderWord, plainGitLine, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 
 const MESSAGE = 'Remove the AI attribution trailers, session links and generated footers, then retry.';
@@ -697,41 +700,88 @@ function outgoingTargets(command, cwd, shell = null) {
   });
 }
 
-// Returns the refusal reason for a push or new pull request that carries a credential
-// (toolkit-push-check.cjs), or ''. This step fails open: if it cannot check, the
-// command runs and one note goes to `notes` (a list the caller shows) or else to stderr. Every
-// target of one command line shares one time budget, which starts at the first check (30 seconds,
-// or `budgetMs` in tests); `check(target, { deadline })` is for tests. `folderConfirmed` false says
-// `cwd` may not be where the command runs (outgoingChanges).
-function outgoingRefusal(command, cwd, { notes, budgetMs, folderConfirmed = true, shell = null, check = (target, options) => require('./toolkit-push-check.cjs').checkOutgoing(target, options) } = {}) {
+// The push check's time budget for one command line: toolkit-push-check.cjs BUDGET_MS, written out
+// because reading it here would load that module in the hook's own process (a test keeps them equal).
+const PUSH_BUDGET_MS = 30000;
+// The time the push check's own process gets beyond its budget to start and load.
+const PUSH_START_MS = 5000;
+const PUSH_CHILD_FLAG = '--push-check-child';
+const UNCHECKED_WAY = 'Fix that cause, then retry: for a check that took too long or read too much, push fewer new commits at a time (an older commit first, for example `git push origin <older commit>:<branch>`); with no base branch found, run `git fetch origin` or name `--base`; for an unreadable setting, fix the file it names; when git was not found or could not run, run `setup toolkit`, as also when the check could not start, load, answer or finish (it repairs the Toolkit plugin).';
+const uncheckedRefusal = (cause) => `Toolkit could not check this push or pull request for credentials (${cause}), so it refused it.\n${UNCHECKED_WAY}`;
+
+// The push check of each target, in order, sharing one deadline that starts at the first check;
+// it stops at the first refusal. Each result is { refusal } or { unchecked: cause } or {}. The push
+// check's own process runs this; `check(target, { deadline })` replaces the push check in tests.
+function checkTargets(targets, { budgetMs = PUSH_BUDGET_MS, check = (target, options) => require('./toolkit-push-check.cjs').checkOutgoing(target, options) } = {}) {
+  const results = [];
   let deadline;
-  const run = (target) => {
-    if (deadline === undefined) deadline = Date.now() + (budgetMs ?? require('./toolkit-push-check.cjs').BUDGET_MS);
-    return check(target, { deadline });
-  };
+  for (const target of targets) {
+    deadline ??= Date.now() + budgetMs;
+    let result;
+    try { result = check(target, { deadline }) || {}; } catch { result = { unchecked: 'the check could not load' }; }
+    results.push(result);
+    if (result.refusal) break;
+  }
+  return results;
+}
+
+// A result list from the push check's own process, or null when it is not one: each entry an object
+// whose refusal or unchecked, when present, is text.
+function childResults(stdout) {
+  let results;
+  try { results = JSON.parse(stdout); } catch { return null; }
+  const valid = Array.isArray(results) && results.length > 0 && results.every((entry) => entry && typeof entry === 'object' && !Array.isArray(entry)
+    && ['refusal', 'unchecked'].every((key) => entry[key] === undefined || typeof entry[key] === 'string'));
+  return valid ? results : null;
+}
+
+// Runs checkTargets in its own node process (this file, started with PUSH_CHILD_FLAG), stopped at the
+// budget plus PUSH_START_MS. A check that throws or is missing exits without an answer; one that never
+// finishes loading would block this process for good, so only a separate process can be stopped. On
+// Windows a git the stopped process had started runs on to its own end. Costs one node start per
+// command line that pushes or opens a pull request.
+function checkInOwnProcess(targets, { budgetMs = PUSH_BUDGET_MS, spawn = spawnSync } = {}) {
+  const timeout = budgetMs + PUSH_START_MS;
+  const result = spawn(process.execPath, [__filename, PUSH_CHILD_FLAG], {
+    input: JSON.stringify({ budgetMs, targets }), encoding: 'utf8', timeout, killSignal: 'SIGKILL', windowsHide: true, maxBuffer: MAX_COMMAND_CHARS * 4,
+  }) || {};
+  if (result.error?.code === 'ETIMEDOUT' || (result.status === null && result.signal)) return [{ unchecked: `it did not finish within ${Math.round(timeout / 1000)} seconds` }];
+  if (result.error) return [{ unchecked: `the check could not start (${result.error.code || 'error'})` }];
+  if (result.status !== 0) return [{ unchecked: 'the check could not load' }];
+  return childResults(String(result.stdout || '')) || [{ unchecked: 'the check gave no answer Toolkit could read' }];
+}
+
+// Returns the refusal reason for a push or new pull request that carries a credential
+// (toolkit-push-check.cjs) or that the check could not check, or ''. A credential found wins; else
+// the first cause it could not check refuses, naming the cause and the way through. Every target of
+// one command line shares one time budget (30 seconds, or `budgetMs` in tests). The check runs in its
+// own process (checkInOwnProcess; `spawn` is for tests); `check(target, { deadline })` runs a stand-in
+// in this process instead (tests). `folderConfirmed` false says `cwd` may not be where the command
+// runs (outgoingChanges).
+function outgoingRefusal(command, cwd, { budgetMs = PUSH_BUDGET_MS, folderConfirmed = true, shell = null, check, spawn } = {}) {
   let targets;
   // An unknown shell gives the targets of every reading (shellReadings); each is checked once.
   try { targets = shellReadings(shell).flatMap((reading) => outgoingChanges(command, cwd, 0, [], folderConfirmed, reading, startQuoting(shell))); } catch { return ''; }
   const seen = new Set();
-  for (const target of targets) {
-    const key = JSON.stringify(target);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    let result;
-    try { result = run(target) || {}; } catch { result = { note: 'Toolkit could not check this push for credentials, so it was let through: the check could not load.' }; }
-    if (result.note) {
-      if (Array.isArray(notes)) notes.push(result.note);
-      else { try { process.stderr.write(`${result.note}\n`); } catch { /* a note is best effort */ } }
-    }
-    if (result.refusal) return result.refusal;
-  }
-  return '';
+  targets = targets.filter((target) => { const key = JSON.stringify(target); if (seen.has(key)) return false; seen.add(key); return true; });
+  if (!targets.length) return '';
+  const results = check ? checkTargets(targets, { budgetMs, check }) : checkInOwnProcess(targets, { budgetMs, spawn });
+  const refused = results.find((result) => result.refusal);
+  if (refused) return refused.refusal;
+  const unchecked = results.find((result) => result.unchecked);
+  return unchecked ? uncheckedRefusal(unchecked.unchecked) : '';
+}
+
+// The push check's own process: reads { budgetMs, targets } on stdin and writes checkTargets' results.
+function pushCheckChild() {
+  const { budgetMs, targets } = JSON.parse(fs.readFileSync(0, 'utf8'));
+  process.stdout.write(JSON.stringify(checkTargets(targets, { budgetMs })));
 }
 
 // A PreToolUse decision for a shell tool call, in the shape Claude Code and Codex both read. The
 // hooks call it for shell calls only, so the call is read as one whatever its tool name. Every check
 // reads the same text and judges the folder the command runs in (toolkit-shell-call.cjs).
-// `options` is for the push check: `notes` collects its fail-open notes, and tests set its budget.
+// `options` is for the push check: tests set its budget or stand-ins (outgoingRefusal).
 // `sessionFolderOnly` is for a host whose top-level `cwd` is the chat's folder, which may not be where
 // the command runs (Codex): for a call that names no folder of its own, the push check then finds the
 // folder itself or refuses (toolkit-push-check.cjs).
@@ -745,4 +795,6 @@ function attributionDecision(input, options = {}) {
   return reason ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } } : {};
 }
 
-module.exports = Object.freeze({ ATTRIBUTION_PATTERNS, FORCE_MESSAGE, MESSAGE, STORE_PUSH_MESSAGE, storePushRefusal, attributionDecision, attributionRefusal, forceRefusal, hasAttribution, outgoingChanges, outgoingRefusal, outgoingTargets, repositoryKind });
+if (require.main === module && process.argv[2] === PUSH_CHILD_FLAG) pushCheckChild();
+
+module.exports = Object.freeze({ ATTRIBUTION_PATTERNS, FORCE_MESSAGE, MESSAGE, PUSH_BUDGET_MS, STORE_PUSH_MESSAGE, storePushRefusal, attributionDecision, attributionRefusal, forceRefusal, hasAttribution, outgoingChanges, outgoingRefusal, outgoingTargets, repositoryKind });
