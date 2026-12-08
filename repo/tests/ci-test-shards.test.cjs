@@ -444,7 +444,7 @@ function assertDriftGuard(WORKFLOW) {
     ['the hook pack dropped on Windows', WORKFLOW.replace('    runs-on: windows-latest\n    timeout-minutes: 15', '    runs-on: ubuntu-latest\n    timeout-minutes: 15')],
     ['the Windows pack job removed', WORKFLOW.replace(/\n  hook-pack-windows:\n[\s\S]*?(?=\n  issue-closure:\n)/, '')],
     ['the closure matrix family dropped', WORKFLOW.replace(' closure-matrix,', '')],
-    ['the env edit family dropped', WORKFLOW.replace(' env-edit+merge-sequence+', ' merge-sequence+')],
+    ['the env edit family dropped', WORKFLOW.replace(' env-edit+gate-chat+', ' gate-chat+')],
     ['the closure shell family dropped', WORKFLOW.replace(' closure-shell,', '')],
     ['a Windows family dropped', WORKFLOW.replace(' fault+governance,', ' governance,')],
     ['a Windows family duplicated', WORKFLOW.replace(', merge]', ', merge+push]')],
