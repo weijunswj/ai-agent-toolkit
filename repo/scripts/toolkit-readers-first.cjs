@@ -248,10 +248,22 @@ function loadParser() {
   } catch (error) {
     return { problem: `the readers-first check needs its JavaScript parser, the acorn dev dependency, which cannot be loaded here (${error && error.code ? error.code : 'unknown error'}); run npm ci` };
   }
+  // acorn reads a keyword-named property after `.` as a name (`counts.new / 2` is a division) but not
+  // after `?.`, so `counts?.new / 2` fails as an unterminated regular expression. This extension,
+  // through acorn's own plugin interface, applies its `.` rule after `?.` too.
+  const parser = {
+    tokTypes: acorn.tokTypes,
+    Parser: acorn.Parser.extend(Base => class extends Base {
+      updateContext(prevType) {
+        if (this.type.keyword && prevType === acorn.tokTypes.questionDot) this.exprAllowed = false;
+        else super.updateContext(prevType);
+      }
+    }),
+  };
   const read = new Map();
   return {
     read: text => {
-      if (!read.has(text)) read.set(text, readCode(acorn, text));
+      if (!read.has(text)) read.set(text, readCode(parser, text));
       return read.get(text);
     },
   };
@@ -265,13 +277,13 @@ function loadParser() {
 // kept, so line numbers match the text. The parser decides what is a regular expression, a division
 // or quoted text, so no rule here guesses it from the text before it. `error` names the line and
 // column of code the parser cannot read.
-function readCode(acorn, text) {
-  const tt = acorn.tokTypes;
+function readCode(parser, text) {
+  const tt = parser.tokTypes;
   const spans = [];
   const lineBreaks = from => '\n'.repeat((from.match(/\n/g) || []).length);
   let tree;
   try {
-    tree = acorn.parse(text, {
+    tree = parser.Parser.parse(text, {
       ...PARSE_OPTIONS,
       onComment: (block, _body, start, end) => {
         if (start === 0 && text.startsWith('#!')) return;

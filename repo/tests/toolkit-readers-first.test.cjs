@@ -423,6 +423,8 @@ test('validate fails a pull request that adds what older copies cannot read with
       ['a division after postfix ++', 'const half = count++ / 2; const message = `line one\nline two`;'],
       ['a division after postfix --', 'const half = count-- / 2; const message = `line one\nline two`;'],
       ['a division after a property named new inside a two-line template', 'const share = `${counts.new / counts.all}\nmore`;'],
+      ['a division after a property named new behind ?.', 'const ratio = counts?.new / counts.all; const message = `line one\nline two`;'],
+      ['a division after a property named typeof behind ?.', 'const ratio = counts?.typeof / counts.all; const message = `line one\nline two`;'],
       ['a regular expression after +-', 'const neg = 1+-/`/.lastIndex;'],
       ['a regular expression after -+', 'const pos = 1-+/`/.lastIndex;'],
       ['a regular expression after +++', 'let count = 0; const n = count+++/`/.lastIndex;'],
