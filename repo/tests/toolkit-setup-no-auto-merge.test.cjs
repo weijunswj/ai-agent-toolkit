@@ -71,9 +71,22 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         // takes the binding read limit from the binding cache, whose code runs nothing at load, and finds
         // the managed checkout's version file through the user-state module (Node's own modules, plus the
         // permissions module's path check; it reads, never writes). Its one file read of its own is the
-        // pull request body its CLI is handed; it writes nothing.
+        // pull request body its CLI is handed; it writes nothing. In the Toolkit repository it walks the
+        // hook load graph through the graph reader, which loads only Node's own modules, starts only git
+        // with read-only subcommands, and only reads files.
         const scope = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-auto-merge-eligible.cjs'), 'utf8');
-        assert.deepEqual([...scope.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-governance-ready.cjs'"]);
+        assert.deepEqual([...scope.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-hook-graph.cjs'", "'./toolkit-governance-ready.cjs'"]);
+        const hookGraph = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-hook-graph.cjs'), 'utf8');
+        // Its own loads are its top-level requires; the other `require(` texts are in its finding messages.
+        assert.deepEqual([...hookGraph.matchAll(/^const [^=]+= require\(([^)]*)\)/gm)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'"]);
+        assert.deepEqual([...hookGraph.matchAll(/\brequire\s*\(/g)].length, 5, 'three loads and two finding messages');
+        // It takes only spawnSync from child_process and calls it once, for git (its other spawn and fork
+        // texts are the names and messages of the edges it reads in other files).
+        assert.match(hookGraph, /^const \{ spawnSync \} = require\('node:child_process'\);$/m);
+        assert.deepEqual([...hookGraph.matchAll(/\bspawnSync\(([^,]*)/g)].map((match) => match[1].trim()), ["'git'"]);
+        assert.deepEqual([...new Set([...hookGraph.matchAll(/this\.#git\(\['([\w-]+)'/g)].map((match) => match[1]))].sort(), ['cat-file', 'ls-tree']);
+        assert.deepEqual([...new Set([...hookGraph.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))].sort(), ['readFileSync', 'statSync']);
+        assert.doesNotMatch(hookGraph, /\bimport\s*\(|\bfetch\s*\(|node:https?\b|node:net\b|\.request\(/);
         const userState = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-user-state.cjs'), 'utf8');
         assert.deepEqual([...userState.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:os'", "'node:path'", "'./toolkit-permissions.cjs'"]);
         assert.deepEqual([...new Set([...userState.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))].sort(), ['existsSync', 'readFileSync']);

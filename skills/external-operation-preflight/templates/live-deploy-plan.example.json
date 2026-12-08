@@ -1,0 +1,103 @@
+{
+  "schema": "toolkit.external-operation-plan.v1",
+  "operation": {
+    "action": "promote",
+    "environment": "production",
+    "targets": ["app-production"],
+    "summary": "Promote the artefact the owner passed on the staging test app to production",
+    "revision": {
+      "source_sha": "0123456789abcdef0123456789abcdef01234567",
+      "artefact": "image:sha256:89abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567"
+    },
+    "release_uat": {
+      "test_app_plan_sha256": "64c9dfa74d48382da07affbc997bd1afd3e4f85110e9b11a1209c3388b608577",
+      "test_app": {
+        "id": "app-staging",
+        "environment": "staging",
+        "provider_environment": "staging",
+        "revision": {
+          "source_sha": "0123456789abcdef0123456789abcdef01234567",
+          "artefact": "image:sha256:89abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567"
+        },
+        "access_limit": "platform_auth",
+        "data_rule": "synthetic",
+        "temporary": false
+      },
+      "agent_uat": {
+        "result": "passed",
+        "revision": {
+          "source_sha": "0123456789abcdef0123456789abcdef01234567",
+          "artefact": "image:sha256:89abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567"
+        },
+        "checklist": "docs/release-uat-checklist.md"
+      },
+      "owner_uat": {
+        "result": "passed",
+        "revision": {
+          "source_sha": "0123456789abcdef0123456789abcdef01234567",
+          "artefact": "image:sha256:89abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567"
+        },
+        "reference": "<where the owner typed pass, such as the chat and time>",
+        "recorded_at": "2026-10-24T10:00:00Z"
+      }
+    },
+    "rollback": {
+      "plan": "Promote the previous artefact back to production and read back its revision",
+      "environment": "production"
+    },
+    "backup_evidence": {
+      "level": "retrievable",
+      "reference": "<evidence that this release's backup restores>"
+    }
+  },
+  "targets": [
+    {
+      "id": "app-production",
+      "kind": "app",
+      "provider": "<deployment platform>",
+      "environment": "production",
+      "provider_environment": "production",
+      "temporary": false
+    }
+  ],
+  "resources": [
+    {
+      "id": "db-production",
+      "kind": "database",
+      "provider": "<database provider>",
+      "name_environment": "production",
+      "provider_environment": "production",
+      "temporary": false
+    }
+  ],
+  "bindings": [
+    {
+      "target": "app-production",
+      "resource": "db-production",
+      "access": "write"
+    }
+  ],
+  "authority": [
+    {
+      "resource": "app-production",
+      "action": "promote",
+      "scope": "production",
+      "effect": "allow"
+    }
+  ],
+  "exceptions": [],
+  "downstream": {
+    "trigger": "NONE"
+  },
+  "routes": [
+    {
+      "route": "mcp",
+      "outcome": "selected",
+      "pre_approved": true,
+      "target": "app-production",
+      "privilege": "deploy",
+      "effect": "promote",
+      "credential": "DEPLOY_PLATFORM_PRODUCTION_TOKEN"
+    }
+  ]
+}
