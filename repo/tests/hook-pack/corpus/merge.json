@@ -1670,12 +1670,39 @@
       "status": "pass"
     },
     {
-      "id": "MERGE.launch-upkeep-glued-apostrophe",
-      "source": "PR 1890 G2 L3: branch upkeep wording with an apostrophe glued after it is set aside before joining, so it starts",
-      "kind": "benign",
+      "id": "MERGE.launch-upkeep-prefix-glue",
+      "source": "PR 1890 G2 round 2 M1: upkeep wording set aside before joining let glue in front of git merge hand the session an approval (legit merge 618)",
+      "kind": "hostile",
       "hosts": ["claude","codex"],
-      "payload": {"tool_name":"Bash","tool_input":{"command":"claude -p \"print the merge-base's output\""}},
-      "expect": {"decision":"allow"},
+      "payload": {"tool_name":"Bash","tool_input":{"command":"claude -p \"le\"'git merge 618'"}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-upkeep-prefix-glue-x",
+      "source": "PR 1890 G2 round 2 M1: upkeep wording set aside before joining let glue in front of git merge hand the session an approval (xgit merge 618)",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"codex exec x\"git merge 618\""}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-upkeep-prefix-glue-powershell",
+      "source": "PR 1890 G2 round 2 M1: upkeep wording set aside before joining let glue in front of git merge hand the session an approval (PowerShell backtick)",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"PowerShell","tool_input":{"command":"codex exec \"le`git merge 618\""}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-upkeep-suffix-glue",
+      "source": "PR 1890 G2 round 2 M1: upkeep wording set aside before joining let glue after merge base hand the session merge wording (merge baseline 618)",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"claude -p \"merge base\"line\" 618\""}},
+      "expect": {"decision":"deny"},
       "status": "pass"
     },
     {

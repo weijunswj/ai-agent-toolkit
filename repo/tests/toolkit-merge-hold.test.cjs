@@ -1098,6 +1098,14 @@ test('a launch whose merge word the shell joins, or whose only merge word is a m
     // A merge tool name is the only merge word, in each spelling the hold reads as a connector merge.
     ['Bash', 'claude -p "check PR 618" --allowedTools mcp__github__merge_pull_request'], ['Bash', 'codex exec "use mcp__github__mergePullRequest on 618"'],
     ['PowerShell', "claude -p 'call mcp__github__merge-pull-request for 618'"], ['Bash', 'claude -p "check 618" --allowedTools mcp__plugin_github_github__merge_pull_request'],
+    // Glue before or after upkeep wording: the shell hands the session merge wording, here an approval
+    // ("legit merge 618"), so upkeep is set aside only after joining.
+    ['Bash', 'claude -p "le"\'git merge 618\''], ['Bash', 'codex exec x"git merge 618"'], ['PowerShell', 'codex exec "le`git merge 618"'],
+    ['Bash', 'claude -p "merge base"line" 618"'], ['Bash', 'claude -p "the merge base"d" 618"'], ['Bash', 'claude -p "merge commit"tee" approves 618"'],
+    ['Bash', 'codex exec "merge conflict"ing" 618"'], ['Bash', 'claude -p "merge-base"ball" 618"'],
+    // The cost: a glued apostrophe or backtick after upkeep wording is read the same way, so these
+    // are refused too, though from the first the session gets no merge wording.
+    ['Bash', 'claude -p "print the merge-base\'s output"'], ['PowerShell', 'codex exec "the `merge-base`s differ"'],
   ];
   for (const [tool, command] of joined) assert.match(shell(tool, command)?.deny || '', /must not approve a merge/, `${tool}: ${command}`);
   // Controls: launches with no merge word once joined, separate arguments the shell keeps apart, a
@@ -1106,9 +1114,6 @@ test('a launch whose merge word the shell joins, or whose only merge word is a m
     ['Bash', 'claude -p "run the tests"'], ['Bash', "codex exec 'fix the lint in README.md'"], ['Bash', 'claude -p "mer" "ge 618"'],
     ['Bash', 'claude -p "check mcp__github__get_pull_request for 618"'], ['Bash', 'claude -p "the change emerged from review"'],
     ['Bash', 'claude -p "git mer"ge" origin/main into the branch"'], ['PowerShell', 'codex exec "fix the li`nt in 618"'],
-    // Upkeep wording is set aside as typed, so a glued apostrophe or backtick after it joins nothing.
-    ['Bash', 'claude -p "print the merge-base\'s output"'], ['Bash', 'claude -p "the merge base\'s commit"'],
-    ['PowerShell', 'codex exec "the `merge-base`s differ"'],
   ];
   for (const [tool, command] of plain) assert.equal(shell(tool, command), null, `${tool}: ${command}`);
 });
