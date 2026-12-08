@@ -1,6 +1,6 @@
 ---
 name: toolkit-playbooks
-description: Use before planning or editing in any repository to pick the Toolkit playbook that applies, such as safety gates, git completion and closing comments, decision traces, privacy-safe checks, generated files, docs, fast tests and sharding, Windows commands, n8n workflows, release readiness, invariant models or model safety flags. Read only the matching playbooks.
+description: Use before planning or editing in any repository to pick the Toolkit playbook that applies, such as safety gates, git completion and closing comments, decision traces, privacy-safe checks, generated files, docs, fast tests and sharding, Windows commands, n8n workflows, release readiness, invariant models, OOP design or model safety flags. Read only the matching playbooks.
 ---
 
 # Toolkit Playbooks
@@ -23,6 +23,7 @@ The Toolkit's working playbooks, shipped with the plugin so no repository needs 
 - Git publication, pull requests, CI, review readiness, or status checks: read [Git completion](git-completion.md).
 - Closing, merging or asking the owner to merge a PR or issue: read [Closing comments](closing-comments.md).
 - Features touching authority, approvals, custody, state machines or host configuration (Codex, Claude Code or other app settings files): read [Invariant models](invariant-models.md) before G0 planning, G1 tests or G2 review.
+- Writing or changing code, or planning, validating or reviewing a code change: read [OOP design](oop-design.md).
 - Slow tests or CI, long or background commands, test runners, test shards, CI test jobs, test time budgets, or a `speed.shards` or `speed.shards-lopsided` CI check-up finding: read [Fast tests and sharding](fast-tests-and-sharding.md).
 - Unfamiliar repo, docs index, repo map, architecture notes, validation docs, source-of-truth docs, or documented workflow: read [Local docs](local-docs.md).
 
