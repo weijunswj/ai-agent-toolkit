@@ -247,7 +247,7 @@
 ### Changed
 
 - **Each required check runs once per commit:** the plain-text check and the personal data guard now run on pull requests and on pushes to main only, here and in the templates every governed repository copies. Before, a push to any branch (and, for the guard, any tag) added a second run of the same required check to a pull request's commit, which GitHub calls ambiguous. A repository whose default branch is not main runs them on pull requests only.
-- **Refresh updates an older plain-text workflow:** the refresh pull request now brings a `.github/workflows/plain-text.yml` that is exactly an earlier Toolkit template (action pins aside) to the current one, so governed repositories drop the old push trigger. A copy changed by hand stays as it is.
+- **Refresh updates an older plain-text workflow:** the refresh pull request now brings a `.github/workflows/plain-text.yml` that is exactly an earlier Toolkit template (full-SHA action pins aside) to the current one, so governed repositories drop the old push trigger. A copy changed by hand, a tag or branch pin included, stays as it is.
 
 ### Added
 

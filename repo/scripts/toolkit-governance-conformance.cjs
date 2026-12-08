@@ -233,11 +233,12 @@ function plainTextFindings(repoRoot, toolkitRoot) {
 
 const PROTECTION_FINDINGS = Object.freeze({
   P1: ['PROTECTION_CHECKS_MISMATCH', 'The default branch must require exactly the checks in the programme binding'],
-  P2: ['PROTECTION_CHECK_UNPINNED', 'Each required check must be pinned to an app, or any job or status of that name can satisfy it'],
+  P2: ['PROTECTION_CHECK_UNPINNED', 'Each required check must be pinned to GitHub Actions, or a job of another app or a status of that name can satisfy it'],
   P3: ['PROTECTION_PRODUCER', 'Exactly one workflow job must produce each required check'],
   P4: ['PROTECTION_MASKING', 'A required check must run on every pull request and must not pass while a job it waits for failed'],
   P5: ['PROTECTION_MERGE_METHODS', 'The default branch must allow merge commits only'],
   P6: ['PROTECTION_UP_TO_DATE', 'The default branch must require branches to be up to date before merging'],
+  P7: ['PROTECTION_ONE_RUN', 'A required check\'s workflow must run once per commit: on pull requests, the merge queue and pushes to the default branch only'],
 });
 
 function protectionFindings(result) {
