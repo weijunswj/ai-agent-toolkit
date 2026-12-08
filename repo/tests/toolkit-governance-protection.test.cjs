@@ -999,6 +999,9 @@ test('P-23: P7 allows only pull request, default-branch push and merge queue tri
     ['on:\n  pull_request:\n  schedule:\n    - cron: "0 0 * * *"\n', /its schedule trigger/],
     ['on:\n  pull_request:\n  workflow_run:\n    workflows: [Other]\n', /its workflow_run trigger/],
     ['on: [pull_request, repository_dispatch]\n', /its repository_dispatch trigger/],
+    // PR 1855 G2 L1: both pull request events start a run for the same pull request commit.
+    ['on: [pull_request, pull_request_target]\n', /its pull_request and pull_request_target triggers each start a run for the same pull request commit/],
+    ['on:\n  pull_request_target:\n    types: [opened, synchronize]\n  pull_request:\n  push:\n    branches: [main]\n', /its pull_request and pull_request_target triggers each start a run/],
   ];
   for (const [on, pattern] of drifts) {
     const result = p7(on);

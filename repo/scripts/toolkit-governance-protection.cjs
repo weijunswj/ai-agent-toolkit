@@ -598,6 +598,7 @@ function maskingTrigger(workflow, defaultBranch) {
 function extraRuns(workflow, defaultBranch) {
   const drift = [];
   const unverified = [];
+  if (PR_EVENTS.every(event => workflow.triggers.has(event))) drift.push(`its ${PR_EVENTS.join(' and ')} triggers each start a run for the same pull request commit`);
   for (const [event, trigger] of workflow.triggers) {
     if (ONE_RUN_EVENTS.includes(event)) continue;
     if (event !== 'push') { drift.push(`its ${event} trigger starts runs outside pull requests, the merge queue and pushes to the default branch`); continue; }
