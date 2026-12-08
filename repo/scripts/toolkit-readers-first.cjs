@@ -74,7 +74,7 @@ const GATE_DECLARED = new RegExp([
   String.raw`\b(?:get|set|static|async)\s+\*?\s*${QUOTE}?${GATE_NAME}\b`,
   String.raw`(?:^|[{,])\s*\*?\s*${GATE_NAME}\s*\(`,
 ].join('|'));
-// A line is also tested with its block comments taken out, and as code (codeLines, so a comment
+// A line is also tested with its block comments taken out, and as code (readCode, so a comment
 // opened on an earlier line is left out too): `/* note */ X_READERS_SINCE: NAME` is read as the
 // property it is.
 const gateDeclared = (line, code = line) => GATE_DECLARED.test(line) || GATE_DECLARED.test(line.replace(/\/\*.*?\*\//g, ' ')) || GATE_DECLARED.test(code);
@@ -135,8 +135,9 @@ const firstRelease = text => {
 // Finding codes, record fields and the inline lists of its checks in programme-state.cjs text, as a
 // map of key to { label, name }; `problems` names any block the check cannot read, so nothing is
 // skipped unseen.
-function stateSurface(text, where) {
-  const lines = String(text).replace(/\r\n/g, '\n').split('\n');
+function stateSurface(text, where, read) {
+  const normalised = String(text).replace(/\r\n/g, '\n');
+  const lines = normalised.split('\n');
   const items = new Map();
   const problems = [];
   // A block of one-line entries; `read` turns a line into [key, label, name] items, or null.
@@ -168,7 +169,12 @@ function stateSurface(text, where) {
     const match = /^ {2}(\w+): \{ all: \[([^\]]*)\](?:, optional: \[[^\]]*\])? \},$/.exec(line);
     return match && [...match[2].matchAll(/'([^'\\]+)'/g)].map(([, field]) => [`public:${match[1]}.${field}`, `the public record field ${match[1]}.${field}`, field]);
   });
-  const inline = inlineSurface(lines, where);
+  const code = read(normalised);
+  if (code.error) {
+    problems.push(`${where} is not JavaScript the readers-first check can read (${code.error})`);
+    return { items, problems, bodies: new Map() };
+  }
+  const inline = inlineSurface(lines, where, code);
   for (const [key, item] of inline.items) items.set(key, item);
   problems.push(...inline.problems);
   return { items, problems, bodies: inline.bodies };
@@ -227,139 +233,158 @@ function callArguments(text, open) {
   return null;
 }
 
-// Each line as code only, one string per line: comments removed (block comments across lines too),
-// quoted text and regular expressions blanked to their delimiters, a template's text blanked while
-// its ${...} expressions stay, so a change written inside a template is still read. A string
-// continued with a trailing backslash carries on to the next line. A `/` starts a regular expression
-// where an expression may start: at the line start, after an operator or `=>` (a `+` or `-`, never
-// the postfix `++` or `--`, though `+-` and `-+` still start one), after `(` `[` `{` `,` `;` `:` `?`,
-// first inside `${`, or after a keyword such as `return`, `case` or `of` (never a property of that
-// name, `counts.new / 2`), each also followed by a prefix `++` or `--` (`= ++/re/`, `count+++/re/`).
-// `unclosed` says the text ends inside a comment, quoted text or template, which the caller reports.
-const REGEX_STARTS = /(?:^|[(,=:[!&|?{};<>*%~^]|(?<!\+)\+|(?<!-)-|\$\{ |(?<![\w$.])(?:return|typeof|case|in|of|else|do|void|delete|yield|await|instanceof|new))\s*(?:\+\+|--)?\s*$/;
-// The end of quoted text that opens before `from` with quote `q`: { end, continued }, continued when
-// the line ends in a backslash inside it.
-function quoteEnd(line, from, q) {
-  for (let end = from; end < line.length; end += 1) {
-    if (line[end] === '\\') {
-      if (end === line.length - 1) return { end: line.length, continued: true };
-      end += 1;
-    } else if (line[end] === q) return { end, continued: false };
-  }
-  return { end: line.length, continued: false };
-}
-// The destructuring patterns on one code line that something is assigned to: each `[...]` or `{...}`
-// followed by a lone `=` or, as a loop target, by `of` or `in`, where an expression may start (also
-// an arrow body, a spread, an array element or computed index, or after `else`, `do`, `yield`, `throw`
-// or `case`; an index such as `obj[keys[0]] = x` is no pattern).
-function destructuringTargets(text) {
-  const found = [];
-  for (let at = 0; at < text.length; at += 1) {
-    if ((text[at] !== ']' && text[at] !== '}') || !/^\s*(?:=(?![=>])|(?:of|in)\b)/.test(text.slice(at + 1))) continue;
-    let depth = 0;
-    let open = -1;
-    for (let back = at; back >= 0 && open === -1; back -= 1) {
-      if (']})'.includes(text[back])) depth += 1;
-      else if ('[{('.includes(text[back])) {
-        depth -= 1;
-        if (depth === 0) open = back;
-      }
+// Code is read with acorn, an exactly pinned dev dependency vetted for this use only: parsing the
+// repository's own scripts, never running them. It is loaded on each call that needs it, only by the
+// check against a base, so setup, the bridge and the bump, which load this module on installed
+// computers without node_modules, never need it. A parser that cannot be loaded is a problem naming
+// the fix, never a skip. `ecmaVersion` is always given (acorn warns on the console without it).
+const PARSE_OPTIONS = Object.freeze({ ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true, allowReturnOutsideFunction: true });
+// The parser, built once per process on the first check that loads it: a parser class built afresh
+// for every check made each read about three times slower (220 ms more on the state module).
+let loadedParser = null;
+// The last texts read as code and what readCode made of them (read only), newest last, kept across
+// checks: the base and the branch usually hold the same state module, which also holds readers gates,
+// and a run that checks many changes against one base (the readers-first test) reads it again and
+// again. Without this each check parsed the state module afresh.
+const codeRead = new Map();
+const CODE_READ_KEPT = 4;
+// The code reader: readCode through the parser, loaded on first use.
+function loadParser() {
+  if (!loadedParser) {
+    let acorn;
+    try {
+      acorn = require('acorn');
+    } catch (error) {
+      return { problem: `the readers-first check needs its JavaScript parser, the acorn dev dependency, which cannot be loaded here (${error && error.code ? error.code : 'unknown error'}); run npm ci` };
     }
-    if (open !== -1 && /(?:^|[;,(=:{}!&|?)[]|=>|\.\.\.|(?<![\w$.])(?:of|in|return|else|do|yield|throw|case))\s*$/.test(text.slice(0, open))) found.push(text.slice(open, at + 1));
+    // acorn reads a keyword-named property after `.` as a name (`counts.new / 2` is a division) but
+    // not after `?.`, so `counts?.new / 2` fails as an unterminated regular expression. This
+    // extension, through acorn's own plugin interface, applies its `.` rule after `?.` too. acorn's
+    // own rule still runs first: `class` and `function` open a context there that acorn's parser
+    // closes again once it reads them as a property name, so skipping it would close another one.
+    loadedParser = Object.freeze({
+      tokTypes: acorn.tokTypes,
+      Parser: acorn.Parser.extend(Base => class extends Base {
+        updateContext(prevType) {
+          super.updateContext(prevType);
+          if (this.type.keyword && prevType === acorn.tokTypes.questionDot) this.exprAllowed = false;
+        }
+      }),
+    });
+  }
+  const parser = loadedParser;
+  return {
+    read: text => {
+      let code = codeRead.get(text);
+      if (code) codeRead.delete(text);
+      else code = readCode(parser, text);
+      codeRead.set(text, code);
+      if (codeRead.size > CODE_READ_KEPT) codeRead.delete(codeRead.keys().next().value);
+      return code;
+    },
+  };
+}
+
+// `text` (LF line ends) as code: { lines, tree, lineOf } or { error }. Each line holds code only:
+// comments removed (a block comment leaves one space where it closes; a hashbang line stays as it
+// is), quoted text and regular expressions blanked to their delimiters (a regular expression keeps
+// its flags), a template's text blanked while each ${...} expression stays (`${ ` where it opens, a
+// space where it closes), so a change written inside a template is still read. Every line break is
+// kept, so line numbers match the text. The parser decides what is a regular expression, a division
+// or quoted text, so no rule here guesses it from the text before it. `error` names the line and
+// column of code the parser cannot read.
+function readCode(parser, text) {
+  const tt = parser.tokTypes;
+  const spans = [];
+  // The line breaks between two offsets, as text (most spans hold none).
+  const lineBreaks = (start, end) => {
+    let breaks = '';
+    for (let index = text.indexOf('\n', start); index !== -1 && index < end; index = text.indexOf('\n', index + 1)) breaks += '\n';
+    return breaks;
+  };
+  let tree;
+  try {
+    tree = parser.Parser.parse(text, {
+      ...PARSE_OPTIONS,
+      onComment: (block, _body, start, end) => {
+        if (start === 0 && text.startsWith('#!')) return;
+        spans.push({ start, end, with: block ? `${lineBreaks(start, end)} ` : '' });
+      },
+      onToken: (() => {
+        const braces = [];
+        return token => {
+          if (token.type === tt.string) spans.push({ start: token.start, end: token.end, with: `${text[token.start]}${lineBreaks(token.start, token.end)}${text[token.start]}` });
+          else if (token.type === tt.regexp) spans.push({ start: token.start, end: token.end, with: `/ /${token.value.flags}` });
+          else if (token.type === tt.template || token.type === tt.invalidTemplate) spans.push({ start: token.start, end: token.end, with: lineBreaks(token.start, token.end) });
+          else if (token.type === tt.dollarBraceL) {
+            braces.push(true);
+            spans.push({ start: token.start, end: token.end, with: '${ ' });
+          } else if (token.type === tt.braceL) braces.push(false);
+          else if (token.type === tt.braceR && braces.pop()) spans.push({ start: token.start, end: token.end, with: ' ' });
+        };
+      })(),
+    });
+  } catch (error) {
+    const at = error && error.loc ? `line ${error.loc.line}, column ${error.loc.column + 1}: ` : '';
+    return { error: `${at}${String(error && error.message).replace(/\s*\(\d+:\d+\)$/, '')}` };
+  }
+  spans.sort((left, right) => left.start - right.start);
+  let code = '';
+  let at = 0;
+  for (const span of spans) {
+    code += text.slice(at, span.start) + span.with;
+    at = span.end;
+  }
+  code += text.slice(at);
+  const starts = [0];
+  for (let index = text.indexOf('\n'); index !== -1; index = text.indexOf('\n', index + 1)) starts.push(index + 1);
+  const lineOf = offset => {
+    let low = 0;
+    let high = starts.length - 1;
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if (starts[middle] <= offset) low = middle;
+      else high = middle - 1;
+    }
+    return low;
+  };
+  return { lines: Object.freeze(code.split('\n')), tree, lineOf };
+}
+
+// The lists set through a destructuring target, by line index: each `name[...]` inside an array or
+// object pattern that is assigned to (`[keys[3]] = ...`, `({ a: keys[3] } = ...)`) or inside a
+// for...in or for...of target (`for (keys[3] of ...)`), read from the syntax tree wherever the
+// pattern stands and however many lines it spans.
+function destructuredLists(tree, lineOf) {
+  const found = new Map();
+  // Each node's child nodes, pushed onto `into` (a loop, not array copies: the state module's tree is large).
+  const children = (node, into) => {
+    for (const key in node) {
+      const value = node[key];
+      if (Array.isArray(value)) {
+        for (const item of value) if (item && typeof item.type === 'string') into.push(item);
+      } else if (value && typeof value.type === 'string') into.push(value);
+    }
+  };
+  const inTarget = target => {
+    const pending = [target];
+    while (pending.length) {
+      const node = pending.pop();
+      if (node.type === 'MemberExpression' && node.computed && node.object.type === 'Identifier') {
+        const line = lineOf(node.start);
+        found.set(line, [...(found.get(line) || []), node.object.name]);
+      }
+      children(node, pending);
+    }
+  };
+  const pending = [tree];
+  while (pending.length) {
+    const node = pending.pop();
+    if (node.type === 'AssignmentExpression' && (node.left.type === 'ArrayPattern' || node.left.type === 'ObjectPattern')) inTarget(node.left);
+    else if ((node.type === 'ForOfStatement' || node.type === 'ForInStatement') && node.left.type !== 'VariableDeclaration') inTarget(node.left);
+    children(node, pending);
   }
   return found;
-}
-
-// The characters that can change what follows them in code: everything else is copied as it is.
-const CODE_MARKS = '/\'"`{}';
-
-function codeLines(lines) {
-  const out = [];
-  const stack = [];
-  let block = false;
-  let quote = null;
-  for (const line of lines) {
-    let code = '';
-    let from = 0;
-    if (quote) {
-      const found = quoteEnd(line, 0, quote);
-      if (found.continued) {
-        out.push('');
-        continue;
-      }
-      code += quote;
-      quote = null;
-      from = found.end + 1;
-    }
-    for (let at = from; at < line.length; at += 1) {
-      const char = line[at];
-      const next = line[at + 1];
-      const top = stack[stack.length - 1];
-      if (block) {
-        const close = line.indexOf('*/', at);
-        if (close === -1) at = line.length;
-        else {
-          block = false;
-          at = close + 1;
-          code += ' ';
-        }
-      } else if (top?.template) {
-        if (char === '\\') at += 1;
-        else if (char === '`') {
-          stack.pop();
-          code += '`';
-        } else if (char === '$' && next === '{') {
-          stack.push({ depth: 0 });
-          at += 1;
-          code += '${ ';
-        }
-      } else if (char === '/' && next === '*') {
-        block = true;
-        at += 1;
-      } else if (char === '/' && next === '/') {
-        break;
-      } else if (char === '\'' || char === '"') {
-        const found = quoteEnd(line, at + 1, char);
-        code += found.continued ? char : char + char;
-        if (found.continued) quote = char;
-        at = found.end;
-      } else if (char === '/' && REGEX_STARTS.test(code)) {
-        // A regular expression: skip to its closing slash, outside any [...] class.
-        let end = at + 1;
-        let inClass = false;
-        while (end < line.length && (inClass || line[end] !== '/')) {
-          if (line[end] === '\\') end += 1;
-          else if (line[end] === '[') inClass = true;
-          else if (line[end] === ']') inClass = false;
-          end += 1;
-        }
-        code += '/ /';
-        at = end;
-      } else if (char === '`') {
-        stack.push({ template: true });
-        code += '`';
-      } else if (!CODE_MARKS.includes(char)) {
-        // A run of ordinary code, copied at once rather than a character at a time.
-        let end = at + 1;
-        while (end < line.length && !CODE_MARKS.includes(line[end])) end += 1;
-        code += line.slice(at, end);
-        at = end - 1;
-      } else {
-        if (top && char === '{') top.depth += 1;
-        else if (top && char === '}') {
-          if (top.depth === 0) {
-            stack.pop();
-            code += ' ';
-            continue;
-          }
-          top.depth -= 1;
-        }
-        code += char;
-      }
-    }
-    out.push(code);
-  }
-  return { lines: out, unclosed: block || stack.length > 0 || quote !== null };
 }
 
 // The inline lists in the state module's own checks, keyed by the function that holds the check, so a
@@ -376,7 +401,7 @@ function codeLines(lines) {
 // an array, a shape given to checkShape other than as a quoted SHAPES name, a SHAPES or PUBLIC_SHAPES entry or an inline object, another
 // joined-string comparison (a loose `==` included), and a capitalised list tested with `includes` or
 // `has` that is not in STORED_VALUE_LISTS.
-function inlineSurface(lines, where) {
+function inlineSurface(lines, where, code) {
   const items = new Map();
   const problems = [];
   // Local lists each function changes (push, unshift, splice, fill, copyWithin, an index or length
@@ -384,10 +409,9 @@ function inlineSurface(lines, where) {
   // holds what its declaration says. A list the function uses in any way but a spread, a read
   // (READ_USE) or its own declaration counts as changed too: given to other code (Object.assign, a
   // call) or to another name (an alias), it may be changed there. The use scan reads code only
-  // (codeLines: comments out, quoted text blanked, template ${...} kept). A change in a function
-  // declared inside another counts for the outer one too, and so does an index set by destructuring
-  // on one line (`[keys[3]] = ...`, after `;`, `if (...)`, `else` or `do`, a `for (... of ...)` target,
-  // an arrow body, a spread, inside `${}`).
+  // (readCode: comments out, quoted text blanked, template ${...} kept). A change in a function
+  // declared inside another counts for the outer one too, and so does an index set through a
+  // destructuring or loop target (destructuredLists, from the syntax tree).
   // A class method is a two-space `name(...) {` line; a two-space `if`, `for`, `while`, `switch`,
   // `catch` or `with` line is a block inside the function, never a function of its own.
   const METHOD = /^ {2}(?!(?:if|for|while|switch|catch|with)\b)(?:static\s+)?(?:get\s+)?#?(\w+)\s*\([^)]*\)\s*\{\s*$/;
@@ -399,8 +423,6 @@ function inlineSurface(lines, where) {
   // A local list: a one-line `const name = [...];` in a function, holding only quoted values (QUOTED).
   const LOCAL_LIST = /^\s+const ([a-z_$][\w$]*) = (\[.*\]);\s*$/;
   const QUOTED = new RegExp(String.raw`^\[\s*'[^'\\]*'(?:\s*,\s*'[^'\\]*')*\s*,?\s*\]$`);
-  const code = codeLines(lines);
-  if (code.unclosed) problems.push(`${where} ends inside a comment, quoted text or template, so the readers-first check cannot read it`);
   const changed = new Set();
   // Only a local list (LOCAL_LIST) is ever looked up in `changed`, so only those names are tracked,
   // and a line is scanned only when it holds one of them: testing every name on every line made a
@@ -412,6 +434,7 @@ function inlineSurface(lines, where) {
   }
   const localNames = [...localLists];
   const holdsLocalList = text => localNames.some(name => text.includes(name));
+  const destructured = localNames.length ? destructuredLists(code.tree, code.lineOf) : new Map();
   // Bodies of each function as code, so a check moved into a helper can be matched to the function
   // calling it, never to a comment or message naming it.
   const bodies = new Map();
@@ -427,12 +450,10 @@ function inlineSurface(lines, where) {
       changed.add(`${outer}\0${name}`);
     };
     if (holdsLocalList(line)) for (const [, name] of line.matchAll(/\b([a-z_$][\w$]*)\s*(?:\.(?:push|unshift|splice|fill|copyWithin)\(|\[[^\]]*\]\s*=(?![=>])|\.length\s*=(?![=>]))/g)) change(name);
+    for (const name of destructured.get(index) || []) change(name);
     const text = code.lines[index];
     if (!holdsLocalList(text)) continue;
     for (const [, name] of text.matchAll(CHANGE)) change(name);
-    const target = /^\s*(?:\[|\(\s*\{)/.test(text) && /^(.*?)(?<![=!<>+\-*/%&|^?])=(?![=>])/.exec(text);
-    if (target) for (const [, name] of target[1].matchAll(/(?<![\w$.])([a-z_$][\w$]*)\s*\[/g)) change(name);
-    for (const pattern of destructuringTargets(text)) for (const [, name] of pattern.matchAll(/(?<![\w$.])([a-z_$][\w$]*)\s*\[/g)) change(name);
     for (const use of text.matchAll(/(?<![\w$.])([a-z_$][\w$]*)(?![\w$])/g)) {
       if (!localLists.has(use[1])) continue;
       const before = text.slice(0, use.index);
@@ -598,7 +619,7 @@ function baseFiles(workspace, base) {
 // Everything older copies read in `files` (from filesAt): { items, problems, bodies } (bodies: the state
 // module's function texts, by name). A state module missing
 // at the base reads as empty; missing from the work tree, the check cannot run.
-function surface(files, base = '') {
+function surface(files, base, read) {
   const where = base ? ` at the base ${base}` : '';
   const items = new Map();
   const problems = [];
@@ -606,7 +627,7 @@ function surface(files, base = '') {
   const state = files.read(STATE_REL_PATH);
   if (state === null && !base) problems.push(`${STATE_REL_PATH} cannot be read, so the readers-first check cannot run; if it moved, update toolkit-readers-first.cjs`);
   if (state !== null) {
-    const parsed = stateSurface(state, `${STATE_REL_PATH}${where}`);
+    const parsed = stateSurface(state, `${STATE_REL_PATH}${where}`, read);
     for (const [key, item] of parsed.items) items.set(key, item);
     problems.push(...parsed.problems);
     bodies = parsed.bodies;
@@ -647,7 +668,7 @@ function scriptsUnder(workspace, dir) {
 
 // Every readers gate in the work tree, in repo/scripts and each skill's scripts folder, nested folders
 // included: [{ rel, name, version }]; `problems` names one it cannot read.
-function readersGates(workspace) {
+function readersGates(workspace, read) {
   const gates = [];
   const problems = [];
   const dirs = ['repo/scripts'];
@@ -656,12 +677,18 @@ function readersGates(workspace) {
   } catch { /* no skills folder */ }
   for (const dir of dirs) {
     for (const rel of scriptsUnder(workspace, dir)) {
-      const lines = fs.readFileSync(path.join(workspace, ...rel.split('/')), 'utf8').replace(/\r\n/g, '\n').split('\n');
-      const code = codeLines(lines).lines;
-      for (const [index, line] of lines.entries()) {
-        // Every form gateDeclared finds holds the gate name, so a line without "_READERS_SINCE" holds
-        // none: its code (codeLines) only drops or blanks text, between delimiters that are no part of a name.
-        if (!line.includes('_READERS_SINCE') || !gateDeclared(line, code[index])) continue;
+      const text = fs.readFileSync(path.join(workspace, ...rel.split('/')), 'utf8').replace(/\r\n/g, '\n');
+      // Every form gateDeclared finds holds the gate name, and code (readCode) only drops or blanks text
+      // between delimiters that are no part of a name, so a file or line without "_READERS_SINCE" holds
+      // no gate and is never read as code.
+      if (!text.includes('_READERS_SINCE')) continue;
+      const code = read(text);
+      if (code.error) {
+        problems.push(`${rel} is not JavaScript the readers-first check can read (${code.error})`);
+        continue;
+      }
+      for (const [index, line] of text.split('\n').entries()) {
+        if (!line.includes('_READERS_SINCE') || !gateDeclared(line, code.lines[index])) continue;
         const match = GATE.exec(line);
         if (match) gates.push({ rel, name: match[1], version: match[2] });
         else problems.push(`${rel} line ${index + 1} declares or sets a readers gate the readers-first check cannot read; write it as "const <NAME>_READERS_SINCE = '<x.y.z>';"`);
@@ -680,6 +707,8 @@ const names = (text, name) => text.includes(`\`${name}\``);
 // CI always passes one, and a base this checkout does not hold is a problem, never a skip.
 function readersFirstProblems({ workspace, base }) {
   if (!base) return [];
+  const parser = loadParser();
+  if (parser.problem) return [parser.problem];
   const atBase = filesAt(workspace, base);
   if (!atBase) return [`the readers-first check cannot read the base ${base}, as this checkout does not hold it; fetch full history`];
   let baseVersion = '';
@@ -704,9 +733,9 @@ function readersFirstProblems({ workspace, base }) {
   }
   const section = notes.map(text => [...entries(text)].map(flagText).filter(Boolean).join('\n')).filter(Boolean).join('\n');
 
-  if (!baseSurfaces.has(atBase)) baseSurfaces.set(atBase, surface(atBase, base));
+  if (!baseSurfaces.has(atBase)) baseSurfaces.set(atBase, surface(atBase, base, parser.read));
   const was = baseSurfaces.get(atBase);
-  const now = surface(filesAt(workspace, null));
+  const now = surface(filesAt(workspace, null), '', parser.read);
   const problems = [...was.problems, ...now.problems];
   // A check in a function the base does not have (one renamed or new) adds only values that moved
   // there from the same check: a value counts as moved when a base function listed it and no longer
@@ -754,7 +783,7 @@ function readersFirstProblems({ workspace, base }) {
   // run then checks it exactly.
   const newest = readersFirstRelease(headChangelog) || firstRelease(headChangelog)?.release || headVersion;
   const nextVersions = LEVELS.map(level => nextVersion(baseVersion, level));
-  const gates = readersGates(workspace);
+  const gates = readersGates(workspace, parser.read);
   problems.push(...gates.problems);
   for (const gate of gates.gates) {
     if (compareVersions(gate.version, newest) <= 0) continue;
