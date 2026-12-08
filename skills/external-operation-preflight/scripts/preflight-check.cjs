@@ -47,6 +47,32 @@ const BACKUP_LEVELS = Object.freeze([
   'configured', 'local_copy', 'uploaded', 'retrievable', 'database_recoverable', 'fully_recoverable'
 ]);
 const MIN_BACKUP_LEVEL = 'retrievable';
+// Production actions that put a new revision live (references/release-uat.md). Each needs a passed
+// agent and owner UAT on a test app at the same revision, or the owner's typed waiver. create and
+// restore count: they can start code that is not live (a new app at a commit, an older snapshot).
+const REVISION_ACTIONS = Object.freeze(['deploy', 'promote', 'release', 'publish', 'activate', 'upgrade', 'migrate', 'create', 'restore']);
+// Every other action a production plan may name; none of them starts code that is not already live.
+// The list is closed: an unlisted action holds. A rollback counts as a new revision unless
+// operation.revision marks the last live one.
+const OTHER_PRODUCTION_ACTIONS = Object.freeze([
+  'rollback', 'restart', 'pause_trigger', 'resume_trigger', 'merge', 'push', 'bind', 'rename', 'delete', 'resize', 'env_change', 'deactivate'
+]);
+// The only new-revision actions that may start no code at all, so the only ones the owner may waive
+// with no operation.revision. Every other waiver names the revision it covers.
+const NO_REVISION_WAIVABLE = Object.freeze(['create', 'restore']);
+// Who can open a test app, and what data it may hold.
+const ACCESS_LIMITS = Object.freeze(['platform_auth', 'ip_allowlist', 'private_network']);
+const DATA_RULES = Object.freeze(['synthetic', 'schema_only', 'live_copy']);
+const SOURCE_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const ARTEFACT_ID = /^[a-z][a-z0-9_.-]*:\S+$/;
+// An artefact must name one exact build. Images are named by digest; these names move between builds.
+const IMAGE_KINDS = Object.freeze(['image', 'container', 'oci', 'docker']);
+const IMAGE_DIGEST = /(?:^|@)sha256:[0-9a-f]{64}$/;
+const MOVING_NAMES = Object.freeze([
+  'latest', 'next', 'main', 'master', 'stable', 'edge', 'nightly', 'canary', 'dev', 'beta', 'staging', 'production', 'prod', 'current', 'head'
+]);
+const SHA256 = /^[0-9a-f]{64}$/;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const REASONS = Object.freeze({
   PLAN_INVALID: 'PLAN_INVALID',
@@ -61,7 +87,10 @@ const REASONS = Object.freeze({
   ROLLBACK_EVIDENCE_MISSING: 'ROLLBACK_EVIDENCE_MISSING',
   BACKUP_EVIDENCE_MISSING: 'BACKUP_EVIDENCE_MISSING',
   ROUTE_FALLBACK_REFUSED: 'ROUTE_FALLBACK_REFUSED',
-  PRIOR_ATTEMPT_AMBIGUOUS: 'PRIOR_ATTEMPT_AMBIGUOUS'
+  PRIOR_ATTEMPT_AMBIGUOUS: 'PRIOR_ATTEMPT_AMBIGUOUS',
+  RELEASE_UAT_MISSING: 'RELEASE_UAT_MISSING',
+  RELEASE_UAT_STALE: 'RELEASE_UAT_STALE',
+  TEST_APP_UNGUARDED: 'TEST_APP_UNGUARDED'
 });
 
 // Secrets never enter a plan: only names and references. These shapes refuse the whole plan.
@@ -196,6 +225,9 @@ function validateShape(plan) {
   }
   for (const target of plan.targets) {
     if (isObject(target) && !envName(target.environment)) problems.push(`${target.id}: environment is required`);
+    if (isObject(target) && target.test_app !== undefined && typeof target.test_app !== 'boolean') {
+      problems.push(`${target.id}: test_app must be true or false`);
+    }
   }
   for (const resource of plan.resources) {
     if (isObject(resource) && !envName(resource.name_environment)) problems.push(`${resource.id}: name_environment is required`);
@@ -262,7 +294,46 @@ function validateShape(plan) {
   if (op.backup_evidence !== undefined && !isObject(op.backup_evidence)) {
     problems.push('operation.backup_evidence must be an object when present');
   }
+  problems.push(...revisionProblems(op.revision));
+  for (const key of ['release_uat', 'uat_waiver']) {
+    if (op[key] !== undefined && !isObject(op[key])) problems.push(`operation.${key} must be an object when present`);
+  }
+  if (op.release_uat !== undefined && op.uat_waiver !== undefined) {
+    problems.push('give operation.release_uat or operation.uat_waiver, not both');
+  }
   return problems;
+}
+
+// operation.revision: the exact source commit and built artefact this action puts live. A null
+// artefact is allowed only when the platform rebuilds from source (rebuilds_from_source: true).
+function revisionProblems(revision) {
+  if (revision === undefined) return [];
+  if (!isObject(revision)) return ['operation.revision must be an object when present'];
+  const problems = [];
+  if (typeof revision.source_sha !== 'string' || !SOURCE_SHA.test(revision.source_sha)) {
+    problems.push('operation.revision.source_sha must be a full lower-case commit SHA');
+  }
+  for (const flag of ['rebuilds_from_source', 'last_live']) {
+    if (revision[flag] !== undefined && typeof revision[flag] !== 'boolean') problems.push(`operation.revision.${flag} must be true or false`);
+  }
+  if (revision.artefact === null) {
+    if (revision.rebuilds_from_source !== true) {
+      problems.push('operation.revision.artefact may be null only with rebuilds_from_source: true');
+    }
+  } else if (typeof revision.artefact !== 'string' || !ARTEFACT_ID.test(revision.artefact)) {
+    problems.push('operation.revision.artefact must be <kind>:<id>, or null with rebuilds_from_source: true');
+  } else if (movingArtefact(revision.artefact)) {
+    problems.push('operation.revision.artefact must name one exact build: an image by its sha256 digest, and never a moving name such as latest');
+  }
+  return problems;
+}
+
+function movingArtefact(artefact) {
+  const split = artefact.indexOf(':');
+  const kind = artefact.slice(0, split);
+  const id = artefact.slice(split + 1);
+  if (IMAGE_KINDS.includes(kind) && !IMAGE_DIGEST.test(id)) return true;
+  return MOVING_NAMES.includes(id.split(/[:@/]/).pop().toLowerCase());
 }
 
 function exceptionCovers(exception, resourceId, environment, now) {
@@ -435,6 +506,171 @@ function checkRecovery(plan, reasons, result) {
   result.required_read_back.push('after the action: confirm the backup referenced in backup_evidence is still retrievable if the change must be undone');
 }
 
+// What a test app needs, in either plan: an access limit and a data rule from closed lists, and
+// for a copy of live data the owner's OK for this run, outbound off and removal by the next day.
+function testAppGuardProblems(app, now) {
+  const missing = [];
+  if (!ACCESS_LIMITS.includes(app.access_limit)) missing.push(`an access limit (${ACCESS_LIMITS.join(', ')})`);
+  if (!DATA_RULES.includes(app.data_rule)) missing.push(`a data rule (${DATA_RULES.join(', ')})`);
+  if (app.data_rule === 'live_copy') {
+    if (!text(app.live_data_approval)) missing.push('the owner\'s OK for this run\'s live data copy (live_data_approval)');
+    if (app.outbound_off !== true) missing.push('outbound_off: true');
+    if (app.temporary !== true) missing.push('temporary: true');
+    const end = parseDate(app.end_date);
+    const lastDay = Math.floor(now / DAY_MS) * DAY_MS + 2 * DAY_MS;
+    if (end === null || end >= lastDay) missing.push('an end date no later than the next day');
+  }
+  return missing;
+}
+
+function checkTestApps(plan, reasons, result, now) {
+  const op = plan.operation;
+  if (isObject(op.revision) && op.targets.some((id) => plan.targets.find((item) => item.id === id).test_app === true)) {
+    result.required_read_back.push(`after the action: read back the test app's running revision from the provider; UAT counts only at ${revisionText(op.revision)}`);
+  }
+  for (const target of plan.targets) {
+    if (target.test_app !== true) continue;
+    const missing = testAppGuardProblems(target, now);
+    if (isProduction(target.environment) || isProduction(target.provider_environment)) missing.unshift('an environment outside production');
+    if (missing.length) hold(reasons, REASONS.TEST_APP_UNGUARDED, `test app ${target.id} needs ${missing.join(', ')}`);
+  }
+}
+
+function revisionText(revision) {
+  return `source ${revision.source_sha}` + (revision.artefact === null ? ' (rebuilt from source)' : ` and artefact ${revision.artefact}`);
+}
+
+function sameRevision(candidate, live) {
+  if (candidate.source_sha !== live.source_sha) return 'source_sha';
+  // A rebuild from source has no tested artefact to match; the source commit is the binding.
+  if (live.artefact !== null && candidate.artefact !== live.artefact) return 'artefact';
+  return '';
+}
+
+// A new revision going live on production needs the release UAT at that exact revision.
+function checkReleaseUat(plan, reasons, notices, result, now) {
+  const op = plan.operation;
+  const live = isProduction(op.environment) || op.targets.some((id) => {
+    const target = plan.targets.find((item) => item.id === id);
+    return isProduction(target.environment) || isProduction(target.provider_environment);
+  });
+  if (!live) return;
+  const requested = requestedActions(plan);
+  const unlisted = requested.filter((request) => !REVISION_ACTIONS.includes(request.action) && !OTHER_PRODUCTION_ACTIONS.includes(request.action));
+  if (unlisted.length) {
+    for (const request of unlisted) {
+      hold(reasons, REASONS.PLAN_INVALID,
+        `${request.resource}: a production action must be one of ${[...REVISION_ACTIONS, ...OTHER_PRODUCTION_ACTIONS].join(', ')}`);
+    }
+    return;
+  }
+  const revision = op.revision;
+  const coupled = AUTO_TRIGGERS.includes(plan.downstream.trigger) && plan.downstream.deployment_approved === true;
+  const revisionVerb = requested.some((request) => REVISION_ACTIONS.includes(request.action));
+  const rollback = requested.some((request) => request.action === 'rollback');
+  const lastLive = isObject(revision) && revision.last_live === true;
+  const newRevision = coupled || revisionVerb || (revision !== undefined && !lastLive) || (rollback && !lastLive);
+  const readBack = (rev) => `after the action: read back the running revision from the provider; it must be ${revisionText(rev)}`;
+  if (!newRevision) {
+    if (lastLive) result.required_read_back.push(readBack(revision));
+    return;
+  }
+
+  if (op.uat_waiver !== undefined) {
+    const waiver = op.uat_waiver;
+    const missing = [];
+    if (waiver.granted_by !== 'owner') missing.push('granted_by: owner');
+    if (!text(waiver.reason)) missing.push('a reason');
+    if (!text(waiver.reference)) missing.push('a reference to where the owner typed it');
+    const given = parseDate(waiver.recorded_at);
+    if (given === null || given > now) missing.push('the date it was given (recorded_at), not after this check');
+    if (isObject(revision)) {
+      // A waiver covers one revision: a copy on a later commit or build is not the owner's waiver.
+      if (!isObject(waiver.revision) || typeof waiver.revision.source_sha !== 'string' || sameRevision(waiver.revision, revision)) {
+        missing.push('the revision it covers (revision equal to operation.revision)');
+      }
+    } else {
+      const codeFree = !coupled && !rollback &&
+        requested.every((request) => !REVISION_ACTIONS.includes(request.action) || NO_REVISION_WAIVABLE.includes(request.action));
+      if (!codeFree) missing.push('operation.revision, so the waiver names the revision it covers');
+      else if (waiver.revision !== undefined) missing.push('no revision, since operation.revision names none');
+    }
+    if (missing.length) {
+      hold(reasons, REASONS.RELEASE_UAT_MISSING, `the release UAT waiver needs ${missing.join(', ')}`);
+      return;
+    }
+    notices.push(`owner waiver: this new revision goes live with no test-app UAT (${text(waiver.reason)}; ${text(waiver.reference)})`);
+    if (isObject(revision)) result.required_read_back.push(readBack(revision));
+    return;
+  }
+  const uat = op.release_uat;
+  if (uat === undefined) {
+    hold(reasons, REASONS.RELEASE_UAT_MISSING, coupled
+      ? 'this action deploys a new revision to production; pause the trigger and promote the tested artefact as its own plan, or add release_uat from a passed test-app UAT at this revision'
+      : 'a new revision on production needs release_uat: a passed agent and owner UAT on a test app at this exact revision');
+    return;
+  }
+  if (!isObject(revision)) {
+    hold(reasons, REASONS.RELEASE_UAT_MISSING, 'release_uat needs operation.revision: the source SHA and artefact going live');
+    return;
+  }
+  const missing = [];
+  const stale = [];
+  const compare = (label, candidate) => {
+    if (!isObject(candidate) || typeof candidate.source_sha !== 'string' || !SOURCE_SHA.test(candidate.source_sha)) {
+      missing.push(`${label}.revision`);
+      return;
+    }
+    const differs = sameRevision(candidate, revision);
+    if (differs) stale.push(`${label} ${differs}`);
+  };
+  if (typeof uat.test_app_plan_sha256 !== 'string' || !SHA256.test(uat.test_app_plan_sha256)) {
+    missing.push('test_app_plan_sha256 (the hash of the test-app plan the checker allowed)');
+  }
+  const app = uat.test_app;
+  let guards = [];
+  if (!isObject(app)) missing.push('test_app');
+  else {
+    if (!text(app.id)) missing.push('test_app.id');
+    else if ([...plan.targets, ...plan.resources].some((item) => item.id === app.id)) {
+      missing.push('a test app id that is not a target or resource of the live plan');
+    }
+    if (!envName(app.environment) || envName(app.environment) !== envName(app.provider_environment)) {
+      missing.push('test_app environment equal to its provider read-back');
+    } else if (isProduction(app.environment)) missing.push('a test app outside production');
+    if (typeof app.temporary !== 'boolean') missing.push('test_app.temporary (true or false)');
+    guards = testAppGuardProblems(app, now);
+    compare('test_app', app.revision);
+  }
+  for (const [label, part, extra] of [['agent_uat', uat.agent_uat, 'checklist'], ['owner_uat', uat.owner_uat, 'reference']]) {
+    if (!isObject(part)) {
+      missing.push(label);
+      continue;
+    }
+    if (part.result !== 'passed') missing.push(`${label}.result: passed`);
+    if (!text(part[extra])) missing.push(`${label}.${extra}`);
+    if (label === 'owner_uat') {
+      const given = parseDate(part.recorded_at);
+      if (given === null || given > now) missing.push('owner_uat.recorded_at, not after this check');
+    }
+    compare(label, part.revision);
+  }
+  if (missing.length) hold(reasons, REASONS.RELEASE_UAT_MISSING, `release_uat needs ${missing.join(', ')}`);
+  if (guards.length) hold(reasons, REASONS.TEST_APP_UNGUARDED, `test app ${text(app.id)} needs ${guards.join(', ')}`);
+  if (stale.length) {
+    hold(reasons, REASONS.RELEASE_UAT_STALE,
+      `UAT ran at another revision (${stale.join(', ')}); run the test app and UAT again at the revision going live`);
+  }
+  if (missing.length || guards.length || stale.length) return;
+  result.required_read_back.push(readBack(revision));
+  if (revision.artefact === null) {
+    notices.push(`live is rebuilt from source ${revision.source_sha}, not the tested artefact; read back that the rebuild came from that commit`);
+  }
+  if (app.temporary === true) {
+    result.required_read_back.push(`after the owner's UAT result: remove test app ${text(app.id)} and read back from the provider that it is gone`);
+  }
+}
+
 function checkRoutes(plan, reasons, notices) {
   const routes = plan.routes || [];
   if (routes.length === 0) return;
@@ -489,9 +725,11 @@ function checkPlan(plan, options = {}) {
   }
   checkIdentity(plan, result.reasons, result.notices, now);
   checkTemporary(plan, result.reasons, now);
+  checkTestApps(plan, result.reasons, result, now);
   checkAuthority(plan, result.reasons);
   checkDownstream(plan, result.reasons, result);
   checkRecovery(plan, result.reasons, result);
+  checkReleaseUat(plan, result.reasons, result.notices, result, now);
   checkRoutes(plan, result.reasons, result.notices);
   if (result.reasons.length) {
     result.outcome = null;
@@ -554,6 +792,6 @@ function main(argv) {
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
 module.exports = {
-  BACKUP_LEVELS, NON_PRODUCTION_WORDS, PLAN_SCHEMA, PRODUCTION_WORDS, REASONS, ROUTES, TEMPORARY_WORDS, TRIGGERS, checkPlan, findSecrets,
-  parseDate, planHash
+  ACCESS_LIMITS, BACKUP_LEVELS, DATA_RULES, NON_PRODUCTION_WORDS, OTHER_PRODUCTION_ACTIONS, PLAN_SCHEMA, PRODUCTION_WORDS, REASONS,
+  NO_REVISION_WAIVABLE, REVISION_ACTIONS, ROUTES, TEMPORARY_WORDS, TRIGGERS, checkPlan, findSecrets, parseDate, planHash
 };

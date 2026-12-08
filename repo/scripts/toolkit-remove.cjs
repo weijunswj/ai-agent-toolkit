@@ -328,16 +328,18 @@ class ToolkitRemoval {
       return { key: part.key, title: part.title, label: planned.label || part.title, ...(planned.unit ? { unit: planned.unit } : {}), results: labelled,
         held: planned.items.filter(item => !['remove', 'save'].includes(item.action) && !done.some(entry => entry.what === item.what)) };
     });
-    // What the Toolkit folder waits for, in the folder part's own words: a plugin, the permission lines,
-    // or permission settings it could not read.
-    const folderWait = others.find(part => part.key === 'toolkit_folder')?.results.find(item => item.result === 'kept')?.wait || null;
+    // Whether the Toolkit folder stayed, and what it waits for, in the folder part's own words: a
+    // plugin, the permission lines, or permission settings it could not read. A kept result with no
+    // wait still keeps the folder (its next step is the general one).
+    const folderKept = others.find(part => part.key === 'toolkit_folder')?.results.find(item => item.result === 'kept') || null;
+    const folderWait = folderKept?.wait || null;
     const installed = this.#installed();
     const plugins = Object.keys(parts.PLUGIN_STEPS).filter(host => installed[host] === true && (this.#app === 'all' || host === this.#app));
     const ok = !results.some(item => item.result === 'failed') && !steps.some(item => item.result === 'failed') && !folders.some(item => item.result === 'failed') && !rules.some(item => item.result === 'failed') && codex?.result !== 'failed'
       && !others.some(part => part.results.some(item => item.result === 'failed'));
     return { schema: 'toolkit.remove-result.v1', ok, app: plan.app, kept_for: plan.kept_for, shared_parts: plan.shared_parts, tasks: results, kept: plan.tasks.filter(task => task.action === 'keep'), folders, steps, rules, codex_settings: codex,
       held_rules: plan.rules.filter(file => file.action === 'held'), held_codex_settings: plan.codex_settings?.action === 'held' ? plan.codex_settings : null, parts: others, plugins,
-      folder_kept: Boolean(folderWait), ...(folderWait ? { folder_wait: folderWait } : {}) };
+      folder_kept: Boolean(folderKept), ...(folderWait ? { folder_wait: folderWait } : {}) };
   }
 }
 

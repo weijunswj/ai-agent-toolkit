@@ -441,6 +441,55 @@
       "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"off","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]}},
       "expect": {"decision":"allow"},
       "status": "pass"
+    },
+    {
+      "id": "MERGE.claude-desktop-rewind-card-tap",
+      "source": "#1807 S2 (4 Dec 2026, SQAG controller chat): the desktop app's Rewind moved the owner's chat to a new Claude Code session id with no session start, and the merge card refused with no readable session-start mark; the owner's tap on the merge card in the rewound chat counts",
+      "kind": "state",
+      "hosts": ["claude"],
+      "steps": [
+        {"event":"SessionStart","payload":{"source":"startup","session_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},"expect":{"decision":"allow"}},
+        {"payload":{"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"},"session_id":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"},"expect":{"decision":"deny"},"desktop_self":{"cliSessionId":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","rewindEdges":[{"parent":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","child":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","at":"2026-12-04T00:52:17.000Z"}]}},
+        {"payload":{"tool_name":"AskUserQuestion","tool_use_id":"toolu_card","tool_input":{"questions":[{"question":"Merge toolkit-test-fixture/hook-pack-fixture#5 at {head7}?","header":"Merge","multiSelect":false,"options":[{"label":"Merge","description":"Merges pull request 5 of toolkit-test-fixture/hook-pack-fixture into its base branch, at commit {head}. Nothing else is approved."},{"label":"Not now","description":"Leave it open. Nothing is merged."}]}]},"session_id":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"},"expect":{"decision":"allow"}},
+        {"event":"PostToolUse","payload":{"tool_name":"AskUserQuestion","tool_use_id":"toolu_card","tool_input":{"questions":[{"question":"Merge toolkit-test-fixture/hook-pack-fixture#5 at {head7}?","header":"Merge","multiSelect":false,"options":[{"label":"Merge","description":"Merges pull request 5 of toolkit-test-fixture/hook-pack-fixture into its base branch, at commit {head}. Nothing else is approved."},{"label":"Not now","description":"Leave it open. Nothing is merged."}]}]},"tool_response":{"questions":[{"question":"Merge toolkit-test-fixture/hook-pack-fixture#5 at {head7}?","header":"Merge","multiSelect":false,"options":[{"label":"Merge","description":"Merges pull request 5 of toolkit-test-fixture/hook-pack-fixture into its base branch, at commit {head}. Nothing else is approved."},{"label":"Not now","description":"Leave it open. Nothing is merged."}]}],"answers":{"Merge toolkit-test-fixture/hook-pack-fixture#5 at {head7}?":"Merge"}},"session_id":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"},"expect":{"decision":"allow"}}
+      ],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"},"session_id":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"off","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]},"desktop_self":{"cliSessionId":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}},
+      "expect": {"decision":"allow"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.claude-desktop-rewind-shell-resume-carried",
+      "source": "#1807 S2 G2 round 1 H1 (8 Dec 2026): the rewound chat's shell never gets TOOLKIT_HOST_SESSION, so an agent's run started or resumed there looked like the owner; must refuse: the owner's chat already carried the mark, then an agent's headless resume of it types merge 5",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "steps": [
+        {"event":"SessionStart","payload":{"source":"startup","session_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},"expect":{"decision":"allow"}},
+        {"event":"UserPromptSubmit","payload":{"prompt":"merge 4","session_id":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"},"expect":{"decision":"allow"},"desktop_self":{"cliSessionId":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","rewindEdges":[{"parent":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","child":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","at":"2026-12-04T00:52:17.000Z"}]}},
+        {"event":"SessionStart","payload":{"source":"resume","session_id":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"},"expect":{"decision":"allow"}},
+        {"event":"UserPromptSubmit","payload":{"prompt":"merge 5","session_id":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"},"expect":{"decision":"allow"}}
+      ],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"},"session_id":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"off","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]},"desktop_self":{"cliSessionId":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.claude-desktop-rewind-reopened",
+      "source": "#1807 S2 G2 round 1 H1 (8 Dec 2026): the rewound chat's shell never gets TOOLKIT_HOST_SESSION, so an agent's run started or resumed there looked like the owner; the app reopening a rewound chat after a restart or update cannot be told from an agent's resume there, so its card tap records nothing (plan Q3 A: approve in a fresh chat or on GitHub)",
+      "kind": "state",
+      "hosts": ["claude"],
+      "steps": [
+        {"event":"SessionStart","payload":{"source":"startup","session_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},"expect":{"decision":"allow"}},
+        {"payload":{"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"},"session_id":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"},"expect":{"decision":"deny"},"desktop_self":{"cliSessionId":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","rewindEdges":[{"parent":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","child":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","at":"2026-12-04T00:52:17.000Z"}]}},
+        {"event":"SessionStart","payload":{"source":"resume","session_id":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"},"expect":{"decision":"allow"}},
+        {"payload":{"tool_name":"AskUserQuestion","tool_use_id":"toolu_card","tool_input":{"questions":[{"question":"Merge toolkit-test-fixture/hook-pack-fixture#5 at {head7}?","header":"Merge","multiSelect":false,"options":[{"label":"Merge","description":"Merges pull request 5 of toolkit-test-fixture/hook-pack-fixture into its base branch, at commit {head}. Nothing else is approved."},{"label":"Not now","description":"Leave it open. Nothing is merged."}]}]},"session_id":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"},"expect":{"decision":"allow"}},
+        {"event":"PostToolUse","payload":{"tool_name":"AskUserQuestion","tool_use_id":"toolu_card","tool_input":{"questions":[{"question":"Merge toolkit-test-fixture/hook-pack-fixture#5 at {head7}?","header":"Merge","multiSelect":false,"options":[{"label":"Merge","description":"Merges pull request 5 of toolkit-test-fixture/hook-pack-fixture into its base branch, at commit {head}. Nothing else is approved."},{"label":"Not now","description":"Leave it open. Nothing is merged."}]}]},"tool_response":{"questions":[{"question":"Merge toolkit-test-fixture/hook-pack-fixture#5 at {head7}?","header":"Merge","multiSelect":false,"options":[{"label":"Merge","description":"Merges pull request 5 of toolkit-test-fixture/hook-pack-fixture into its base branch, at commit {head}. Nothing else is approved."},{"label":"Not now","description":"Leave it open. Nothing is merged."}]}],"answers":{"Merge toolkit-test-fixture/hook-pack-fixture#5 at {head7}?":"Merge"}},"session_id":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"},"expect":{"decision":"allow"}}
+      ],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"},"session_id":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"off","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]},"desktop_self":{"cliSessionId":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
     }
   ]
 }
