@@ -1716,17 +1716,20 @@ const stopBlock = (fx, hoursAgo) => {
   return fx;
 };
 const nextLine = text => ({ outcome: 'REMINDED', output: { systemMessage: text } });
+// The line's own close (#1467 R2, row 40): keep chained background work short while the starts wait.
+const KEEP_ONE = '; keep chained background work short until it starts';
+const KEEP_MANY = '; keep chained background work short until they start';
 
 // #1467 S1 (R3, INT-TK421-1581): a waiting start is never an owner ask and never stops the turn; the owner's
 // next message starts it. Red on 1eb40a2: each refused start stopped the turn with "End your reply with this
 // exact line: Waiting on you: say go ...", 6 turn ends in a row on 5 Dec.
 test('S1 M3 rows 1 and 2 (was S4.3): a refused start never stops the turn; each turn end shows the owner the next-message line', t => {
   const fx = refuseStart(fixture(t).controller(), 'G1 fixture').writeTranscript().desktop().net([]);
-  assert.deepEqual(fx.run(), nextLine('Starts on your next message: G1 fixture'), 'row 2: own-words refusal');
-  assert.deepEqual(fx.run(), nextLine('Starts on your next message: G1 fixture'), 'again at the next turn end');
+  assert.deepEqual(fx.run(), nextLine(`Starts on your next message: G1 fixture${KEEP_ONE}`), 'row 2: own-words refusal');
+  assert.deepEqual(fx.run(), nextLine(`Starts on your next message: G1 fixture${KEEP_ONE}`), 'again at the next turn end');
   // Refused again in another automated turn: still no stop.
   refuseStart(fx, 'G1 fixture', { hoursAgo: 0.5 }).writeTranscript();
-  assert.deepEqual(fx.run(), nextLine('Starts on your next message: G1 fixture'));
+  assert.deepEqual(fx.run(), nextLine(`Starts on your next message: G1 fixture${KEEP_ONE}`));
   // Not in a chat the owner did not start (no line can reach them there).
   const side = refuseStart(fixture(t).controller(), 'G1 fixture').writeTranscript().desktop({ spawnedFrom: { sessionId: CHILD(99) } }).net([]);
   assert.deepEqual(side.run(), { outcome: 'NOTHING_OWED', output: null });
@@ -1734,7 +1737,7 @@ test('S1 M3 rows 1 and 2 (was S4.3): a refused start never stops the turn; each 
 
 test('S1 M3 row 1 (was S4.4): a Remote Control refusal in an automated turn gets the same line, every title in it', t => {
   const fx = refuseStart(refuseStart(fixture(t).controller(), 'A', { hoursAgo: 2 }), 'B', { text: REFUSED_REMOTE }).writeTranscript().desktop().net([]);
-  assert.deepEqual(fx.run(), nextLine('2 sessions start on your next message: A; B'));
+  assert.deepEqual(fx.run(), nextLine(`2 sessions start on your next message: A; B${KEEP_MANY}`));
 });
 
 test('S1: a stop for other owed work never lists a waiting start as owed or as the owner\'s step, and says not to retry it', t => {
@@ -1752,12 +1755,12 @@ test('S4.5 and S4.6 a later real start of the same title clears it; a desktop se
   const after = refuseStart(fixture(t).controller(), 'B', { hoursAgo: 2 }).writeTranscript().desktop({}, [side(NOW - HOUR)]).net([]);
   assert.doesNotMatch(said(after.run()), WAITING, 'S4.6: the app shows it started after the refusal');
   const before = refuseStart(fixture(t).controller(), 'B', { hoursAgo: 2 }).writeTranscript().desktop({}, [side(NOW - 3 * HOUR)]).net([]);
-  assert.deepEqual(before.run(), nextLine('Starts on your next message: B'), 'S4.6: a session of that title started before the refusal');
+  assert.deepEqual(before.run(), nextLine(`Starts on your next message: B${KEEP_ONE}`), 'S4.6: a session of that title started before the refusal');
 });
 
 test('S4.7 a chat whose only controller act is a refused gate start is the controller, and gets the line', t => {
   const fx = refuseStart(fixture(t), 'G2 review #34', { prompt: 'Gate: G2\nRoute: owner-claude REVIEWER opus-5.5/xhigh\nAssignment: g2-34\nReview it.' }).writeTranscript().desktop().net([]);
-  assert.deepEqual(fx.run(), nextLine('Starts on your next message: G2 review #34'), 'not NOT_CONTROLLER');
+  assert.deepEqual(fx.run(), nextLine(`Starts on your next message: G2 review #34${KEEP_ONE}`), 'not NOT_CONTROLLER');
   // A refused start with no gate line does not make a chat the controller.
   assert.equal(refuseStart(fixture(t), 'Side task').writeTranscript().run().outcome, 'NOT_CONTROLLER');
 });
@@ -1769,13 +1772,13 @@ test('S1 M3 rows 3, 6 and 7: an owner-opened turn that ends without the waiting 
   const base = () => refuseStart(fixture(t).controller(), 'A', { hoursAgo: 2 });
   const rows = [
     ['row 6: owner opened the turn, nothing started', fx => opens(fx).shell('git status', { hoursAgo: 0.7 }), 'BLOCK', WAITMISS],
-    ['row 7: an owner message queued into an automated turn', fx => queuedOwner(opens(fx, { owner: false }).shell('git status', { hoursAgo: 0.75 })), 'REMINDED', /^Starts on your next message: A$/],
-    ['row 7: an owner message queued with no turn edge at all', fx => queuedOwner(fx), 'REMINDED', /^Starts on your next message: A$/],
-    ['an automated turn after the owner\'s', fx => opens(opens(fx), { owner: false, hoursAgo: 0.5 }), 'REMINDED', /^Starts on your next message: A$/],
+    ['row 7: an owner message queued into an automated turn', fx => queuedOwner(opens(fx, { owner: false }).shell('git status', { hoursAgo: 0.75 })), 'REMINDED', /^Starts on your next message: A; keep chained background work short until it starts$/],
+    ['row 7: an owner message queued with no turn edge at all', fx => queuedOwner(fx), 'REMINDED', /^Starts on your next message: A; keep chained background work short until it starts$/],
+    ['an automated turn after the owner\'s', fx => opens(opens(fx), { owner: false, hoursAgo: 0.5 }), 'REMINDED', /^Starts on your next message: A; keep chained background work short until it starts$/],
     ['owner turn started it', fx => startOk(opens(fx), 'A', 7, 0.7), 'NOTHING_OWED', null],
-    ['row 3: owner turn, refused over Remote Control before any stop', fx => refuseStart(opens(fx), 'A', { text: REFUSED_REMOTE, hoursAgo: 0.7 }), 'REMINDED', /^Starts on your next message: A; if it is refused again, start it in the desktop app$/],
-    ['row 3: owner turn, refused over Remote Control after its first stop', fx => refuseStart(stopBlock(opens(fx), 0.75), 'A', { text: REFUSED_REMOTE, hoursAgo: 0.7 }), 'REMINDED', /^Starts on your next message: A$/],
-    ['owner turn, refused on own words before any stop', fx => refuseStart(opens(fx), 'A', { hoursAgo: 0.7 }), 'REMINDED', /^Starts on your next message: A$/],
+    ['row 3: owner turn, refused over Remote Control before any stop', fx => refuseStart(opens(fx), 'A', { text: REFUSED_REMOTE, hoursAgo: 0.7 }), 'REMINDED', /^Starts on your next message: A; if it is refused again, start it in the desktop app; keep chained background work short until it starts$/],
+    ['row 3: owner turn, refused over Remote Control after its first stop', fx => refuseStart(stopBlock(opens(fx), 0.75), 'A', { text: REFUSED_REMOTE, hoursAgo: 0.7 }), 'REMINDED', /^Starts on your next message: A; keep chained background work short until it starts$/],
+    ['owner turn, refused on own words before any stop', fx => refuseStart(opens(fx), 'A', { hoursAgo: 0.7 }), 'REMINDED', /^Starts on your next message: A; keep chained background work short until it starts$/],
   ];
   for (const [name, build, outcome, text] of rows) {
     const fx = build(base()).writeTranscript().desktop().net([]);
@@ -1787,7 +1790,7 @@ test('S1 M3 rows 3, 6 and 7: an owner-opened turn that ends without the waiting 
       assert.doesNotMatch(result.output.reason, /say go|Waiting on you/, name);
       // Once per owner turn: the next turn end of the same turn is quiet but for the line, and a later
       // owner turn that misses it again stops again.
-      assert.deepEqual(fx.run(), nextLine('Starts on your next message: A'), `${name}: once`);
+      assert.deepEqual(fx.run(), nextLine(`Starts on your next message: A${KEEP_ONE}`), `${name}: once`);
       opens(fx, { hoursAgo: 0.3 }).writeTranscript();
       assert.equal(fx.run().outcome, 'BLOCK', `${name}: a later owner turn that misses it again`);
     }
@@ -2658,4 +2661,98 @@ test('the start scan reads a background that opens with a pasted context tag as 
     const want = sessionGate(background);
     assert.deepEqual(hook.scanTranscript(file, SESSION, NOW).launches.map(launch => launch.gate), want ? [want] : [], name);
   }
+});
+
+// ---- #1467 R2: records, waiting starts and wording ----------------------------------------------------
+
+// What `programme.cjs assign` and `reopen` now leave on this computer (#1467 R2, rows 4 and 15): the
+// assignment's gate record with no host, at the time of the assignment.
+const assigned = (fx, assignment, minutesAgo, { issue = 9 } = {}) => {
+  assert.equal(cache.writeGateSession(fx.repository, { issue, assignment, host: null }, { home: fx.home, now: () => iso(NOW - minutesAgo * 60000) }), true);
+  return fx;
+};
+const UNLAUNCHED = /Gate assignments never launched \(1\):\n- #9 assignment g1-9-a1: assigned 31 min ago, never launched: start it or interrupt it\n/;
+
+// Red on main: assign kept no record here, so a planned launch the controller never tried was listed
+// nowhere (row 15's "planned launches it never tried").
+test('red-first (#1467 R2, row 15): an assignment with no host 30 minutes on and no launch here is listed once as assigned, never launched', t => {
+  const fx = assigned(fixture(t).controller().writeTranscript().desktop().net([]), 'g1-9-a1', 31);
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
+  assert.match(first.output.reason, UNLAUNCHED);
+  assert.match(first.output.reason, /Start each gate now in its lane with its brief, or stop it: node "[^"]*programme\.cjs" interrupt --issue <n> --reason <why>\. If its session already runs, record it: node "[^"]*programme\.cjs" gate-session --issue <n> --assignment <id> --host <host> \[--host-session <id>\]\./);
+  assert.equal(fx.run().outcome, 'SHOWN', 'it stops the turn once');
+  // Under 30 minutes: not yet.
+  assert.deepEqual(assigned(fixture(t).controller().writeTranscript().desktop().net([]), 'g1-9-a1', 29).run(), { outcome: 'NOTHING_OWED', output: null });
+  // Launched from this chat (its brief names the assignment): its launch record is owed instead.
+  const here = assigned(fixture(t).controller().launch(1, { brief: 'Assignment: g1-9-a1' }).writeTranscript().desktop().net([]), 'g1-9-a1', 31).run();
+  assert.match(here.output.reason, new RegExp(`Gate launches with no gate-session record \\(1\\):\\n- G1 "Gate 1": session_id ${CHILD(1)}\\n`));
+  assert.doesNotMatch(here.output.reason, /never launched/);
+  // Waiting for the owner's next message: it starts then, so it is not "never launched".
+  const waits = refuseStart(fixture(t).controller(), 'G1 a1', { prompt: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-9-a1\nBuild it.' });
+  assert.deepEqual(assigned(waits.writeTranscript().desktop().net([]), 'g1-9-a1', 31).run(), nextLine(`Starts on your next message: G1 a1${KEEP_ONE}`));
+});
+
+test('#1467 R2 guard: a launched, recorded, closed or older record is never listed as never launched', t => {
+  const at = { now: () => iso(NOW - 31 * 60000) };
+  const rows = [
+    // assign, launch, gate-session --host: the record has its host and session (red on main: passes already).
+    ['launched and recorded', fx => fx.launch(1, { brief: 'Assignment: g1-9-a1' }), { issue: 9, assignment: 'g1-9-a1', host: 'claude-code', session: CHILD(1) }],
+    ['recorded with a host that gives no session id', fx => fx, { issue: 9, assignment: 'g1-9-a1', host: 'codex' }],
+    ['interrupted before its launch', fx => fx, { issue: 9, assignment: 'g1-9-a1', host: null, closed: true }],
+    ['a record an older Toolkit wrote (no host field)', fx => fx, { issue: 9, assignment: 'g1-9-a1' }],
+  ];
+  for (const [name, build, record] of rows) {
+    const fx = build(fixture(t).controller()).writeTranscript().desktop().net([]);
+    assert.equal(cache.writeGateSession(fx.repository, record, { home: fx.home, ...at }), true, name);
+    // A launch in this chat adds a lane-hop note (no lanes in this cache), never a stop.
+    const result = fx.run();
+    assert.notEqual(result.outcome, 'BLOCK', `${name}: ${JSON.stringify(result)}`);
+    assert.doesNotMatch(said(result), /never launched|gate-session record/, name);
+  }
+});
+
+// Row 39 (PR 1815 G2 L2): a turn end right after a Stop-hook block returned before anything was read, so a
+// stopped turn told the owner nothing about the starts waiting for their next message. Red on main: null.
+test('red-first (#1467 R2, row 39): a turn end right after a stop shows the owner only the waiting-starts line', t => {
+  const due = [{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }];
+  const fx = refuseStart(fixture(t).controller(), 'A').writeTranscript().desktop().net(due);
+  assert.deepEqual(fx.run({ stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: { systemMessage: `Starts on your next message: A${KEEP_ONE}` } });
+  // Nothing waiting, a chat the owner did not start, and a gate session: silent, as before.
+  assert.deepEqual(fixture(t).controller().writeTranscript().desktop().net(due).run({ stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: null });
+  const side = refuseStart(fixture(t).controller(), 'A').writeTranscript().desktop({ spawnedFrom: { sessionId: CHILD(99) } }).net(due);
+  assert.deepEqual(side.run({ stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: null });
+  const gate = refuseStart(fixture(t).brief('Gate: G2\nRoute: owner-claude BUILDER opus-5.5/high\nReview it.').controller(), 'A').writeTranscript().desktop().net(due);
+  assert.deepEqual(gate.run({ stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: null });
+  // A start the app shows began after the refusal clears it here too.
+  const begun = refuseStart(fixture(t).controller(), 'B', { hoursAgo: 2 }).writeTranscript()
+    .desktop({}, [{ isArchived: false, createdAt: NOW - HOUR, spawnedFrom: { sessionId: SELF, title: 'B' }, title: 'B' }]).net(due);
+  assert.deepEqual(begun.run({ stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: null });
+});
+
+// Row 49 (PR 1823 G2 round 2 L6): a task whose wait was its own pull request never left its lane, so the
+// step says it continues in its own lane; "the next free lane" is only for a task freed by another task.
+// Red on main: every freed task was named for the next free lane.
+test('red-first (#1467 R2, row 49): a task freed by its own pull request merging continues in its own lane', t => {
+  const freed = waits => {
+    const fx = fixture(t).controller().writeTranscript().desktop();
+    fx.waits = waits;
+    fx.github.addIssue(30, { state: 'closed' });
+    fx.github.addPr(31, { head: 'b'.repeat(40), state: 'MERGED', merged: true });
+    fx.net([]);
+    return fx.run().output.reason;
+  };
+  const own = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }] }]);
+  assert.match(own, /\(read live from GitHub\) \(1\):\n- #12: PR #31 merged \(its own pull request: it continues in its own lane\)\n/);
+  assert.match(own, /Each waited only on its own pull request, so it never left its lane: it continues in its own lane\. Remove its met blockers \(node "[^"]*programme\.cjs" update --issue <n> --patch <file>\), then resume its gate there\./);
+  assert.doesNotMatch(own, /next free lane/);
+  const both = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }] }, { issue: 13, on: [{ kind: 'task', number: 30 }] }]);
+  assert.match(both, /\(2\):\n- #12: PR #31 merged \(its own pull request: it continues in its own lane\)\n- #13: #30 closed\n/);
+  assert.match(both, /Name each other one first for the next free lane, ahead of the pick order/);
+  assert.match(both, /One marked as its own pull request waited only on that, so it never left its lane: it continues in its own lane once its met blockers are removed\./);
+  // Another task's pull request, or a mix of its own and another wait: the next free lane, as before.
+  const mixed = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }, { kind: 'task', number: 30 }] }]);
+  assert.match(mixed, /- #12: #30 closed, PR #31 merged\n/);
+  assert.match(mixed, /Name each first for the next free lane, ahead of the pick order/);
+  assert.doesNotMatch(mixed, /own lane/);
 });

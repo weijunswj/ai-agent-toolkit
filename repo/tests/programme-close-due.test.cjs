@@ -282,13 +282,15 @@ test('C-2: an accepted gate-session is kept in this computer\'s cache; a refused
   const hash = n => attentionCache.gateSessionHash(localId(n));
   const record = (...extra) => fx.run(['gate-session', '--issue', '30', '--assignment', 'g1', ...extra]);
   assert.equal(fx.run(['assign', '--issue', '30', '--role', 'G1', '--assignment', 'g1']).error, null);
-  assert.deepEqual(kept(), [], 'assign records no session');
+  // assign keeps the assignment with no session (#1467 R2), so a launch never tried is seen at the turn end.
+  const assigned = [{ issue: 30, assignment: 'g1', sessions: [], closed: false }];
+  assert.deepEqual(kept(), assigned, 'assign records no session');
   // Refused: no entry, not the writer, the controller's own session, a bad ID.
   assert.ok(fx.run(['gate-session', '--issue', '30', '--assignment', 'nope', '--host', 'claude-code', '--host-session', localId(1)]).error);
   assert.ok(fx.run(['gate-session', '--issue', '30', '--assignment', 'g1', '--host', 'claude-code', '--host-session', localId(1)], { session: 'someone-else' }).error);
   assert.ok(fx.run(['gate-session', '--issue', '30', '--assignment', 'g1', '--host', 'claude-code', '--host-session', localId(9)], { environment: { CLAUDE_CODE_HOST_SESSION_ID: localId(9) } }).error);
   assert.ok(record('--host', 'claude-code', '--host-session', 'not-an-id').error);
-  assert.deepEqual(kept(), []);
+  assert.deepEqual(kept(), assigned);
   assert.equal(record('--host', 'claude-code', '--host-session', localId(1)).error, null);
   assert.deepEqual(kept(), [{ issue: 30, assignment: 'g1', sessions: [hash(1)], closed: false }]);
   // A refused change leaves the record as it was; the accepted replacement becomes the current session.
@@ -314,10 +316,11 @@ test('C-2: an accepted gate-session is kept in this computer\'s cache; a refused
   fs.writeFileSync(file, JSON.stringify(order));
   const run = (...extra) => { fx.output = ''; cli.main(['run-order', '--order', file, '--session', controller.session, '--json', ...extra], { ...fx.deps(), orderClock: () => fx.github.clock }); };
   run('--dry-run');
-  assert.equal(kept().length, 1);
+  // g1's closed record and g2's assignment, which the dry run left with no session.
+  assert.deepEqual(kept().map(entry => `${entry.assignment} ${entry.sessions.length}`).sort(), ['g1 1', 'g2 0']);
   // End to end: the owed check lists the launch until that run records it, and the archive until its close is.
   const owed = transcript => owedCheck.owedList({ repository: 'acme/app', transcript, cache: { net: [] }, cacheModule: attentionCache, env: {}, deps: { attentionDir: fx.attentionDir } }).items.map(item => item.key);
-  const launched = { launches: [{ session: localId(3), gate: 'G2', title: 'Review', held: false }], archived: [] };
+  const launched = { launches: [{ session: localId(3), gate: 'G2', title: 'Review', held: false, assignment: 'g2' }], archived: [] };
   assert.deepEqual(owed(launched), [`record:${localId(3)}`]);
   run();
   assert.deepEqual(kept().find(entry => entry.assignment === 'g2'), { issue: 30, assignment: 'g2', sessions: [hash(3)], closed: false });
@@ -325,6 +328,40 @@ test('C-2: an accepted gate-session is kept in this computer\'s cache; a refused
   assert.deepEqual(owed({ launches: [], archived: [localId(3)] }), ['closed:g2']);
   assert.equal(fx.run(['gate-session', '--issue', '30', '--assignment', 'g2', '--closed']).error, null);
   assert.deepEqual(owed({ launches: [], archived: [localId(3)] }), []);
+});
+
+// #1467 R2 (rows 4 and 15): assign and reopen keep the assignment on this computer with no host, so the
+// turn-end owed check lists one never launched after 30 minutes; a launch named in the chat owes its record
+// instead, and an assignment that ends before any launch (interrupt, a successor over it) is closed here.
+// Red on main: assign and reopen kept nothing, so the owed check had no record of a launch never tried.
+test('red-first (#1467 R2): assign and reopen keep the assignment here with no host; one ended before its launch is closed here', () => {
+  const fx = fixture([{ issue: 30 }, { issue: 31, build: doc => setGate(launch(assign(doc, 'd1', 'G0'), 'd1'), 'RETIRED') }, { issue: 32 }]);
+  fx.attentionDir = tmp();
+  const kept = () => attentionCache.readGateSessions('acme/app', { attentionDir: fx.attentionDir })
+    .map(({ issue, assignment, host, sessions, closed }) => ({ issue, assignment, host, sessions: sessions.length, closed })).sort((a, b) => a.issue - b.issue || a.assignment.localeCompare(b.assignment));
+  const owed = (minutes, launches = []) => owedCheck.owedList({ repository: 'acme/app', transcript: { launches, archived: [] }, cache: { net: [] }, cacheModule: attentionCache, env: {},
+    deps: { attentionDir: fx.attentionDir, nowMs: start + minutes * 60000 } }).items.map(item => item.key).sort();
+  const start = fx.github.clock;
+  assert.equal(fx.run(['assign', '--issue', '30', '--role', 'G1', '--assignment', 'g1']).error, null);
+  assert.equal(fx.run(['reopen', '--issue', '31', '--reason', 'a correction', '--assignment', 'd2']).error, null);
+  assert.deepEqual(kept(), [{ issue: 30, assignment: 'g1', host: null, sessions: 0, closed: false }, { issue: 31, assignment: 'd2', host: null, sessions: 0, closed: false }]);
+  assert.deepEqual(owed(29), []);
+  assert.deepEqual(owed(31), ['unlaunched:30:g1', 'unlaunched:31:d2']);
+  // A repeated order keeps the time it was first given.
+  fx.github.clock += 20 * 60000;
+  assert.equal(fx.run(['assign', '--issue', '30', '--role', 'G1', '--assignment', 'g1']).result.outcome, 'NOOP');
+  assert.deepEqual(owed(31), ['unlaunched:30:g1', 'unlaunched:31:d2']);
+  // A launch this chat named owes its record instead, and the record clears it.
+  assert.deepEqual(owed(31, [{ session: localId(1), gate: 'G1', title: 'Build', held: false, assignment: 'g1' }]), [`record:${localId(1)}`, 'unlaunched:31:d2']);
+  assert.equal(fx.run(['gate-session', '--issue', '30', '--assignment', 'g1', '--host', 'claude-code', '--host-session', localId(1)]).error, null);
+  assert.deepEqual(owed(31), ['unlaunched:31:d2']);
+  // Stopped before its launch: an interrupt, or a successor assigned over it, closes it here; the live one stays.
+  assert.equal(fx.run(['interrupt', '--issue', '31', '--reason', 'not needed']).error, null);
+  assert.equal(fx.run(['assign', '--issue', '32', '--role', 'G0', '--assignment', 'p1']).error, null);
+  assert.equal(fx.run(['assign', '--issue', '32', '--role', 'G0', '--assignment', 'p2', '--supersede', '--reason', 'replanned']).error, null);
+  assert.deepEqual(owed(120), ['unlaunched:32:p2']);
+  assert.deepEqual(kept().filter(entry => entry.closed).map(entry => entry.assignment), ['d2', 'p1']);
+  assert.equal(kept().find(entry => entry.assignment === 'g1').host, 'claude-code', 'a launched record is never closed by an end it did not record');
 });
 
 test('C-10: CLOSE_DUE acks up to 24 h, falls due again after, and is never disposed', () => {
