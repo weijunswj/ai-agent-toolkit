@@ -112,21 +112,33 @@ function workflowFindings(result) {
 // the owner changes by hand and { waits } (dependency auto-merge waiting on protection), or { unread }
 // when a check could not be read. `fileDetails` are the repository-file findings, which go to the
 // controller and are never a step. S7 waits on protection when every line it has, apart from those
-// files, is the unprotected default branch.
+// files, waits on protection (the unprotected default branch, allow auto-merge off), on the controller's
+// fix or on the owner's protection step (`wait` says which); allow auto-merge is never a step by hand,
+// since Toolkit turns it on once protection reads back.
+// Where GitHub Free cannot enforce protection (`protectionFree`), its S7 lines are no step and `free`
+// says dependency auto-merge is not available; where protection is on (`protectionOn`) and only allow
+// auto-merge is off, `unmerged` says it waits for this working tree's required checks to be merged.
 // The failure this prevents: a workflow at Toolkit's auto-merge path that was not Toolkit's, beside the
 // unprotected branch, sent the protection line to the owner by hand while protection only waited for
-// the controller's fix (governance review, 28 November 2026).
-function securityLeft(checks, { fileDetails, waitsOnProtection, protectionHeld, wait }) {
+// the controller's fix (governance review, 28 November 2026); and allow auto-merge off beside it was
+// still "change by hand" (owner decision INT-TK421-1574, SQAG, 5 December 2026); and GitHub Free kept a
+// protection step it cannot take (G2 round 1, g2-1546-s4 L1).
+function securityLeft(checks, { fileDetails, waitsOnProtection, protectionHeld, protectionFree = false, protectionOn = false, wait }) {
+  const protectionLine = (id, detail) => id === 'S7' && security.PROTECTION_WAITS.includes(detail);
   const ownLines = check => check.details.filter(detail => !fileDetails.has(detail));
-  const onlyProtection = check => ownLines(check).length > 0 && ownLines(check).every(detail => detail.startsWith('the default branch is not protected the way auto-merge needs'));
+  const onlyProtection = check => ownLines(check).length > 0 && ownLines(check).every(detail => security.PROTECTION_WAITS.includes(detail));
+  const stepsOf = (id, check) => ownLines(check).filter(detail => (protectionFree ? !protectionLine(id, detail) : id !== 'S7' || detail !== security.PROTECTION_WAITS[0]));
   const steps = [], waits = [];
+  let free = false, unmerged = false;
   for (const [id, check] of Object.entries(checks || {})) {
-    if (id === 'S7' && waitsOnProtection && !protectionHeld && check.status === 'drift' && onlyProtection(check)) waits.push(wait);
-    else if (check.status === 'drift' || (check.status === 'unverified' && check.by_hand === true)) steps.push(...ownLines(check));
+    if (id === 'S7' && check.status === 'drift' && protectionFree && ownLines(check).some(detail => protectionLine(id, detail))) free = true;
+    if (id === 'S7' && check.status === 'drift' && protectionOn && !waitsOnProtection && ownLines(check).length === 1 && ownLines(check)[0] === security.PROTECTION_WAITS[0]) unmerged = true;
+    if (id === 'S7' && waitsOnProtection && !protectionFree && check.status === 'drift' && onlyProtection(check)) waits.push(wait);
+    else if (check.status === 'drift' || (check.status === 'unverified' && check.by_hand === true)) steps.push(...stepsOf(id, check));
     else if (check.status === 'unverified' && id === 'S7' && waitsOnProtection) (protectionHeld ? steps : waits).push(wait);
     else if (check.status === 'unverified') return { unread: true };
   }
-  return { steps, waits };
+  return { steps, waits, ...(free ? { free } : {}), ...(unmerged ? { unmerged } : {}) };
 }
 
 // What a protection candidate needs changed, for the run's own log: the settings that drift, then the
@@ -248,7 +260,7 @@ class GovernanceMaintenance {
     if (forbidden(answered(protections))) held.push({ name: 'default-branch protection', step: admin });
     else if (protections.some(entry => ['failed', 'unverified'].includes(entry.result))) retry.push(`default-branch protection did not read back after the write${because(answered(protections))}`);
     else this.#protectionEnd(rows[0], { on, unavailable, held, retry, controller }, { rulesetsUnavailable: noForcePush.status === 'not-enforceable' });
-    this.#securityEnd(rows[0], securities, { on, held, retry, because, controller });
+    this.#securityEnd(rows[0], securities, { on, unavailable, held, retry, because, controller });
     const owed = sweep ? this.#sweepEnd(slug, { held, reports }) : null;
     // Security files written into this working tree still need a pull request; the result says so.
     const files = securities.flatMap(entry => (entry.files || []).filter(file => file.result === 'written').map(file => file.file));
@@ -322,7 +334,7 @@ class GovernanceMaintenance {
   // step: reading again would show the same thing.
   // A file in the repository Toolkit did not write (a Dependabot file missing an ecosystem, a workflow at
   // Toolkit's auto-merge path) goes to the controller like a workflow weakness, never by hand.
-  #securityEnd(row, securities, { on, held, retry, because, controller = [] }) {
+  #securityEnd(row, securities, { on, unavailable: notOnPlan = [], held, retry, because, controller = [] }) {
     const result = this.#securityFor(row);
     if (result.status === 'conformant') { on.push('the free dependency and security settings'); return; }
     if (result.status === 'not-applicable') return;
@@ -347,11 +359,15 @@ class GovernanceMaintenance {
     const waitsOnProtection = (protectionHeld || protectionLeft) && ['default-branch', 'not-merged'].includes(result.policy_source)
       && typeof result.settings?.allow_auto_merge === 'boolean';
     const wait = protectionHeld ? 'dependency auto-merge waits until default-branch protection is set (its step is above)' : 'dependency auto-merge waits until your controller\'s workflow fix above has landed';
-    const left = securityLeft(result.checks, { fileDetails, waitsOnProtection, protectionHeld, wait });
+    const protectionFree = notOnPlan.includes('default-branch protection');
+    const left = securityLeft(result.checks, { fileDetails, waitsOnProtection, protectionHeld, protectionFree, protectionOn: on.includes('default-branch protection'), wait });
     if (left.unread) { retry.push('the security settings could not be read back'); return; }
     const { steps, waits } = left;
+    if (left.free) notOnPlan.push('dependency auto-merge');
     if (!steps.length && !waits.length) {
-      if (!files.length || !result.fixes) retry.push('the security settings could not be read back');
+      if (left.free) { if (!files.length) on.push('the free dependency and security settings'); }
+      else if (left.unmerged) retry.push('allow auto-merge waits until the required checks in this working tree\'s programme file are merged');
+      else if (!files.length || !result.fixes) retry.push('the security settings could not be read back');
       return;
     }
     const name = 'some dependency and security settings';

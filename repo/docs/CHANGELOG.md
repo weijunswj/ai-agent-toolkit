@@ -1,5 +1,15 @@
 # Toolkit Changelog
 
+## 3.265.1
+
+### Fixed
+
+- **Refresh governance never hands allow auto-merge to the owner by hand:** Toolkit turns allow auto-merge on itself once default-branch protection reads back, so the Security settings row no longer lists it as "change by hand". Where protection is already in place, the one settings question turns it on, and a plain yes runs it. Where protection still waits, auto-merge waits with it, said once.
+- **Protection waiting on the controller's workflow fix keeps Dependabot auto-merge with that fix:** when the only thing protection lacks is a fix to the repository's own workflow files (such as a required job that can be skipped), the Security settings row says Dependabot auto-merge is held for that controller fix, never "Waiting for you: change by hand". The same holds after a turn-on's finish.
+- **No pointer to findings that are not shown:** the auto-merge line no longer says "see the default-branch protection findings"; where protection is the owner's step, it says auto-merge waits until that step is done.
+- **One route for the owner's yes on settings drift:** the session note about drifted GitHub settings now names only refresh governance, and promises the owner's yes only where refresh governance asks its settings question; where the drift waits on the controller's fix or a step of the owner's, the agent asks nothing. Before, it also offered a yes for `toolkit governance security`, and it promised a yes where refresh governance asked nothing, so the owner's yes was refused. The governance check and the not-read-yet security row name the same one route.
+- **Dependabot auto-merge names why it waits:** on GitHub Free (private) it is listed as not available there, never as an owner step that cannot be done; with protection unread it is listed as not checked yet; with protection on but this working tree's required checks not merged, it says it waits for them to be merged.
+
 ## 3.265.0
 
 ### Fixed
