@@ -1,10 +1,26 @@
 # Toolkit Changelog
 
-## 3.258.1
+## 3.259.0
+
+### Added
+
+- **Release UAT hold in the external operation preflight checker:** a new revision going live on production (deploy, promote, release, publish, activate, upgrade, migrate, create, restore, an accepted auto-deploy, a rollback not marked as the last live revision, or any action carrying `operation.revision`) now holds as `RELEASE_UAT_MISSING` unless `operation.release_uat` shows a passed agent UAT and owner UAT on a test app outside production, or the owner's typed `operation.uat_waiver` for that exact revision, dated no later than the check (shown as a notice). Only a create or restore with no revision may be waived without one.
+- **Revision binding:** `operation.revision` names the source commit SHA and one exact built artefact going live (an image by digest, never a moving name such as `latest`). Any UAT or test app at another revision holds as `RELEASE_UAT_STALE`; a platform rebuild from the same source commit (`artefact: null`, `rebuilds_from_source: true`) passes with a notice. On ALLOW the checker asks for a read-back of the running revision, and for the removal of a temporary test app with a read-back.
+- **Test app guards:** a target marked `test_app: true`, and the test app named in `release_uat`, need an access limit (`platform_auth`, `ip_allowlist`, `private_network`) and a data rule (`synthetic`, `schema_only`, `live_copy`); a live data copy also needs the owner's OK for the run, outbound off, `temporary: true` and an end date no later than the next day. Otherwise the plan holds as `TEST_APP_UNGUARDED`.
+- **New reference and examples:** `references/release-uat.md` (the flow, what a test app is, access and data rules, the action lists, merges that auto-deploy become a separate promote, the waiver) and two example plans, a test app plan and a live deploy plan that cites its hash.
+- **Claude Code chats keep their key facts through a compaction:** the session start that follows a compaction now adds a short "Kept through compaction" block after the governance text, read only from this computer's Toolkit records. A gate chat gets its own job back (gate, task, assignment, pull request and handover link, matched to its gate-session record by the app's session id). A chat the owner started in a repository whose GitHub governance is on gets the controller's lists: lanes in use against the live-lanes setting, held tasks and next picks, steps waiting on the owner, landings held on purpose, owed agent UATs and controller chores. The block says how old its oldest list is (marked stale past an hour), names any list the last refresh could not read and names the command that reads live state. It holds at most 2,000 bytes within the session start's 10,000-character limit, drops its lowest-priority lines first and never shortens the governance text. It holds no free text from a record, never writes, starts a process or reads the network, and adds nothing at other session starts, in plain folders, with governance off or with no records; a record it cannot read gives one line telling the chat to read live state. Codex does not add it yet.
+
+### Changed
+
+- **Production actions are a closed list:** an action on production outside the release UAT lists holds as `PLAN_INVALID`.
+- **SKILL.md:** the "Also" notes (trigger pauses, host resizes, SSH, backups) moved to a new `references/live-change-rules.md`, linked from SKILL.md, to keep the skill within its size budget.
 
 ### Fixed
 
-- **The check for the old folder retry reads a parenthesised for-of binding:** the test that stops scripts going back to `fs.rmSync`'s `maxRetries` option now also reads a `/` right after the `of` of a for-of whose binding is in brackets (`for ((p) of /,/[Symbol.split](s))`) as a regex, as it already did after a plain, `[...]` or `{...}` binding. It still reads that `/` as a division when the binding is `await`, `yield` or `let` used as a plain name in a sloppy script; the test names that gap. No script has either shape.
+- **A launcher's brief that opens with a pasted spawn relay reads the same at launch as in the started session:** a start_session background or prompt that opens with a pasted spawn relay (a desktop relay, a copied cloud spawn opening, or a context tag and then a relay) is now read as quoting that relay, as the started session reads it after its own reminder blocks and Background line. Before, the gate launch check, the owed-check start scan and the waiting-launches reader took the quoted note's `Gate:` line as the brief's, so a `Gate: none` note skipped every launch check and a G1 note refused a G2 brief, while the started session ran the brief's own gate. Side sessions started from a proposal card open the same way, with the proposal's background.
+- **A quoted relay no longer hides a missing Route line at launch:** a brief whose own `Gate:` line names a gate but has no `Route:` line is refused for that line even when a quoted spawn relay whose note names no gate stands before it. Before, the launch read the note instead, so it let the start through, or under a gate title refused it as having no `Gate:` line. The started session reads no gate either way.
+- **Tests hold the owed-check start scan and the waiting-launches reader to the launcher's reading:** each fails if its reader takes a session-context tag at the start of a background as the host's.
+- **Wording:** the hook design playbook ties the cloud smoke row's reason to the nonce case, and says what a bare context or a raw `<` in the note or wake changes, without claiming the cloud host escapes its notes.
 
 ## 3.258.0
 
