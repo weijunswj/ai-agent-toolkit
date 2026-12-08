@@ -1,5 +1,6 @@
 'use strict';
 const { assert, childProcess, crypto, fs, os, path, test, recordMerged, repoRoot, scripts, gate, governance, claudeHook, codexHook, codexSessionStartScript, codexSetup, managedBlock, REMOTE, QUESTION_LINE, AGENT_LINE, noticeOf, git, scratch, gitRepo, hold, tools, stateOf, OLD_FOLDER, oldCopy, writesNothingIn, registryBytes, projects, hostile, replyTicket, answerFixture, baseReplyStore, boundOf, askOf, REAL_THREAD_WAKE, REAL_CHAT_WAKE, ATTACHMENT_MESSAGE, FILE_ATTACHMENT, IMAGE_ATTACHMENT, MUST_PASS, MUST_PASS_POWERSHELL, ROOT_GITIGNORE_ROWS, snapshot, UAT_REPORT, REPORT_WRITE, card, clone } = require('./toolkit-governance-gate-support.cjs');
+const { plantOldTaskRecord, oldTaskEntry } = require('./support/old-task-record.cjs');
 
 // Split to keep the per-file time budget.
 require('node:test')('cloud connector merges are held: closing text and a missing approval both refuse',()=>{
@@ -27,18 +28,24 @@ require('node:test')('cloud connector merges are held: closing text and a missin
   assert.equal(hook.respond('PreToolUse',both,{environment:{CLAUDE_CODE_REMOTE:'true'},guard}).hookSpecificOutput.permissionDecision,'deny','a clean alias cannot mask closing text in another supplied alias');
 });
 
-test('every verdictLine branch evaluates once, reads no task registry and prints no task advisory', t => {
+test('every verdictLine branch evaluates once, loads no old task code and prints no task advisory', t => {
   const ctx = scratch(t);
-  const tasks = require('../scripts/toolkit-tasks.cjs');
   const Module = require('node:module');
   const originalEvaluate = gate.GovernanceGate.prototype.evaluate;
-  const originalRead = tasks.readRegistry, load = Module._load;
-  const registry = { status: 'ok', tasks: [{ id: 'fixture-p', job: 'programme-sweep', repository: 'example/widget', host: 'windows' }] };
+  const load = Module._load;
+  // An old task record on disk, as an earlier Toolkit left it.
+  const record = plantOldTaskRecord(ctx.options.home);
   const state = { state: 'UNDECIDED', repository: 'example/widget', repository_id: 'fixture', merged: { fresh: true, status: 'none' }, root: ctx.root };
   const options = { registryOptions: ctx.options, programmeDeps: { home: ctx.options.home, environment: {}, platform: 'win32' } };
+  const loads = [];
   try {
+    // Any load of the deleted task modules is recorded and refused.
+    Module._load = function(request, ...args) {
+      if (/(?:^|[\\/])toolkit-(?:windows-)?tasks(?:\.cjs)?$/.test(request)) { loads.push(request); throw new Error('task module load denied'); }
+      return load.call(this, request, ...args);
+    };
     for (const branch of ['pending','unavailable','asked','undecided','disabled','enabled','error','stale','refresh-failed']) {
-      let count = 0, reads = 0;
+      let count = 0;
       const s = { ...state, ...(branch === 'disabled' ? { state: 'DISABLED', merged: { fresh: true, status: 'disabled' } } : {}),
         ...(branch === 'enabled' ? { state: 'ENABLED', programme_records_bind: true, merged: { fresh: true, status: 'enabled' } } : {}),
         ...(branch === 'error' ? { state: 'ERROR', merged: { fresh: true, status: 'invalid' } } : {}),
@@ -46,36 +53,24 @@ test('every verdictLine branch evaluates once, reads no task registry and prints
         ...(branch === 'refresh-failed' ? { state: 'DISABLED', notes: ['could-not-check-governance'], merged: { fresh: true, status: 'disabled' } } : {}) };
       const verdict = { state: s, reason: branch, open: ['asked', 'undecided'].includes(branch), ...(branch === 'pending' ? { pending: { text: 'Original pending line.' } } : {}) };
       gate.GovernanceGate.prototype.evaluate = () => { count++; return verdict; };
-      tasks.readRegistry = () => { reads++; return registry; };
       const programmeDeps = { ...options.programmeDeps, mergedBinding: () => ({ repository: state.repository }), now: () => new Date() };
-      const call = () => gate.sessionLine(ctx.root, { ...options, programmeDeps });
-      const line = call();
+      const line = gate.sessionLine(ctx.root, { ...options, programmeDeps });
       assert.equal(count, 1, branch);
-      assert.equal(reads, 0, `${branch}: no task registry read`);
       assert.doesNotMatch(line || '', /Toolkit tasks:|Task health|see toolkit tasks/, branch);
       assert.deepEqual(verdict.state, s, 'no decision changes');
-      // Nothing about the old task code can change or break the session line.
-      tasks.readRegistry = () => { throw new Error('registry read denied'); };
-      assert.equal(call(), line, branch);
-      Module._load = function(request, ...args) {
-        if (request === './toolkit-tasks.cjs') throw new Error('task module load denied');
-        return load.call(this, request, ...args);
-      };
-      assert.equal(call(), line, branch);
-      Module._load = load;
     }
+    assert.deepEqual(loads, [], 'no old task module is loaded');
+    assert.ok(fs.existsSync(record), 'the old record is left where it was');
   } finally {
     gate.GovernanceGate.prototype.evaluate = originalEvaluate;
-    tasks.readRegistry = originalRead; Module._load = load;
+    Module._load = load;
   }
 });
 
 test('session start never prints a task advisory, whatever the start observation: refresh success, failure, stale and clear/compact', t => {
   const ctx = scratch(t), repo = gitRepo(ctx, 'advisory-refresh');
-  const tasks = require('../scripts/toolkit-tasks.cjs');
   const cache = require('../scripts/toolkit-governance-binding.cjs');
-  tasks.writeRegistry(ctx.options.home, [{ id: 'fixture-p', host: 'windows', job: 'programme-sweep', folder: 'FIXTURE',
-    repository: 'example-owner/example-repo', name: 'PROGRAMME SWEEP', schedule: 'hourly', purpose: 'fixture', created: new Date().toISOString(), created_by: 'fixture', model: null, effort: null }]);
+  plantOldTaskRecord(ctx.options.home, [oldTaskEntry({ name: 'PROGRAMME SWEEP', repository: 'example-owner/example-repo' })]);
   const text = JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: 'example-owner/example-repo', governance: 'disabled' });
   const seed = now => recordMerged(repo, { registryPath: ctx.registryPath, text, now });
   const options = { registryOptions: ctx.options, programmeDeps: { home: ctx.options.home, environment: {}, platform: 'win32' } };
