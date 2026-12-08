@@ -3,8 +3,8 @@
 // One strict "are the required checks green" reader on every Toolkit merge path (required-checks.cjs).
 // The closure matrix C1 to C16 runs as one table through each reader's real entry point: the shared
 // module, the programme's pull request read (GraphQL rollup and its REST fallback) with evaluateChecks,
-// the merge-train finder's `find` (its ready list and main's CI), the refresh landing's decision, and
-// train `land`. Who may do what, per required name at one head:
+// the merge-train finder's `find` (its ready list and main's CI), the refresh landing's decision, train
+// `land` and the merge card check. Who may do what, per required name at one head:
 //   GitHub Actions (app 15368)   its runs alone can make the check pass;
 //   any other app                can only fail it, hold it or make it unknown;
 //   a commit status              the same, never a pass on its own;
@@ -12,7 +12,10 @@
 // Red on the parent: the programme read C2, C5, C6, C7 and C9 GREEN; the finder boarded C3, C4, C6 and
 // C7; the refresh landing landed C2 to C7, C11 and C12; land never read the train's own checks. Red at the
 // first review head: C15b read main's CI as done, skipped and neutral jobs were named failing, and a
-// refused workflow-runs read stopped with no word of the permission it needs.
+// refused workflow-runs read stopped with no word of the permission it needs. Red before the follow-ups:
+// the merge card check read only the newest validate.yml run, the finder boarded with no required check
+// listed, a rate-limited runs read was called the missing permission, and the finder, `land` and the
+// refresh landing held on a refused runs read without naming it.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -170,6 +173,57 @@ test('a refused workflow-runs read stops every programme check read, naming the 
   assert.equal(checks.runsRefused([{ type: 'FORBIDDEN', path: ['repository', 'p7', 'files'] }]), false, 'a refusal elsewhere is not the runs read');
 });
 
+// GitHub answers a spent rate limit with 403 too (primary: a "rate limit exceeded" message and
+// x-ratelimit-remaining 0; secondary: its own message, often with retry-after), or with 429. That is a
+// rate limit, not the missing permission: the read still stops (GH_FAILED), but never names Actions (read).
+// Red on the parent: every 403 or 404 on the workflow runs was called the missing permission.
+const RATE_LIMITED = [
+  ['the primary rate limit', { status: 403, json: { message: 'API rate limit exceeded for installation ID 12345.' }, headers: { 'x-ratelimit-remaining': '0' } }],
+  ['the secondary rate limit', { status: 403, json: { message: 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.' }, headers: { 'retry-after': '60' } }],
+  ['a spent limit shown only by its headers', { status: 403, json: { message: 'Forbidden' }, headers: { 'x-ratelimit-remaining': '0' } }],
+  ['a 429', { status: 429, json: { message: 'Too many requests' } }],
+];
+const REFUSED = [
+  ['an App token without Actions (read)', { status: 403, json: { message: 'Resource not accessible by integration' }, headers: { 'x-ratelimit-remaining': '4000' } }],
+  ['a fine-grained token without it', { status: 403, json: { message: 'Resource not accessible by personal access token' } }],
+  ['a private repository it cannot see', { status: 404, json: { message: 'Not Found' } }],
+];
+
+test('a rate-limited workflow-runs read is named as GitHub\'s rate limit, never as the missing Actions (read) permission', () => {
+  const { check_runs: checkRuns } = facts.rest([{ id: 1 }]);
+  const answers = {
+    'repos/owner/a/pulls/7': { number: 7, title: 't', body: '', state: 'open', draft: false, merged: false, head: { sha: HEAD }, base: { ref: 'main', repo: { default_branch: 'main' } } },
+    [`repos/owner/a/commits/${HEAD}/check-runs?per_page=100`]: { total_count: checkRuns.length, check_runs: checkRuns },
+    [`repos/owner/a/commits/${HEAD}/status`]: { total_count: 0, statuses: [] },
+  };
+  // GitHubTransport.parse keeps the headers beside the answer, not in it.
+  const answer = ({ status, json, headers = {} }) => Object.defineProperty({ status, json }, 'headers', { value: headers, enumerable: false });
+  const read = runs => new ProgrammeGraphReader({ repository: 'owner/a', transport: { request: (method, endpoint) => (endpoint.startsWith('repos/owner/a/actions/runs')
+    ? answer(runs) : { status: 200, json: answers[endpoint] }) } }).restPullRequest(7);
+  for (const [what, runs] of RATE_LIMITED) {
+    assert.throws(() => read(runs), error => error.code === 'GH_FAILED' && !/Actions \(read\)/.test(error.message), what);
+  }
+  for (const [what, runs] of REFUSED) assert.throws(() => read(runs), { code: 'CHECKS_NEED_ACTIONS_READ', message: /needs the Actions \(read\) permission/ }, what);
+});
+
+// The person's own `gh` sign-in reads the checks for the merge-train finder and `land` (gh api
+// --paginate), the refresh landing and the merge card check (gh api): gh prints GitHub's message and
+// status on stderr, which each keeps on the error it throws as `answer`. A refused workflow-runs read
+// stops naming the permission; a rate limit or any other failure stays the error it was.
+test('a refused workflow-runs read through gh names the Actions (read) permission; a rate limit does not', () => {
+  const checks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
+  const ghError = stderr => Object.defineProperty(new Error('could not read'), 'answer', { value: { status: Number(/HTTP (\d{3})/.exec(stderr)?.[1]) || null, message: stderr } });
+  for (const stderr of ['gh: Resource not accessible by integration (HTTP 403)', 'gh: Not Found (HTTP 404)']) {
+    const stop = checks.runsReadError(ghError(stderr));
+    assert.deepEqual([stop.code, /needs the Actions \(read\) permission/.test(stop.message)], ['CHECKS_NEED_ACTIONS_READ', true], stderr);
+  }
+  for (const stderr of ['gh: API rate limit exceeded for user ID 1. (HTTP 403)', 'gh: You have exceeded a secondary rate limit. (HTTP 403)', 'gh: Server Error (HTTP 502)', 'error connecting to api.github.com']) {
+    const error = ghError(stderr);
+    assert.equal(checks.runsReadError(error), error, stderr);
+  }
+  assert.equal(checks.runsReadError(new Error('no answer kept')).code, undefined, 'an error with no GitHub answer is not a refusal');
+});
+
 // find's --live facts: one ready pull request (#7) with a PASS at its head, the given checks there, and
 // the same checks at main's head (committed long ago, so a check with no run there is not running).
 function findFacts(f, number, head, runs, statuses) {
@@ -199,23 +253,42 @@ test('the merge-train finder boards only C1, C8 and C8b, and main\'s CI runs onl
   }
 });
 
+// Train `land` refuses a train while the merged binding lists no required check; the finder boards
+// nothing then either, naming why. Red on the parent: the finder read an empty list as every check green.
+test('the merge-train finder boards nothing while the merged binding lists no required check, as land refuses', t => {
+  const f = fixture(t);
+  const head = f.branch('pr-7', { 'b.txt': 'b\n' });
+  f.governed(null, { required_checks: [] });
+  const found = train.run(['find', '--out', path.join(f.root, 'found-empty.json'), '--live', findFacts(f, 7, head, [{ id: 1 }], [])], f.repo, f.opts);
+  assert.deepEqual(found.ready, []);
+  assert.equal(found.written, false);
+  assert.deepEqual(found.skipped, ['#7: the merged binding lists no required check, so nothing shows it passes CI: set the required checks (refresh governance)']);
+});
+
+// The refresh landing's decision for refresh pull request #7 at HEAD with these checks. `runsError`: the
+// error the person's gh sign-in throws for the workflow-runs read instead.
+function refreshDecide(ctx, runs, statuses, { cut = false, runsError = null } = {}) {
+  const { check_runs: checkRuns, workflow_runs: workflowRuns } = facts.rest(runs);
+  const github = endpoint => {
+    const slug = refreshFixture.SLUG;
+    if (endpoint.startsWith(`repos/${slug}/pulls?state=open`)) return [{ number: 7, head: { ref: REFRESH_BRANCH, sha: HEAD, repo: { full_name: slug, owner: { type: 'User' } } }, base: { ref: 'main' } }];
+    if (endpoint === `repos/${slug}/actions/variables/TOOLKIT_REF`) return null;
+    if (endpoint === `repos/${slug}/commits/${HEAD}/check-runs?per_page=100&page=1`) return { total_count: checkRuns.length + (cut ? 1 : 0), check_runs: checkRuns };
+    if (endpoint === `repos/${slug}/actions/runs?head_sha=${HEAD}&per_page=100&page=1`) {
+      if (runsError) throw runsError;
+      return { total_count: workflowRuns.length, workflow_runs: workflowRuns };
+    }
+    if (endpoint === `repos/${slug}/commits/${HEAD}/status`) return { total_count: statuses.length, statuses };
+    throw new Error(`unexpected read ${endpoint}`);
+  };
+  return new RefreshLanding({ root: ctx.repo, registryOptions: ctx.registryOptions, github, fetch: () => true,
+    proof: () => ({ prove: () => ({ proved: true, commit: 'c'.repeat(40), files: ['.github/workflows/plain-text.yml'] }) }) }).decide();
+}
+
 test('the refresh landing lands C1, C8 and C8b only; a failed or missing check needs attention, a running one waits, an unreadable one holds', t => {
   const ctx = refreshFixture.context(t);
   const routes = { passed: 'land', failed: 'attention', missing: 'attention', pending: 'wait', unknown: 'hold' };
-  const decide = (runs, statuses, { cut = false } = {}) => {
-    const { check_runs: checkRuns, workflow_runs: workflowRuns } = facts.rest(runs);
-    const github = endpoint => {
-      const slug = refreshFixture.SLUG;
-      if (endpoint.startsWith(`repos/${slug}/pulls?state=open`)) return [{ number: 7, head: { ref: REFRESH_BRANCH, sha: HEAD, repo: { full_name: slug, owner: { type: 'User' } } }, base: { ref: 'main' } }];
-      if (endpoint === `repos/${slug}/actions/variables/TOOLKIT_REF`) return null;
-      if (endpoint === `repos/${slug}/commits/${HEAD}/check-runs?per_page=100&page=1`) return { total_count: checkRuns.length + (cut ? 1 : 0), check_runs: checkRuns };
-      if (endpoint === `repos/${slug}/actions/runs?head_sha=${HEAD}&per_page=100&page=1`) return { total_count: workflowRuns.length, workflow_runs: workflowRuns };
-      if (endpoint === `repos/${slug}/commits/${HEAD}/status`) return { total_count: statuses.length, statuses };
-      throw new Error(`unexpected read ${endpoint}`);
-    };
-    return new RefreshLanding({ root: ctx.repo, registryOptions: ctx.registryOptions, github, fetch: () => true,
-      proof: () => ({ prove: () => ({ proved: true, commit: 'c'.repeat(40), files: ['.github/workflows/plain-text.yml'] }) }) }).decide();
-  };
+  const decide = (runs, statuses, options) => refreshDecide(ctx, runs, statuses, options);
   for (const [id, what, runs, statuses, , result] of CASES) {
     const landing = decide(runs, statuses);
     assert.equal(landing.route, routes[result], `${id} ${what}: ${landing.line}`);
@@ -223,6 +296,70 @@ test('the refresh landing lands C1, C8 and C8b only; a failed or missing check n
   }
   const cut = decide([{ id: 1 }], [], { cut: true });
   assert.deepEqual([cut.route, /could not be read in full/.test(cut.line)], ['hold', true], `C16b cut short: ${cut.line}`);
+});
+
+// Red on the parent: a refused workflow-runs read held with "the pull request's checks could not be read"
+// and no word of the permission.
+test('the refresh landing holds on a refused workflow-runs read naming the Actions (read) permission, and on a rate limit without it', t => {
+  const ctx = refreshFixture.context(t);
+  // As toolkit-cloud-workflows-refresh.cjs ghApi throws it: its own line, and GitHub's answer from gh's stderr.
+  const refused = (status, stderr) => Object.defineProperty(new Error(`GitHub refused GET repos/x/actions/runs (HTTP ${status}).`), 'answer', { value: { status, message: stderr } });
+  for (const [status, stderr] of [[403, 'gh: Resource not accessible by integration (HTTP 403)'], [404, 'gh: Not Found (HTTP 404)']]) {
+    const landing = refreshDecide(ctx, [{ id: 1 }], [], { runsError: refused(status, stderr) });
+    assert.equal(landing.route, 'hold', stderr);
+    assert.match(landing.line, /needs the Actions \(read\) permission/, stderr);
+  }
+  const limited = refreshDecide(ctx, [{ id: 1 }], [], { runsError: refused(403, 'gh: API rate limit exceeded for user ID 1. (HTTP 403)') });
+  assert.equal(limited.route, 'hold');
+  assert.doesNotMatch(limited.line, /Actions \(read\)/);
+  assert.match(limited.line, /could not be read; try again at a later turn/);
+});
+
+// The merge card check (toolkit-merge-card-ready.cjs) posts the owner's card only when the pull request's
+// required checks read GREEN at its head, through the same reader. Red on the parent: it read only the
+// newest validate.yml run, so another app's failure (C3, C3b), a failing status (C4, C4b), a failing
+// second workflow or pull request run (C6, C7), a skipped or neutral run (C11, C12) and a red second
+// required check all read ready.
+test('the merge card check is ready only when every required check reads GREEN at the head (C1 to C16)', () => {
+  const card = require('../scripts/toolkit-merge-card-ready.cjs');
+  const BODY = 'Change.\n\nUAT: NOT_REQUIRED (internal)\n';
+  const check = (runs, statuses = [], { required = ['validate'], cut = false, runsError = null } = {}) => {
+    const { check_runs: checkRuns, workflow_runs: workflowRuns } = facts.rest(runs);
+    const github = route => {
+      if (route === 'repos/owner/a/pulls/7') return { state: 'open', merged: false, head: { sha: HEAD }, base: { sha: OTHER }, body: BODY };
+      if (route === `repos/owner/a/commits/${HEAD}/check-runs?per_page=100&page=1`) return { total_count: checkRuns.length + (cut ? 1 : 0), check_runs: checkRuns };
+      if (route === `repos/owner/a/actions/runs?head_sha=${HEAD}&per_page=100&page=1`) {
+        if (runsError) throw runsError;
+        return { total_count: workflowRuns.length, workflow_runs: workflowRuns };
+      }
+      if (route === `repos/owner/a/commits/${HEAD}/status`) return { total_count: statuses.length, statuses };
+      // The parent's one read: validate.yml's runs on the head, as GitHub lists them.
+      if (route.startsWith(`repos/owner/a/actions/workflows/validate.yml/runs?head_sha=${HEAD}`)) {
+        return { workflow_runs: workflowRuns.filter(run => run.path === '.github/workflows/validate.yml')
+          .map(run => ({ ...run, head_sha: HEAD, created_at: new Date(Date.UTC(2026, 11, 6, 8, run.id % 1000)).toISOString() })) };
+      }
+      throw new Error(`unexpected read ${route}`);
+    };
+    return card.check({ repository: 'owner/a', number: 7, head: HEAD }, { github, scope: () => ({ eligible: true, reasons: [] }), required: () => required });
+  };
+  const results = CASES.map(([id, what, runs, statuses, state]) => [id, what, state, check(runs, statuses)]);
+  for (const [id, what, state, result] of results) assert.equal(result.ready, state === 'GREEN', `${id} ${what}: ${result.reasons.join(' | ')}`);
+  for (const [id, what, state, result] of results) assert.equal(result.checks.state, state, `${id} ${what}`);
+  assert.equal(check([{ id: 1 }], [], { cut: true }).ready, false, 'C16b cut short');
+  // Several required checks: a red plain-text beside a green validate holds the card, naming it.
+  const two = check([{ id: 1 }, { id: 2, name: 'plain-text', workflow: '.github/workflows/plain-text.yml', conclusion: 'failure' }], [], { required: ['validate', 'plain-text'] });
+  assert.equal(two.ready, false);
+  assert.ok(two.reasons.some(reason => /^plain-text failed at this head/.test(reason)), two.reasons.join(' | '));
+  // A body edit after the last green run starts a new run: still running, so the card waits.
+  const edited = check([{ id: 1 }, { id: 2, status: 'in_progress', conclusion: null }]);
+  assert.ok(edited.reasons.some(reason => /^validate is still running at this head: a body, title or branch change starts a new run; wait for it to go green/.test(reason)), edited.reasons.join(' | '));
+  // With no required check listed, nothing shows the head passes CI.
+  const none = check([{ id: 1 }], [], { required: [] });
+  assert.equal(none.ready, false);
+  assert.ok(none.reasons.some(reason => /lists no required check/.test(reason)), none.reasons.join(' | '));
+  // A refused workflow-runs read cannot finish the check, and says which permission it needs.
+  const refused = Object.defineProperty(new card.ReadError('GitHub could not be read for repos/owner/a/actions/runs'), 'answer', { value: { status: 403, message: 'gh: Resource not accessible by integration (HTTP 403)' } });
+  assert.throws(() => check([{ id: 1 }], [], { runsError: refused }), error => error instanceof card.ReadError && /needs the Actions \(read\) permission/.test(error.message));
 });
 
 test('train land refuses unless the train pull request\'s own required checks are GREEN at --head', t => {
