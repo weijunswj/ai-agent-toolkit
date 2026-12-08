@@ -75,6 +75,8 @@ The queue is sorted on every sweep, from fields on the parent's task list, in fo
 - **Accept:** rare or theoretical: one line of accepted risk in the review record, with no row and no task. An accepted risk never reopens the task.
 - **New task:** a different area or files, its own design, a blocker outside the task, or a task already closed.
 
+A G2 marks each Low it lists: `then=fix` for a real defect in new code (fix now, by the builder), `then=text` for a pull request body or wording Low (fix now, by the controller, ticked as a row) and `then=row` for the rest (a row); every Medium is fixed now (gate rules, G2 review).
+
 A finding is likely only with a concrete trigger: seen in practice, or on a normal everyday path. A task closes when its rows, the few added ones included, are met.
 
 **What enforces it.** In a repository with an enabled programme, the reconciler draws the tasks in flight on top and the queue below them in work order on every pass, and orders the native sub-issues the same way. Work-queue findings flag a started task that nothing moves (`TASK_IDLE`, `TASK_MERGED_OPEN`), until the controller records what it waits on, or an owed agent UAT that has not started; each is answered by acting or disposed with a reason, never acknowledged. Priority, size and the hand order stay the controller's judgement.

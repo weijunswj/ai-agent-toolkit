@@ -1101,6 +1101,10 @@ test('red-first (G2 L1 on PR 1733): a PASS listing Lows reads Fix due, lane work
   const rows = read([{ number: 520, head: SHA, verdict: 'PASS', state: 'rows', round: 2, unrowed: ['L1'], lows: 1, mediums: 0 }]);
   assert.equal(state.waitingCell(task.outcome, task.doc, rows), 'Rows due: PR #520 (its round-2 G2 findings L1 need DONE WHEN rows; no fix round)', 'round 2: rows, not a fix');
   assert.equal(state.controllerChore(task.outcome, task.doc, rows)?.kind, 'findings');
+  // #1030 S3: a round-1 then=text Low whose row is there unticked needs the body or wording fix and the tick.
+  const text = read([{ number: 520, head: SHA, verdict: 'PASS', state: 'rows', round: 1, unrowed: ['L1', 'L2'], unticked: ['L2'], lows: 2, mediums: 0 }]);
+  assert.equal(state.waitingCell(task.outcome, task.doc, text), 'Rows due: PR #520 (its round-1 G2 findings L1 need DONE WHEN rows and L2 need the body or wording fix and a ticked row; no fix round)');
+  assert.equal(state.controllerChore(task.outcome, task.doc, text)?.kind, 'findings');
   const invalid = read([{ number: 520, head: SHA, verdict: 'PASS', state: 'invalid', round: 1, reason: 'it has no count lines' }]);
   assert.equal(state.waitingCell(task.outcome, task.doc, invalid), 'Review held: PR #520 (its G2 verdict cannot land: the reviewer posts it again)', 'a count-less PASS is not clean');
   // A clean PASS, one at an older head, or no verdict read at all: the merge chore as before.

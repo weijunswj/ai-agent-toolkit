@@ -39,6 +39,8 @@ test('High and Medium findings block; Low never blocks and is recorded', () => {
   assert.match(GATE, /Medium is a plausible supported-path break/);
   assert.match(GATE, /both block/);
   assert.match(GATE, /Low is the rest and never blocks\. Each finding is fixed now, a row on its task, an accepted risk or a new task \(delivery contract, Follow-ups\)\./);
+  // Lows as rows (#1030 S3, INT-TK421-1643): each Low is marked row, fix or text; every Medium and High is fixed before merge.
+  assert.match(GATE, /Each Low's `Finding:` line ends `then=row` \(the default: a task row, built with its next slice\), `then=fix` \(a real defect in new code: the builder fixes it before merge\) or `then=text` \(a PR body or wording Low: the controller fixes it and ticks its row\); every Medium and High is fixed before merge\./);
   // Lows no longer each open a follow-up record or a Lows-only child.
   assert.doesNotMatch(GATE, /joins one follow-up record per PR|Lows to one in Later/);
   assert.doesNotMatch(GATE, /Medium[^.;]*never blocks/);
@@ -56,6 +58,7 @@ test('correction rechecks review the fix, and post-PASS deltas are unchanged', (
 });
 
 test('CONTROLLER maps severities, scopes rechecks and batches small fixes', () => {
+  assert.match(CONTROLLER, /Round 1 Mediums and `then=fix` Lows owe a fix; other Lows are rows\./);
   assert.match(CONTROLLER, /ship blocker \(High or Medium, gate rules\), follow-up \(Low or `POST_SHIP`: fixed in the PR, a row on its task, an accepted risk or a new task; delivery contract, Follow-ups\)/);
   assert.doesNotMatch(CONTROLLER, /one record per PR|in Later when it holds only Lows/);
   // A follow-up row on its own task starts within 3 days; the polish child waits until it is full.
@@ -69,7 +72,7 @@ test('CONTROLLER maps severities, scopes rechecks and batches small fixes', () =
 
 test('Projects briefs keep review rounds short', () => {
   assert.match(SKILL, /\*\*Briefs keep review rounds short\.\*\*/);
-  assert.match(SKILL, /Relay Low findings as one follow-up line, never as a blocker/);
+  assert.match(SKILL, /Relay `then=row` Lows as one follow-up line, never as a blocker; `then=fix` Lows and Mediums go to the builder; fix `then=text` Lows yourself and tick their rows\./);
   assert.match(SKILL, /unless `CONTROLLER\.md` batching lets it go alone \(a default-branch repair, a safety-floor gap or a fix that unblocks work\)/);
 });
 

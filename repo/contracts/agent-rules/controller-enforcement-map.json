@@ -275,7 +275,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Gates](controller/gates.md)",
-      "rule_sha": "f4dc9f36e47d",
+      "rule_sha": "5f3f8356fa31",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -687,8 +687,8 @@
     {
       "file": "repo/controller/gates.md",
       "rule": "G2 tests scope, execution, security and evidence",
-      "rule_sha": "65d3d76f6b8a",
-      "covers": "The verdict comment's format: the review hook refuses a verdict whose header lacks valid Lows:, Mediums: and Finding: lines. Its rounds are counted per pull request (review-cap.cjs); a round-1 PASS with findings is a fix owed (FIX_DUE), a later one lands only once each finding is a tagged task row, in the train finder, the landing sweep and the turn-end owed check. Rating findings stays the reviewer's judgement.",
+      "rule_sha": "565646728818",
+      "covers": "The verdict comment's format: the review hook refuses a verdict whose header lacks valid Lows:, Mediums: and Finding: lines, or has a Low with no then=row|fix|text mark. Its rounds are counted per pull request (review-cap.cjs); a round-1 PASS with a Medium or a then=fix Low is a fix owed (FIX_DUE), and one whose Lows are all then=row or then=text lands, like any later one, only once each finding is a tagged task row (a then=text row ticked), in the train finder, the landing sweep and the turn-end owed check. Rating findings and fixing then=text wording stay the reviewer's and controller's judgement.",
       "enforced_by": [
         {
           "kind": "script",
@@ -1061,11 +1061,20 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "G2 starts after the working result",
-      "rule_sha": "b6a6d498617e",
-      "instruction_only": {
-        "basis": "judgement",
-        "why": "Coverage, adversarial depth and rating findings are the reviewers' judgement; the train finder reads only each verdict's first line and route stamps."
-      }
+      "rule_sha": "3ded490217ee",
+      "covers": "Lows as rows: the review hook refuses a verdict with a Low that has no then=row|fix|text mark or a Medium that has one, and the landing reads (review-cap.cjs, read by the train finder, the landing sweep and the turn-end owed check) hold a pull request until its then=row Lows are task rows, its then=text rows are ticked and its then=fix Lows and Mediums are fixed. Coverage, adversarial depth, rating findings and choosing each Low's mark stay the reviewers' judgement.",
+      "enforced_by": [
+        {
+          "kind": "script",
+          "path": "skills/github-program-reconciler/scripts/review-cap.cjs",
+          "test": "repo/tests/review-cap.test.cjs"
+        },
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-gate-route.cjs",
+          "test": "repo/tests/toolkit-gate-route.test.cjs"
+        }
+      ]
     },
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",

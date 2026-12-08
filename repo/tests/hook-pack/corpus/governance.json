@@ -1817,7 +1817,7 @@
       "kind": "benign",
       "hosts": ["claude"],
       "note": "a stamped G2 verdict with its counts and one valid Finding line per finding posts",
-      "payload": {"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","issue_number":5,"body":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 1\nMediums: 0\nFinding: L1 kind=real family=board-text\n\nReport: evidence/g2.md"},"effort":{"level":"xhigh"}},
+      "payload": {"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","issue_number":5,"body":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 1\nMediums: 0\nFinding: L1 kind=real family=board-text then=row\n\nReport: evidence/g2.md"},"effort":{"level":"xhigh"}},
       "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"claude-opus-5-5"},"effort":"xhigh"}]},
       "expect": {"decision":"allow"},
       "status": "pass"
@@ -1829,6 +1829,39 @@
       "hosts": ["claude"],
       "note": "a stamped G2 verdict counting one Low with no Finding line for it",
       "payload": {"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","issue_number":5,"body":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 1\nMediums: 0\n\nL1: the board text is unclear."},"effort":{"level":"xhigh"}},
+      "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"claude-opus-5-5"},"effort":"xhigh"}]},
+      "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
+      "status": "pass"
+    },
+    {
+      "id": "GATEROUTE.low-marks-verdict-posts",
+      "source": "owner 8 Dec 2026 (#1030 S3, INT-TK421-1643, -1644 pick 2A): every Low says then=row, fix or text, so a Low meant as a row never becomes a builder fix round by a forgotten mark",
+      "kind": "benign",
+      "hosts": ["claude"],
+      "note": "a stamped G2 verdict whose Lows say then=fix and then=text and whose Medium has no mark posts",
+      "payload": {"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","issue_number":5,"body":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 2\nMediums: 1\nFinding: L1 kind=real family=board-text then=fix\nFinding: L2 kind=real family=pr-body then=text\nFinding: M1 kind=real family=merge-order\n\nReport: evidence/g2.md"},"effort":{"level":"xhigh"}},
+      "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"claude-opus-5-5"},"effort":"xhigh"}]},
+      "expect": {"decision":"allow"},
+      "status": "pass"
+    },
+    {
+      "id": "GATEROUTE.unmarked-low-refused",
+      "source": "owner 8 Dec 2026 (#1030 S3, INT-TK421-1643, -1644 pick 2A): every Low says then=row, fix or text, so a Low meant as a row never becomes a builder fix round by a forgotten mark",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "note": "a stamped G2 verdict with a Low whose Finding line has no then= mark",
+      "payload": {"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","issue_number":5,"body":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 1\nMediums: 0\nFinding: L1 kind=real family=board-text\n\nReport: evidence/g2.md"},"effort":{"level":"xhigh"}},
+      "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"claude-opus-5-5"},"effort":"xhigh"}]},
+      "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
+      "status": "pass"
+    },
+    {
+      "id": "GATEROUTE.marked-medium-refused",
+      "source": "owner 8 Dec 2026 (#1030 S3, INT-TK421-1643, -1644 pick 2A): every Low says then=row, fix or text, so a Low meant as a row never becomes a builder fix round by a forgotten mark",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "note": "a stamped G2 verdict marking a Medium then=row, which would land it as a row in round 1",
+      "payload": {"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"toolkit-test-fixture","repo":"fixture","issue_number":5,"body":"Toolkit-G2: PASS bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 1\nFinding: M1 kind=real family=merge-order then=row\n\nReport: evidence/g2.md"},"effort":{"level":"xhigh"}},
       "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","isMeta":true,"message":{"role":"user","content":"<relay from=\"coordinator\" session=\"s\" current-time=\"2026-12-04T07:40:25Z\" reason=\"spawn\">\n  Started for you by the coordinator.\n  <note>\nReview PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n  </note>\n</relay>"}},{"type":"assistant","message":{"model":"claude-opus-5-5"},"effort":"xhigh"}]},
       "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
       "status": "pass"

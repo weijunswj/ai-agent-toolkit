@@ -916,6 +916,29 @@ test('O-37d round cap: round-2 findings with no row are the controller\'s rows s
   assert.doesNotMatch(invalid.output.reason, /LAND_DUE on PR #2/);
 });
 
+// #1030 S3 Lows as rows (INT-TK421-1643): a round-1 PASS whose Lows are marked then=row and then=text
+// stops the controller's turn for the row and for the body or wording fix and tick, never FIX_DUE; once the
+// row is there and the then=text row ticked, it is listed to land. Red before S3: FIX_DUE (a fix owed).
+test('O-37e Lows as rows: round-1 then=row and then=text Lows are the controller\'s rows step, then the PR lands', t => {
+  const head = 'a'.repeat(40);
+  const finding = 'Lows: 2\nMediums: 0\nFinding: L1 kind=real family=board-text then=row\nFinding: L2 kind=real family=pr-body then=text';
+  const roundOne = taskBody => {
+    const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+    fx.github.mainContexts = GREEN_RUN;
+    fx.github.addIssue(7, { body: taskBody });
+    fx.github.addPr(2, { head, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), body: 'Refs #7' });
+    fx.github.addComment(2, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\n${finding}`, association: 'OWNER' });
+    return fx;
+  };
+  const held = roundOne('## DONE WHEN\n\n- [ ] **Board text:** reads plainly.\n- [ ] **PR 2 G2 L2 (pr-body):** the UAT line names the check.\n').run();
+  assert.equal(held.outcome, 'BLOCK', JSON.stringify(held));
+  assert.match(held.output.reason, /- PR #2 at aaaaaaa: its round-1 G2 PASS lists L1 with no row on #7: add `- \[ \] \*\*PR 2 G2 <id> \(<kind>\):\*\* \.\.\.` DONE WHEN rows; it lists L2 \(then=text\) with its row not ticked on #7: fix the pull request body or wording, then tick it/);
+  assert.doesNotMatch(held.output.reason, /(LAND_DUE|TRAIN_BOARD_DUE|FIX_DUE)[^\n]*PR #2/, 'neither landing nor a fix round');
+  const rowed = roundOne('## DONE WHEN\n\n- [ ] **PR 2 G2 L1 (board text):** reads plainly.\n- [x] **PR 2 G2 L2 (pr-body):** the UAT line names the check.\n').run();
+  assert.match(rowed.output.reason, /- LAND_DUE on PR #2: ready at aaaaaaa/, 'L1 rowed and L2 ticked: it lands');
+  assert.doesNotMatch(rowed.output.reason, /round cap/);
+});
+
 // G2 Low on PR 1641 (R2-L4): a ready pull request held on purpose, its LAND_DUE disposed with the
 // reason, still stopped every controller session once per head, because the live read never saw the
 // dispose. The cache now lists disposed landing findings by PR and head, and the live read honours them.
