@@ -259,13 +259,15 @@ function loadParser() {
     }
     // acorn reads a keyword-named property after `.` as a name (`counts.new / 2` is a division) but
     // not after `?.`, so `counts?.new / 2` fails as an unterminated regular expression. This
-    // extension, through acorn's own plugin interface, applies its `.` rule after `?.` too.
+    // extension, through acorn's own plugin interface, applies its `.` rule after `?.` too. acorn's
+    // own rule still runs first: `class` and `function` open a context there that acorn's parser
+    // closes again once it reads them as a property name, so skipping it would close another one.
     loadedParser = Object.freeze({
       tokTypes: acorn.tokTypes,
       Parser: acorn.Parser.extend(Base => class extends Base {
         updateContext(prevType) {
+          super.updateContext(prevType);
           if (this.type.keyword && prevType === acorn.tokTypes.questionDot) this.exprAllowed = false;
-          else super.updateContext(prevType);
         }
       }),
     });

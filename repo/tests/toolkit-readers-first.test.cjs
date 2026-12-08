@@ -425,6 +425,8 @@ test('validate fails a pull request that adds what older copies cannot read with
       ['a division after a property named new inside a two-line template', 'const share = `${counts.new / counts.all}\nmore`;'],
       ['a division after a property named new behind ?.', 'const ratio = counts?.new / counts.all; const message = `line one\nline two`;'],
       ['a division after a property named typeof behind ?.', 'const ratio = counts?.typeof / counts.all; const message = `line one\nline two`;'],
+      ['a division after a property named class behind ?.', 'const ratio = counts?.class / counts.all; const message = `line one\nline two`;'],
+      ['a division after a property named function behind ?. inside parentheses', 'const ratio = (counts?.function || 0) / counts.all; const message = `line one\nline two`;'],
       ['a regular expression after +-', 'const neg = 1+-/`/.lastIndex;'],
       ['a regular expression after -+', 'const pos = 1-+/`/.lastIndex;'],
       ['a regular expression after +++', 'let count = 0; const n = count+++/`/.lastIndex;'],
@@ -578,6 +580,20 @@ test('validate fails a pull request that adds what older copies cannot read with
   edit(STATE, 'function validateSweepHistory(doc) {', 'const share = `${counts.new / counts.all}`;\n\nfunction validateSweepHistory(doc) {');
   write(FRAGMENT, notes);
   assert.deepEqual(readers.readersFirstProblems({ workspace: root, base }), [], 'a division inside a one-line template');
+  // A property named class or function behind ?. is a name wherever it stands: at the top level, in
+  // a template expression or inside parentheses, in the state module or a readers-gate script.
+  for (const [what, change] of [
+    ['a division after ?.class at the top level', () => edit(STATE, 'function validateSweepHistory(doc) {', 'const exampleRatio = exampleKinds?.class / 3;\n\nfunction validateSweepHistory(doc) {')],
+    ['void ?.function at the top level', () => edit(STATE, 'function validateSweepHistory(doc) {', 'void exampleKinds?.function;\n\nfunction validateSweepHistory(doc) {')],
+    ['?.class and ?.function in a template expression', () => edit(STATE, 'function validateSweepHistory(doc) {\n', 'function validateSweepHistory(doc) {\n  const exampleNote = `kind ${doc?.class} ${doc?.function}`;\n')],
+    ['a division after ?.class inside parentheses', () => edit(STATE, 'function validateSweepHistory(doc) {\n', 'function validateSweepHistory(doc) {\n  const exampleShare = (doc?.class || 0) / 3;\n')],
+    ['void ?.class at the top level of a readers-gate script', () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], `${/const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0]}\nvoid exampleKinds?.class;`)],
+  ]) {
+    restore();
+    change();
+    write(FRAGMENT, notes);
+    assert.deepEqual(readers.readersFirstProblems({ workspace: root, base }), [], what);
+  }
   // A two-space `for` line is a block inside its function, never a function: a key another function's
   // loop already lists is still new where it is added.
   restore();
