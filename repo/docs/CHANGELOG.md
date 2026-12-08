@@ -1,5 +1,42 @@
 # Toolkit Changelog
 
+## 3.265.0
+
+### Fixed
+
+- **One writer for the programme page's archive comments:** where the governance App's cloud sweep archives the programme page, only that sweep now posts or edits its archive comments. A controller's local refresh draws the page from the parts already archived and verified, posts and edits no archive comment and moves no marked notes; rows and notes that would move stay on the page until the next sweep run. Before this, every switch between the owner's account and the App posted a full fresh copy of each changed part, so the parent filled with duplicates. If the rows a local run leaves would take the page to the size limit, it holds only the page write (`ARCHIVE_WAITS`, "archive moves wait for the next sweep run", and where to look if no sweep has run for an hour) instead of asking to shorten the page. A local run raises or resolves `BODY_NEAR_LIMIT` only as the sweep's full pass would, so it no longer clears a near-limit finding that still holds. A repository with no sweep App keeps archiving from any run.
+- **The pick offers tasks with rows still to build after a merge:** a started task with a merged pull request and DONE WHEN rows left used to read `Merged; <n> of <m> rows not ticked`, a controller chore that `show --queue` and the free-lane pick skipped, even when nobody had built those rows yet. It now reads `Merged; <n> of <m> rows left to build`, lane work the pick offers, unless an open `ROWS_UNTICKED` says a merged pull request's rows are waiting to be ticked or named; only then is it the rows chore.
+- **`ROWS_UNTICKED` also names settled rows left unticked:** besides a merged pull request with no rows line, the sweep now raises it when a merged pull request's rows line settles a DONE WHEN row whole (not taken back by a later merged `(undo)`) that the task page still shows unticked, naming the pull request and rows. Ticking them resolves it on the next pass. Tasks with rows set tick themselves and are not read this way.
+- **Moved row ids can be recorded, and owner tests stay off the pick:** a row id in a `Rows:` line is the row's place when the pull request merged, so a row added above it later moves it. A record comment on the task naming the pull request with its rows as the page numbers them now stands in for the line, and the finding's next step says to check the ids before ticking. A dispose answers the merges it saw, so a later merge opens the finding again. A task with rows set whose only rows left are the owner's own test reads `Merged; <n> of <m> rows left: the owner's test`, the controller's rows chore, never build work for a lane.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** it adds the one archive writer rule and its `ARCHIVE_WAITS` hold; older copies still post a fresh copy of each changed archive part under their own login on a page the governance App archives.
+
+### Added
+
+- **Operation report check:** `external-operation-preflight` checks the report written after a live change against the approved plan (`preflight-check.cjs --report report.json --plan plan.json`). The report lists every route tried, in order (`transport_attempts`: route, outcome, failure class, effect, fallback used, needs repair) and whether the user was told, so a fallback that worked never hides a route that failed.
+- **Refusals:** a success with no list, a first attempt marked as a fallback, or a route the plan records as failed left out (`TRANSPORT_ATTEMPTS_MISSING`); a failed route marked healthy after only a fallback worked, an unmarked fallback, or a failure the user was not told about (`TRANSPORT_FAILURE_HIDDEN`); a route the plan does not name, a success off the selected route, or a fallback the plan never approved (`ROUTE_FALLBACK_REFUSED`); an attempt after one that may have changed something (`PRIOR_ATTEMPT_AMBIGUOUS`). Identical failures count once, with how many attempts.
+- **No free-text failure reasons:** each attempt holds closed fields only, the failure reason is a class from a fixed list, and a secret-shaped value anywhere in the report refuses as `SECRET_IN_PLAN` without echoing it.
+- **New reference and example:** `references/operation-report.md` and `templates/operation-report.example.json`; SKILL.md stays within its 6,144-byte budget.
+
+### Changed
+
+- **The merge card check reads every required check the strict way:** `toolkit-merge-card-ready.cjs` now judges the pull request's head with the same reader as every other merge path, against every required check the merged programme binding lists, instead of reading only the newest Validate run. A red or running `plain-text` or `personal-data` check, another app's failure, a failing commit status or a second workflow's failing run now holds the card. A binding that lists no required check is never ready. Outside a governed repository, or run from a clone of another repository than `--repo`, it does not apply and stops (exit 2) without reading GitHub; the PR review playbook says to read `gh pr checks` and ask there instead. The `--workflow` option is gone, and the `--json` answer carries the checks' state in place of `validate_run`.
+- **The merge-train finder boards nothing while the merged binding lists no required check:** each pull request is skipped with the reason, as train `land` already refuses such a train.
+- **A rate limit is no longer called a missing permission:** where GitHub answers the workflow-runs read with its rate limit (a 429, or a 403 naming a rate limit or showing the limit spent), the programme's REST fallback stops as a failed read instead of naming the Actions (read) permission.
+- **The permission is named on every merge path:** where the person's own `gh` sign-in is refused the workflow runs, the merge-train finder, train `land`, the refresh landing and the merge card check now say the sign-in needs the Actions (read) permission, as the programme already did.
+
+## 3.264.1
+
+### Fixed
+
+- **Gates assigned with no launch recorded are seen:** `programme.cjs assign`, and `reopen` with a new assignment, now keep the assignment in this computer's gate records with no host. At the controller's turn end, the owed check lists an assignment that still has no launch 30 minutes on, and that no launch or waiting start in the chat names, as "no launch recorded here: start, record or close it". Recording its launch, an interrupt, a successor assignment or its close clears it, and the step names the command for each.
+- **Waiting starts after a stop:** the turn end right after a hook stop now shows the owner the line naming the session starts their next message starts, and nothing else, instead of staying silent.
+- **Keep chained work short:** when the app refuses a session start in the controller's chat, the controller is told at once to keep chained background work in that turn short until it starts, and never to retry it in that turn, even when nothing else is owed. Before, it heard this only inside an owed-check stop.
+- **Own lane after its own pull request merges:** a task freed because its own pull request merged is named to continue in its own lane; only a task another task or pull request held is named for the next free lane. The UNBLOCKED next step and the status turn-end line say which.
+- **Controller enforcement map:** the findings rule is mapped to the turn-end owed check that enforces it, the one-gate-chat-per-job row says what is built and what is left, and three planned rows whose plans closed unbuilt name their new home.
+
 ## 3.264.0
 
 ### Removed

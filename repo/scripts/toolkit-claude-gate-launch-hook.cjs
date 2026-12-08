@@ -28,6 +28,10 @@
 //                above the caller's own without an error, so a start that asks for more runs at the
 //                caller's; with the caller's effort unknown, the steps say to read it first. The note
 //                ends with one line (WAKE_LINE) on being woken for each gate, not only for the last.
+//   PostToolUseFailure  after the app refused a start that waits for the owner's next message, tells the
+//                controller to keep chained background work short until it starts and never to retry it
+//                this turn (refusalContext in toolkit-claude-waiting-launches.cjs, which says where it
+//                applies). Claude Code sends an MCP tool's error result here, not to PostToolUse.
 //
 // It reads only exact fields: the tool name, the title, the call's context, target, model and effort,
 // and the brief's first Gate, Route, Route override, Review class and Assignment lines, never the
@@ -184,16 +188,23 @@ function postToolUse(input, { environment = process.env, registry } = {}) {
   } catch { return {}; }
 }
 
+// The controller's context after a refused start, or {}.
+function postToolUseFailure(input, { environment = process.env } = {}) {
+  if (!TOOL.test(String(input && input.tool_name || ''))) return {};
+  const text = require('./toolkit-claude-waiting-launches.cjs').refusalContext(input, { environment });
+  return text ? { hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: text } } : {};
+}
+
 function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'utf8'), write = text => process.stdout.write(text)) {
   const at = argv.indexOf('--event');
   const event = at >= 0 ? argv[at + 1] : null;
   let input = {};
   try { const parsed = JSON.parse(stdin()); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) input = parsed; } catch { input = {}; }
-  const output = event === 'PreToolUse' ? preToolUse(input) : event === 'PostToolUse' ? postToolUse(input) : {};
+  const output = event === 'PreToolUse' ? preToolUse(input) : event === 'PostToolUse' ? postToolUse(input) : event === 'PostToolUseFailure' ? postToolUseFailure(input) : {};
   write(`${JSON.stringify(output)}\n`);
   return 0;
 }
 
 if (require.main === module) process.exitCode = main();
 
-module.exports = Object.freeze({ launchCheck, main, postToolUse, preToolUse });
+module.exports = Object.freeze({ launchCheck, main, postToolUse, postToolUseFailure, preToolUse });

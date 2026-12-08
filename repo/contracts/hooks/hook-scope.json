@@ -88,7 +88,8 @@
       "rules": ["gate-routes"],
       "events": {
         "PreToolUse": "Before a start_session call runs: a gate brief missing its Gate, Route or Assignment line, or a launch off the route's model and effort, is refused before the session starts.",
-        "PostToolUse": "Right after a gate start returns: the next steps (effort raise, assignment record, wake) need that call's own session id."
+        "PostToolUse": "Right after a gate start returns: the next steps (effort raise, assignment record, wake) need that call's own session id.",
+        "PostToolUseFailure": "Right after the app refuses a session start: the controller must keep chained background work short before it chains any, and only this event reaches it in that turn (advice, not a hard rule)."
       }
     },
     {

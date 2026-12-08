@@ -85,11 +85,16 @@ function prClaims(body, { parent = null, record = false, repository = null } = {
   return { tasks, claims, problems };
 }
 
-// True when a record comment's text settles pull request `pr` for `task`: it names `PR #<pr>` and holds a
-// readable rows line (record kinds allowed) for that task, bare or `Rows #<task>:`.
+// The rows a record comment's text gives pull request `pr` on `task`: when it names `PR #<pr>`, its first
+// readable rows line (record kinds allowed) for that task, bare or `Rows #<task>:`; else null.
+function recordClaim(text, { task, pr }) {
+  if (!new RegExp(`\\bPR #${Number(pr)}\\b`).test(String(text ?? ''))) return null;
+  return rowsLines(text).map(line => parseRowsLine(line, { record: true })).find(parsed => parsed && (parsed.task === null || parsed.task === task)) || null;
+}
+
+// True when a record comment's text settles pull request `pr` for `task` (recordClaim).
 function recordSettles(text, { task, pr }) {
-  if (!new RegExp(`\\bPR #${Number(pr)}\\b`).test(String(text ?? ''))) return false;
-  return rowsLines(text).some(line => { const parsed = parseRowsLine(line, { record: true }); return Boolean(parsed) && (parsed.task === null || parsed.task === task); });
+  return recordClaim(text, { task, pr }) !== null;
 }
 
 // The newest trusted G2 verdict on a pull request at any head (the #1540 plan 5.1: a verdict at an
@@ -344,5 +349,5 @@ function rowsTableBody(rows, { states = storedStates(rows), repository = '', tas
   return [...lines, '', `${done} of ${counted}${plan} · ${link}`].join('\n');
 }
 
-module.exports = Object.freeze({ parseRowsLine, rowsLines, namedTasks, prClaims, recordSettles, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
+module.exports = Object.freeze({ parseRowsLine, rowsLines, namedTasks, prClaims, recordClaim, recordSettles, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
   ROWS_MAX, rowsProblems, rowsChangeProblems, doneWhenList, withoutDoneWhenList, storedStates, rowsCount, rowsLeft, rowsTableBody });
