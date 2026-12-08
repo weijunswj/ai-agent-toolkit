@@ -976,8 +976,9 @@ const FENCE = /^(`{3,})[^`]*$|^(~{3,})/;
 // side and none inside.
 const CODE_SPAN = /^(`{1,3})([^`]+)\1$/;
 
-// The approvals in one typed message: [{ repository|null, pr, sha|null }].
-function approvalsIn(prompt) {
+// The approvals in one typed message: [{ repository|null, pr, sha|null }]. `typedLines` (the brief
+// check's cut prefixes only) gives the lines as typed when `prompt` is a cut of them.
+function approvalsIn(prompt, typedLines = null) {
   const found = [];
   // The fence that opened the code block the reading is in, or null. Lines inside one never count,
   // so pasted output in a fence carries no approval; one left open runs to the end of the message.
@@ -985,7 +986,7 @@ function approvalsIn(prompt) {
   const whole = normalise(prompt);
   // Each line as typed, before the length limit cuts the text: the upkeep test below reads these,
   // so a cut can never turn upkeep wording ("merge commit", "merged") into the bare word.
-  const typed = whole.split(PROMPT_LINES);
+  const typed = typedLines || whole.split(PROMPT_LINES);
   for (let [index, raw] of whole.slice(0, MAX_PROMPT_CHARS).split(PROMPT_LINES).entries()) {
     let line = raw;
     for (let strip = 0; strip < 5 && LIST_MARKER.test(line); strip += 1) line = line.replace(LIST_MARKER, '');
@@ -2519,11 +2520,21 @@ function lineApproves(line, cut) {
   if (approvalsIn(line).length > 0) return true;
   if (!cut) return false;
   // The reader trims a line and strips up to five list markers before its length limit, so read the
-  // cut prefixes after them: a long indent must not push the approving words out of what is read.
-  let body = line;
+  // cut prefixes after them: a long indent must not push the approving words out of what is read. It
+  // also trims inside a line that is one code span, so every whitespace run is read as one space here:
+  // padding inside a span must not push its closing backtick out of what is read either (PR 1853 G2 L4).
+  const spaced = line.replace(/\s+/g, ' ');
+  let body = spaced;
   for (let strip = 0; strip < 5 && LIST_MARKER.test(body); strip += 1) body = body.replace(LIST_MARKER, '');
   body = body.trimStart();
-  const head = line.slice(0, line.length - body.length).replace(/\s+/g, ' ') + body.slice(0, MAX_APPROVAL_LINE + 64);
+  const head = spaced.slice(0, spaced.length - body.length) + body.slice(0, MAX_APPROVAL_LINE + 64);
+  // The reader tests branch upkeep ("git merge") on the whole line as typed, not on what a cut leaves,
+  // so a prefix whose only merge wording is upkeep still counts there when the line has a bare merge
+  // word later (PR 1853 G2 L5). Read such a prefix both ways; the prefix alone still covers a cut the
+  // reader itself does not make.
+  const typed = [line];
+  const lineWording = mergeWording(line);
+  const approves = prefix => approvalsIn(prefix).length > 0 || (lineWording && !mergeWording(prefix) && approvalsIn(prefix, typed).length > 0);
   const start = head.search(/merge/i) + 5;
   // Backticks so far: a code span has at most three at each end and none inside.
   let ticks = (head.slice(0, start).match(/`/g) || []).length;
@@ -2531,9 +2542,9 @@ function lineApproves(line, cut) {
     if (at > start && head[at - 1] === '`') ticks += 1;
     const prefix = head.slice(0, at);
     const spanEnd = head[at - 1] === '`' && ticks <= MOST_SPAN_TICKS;
-    if ((spanEnd || CUT_END.test(prefix)) && approvalsIn(prefix).length > 0) return true;
+    if ((spanEnd || CUT_END.test(prefix)) && approves(prefix)) return true;
   }
-  return approvalsIn(head).length > 0;
+  return approves(head);
 }
 
 // PreToolUse: { deny } for a prompt-delivering call that would plant an approval, else null.
