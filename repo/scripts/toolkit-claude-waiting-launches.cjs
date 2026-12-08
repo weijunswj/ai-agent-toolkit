@@ -177,7 +177,7 @@ function startedFromHere(environment, sinceMs, { localAppData } = {}) {
   const self = String(environment.CLAUDE_CODE_HOST_SESSION_ID || '');
   if (!/^local_[0-9a-f-]{36}$/.test(self)) return [];
   const started = [];
-  for (const file of require('./toolkit-owed-check-hook.cjs').sessionFiles(environment, { localAppData })) {
+  for (const file of require('./toolkit-claude-desktop-chat.cjs').sessionFiles(environment, { localAppData })) {
     try {
       if (fs.statSync(file).mtimeMs < sinceMs) continue;
       const text = fs.readFileSync(file, 'utf8');

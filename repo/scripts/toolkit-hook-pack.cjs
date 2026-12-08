@@ -136,7 +136,8 @@ function rowErrors(row) {
     if (!Array.isArray(row.steps) || row.steps.length < 1 || row.steps.length > 24) errors.push('steps must list 1 to 24 preceding hook events');
     else row.steps.forEach((step, index) => {
       if (!step || typeof step !== 'object' || Array.isArray(step)) { errors.push(`step ${index + 1} must be an object`); return; }
-      for (const key of Object.keys(step)) if (!['event', 'payload', 'expect', 'expect_by_host', 'note', 'host_session'].includes(key)) errors.push(`step ${index + 1} has unknown key ${key}`);
+      for (const key of Object.keys(step)) if (!['event', 'payload', 'expect', 'expect_by_host', 'note', 'host_session', 'desktop_self'].includes(key)) errors.push(`step ${index + 1} has unknown key ${key}`);
+      if (step.desktop_self !== undefined && (!step.desktop_self || typeof step.desktop_self !== 'object' || Array.isArray(step.desktop_self) || row.fixture?.desktop_self === undefined)) errors.push(`step ${index + 1}: desktop_self must be an object of fields, in a row whose fixture has desktop_self`);
       const candidate = { id: row.id, source: row.source, hosts: row.hosts, kind: row.kind, status: 'pass',
         event: step.event, payload: step.payload, expect: step.expect, expect_by_host: step.expect_by_host, note: step.note, host_session: step.host_session };
       errors.push(...rowErrors(candidate).map(error => `step ${index + 1}: ${error}`));
@@ -167,7 +168,11 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'windows_tasks', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'windows_tasks', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'gate_chats'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  if (fixture.gate_chats !== undefined && fixture.gate_chats !== 'unreadable' && (!Array.isArray(fixture.gate_chats) || !fixture.repo
+    || fixture.gate_chats.some(entry => !entry || typeof entry !== 'object' || typeof entry.chat !== 'string' || !['G0', 'G1', 'G2'].includes(entry.gate)
+      || (entry.state !== undefined && !['open', 'done', 'lost'].includes(entry.state)) || [entry.head, entry.branch, entry.plan].filter(value => value !== undefined).length > 1
+      || Object.keys(entry).some(key => !['chat', 'gate', 'state', 'head', 'branch', 'plan', 'broken'].includes(key))))) errors.push('fixture.gate_chats is unreadable, or a list of { chat, gate, state?, head|branch|plan?, broken? } with a repository');
   if (fixture.owed_check_aged_hours !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || typeof fixture.owed_check_aged_hours !== 'number'
     || !(fixture.owed_check_aged_hours > 0) || fixture.owed_check_aged_hours > 24 * 30)) errors.push('fixture.owed_check_aged_hours needs an enabled repository and a number of hours above 0, at most 720');
   if (fixture.slow_ci !== undefined && !['shards', 'lopsided'].includes(fixture.slow_ci)) errors.push('fixture.slow_ci is shards or lopsided: a daily slow-CI result not shown yet');
@@ -621,6 +626,25 @@ class Fixture {
       const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
       for (const entry of spec.gate_records) cache.writeGateSession(repository, entry, { home: this.home });
     }
+    // This computer's gate chat records, as toolkit-gate-chats.cjs writes them: `self` is this session's
+    // own chat, `broken` a record file that cannot be read; `unreadable` puts a file where the folder goes.
+    if (spec.gate_chats) {
+      const chats = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-chats.cjs'));
+      const directory = path.join(this.home, '.ai-agent-toolkit', 'user-state');
+      fs.mkdirSync(directory, { recursive: true });
+      if (spec.gate_chats === 'unreadable') fs.writeFileSync(path.join(directory, 'gate-chats'), 'not a folder\n');
+      else {
+        const store = new chats.GateChats({ directory, now: () => this.#now().getTime() });
+        for (const entry of spec.gate_chats) {
+          const id = entry.chat === 'self' ? HOOK_SESSION_ID : entry.chat;
+          const hash = chats.chatHash(id);
+          if (entry.broken) { fs.mkdirSync(store.folder, { recursive: true }); fs.writeFileSync(store.fileOf(hash), '{'); continue; }
+          const tie = entry.head ? { head: entry.head } : entry.plan ? { plan: entry.plan }
+            : entry.branch ? { repo: chats.branchTarget({ kind: 'push', folder: this.work, remote: 'origin', destinations: [entry.branch] }).repo, branch: entry.branch } : null;
+          store.write({ schema: chats.SCHEMA, hash, id, gate: entry.gate, job: null, state: entry.state || 'open', opened_at: this.#now().toISOString(), ...(tie ? { tie } : {}), ...(entry.state === 'lost' ? { lost_reason: 'the fixture marked it lost' } : {}) });
+        }
+      }
+    }
     // The last background check of the Governance App and the evidence store, as
     // toolkit-governance-parts.cjs saves it, for the enabled fixture's merged binding.
     if (spec.governance_parts) {
@@ -651,8 +675,7 @@ class Fixture {
     if (spec.desktop_sessions || spec.desktop_self) {
       const folder = path.join(this.home, 'AppData', 'Local', 'Claude-Data', 'claude_fixture', 'claude-code-sessions', 'a', 'b');
       fs.mkdirSync(folder, { recursive: true });
-      // desktop_self adds fields to this session's own file, such as spawnedFrom for a side session.
-      fs.writeFileSync(path.join(folder, `${DESKTOP_SELF}.json`), JSON.stringify({ sessionId: DESKTOP_SELF, isArchived: false, createdAt: this.#now(86400000).getTime(), ...(spec.desktop_self || {}) }));
+      this.desktopSelf(spec.desktop_self || {});
       (spec.desktop_sessions || []).forEach((entry, index) => {
         const sessionId = desktopSessionId(index);
         // A field given as "{minutes_ago:N}" is that many minutes before now, in milliseconds.
@@ -691,6 +714,13 @@ class Fixture {
         fs.writeFileSync(path.join(folder, `${id}.jsonl`), rows.map(row => JSON.stringify(this.expand(dated(row)))).join('\n') + '\n');
       }
     }
+  }
+
+  // This session's own desktop app session file, with these fields added, such as spawnedFrom for a
+  // side session or the Rewind fields the app adds mid-chat (a step's desktop_self writes it again).
+  desktopSelf(fields) {
+    const folder = path.join(this.home, 'AppData', 'Local', 'Claude-Data', 'claude_fixture', 'claude-code-sessions', 'a', 'b');
+    fs.writeFileSync(path.join(folder, `${DESKTOP_SELF}.json`), JSON.stringify({ sessionId: DESKTOP_SELF, isArchived: false, createdAt: this.#now(86400000).getTime(), ...fields }));
   }
 
   // Windows can hold a file for a moment after its process ends, so retry before failing the row.
@@ -1204,6 +1234,8 @@ async function runOnHost(row, host, fixture, roots) {
   // Every event uses the real host matcher and process, sharing only this row's isolated home.
   // A mismatch in an earlier step fails the row, even if the final merge happens to be refused.
   for (const [index, step] of (row.steps || []).entries()) {
+    // The app's record of this chat changing before this step (its Rewind adds fields mid-chat).
+    if (step.desktop_self) fixture.desktopSelf(step.desktop_self);
     // A next-release row's earlier steps run on the release as installed; only its final event runs
     // after the move.
     const observed = await runOnHost({ ...row, steps: undefined, expect_by_host: undefined, host_session: undefined, ...(row.fault?.type === 'next-release' ? { fault: undefined } : {}), ...step }, host, fixture, roots);

@@ -36,7 +36,20 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 // marks are kept 30 days after their last start (up to 4096 marks), however many other sessions
 // start meanwhile (a PC restart reopens the chat with the same id). A start that finds the mark
 // missing or unreadable notes it, so the reopened chat records nothing and says why; a compaction
-// or clear leaves an unreadable mark in place rather than overwrite its origin. The host is the hook entry point's own (the Claude Code
+// or clear leaves an unreadable mark in place rather than overwrite its origin. The Claude desktop
+// app's Rewind moves a chat onto a new session id and runs no session start for it: the Claude
+// Code hook passes the app's own record of the chat (toolkit-claude-desktop-chat.cjs) as the
+// session marks' continuation, so the rewound session takes the earlier session's mark exactly,
+// restrictions and standing task auto-merge included (owner decision of 7 Dec 2026), and one whose
+// earlier session has no readable mark, or whose record cannot be trusted, says which (sessionChecks).
+// The carry happens only inside the app's own process: at this hold's read and at the session's own
+// compaction, never at a resume. The rewound chat's shell never gets the host-session variable, so
+// a session started or resumed with that chat's record showing a Rewind (any session id: an agent's
+// `claude -p`, its resume of the rewound session, the earlier one or another chat's) is marked a
+// launch from that shell and refused (moved-chat-shell), and so is any resume of a carried mark;
+// the app reopening a rewound chat after a restart or update is refused the same way (Toolkit
+// cannot tell it from an agent's resume there): approve in a fresh chat or on GitHub.
+// A session nothing proves, and every Codex or cloud session, keeps no mark. The host is the hook entry point's own (the Claude Code
 // hook passes 'claude', the Codex hook 'codex'), never a payload field. Where a line is read but
 // not recorded, the hook says so in the turn's context with the reason and where to approve
 // instead (recordPromptNote), and a later merge refusal in that chat says the chat cannot record
@@ -190,6 +203,14 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 // terminal resume of the user's own chat counts as that chat. Only a resume from a session's shell
 // carries the variable and is refused.
 //
+// Not covered for the rewound chat: an agent that deliberately edits the desktop app's session
+// record to add a Rewind edge naming its own session borrows the earlier session's mark (the same
+// class as hand-editing Toolkit's user state); a fork the app records anywhere but that record's
+// Rewind edges, and the terminal's own --fork-session, stay without a mark. A start or resume from
+// the rewound chat's shell while its record cannot be read, or with the chat id removed from the
+// environment, gets the rules a shell without the variable had before (the same class as removing
+// the variable itself).
+//
 // Not covered: a fresh `codex exec` launch from a running Codex shell still keeps standing as it
 // did before, wrapped or nested host launches (bash -lc, timeout, Start-Process and the like),
 // launch text the shell reshapes before the new session reads it (variables, substitutions or
@@ -278,7 +299,12 @@ const NAMED = new RegExp(`(?:(${SLUG})#|#)(\\d{1,6})\\b`, 'g');
 const LIST_TAIL = '(?:(?:\\s*(?:,|&|\\band\\b)\\s*|\\s+)\\d{1,6}\\b(?!\\s*(?!and\\b|at\\b)[A-Za-z]))*';
 const COUNT_WORD = '(?!\\s*(?:commits?|branch(?:es)?|prs?|pull requests?|files?|issues?|changes?|conflicts?|lines?|times?|ways?|steps?)\\b)';
 const AFTER_MERGE = new RegExp(`\\bmerge\\s+(?:pr\\s+|pull request\\s+)?(\\d{1,6}\\b${COUNT_WORD}${LIST_TAIL})`, 'gi');
-const BEFORE_MERGE = new RegExp(`(?<![.:])\\b(\\d{1,6})\\s+merge\\b(?!\\s*[A-Za-z0-9#])`, 'gi');
+// "merge" ends a merge word before its target only when no letter, digit, underscore, hyphen (soft,
+// minus and full-width ones too) or glued apostrophe ("merge's") follows it: "#1409 merge-guard" and
+// "5 merges" name another word, not the merge. A spaced or glued en or em dash still ends the merge
+// word ("#5 merge—thanks").
+const MERGE_BEFORE_END = '(?![\\w\\u00ad\\u2010\\u2011\\u2212\\ufe63\\uff0d-]|\'\\w)(?!\\s*[A-Za-z0-9#])';
+const BEFORE_MERGE = new RegExp(`(?<![.:])\\b(\\d{1,6})\\s+merge${MERGE_BEFORE_END}`, 'gi');
 // A link or named target stands in the line as a tag ("#qa", "#qb", ...): no digits, so the number
 // rules above never read it, and a "#", so a number before "merge" is not read through it. The merge
 // word's own targets are the tags in a chain right after it (with "pr", "pull request" or "the PR
@@ -286,7 +312,7 @@ const BEFORE_MERGE = new RegExp(`(?<![.:])\\b(\\d{1,6})\\s+merge\\b(?!\\s*[A-Za-
 function targetTag(index) { return `#q${index.toString(26).split('').map(digit => String.fromCharCode(97 + parseInt(digit, 26))).join('')}`; }
 const TAG = /#q[a-z]+/g;
 const MERGE_CHAIN = /\bmerge\s+(?:(?:the\s+)?(?:pr|pull request)\s+(?:at\s+)?)?(?:#q[a-z]+|\d{1,6}\b)(?:(?:\s*(?:,|&|\band\b)\s*|\s+)(?:#q[a-z]+|\d{1,6}\b))*/gi;
-const TAG_BEFORE_MERGE = /(#q[a-z]+)\s+merge\b(?!\s*[A-Za-z0-9#])/gi;
+const TAG_BEFORE_MERGE = new RegExp(`(#q[a-z]+)\\s+merge${MERGE_BEFORE_END}`, 'gi');
 
 const GH_PR_MERGE = /\bgh(?:\.exe)?\s+pr\s+((?:(?:-R|--repo)(?:=|\s+)\S+\s+)*)merge\b([^\n;&|]*)/gi;
 const GH_API = /\bgh(?:\.exe)?\s+api\b([^\n;&|]*)/gi;
@@ -944,9 +970,10 @@ function repositoryOf(cwd) {
 }
 
 // Curly quotes become straight ones, so "don't" typed with smart punctuation still reads as "don't".
-// Guillemets and a full-width ">" read as quotes too.
+// So do the low and reversed quote marks PowerShell also reads as quotes. Guillemets and a
+// full-width ">" read as quotes too.
 function normalise(text) {
-  return String(text || '').replace(/[‘’ʼ′]/g, "'").replace(/[“”«»‹›＂]/g, '"').replace(/＞/g, '>').replace(/：/g, ':');
+  return String(text || '').replace(/[‘’‚‛ʼ′]/g, "'").replace(/[“”„«»‹›＂]/g, '"').replace(/＞/g, '>').replace(/：/g, ':');
 }
 
 // Branch upkeep, not a pull request merge: the `git merge` command (a branch merged in locally),
@@ -1051,17 +1078,22 @@ function approvalsIn(prompt) {
   return found;
 }
 
-function sessionChecks(sessionId, environment, registryOptions, now, nativeHost = null) {
+// `continuation` is the hook entry's own proof that this session continues an earlier one of the same
+// chat (gate.SessionEpochs): an unmarked session it proves takes that session's mark first, exactly.
+function sessionChecks(sessionId, environment, registryOptions, now, nativeHost = null, continuation = null) {
   const host = environment[gate.HOST_SESSION_VARIABLE];
-  const epochs = new gate.SessionEpochs({ registryOptions, now });
+  const epochs = new gate.SessionEpochs({ registryOptions, now, environment, continuation });
+  const carried = continuation ? epochs.continueFrom(sessionId) : null;
   return {
     nativeSessionContext: typeof sessionId === 'string' && sessionId !== '',
     sessionMarked: epochs.get(sessionId) !== null,
+    continuationRefused: carried && typeof carried.refused === 'string' ? carried.refused : null,
     launcherMarker: gate.LAUNCHER_MARKERS.some(name => typeof environment[name] === 'string' && environment[name] !== ''),
     hostSessionMatches: !(typeof host === 'string' && host !== '' && host !== sessionId),
     resumed: epochs.resumed(sessionId),
     resumeHostSessionPresent: epochs.resumeHostSessionPresent(sessionId),
     resumedFromSessionShell: epochs.resumedFromSessionShell(sessionId),
+    movedChatShell: epochs.movedChatShell(sessionId),
     resumeNeedsTypedMerge: epochs.resumeNeedsTypedMerge(sessionId) || (epochs.resumed(sessionId) && gate.normaliseHost(nativeHost) !== 'claude-code'),
     userStartedOrigin: epochs.origin(sessionId) === 'user-started',
     startRecordLost: epochs.startRecord(sessionId) !== null,
@@ -1072,17 +1104,19 @@ function sessionChecks(sessionId, environment, registryOptions, now, nativeHost 
 // Why this run of the session cannot take the user's typed line, card tap or (standing) standing
 // answer, as a reason code; null when it can. One rule for all three: the session was marked at
 // start, no launcher marker, no host-session mismatch, not a fork, not resumed from a session's
-// shell, and not a Codex or unknown-host reconnect. A resume must also keep a recorded user-started
+// shell, not started or resumed in a moved chat's shell, and not a Codex or unknown-host reconnect. A resume must also keep a recorded user-started
 // origin, so a Claude Code chat the user started and the app reopened approves again, while a
 // resume of an id another process started does not. A fresh typed or card run needs no recorded
 // origin (the fresh-run rule before origin existed); standing always does. A resume that found no
 // readable earlier mark for its id says so: nothing then shows who started the chat.
-// Neither Projects delivery nor prompt text can establish origin.
+// Neither Projects delivery nor prompt text can establish origin. An unmarked session whose host
+// record proves it continues an earlier one says why it still has no mark (continuationRefused).
 function sessionBlock(checks, standing = false) {
-  if (!checks.sessionMarked) return 'no-session-mark';
+  if (!checks.sessionMarked) return checks.continuationRefused || 'no-session-mark';
   if (checks.launcherMarker) return 'launcher-marker';
   if (!checks.hostSessionMatches) return 'host-session-mismatch';
   if (checks.resumedFromSessionShell) return 'resume-from-session-shell';
+  if (checks.movedChatShell) return 'moved-chat-shell';
   if (checks.forked) return 'fork';
   if (checks.resumeNeedsTypedMerge) return 'resume-needs-typed-merge';
   if (checks.resumed && !checks.userStartedOrigin && checks.startRecordLost) return 'resumed-start-record-lost';
@@ -1104,7 +1138,7 @@ function unrecordedNote(entries, reason) {
 // is '' or one line naming approvals read in a plain message that this session could not record.
 // It never adds, changes or drops an approval. `host` is the hook entry's own host ('claude',
 // 'codex'), never the payload's; without it a resumed session records nothing.
-function recordPromptNote(input, { environment = process.env, registryOptions = {}, now, host = null } = {}) {
+function recordPromptNote(input, { environment = process.env, registryOptions = {}, now, host = null, continuation = null } = {}) {
   // A Projects merge card tap (toolkit-projects-cloud.cjs) counts like a typed `merge N at <sha>`
   // from the same thread, once, under the same session-mark rule as a wrapped typed message.
   const tap = projectsCloud.mergeCardTap(input && input.prompt);
@@ -1128,7 +1162,7 @@ function recordPromptNote(input, { environment = process.env, registryOptions = 
     // with no host, as before, so a resumed cloud session records none, and gets no note either
     // (its routes are the Projects card and the typed line in the thread that merges).
     const cloud = (environment || {}).CLAUDE_CODE_REMOTE === 'true';
-    const block = sessionBlock(sessionChecks(sessionId, environment || {}, registryOptions, now, cloud ? null : host));
+    const block = sessionBlock(sessionChecks(sessionId, environment || {}, registryOptions, now, cloud ? null : host, cloud ? null : continuation));
     if (block) return { count: 0, note: cloud ? '' : unrecordedNote(found.map(entry => ({ ...entry, repository: entry.repository || here })), block) };
   }
   const entries = found.map(entry => ({ repository: entry.repository || here, pr: entry.pr, sha: entry.sha, session: sessionId }))
@@ -1523,22 +1557,22 @@ function cardMark(card) { return `merge-card ${card.repository.toLowerCase()}#${
 // also needs an environment with no host-session variable at all: the host's own hook process has
 // none, and a command run from a session's shell has one. `host` is the hook entry's own host;
 // without it a resumed session takes no card.
-function cardSession(input, environment, registryOptions, now, host = null) {
+function cardSession(input, environment, registryOptions, now, host = null, continuation = null) {
   const sessionId = input && typeof input.session_id === 'string' ? input.session_id : null;
   if ((environment || {})[gate.HOST_SESSION_VARIABLE] !== undefined) return null;
   // A cloud session runs this hold too, but its taps go through the Projects merge card, never this one.
   if ((environment || {}).CLAUDE_CODE_REMOTE === 'true') return null;
-  if (!startedByUser(sessionChecks(sessionId, environment || {}, registryOptions, now, host))) return null;
+  if (!startedByUser(sessionChecks(sessionId, environment || {}, registryOptions, now, host, continuation))) return null;
   const mark = new gate.SessionEpochs({ registryOptions, now }).get(sessionId);
   return mark === null ? null : { sessionId, mark };
 }
 
 // PreToolUse: notes an exact merge card shown by a session that may take an approval, so the answer
 // that comes back is known to come from that call. Decides nothing and refuses nothing.
-function cardAsked(input, { environment = process.env, registryOptions = {}, now, host = null } = {}) {
+function cardAsked(input, { environment = process.env, registryOptions = {}, now, host = null, continuation = null } = {}) {
   if (String(input && input.tool_name || '') !== CARD_TOOL) return false;
   const card = cardOf(input.tool_input);
-  const session = card && cardSession(input, environment, registryOptions, now, host);
+  const session = card && cardSession(input, environment, registryOptions, now, host, continuation);
   if (!session) return false;
   try {
     new gate.PickerNotes({ registryOptions, now }).note(input.tool_use_id, { session_id: session.sessionId, session: session.mark, repository: cardMark(card) });
@@ -1596,12 +1630,12 @@ function mergeQuestion(toolInput) {
 
 // PreToolUse: { deny } for an agent's own merge question in a session that could record a card and
 // has no standing task auto-merge for its folder, else null. The exact card is never refused.
-function cardRedirect(input, { environment = process.env, registryOptions = {}, now, host = null } = {}) {
+function cardRedirect(input, { environment = process.env, registryOptions = {}, now, host = null, continuation = null } = {}) {
   if (String(input && input.tool_name || '') !== CARD_TOOL || cardOf(input.tool_input) || !mergeQuestion(input.tool_input)) return null;
-  if (!cardSession(input, environment, registryOptions, now, host)) return null;
+  if (!cardSession(input, environment, registryOptions, now, host, continuation)) return null;
   let standing;
   // The card is Claude Code's question tool, so standing is read as Claude's, as before.
-  try { standing = standingAnswer(input, input.cwd, { environment, registryOptions, now, host: 'claude' }); } catch { return null; }
+  try { standing = standingAnswer(input, input.cwd, { environment, registryOptions, now, host: 'claude', continuation }); } catch { return null; }
   return standing && standing.eligible === false ? { deny: CARD_REDIRECT } : null;
 }
 
@@ -1617,7 +1651,7 @@ function cardLabel(holder, card, keys) {
 
 // PostToolUse: the card's answer. null when the call was not a merge card; else { context } for
 // the agent, after recording the approval (Merge) or removing unused ones (Not now).
-function cardAnswered(input, { environment = process.env, registryOptions = {}, now, host = null } = {}) {
+function cardAnswered(input, { environment = process.env, registryOptions = {}, now, host = null, continuation = null } = {}) {
   if (String(input && input.tool_name || '') !== CARD_TOOL) return null;
   // A cloud session says nothing here: its merge approvals come from the Projects merge card.
   if ((environment || {}).CLAUDE_CODE_REMOTE === 'true') return null;
@@ -1632,7 +1666,7 @@ function cardAnswered(input, { environment = process.env, registryOptions = {}, 
   // carries must be the one the host reports.
   const asked = input.tool_input === undefined ? shown : cardOf(input.tool_input, true);
   const card = shown && asked && cardMark(shown) === cardMark(asked) ? shown : null;
-  const session = card && cardSession(input, environment, registryOptions, now, host);
+  const session = card && cardSession(input, environment, registryOptions, now, host, continuation);
   let label = card ? cardLabel(response, card, CARD_RESPONSE_KEYS) : null;
   if (label !== null && plainObject(input.tool_input) && (Object.hasOwn(input.tool_input, 'answers') || Object.hasOwn(input.tool_input, 'annotations'))
     && cardLabel(input.tool_input, card, CARD_ANSWERED_KEYS) !== label) label = null;
@@ -1651,9 +1685,9 @@ function cardAnswered(input, { environment = process.env, registryOptions = {}, 
 
 // The merge card offer for a refusal that asks for the user's approval, when this session could
 // record one and the merge names everything the card needs; '' otherwise.
-function cardOffer(merge, input, { environment, registryOptions, now, host }) {
+function cardOffer(merge, input, { environment, registryOptions, now, host, continuation = null }) {
   if (host !== 'claude' || !merge || merge.pr === null || typeof merge.repository !== 'string' || !new RegExp(`^${SLUG}$`).test(merge.repository)) return '';
-  if (!cardSession(input, environment, registryOptions, now, host)) return '';
+  if (!cardSession(input, environment, registryOptions, now, host, continuation)) return '';
   if (!(typeof merge.sha === 'string' && /^[0-9a-f]{40}$/i.test(merge.sha))) return 'To show the user Toolkit\'s merge card instead of asking them to type, retry this merge naming its full 40 character head SHA, and ask no merge question of your own.';
   return `Toolkit's merge card is how the user approves this merge, so ask no merge question of your own. After the merge summary, call ${CARD_TOOL} once with exactly this input, adding no answers field, and retry this merge only after Toolkit says the tap was recorded: ${JSON.stringify(mergeCard(merge.repository, merge.pr, merge.sha.toLowerCase()))}`;
 }
@@ -2046,7 +2080,7 @@ function nestedRefusal(text) {
 // started this session;
 // otherwise a structured failure. `scope(head)` is the merge-scope verdict against this folder's copy of
 // the remote's default branch, or null when git cannot read it.
-function standingAnswer(input, cwd, { environment = process.env, registryOptions = {}, now, host = null, deadline = Infinity, scopeProofs = new Map() } = {}) {
+function standingAnswer(input, cwd, { environment = process.env, registryOptions = {}, now, host = null, continuation = null, deadline = Infinity, scopeProofs = new Map() } = {}) {
   const repository = typeof cwd === 'string' && cwd ? repositoryOf(cwd) : null;
   let root;
   try { root = repository ? governance.findGitRoot(cwd) : null; } catch { root = null; }
@@ -2063,7 +2097,7 @@ function standingAnswer(input, cwd, { environment = process.env, registryOptions
     knownHost: governance.normaliseHost(host) !== null,
     autoMergeOn: answer?.auto_merge === 'after-gates' && !forcedOff,
     bindingFresh: answer?.fresh === true,
-    ...sessionChecks(sessionId, environment || {}, registryOptions, now, host),
+    ...sessionChecks(sessionId, environment || {}, registryOptions, now, host, cloud ? null : continuation),
   };
   const reason = !checks.nativeSessionContext ? 'no-native-session-context'
     : !checks.repositoryValid ? 'no-repository'
@@ -2124,9 +2158,12 @@ function standingReason(reason) {
     'auto-merge-off': "this repository's merged governance binding does not set task_prs.auto_merge to after-gates (refresh governance shows or changes it), or, in a Claude Projects thread, the project line `- Task auto-merge: Off` (or unclear or unread project instructions) forces it Off",
     'binding-not-fresh': 'the enabled merged governance binding is missing, invalid or not fresh',
     'no-session-mark': 'this session has no readable session-start mark',
+    [gate.CONTINUATION_PARENT_UNMARKED]: 'this chat continues an earlier session of the same chat (the app moved it to a new session, as its Rewind does), and that earlier session has no readable session-start mark, so nothing shows the user started it',
+    [gate.CONTINUATION_UNREADABLE]: "this session has no session-start mark, and the app's own record of this chat could not be read or trusted, so nothing shows it continues a chat the user started",
     'launcher-marker': 'a Toolkit launcher marker is present',
     'host-session-mismatch': 'the host session does not match this session',
     'resume-from-session-shell': `a resume carried the host-session variable from a running session, so standing authority is revoked for this session; approve ${MERGE_ROUTES}; typing in this revoked chat records no approval`,
+    'moved-chat-shell': `this session was started or resumed inside a chat the app rewound, whose commands do not carry Toolkit's session variable, so Toolkit cannot tell it from an agent's own run (a rewound chat the app reopens after a restart or update is one too); approve ${MERGE_ROUTES}; typing in this chat records no approval`,
     'fork': 'this session is a fork',
     'resume-needs-typed-merge': `Codex and unknown-host reconnects need a typed merge because they have no reliable signal to distinguish a user reconnect from an agent resume; approve ${MERGE_ROUTES}; typing in this reconnected chat records no approval`,
     'resumed-start-record-lost': `this resumed session has no recorded user-started origin: ${RECORD_LOST}`,
@@ -2342,7 +2379,7 @@ function checkedMerge(input, merges, routes) {
 // The PreToolUse decision: { deny } or null; with `checked` (a hook's final pass that may give its host
 // an allow), { checked } for one fully checked merge in the exact shape above (checkedMerge).
 // `host` is the hook's own host ('claude' or 'codex'), set by the entry point, never read from the payload.
-function decide(input, { registryOptions = {}, now, environment = process.env, host = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs, closureGuard, transport, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
+function decide(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs, closureGuard, transport, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
   deadline ??= globalThis.performance.now() + (host === 'claude' ? 7500 : host === 'codex' ? 50000 : deadlineMs);
   const tool = String(input && (input.tool_name || input.toolName) || '');
   let merges;
@@ -2372,7 +2409,7 @@ function decide(input, { registryOptions = {}, now, environment = process.env, h
     // An unknown shell is judged under each reading (shellReadings); the first refusal stands.
     const refusal = shellReadings(shellOf(input, host)).flatMap(shell => [...new Set(shell === 'powershell' ? [text] : [text, tight])].map(reading => shellRefusal(joined ? `${reading}\n${joined}` : reading, cwd, registryOptions, shell))).find(Boolean);
     if (refusal) return refusal;
-    if (isCheckCommand(text, cwd)) return { deny: checkText(input, cwd, { environment, registryOptions, now, host }) };
+    if (isCheckCommand(text, cwd)) return { deny: checkText(input, cwd, { environment, registryOptions, now, host, continuation }) };
     merges = shellMerges(text, cwd, environment || {});
     if (joined) {
       const key = merge => JSON.stringify([merge.repository, merge.pr, merge.sha, merge.auto, merge.explicit]);
@@ -2390,7 +2427,7 @@ function decide(input, { registryOptions = {}, now, environment = process.env, h
   else return null;
   if (merges.length === 0) return null;
   const approvals = new MergeApprovals({ registryOptions, now });
-  const standing = standingAnswer(input, cwd, { environment: environment || {}, registryOptions, now, host, deadline, scopeProofs });
+  const standing = standingAnswer(input, cwd, { environment: environment || {}, registryOptions, now, host, continuation, deadline, scopeProofs });
   const evidence = new EvidenceStoreMerges(cwd, { registryOptions, now, environment: environment || {}, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, deadline });
   const used = [];
   const routes = [];
@@ -2402,7 +2439,7 @@ function decide(input, { registryOptions = {}, now, environment = process.env, h
       // A Projects cloud thread gets its posted merge card; elsewhere Claude Code may offer the tap card.
       const cloud = cloudCard(refusal, merge, environment);
       if (cloud !== refusal) return cloud;
-      return refusal.deny.endsWith(ASK_TEXT) ? withCardFirst(refusal, cardOffer(merge, input, { environment: environment || {}, registryOptions, now, host })) : refusal;
+      return refusal.deny.endsWith(ASK_TEXT) ? withCardFirst(refusal, cardOffer(merge, input, { environment: environment || {}, registryOptions, now, host, continuation })) : refusal;
     }
     if (!consume) continue;
     const call = ShellCall.from(input);
@@ -2497,14 +2534,36 @@ function inputStrings(value, found = [], depth = 0) {
   return found.length > MOST_PROMPT_STRINGS ? null : found;
 }
 
+// Where a cut can end a prefix that approves: right after "merge", after a pull request number (at
+// most six digits that start after a non-word character) or after a code span's closing backticks.
+// An approving prefix that ends anywhere else still approves when cut back to its merge word or
+// target (what follows them only adds hold words, quotes and counts), so reading these prefixes
+// decides as reading every prefix does, at a fraction of the cost.
+const CUT_END = /(?:merge|(?:^|\W)\d{1,6})$/i;
+const MOST_SPAN_TICKS = 6;
+
 // Whether one line, read alone, holds an approval: the line, and when it may be cut, each prefix
-// that ends at a space. Reading lines alone ignores fences, so a fenced line counts here (tight).
+// that can (a cut can land inside a word, so "#1409 merges" may arrive as "#1409 merge"). Reading
+// lines alone ignores fences, so a fenced line counts here (tight).
 function lineApproves(line, cut) {
   if (!/merge/i.test(line)) return false;
   if (approvalsIn(line).length > 0) return true;
   if (!cut) return false;
-  const head = line.slice(0, MAX_APPROVAL_LINE + 64);
-  for (let at = head.indexOf(' '); at > 0; at = head.indexOf(' ', at + 1)) if (approvalsIn(head.slice(0, at)).length > 0) return true;
+  // The reader trims a line and strips up to five list markers before its length limit, so read the
+  // cut prefixes after them: a long indent must not push the approving words out of what is read.
+  let body = line;
+  for (let strip = 0; strip < 5 && LIST_MARKER.test(body); strip += 1) body = body.replace(LIST_MARKER, '');
+  body = body.trimStart();
+  const head = line.slice(0, line.length - body.length).replace(/\s+/g, ' ') + body.slice(0, MAX_APPROVAL_LINE + 64);
+  const start = head.search(/merge/i) + 5;
+  // Backticks so far: a code span has at most three at each end and none inside.
+  let ticks = (head.slice(0, start).match(/`/g) || []).length;
+  for (let at = start; at > 4 && at < head.length; at += 1) {
+    if (at > start && head[at - 1] === '`') ticks += 1;
+    const prefix = head.slice(0, at);
+    const spanEnd = head[at - 1] === '`' && ticks <= MOST_SPAN_TICKS;
+    if ((spanEnd || CUT_END.test(prefix)) && approvalsIn(prefix).length > 0) return true;
+  }
   return approvalsIn(head).length > 0;
 }
 

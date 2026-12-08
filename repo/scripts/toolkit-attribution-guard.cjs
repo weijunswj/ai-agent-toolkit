@@ -526,28 +526,30 @@ function ghOption(words, long, short) {
 }
 
 // `gh pr create` with its base branch (--base or -B) and the branch it proposes (--head or -H,
-// `owner:branch` read as `branch`), or null.
-function pullRequestCreate({ words }, root) {
+// `owner:branch` read as `branch`), or null. `detail` adds the repository it names (--repo or -R).
+function pullRequestCreate({ words }, root, detail = false) {
   const start = words.findIndex((word) => /(?:^|[\\/])gh(?:\.exe)?$/i.test(word));
   if (start === -1 || words[start + 1] !== 'pr' || words[start + 2] !== 'create') return null;
   const rest = words.slice(start + 3);
   if (rest.includes('--dry-run')) return null;
   const head = ghOption(rest, '--head', '-H').replace(/^[^:]*:/, '');
-  return { folder: root, pullRequest: true, base: ghOption(rest, '--base', '-B'), sources: head ? [head] : [] };
+  return { folder: root, pullRequest: true, base: ghOption(rest, '--base', '-B'), sources: head ? [head] : [], ...(detail ? { repo: ghOption(rest, '--repo', '-R') } : {}) };
 }
 
 // What a `git push` sends: { remote, sources } from its remote and the local side of each refspec,
 // or null when it only deletes. No refspec means the current branch; --all and --tags read every
-// branch or tag.
-function pushTarget(args, folder) {
+// branch or tag. `detail` adds `destinations` (the remote side of each refspec) and `all` (--all,
+// --branches or --mirror).
+function pushTarget(args, folder, detail = false) {
   if (args.some((word) => word === '--delete' || word === '-d')) return null;
   // A dry run (`--dry-run`, `-n`, or `n` in a short-option bundle without the value-taking `o`) sends nothing.
   if (args.some((word) => word === '--dry-run' || (/^-[A-Za-z]+$/.test(word) && word.includes('n') && !word.includes('o')))) return null;
-  const positional = []; const sources = [];
+  const positional = []; const sources = []; const destinations = [];
+  let all = false;
   for (let index = 0; index < args.length; index += 1) {
     const word = args[index];
     if (word === '--') { positional.push(...args.slice(index + 1)); break; }
-    if (word === '--all' || word === '--branches') sources.push('--branches');
+    if (word === '--all' || word === '--branches') { sources.push('--branches'); all = true; } else if (word === '--mirror') all = true;
     else if (word === '--tags') sources.push('--tags');
     else if (PUSH_VALUE_OPTIONS.has(word) || word === '-o') index += 1;
     else if (!word.startsWith('-')) positional.push(word);
@@ -558,10 +560,10 @@ function pushTarget(args, folder) {
     let spec = refspecs[index].replace(/^\+/, '');
     if (spec === 'tag' && refspecs[index + 1]) spec = `refs/tags/${refspecs[++index]}`;
     const source = spec.includes(':') ? spec.slice(0, spec.indexOf(':')) : spec;
-    if (source) sources.push(source); else deletes += 1;
+    if (source) { sources.push(source); destinations.push(spec.includes(':') ? spec.slice(spec.indexOf(':') + 1) || source : source); } else deletes += 1;
   }
   if (deletes && !sources.length) return null;
-  return { folder, remote: remote || '', sources };
+  return { folder, remote: remote || '', sources, ...(detail ? { destinations, all } : {}) };
 }
 
 // git commands that change what a later push in the same command line sends: commits, the adds
@@ -633,8 +635,9 @@ function branchCreated(sub, args) {
 //
 // `quoting` is the quotings to read the line with (quotings; bash only by default). With two, each
 // reading starts from its own copy of `preceding`, and the steps either adds go on for the rest of the
-// line around it.
-function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = true, shell = null, quoting = 'posix') {
+// line around it. `detail` adds each target's destinations and named repository (pushTarget,
+// pullRequestCreate).
+function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = true, shell = null, quoting = 'posix', detail = false) {
   const text = String(command || '');
   const found = [];
   if (text.length > MAX_COMMAND_CHARS || !/\b(?:git|gh)\b/i.test(text)) return found;
@@ -643,7 +646,7 @@ function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = tr
     const added = [];
     for (const powershell of readings) {
       const own = preceding.slice();
-      found.push(...outgoingChanges(text, cwd, depth, own, confirmed, shell, powershell ? 'powershell' : 'posix'));
+      found.push(...outgoingChanges(text, cwd, depth, own, confirmed, shell, powershell ? 'powershell' : 'posix', detail));
       for (const step of own.slice(preceding.length)) {
         if (!added.some((seen) => JSON.stringify(seen) === JSON.stringify(step))) added.push(step);
       }
@@ -665,7 +668,7 @@ function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = tr
     }
     const git = gitCommand(current, root);
     const known = confirmed || Boolean(git?.absolute);
-    const push = git && !git.refusal && git.sub === 'push' ? pushTarget(git.args, git.base) : null;
+    const push = git && !git.refusal && git.sub === 'push' ? pushTarget(git.args, git.base, detail) : null;
     if (push) found.push(withPreceding(marked(known ? push : { ...push, plainGit }, known)));
     if (git && !git.refusal && COMMIT_STEPS.has(git.sub)) preceding.push(marked({ folder: git.base, sub: git.sub }, known));
     if (git && !git.refusal && BRANCH_STEPS.has(git.sub)) {
@@ -675,15 +678,26 @@ function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = tr
     if (git && !git.refusal && !COMMIT_STEPS.has(git.sub) && !BRANCH_STEPS.has(git.sub) && !readStep(git)) {
       preceding.push(marked({ folder: git.base, sub: 'other' }, known));
     }
-    const pullRequest = pullRequestCreate(current, root);
+    const pullRequest = pullRequestCreate(current, root, detail);
     if (pullRequest) found.push(withPreceding(marked(pullRequest, confirmed)));
     if (depth < 2 && SHELLS.test(current.words[0])) {
       for (const word of current.words.slice(1)) {
-        if (/\s/.test(word) && /\b(?:git|gh)\b/i.test(word)) found.push(...outgoingChanges(word, root, depth + 1, preceding, confirmed, null, nestedQuoting(current.words[0], powershell)));
+        if (/\s/.test(word) && /\b(?:git|gh)\b/i.test(word)) found.push(...outgoingChanges(word, root, depth + 1, preceding, confirmed, null, nestedQuoting(current.words[0], powershell), detail));
       }
     }
   }
   return found;
+}
+
+// Every push and new pull request in a command line with its destinations, read as the credential
+// check reads them (each shell reading, each target once): the gate chat check ties a builder to its
+// branch with it (toolkit-gate-route.cjs).
+function outgoingTargets(command, cwd, shell = null) {
+  const seen = new Set();
+  return shellReadings(shell).flatMap((reading) => outgoingChanges(command, cwd, 0, [], true, reading, startQuoting(shell), true)).filter((target) => {
+    const key = JSON.stringify(target);
+    return !seen.has(key) && seen.add(key);
+  });
 }
 
 // The push check's time budget for one command line: toolkit-push-check.cjs BUDGET_MS, written out
@@ -783,4 +797,4 @@ function attributionDecision(input, options = {}) {
 
 if (require.main === module && process.argv[2] === PUSH_CHILD_FLAG) pushCheckChild();
 
-module.exports = Object.freeze({ ATTRIBUTION_PATTERNS, FORCE_MESSAGE, MESSAGE, PUSH_BUDGET_MS, STORE_PUSH_MESSAGE, storePushRefusal, attributionDecision, attributionRefusal, forceRefusal, hasAttribution, outgoingChanges, outgoingRefusal, repositoryKind });
+module.exports = Object.freeze({ ATTRIBUTION_PATTERNS, FORCE_MESSAGE, MESSAGE, PUSH_BUDGET_MS, STORE_PUSH_MESSAGE, storePushRefusal, attributionDecision, attributionRefusal, forceRefusal, hasAttribution, outgoingChanges, outgoingRefusal, outgoingTargets, repositoryKind });
