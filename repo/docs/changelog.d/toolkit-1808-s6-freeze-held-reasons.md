@@ -1,6 +1,6 @@
 ### Changed
 
-- **Frozen-page holds say why:** a `FREEZE_HELD` finding now stores why the closed task's page is not frozen, as fixed reason words and the open PR numbers, never page text. `attention`, the task page and the handover file say it in a sentence, such as "held because a gate is still live on it; clear that and the next pass freezes it". Until a repository's binding reads them, the finding stays as before and its fixed next step stands.
+- **Frozen-page holds say why:** a `FREEZE_HELD` finding now stores why the closed task's page is not frozen, as fixed reason words and the open PR numbers, never page text. `attention` and the handover file say it in a sentence, such as "held because a gate is still live on it; clear that and the next pass freezes it". Until a repository's binding reads them, the finding stays as before and its fixed next step stands.
 
 ### Older copies must update
 

@@ -13,7 +13,8 @@
 // - readersFirstProblems: the CI check (validate-toolkit.cjs, against the pull request base). A branch
 //   that adds a finding code, record field, programme schema property or value, or stored value
 //   without the section naming it fails, and so does a readers gate (a `<NAME>_READERS_SINCE`
-//   release) above the newest such release, which governed repositories would never reach.
+//   release) above the newest such release, which governed repositories would never reach, or one this
+//   branch adds or changes to any release but the one this branch becomes.
 //
 // The failure this prevents: every release, patches included, opened a programme file pull request in
 // every governed repository, though min_toolkit only has to move for readers before writers; and once
@@ -700,6 +701,20 @@ function readersGates(workspace, read) {
   return { gates, problems };
 }
 
+// The readers gates the base holds, as `<name>@<version>` (one git run), or null when git cannot read
+// them. A gate the base already holds at that version is one this branch left as it was.
+function baseGates(workspace, base) {
+  const found = git(workspace, ['grep', '-h', '-E', "^const [A-Z][A-Z0-9_]*_READERS_SINCE = '", `${base}^{commit}`, '--',
+    ':(glob)repo/scripts/**/*.cjs', ':(glob)skills/*/scripts/**/*.cjs']);
+  if (found.status !== 0 && found.status !== 1) return null;
+  const held = new Set();
+  for (const line of String(found.stdout).split('\n')) {
+    const match = GATE.exec(line.replace(/\r$/, ''));
+    if (match) held.add(`${match[1]}@${match[2]}`);
+  }
+  return held;
+}
+
 const listed = labels => (labels.length > LISTED ? `${labels.slice(0, LISTED).join(', ')} and ${labels.length - LISTED} more` : labels.join(', '));
 // A name counts only in backticks, exactly: a common value (`PENDING`, `open`) is never named by an
 // unrelated use of the word, and an empty value is named only as ``.
@@ -782,12 +797,22 @@ function readersFirstProblems({ workspace, base }) {
   // Readers gates: governed repositories reach only releases older copies must update to (while none
   // is flagged, every release), so a gate above the newest one never switches on. Before the bump, a
   // gate at the base's next version passes when this branch carries the section; the bumped head's
-  // run then checks it exactly.
+  // run then checks it exactly. A gate this branch adds or changes waits for readers this branch
+  // brings, so it must name the release this branch becomes: a base's next version before the bump,
+  // exactly the bumped version after it. A release that already shipped lacks those readers, and its
+  // copies would refuse what the gate lets through.
   const newest = readersFirstRelease(headChangelog) || firstRelease(headChangelog)?.release || headVersion;
   const nextVersions = LEVELS.map(level => nextVersion(baseVersion, level));
   const gates = readersGates(workspace, parser.read);
   problems.push(...gates.problems);
+  const held = gates.gates.length ? baseGates(workspace, base) : new Set();
+  if (!held) problems.push(`the readers-first check cannot read the readers gates at the base ${base}; fetch full history`);
   for (const gate of gates.gates) {
+    const becomes = bumped ? [headVersion] : nextVersions;
+    if (held && !held.has(`${gate.name}@${gate.version}`) && !becomes.includes(gate.version)) {
+      problems.push(`${gate.rel} sets ${gate.name} to ${gate.version}, which this branch sets but is not the release this branch becomes, so copies of releases that lack its readers would refuse what it lets through; set it to ${bumped ? headVersion : `the base ${baseVersion}'s next version (${nextVersions.join(', ')})`}`);
+      continue;
+    }
     if (compareVersions(gate.version, newest) <= 0) continue;
     const reachable = !bumped && nextVersions.includes(gate.version);
     if (reachable && section) continue;
