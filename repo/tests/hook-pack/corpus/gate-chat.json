@@ -888,6 +888,7 @@
         "repo": {
           "governance": "enabled",
           "branch": "feat-a",
+          "remote_main": true,
           "worktrees": [
             "feat-b"
           ]
@@ -954,6 +955,7 @@
         "repo": {
           "governance": "enabled",
           "branch": "feat-a",
+          "remote_main": true,
           "worktrees": [
             "feat-b"
           ]

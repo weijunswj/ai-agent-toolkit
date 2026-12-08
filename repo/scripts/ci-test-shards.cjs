@@ -1,25 +1,19 @@
 'use strict';
 
-// The test shard manifest (repo/contracts/ci/test-shards.json) and the checks that keep CI and
-// local runs on one list. Each system (linux, windows) splits repo/tests/*.test.cjs into named
-// shards: every shard but one lists its files, and exactly one `rest` shard takes every file no
-// other shard names, so a new test file always runs. These are pure functions: run-tests.cjs owns
-// the effects (temp folder, child processes, summaries).
+// Toolkit's binding of the test-split engine (repo/scripts/test-split/engine.cjs): its runner pieces
+// (node --test over repo/tests/*.test.cjs), the jobs of .github/workflows/validate.yml the CI check
+// requires, and the drift guard that pins validate.yml word for word. The shard manifest
+// (repo/contracts/ci/test-shards.json) splits the test files of each system (linux, windows) into
+// named shards: every shard but one lists its files, and exactly one `rest` shard takes every file no
+// other shard names, so a new test file always runs. These are pure functions: run-tests.cjs and the
+// engine own the effects (temp folder, child processes, summaries).
 
-const fs = require('node:fs');
-const path = require('node:path');
+const engine = require('./test-split/engine.cjs');
+const nodeTest = require('./test-split/pieces/node-test.cjs');
 
-const ROOT = path.resolve(__dirname, '..', '..');
-const MANIFEST_REL = 'repo/contracts/ci/test-shards.json';
-const MANIFEST_SCHEMA = 'toolkit-test-shards/v1';
-const SUMMARY_SCHEMA = 'toolkit-test-summary/v1';
-// No silent skips: every skipped or todo test is listed here with the systems it skips on and why.
-const SKIPS_REL = 'repo/contracts/ci/test-skips.json';
-const SKIPS_SCHEMA = 'toolkit-test-skips/v1';
-const TEST_DIR_REL = 'repo/tests';
-const TEST_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.test\.cjs$/;
-const SYSTEMS = Object.freeze(['linux', 'windows']);
-const SHARD_ID = /^[a-z]+-[1-9][0-9]*$/;
+const { ROOT, SYSTEMS, shardIds } = engine;
+// The runner pieces whose units Toolkit's CI runs.
+const PIECES = Object.freeze([nodeTest]);
 // The jobs that run the test files and the hook pack. On a pull request title or body edit the route
 // job can skip them all and the gate job reuses their results from an earlier run that tested the
 // same commit (repo/scripts/ci-validate-route.cjs); every other event runs them.
@@ -32,339 +26,24 @@ const REQUIRED_JOBS = Object.freeze(['gate', 'issue-closure']);
 const LEG_SETS = Object.freeze({ validate: REQUIRED_JOBS, gate: TEST_JOBS });
 const JOB_ORDER = Object.freeze(['route', ...TEST_JOBS, 'issue-closure', 'gate', 'validate']);
 // The Windows hook-pack groups: each matrix member runs the families joined by +.
-const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+issue-closure', 'closure-matrix', 'closure-shell', 'env-edit+gate-chat+merge-sequence+push+task-governance', 'fault+governance', 'merge']);
+const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+issue-closure', 'closure-matrix', 'closure-shell', 'env-edit+gate-chat+merge-sequence+push', 'fault+governance', 'merge']);
 
-function platformSystem(platform = process.platform) {
-  if (platform === 'win32') return 'windows';
-  if (platform === 'linux') return 'linux';
-  return null;
-}
-
-function testDirEntries(root) {
-  return fs.readdirSync(path.join(root, ...TEST_DIR_REL.split('/')), { withFileTypes: true })
-    .filter((entry) => entry.name.endsWith('.test.cjs'));
-}
-
-// Plain discovery: every repo/tests/*.test.cjs file, repo-relative with forward slashes, sorted.
+// Every test unit the pieces find, repo-relative with forward slashes, sorted. A unit two pieces
+// claim stops every runner mode.
 function discoverTestFiles(root = ROOT) {
-  return testDirEntries(root)
-    .filter((entry) => entry.isFile())
-    .map((entry) => `${TEST_DIR_REL}/${entry.name}`)
-    .sort();
+  const { units, errors } = engine.discoverUnits(root, PIECES);
+  if (errors.length) throw new Error(`Test units claimed by more than one runner piece:\n- ${errors.join('\n- ')}`);
+  return units;
 }
 
-// Entries named like a test that must not pass quietly: a name outside TEST_FILE, or a symlink or
-// folder that discovery skips. Every runner mode refuses to run while one exists.
+// Entries named like a test that would not run; every runner mode refuses to run while one exists.
 function testFileErrors(root = ROOT) {
-  const errors = [];
-  for (const entry of testDirEntries(root)) {
-    const rel = `${TEST_DIR_REL}/${entry.name}`;
-    if (!entry.isFile()) errors.push(`${rel} is not a regular file, so it would never run`);
-    else if (!TEST_FILE.test(entry.name)) errors.push(`${rel} needs a name of letters, digits, dots, dashes and underscores that starts with a letter or digit`);
-  }
-  return errors.sort();
+  return PIECES.flatMap((piece) => piece.unitErrors(root)).sort();
 }
 
-function loadManifest(root = ROOT) {
-  return JSON.parse(fs.readFileSync(path.join(root, ...MANIFEST_REL.split('/')), 'utf8'));
-}
-
-// Every problem with the manifest against the discovered files; empty when it is usable.
-function manifestErrors(manifest, discovered) {
-  const errors = [];
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return ['the manifest is not a JSON object'];
-  if (manifest.schema !== MANIFEST_SCHEMA) errors.push(`schema must be ${MANIFEST_SCHEMA}`);
-  const systems = manifest.systems;
-  if (!systems || typeof systems !== 'object' || Array.isArray(systems)) return [...errors, 'systems must be an object'];
-  const names = Object.keys(systems).sort();
-  if (names.join(',') !== [...SYSTEMS].sort().join(',')) errors.push(`systems must be exactly ${SYSTEMS.join(' and ')}`);
-  const known = new Set(discovered);
-  for (const system of SYSTEMS) {
-    const shards = systems[system] && systems[system].shards;
-    if (!Array.isArray(shards) || shards.length === 0) {
-      errors.push(`${system}: shards must be a non-empty list`);
-      continue;
-    }
-    const ids = new Set();
-    const owner = new Map();
-    let rest = 0;
-    shards.forEach((shard, index) => {
-      const label = `${system} shard ${index + 1}`;
-      if (!shard || typeof shard !== 'object' || Array.isArray(shard)) {
-        errors.push(`${label} is not an object`);
-        return;
-      }
-      const keys = Object.keys(shard).sort().join(',');
-      if (typeof shard.id !== 'string' || !SHARD_ID.test(shard.id) || !shard.id.startsWith(`${system}-`)) errors.push(`${label}: id must look like ${system}-<n>`);
-      else if (ids.has(shard.id)) errors.push(`${system}: shard id ${shard.id} appears twice`);
-      else ids.add(shard.id);
-      if (shard.rest === true) {
-        rest += 1;
-        if (keys !== 'id,rest') errors.push(`${shard.id}: a rest shard has only id and rest`);
-        return;
-      }
-      if (keys !== 'files,id') errors.push(`${label}: a named shard has only id and files`);
-      if (!Array.isArray(shard.files) || shard.files.length === 0) {
-        errors.push(`${label}: files must be a non-empty list`);
-        return;
-      }
-      for (const file of shard.files) {
-        if (!known.has(file)) errors.push(`${shard.id}: ${file} is not a discovered test file`);
-        else if (owner.has(file)) errors.push(`${system}: ${file} is in both ${owner.get(file)} and ${shard.id}`);
-        else owner.set(file, shard.id);
-      }
-    });
-    if (rest !== 1) errors.push(`${system}: exactly one shard must be the rest shard (found ${rest})`);
-    else if (owner.size >= known.size) errors.push(`${system}: the rest shard is empty`);
-  }
-  const durations = manifest.durations_seconds;
-  if (durations !== undefined) {
-    if (!durations || typeof durations !== 'object' || Array.isArray(durations)) errors.push('durations_seconds must be an object');
-    else {
-      for (const [system, table] of Object.entries(durations)) {
-        if (!SYSTEMS.includes(system)) errors.push(`durations_seconds: unknown system ${system}`);
-        else if (!table || typeof table !== 'object' || Array.isArray(table)) errors.push(`durations_seconds.${system} must be an object`);
-        else for (const [file, value] of Object.entries(table)) {
-          if (!known.has(file)) errors.push(`durations_seconds.${system}: ${file} is not a discovered test file`);
-          if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) errors.push(`durations_seconds.${system}: ${file} needs a non-negative number`);
-        }
-      }
-    }
-  }
-  return errors;
-}
-
-function loadSkipList(root = ROOT) {
-  return JSON.parse(fs.readFileSync(path.join(root, ...SKIPS_REL.split('/')), 'utf8'));
-}
-
-const SKIP_KEYS = 'file,reason,systems,test';
-const TEST_NAME = /^[^\r\n]{1,300}$/;
-const skipKey = (file, name) => `${file}\n${name}`;
-
-// Every problem with the skip list; empty when it is usable. The reader is default-deny: only the
-// known keys and types pass, and a test name must match the summary's name exactly.
-function skipListErrors(list, discovered) {
-  if (!list || typeof list !== 'object' || Array.isArray(list)) return ['the skip list is not a JSON object'];
-  const errors = [];
-  if (list.schema !== SKIPS_SCHEMA) errors.push(`schema must be ${SKIPS_SCHEMA}`);
-  for (const key of Object.keys(list)) if (!['schema', 'description', 'skips'].includes(key)) errors.push(`unknown key ${key}`);
-  if (list.description !== undefined && typeof list.description !== 'string') errors.push('description must be text');
-  if (!Array.isArray(list.skips)) return [...errors, 'skips must be a list'];
-  const known = new Set(discovered);
-  const seen = new Set();
-  list.skips.forEach((entry, index) => {
-    const label = `skip ${index + 1}`;
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Object.keys(entry).sort().join(',') !== SKIP_KEYS) {
-      errors.push(`${label}: needs exactly file, test, systems and reason`);
-      return;
-    }
-    if (typeof entry.file !== 'string' || !known.has(entry.file)) errors.push(`${label}: ${entry.file} is not a discovered test file`);
-    if (typeof entry.test !== 'string' || !TEST_NAME.test(entry.test)) errors.push(`${label}: test must be the test's name, 1 to 300 characters on one line`);
-    const systems = entry.systems;
-    if (!Array.isArray(systems) || systems.length === 0 || new Set(systems).size !== systems.length || systems.some((system) => !SYSTEMS.includes(system))) {
-      errors.push(`${label}: systems must name ${SYSTEMS.join(' and/or ')} once each`);
-    }
-    if (typeof entry.reason !== 'string' || entry.reason.trim().length < 12 || entry.reason.length > 300 || /[\r\n]/.test(entry.reason)) {
-      errors.push(`${label}: reason must be 12 to 300 characters on one line`);
-    }
-    const key = skipKey(entry.file, entry.test);
-    if (seen.has(key)) errors.push(`${label}: "${entry.test}" in ${entry.file} is listed twice`);
-    seen.add(key);
-  });
-  return errors;
-}
-
-// The skips each system may have, from a usable list: Map of file+name to the set of systems.
-function allowedSkips(list) {
-  const allowed = new Map();
-  for (const entry of list.skips) allowed.set(skipKey(entry.file, entry.test), { entry, systems: new Set(entry.systems) });
-  return allowed;
-}
-
-// The skipped and todo tests a file entry names, or an error when the entry counts more than it names.
-function namedSkips(system, entry, errors) {
-  const counted = (Number(entry.skipped) || 0) + (Number(entry.todo) || 0);
-  const list = Array.isArray(entry.skipped_tests) ? entry.skipped_tests : [];
-  const named = [];
-  for (const item of list) {
-    if (!item || typeof item !== 'object' || typeof item.name !== 'string' || !item.name || !['skip', 'todo'].includes(item.kind)) {
-      errors.push(`${system}: ${entry.file} has a skipped test entry that is not { name, kind }`);
-      continue;
-    }
-    named.push(item);
-  }
-  // A skipped suite is named but not counted, so a file may name more than it counts, never fewer.
-  if (list.length < counted) errors.push(`${system}: ${entry.file} counted ${Number(entry.skipped) || 0} skipped and ${Number(entry.todo) || 0} todo tests but its summary names ${list.length}`);
-  return named;
-}
-
-function assertManifest(manifest, discovered) {
-  const errors = manifestErrors(manifest, discovered);
-  if (errors.length) throw new Error(`The test shard manifest ${MANIFEST_REL} is not usable:\n- ${errors.join('\n- ')}`);
-}
-
-function shardIds(manifest, system) {
-  return manifest.systems[system].shards.map((shard) => shard.id);
-}
-
-// The files one shard runs, in discovery order. Unknown shards and empty shards are errors.
-function resolveShard(manifest, system, shardId, discovered) {
-  assertManifest(manifest, discovered);
-  if (!SYSTEMS.includes(system)) throw new Error(`Unknown system "${system}". Use ${SYSTEMS.join(' or ')}.`);
-  const shards = manifest.systems[system].shards;
-  const shard = shards.find((item) => item.id === shardId);
-  if (!shard) throw new Error(`Unknown shard "${shardId}" for ${system}. Shards: ${shardIds(manifest, system).join(', ')}.`);
-  let files;
-  if (shard.rest) {
-    const named = new Set(shards.filter((item) => !item.rest).flatMap((item) => item.files));
-    files = discovered.filter((file) => !named.has(file));
-  } else {
-    const listed = new Set(shard.files);
-    files = discovered.filter((file) => listed.has(file));
-  }
-  if (!files.length) throw new Error(`Shard "${shardId}" for ${system} has no test files.`);
-  return files;
-}
-
-// Every shard's files for one system; the union is the discovered list with no file twice.
-function systemShards(manifest, system, discovered) {
-  return shardIds(manifest, system).map((id) => ({ id, files: resolveShard(manifest, system, id, discovered) }));
-}
-
-// The order a shard hands its files to node --test: longest measured first, so the long files start
-// while the short ones fill the other slots. Files with no measurement keep discovery order last.
-function runOrder(files, durations = {}) {
-  return files
-    .map((file, index) => ({ file, index, seconds: typeof durations[file] === 'number' ? durations[file] : -1 }))
-    .sort((a, b) => (b.seconds - a.seconds) || (a.index - b.index))
-    .map((item) => item.file);
-}
-
-// Estimated wall time of one shard: node --test starts files in order as its slots free up.
-function estimateShardSeconds(files, durations = {}, concurrency = 3) {
-  const slots = new Array(Math.max(1, concurrency)).fill(0);
-  for (const file of runOrder(files, durations)) {
-    const next = slots.indexOf(Math.min(...slots));
-    slots[next] += typeof durations[file] === 'number' ? durations[file] : 0;
-  }
-  return Math.max(...slots);
-}
-
-// A file's time limit on one system, from the manifest's budgets: its raised budget, else the
-// system's per-file budget, or undefined when the system has none. The duration check, the shard
-// runner's re-measure and the timing refresh all read this one rule.
-function fileLimit(budgets, system, file) {
-  const limit = ((budgets && budgets.seconds_per_file) || {})[system];
-  if (limit === undefined) return undefined;
-  const raise = ((budgets && budgets.raised) || {})[`${system}:${file}`];
-  return raise ? raise.seconds : limit;
-}
-
-function relativeTestFile(root, file) {
-  const relative = path.relative(root, path.resolve(root, file)).split(path.sep).join('/');
-  return relative;
-}
-
-// The one check behind the aggregate CI step: every leg succeeded, and for each system the leg
-// summaries cover the discovered files exactly once, each with at least one test and no failure.
-// requiredJobs: the jobs `needs` must hold (the validate check's by default). commit: when given (in
-// CI, the commit the run tested), every shard summary must say it tested that commit, so results
-// reused from another run only count when that run tested the same code. skipList: the parsed
-// repo/contracts/ci/test-skips.json; a missing or unusable list allows no skip at all.
-function verifyCiSummaries({ manifest, discovered, summaries, needs, requiredJobs = REQUIRED_JOBS, commit = null, skipList }) {
-  const errors = [];
-  const totals = {};
-  try { assertManifest(manifest, discovered); }
-  catch (error) { return { errors: [error.message], totals }; }
-  const listErrors = skipList === undefined ? [] : skipListErrors(skipList, discovered);
-  errors.push(...listErrors.map((error) => `${SKIPS_REL}: ${error}`));
-  const allowed = skipList === undefined || listErrors.length ? new Map() : allowedSkips(skipList);
-  const skippedOn = new Map(SYSTEMS.map((system) => [system, new Set()]));
-  if (!needs || typeof needs !== 'object' || Array.isArray(needs) || Object.keys(needs).length === 0) errors.push('the test leg results (needs) are missing');
-  else {
-    for (const job of requiredJobs) if (!Object.hasOwn(needs, job)) errors.push(`required job ${job} is missing from needs`);
-    for (const [job, value] of Object.entries(needs)) {
-      const result = value && value.result;
-      if (result !== 'success') errors.push(`test job ${job} finished as ${result || 'unknown'}, not success`);
-    }
-  }
-  const bySystem = new Map(SYSTEMS.map((system) => [system, new Map()]));
-  for (const summary of summaries) {
-    if (!summary || summary.schema !== SUMMARY_SCHEMA) {
-      errors.push(`a summary does not use ${SUMMARY_SCHEMA}`);
-      continue;
-    }
-    // A clock-ahead run checks only the files that pin a date, so it never stands in for a shard.
-    if (summary.clock_offset_days !== undefined) {
-      errors.push(`a ${summary.system} summary ran with the clock moved ${summary.clock_offset_days} days ahead, so it does not count as a shard run`);
-      continue;
-    }
-    if (commit && summary.commit !== commit) {
-      errors.push(`a ${summary.system} summary of shard ${summary.shard} tested commit ${String(summary.commit || 'unknown').slice(0, 12)}, not ${commit.slice(0, 12)}`);
-      continue;
-    }
-    const legs = bySystem.get(summary.system);
-    if (!legs) {
-      errors.push(`a summary names unknown system ${summary.system}`);
-      continue;
-    }
-    // A re-run of a shard adds a summary with a higher run attempt, which replaces the older one;
-    // two summaries of one shard from the same attempt (or with none recorded) are an error.
-    const earlier = legs.get(summary.shard);
-    if (earlier) {
-      const [was, now] = [earlier.run_attempt, summary.run_attempt];
-      if (!(Number.isInteger(was) && Number.isInteger(now) && was !== now)) errors.push(`${summary.system} shard ${summary.shard} reported twice`);
-      else if (now > was) legs.set(summary.shard, summary);
-      continue;
-    }
-    legs.set(summary.shard, summary);
-  }
-  for (const system of SYSTEMS) {
-    const expected = systemShards(manifest, system, discovered);
-    const legs = bySystem.get(system);
-    const seen = new Map();
-    const total = { files: 0, tests: 0, passed: 0, failed: 0, skipped: 0, todo: 0, cancelled: 0 };
-    for (const id of legs.keys()) if (!expected.some((shard) => shard.id === id)) errors.push(`${system} shard ${id} is not in the manifest`);
-    for (const shard of expected) {
-      const summary = legs.get(shard.id);
-      if (!summary) {
-        errors.push(`${system} shard ${shard.id} has no summary`);
-        continue;
-      }
-      if (summary.exit_code !== 0) errors.push(`${system} shard ${shard.id} exited with ${summary.exit_code}`);
-      const reported = new Map((Array.isArray(summary.files) ? summary.files : []).map((entry) => [entry.file, entry]));
-      for (const file of reported.keys()) if (!shard.files.includes(file)) errors.push(`${system} shard ${shard.id} ran ${file}, which the manifest gives to another shard`);
-      for (const file of shard.files) {
-        const entry = reported.get(file);
-        if (!entry) {
-          errors.push(`${system} shard ${shard.id} has no result for ${file} (it did not load, or it was not run)`);
-          continue;
-        }
-        if (seen.has(file)) errors.push(`${system}: ${file} ran in both ${seen.get(file)} and ${shard.id}`);
-        seen.set(file, shard.id);
-        if (!(entry.tests > 0)) errors.push(`${system}: ${file} ran no tests`);
-        if (entry.failed > 0 || entry.cancelled > 0) errors.push(`${system}: ${file} had ${entry.failed} failed and ${entry.cancelled} cancelled tests`);
-        total.files += 1;
-        for (const key of ['tests', 'passed', 'failed', 'skipped', 'todo', 'cancelled']) total[key] += Number(entry[key]) || 0;
-        for (const item of namedSkips(system, entry, errors)) {
-          const key = skipKey(file, item.name);
-          skippedOn.get(system).add(key);
-          if (!allowed.get(key)?.systems.has(system)) {
-            errors.push(`${system}: ${file} ${item.kind === 'todo' ? `left "${item.name}" as todo` : `skipped "${item.name}"`}, which ${SKIPS_REL} does not list for ${system}; make it run, or list it with the reason`);
-          }
-        }
-      }
-    }
-    for (const file of discovered) if (!seen.has(file)) errors.push(`${system}: ${file} was not run by any shard`);
-    totals[system] = total;
-  }
-  for (const [key, { entry, systems }] of allowed) {
-    for (const system of systems) {
-      if (!skippedOn.get(system).has(key)) errors.push(`${system}: "${entry.test}" in ${entry.file} is listed in ${SKIPS_REL} but did not skip; remove it from the list`);
-    }
-  }
-  return { errors, totals };
+// The engine's CI check, requiring the validate job's needs unless the call names other jobs.
+function verifyCiSummaries(options) {
+  return engine.verifyCiSummaries({ ...options, requiredJobs: options.requiredJobs === undefined ? REQUIRED_JOBS : options.requiredJobs });
 }
 
 const RUNNER = { linux: 'ubuntu-latest', windows: 'windows-latest' };
@@ -557,6 +236,11 @@ const ISSUE_CLOSURE_JOB = [
   '        env:',
   '          GH_TOKEN: ${{ github.token }}',
   '        run: node repo/scripts/toolkit-issue-closure.cjs',
+  '',
+  '      - name: Check that each known-bad hook-pack row names an open issue',
+  '        env:',
+  '          GH_TOKEN: ${{ github.token }}',
+  '        run: node repo/scripts/toolkit-hook-pack.cjs check-issues',
 ].join('\n');
 
 const GATE_HEADER = [
@@ -719,7 +403,8 @@ const WORKFLOW_HEADER = [
   '# the test files that pin a calendar date with Node\'s clock 400 days ahead, so a test that only',
   '# passes near the date it pins fails now rather than months later. The hook-pack job runs the full',
   '# pack on Linux; hook-pack-windows runs it in groups of families. The issue-closure job checks live',
-  '# PR text and all commits against native descendant state. It runs on every event, light runs',
+  '# PR text and all commits against native descendant state, and that each known-bad hook-pack row',
+  '# names an open issue (toolkit-hook-pack.cjs check-issues). It runs on every event, light runs',
   '# included, so a fixed body clears it without a new commit. Personal data and plain text are',
   '# checked by the copied personal data guard and plain-text workflows, each its own required check.',
   '# The required validate job needs the gate and issue-closure jobs and checks the shard summaries',
@@ -848,88 +533,38 @@ function workflowErrors(source, manifest) {
   return errors;
 }
 
-// A calendar date written into the source: an ISO date literal (YYYY-MM-DD) or a Date.UTC( call.
-const PINNED_DATE = /\b(19|20)\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?!\d)|\bDate\.UTC\(/;
-// A helper loaded by a relative ./ or ../ path ending in .cjs.
-const LOCAL_REQUIRE = /require\((['"])(\.\.?\/[^'"]+\.cjs)\1\)/g;
-
-// The test files that pin a calendar date, in the file or in a repo/tests helper it loads, directly
-// or through other helpers (such as a fake clock). The clock-ahead run (run-tests.cjs --clock-ahead)
-// runs these with Node's clock moved forward: a test that pins a date but lets the code under test
-// read the real clock passes on the day it lands and fails once the real date moves past it. A file
-// that pins no date cannot hold that mistake, so the run leaves it out. readText returns a
-// repo-relative file's text, or null when it does not exist.
-function dateBoundTestFiles(discovered, readText) {
-  const texts = new Map();
-  const text = (file) => {
-    if (!texts.has(file)) texts.set(file, readText(file));
-    return texts.get(file);
-  };
-  const helpersOf = (file) => [...(text(file) || '').matchAll(LOCAL_REQUIRE)]
-    .map((match) => path.posix.normalize(path.posix.join(path.posix.dirname(file), match[2])))
-    .filter((helper) => helper.startsWith(`${TEST_DIR_REL}/`) && !helper.endsWith('.test.cjs'));
-  return discovered.filter((file) => {
-    const seen = new Set([file]);
-    const queue = [file];
-    while (queue.length) {
-      const next = queue.shift();
-      if (PINNED_DATE.test(text(next) || '')) return true;
-      for (const helper of helpersOf(next)) if (!seen.has(helper)) { seen.add(helper); queue.push(helper); }
-    }
-    return false;
-  });
-}
-
-// Test files a local change affects: changed test files, plus test files that name a changed
-// non-test file by its file name (scripts, contracts, docs and helpers they load or read).
-function affectedTestFiles(changedPaths, discovered, readText) {
-  const selected = new Map();
-  const changed = [...new Set(changedPaths.map((item) => item.split(path.sep).join('/')))];
-  for (const file of changed) if (discovered.includes(file)) selected.set(file, 'changed');
-  const others = changed.filter((file) => !discovered.includes(file));
-  if (others.length) {
-    for (const test of discovered) {
-      if (selected.has(test)) continue;
-      const text = readText(test);
-      const hit = others.find((file) => text.includes(path.posix.basename(file)));
-      if (hit) selected.set(test, `names ${hit}`);
-    }
-  }
-  return discovered.filter((file) => selected.has(file)).map((file) => ({ file, reason: selected.get(file) }));
-}
-
 module.exports = Object.freeze({
-  MANIFEST_REL,
-  MANIFEST_SCHEMA,
+  MANIFEST_REL: engine.MANIFEST_REL,
+  MANIFEST_SCHEMA: engine.MANIFEST_SCHEMA,
   ROOT,
-  SUMMARY_SCHEMA,
+  SUMMARY_SCHEMA: engine.SUMMARY_SCHEMA,
   GATE_VERIFY_COMMAND,
   HOOK_PACK_WINDOWS_GROUPS,
   JOB_ORDER,
   LEG_SETS,
   REQUIRED_JOBS,
-  SKIPS_REL,
-  SKIPS_SCHEMA,
+  SKIPS_REL: engine.SKIPS_REL,
+  SKIPS_SCHEMA: engine.SKIPS_SCHEMA,
   SYSTEMS,
   TEST_JOBS,
   VERIFY_COMMAND,
-  affectedTestFiles,
-  assertManifest,
-  dateBoundTestFiles,
+  affectedTestFiles: engine.affectedTestFiles,
+  assertManifest: engine.assertManifest,
+  dateBoundTestFiles: nodeTest.dateBoundUnits,
   discoverTestFiles,
-  estimateShardSeconds,
-  fileLimit,
+  estimateShardSeconds: engine.estimateShardSeconds,
+  fileLimit: engine.fileLimit,
   gateCommands,
-  loadManifest,
-  loadSkipList,
-  manifestErrors,
-  platformSystem,
-  relativeTestFile,
-  resolveShard,
-  runOrder,
+  loadManifest: engine.loadManifest,
+  loadSkipList: engine.loadSkipList,
+  manifestErrors: engine.manifestErrors,
+  platformSystem: engine.platformSystem,
+  relativeTestFile: engine.relativeTestFile,
+  resolveShard: engine.resolveShard,
+  runOrder: engine.runOrder,
   shardIds,
-  skipListErrors,
-  systemShards,
+  skipListErrors: engine.skipListErrors,
+  systemShards: engine.systemShards,
   testFileErrors,
   gateJobText,
   testJobCheckNames,

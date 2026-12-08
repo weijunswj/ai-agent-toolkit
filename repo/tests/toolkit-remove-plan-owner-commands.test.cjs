@@ -31,7 +31,7 @@ function computer(t) {
 test('the remove plan carries no command in a list line and gives the permissions command once, after the lists, in a powershell block', t => {
   const pc = computer(t);
   const lines = new parts.PermissionLinesPart({ home: pc.home, environment: pc.environment });
-  const removal = new ToolkitRemoval({ home: pc.home, parts: [lines], plugins: () => ({}) });
+  const removal = new ToolkitRemoval({ parts: [lines], plugins: () => ({}) });
   const screen = describePlan(removal.plan());
   const listLines = screen.filter(line => /^\s*- /.test(line));
   assert.ok(listLines.some(line => /Toolkit's permission lines/.test(line) && /removed by your own command below the plan/.test(line)), screen.join('\n'));
@@ -49,7 +49,7 @@ test('the remove plan carries no command in a list line and gives the permission
 test('a plan with no permission lines left gives no command block', t => {
   const pc = computer(t);
   fs.writeFileSync(path.join(pc.home, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: ['Bash(npm test)'] } }));
-  const removal = new ToolkitRemoval({ home: pc.home, parts: [new parts.PermissionLinesPart({ home: pc.home, environment: pc.environment })], plugins: () => ({}) });
+  const removal = new ToolkitRemoval({ parts: [new parts.PermissionLinesPart({ home: pc.home, environment: pc.environment })], plugins: () => ({}) });
   const screen = describePlan(removal.plan());
   assert.equal(screen.includes('```powershell'), false);
   assert.equal(screen.some(line => line.includes('--remove --host')), false);

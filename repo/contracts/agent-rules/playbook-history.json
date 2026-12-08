@@ -22,7 +22,8 @@
       "c96090af0aa4825a",
       "cab5be4eec6ebfd1",
       "cff7f17868feec1b",
-      "f7c90dc9718d29da"
+      "f7c90dc9718d29da",
+      "21b3850940d49aec"
     ],
     "baseline-workflow.md": [
       "0431e8d289df2646"
@@ -112,6 +113,9 @@
     "n8n-workflows.md": [
       "7b0c4c2f70d00a22"
     ],
+    "oop-design.md": [
+      "55e93b8054c3bbde"
+    ],
     "privacy-safe-checks.md": [
       "04a754ce693103a4",
       "47a8e0e6d2eb6dda",
@@ -177,7 +181,8 @@
       "eaaf95cf480a65f7",
       "7ec08a3c3b02e963",
       "f974e19cbd41e3dd",
-      "af4c8167991d2399"
+      "af4c8167991d2399",
+      "7f2a3d96a31000f5"
     ],
     "windows-command-hygiene.md": [
       "82560ee1a6693611",
