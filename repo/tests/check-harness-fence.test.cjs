@@ -236,6 +236,10 @@ test('the command line compares with DIFF_BASE, names the new line and exits 1; 
     assert.match(broken.stderr, /^HARNESS FENCE: repo\/contracts\/harness-fence\.json: allowlist entry repo\/scripts\/generic\.cjs needs a count of 1 or more\n$/);
     assert.doesNotMatch(broken.stderr, /\n\s+at /);
   }
+  repo.write(CONTRACT, '{ not json');
+  const notJson = run([]);
+  assert.equal(notJson.status, 2);
+  assert.match(notJson.stderr, /^HARNESS FENCE: repo\/contracts\/harness-fence\.json: is not readable JSON \([^\n]+\)\n$/);
 });
 
 test('the real repository passes at this head, and the inventory reproduces every allowlist count', () => {

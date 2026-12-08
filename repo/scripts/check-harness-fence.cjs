@@ -211,7 +211,11 @@ class FenceContract {
 
   static parse(text) {
     let data;
-    try { data = JSON.parse(text); } catch { return new FenceContract(null); }
+    try { data = JSON.parse(text); } catch (error) {
+      const contract = new FenceContract(null);
+      contract.errors = [`${CONTRACT}: is not readable JSON (${error.message})`];
+      return contract;
+    }
     return new FenceContract(data);
   }
 
