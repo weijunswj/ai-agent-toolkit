@@ -1,0 +1,7 @@
+### Fixed
+
+- **Gates assigned with no launch recorded are seen:** `programme.cjs assign`, and `reopen` with a new assignment, now keep the assignment in this computer's gate records with no host. At the controller's turn end, the owed check lists an assignment that still has no launch 30 minutes on, and that no launch or waiting start in the chat names, as "no launch recorded here: start, record or close it". Recording its launch, an interrupt, a successor assignment or its close clears it, and the step names the command for each.
+- **Waiting starts after a stop:** the turn end right after a hook stop now shows the owner the line naming the session starts their next message starts, and nothing else, instead of staying silent.
+- **Keep chained work short:** when the app refuses a session start in the controller's chat, the controller is told at once to keep chained background work in that turn short until it starts, and never to retry it in that turn, even when nothing else is owed. Before, it heard this only inside an owed-check stop.
+- **Own lane after its own pull request merges:** a task freed because its own pull request merged is named to continue in its own lane; only a task another task or pull request held is named for the next free lane. The UNBLOCKED next step and the status turn-end line say which.
+- **Controller enforcement map:** the findings rule is mapped to the turn-end owed check that enforces it, the one-gate-chat-per-job row says what is built and what is left, and three planned rows whose plans closed unbuilt name their new home.
