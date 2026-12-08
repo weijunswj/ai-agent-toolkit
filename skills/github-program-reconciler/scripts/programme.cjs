@@ -1139,7 +1139,7 @@ function trainReview(context, reader, child, head, checked, finder) {
   for (const number of candidates) {
     const train = reader.pullRequest(number);
     if (train?.head !== head || !Array.isArray(train.train)) continue;
-    if (!train.train.some(row => row.pr !== number && own.has(row.pr) && trainCarried(train, member(row.pr), row.head))) continue;
+    if (!train.train.some(row => own.has(row.pr) && trainCarried(train, member(row.pr), row.head))) continue;
     const found = finder.verdictFor(prComments(context, number), head);
     if (found) counted.push({ verdict: found.verdict, head, link: found.link, pr: number });
   }

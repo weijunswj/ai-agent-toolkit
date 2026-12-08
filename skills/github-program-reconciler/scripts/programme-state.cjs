@@ -6704,10 +6704,13 @@ class ProgrammeGraphReader {
 
   // The pull request numbers GitHub links to a commit (one page): the merged PR that brought it to the
   // default branch, else the open PRs that hold it. A hint for finding a merge train, never proof: the
-  // caller checks each PR it names live.
+  // caller checks each PR it names live. A commit GitHub does not hold (it answers 422 "No commit found
+  // for SHA: <this sha>") has none, so a REOPEN of a return at a lost head still sends the gate back;
+  // every other failed read throws.
   commitPullRequests(sha) {
     if (!/^[0-9a-f]{40}$/.test(String(sha || ''))) throw new ProgrammeError('GH_FAILED', 'A commit\'s pull requests are read only for a full commit SHA.');
     const response = this.transport.request('GET', `repos/${this.repository}/commits/${sha}/pulls?per_page=100`);
+    if (response.status === 422 && response.json?.message === `No commit found for SHA: ${sha}`) return [];
     if (response.status !== 200 || !Array.isArray(response.json)) throw ghFailure(response, `Reading the pull requests of commit ${sha.slice(0, 7)}`);
     return [...new Set(response.json.map(pr => pr?.number).filter(number => Number.isSafeInteger(number) && number > 0))];
   }
