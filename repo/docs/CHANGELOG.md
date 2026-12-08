@@ -1,5 +1,20 @@
 # Toolkit Changelog
 
+## 3.261.0
+
+### Added
+
+- **Source watch can follow one upstream folder:** an active `SOURCE-LOCK.json` may name `watch_path`, one upstream folder or file. The scheduled source-watch notifier then reports a lock only when a commit on its source ref touched that path since the reviewed-through cursor (else the locked commit), so commits elsewhere in a large upstream repository no longer open a review notice. Locks without the key are compared on the whole branch as before.
+- **The lock audit checks `watch_path`:** `npm run audit:source-locks` refuses a `watch_path` on a retired lock, one that is not a canonical repo-relative POSIX path (absolute, drive, backslash, `.` or `..` segments, doubled or trailing slashes), one with characters other than letters, digits and `. _ @ + -` in a segment, and one that does not cover every tracked `source_path`. The notifier runs the same check on every lock before its first GitHub request and stops on a bad one.
+
+### Changed
+
+- **One GitHub commits reader for source watch:** the lock notifier and the advisory targets now share one module for the latest commit on a ref and the latest commit that touched a path, instead of two copies. A watched path with no history on the source ref (never there, or a typo) fails the run; a moved or deleted folder raises a notice at its removal commit.
+
+### Fixed
+
+- **`return --consume` checks the PR the return was made on:** on a task with more than one open PR, the consume used to read only the tracked PR, so a G2 that passed the task's other PR was refused with `EVIDENCE_MISSING` naming the wrong PR. It now picks the open PR whose head is the return's `--at-head`, else the one holding a `Toolkit-G2:` verdict for that head, else a merged PR matched the same way (a reviewed PR a merge train landed before the consume), and a G1 acceptance checks that PR's live head. When it cannot tell (two open PRs and no head recorded, or two PRs at the same head) it refuses with `PR_AMBIGUOUS` and writes nothing; a `REOPEN` still sends the gate back. Refusals name the PR or PRs it read, and the gate trail names the PR when it is not the tracked one. A return recorded while a consume runs is refused with `STATE_CONFLICT` instead of being judged by the stored head. A task with one PR works as before.
+
 ## 3.260.1
 
 ### Fixed

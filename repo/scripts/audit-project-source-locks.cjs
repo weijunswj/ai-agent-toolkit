@@ -263,11 +263,49 @@ function activeSourceMappingIdentity(file, canonicalPaths = null) {
   ]);
 }
 
+// watch_path (optional) names the one upstream folder or file source watch follows for an active
+// lock, so a notice comes only when it changes. Default-deny: plain ASCII name characters only,
+// canonical repo-relative POSIX form, and it must cover every tracked source_path, or a change to
+// a tracked file outside it would never raise a notice.
+const watchPathSegmentPattern = /^[A-Za-z0-9._@+-]+$/;
+
+function validateWatchPath(lock, relPath, errors) {
+  if (!Object.prototype.hasOwnProperty.call(lock, 'watch_path')) return null;
+  if (!isActiveThirdPartyAttributionLock(lock)) {
+    errors.push(`${relPath} watch_path is allowed only on active third-party locks`);
+    return null;
+  }
+  const before = errors.length;
+  const normalized = normalizeRepoRelativePath(lock.watch_path, 'watch_path', relPath, 'watch_path', errors);
+  if (!normalized) return null;
+  if (!normalized.split('/').every((segment) => watchPathSegmentPattern.test(segment))) {
+    errors.push(`${relPath} watch_path may use only letters, digits and . _ @ + - in each segment: ${JSON.stringify(lock.watch_path)}`);
+    return null;
+  }
+  for (const file of Array.isArray(lock.files) ? lock.files : []) {
+    const sourcePath = file && file.source_path;
+    if (typeof sourcePath === 'string' && sourcePath !== normalized && !sourcePath.startsWith(`${normalized}/`)) {
+      errors.push(`${relPath} watch_path ${normalized} does not cover source_path ${sourcePath}`);
+    }
+  }
+  return errors.length === before ? normalized : null;
+}
+
+// The watched path of a lock for the source-watch notifier: null without the key, the path when
+// valid, and an error (fail closed, before any request) when the key is present but invalid.
+function sourceLockWatchPath(lock, relPath) {
+  const errors = [];
+  const watchPath = validateWatchPath(lock, relPath, errors);
+  if (errors.length) throw new Error(errors.join('\n'));
+  return watchPath;
+}
+
 function validateLock(lock, relPath, errors) {
   for (const key of ['source_repo', 'source_ref', 'source_commit', 'files']) {
     if (!(key in lock)) errors.push(`${relPath} missing ${key}`);
   }
   validateLifecycleMetadata(lock, relPath, errors);
+  validateWatchPath(lock, relPath, errors);
   if (!Array.isArray(lock.files)) {
     errors.push(`${relPath} files must be an array`);
     return;
@@ -360,5 +398,6 @@ if (require.main === module) {
 module.exports = {
   auditSourceLocks,
   isActiveThirdPartyAttributionLock,
-  isRetiredMigrationLock
+  isRetiredMigrationLock,
+  sourceLockWatchPath
 };
