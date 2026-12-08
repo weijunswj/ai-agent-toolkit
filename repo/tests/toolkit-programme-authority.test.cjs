@@ -500,6 +500,14 @@ test('a consume on a task with two open PRs reads the PR its return names by at_
     const revision = context.store.read('child', 423).doc.revision;
     assert.throws(() => consume(context), error => error.code === 'PR_AMBIGUOUS' && error.message.includes(`#${TRACKED}`) && error.message.includes(`#${OTHER}`) && /--at-head/.test(error.message));
     unchanged(context, revision);
+    assert.throws(() => context.run(['return', '--issue', '423', '--consume', 'no-such-return', '--verdict', 'ACCEPT']), { code: 'RETURN_UNKNOWN' }, 'an unknown return is refused as before');
+    assert.equal(consume(context, 'REOPEN').outcome, 'WRITTEN', 'a REOPEN still sends the gate back');
+    const doc = context.store.read('child', 423).doc;
+    assert.deepEqual([doc.gate.state, doc.review], ['ACTIVE', { state: null, verdicts: [] }], 'and records no verdict from a PR it could not pick');
+    // The way the refusal names: a new return with its head, which then reads the right PR.
+    context.run(['return', '--issue', '423', '--record', 'g2-886-s1-r2b', '--assignment', 'g2-886-s1-r2', '--at-head', HEAD_OTHER]);
+    assert.equal(context.run(['return', '--issue', '423', '--consume', 'g2-886-s1-r2b', '--verdict', 'ACCEPT']).outcome, 'WRITTEN');
+    assert.equal(context.store.read('child', 423).doc.private.gate_history.at(-1).pr, OTHER);
   });
 
   await t.test('C7 a G1 return at the other PR\'s head: G1 ACCEPT passes against that PR\'s live head', () => {
