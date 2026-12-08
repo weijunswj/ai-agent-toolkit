@@ -276,16 +276,16 @@ function relativeTestFile(root, file) {
 
 // The one check behind the aggregate CI step: every leg succeeded, and for each system the leg
 // summaries cover the discovered files exactly once, each with at least one test and no failure.
-// requiredJobs: the jobs `needs` must hold. commit: when given (in CI, the commit the run tested),
-// every shard summary must say it tested that commit, so results reused from another run only count
-// when that run tested the same code. skipList: the parsed skip list; a missing or unusable list
+// requiredJobs: the jobs `needs` must hold; a missing or empty list fails the check. commit: when
+// given (in CI, the commit the run tested), every shard summary must say it tested that commit, so
+// results reused from another run only count when that run tested the same code. skipList: the parsed skip list; a missing or unusable list
 // allows no skip at all.
 function verifyCiSummaries({ manifest, discovered, summaries, needs, requiredJobs, commit = null, skipList }) {
   const errors = [];
   const totals = {};
   try { assertManifest(manifest, discovered); }
   catch (error) { return { errors: [error.message], totals }; }
-  if (!Array.isArray(requiredJobs)) return { errors: ['the jobs the check requires are not named'], totals };
+  if (!Array.isArray(requiredJobs) || requiredJobs.length === 0) return { errors: ['the jobs the check requires are not named'], totals };
   const listErrors = skipList === undefined ? [] : skipListErrors(skipList, discovered);
   errors.push(...listErrors.map((error) => `${SKIPS_REL}: ${error}`));
   const allowed = skipList === undefined || listErrors.length ? new Map() : allowedSkips(skipList);

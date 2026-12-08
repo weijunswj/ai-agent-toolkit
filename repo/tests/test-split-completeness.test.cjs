@@ -3,22 +3,25 @@
 // The test-split engine's completeness model, as one table per decision. The engine
 // (repo/scripts/test-split/engine.cjs) decides from the runner pieces' claims, the leg manifest,
 // the CI job results and the leg summaries whether CI proved the whole suite passed. Each row below
-// is one combination that can happen; every row names its expected verdict.
+// is one case of a decision; every row names its expected verdict. The older runner and shard tests
+// cover the guards no row here names.
 //
 // Model (who may do what, what must always be true):
 // - Pieces claim units. A runner piece (repo/scripts/test-split/pieces/) finds its own test units.
 //   A unit belongs to exactly one piece: a unit two pieces claim stops the run, it never runs twice
-//   or under the wrong runner. A file no piece claims is not a unit (listed, never run).
+//   or under the wrong runner. A file no piece claims is not a unit: it is not run, and
+//   nothing reports it yet.
 // - The manifest gives units to legs. Per system, every named leg lists its units and exactly one
 //   rest leg takes every unit no named leg lists; a unit in two named legs, an unknown unit, no or two
 //   rest legs, or an empty rest leg makes the manifest unusable, and nothing runs from it.
 // - Legs report. Each leg job writes one summary of the commit it tested. Only the newest run attempt
 //   of a leg counts; two summaries of one attempt, a summary of another commit, one run with a moved
 //   clock, one of an unknown leg or schema each fail the proof.
-// - The gate proves. It passes only when every required job finished as success (failure, cancelled,
-//   skipped or a missing job fails it), every leg has a passing summary, and per system every unit ran
-//   in its own leg exactly once with at least one test, no failure and no cancelled test. Every
-//   skipped or todo test is listed for that system in the skip list, and every listed skip skipped.
+// - The gate proves. It passes only when the call names its required jobs (a missing or empty list
+//   fails it), every one finished as success (failure, cancelled, skipped or a missing job fails it),
+//   every leg has a passing summary, and per system every unit ran in its own leg exactly once
+//   with at least one test, no failure and no cancelled test. Every skipped or todo test is listed
+//   for that system in the skip list, and every listed skip skipped.
 // - Re-measure. A passing leg re-runs its over-budget units alone, the most over first, at most
 //   three. A re-run that fails fails the leg. A passing re-run counts only when it ran the same
 //   tests (same test, skipped and todo counts, same skipped tests by suite path and name); otherwise
@@ -128,6 +131,8 @@ const GATE_ROWS = [
   ['a leg job was cancelled', (s) => { s.needs['tests-windows'].result = 'cancelled'; }, /test job tests-windows finished as cancelled, not success/],
   ['a leg job was skipped', (s) => { s.needs['tests-linux'].result = 'skipped'; }, /test job tests-linux finished as skipped, not success/],
   ['a required job is missing from needs', (s) => { delete s.needs['tests-windows']; }, /required job tests-windows is missing from needs/],
+  ['the call names no required jobs', (s) => { s.requiredJobs = []; }, /the jobs the check requires are not named/],
+  ['the call omits the required jobs', (s) => { delete s.requiredJobs; }, /the jobs the check requires are not named/],
   ['no job results at all', (s) => { s.needs = null; }, /the test leg results \(needs\) are missing/],
   ['a leg has no summary', (s) => { s.summaries = s.summaries.filter((item) => item.shard !== 'linux-2'); }, /linux shard linux-2 has no summary/],
   ['a leg summary exited non-zero', (s) => { leg(s, 'windows-1').exit_code = 1; }, /windows shard windows-1 exited with 1/],
