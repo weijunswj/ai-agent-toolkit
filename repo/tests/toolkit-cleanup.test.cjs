@@ -299,6 +299,16 @@ test('a scratch root that is a link is refused, so nothing behind it is deleted'
   assert.equal(fs.readFileSync(path.join(victim, 'owner.txt'), 'utf8'), 'owner data');
 });
 
+test('a path under a scratch root that is a dangling link is refused for the link, not called gone', t => {
+  // The root cannot be resolved, so the walk checks the root's own entry and finds the link.
+  const w = world(t, { store: false });
+  const elsewhere = path.join(w.base, 'elsewhere'); fs.mkdirSync(elsewhere);
+  fs.rmSync(path.join(w.main, '.tmp'), { recursive: true }); fs.symlinkSync(elsewhere, path.join(w.main, '.tmp'), 'junction');
+  fs.rmSync(elsewhere, { recursive: true });
+  const planned = w.cleaner().plan({ paths: [path.join(w.main, '.tmp', 'run-x', 'scrap.txt')] });
+  assert.deepEqual(planned.items.map(item => [item.action, item.reason]), [['refuse', 'part of its path is a link; Toolkit never deletes through a link']]);
+});
+
 test('--stale keeps a folder whose deep file changed recently', t => {
   const w = world(t);
   const folder = path.join(w.main, '.tmp', 'lane'); const deep = path.join(folder, 'a', 'b');

@@ -192,7 +192,7 @@ test('a stop-parsing --% word does not hide gh pr create, edit or merge from the
   ]) {
     assert.equal(attributionRefusal(command, dir), MESSAGE, command);
     for (const [tool_name, host] of [['Bash', 'claude'], ['PowerShell', 'claude'], ['Bash', 'codex'], ['exec_command', 'codex']]) {
-      const decision = attributionDecision({ tool_name, cwd: dir, tool_input: { command } }, { notes: [], host, check: () => ({}) });
+      const decision = attributionDecision({ tool_name, cwd: dir, tool_input: { command } }, { host, check: () => ({}) });
       assert.equal(decision.hookSpecificOutput?.permissionDecisionReason, MESSAGE, `${host} ${tool_name}: ${command}`);
     }
   }
@@ -291,7 +291,9 @@ test('the Claude Code hook refuses with exit 2 and a deny decision, and passes e
   assert.equal(allowed.stdout, '');
   const powershell = spawnSync(process.execPath, [hook], { input: JSON.stringify({ tool_name: 'PowerShell', cwd: os.tmpdir(), tool_input: { command: `git commit -m "x" -m "${trailer}"` } }), encoding: 'utf8' });
   assert.equal(powershell.status, 2);
-  const unreadable = spawnSync(process.execPath, [hook], { input: 'not json', encoding: 'utf8' });
+  // Input that is not JSON passes in a plain folder; in governed work it is refused (toolkit-claude-attribution-hook.test.cjs).
+  const plain = { ...process.env }; for (const name of ['TOOLKIT_GATE_ROLE', 'TOOLKIT_NATIVE_HELPER_BINDING', 'TOOLKIT_CLAUDE_TASK_PROFILE_SHA256']) delete plain[name];
+  const unreadable = spawnSync(process.execPath, [hook], { input: 'not json', encoding: 'utf8', cwd: os.tmpdir(), env: plain });
   assert.equal(unreadable.status, 0);
 });
 
@@ -335,7 +337,7 @@ test('commands that skip commit or push checks are a written rule: the shell hoo
   for (const root of [repos.governed, repos.guarded, repos.plain]) {
     for (const command of ['git commit -n -m x', 'git commit --no-verify -m x', 'git -c core.hooksPath=/dev/null commit -m x', 'git config core.hooksPath .nothing', 'bash -c "git commit --no-verify -m x"']) {
       assert.equal(forceRefusal(command, root), '', `${path.basename(root)}: ${command}`);
-      assert.deepEqual(attributionDecision({ tool_name: 'Bash', cwd: root, tool_input: { command } }, { notes: [] }), {}, `${path.basename(root)}: ${command}`);
+      assert.deepEqual(attributionDecision({ tool_name: 'Bash', cwd: root, tool_input: { command } }), {}, `${path.basename(root)}: ${command}`);
     }
   }
 });
@@ -468,11 +470,11 @@ test('N3: a governed repository is protected by its merged state or its working-
 // The push check: what a git push or gh pr create would send. Fake credentials are built from
 // pieces at run time, so no credential-shaped text sits in the repository.
 const pushCheck = require('../scripts/toolkit-push-check.cjs');
-const { outgoingChanges, outgoingRefusal } = require('../scripts/toolkit-attribution-guard.cjs');
+const { PUSH_BUDGET_MS, outgoingChanges, outgoingRefusal } = require('../scripts/toolkit-attribution-guard.cjs');
 const join = (...parts) => parts.join('');
 const fakeToken = () => join('gh', 'p_', 'A1b2C3d4E5f6G7h8'.repeat(2), 'Q9r0');
 const numberReference = () => join('#', '123');
-const quiet = () => ({ notes: [] });
+const quiet = () => ({});
 const claudeHook = path.join(repoRoot, 'repo', 'scripts', 'toolkit-claude-attribution-hook.cjs');
 const codexHook = path.join(repoRoot, 'repo', 'scripts', 'toolkit-codex-helper-hook.cjs');
 
@@ -557,9 +559,7 @@ test('push check: credentials are refused everywhere, plain-text findings are le
   };
   for (const [name, kind] of Object.entries(expected)) {
     for (const command of ['git push', 'gh pr create --fill', 'gh pr create --base main']) {
-      const options = quiet();
-      const reason = outgoingRefusal(command, repos[name], options);
-      assert.deepEqual(options.notes, [], `${name}, ${command}: no note`);
+      const reason = outgoingRefusal(command, repos[name], quiet());
       if (!kind) { assert.equal(reason, '', `${name}, ${command}`); continue; }
       assert.match(reason, /^Toolkit checked what this (?:push|pull request) would send and found 1 item\(s\) to fix first:/, name);
       assert.match(reason, /src\/config\.js:1 \(commit [0-9a-f]{7}\): GitHub token/, name);
@@ -700,12 +700,9 @@ test('push check: the pushed branch and the pull request head are read, not the 
   assert.deepEqual(fs.readdirSync(repo).sort(), before, 'and git wrote no file for it');
 });
 
-test('push check: a broken plain-text setting changes nothing: the credential is refused and no note is added', () => {
+test('push check: a broken plain-text setting changes nothing: the credential is refused', () => {
   const { repos } = pushFixtures();
-  const options = quiet();
-  const reason = outgoingRefusal('git push', repos['broken-settings'], options);
-  assert.match(reason, /GitHub token/);
-  assert.deepEqual(options.notes, []);
+  assert.match(outgoingRefusal('git push', repos['broken-settings'], quiet()), /GitHub token/);
 });
 
 test('push check: a reviewed exception, a placeholder and a long list are handled', () => {
@@ -726,29 +723,75 @@ test('push check: a reviewed exception, a placeholder and a long list are handle
   assertNoMatchText(reason, 'long list');
 });
 
-test('push check: it fails open with one note when git is missing, slow or the check breaks', () => {
+// The way through for each cause an unchecked push or pull request can have.
+const UNCHECKED_WAYS = [/push fewer new commits at a time/, /run `git fetch origin` or name `--base`/, /fix the file it names/, /git was not found or could not run, run `setup toolkit`/];
+
+test('push check: when it cannot check (git missing, too slow, the check broken), the push is refused with the cause and the way through', () => {
   const folder = os.tmpdir();
   const missing = pushCheck.checkOutgoing({ folder }, { spawn: () => ({ error: Object.assign(new Error('x'), { code: 'ENOENT' }) }) });
-  assert.equal(missing.refusal, undefined);
-  assert.equal(missing.note, 'Toolkit could not check this push for credentials, so it was let through: git could not run (ENOENT).');
+  assert.deepEqual(missing, { unchecked: 'git could not run (ENOENT)' });
   const slow = pushCheck.checkOutgoing({ folder }, { spawn: () => ({ error: Object.assign(new Error('x'), { code: 'ETIMEDOUT' }), status: null, signal: 'SIGTERM' }) });
-  assert.match(slow.note, /longer than 30 seconds/);
-  assert.match(pushCheck.checkOutgoing({ folder }, { budgetMs: -1 }).note, /longer than 30 seconds/);
+  assert.match(slow.unchecked, /longer than 30 seconds/);
+  assert.match(pushCheck.checkOutgoing({ folder }, { budgetMs: -1 }).unchecked, /longer than 30 seconds/);
   const broken = pushCheck.checkOutgoing({ folder }, { spawn: () => { throw new TypeError('boom'); } });
-  assert.match(broken.note, /the check failed \(TypeError\)/);
+  assert.match(broken.unchecked, /the check failed \(TypeError\)/);
   // Each git call gets only the time left.
   const timeouts = [];
   pushCheck.checkOutgoing({ folder }, { budgetMs: 5000, spawn: (command, args, options) => { timeouts.push(options.timeout); return { status: 128, stdout: '', stderr: '' }; } });
   assert.equal(timeouts.length, 1);
   assert.ok(timeouts[0] > 0 && timeouts[0] <= 5000);
   assert.equal(pushCheck.BUDGET_MS, 30000);
-  const options = quiet();
-  assert.equal(outgoingRefusal('git push', folder, { ...options, check: () => { throw new Error('gone'); } }), '');
-  assert.deepEqual(options.notes, ['Toolkit could not check this push for credentials, so it was let through: the check could not load.']);
+  assert.equal(PUSH_BUDGET_MS, pushCheck.BUDGET_MS, 'the guard times the check with the check\'s own budget');
+  // The policy turns every cause into a refusal that names it and the way through.
+  for (const [check, cause] of [[() => { throw new Error('gone'); }, 'the check could not load'], [() => ({ unchecked: 'no base branch was found on origin' }), 'no base branch was found on origin']]) {
+    for (const command of ['git push', 'gh pr create --fill']) {
+      const reason = outgoingRefusal(command, folder, { check });
+      assert.ok(reason.startsWith(`Toolkit could not check this push or pull request for credentials (${cause}), so it refused it.\n`), reason);
+      for (const way of UNCHECKED_WAYS) assert.match(reason, way, command);
+      assert.doesNotMatch(reason, /let through/);
+    }
+  }
+  // A credential found in one target is the refusal, even when another target could not be checked.
+  const mixed = (target) => (target.sources[0] === 'a' ? { unchecked: 'git could not run (ENOENT)' } : { refusal: 'found a credential' });
+  assert.equal(outgoingRefusal('git push origin a; git push origin b', folder, { check: mixed }), 'found a credential');
   // The same target is checked once per command.
   let calls = 0;
-  outgoingRefusal('git push && git push', folder, { notes: [], check: () => { calls += 1; return {}; } });
+  assert.equal(outgoingRefusal('git push && git push', folder, { check: () => { calls += 1; return {}; } }), '');
   assert.equal(calls, 1);
+});
+
+test('push check: it runs in its own timed node process, so a check that hangs, cannot load or answers nothing refuses the push', () => {
+  const folder = os.tmpdir();
+  const started = [];
+  const answer = (result) => (program, args, options) => { started.push({ program, args, options }); return { status: 0, stdout: '', stderr: '', ...result }; };
+  const refusal = (result) => outgoingRefusal('git push origin feature', folder, { budgetMs: 2000, spawn: answer(result) });
+  assert.equal(refusal({ stdout: '[{}]' }), '', 'a clean answer passes');
+  assert.equal(started.length, 1);
+  const [{ program, args, options }] = started;
+  assert.equal(program, process.execPath);
+  assert.deepEqual(args, [path.join(repoRoot, 'repo', 'scripts', 'toolkit-attribution-guard.cjs'), '--push-check-child']);
+  assert.equal(options.timeout, 7000, 'its budget plus five seconds to start');
+  assert.equal(options.killSignal, 'SIGKILL');
+  assert.deepEqual(JSON.parse(options.input), { budgetMs: 2000, targets: [{ folder, remote: 'origin', sources: ['feature'] }] });
+  assert.equal(refusal({ stdout: JSON.stringify([{ refusal: 'found a credential' }]) }), 'found a credential');
+  for (const [result, cause] of [
+    [{ error: Object.assign(new Error('x'), { code: 'ETIMEDOUT' }), status: null, signal: 'SIGKILL' }, 'it did not finish within 7 seconds'],
+    [{ status: null, signal: 'SIGKILL' }, 'it did not finish within 7 seconds'],
+    [{ error: Object.assign(new Error('x'), { code: 'ENOENT' }), status: null }, 'the check could not start (ENOENT)'],
+    [{ status: 1, stderr: 'Error: Cannot find module' }, 'the check could not load'],
+    [{ stdout: 'not json' }, 'the check gave no answer Toolkit could read'],
+    [{ stdout: '[]' }, 'the check gave no answer Toolkit could read'],
+    [{ stdout: '[{"refusal":5}]' }, 'the check gave no answer Toolkit could read'],
+    [{ stdout: JSON.stringify([{ unchecked: 'git was not found' }]) }, 'git was not found'],
+  ]) {
+    const reason = refusal(result);
+    assert.ok(reason.startsWith(`Toolkit could not check this push or pull request for credentials (${cause}), so it refused it.\n`), `${cause}: ${reason}`);
+  }
+  // A real child that never finishes is stopped at its timeout.
+  const before = Date.now();
+  const hung = outgoingRefusal('git push origin feature', folder, { budgetMs: 1, spawn: (_program, _args, timed) => spawnSync(process.execPath, ['-e', 'for (;;) {}'], timed) });
+  assert.match(hung, /\(it did not finish within 5 seconds\)/);
+  assert.ok(Date.now() - before < 20000, 'stopped near its timeout');
 });
 
 test('push check: added lines follow commits, hunk sizes, quoted paths, tabs and CRLF', () => {
@@ -783,7 +826,7 @@ test('push check: the Claude Code hook (Bash and PowerShell) and the Codex helpe
   assert.equal(clean.stdout + clean.stderr, '');
 });
 
-test('push check: with no git on PATH the check still finds git and refuses; when git cannot run, the Claude Code hook lets the push run and shows a note', (t) => {
+test('push check: with no git on PATH the check still finds git and refuses; when git cannot run, the Claude Code hook refuses the push with the cause', (t) => {
   const { repos } = pushFixtures();
   // No git on PATH: node is started by its full path, and git is found in its install location.
   const key = Object.keys(process.env).find((name) => name.toUpperCase() === 'PATH') || 'PATH';
@@ -799,9 +842,12 @@ test('push check: with no git on PATH the check still finds git and refuses; whe
   fs.writeFileSync(notAProgram, 'not a program\n');
   const env = { ...noPath, TOOLKIT_GIT_PATH: notAProgram };
   // The Codex hook's own run of this case is in toolkit-codex-helper-hook.test.cjs.
-  const result = runHook(claudeHook, 'Bash', repos['settings-secret'], 'git push', env);
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(JSON.parse(result.stdout).systemMessage, /^Toolkit could not check this push for credentials, so it was let through: git could not run \(\w+\)\.$/);
+  const result = runHook(claudeHook, 'Bash', repos['settings-clean'], 'git push', env);
+  assert.equal(result.status, 2, result.stderr);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.systemMessage, undefined);
+  assert.match(output.hookSpecificOutput.permissionDecisionReason, /^Toolkit could not check this push or pull request for credentials \(git could not run \(\w+\)\), so it refused it\.\n/);
+  for (const way of UNCHECKED_WAYS) assert.match(output.hookSpecificOutput.permissionDecisionReason, way);
   assert.match(result.stderr, /git could not run \(\w+\)/);
 });
 
@@ -829,7 +875,7 @@ test('push check: a URL remote and --all', () => {
   assert.ok(!all.includes('number-reference'));
 });
 
-test('push check: a pull request falls back to origin/main, then gives a note when origin has no base', () => {
+test('push check: a pull request falls back to origin/main, then is refused when origin has no base', () => {
   const { git, commitAll, repos } = pushFixtures();
   const repo = repos.more;
   git(repo, 'checkout', '--quiet', '-b', 'pr-base', 'origin/main');
@@ -839,18 +885,16 @@ test('push check: a pull request falls back to origin/main, then gives a note wh
   assert.match(outgoingRefusal('gh pr create --fill', repo, quiet()), /src\/pr\.js:1 /, 'origin/main without origin/HEAD');
   assert.match(outgoingRefusal('gh pr create --base no-such-branch', repo, quiet()), /src\/pr\.js:1 /, 'a missing --base falls back');
   git(repo, 'update-ref', '-d', 'refs/remotes/origin/main');
-  const options = quiet();
-  assert.equal(outgoingRefusal('gh pr create --fill', repo, options), '');
-  assert.deepEqual(options.notes, ['Toolkit could not check this push for credentials, so it was let through: no base branch was found on origin.']);
+  assert.match(outgoingRefusal('gh pr create --fill', repo, quiet()), /^Toolkit could not check this push or pull request for credentials \(no base branch was found on origin\), so it refused it\.\n.*run `git fetch origin` or name `--base`/s);
 });
 
-test('push check: the Claude Code hook refuses a credential next to a broken plain-text setting, and big output has its own note', () => {
+test('push check: the Claude Code hook refuses a credential next to a broken plain-text setting, and big output has its own cause', () => {
   const { repos } = pushFixtures();
   const result = runHook(claudeHook, 'Bash', repos['broken-settings'], 'git push');
   assert.equal(result.status, 2);
   assert.match(JSON.parse(result.stdout).hookSpecificOutput.permissionDecisionReason, /GitHub token/);
   const big = pushCheck.checkOutgoing({ folder: os.tmpdir() }, { spawn: () => ({ error: Object.assign(new Error('x'), { code: 'ENOBUFS' }), status: null, signal: 'SIGTERM' }) });
-  assert.match(big.note, /git wrote more than 64 MB, more than the check reads/);
+  assert.match(big.unchecked, /git wrote more than 64 MB, more than the check reads/);
 });
 
 test('push check: git is run by absolute path, never from the pushed folder, PATH order kept', () => {
@@ -871,5 +915,5 @@ test('push check: git is run by absolute path, never from the pushed folder, PAT
   const programs = [];
   pushCheck.checkOutgoing({ folder: os.tmpdir() }, { git: () => '/fixed/git', spawn: (program) => { programs.push(program); return { status: 128, stdout: '', stderr: '' }; } });
   assert.deepEqual(programs, ['/fixed/git']);
-  assert.deepEqual(pushCheck.checkOutgoing({ folder: os.tmpdir() }, { git: () => '' }), { note: 'Toolkit could not check this push for credentials, so it was let through: git was not found.' });
+  assert.deepEqual(pushCheck.checkOutgoing({ folder: os.tmpdir() }, { git: () => '' }), { unchecked: 'git was not found' });
 });
