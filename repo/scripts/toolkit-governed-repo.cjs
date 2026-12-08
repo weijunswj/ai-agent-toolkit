@@ -25,6 +25,10 @@ const path = require('node:path');
 // to load never breaks them too (a test checks the copies match), and programme.cjs keeps its own (a
 // skill script, and a narrower rule for who writes programme state).
 const LAUNCHER_MARKERS = Object.freeze(['TOOLKIT_GATE_ROLE', 'TOOLKIT_NATIVE_HELPER_BINDING', 'TOOLKIT_CLAUDE_TASK_PROFILE_SHA256']);
+// The variable Toolkit's Claude Code session start exports to the session's shell (its own session
+// id): the shared name. The governance gate keeps its own copy for the same reason as above (a test
+// checks it matches).
+const HOST_SESSION_VARIABLE = 'TOOLKIT_HOST_SESSION';
 const GATE_ROLES = Object.freeze(['G0', 'G1', 'G2']);
 
 class GovernedRepoPredicate {
@@ -75,4 +79,4 @@ class GovernedRepoPredicate {
 
 function governedRepo(cwd, environment = process.env, options = {}) { return new GovernedRepoPredicate(environment, options).evaluate(cwd); }
 
-module.exports = Object.freeze({ GovernedRepoPredicate, governedRepo, LAUNCHER_MARKERS });
+module.exports = Object.freeze({ GovernedRepoPredicate, governedRepo, HOST_SESSION_VARIABLE, LAUNCHER_MARKERS });

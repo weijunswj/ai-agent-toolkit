@@ -195,17 +195,19 @@ function landCommand(root) {
   return `node "${String(script).replace(/\\/g, '/')}" --repo "${String(root).replace(/\\/g, '/')}" --land-refresh`;
 }
 
-// The merge scope (toolkit-auto-merge-eligible.cjs eligibilityOf, which loads only Node's own modules)
-// with the copy proof, for the merge hold's standing route: a Toolkit refresh whose every changed file
-// is Toolkit main's own render at the commit it names is in scope though it changes CI workflows. Only
+// The merge scope (toolkit-auto-merge-eligible.cjs eligibilityOf, with the hook load graph in the
+// Toolkit repository) with the copy proof, for the merge hold's standing route: a Toolkit refresh
+// whose every changed file is Toolkit main's own render at the commit it names is in scope though it
+// changes CI workflows. Only
 // `a CI workflow` reasons on files the proof covers are lifted; any other reason keeps the typed merge.
 // The proof is tried only when the head commit's message has a `Toolkit commit:` line, as every refresh
 // commit does, so other pull requests read exactly as before. Returns the scope, with
 // `proved_refresh: { toolkit_commit, files }` when lifted or `proof: <why not>` when the proof was tried
 // and failed; null when git cannot read the scope. `registryOptions` pass to the governance read;
-// `deadline` bounds the proof (RefreshProof prove).
+// `deadline` bounds the hook graph walk (past it the scope waits for the owner) and the proof
+// (RefreshProof prove).
 function scopeWithProof(cwd, base, head, { prove = null, registryOptions = {}, deadline = Infinity, receipts = undefined } = {}) {
-  const scope = require('./toolkit-auto-merge-eligible.cjs').eligibilityOf(cwd, base, head);
+  const scope = require('./toolkit-auto-merge-eligible.cjs').eligibilityOf(cwd, base, head, { deadline });
   if (!scope || scope.eligible || !scope.reasons.every(entry => entry.why === 'a CI workflow')) return scope;
   if (!/^Toolkit commit: /m.test(git(cwd, ['log', '-1', '--format=%B', head]).stdout)) return scope;
   let proof;
