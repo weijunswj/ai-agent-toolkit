@@ -1082,8 +1082,45 @@ test('PowerShell quote marks quote an approval line, and a launch written with t
   }
 });
 
+// PR 1818 G2 L5: the launch rule read the command as written, so a merge word the shell joins from
+// quoted pieces or escapes, or one that is only part of a tool name, started a session. Red before:
+// every launch below started.
+test('a launch whose merge word the shell joins, or whose only merge word is a merge tool name, is refused', t => {
+  const ctx = context(t);
+  const shell = (tool, command) => decide(ctx, { cwd: ctx.repo, tool_name: tool, tool_input: { command } });
+  const [lsq, rsq, low, rev] = Object.values(hostile.POWERSHELL_QUOTES);
+  const joined = [
+    // Quoted pieces and escapes the shell joins into "merge 618".
+    ['Bash', 'claude -p "mer"ge" 618"'], ['Bash', "claude -p 'mer''ge 618'"], ['Bash', 'codex exec m\\erge 618'], ['Bash', 'codex exec "me"\'rge\' 618'],
+    ['PowerShell', 'claude -p "mer`ge 618"'], ['PowerShell', 'codex exec mer`ge 618'], ['PowerShell', `claude -p ${lsq}mer${rsq}ge${low} 618${rev}`],
+    // A cmd caret escape, as a shim run through cmd reads it.
+    ['Bash', 'codex exec m^erge 618'],
+    // A merge tool name is the only merge word, in each spelling the hold reads as a connector merge.
+    ['Bash', 'claude -p "check PR 618" --allowedTools mcp__github__merge_pull_request'], ['Bash', 'codex exec "use mcp__github__mergePullRequest on 618"'],
+    ['PowerShell', "claude -p 'call mcp__github__merge-pull-request for 618'"], ['Bash', 'claude -p "check 618" --allowedTools mcp__plugin_github_github__merge_pull_request'],
+    // Glue before or after upkeep wording: the shell hands the session merge wording, here an approval
+    // ("legit merge 618"), so upkeep is set aside only after joining.
+    ['Bash', 'claude -p "le"\'git merge 618\''], ['Bash', 'codex exec x"git merge 618"'], ['PowerShell', 'codex exec "le`git merge 618"'],
+    ['Bash', 'claude -p "merge base"line" 618"'], ['Bash', 'claude -p "the merge base"d" 618"'], ['Bash', 'claude -p "merge commit"tee" approves 618"'],
+    ['Bash', 'codex exec "merge conflict"ing" 618"'], ['Bash', 'claude -p "merge-base"ball" 618"'],
+    // The cost: a glued apostrophe or backtick after upkeep wording is read the same way, so these
+    // are refused too, though from the first the session gets no merge wording.
+    ['Bash', 'claude -p "print the merge-base\'s output"'], ['PowerShell', 'codex exec "the `merge-base`s differ"'],
+  ];
+  for (const [tool, command] of joined) assert.match(shell(tool, command)?.deny || '', /must not approve a merge/, `${tool}: ${command}`);
+  // Controls: launches with no merge word once joined, separate arguments the shell keeps apart, a
+  // non-merge tool name and branch upkeep, joined or not, still start.
+  const plain = [
+    ['Bash', 'claude -p "run the tests"'], ['Bash', "codex exec 'fix the lint in README.md'"], ['Bash', 'claude -p "mer" "ge 618"'],
+    ['Bash', 'claude -p "check mcp__github__get_pull_request for 618"'], ['Bash', 'claude -p "the change emerged from review"'],
+    ['Bash', 'claude -p "git mer"ge" origin/main into the branch"'], ['PowerShell', 'codex exec "fix the li`nt in 618"'],
+  ];
+  for (const [tool, command] of plain) assert.equal(shell(tool, command), null, `${tool}: ${command}`);
+});
+
 // The closure table for the launch rule: a launch the hold lets through must never carry text
-// the approval reader counts. Both read merge wording through one definition (mergeWording).
+// the approval reader counts. Both read merge wording through one definition (mergeWording); the
+// launch rule reads more on top of it (launchMergeWording), so it refuses every text with it.
 test('upkeep wording by pull request target: no launch that passes is read as an approval', (t) => {
   const ctx = context(t);
   const sha = '0123456789abcdef0123456789abcdef01234567';
@@ -1154,7 +1191,9 @@ test('one definition: every text the launch rule passes reads as no approval, li
     const launched = decide(ctx, bash(ctx.repo, `codex exec '${prompt}'`)) === null;
     if (launched) { passed += 1; assert.deepEqual(hold.approvalsIn(prompt), [], `launch passes but reads as an approval: ${JSON.stringify(prompt)}`); }
     else refused += 1;
-    assert.equal(hold.mergeWording(prompt), !launched, JSON.stringify(prompt));
+    // One way only: merge wording always refuses the launch. The launch rule also refuses some text
+    // without it (a merge word the shell joins), which is checked above to approve nothing.
+    if (hold.mergeWording(prompt)) assert.equal(launched, false, JSON.stringify(prompt));
   }
   assert.ok(passed > 300 && refused > 300, `${passed} passed, ${refused} refused`);
   // The upkeep test reads each line as typed, before the length limit, so a cut never turns

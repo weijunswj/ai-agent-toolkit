@@ -1193,17 +1193,17 @@ class ToolkitGovernanceCli {
     const readers = Boolean(this.#rulesetReader && this.#protectionReader && this.#securityReader);
     if (!readers && (this.#registryOptions.testOnly === true || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1')) return { rows: null, unread: 'this run does not read GitHub' };
     if (!merged || !read?.fresh || !state.root) return { rows: null, unread: 'GitHub could not be read just now' };
-    const rulesetReader = this.#rulesetReader ? { reader: this.#rulesetReader } : {};
     let reads;
     try {
-      reads = conformance.settingsReads(state, { ...this.#registryOptions, rulesetReader: this.#rulesetReader || undefined, protectionReader: readProtection, securityReader: this.#securityReader || undefined });
-      reads.keepState = merged.state ? require('./toolkit-governance-ruleset.cjs').keepStateRuleset(state.root, rulesetReader) : null;
-      reads.branchRead = reads.protectionResult?.reason === 'binding-has-no-required-checks' && state.repository ? readProtection(state.repository) : null;
+      reads = conformance.summaryReads(state, { ...this.#registryOptions, rulesetReader: this.#rulesetReader || undefined, protectionReader: readProtection, securityReader: this.#securityReader || undefined }, { keepsState: Boolean(merged.state) });
     } catch { return { rows: null, unread: 'the read failed' }; }
+    const rows = summary.settingsRows(reads);
+    // Saved with whether this summary asks its settings question, so the session-start note promises
+    // the owner's yes only where it is asked.
     if (!reads.findings.some(item => item.severity === 'unverified')) {
-      try { require('./toolkit-governance-parts.cjs').record(this.#registryOptions, state.repository_id, { settings: reads.findings }); } catch { /* not saved: the background check catches up */ }
+      try { require('./toolkit-governance-parts.cjs').record(this.#registryOptions, state.repository_id, { settings: reads.findings, settingsFix: Boolean(rows.fix) }); } catch { /* not saved: the background check catches up */ }
     }
-    return { rows: summary.settingsRows(reads), unread: null };
+    return { rows, unread: null };
   }
 
   // Whether the merged programme file is behind this Toolkit (toolkit-governance-summary.cjs

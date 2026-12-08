@@ -175,6 +175,21 @@ function settingsReads(state, options = {}, toolkitRoot = ROOT) {
   return { rulesetResult, protectionResult, securityResult, findings };
 }
 
+// The same reads with what the governance summary's settings rows also need
+// (toolkit-governance-summary.cjs settingsRows): the ruleset that keeps the programme state branch,
+// where the merged programme file keeps one (`keepsState`), and the default branch's own protection
+// read where the binding names no required check. The summary and the background read
+// (toolkit-governance-parts.cjs) both read them here, so the drift they save says whether the summary
+// asks its settings question. The failure this prevents (G2 round 1, g2-1546-s4 M1): the session-start
+// note promised the owner a yes that the summary then refused, since it asked nothing.
+function summaryReads(state, options = {}, { keepsState = false } = {}) {
+  const reads = settingsReads(state, options);
+  const online = options.offline !== true;
+  reads.keepState = keepsState && online ? ruleset.keepStateRuleset(state.root, options.rulesetReader ? { reader: options.rulesetReader } : {}) : null;
+  reads.branchRead = online && reads.protectionResult?.reason === 'binding-has-no-required-checks' && state.repository ? (options.protectionReader || protection.ghProtectionReader)(state.repository) : null;
+  return reads;
+}
+
 // The governance GitHub App: set up while governance is on, nothing left behind once it is off. Read
 // only (names of the repository's variables and secrets); a missing App never counts as drift.
 function appFindings(state, options) {
@@ -281,7 +296,7 @@ function securityFindings(result) {
     if (!check || check.status === 'ok' || check.status === 'not-applicable') continue;
     if (check.status === 'drift') {
       const fix = id === 'S3' && result.files && !result.files.dependabot ? ' Add the missing entries to the existing file through a pull request.'
-        : id === 'S7' ? ' `toolkit governance security` fixes the settings and the workflow; a binding change goes through a pull request.'
+        : id === 'S7' ? ' Refresh governance shows who it waits on and asks one question for what Toolkit can fix now; a binding change goes through a pull request.'
             : ' On by default under governance: `toolkit governance security` turns on what the GitHub plan allows.';
       out.push(finding(code, 'drift', `${rule}: ${check.details.join('; ')}.${fix}`));
     } else if (check.status === 'not-on-plan') {
@@ -462,4 +477,4 @@ function report(exitCode, state, findings, toolkitRoot, rulesetResult = null, pr
   });
 }
 
-module.exports = Object.freeze({ checkConformance, cloudWorkflowFindings, cloudSweepReachFindings, cloudSweepSkipReason, enforcementStatus, expectedGovernedBlock, settingsReads, unverifiedExit, report, QUESTION_HOOK });
+module.exports = Object.freeze({ checkConformance, cloudWorkflowFindings, cloudSweepReachFindings, cloudSweepSkipReason, enforcementStatus, expectedGovernedBlock, settingsReads, summaryReads, unverifiedExit, report, QUESTION_HOOK });
