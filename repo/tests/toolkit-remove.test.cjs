@@ -2,22 +2,20 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
-const tasks = require('../scripts/toolkit-tasks.cjs');
-const windows = require('../scripts/toolkit-windows-tasks.cjs');
 const removal = require('../scripts/toolkit-remove.cjs');
-const s = require('./support/legacy-task-world.cjs');
+const { plantOldTaskRecord } = require('./support/old-task-record.cjs');
 const { parseFrontMatter } = require('../scripts/validate-toolkit.cjs');
 
-// One repository's old footer cleaner, as an earlier release's task apply left it on the fake scheduler.
-function enrol(t, world, name) {
-  const root = s.checkout(t);
-  const entry = s.enrolLegacy({ home: world.home, scheduler: world.scheduler, root, name });
-  return { root, entry, live: () => world.scheduler.folders.get(entry.folder)?.find(task => task.name === entry.name) };
+function tempHome(t) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-remove-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  return home;
 }
 
 function world(t) {
-  return { home: s.tempHome(t), scheduler: s.fakeScheduler() };
+  return { home: tempHome(t) };
 }
 
 function fakeRules(states = { 'claude-code': 'current', codex: 'absent' }) {
@@ -35,8 +33,7 @@ function fakeRules(states = { 'claude-code': 'current', codex: 'absent' }) {
   return { factory, calls };
 }
 
-const owner = (w, options = {}) => new removal.ToolkitRemoval({ home: w.home, scheduler: w.scheduler, rules: options.rules === undefined ? null : options.rules, include: options.include || [] });
-const adopt = (w, folder, name, id) => s.adoptLegacy({ home: w.home, scheduler: w.scheduler, folder, name, id });
+const owner = (options = {}) => new removal.ToolkitRemoval({ rules: options.rules === undefined ? null : options.rules });
 const treeOf = folder => {
   const out = {};
   const walk = dir => { for (const entry of fs.readdirSync(dir, { withFileTypes: true })) { const file = path.join(dir, entry.name); if (entry.isDirectory()) walk(file); else out[path.relative(folder, file)] = fs.readFileSync(file, 'hex'); } };
@@ -44,221 +41,80 @@ const treeOf = folder => {
   return out;
 };
 
-test('tasks in three folders: the two Toolkit tasks and their empty folders go, the adopted task stays', t => {
-  const w = world(t), one = enrol(t, w, 'widget'), two = enrol(t, w, 'gadget');
-  assert.notEqual(one.entry.folder, two.entry.folder);
-  adopt(w, 'MINE', 'Nightly backup', 'nightly-backup');
-  const before = w.scheduler.calls.length;
-  const plan = owner(w).plan();
-  assert.deepEqual(plan.tasks.map(item => [item.folder, item.kind, item.action]).sort(), [[two.entry.folder, 'toolkit', 'remove'], ['MINE', 'adopted', 'keep'], [one.entry.folder, 'toolkit', 'remove']].sort());
-  assert.deepEqual(plan.folders.map(item => item.expected), ['removed', 'removed']);
-  const text = removal.describePlan(plan).join('\n');
-  assert.match(text, /\*\*Removed\*\*\n- \*\*Old scheduled tasks:\*\* \\[^\n]+ and \\[^\n]+, from an earlier Toolkit; their task files and empty Task Scheduler folders go too/);
-  assert.match(text, /\*\*Kept\*\*\n- \*\*Scheduled task:\*\* \\MINE\\Nightly backup: yours \(only listed by Toolkit\); delete it in Task Scheduler yourself if you want it gone/);
-  // The plan code is for the agent only, below the owner's screen.
-  const [screen, agent] = text.split(removal.AGENT_LINE);
-  assert.doesNotMatch(screen, /[a-f0-9]{64}/);
-  assert.match(agent, new RegExp(`apply --app all --confirm ${plan.code}\\.`));
-  assert.ok(w.scheduler.calls.slice(before).every(call => ['list', 'marked-folders'].includes(call[0])), `plan is read-only: ${JSON.stringify(w.scheduler.calls.slice(before))}`);
-
-  const result = owner(w).apply(plan.code);
-  assert.equal(result.ok, true, JSON.stringify(result));
-  assert.deepEqual(result.tasks.map(item => item.result), ['removed', 'removed']);
-  assert.equal(w.scheduler.folders.has(one.entry.folder), false);
-  assert.equal(w.scheduler.folders.has(two.entry.folder), false);
-  assert.equal(w.scheduler.folders.get('MINE').length, 1);
-  assert.deepEqual(tasks.readRegistry(w.home).tasks.map(entry => entry.id), ['nightly-backup']);
-  assert.equal(fs.existsSync(windows.runnersDir(w.home)), false, 'the shared runner goes with the last Toolkit task');
+// Owner decisions of 16 Nov and 8 Dec 2026: `remove toolkit` no longer looks for or removes old Toolkit
+// scheduled tasks, so on Windows, with an old task record still on disk (readable or not), it makes no
+// Task Scheduler call and its plan and result carry no task fields. Old tasks are deleted by hand.
+test('remove toolkit makes no Task Scheduler call and plans no task, even on Windows with an old task record', t => {
+  for (const record of ['readable', 'unreadable']) {
+    const home = tempHome(t);
+    const file = plantOldTaskRecord(home);
+    if (record === 'unreadable') fs.writeFileSync(file, '{broken');
+    const bytes = fs.readFileSync(file);
+    const calls = [];
+    // Any use of a scheduler, even reading one of its methods, is recorded and fails.
+    const scheduler = new Proxy({}, { get: (target, name) => { calls.push(String(name)); throw new Error('Task Scheduler must not be called'); } });
+    const run = argv => { const out = [], err = []; const code = removal.main(argv, { home, platform: 'win32', scheduler, rules: fakeRules().factory, parts: [], plugins: () => ({}), governed: () => [], environment: {}, log: line => out.push(line), error: line => err.push(line) }); return { code, out: out.join('\n'), err: err.join('\n') }; };
+    const shown = run(['plan', '--app', 'all', '--json']);
+    assert.equal(shown.code, 0, `${record}: ${shown.err}`);
+    const plan = JSON.parse(shown.out);
+    for (const key of ['tasks', 'stale_records', 'folders', 'state', 'scheduler', 'include']) assert.equal(Object.hasOwn(plan, key), false, `${record}: plan.${key}`);
+    const text = removal.describePlan(plan).join('\n');
+    assert.doesNotMatch(text, /[Ss]cheduled task|Task Scheduler|task record/, record);
+    // The plan code is for the agent only, below the owner's screen.
+    const [screen, agent] = text.split(removal.AGENT_LINE);
+    assert.doesNotMatch(screen, /[a-f0-9]{64}/);
+    assert.match(agent, new RegExp(`apply --app all --confirm ${plan.code}\\.`));
+    const done = run(['apply', '--app', 'all', '--confirm', plan.code, '--json']);
+    assert.equal(done.code, 0, `${record}: ${done.err}`);
+    const result = JSON.parse(done.out);
+    for (const key of ['tasks', 'kept', 'folders', 'steps']) assert.equal(Object.hasOwn(result, key), false, `${record}: result.${key}`);
+    assert.doesNotMatch(removal.describeResult(result).join('\n'), /[Ss]cheduled task|Task Scheduler|task record/, record);
+    assert.deepEqual(calls, [], record);
+    assert.deepEqual(fs.readFileSync(file), bytes, `${record}: the old record is not read or changed here`);
+  }
 });
 
 test('a second run finds nothing and changes nothing', t => {
-  const w = world(t); enrol(t, w, 'widget');
   const rules = fakeRules();
-  assert.equal(owner(w, { rules: rules.factory }).apply(owner(w, { rules: rules.factory }).plan().code).ok, true);
-  const before = treeOf(w.home), calls = w.scheduler.calls.length;
-  const again = owner(w, { rules: rules.factory }).plan();
+  assert.equal(owner({ rules: rules.factory }).apply(owner({ rules: rules.factory }).plan().code).ok, true);
+  const again = owner({ rules: rules.factory }).plan();
   assert.equal(again.nothing, true);
   assert.match(removal.describePlan(again).join('\n'), /Nothing of Toolkit's is left to remove\./);
   rules.calls.length = 0;
-  const result = owner(w, { rules: rules.factory }).apply(again.code);
+  const result = owner({ rules: rules.factory }).apply(again.code);
   assert.equal(result.ok, true);
-  assert.deepEqual([result.tasks, result.steps, result.rules, result.folders], [[], [], [], []]);
-  assert.deepEqual(treeOf(w.home), before);
+  assert.deepEqual(result.rules, []);
   assert.deepEqual(rules.calls, ['check'], 'rules are read, never rewritten, when no block is left');
-  assert.ok(!w.scheduler.calls.slice(calls).some(call => call[0] !== 'list'));
 });
 
 test('apply refuses a code from an older list, a missing code and a wrong code, and removes nothing', t => {
-  const w = world(t), one = enrol(t, w, 'widget');
-  const old = owner(w).plan().code;
-  enrol(t, w, 'gadget');
-  for (const code of [old, undefined, '', 'f'.repeat(64), null, 7]) assert.throws(() => owner(w).apply(code), /nothing was removed/);
-  assert.ok(one.live());
-  assert.equal(tasks.readRegistry(w.home).tasks.length, 2);
-  assert.ok(!w.scheduler.calls.some(call => call[0] === 'unregister'));
-});
-
-// The removal matrix: one row per kind of task, with what the plan calls it and what apply does.
-const MATRIX = [
-  { row: "Toolkit's own, unchanged", kind: 'toolkit', action: 'remove', gone: true },
-  { row: 'changed by hand', arrange: (w, e) => { e.live().arguments += ' --my-flag'; }, kind: 'changed', action: 'keep', gone: false },
-  { row: 'changed by hand and named with --include', arrange: (w, e) => { e.live().state = 'Disabled'; }, include: true, kind: 'changed', action: 'remove', gone: true },
-  { row: 'marker with its record lost', arrange: w => tasks.writeRegistry(w.home, []), kind: 'unrecorded', action: 'remove', gone: true },
-  { row: 'disabled by the launcher, still the exact snapshot', arrange: (w, e) => disable(w, e), kind: 'disabled', action: 'remove', gone: true },
-  { row: 'disabled by the launcher, then changed', arrange: (w, e) => { disable(w, e); e.live().definition_xml = '<edited/>'; }, kind: 'changed', action: 'keep', gone: false },
-  { row: 'marker removed by hand', arrange: (w, e) => { e.live().description = 'mine now'; }, kind: 'changed', action: 'keep', gone: false },
-];
-function disable(w, e) {
-  const live = e.live();
-  live.state = 'Disabled'; live.description = windows.DISABLED_DESCRIPTION; live.definition_xml = '<disabled-fixture/>';
-  tasks.updateRegistry(w.home, list => list.map(entry => entry.id === e.entry.id ? { ...entry, toolkit_missing: true, enrolled: { ...entry.enrolled, description: windows.DISABLED_DESCRIPTION, enabled: false, definition_xml: live.definition_xml } } : entry));
-}
-for (const row of MATRIX) test(`removal matrix: ${row.row}`, t => {
-  const w = world(t), e = enrol(t, w, 'widget');
-  if (row.arrange) row.arrange(w, e);
-  const include = row.include ? [e.entry.id] : [];
-  const plan = owner(w, { include }).plan();
-  const item = plan.tasks.find(task => task.name === e.entry.name);
-  assert.equal(item?.kind || null, row.kind);
-  if (row.kind) assert.equal(item.action, row.action);
-  const result = owner(w, { include }).apply(plan.code);
-  assert.equal(result.ok, true, JSON.stringify(result));
-  assert.equal(Boolean(e.live()), !row.gone);
-  if (!row.gone && row.kind === 'changed') {
-    assert.ok(tasks.readRegistry(w.home).tasks.some(entry => entry.id === e.entry.id), 'a kept task keeps its record');
-    assert.equal(fs.existsSync(windows.runnersDir(w.home)), true, 'a kept task keeps its runner');
-  }
-});
-
-// A changed task with no marker may no longer be Toolkit's at all, so --include cannot name it and the
-// plan does not offer it; a changed task that still carries the marker can still be named.
-for (const row of MATRIX.filter(item => item.kind === 'changed' && !item.include)) test(`removal matrix: ${row.row}, named with --include`, t => {
-  const w = world(t), e = enrol(t, w, 'widget');
-  row.arrange(w, e);
-  const text = removal.describePlan(owner(w).plan()).join('\n');
-  const marked = row.row === 'changed by hand';
-  assert.equal(text.includes(`say to remove ${e.entry.id} too if you want it gone`), marked);
-  if (marked) {
-    assert.equal(owner(w, { include: [e.entry.id] }).plan().tasks.find(task => task.id === e.entry.id).action, 'remove');
-    assert.match(removal.describePlan(owner(w, { include: [e.entry.id] }).plan()).join('\n'), new RegExp(`apply --app all --include ${e.entry.id} --confirm`));
-  } else {
-    assert.match(text, /delete it in Task Scheduler yourself/);
-    assert.throws(() => owner(w, { include: [e.entry.id] }).plan(), /no longer carries Toolkit's marker .* Delete it in Task Scheduler/);
-    assert.ok(e.live(), 'the task is untouched');
-  }
-});
-
-test('a record with no task behind it is cleared, and a task that is not Toolkit\'s is never listed or touched', t => {
-  const w = world(t), e = enrol(t, w, 'widget');
-  const folder = e.entry.folder;
-  w.scheduler.folders.set(folder, [{ name: 'Someone else', description: 'not Toolkit', state: 'Ready', execute: 'x', arguments: '', working_directory: '', actions: [], triggers: [] }]);
-  const plan = owner(w).plan();
-  assert.deepEqual(plan.tasks, []);
-  assert.deepEqual(plan.stale_records, [e.entry.id]);
-  const result = owner(w).apply(plan.code);
-  assert.equal(result.ok, true);
-  assert.deepEqual(tasks.readRegistry(w.home).tasks, []);
-  assert.deepEqual(w.scheduler.folders.get(folder).map(task => task.name), ['Someone else']);
-});
-
-// A task carrying a recorded task's marker in another folder was copied or moved by hand: kept.
-test('a marked copy of a recorded task in another folder is kept unless named', t => {
-  const w = world(t), e = enrol(t, w, 'widget');
-  const copy = { ...e.live(), name: 'My copy' };
-  w.scheduler.folders.set('MINE', [copy]);
-  const plan = owner(w).plan();
-  const item = plan.tasks.find(task => task.folder === 'MINE');
-  assert.equal(item.kind, 'changed');
-  assert.equal(item.action, 'keep');
-  owner(w).apply(plan.code);
-  assert.deepEqual(w.scheduler.folders.get('MINE').map(task => task.name), ['My copy']);
-});
-
-test('a folder that still holds another task is kept', t => {
-  const w = world(t), e = enrol(t, w, 'widget');
-  w.scheduler.folders.get(e.entry.folder).push({ name: 'Someone else', description: 'not Toolkit', state: 'Ready', execute: 'x', arguments: '', working_directory: '', actions: [], triggers: [] });
-  const plan = owner(w).plan();
-  assert.deepEqual(plan.folders, [{ folder: e.entry.folder, expected: 'kept' }]);
-  assert.deepEqual(owner(w).apply(plan.code).folders, [{ folder: e.entry.folder, result: 'kept' }]);
-  assert.deepEqual(w.scheduler.folders.get(e.entry.folder).map(task => task.name), ['Someone else']);
-});
-
-test('the adopted task can never be named for removal, and an unknown id is refused', t => {
-  const w = world(t); enrol(t, w, 'widget'); adopt(w, 'MINE', 'Nightly backup', 'nightly-backup');
-  assert.throws(() => owner(w, { include: ['nightly-backup'] }).plan(), /Toolkit never removes it/);
-  assert.throws(() => owner(w, { include: ['no-such-task'] }).plan(), /not a task in the plan/);
-  assert.throws(() => owner(w, { include: ['../x'] }), /is not one/);
-});
-
-test('a task that changes between the plan read and its removal is left alone and reported', t => {
-  const w = world(t), e = enrol(t, w, 'widget');
-  const plan = owner(w).plan();
-  const list = w.scheduler.list.bind(w.scheduler);
-  let reads = 0;
-  // The first list call belongs to apply's own fresh plan; the task changes just after it.
-  w.scheduler.list = folder => { const rows = list(folder); if (++reads === 1) e.live().arguments += ' --late-edit'; return rows; };
-  const result = owner(w).apply(plan.code);
-  assert.equal(result.ok, false);
-  assert.match(result.tasks[0].reason, /changed after the plan was read/);
-  assert.ok(e.live());
-  assert.ok(tasks.readRegistry(w.home).tasks.some(entry => entry.id === e.entry.id));
-  assert.equal(fs.existsSync(windows.runnersDir(w.home)), true);
+  const states = { 'claude-code': 'current', codex: 'absent' };
+  const rules = fakeRules(states);
+  const old = owner({ rules: rules.factory }).plan().code;
+  states.codex = 'current';
+  for (const code of [old, undefined, '', 'f'.repeat(64), null, 7]) assert.throws(() => owner({ rules: rules.factory }).apply(code), /nothing was removed/);
+  assert.equal(rules.calls.includes('remove'), false);
+  assert.deepEqual(states, { 'claude-code': 'current', codex: 'current' });
 });
 
 test('global rules: a present block is removed through the rules owner, a broken file is reported and left', t => {
-  const w = world(t); enrol(t, w, 'widget');
   const rules = fakeRules({ 'claude-code': 'current', codex: 'broken' });
-  const plan = owner(w, { rules: rules.factory }).plan();
+  const plan = owner({ rules: rules.factory }).plan();
   assert.deepEqual(plan.rules.map(file => file.action), ['remove', 'held']);
   const text = removal.describePlan(plan).join('\n');
   assert.match(text, /- \*\*Global rules:\*\* the Toolkit block in ~\/claude-code\/rules\.md \(the rest of the file stays\)/);
   assert.match(text, /\*\*Kept\*\*\n- \*\*Global rules:\*\* ~\/codex\/rules\.md: left alone, the Toolkit markers are broken; fix or remove the Toolkit lines by hand/);
-  const result = owner(w, { rules: rules.factory }).apply(plan.code);
+  const result = owner({ rules: rules.factory }).apply(plan.code);
   assert.deepEqual(result.rules.map(file => file.result), ['removed', 'held']);
   assert.deepEqual(result.held_rules.map(file => file.harness), ['codex']);
 });
 
-test('nothing outside Toolkit\'s own task files changes: a repository, other user-state and settings stay byte for byte', t => {
-  const w = world(t), e = enrol(t, w, 'widget');
-  const outside = { repo: e.root, settings: path.join(w.home, '.claude'), state: path.join(tasks.userStateDir(w.home), 'env') };
-  fs.mkdirSync(outside.settings, { recursive: true }); fs.writeFileSync(path.join(outside.settings, 'settings.json'), '{"permissions":{}}\n');
-  fs.mkdirSync(outside.state, { recursive: true }); fs.writeFileSync(path.join(outside.state, 'index.json'), '{"names":["EXAMPLE_KEY"]}\n');
-  fs.writeFileSync(path.join(e.root, 'AGENTS.md'), '# rules\n');
-  const runFolder = path.join(tasks.userStateDir(w.home), 'tasks', e.entry.id);
-  fs.mkdirSync(runFolder, { recursive: true });
-  fs.writeFileSync(path.join(runFolder, 'last-run.json'), '{"status":"ok"}\n');
-  const before = Object.fromEntries(Object.entries(outside).map(([name, folder]) => [name, treeOf(folder)]));
-  const plan = owner(w).plan();
-  assert.ok(plan.state.includes(`~/.ai-agent-toolkit/user-state/tasks/${e.entry.id}`));
-  assert.equal(owner(w).apply(plan.code).ok, true);
-  for (const [name, folder] of Object.entries(outside)) assert.deepEqual(treeOf(folder), before[name], name);
-  assert.equal(fs.existsSync(path.join(tasks.userStateDir(w.home), 'tasks', e.entry.id)), false);
-});
-
-test('an unreadable task record plans nothing and removes nothing', t => {
-  const w = world(t), e = enrol(t, w, 'widget');
-  fs.writeFileSync(tasks.registryPath(w.home), '{broken');
-  assert.throws(() => owner(w).plan(), /could not be read .* nothing is planned/);
-  assert.throws(() => owner(w).apply('a'.repeat(64)), /nothing is planned/);
-  assert.ok(e.live());
-});
-
-// Only true lines: a system with no Task Scheduler never had Toolkit's Windows tasks, so the plan says
-// nothing about them.
-test('without a Task Scheduler the plan has no task line and leaves task records alone', t => {
-  const w = world(t), e = enrol(t, w, 'widget');
-  const plan = new removal.ToolkitRemoval({ home: w.home, scheduler: null, rules: null }).plan();
-  assert.equal(plan.scheduler, 'not available on this system');
-  assert.deepEqual([plan.tasks, plan.stale_records, plan.state], [[], [], []]);
-  assert.doesNotMatch(removal.describePlan(plan).join('\n'), /[Ss]cheduled task|Task Scheduler/);
-  assert.ok(tasks.readRegistry(w.home).tasks.some(entry => entry.id === e.entry.id));
-});
-
 test('command line: plan prints the list and the code, apply needs the code, bad arguments print usage', t => {
-  const w = world(t); enrol(t, w, 'widget');
+  const w = world(t);
+  const rules = scopedRules();
   // The default parts would read this computer's own temp folder and Claude app folder, so the command
   // line runs over none of them here; the parts have their own tests.
-  const run = argv => { const out = [], err = []; const code = removal.main(argv, { home: w.home, scheduler: w.scheduler, rules: null, parts: [], plugins: () => ({}), platform: 'win32', environment: { HOME: w.home, USERPROFILE: w.home }, log: line => out.push(line), error: line => err.push(line) }); return { code, out: out.join('\n'), err: err.join('\n') }; };
+  const run = argv => { const out = [], err = []; const code = removal.main(argv, { home: w.home, rules: rules.factory, parts: [], plugins: () => ({}), environment: { HOME: w.home, USERPROFILE: w.home }, log: line => out.push(line), error: line => err.push(line) }); return { code, out: out.join('\n'), err: err.join('\n') }; };
   // The agent asks the owner first whether to remove from this app only or every app; without the answer nothing runs.
   const unasked = run(['plan']);
   assert.equal(unasked.code, 1);
@@ -267,7 +123,7 @@ test('command line: plan prints the list and the code, apply needs the code, bad
   // No other app has the plugin here, so a one-app plan says the shared parts go too.
   const codexOnly = run(['plan', '--app', 'codex']).out;
   assert.match(codexOnly, /\*\*From:\*\* Codex only; no other app has the Toolkit plugin, so the shared parts below go too\./);
-  assert.match(codexOnly, /- \*\*Old scheduled tasks:\*\* [^\n]+, from an earlier Toolkit/);
+  assert.match(codexOnly, /- \*\*Global rules:\*\* the Toolkit block in ~\/codex\/rules\.md and ~\/antigravity\/rules\.md/);
   assert.doesNotMatch(codexOnly, /Shared parts|--app all/);
   const plan = run(['plan', '--app', 'all']);
   assert.equal(plan.code, 0);
@@ -277,22 +133,14 @@ test('command line: plan prints the list and the code, apply needs the code, bad
   assert.equal(run(['apply', '--app', 'all', '--full', '--confirm', code]).code, 1, '--full is a plan option only');
   assert.equal(JSON.parse(run(['plan', '--app', 'all', '--json']).out).code, code);
   assert.notEqual(JSON.parse(run(['plan', '--app', 'codex', '--json']).out).code, code, 'the app is in the plan code');
-  assert.deepEqual([run(['apply', '--app', 'all']).code, run(['apply', '--app', 'all', '--confirm', 'nope']).code, run(['sweep']).code, run(['plan', '--app', 'all', '--confirm', code]).code, run(['apply', '--confirm', code]).code], [1, 1, 1, 1, 1]);
+  // --include named a task for the old task cleaner, which is gone, so it is not an option any more.
+  assert.deepEqual([run(['apply', '--app', 'all']).code, run(['apply', '--app', 'all', '--confirm', 'nope']).code, run(['sweep']).code, run(['plan', '--app', 'all', '--confirm', code]).code, run(['apply', '--confirm', code]).code,
+    run(['plan', '--app', 'all', '--include', 'demo-footer-sweep']).code], [1, 1, 1, 1, 1, 1]);
   assert.match(run(['apply', '--app', 'all']).err, /apply needs --confirm/);
   const wrong = run(['apply', '--app', 'all', '--confirm', '0'.repeat(64)]);
   assert.equal(wrong.code, 1); assert.match(wrong.err, /nothing was removed/);
   const done = run(['apply', '--app', 'all', '--confirm', code]);
-  assert.equal(done.code, 0); assert.match(done.out, /\*\*Toolkit removal done\*\*/); assert.match(done.out, /\*\*Removed\*\*\n- \*\*Old scheduled tasks:\*\* /);
-});
-
-test('the real scheduler removes a launcher-disabled task only with its exact recorded definition', () => {
-  const payloads = [];
-  const run = (file, args, options) => { payloads.push(JSON.parse(options.env.TOOLKIT_TASK_PAYLOAD)); return { status: 0, stdout: '{"removed":true}', stderr: '' }; };
-  const scheduler = windows.powerShellScheduler({ run });
-  assert.throws(() => scheduler.unregisterDisabled('WIDGET', 'WIDGET - Footer sweep', { definition_xml: null }), /left alone/);
-  assert.equal(payloads.length, 0);
-  assert.deepEqual(scheduler.unregisterDisabled('WIDGET', 'WIDGET - Footer sweep', { definition_xml: '<x/>' }), { removed: true });
-  assert.deepEqual(payloads[0], { folder: 'WIDGET', name: 'WIDGET - Footer sweep', marker: windows.DISABLED_DESCRIPTION, expected_xml: '<x/>' });
+  assert.equal(done.code, 0); assert.match(done.out, /\*\*Toolkit removal done\*\*/); assert.match(done.out, /\*\*Removed\*\*\n- \*\*Global rules:\*\* /);
 });
 
 // The real global rules owner, in a throwaway home, with Codex's load check stubbed so no Codex starts.
@@ -308,14 +156,14 @@ const limitBlock = (previous, line = '') => [`# AI-AGENT-TOOLKIT:global-rules:BE
   'project_doc_max_bytes = 65536', '# AI-AGENT-TOOLKIT:global-rules:END PROJECT-DOC-MAX-BYTES'].join('\n');
 
 test('Codex settings: the plan lists the raised project_doc_max_bytes line, its code covers it, and apply puts the earlier value back', t => {
-  const w = world(t); enrol(t, w, 'widget');
+  const w = world(t);
   const probes = [];
   const rules = realRules(w, probes);
   const original = 'model = "example"\nproject_doc_max_bytes = 32768\n[tools]\nweb_search = true\n';
   fs.writeFileSync(rules.codex, original.replace('project_doc_max_bytes = 32768', limitBlock('32768', 'project_doc_max_bytes = 32768\n')));
   fs.mkdirSync(path.dirname(rules.claude), { recursive: true }); fs.writeFileSync(rules.claude, '{"permissions":{}}\n');
   const settings = fs.readFileSync(rules.claude);
-  const plan = owner(w, { rules: rules.factory }).plan();
+  const plan = owner({ rules: rules.factory }).plan();
   assert.deepEqual(plan.codex_settings, { file: '~/.codex/config.toml', action: 'restore', previous: '32768' });
   const text = removal.describePlan(plan).join('\n');
   assert.match(text, /- \*\*Codex instruction limit:\*\* project_doc_max_bytes in ~\/\.codex\/config\.toml goes back to 32768\n/);
@@ -323,21 +171,21 @@ test('Codex settings: the plan lists the raised project_doc_max_bytes line, its 
   // The line is in the plan code: a list read without it removes nothing.
   const raised = fs.readFileSync(rules.codex);
   fs.writeFileSync(rules.codex, original);
-  const without = owner(w, { rules: rules.factory }).plan();
+  const without = owner({ rules: rules.factory }).plan();
   assert.equal(without.codex_settings, null);
   assert.notEqual(without.code, plan.code);
   fs.writeFileSync(rules.codex, raised);
-  assert.throws(() => owner(w, { rules: rules.factory }).apply(without.code), /nothing was removed/);
+  assert.throws(() => owner({ rules: rules.factory }).apply(without.code), /nothing was removed/);
   assert.deepEqual(fs.readFileSync(rules.codex), raised);
   assert.equal(probes.length, 0, 'a refused apply starts no Codex load check');
-  const result = owner(w, { rules: rules.factory }).apply(plan.code);
+  const result = owner({ rules: rules.factory }).apply(plan.code);
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(fs.readFileSync(rules.codex, 'utf8'), original);
   assert.deepEqual(result.codex_settings, { file: '~/.codex/config.toml', result: 'restored-previous', backup: 'saved', load_check: 'verified' });
   assert.deepEqual(probes, [rules.codex]);
   assert.match(removal.describeResult(result).join('\n'), /- \*\*Codex instruction limit:\*\* ~\/\.codex\/config\.toml: put back to the earlier value; Codex load check: verified/);
   assert.deepEqual(fs.readFileSync(rules.claude), settings, 'other app settings stay byte for byte');
-  assert.equal(owner(w, { rules: rules.factory }).plan().nothing, true);
+  assert.equal(owner({ rules: rules.factory }).plan().nothing, true);
 });
 
 test('Codex settings: a config.toml Toolkit created for the line is deleted, and damaged markers are listed and left alone', t => {
@@ -345,20 +193,20 @@ test('Codex settings: a config.toml Toolkit created for the line is deleted, and
   const probes = [];
   const rules = realRules(w, probes);
   fs.writeFileSync(rules.codex, `${limitBlock('none')}\n`);
-  const plan = owner(w, { rules: rules.factory }).plan();
+  const plan = owner({ rules: rules.factory }).plan();
   assert.deepEqual(plan.codex_settings, { file: '~/.codex/config.toml', action: 'delete-file', previous: 'none' });
   assert.match(removal.describePlan(plan).join('\n'), /- \*\*Codex instruction limit:\*\* ~\/\.codex\/config\.toml, which Toolkit created for its project_doc_max_bytes line alone/);
   assert.equal(plan.nothing, false);
-  const result = owner(w, { rules: rules.factory }).apply(plan.code);
+  const result = owner({ rules: rules.factory }).apply(plan.code);
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(fs.existsSync(rules.codex), false);
   assert.equal(result.codex_settings.result, 'deleted-file');
   const damaged = `model = "example"\n${limitBlock('none')}\n# AI-AGENT-TOOLKIT:global-rules:END PROJECT-DOC-MAX-BYTES\n`;
   fs.writeFileSync(rules.codex, damaged);
-  const held = owner(w, { rules: rules.factory }).plan();
+  const held = owner({ rules: rules.factory }).plan();
   assert.equal(held.codex_settings.action, 'held');
   assert.match(removal.describePlan(held).join('\n'), /\*\*Kept\*\*\n- \*\*Codex instruction limit:\*\* ~\/\.codex\/config\.toml: left alone, the Toolkit markers are not one intact pair/);
-  const after = owner(w, { rules: rules.factory }).apply(held.code);
+  const after = owner({ rules: rules.factory }).apply(held.code);
   assert.equal(fs.readFileSync(rules.codex, 'utf8'), damaged);
   assert.equal(after.codex_settings, null);
   assert.equal(after.held_codex_settings.action, 'held');
@@ -371,10 +219,10 @@ test('Codex settings: damaged markers left alone while the rules blocks go is th
   const rules = realRules(w, []);
   const damaged = `model = "example"\n${limitBlock('none')}\n# AI-AGENT-TOOLKIT:global-rules:END PROJECT-DOC-MAX-BYTES\n`;
   fs.writeFileSync(rules.codex, damaged);
-  const plan = owner(w, { rules: rules.factory }).plan();
+  const plan = owner({ rules: rules.factory }).plan();
   assert.equal(plan.codex_settings.action, 'held');
   assert.ok(plan.rules.some(file => file.action === 'remove'), JSON.stringify(plan.rules));
-  const result = owner(w, { rules: rules.factory }).apply(plan.code);
+  const result = owner({ rules: rules.factory }).apply(plan.code);
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(result.codex_settings, null);
   const text = removal.describeResult(result).join('\n');
@@ -394,7 +242,7 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 // A home with everything a full setup leaves behind, built through the owning modules where they run offline.
 function fullHome(t) {
-  const home = s.tempHome(t);
+  const home = tempHome(t);
   const environment = { CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex') };
   const control = path.join(home, '.ai-agent-toolkit', 'agent-control');
   const depth = new ClaudeSubagentDepthSetting({ environment, controlRoot: control });
@@ -433,7 +281,7 @@ function fullHome(t) {
     new parts.ClaudeUserSettingsPart({ environment: { ...environment, AI_AGENT_TOOLKIT_CONTROL_ROOT: control }, home }),
     new parts.CodexHelperLimitPart({ environment, home, delegation }), new parts.HelperAgentFilesPart({ environment, home }),
     new parts.SkillCopiesPart({ environment, home, toolkitRoot: REPO_ROOT }), new parts.ToolkitFolderPart({ home, environment, plugins: () => installed })];
-  const make = (options = {}) => new removal.ToolkitRemoval({ home, parts: list, plugins: () => installed, ...options });
+  const make = (options = {}) => new removal.ToolkitRemoval({ parts: list, plugins: () => installed, ...options });
   return { home, environment, depth, agents, folder, installed, delegation, make };
 }
 
@@ -524,14 +372,14 @@ test('full removal: settings, helper files and skill copies go after the OK; the
 // Owner decision INT-TK421-1364: a full removal leaves only the key list, the recovery records and
 // this removal's backup, which replaces the last removal's.
 test('the Toolkit folder: a removal that saves a backup replaces the last removal\'s and every older backup goes', t => {
-  const home = s.tempHome(t);
+  const home = tempHome(t);
   const folder = path.join(home, '.ai-agent-toolkit');
   for (const file of ['backups/remove-toolkit/2026-01-01T00-00-00-000Z/old.json', 'backups/global-rules/2026-01-01T00-00-00-000Z/AGENTS.md', 'agent-control/backups/claude-settings/s.json', 'env/manifest.json', 'source/x'])
     { fs.mkdirSync(path.dirname(path.join(folder, file)), { recursive: true }); fs.writeFileSync(path.join(folder, file), 'old'); }
   const writer = { key: 'writer', title: 'Writer', plan: () => [{ what: 'a setting', action: 'remove', backup: true }],
     apply: () => { const file = path.join(folder, 'backups', 'global-rules', '2026-11-26T00-00-00-000Z', 'AGENTS.md'); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, 'new'); return [{ what: 'a setting', result: 'removed' }]; } };
   const folderPart = new parts.ToolkitFolderPart({ home, plugins: () => ({}), now: () => new Date('2026-11-26T12:00:00Z') });
-  const make = () => new removal.ToolkitRemoval({ home, parts: [writer, folderPart], plugins: () => ({}) });
+  const make = () => new removal.ToolkitRemoval({ parts: [writer, folderPart], plugins: () => ({}) });
   const plan = make().plan();
   const items = plan.parts.find(part => part.key === 'toolkit_folder').items;
   assert.deepEqual(items.filter(item => item.action === 'remove').map(item => [item.what, item.older || 0]),
@@ -550,7 +398,7 @@ test('the Toolkit folder: a removal that saves a backup replaces the last remova
 // Owner decision INT-TK421-1364: an MCP server whose key helper runs from the Toolkit folder is named
 // only when this removal deletes that helper, and the closing lines say how to connect it again.
 test('MCP servers: named only when the removal deletes their key helper; the closing lines say how to reconnect, and their settings stay', t => {
-  const home = s.tempHome(t);
+  const home = tempHome(t);
   const environment = { CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex') };
   const script = path.join(home, '.ai-agent-toolkit', 'source', 'ai-agent-toolkit', 'repo', 'scripts', 'toolkit-env.cjs');
   fs.mkdirSync(path.dirname(script), { recursive: true }); fs.writeFileSync(script, '');
@@ -560,7 +408,7 @@ test('MCP servers: named only when the removal deletes their key helper; the clo
   const installed = { 'claude-code': false, codex: true };
   const make = app => {
     const folder = new parts.ToolkitFolderPart({ home, environment, plugins: () => installed });
-    return new removal.ToolkitRemoval({ home, app, parts: [folder, new parts.McpKeyHelpersPart({ environment, home, folder })], plugins: () => installed });
+    return new removal.ToolkitRemoval({ app, parts: [folder, new parts.McpKeyHelpersPart({ environment, home, folder })], plugins: () => installed });
   };
   // Codex still has Toolkit, so a Claude Code removal keeps the folder and the helper: no MCP line.
   assert.doesNotMatch(removal.describePlan(make('claude-code').plan()).join('\n'), /MCP|github/);
@@ -580,7 +428,7 @@ test('MCP servers: named only when the removal deletes their key helper; the clo
 // feeder backups `toolkit env revoke --feeders` restores from (the kept env record points at them) and
 // memory tidy's backups (its restore reads them). A full removal keeps and names them.
 test('the Toolkit folder: a full removal keeps the backups Toolkit holds for the owner, names them, and revoke still finds its feeder backup', t => {
-  const home = s.tempHome(t);
+  const home = tempHome(t);
   const folder = path.join(home, '.ai-agent-toolkit');
   const feederBackup = path.join(folder, 'backups', 'env-feeders', '2026-11-02T00-00-00-000Z-github');
   const owned = {
@@ -591,7 +439,7 @@ test('the Toolkit folder: a full removal keeps the backups Toolkit holds for the
   };
   for (const [file, text] of Object.entries({ ...owned, 'backups/global-rules/2026-01-01T00-00-00-000Z/AGENTS.md': 'old', 'source/repo/README.md': 'x' }))
     { fs.mkdirSync(path.dirname(path.join(folder, file)), { recursive: true }); fs.writeFileSync(path.join(folder, file), text); }
-  const make = () => new removal.ToolkitRemoval({ home, parts: [new parts.ToolkitFolderPart({ home, plugins: () => ({}) })], plugins: () => ({}) });
+  const make = () => new removal.ToolkitRemoval({ parts: [new parts.ToolkitFolderPart({ home, plugins: () => ({}) })], plugins: () => ({}) });
   const plan = make().plan();
   const screen = removal.describePlan(plan).join('\n').split(removal.AGENT_LINE)[0];
   assert.match(screen, /- \*\*Toolkit folder:\*\* ~\/\.ai-agent-toolkit: the Toolkit checkout, and 1 older backup file of Toolkit's own; it goes last/);
@@ -613,10 +461,10 @@ test('the Toolkit folder: a full removal keeps the backups Toolkit holds for the
 
 // G2 round 1 L1: the folded folder line names what actually goes.
 test('the Toolkit folder: the folded line names only what goes', t => {
-  const home = s.tempHome(t);
+  const home = tempHome(t);
   const folder = path.join(home, '.ai-agent-toolkit');
   for (const file of ['backups/global-rules/2026-01-01T00-00-00-000Z/AGENTS.md', 'env/manifest.json']) { fs.mkdirSync(path.dirname(path.join(folder, file)), { recursive: true }); fs.writeFileSync(path.join(folder, file), 'x'); }
-  const plan = new removal.ToolkitRemoval({ home, parts: [new parts.ToolkitFolderPart({ home, plugins: () => ({}) })], plugins: () => ({}) }).plan();
+  const plan = new removal.ToolkitRemoval({ parts: [new parts.ToolkitFolderPart({ home, plugins: () => ({}) })], plugins: () => ({}) }).plan();
   const line = removal.describePlan(plan).find(entry => entry.startsWith('- **Toolkit folder:**'));
   assert.equal(line, "- **Toolkit folder:** ~/.ai-agent-toolkit: 1 older backup file of Toolkit's own; it goes last, once no Toolkit plugin or Toolkit permission line is left");
 });
@@ -624,14 +472,14 @@ test('the Toolkit folder: the folded line names only what goes', t => {
 // G2 round 1 L3: a one-app removal while another app keeps Toolkit gathers its own backup too, so a
 // later last-app removal that saves none keeps the whole of it as the last removal's backup.
 test('the Toolkit folder: a one-app removal gathers its backup, and a later removal that saves none keeps all of it', t => {
-  const home = s.tempHome(t);
+  const home = tempHome(t);
   const folder = path.join(home, '.ai-agent-toolkit');
   fs.mkdirSync(path.join(folder, 'source'), { recursive: true }); fs.writeFileSync(path.join(folder, 'source', 'x'), 'x');
   const installed = { 'claude-code': true, codex: true };
   let stamp = 0;
   const writer = { key: 'writer', title: 'Writer', app: 'codex', plan: () => (installed.codex ? [{ what: 'a Codex setting', action: 'remove', backup: true }] : []),
     apply: () => { for (const dir of ['global-rules', 'codex-delegation']) { const file = path.join(folder, 'backups', dir, `b${stamp}`, 'f.txt'); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, dir); } stamp += 1; installed.codex = false; return [{ what: 'a Codex setting', result: 'removed' }]; } };
-  const make = app => new removal.ToolkitRemoval({ home, app, parts: [writer, new parts.ToolkitFolderPart({ home, plugins: () => installed, now: () => new Date('2026-11-26T00:00:00Z') })], plugins: () => installed });
+  const make = app => new removal.ToolkitRemoval({ app, parts: [writer, new parts.ToolkitFolderPart({ home, plugins: () => installed, now: () => new Date('2026-11-26T00:00:00Z') })], plugins: () => installed });
   const first = make('codex');
   const plan = first.plan();
   assert.equal(first.apply(plan.code).ok, true);
@@ -646,13 +494,13 @@ test('the Toolkit folder: a one-app removal gathers its backup, and a later remo
 // G2 round 1 M2: when the folder waits for a plugin that was not uninstalled, the closing lines say the
 // folder stays and why, and say nothing that is no longer true (the MCP helper going, nothing left).
 test('closing lines: a folder that waits for a plugin is named with its reason, and the MCP server keeps its key helper until then', t => {
-  const home = s.tempHome(t);
+  const home = tempHome(t);
   const environment = { CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex') };
   const script = path.join(home, '.ai-agent-toolkit', 'source', 'repo', 'scripts', 'toolkit-env.cjs');
   fs.mkdirSync(path.dirname(script), { recursive: true }); fs.writeFileSync(script, '');
   fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { github: { type: 'http', url: 'https://example.test/mcp', headersHelper: `node "${script}" header GITHUB_TOKEN` } } }));
   const installed = { 'claude-code': true, codex: false };
-  const make = () => { const folder = new parts.ToolkitFolderPart({ home, environment, plugins: () => installed }); return new removal.ToolkitRemoval({ home, parts: [folder, new parts.McpKeyHelpersPart({ environment, home, folder })], plugins: () => installed }); };
+  const make = () => { const folder = new parts.ToolkitFolderPart({ home, environment, plugins: () => installed }); return new removal.ToolkitRemoval({ parts: [folder, new parts.McpKeyHelpersPart({ environment, home, folder })], plugins: () => installed }); };
   const plan = make().plan();
   const result = make().apply(plan.code);
   assert.equal(result.folder_kept, true);
@@ -667,11 +515,10 @@ test('closing lines: a folder that waits for a plugin is named with its reason, 
 // PR 1818 G2 L2: the kept flag comes from the folder part's kept result, not from its reason, so a
 // kept folder with a reason the closing lines do not know still says the folder stays, and the agent
 // still gets the general next step.
-test('closing lines: a kept Toolkit folder with no known wait still reads as kept, with the general next step', t => {
-  const home = s.tempHome(t);
+test('closing lines: a kept Toolkit folder with no known wait still reads as kept, with the general next step', () => {
   const folder = { key: 'toolkit_folder', title: 'Toolkit folder', plan: () => [{ what: '~/.ai-agent-toolkit', action: 'remove' }],
     apply: () => [{ what: '~/.ai-agent-toolkit', result: 'kept', reason: 'a later reason this build does not name' }] };
-  const make = () => new removal.ToolkitRemoval({ home, parts: [folder], plugins: () => ({}) });
+  const make = () => new removal.ToolkitRemoval({ parts: [folder], plugins: () => ({}) });
   const result = make().apply(make().plan().code);
   assert.equal(result.folder_kept, true, JSON.stringify(result));
   assert.equal('folder_wait' in result, false);
@@ -683,7 +530,7 @@ test('closing lines: a kept Toolkit folder with no known wait still reads as kep
 });
 
 test('the Toolkit folder: an older backup that changes after the plan read is not deleted, and apply without its own plan read removes nothing', t => {
-  const home = s.tempHome(t);
+  const home = tempHome(t);
   const folder = path.join(home, '.ai-agent-toolkit');
   const file = path.join(folder, 'backups', 'claude-settings', 'a.json');
   fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, 'old');
@@ -714,22 +561,18 @@ function scopedRules() {
 test('removal from Codex only, while Claude Code keeps Toolkit: nothing of Claude Code or shared is touched', t => {
   const h = fullHome(t);
   h.installed.codex = true;
-  const w = { home: h.home, scheduler: s.fakeScheduler() };
-  const task = enrol(t, w, 'widget');
   const rules = scopedRules();
-  const make = () => h.make({ app: 'codex', scheduler: w.scheduler, rules: rules.factory });
+  const make = () => h.make({ app: 'codex', rules: rules.factory });
   const plan = make().plan();
   const text = removal.describePlan(plan).join('\n');
   assert.equal(plan.app, 'codex');
   assert.deepEqual(plan.kept_for, ['claude-code']);
   assert.deepEqual(plan.plugins, ['codex'], 'only the Codex plugin lines');
-  assert.deepEqual(plan.tasks, [], 'scheduled tasks serve every app, so they stay');
-  assert.equal(plan.scheduler, 'kept for another app');
   assert.deepEqual(plan.rules.map(file => file.harness), ['codex'], "only Codex's global rules file");
   // Antigravity's file is only read, so the kept line can name it.
   assert.deepEqual(rules.asked, [['codex'], ['antigravity']]);
   assert.match(text, /\*\*From:\*\* Codex only\.\n/);
-  assert.match(text, /^- \*\*Shared parts:\*\* old scheduled tasks from an earlier Toolkit with their files, Antigravity's global rules and the Toolkit folder stay, because Claude Code still has the Toolkit plugin$/m);
+  assert.match(text, /^- \*\*Shared parts:\*\* Antigravity's global rules and the Toolkit folder stay, because Claude Code still has the Toolkit plugin$/m);
   assert.match(text, /- \*\*Helper agents:\*\* ~\/\.codex\/agents\/toolkit-g1\.toml\n/);
   assert.match(text, /- \*\*Codex helper limit:\*\* /);
   assert.doesNotMatch(text, /\.claude\/|claude plugin|Claude Code subagent limit|\*\*Toolkit folder:\*\*|MCP servers/);
@@ -740,7 +583,6 @@ test('removal from Codex only, while Claude Code keeps Toolkit: nothing of Claud
   assert.deepEqual(fs.readdirSync(h.agents.codex), []);
   assert.ok(fs.readdirSync(path.join(h.home, '.claude', 'skills')).length > 1, "Claude Code's skill copies stay");
   assert.ok(fs.existsSync(path.join(h.folder, 'source', 'repo', 'README.md')), 'the Toolkit folder stays');
-  assert.ok(task.live(), 'the scheduled task stays');
   assert.deepEqual(rules.states, { 'claude-code': 'current', codex: 'absent', antigravity: 'current' });
   assert.equal(h.delegation.calls.length, 1);
 });
@@ -779,9 +621,9 @@ test('full removal: a helper file that changes after the plan gives a new code, 
 });
 
 test('full removal: a part that cannot be read is held and the rest of the plan still shows', t => {
-  const home = s.tempHome(t);
+  const home = tempHome(t);
   const broken = { key: 'broken', title: 'Broken part', plan() { throw new Error('unreadable'); }, apply() { throw new Error('must not run'); } };
-  const plan = new removal.ToolkitRemoval({ home, parts: [broken] }).plan();
+  const plan = new removal.ToolkitRemoval({ parts: [broken] }).plan();
   assert.match(removal.describePlan(plan).join('\n'), /\*\*Kept\*\*\n- \*\*Broken part:\*\* Broken part: left alone, could not be read \(unreadable\)/);
 });
 
@@ -793,7 +635,7 @@ const { CodexSetupJournal } = require('../scripts/setup-codex-toolkit-plugin.cjs
 // bytes), Toolkit's update reports beside a file of the owner's in a temp folder, and a removal over
 // just those parts.
 function recordsHome(t, { journal = 'completed', installed = { 'claude-code': false, codex: false } } = {}) {
-  const home = s.tempHome(t);
+  const home = tempHome(t);
   const environment = { CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex') };
   const journalFile = new CodexSetupJournal(environment.CODEX_HOME).path;
   fs.mkdirSync(environment.CODEX_HOME, { recursive: true });
@@ -803,7 +645,7 @@ function recordsHome(t, { journal = 'completed', installed = { 'claude-code': fa
   for (const name of ['toolkit-update-20261120-101500.md', 'toolkit-update-20261120-101500-2.md']) fs.writeFileSync(path.join(reportDir, name), '# report\n');
   const isReport = file => require('../scripts/toolkit-local-bridge.cjs').isUpdateReportPath(file, { reportDir });
   const list = [new parts.CodexSetupJournalPart({ environment, home }), new parts.UpdateReportsPart({ environment, home, reportDir, isReport, plugins: () => installed })];
-  const make = (options = {}) => new removal.ToolkitRemoval({ home, parts: list, plugins: () => installed, ...options });
+  const make = (options = {}) => new removal.ToolkitRemoval({ parts: list, plugins: () => installed, ...options });
   return { home, environment, journalFile, reportDir, installed, make };
 }
 
@@ -883,7 +725,7 @@ test('the default parts include the Codex setup record and the update reports be
 });
 
 test('the Toolkit folder: recovery records and the key list are kept, never called someone else\'s file', t => {
-  const home = s.tempHome(t);
+  const home = tempHome(t);
   const folder = path.join(home, '.ai-agent-toolkit');
   for (const file of ['recovery-identities/r.json', 'env/manifest.json']) { fs.mkdirSync(path.dirname(path.join(folder, file)), { recursive: true }); fs.writeFileSync(path.join(folder, file), '{}'); }
   const part = new parts.ToolkitFolderPart({ home, plugins: () => ({}) });
@@ -933,7 +775,7 @@ test('Claude Code settings setup turned on stay byte for byte, and the n8n Skill
 });
 
 test('plugin state reads the Claude Code registry and the Codex config and cache', t => {
-  const home = s.tempHome(t);
+  const home = tempHome(t);
   const environment = { CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex') };
   assert.deepEqual(parts.pluginState({ environment, home }), { 'claude-code': false, codex: false });
   fs.mkdirSync(path.join(home, '.claude', 'plugins'), { recursive: true });
@@ -971,196 +813,37 @@ test('the setup skill routes remove toolkit to the full plan, never the app unin
   // what sits above the agent's own steps, whose first line the skill names exactly.
   assert.ok(section.includes(`above its \`${removal.AGENT_LINE}\` line exactly as printed, as ordinary text, never in a code block`));
   assert.match(section, /Show apply's closing lines the same way/);
-  // G2 1543 L4: the shared parts are old tasks from an earlier Toolkit, and the folder keeps only the key list,
-  // the recovery records and this removal's backup.
-  assert.doesNotMatch(section, /the scheduled tasks, Antigravity's copies|keeping `env` and the backups/);
-  assert.match(section, /old scheduled tasks from an earlier Toolkit, Antigravity's copies, the update reports and the Toolkit folder/);
-});
-
-// The legacy cleaner's own guards. The fake scheduler above stands in for Task Scheduler, so these
-// read the real PowerShell scripts and the checks that run before PowerShell starts.
-test('legacy cleaner: unregister removes the exact task object only while it still carries the marker and matches the plan', () => {
-  const script = windows.SCRIPTS.unregister;
-  assert.match(script, /IndexOf\(\$p\.marker\) -lt 0\) \{ throw/);
-  assert.match(script, /expected_xml[\s\S]*Task changed before removal/);
-  assert.match(script, /Export-ScheduledTask -InputObject \$t\[0\]/);
-  assert.match(script, /Unregister-ScheduledTask -InputObject \$t\[0\] -Confirm:\$false/);
-  assert.doesNotMatch(script, /-TaskName \$p\.name/);
-});
-
-test('legacy cleaner: a folder goes only when it holds no task and no subfolder', () => {
-  assert.match(windows.SCRIPTS['remove-folder'], /GetTasks\(1\)\.Count -eq 0 -and \$f\.GetFolders\(0\)\.Count -eq 0/);
-});
-
-test('legacy cleaner: list reads every field the exact-match removal compares, with the exported XML', () => {
-  const script = windows.SCRIPTS.list;
-  assert.match(script, /\$actions = @\(\$t\.Actions/);
-  for (const field of ['EndBoundary', 'WeeksInterval', 'DaysInterval', 'StopAtDurationEnd', 'RunLevel', 'ExecutionTimeLimit']) assert.ok(script.includes(field), field);
-  assert.match(script, /definition_xml = \(Export-ScheduledTask -TaskPath \$path -TaskName \$t\.TaskName\)/);
-});
-
-test('legacy cleaner: a bad task name or folder is refused before any PowerShell call', () => {
-  const spawned = [];
-  const scheduler = windows.powerShellScheduler({ run: (...args) => { spawned.push(args); return { status: 0, stdout: '{"removed":true}' }; } });
-  for (const name of ['TOOLKIT: SWEEP', 'TOOLKIT - SWEEP ', ' TOOLKIT', 'A/B', 'A\\B', 'A*B', 'A?B', 'A"B', 'A<B', 'A>B', 'A|B', '.', '..'])
-    assert.throws(() => scheduler.unregister('TOOLKIT', name, 'demo', { definition_xml: '<Task/>' }), /task name/, name);
-  for (const folder of ['toolkit', '-X', 'A B', 'A'.repeat(33), '..']) assert.throws(() => scheduler.list(folder), /folder/, folder);
-  assert.deepEqual(spawned, []);
-  assert.deepEqual(scheduler.unregister('TOOLKIT', 'TOOLKIT - PROGRAMME SWEEP', 'demo', { definition_xml: '<Task/>' }), { removed: true });
-  assert.equal(spawned.length, 1);
-});
-
-test('legacy cleaner: a native denial is reported after one attempt', () => {
-  let attempts = 0;
-  const scheduler = windows.powerShellScheduler({ run: () => { attempts += 1; return { status: 1, stderr: 'Access is denied' }; } });
-  assert.throws(() => scheduler.list('TOOLKIT'), /Access is denied/);
-  assert.equal(attempts, 1);
-});
-
-// An earlier release's apply recorded the task's exported XML with its definition. The cleaner must
-// compare that XML: without it, an unchanged task reads as changed, and a late XML edit goes unseen.
-function withExportedXml(w, e, xml = '<Task version="1.4"><Actions><Exec/></Actions></Task>') {
-  e.live().definition_xml = xml;
-  tasks.updateRegistry(w.home, list => list.map(entry => entry.id === e.entry.id ? { ...entry, enrolled: { ...entry.enrolled, definition_xml: xml } } : entry));
-}
-
-test('a task recorded with its exported XML, still unchanged, is planned as Toolkit\'s own and removed', t => {
-  const w = world(t), e = enrol(t, w, 'widget');
-  withExportedXml(w, e);
-  const plan = owner(w).plan();
-  assert.deepEqual(plan.tasks.map(item => [item.kind, item.action]), [['toolkit', 'remove']]);
-  assert.equal(owner(w).apply(plan.code).ok, true);
-  assert.equal(e.live(), undefined);
-});
-
-test('a task whose exported XML alone changes between the plan read and its removal is left alone', t => {
-  const w = world(t), e = enrol(t, w, 'widget');
-  withExportedXml(w, e);
-  const plan = owner(w).plan();
-  const list = w.scheduler.list.bind(w.scheduler);
-  let reads = 0;
-  // The first list call belongs to apply's own fresh plan; only the XML changes just after it.
-  w.scheduler.list = folder => { const rows = list(folder); if (++reads === 1) e.live().definition_xml = '<Task version="1.4"><Actions><Exec>late</Exec></Actions></Task>'; return rows; };
-  const result = owner(w).apply(plan.code);
-  assert.equal(result.ok, false);
-  assert.match(result.tasks[0].reason, /changed after the plan was read/);
-  assert.ok(e.live());
-  assert.ok(tasks.readRegistry(w.home).tasks.some(entry => entry.id === e.entry.id));
-});
-
-test('a task whose exported XML alone was edited by hand is planned as changed and kept, and apply removes nothing', t => {
-  const w = world(t), e = enrol(t, w, 'widget');
-  withExportedXml(w, e);
-  // Every structured field still matches the record; only the exported XML differs.
-  e.live().definition_xml = '<Task version="1.4"><Actions><Exec>hand edit</Exec></Actions></Task>';
-  const plan = owner(w).plan();
-  assert.deepEqual(plan.tasks.map(item => [item.kind, item.action]), [['changed', 'keep']]);
-  const result = owner(w).apply(plan.code);
-  assert.deepEqual(result.tasks, []);
-  assert.deepEqual(w.scheduler.calls.filter(call => call[0].startsWith('unregister')), []);
-  assert.ok(e.live());
-  assert.ok(tasks.readRegistry(w.home).tasks.some(entry => entry.id === e.entry.id));
-  assert.equal(fs.existsSync(windows.runnersDir(w.home)), true, 'a kept marked task keeps the shared runner');
+  // G2 1543 L4: the folder keeps only the key list, the recovery records and this removal's backup. Owner
+  // decision of 8 Dec 2026: remove toolkit has no scheduled task part, so the shared parts name none.
+  assert.doesNotMatch(section, /scheduled task|--include|keeping `env` and the backups/);
+  assert.match(section, /the shared parts \(Antigravity's copies, the update reports and the Toolkit folder\)/);
+  assert.match(section, /touches no Task Scheduler entry: old Toolkit tasks are deleted by hand in Task Scheduler/);
 });
 
 // A secret-shaped value, built at run time so none sits in this file.
 const secret = () => ['gh', 'p_', 'A1b2C3d4E5'.repeat(4)].join('');
 
-// The task record's own guards (toolkit-tasks.cjs). The record is written by hand here, so each test
-// shows one guard on its own.
-test.describe('the task record\'s own guards', () => {
-  const entry = (extra = {}) => ({ id: 'demo-sweep', name: 'DEMO - SWEEP', host: 'windows', folder: 'DEMO', schedule: 'hourly', model: null, effort: null,
-    purpose: 'Removes the footer.', repository: 'example/demo', created: '2026-10-29T00:00:00.000Z', created_by: 'toolkit-windows-tasks apply', ...extra });
-  const record = (home, list) => {
-    fs.mkdirSync(path.dirname(tasks.registryPath(home)), { recursive: true });
-    fs.writeFileSync(tasks.registryPath(home), JSON.stringify({ schema: 'toolkit.tasks.v1', tasks: list }));
-  };
-  const readWith = (t, extra) => { const home = s.tempHome(t); record(home, [entry(extra)]); return tasks.readRegistry(home); };
-
-  test('the plain entry these tests start from reads as ok', t => {
-    assert.equal(readWith(t, {}).status, 'ok');
-    assert.equal(readWith(t, { checkout: 'C:\\GitHub\\demo', toolkit_root: 'C:\\Toolkit', stopped_by_owner: true, stopped_at: '2026-11-15T00:00:00.000Z' }).status, 'ok');
-  });
-
-  test('safeText replaces a secret-shaped line, and a plan part failing with one shows only the replacement', t => {
-    assert.equal(tasks.safeText(`login failed for ${secret()}`), '[removed: looked like a secret]');
-    assert.equal(tasks.safeText('plain\nreason'), 'plain reason');
-    const broken = { key: 'broken', title: 'Broken part', plan() { throw new Error(`token ${secret()} rejected`); }, apply() { throw new Error('must not run'); } };
-    const shown = removal.describePlan(new removal.ToolkitRemoval({ home: s.tempHome(t), parts: [broken] }).plan()).join('\n');
-    assert.match(shown, /Broken part: left alone, could not be read \(\[removed: looked like a secret\]\)/);
-    assert.equal(shown.includes(secret()), false);
-  });
-
-  test('an entry holding a secret-shaped value makes the record unreadable, and is never written', t => {
-    for (const extra of [{ purpose: `uses ${secret()}` }, { job: secret() }, { enrolled_note: { inner: secret() } }])
-      assert.deepEqual(readWith(t, extra), { status: 'unreadable', reason: 'an entry has a bad secret-shaped value' }, JSON.stringify(Object.keys(extra)));
-    const home = s.tempHome(t);
-    assert.throws(() => tasks.writeRegistry(home, [entry({ job: secret() })]), { name: 'TasksError', message: /refused to record a task with a bad secret-shaped value/ });
-    assert.equal(fs.existsSync(tasks.registryPath(home)), false);
-  });
-
-  test('the record is written with mode 600', { skip: process.platform === 'win32' ? 'Windows keeps no POSIX mode; the file is in the user profile' : false }, t => {
-    // A loose umask, so the 600 comes from the write itself.
-    const umask = process.umask(0o022);
-    t.after(() => process.umask(umask));
-    const home = s.tempHome(t);
-    tasks.writeRegistry(home, [entry()]);
-    assert.equal(fs.statSync(tasks.registryPath(home)).mode & 0o777, 0o600);
-    tasks.updateRegistry(home, list => list);
-    assert.equal(fs.statSync(tasks.registryPath(home)).mode & 0o777, 0o600, 'a rewrite keeps it');
-  });
-
-  test('a checkout or toolkit_root that is relative or holds a quote or control character makes the record unreadable', t => {
-    for (const key of ['checkout', 'toolkit_root'])
-      for (const value of ['GitHub\\demo', 'C:\\Git"Hub', 'C:\\Git\u0007Hub', 'C:\\Git\u2028Hub', 42])
-        assert.deepEqual(readWith(t, { [key]: value }), { status: 'unreadable', reason: `an entry has a bad ${key}` }, `${key}=${JSON.stringify(value)}`);
-  });
-
-  test('stopped_by_owner and stopped_at come together, and stopped_at is an exact UTC time', t => {
-    for (const extra of [{ stopped_by_owner: true }, { stopped_at: '2026-11-15T00:00:00.000Z' }, { stopped_by_owner: true, stopped_at: '2026-11-15' }, { stopped_by_owner: true, stopped_at: '2026-13-45T00:00:00.000Z' }])
-      assert.deepEqual(readWith(t, extra), { status: 'unreadable', reason: 'an entry has a bad stopped_at' }, JSON.stringify(extra));
-  });
-
-  test('updateRegistry refuses a record it could not read and leaves it byte for byte', t => {
-    const home = s.tempHome(t);
-    fs.mkdirSync(path.dirname(tasks.registryPath(home)), { recursive: true });
-    fs.writeFileSync(tasks.registryPath(home), '{broken');
-    let called = false;
-    assert.throws(() => tasks.updateRegistry(home, list => { called = true; return list; }), { name: 'TasksError', message: /could not be read \(not valid JSON\), so nothing was recorded/ });
-    assert.equal(called, false);
-    assert.equal(fs.readFileSync(tasks.registryPath(home), 'utf8'), '{broken');
-  });
+test('a plan part that fails shows its reason on one plain line, and a secret-shaped one only as the replacement', t => {
+  const failing = message => ({ key: 'broken', title: 'Broken part', plan() { throw new Error(message); }, apply() { throw new Error('must not run'); } });
+  const shownFor = message => removal.describePlan(new removal.ToolkitRemoval({ parts: [failing(message)] }).plan()).join('\n');
+  const shown = shownFor(`token ${secret()}\nrejected`);
+  assert.match(shown, /Broken part: left alone, could not be read \(\[removed: looked like a secret\]\)/);
+  assert.equal(shown.includes(secret()), false);
+  assert.match(shownFor('plain\n\treason'), /Broken part: left alone, could not be read \(plain reason\)/);
 });
 
-// What Windows PowerShell wrote to stderr on the owner's computer before anything else: a CLIXML
-// progress block ("Preparing modules for first use.").
-const CLIXML_PROGRESS = '#< CLIXML\r\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><Obj S="progress" RefId="0"><TN RefId="0"><T>System.Management.Automation.PSCustomObject</T><T>System.Object</T></TN><MS><I64 N="SourceId">1</I64><PR N="Record"><AV>Preparing modules for first use.</AV><AI>0</AI><Nil /><PI>-1</PI><PC>-1</PC><T>Completed</T><SR>-1</SR><SD> </SD></PR></MS></Obj></Objs>';
-
-test('a PowerShell failure gives the first real stderr line, past the CLIXML block Windows PowerShell writes first', () => {
-  const shapes = {
-    'after the block': `${CLIXML_PROGRESS}\r\nAccess is denied.\r\nmore detail\r\n`,
-    'inside the block': `${CLIXML_PROGRESS.replace('</Objs>', '')}Access is denied.\r\n</Objs>`,
-    'as an error record': '#< CLIXML\r\n<Objs Version="1.1.0.1"><S S="Error">Access is denied._x000D__x000A_</S><S S="Error">more detail_x000D__x000A_</S></Objs>',
-    'with no block': 'Access is denied.\nmore detail',
-  };
-  for (const [name, stderr] of Object.entries(shapes)) {
-    assert.equal(windows.stderrMessage(stderr), 'Access is denied.', name);
-    assert.throws(() => windows.powerShellScheduler({ run: () => ({ status: 1, stderr }) }).list('TOOLKIT'), { name: 'WindowsTasksError', message: 'Access is denied.' }, name);
+// An unexpected error (not a RemovalError) can carry a path or a token, so plan and apply print only
+// the plain line, never the error's own text.
+test('an unexpected error during plan or apply prints only the plain line, never its own text', t => {
+  const home = tempHome(t);
+  const rules = () => ({ check() { throw new Error(`internal detail C:\\Users\\example\\x ${secret()}`); }, remove() { throw new Error('must not run'); } });
+  for (const argv of [['plan', '--app', 'all'], ['plan', '--app', 'all', '--json'], ['apply', '--app', 'all', '--confirm', 'a'.repeat(64)]]) {
+    const out = [], err = [];
+    const code = removal.main(argv, { home, rules, parts: [], plugins: () => ({}), governed: () => [], environment: {}, log: line => out.push(line), error: line => err.push(line) });
+    assert.equal(code, 1, argv.join(' '));
+    assert.deepEqual(err, ['Toolkit removal could not be planned; nothing was removed.'], argv.join(' '));
+    assert.equal([...out, ...err].join('\n').includes('internal detail'), false, argv.join(' '));
   }
-  // A block with nothing after it, or no stderr at all, names the operation.
-  for (const stderr of [CLIXML_PROGRESS, '', undefined])
-    assert.throws(() => windows.powerShellScheduler({ run: () => ({ status: 1, stderr }) }).list('TOOLKIT'), { message: 'PowerShell list failed' });
-});
-
-test('remove toolkit names a Task Scheduler error inside the plain line, screened for secrets, and any other error gets the plain line alone', t => {
-  const run = scheduler => { const out = [], err = []; const code = removal.main(['plan', '--app', 'all'], { home: s.tempHome(t), scheduler, rules: null, parts: [], plugins: () => ({}), log: line => out.push(line), error: line => err.push(line) }); return { code, err: err.join('\n') }; };
-  const denied = stderr => windows.powerShellScheduler({ run: () => ({ status: 1, stderr }) });
-  for (const stderr of [`${CLIXML_PROGRESS}\r\nAccess is denied.\r\n`, 'Access is denied.\nmore detail'])
-    assert.deepEqual(run(denied(stderr)), { code: 1, err: 'Toolkit removal could not be planned (Access is denied.); nothing was removed.' });
-  assert.deepEqual(run(denied(CLIXML_PROGRESS)), { code: 1, err: 'Toolkit removal could not be planned (PowerShell marked-folders failed); nothing was removed.' });
-  assert.deepEqual(run(denied(`denied for ${secret()}`)), { code: 1, err: 'Toolkit removal could not be planned ([removed: looked like a secret]); nothing was removed.' });
-  const plain = { markedFolders() { throw new Error('internal detail'); }, list() { return []; } };
-  assert.deepEqual(run(plain), { code: 1, err: 'Toolkit removal could not be planned; nothing was removed.' });
 });
 
 // The Claude desktop app's Toolkit copy from the claude.ai account, as the app keeps it under
@@ -1178,10 +861,10 @@ function accountCopy(home, { name = 'ai-agent-toolkit' } = {}) {
 // so after a yes the app could keep running Toolkit's hooks.
 for (const [app, listed] of [['claude-code', true], ['all', true], ['codex', false]]) {
   test(`the Claude app's account copy, --app ${app}: ${listed ? 'listed as kept with its own removal steps' : 'not listed'}, and never changed`, t => {
-    const home = s.tempHome(t);
+    const home = tempHome(t);
     const { environment, copy } = accountCopy(home);
     const before = treeOf(copy);
-    const make = () => new removal.ToolkitRemoval({ home, app, parts: [new parts.ClaudeAccountCopyPart({ environment, home })], plugins: () => ({}) });
+    const make = () => new removal.ToolkitRemoval({ app, parts: [new parts.ClaudeAccountCopyPart({ environment, home })], plugins: () => ({}) });
     const plan = make().plan();
     const items = itemsOf(plan, 'claude_account_copy');
     assert.deepEqual(items.map(item => item.action), listed ? ['keep'] : []);
@@ -1209,7 +892,7 @@ for (const [app, listed] of [['claude-code', true], ['all', true], ['codex', fal
 }
 
 test('the Claude app account copy: no app folder, or no Toolkit in it, lists nothing', t => {
-  const home = s.tempHome(t);
+  const home = tempHome(t);
   assert.deepEqual(new parts.ClaudeAccountCopyPart({ environment: { LOCALAPPDATA: path.join(home, 'AppData', 'Local') }, home }).plan(), []);
   assert.deepEqual(new parts.ClaudeAccountCopyPart({ environment: {}, home }).plan(), []);
   const other = accountCopy(home, { name: 'someone-elses-plugin' });
@@ -1228,19 +911,19 @@ test('a one-app removal names only the shared parts that are there: no scheduled
   h.installed.codex = true;
   const rules = scopedRules();
   rules.states.antigravity = 'absent';
-  const kept = removal.describePlan(h.make({ app: 'claude-code', scheduler: s.fakeScheduler(), rules: rules.factory }).plan()).join('\n');
+  const kept = removal.describePlan(h.make({ app: 'claude-code', rules: rules.factory }).plan()).join('\n');
   assert.match(kept, /^- \*\*Shared parts:\*\* the Toolkit folder stays, because Codex still has the Toolkit plugin$/m);
   assert.doesNotMatch(kept, /scheduled task|Antigravity/);
   h.installed.codex = false;
-  const goes = removal.describePlan(h.make({ app: 'claude-code', scheduler: s.fakeScheduler(), rules: rules.factory }).plan()).join('\n');
+  const goes = removal.describePlan(h.make({ app: 'claude-code', rules: rules.factory }).plan()).join('\n');
   assert.match(goes, /^\*\*From:\*\* Claude Code only; no other app has the Toolkit plugin, so the shared parts below go too\.$/m);
   assert.doesNotMatch(goes, /scheduled task|Antigravity|Shared parts/);
 });
 
 test('a one-app removal with nothing shared on the computer has no shared line at all', t => {
-  const home = s.tempHome(t);
+  const home = tempHome(t);
   for (const installed of [{ codex: true }, {}]) {
-    const text = removal.describePlan(new removal.ToolkitRemoval({ home, app: 'claude-code', scheduler: s.fakeScheduler(), parts: [], plugins: () => installed }).plan()).join('\n');
+    const text = removal.describePlan(new removal.ToolkitRemoval({ app: 'claude-code', parts: [], plugins: () => installed }).plan()).join('\n');
     assert.doesNotMatch(text, /Shared parts|shared parts below go too/);
     assert.match(text, /^\*\*From:\*\* Claude Code only\.$/m);
   }
@@ -1253,7 +936,7 @@ test('the Never touched line holds only what no removal touches, and the setting
   const text = removal.describePlan(h.make().plan()).join('\n');
   assert.ok(text.includes(`**Never touched**\n${removal.NEVER_TOUCHED}\n`));
   assert.match(text, /- \*\*No AI credit in commits:\*\* /);
-  const bare = removal.describePlan(new removal.ToolkitRemoval({ home: s.tempHome(t), parts: [new parts.ClaudeUserSettingsPart({ environment: h.environment, home: s.tempHome(t), settings: { inspect: () => [] } })] }).plan()).join('\n');
+  const bare = removal.describePlan(new removal.ToolkitRemoval({ parts: [new parts.ClaudeUserSettingsPart({ environment: h.environment, home: tempHome(t), settings: { inspect: () => [] } })] }).plan()).join('\n');
   assert.doesNotMatch(bare, /Claude Code settings|AI credit/);
 });
 
@@ -1279,7 +962,7 @@ test('an empty update reports folder is still listed and goes, with its parent',
 // Node 24's rmSync maxRetries gives up on a held file at once (Node 22 retries), so the removal
 // retries on any version, and an entry still held at the deadline is reported failed, never removed.
 test('the Toolkit folder: an entry with a file another process holds open is removed once the hold ends', async t => {
-  const home = s.tempHome(t);
+  const home = tempHome(t);
   const folder = path.join(home, '.ai-agent-toolkit');
   const source = path.join(folder, 'source');
   fs.mkdirSync(source, { recursive: true }); fs.writeFileSync(path.join(source, 'x'), 'x');
@@ -1294,7 +977,7 @@ test('the Toolkit folder: an entry with a file another process holds open is rem
 });
 
 test('the Toolkit folder: an entry still held when the wait ends is reported failed, naming it, and the folder is kept', t => {
-  const home = s.tempHome(t);
+  const home = tempHome(t);
   const folder = path.join(home, '.ai-agent-toolkit');
   const source = path.join(folder, 'source');
   fs.mkdirSync(source, { recursive: true }); fs.writeFileSync(path.join(source, 'x'), 'x');
