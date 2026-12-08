@@ -196,14 +196,11 @@ test('validate fails a pull request that adds what older copies cannot read with
   const read = rel => fs.readFileSync(path.join(root, ...rel.split('/')), 'utf8');
   run('init', '-q', '-b', 'main');
   run('config', 'core.autocrlf', 'false');
-  // A branch that adds a readers gate sets it to its own next release before the bump, above every
-  // release this fixture holds; the fixture's base holds such a gate at the base version, as the bumped
-  // head does, so the rows below test only what each one changes.
+  // A gate this branch adds before its bump is held at the base version (support/pending-readers-gates),
+  // so the rows below test only what each one changes.
   const realVersion = JSON.parse(real(VERSION_REL_PATH)).version;
-  const { compareVersions } = require(path.join(scripts, 'toolkit-version.cjs'));
-  const pinned = text => text.replace(/^(const [A-Z][A-Z0-9_]*_READERS_SINCE = ')(\d+\.\d+\.\d+)(';)/gm,
-    (line, start, version, end) => (compareVersions(version, realVersion) > 0 ? `${start}${realVersion}${end}` : line));
-  for (const rel of [STATE, READERS, FREEZE, ARCHIVE, VERSION_REL_PATH, ...schemaFiles]) atBase.set(rel, [READERS, FREEZE].includes(rel) ? pinned(real(rel)) : real(rel));
+  const { pinPendingGates } = require('./support/pending-readers-gates.cjs');
+  for (const rel of [STATE, READERS, FREEZE, ARCHIVE, VERSION_REL_PATH, ...schemaFiles]) atBase.set(rel, [READERS, FREEZE].includes(rel) ? pinPendingGates(real(rel), { version: realVersion }) : real(rel));
   atBase.set(CHANGELOG, baseChangelog);
   atBase.set('repo/docs/changelog.d/README.md', real('repo/docs/changelog.d/README.md'));
   for (const [rel, text] of atBase) write(rel, text);

@@ -11,6 +11,8 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
+const { pinPendingGates } = require('./support/pending-readers-gates.cjs');
+const { neededRelease } = require('../scripts/toolkit-readers-first.cjs');
 const { TOOLKIT_VERSION, VERSION_REL_PATH, compareVersions, readToolkitVersion } = require('../scripts/toolkit-version.cjs');
 const { MANIFEST_REL_PATHS, parseArgs } = require('../scripts/bump-version.cjs');
 const {
@@ -112,6 +114,10 @@ function gitCopy(t) {
     const target = path.join(copy, rel);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(path.join(repoRoot, rel), target);
+    // A gate this branch adds before its bump is held where a shipped gate sits (support/pending-readers-gates).
+    if (rel.endsWith('.cjs') && /_READERS_SINCE = '/.test(fs.readFileSync(target, 'utf8'))) {
+      fs.writeFileSync(target, pinPendingGates(fs.readFileSync(target, 'utf8'), { version: TOOLKIT_VERSION, release: neededRelease(TOOLKIT_VERSION) }));
+    }
   }
   // Start from no fragments, as main has after every merge.
   for (const name of fs.readdirSync(path.join(copy, 'repo', 'docs', 'changelog.d'))) {
