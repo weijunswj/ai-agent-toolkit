@@ -594,6 +594,226 @@ test('a consume on a task with more than one PR reads the PR its return names by
   });
 });
 
+// A G2 return made on a merge train PR (#1808 S7). The train carries the task's PR but is never in the
+// task's PR list, so the consume follows GitHub's commit-to-PR list from the return's head to the train
+// and trusts it only on the live train PR: its head is the return's head, its member table lists one of
+// the task's PRs, the train really carried that PR, and it holds a trusted verdict for the head. The
+// shape is the live #1466 case: return g2-train-1872 at b4cde26 on train PR 1872, which carried PR 1852
+// (members 1852, 1861 and 1867) and holds the owner's PASS.
+test('a G2 return made on a merge train PR is consumed on the task whose PR the train carried (T1-T14)', async t => {
+  const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
+  const verdict = (word, head) => `Toolkit-G2: ${word} ${head} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/REVIEWER`;
+  const sha = prefix => prefix.padEnd(40, '0');
+  const MEMBER = 1852, SIBLING = 1842, CLOSED_PR = 1847, OTHER_TASK = 1861, THIRD = 1867, TRAIN = 1872, OUTER = 1880, SECOND = 1890;
+  const MEMBER_HEAD = sha('4aceeb6'), TRAIN_HEAD = sha('b4cde26'), OTHER_HEAD = sha('5bd1e01'), OUTER_HEAD = sha('0a0e5f1');
+  const TRAIN_AT = '2026-12-07T10:00:00.000Z', CARRIED_AT = '2026-12-07T10:00:01.000Z', LATE_AT = '2026-12-07T11:00:00.000Z';
+  const trainBody = rows => ['## Merge train', '', '| Member | Reviewed head | Tier | Bump | Review |', '|---|---|---|---|---|',
+    ...rows.map(([pr, head]) => `| #${pr} | \`${head}\` | RISKY | patch | G2 |`), ''].join('\n');
+  const MEMBERS = [[MEMBER, MEMBER_HEAD], [OTHER_TASK, OTHER_HEAD], [THIRD, sha('6c7d8e9')]];
+  // `tracked` is the task's tracked PR; `prs` the task's PR list as the sweep stored it ([number, state]).
+  const world = ({ tracked = MEMBER, prs = [[MEMBER, 'MERGED']] } = {}) => {
+    const { github, store, binding, parentDoc } = setup();
+    const run = args => {
+      let output = '';
+      cli.main([...args, '--session', controller.session, '--controller', '--json'], { transport: github, binding, originUrl: 'https://github.com/acme/app.git',
+        repoRoot: __dirname, toolkitVersion: '3.9.1', now: () => '2026-12-08T05:00:00.000Z', stdout: { write: text => { output += text; } } });
+      return JSON.parse(output);
+    };
+    const pr = (number, { head, state = 'MERGED', mergedAt = CARRIED_AT, body = '' }) => github.addPr(number, { head, body, contexts: [green('validate')], branch: `feature-${number}`,
+      ...(state === 'MERGED' ? { state: 'MERGED', merged: true, mergedAt } : { state }) });
+    const lookups = () => github.calls.filter(call => /\/commits\/[0-9a-f]{40}\/pulls\b/.test(call.path)).length;
+    const record = (role, atHead) => {
+      const assignment = role === 'G2' ? 'g2-train-1872' : 'g1-1466-r1';
+      run(['assign', '--issue', '423', '--role', role, '--assignment', assignment]);
+      store.mutate('child', 423, { writer: controller, parentDoc: parentDoc(), change: doc => {
+        doc.pr = { ...doc.pr, number: tracked, state: prs.find(([number]) => number === tracked)?.[1] || 'MERGED', head: github.prs.get(tracked)?.head || null };
+        doc.prs = prs.map(([number, state]) => ({ number, state, merge_sha: null }));
+        return doc;
+      } });
+      run(['return', '--issue', '423', '--record', assignment, '--assignment', assignment, ...(atHead ? ['--at-head', atHead] : [])]);
+      return assignment;
+    };
+    const consume = (returnId = 'g2-train-1872', word = 'ACCEPT') => run(['return', '--issue', '423', '--consume', returnId, '--verdict', word]);
+    const doc = () => store.read('child', 423).doc;
+    const refused = (code, check = () => true) => {
+      const revision = doc().revision;
+      assert.throws(() => consume(), error => error.code === code && check(error.message), `refused ${code}`);
+      assert.deepEqual([doc().revision, doc().gate.state], [revision, 'SUBMITTED'], 'nothing was written');
+    };
+    return { github, run, pr, lookups, record, consume, doc, refused };
+  };
+  // The #1466 train: PR 1872 merged at b4cde26, its members merged a second after it, the owner's PASS on it.
+  const merged1466 = (w, { memberAt = CARRIED_AT, memberState = 'MERGED', rows = MEMBERS, trainHead = TRAIN_HEAD, word = 'PASS', association = 'OWNER' } = {}) => {
+    w.pr(MEMBER, { head: MEMBER_HEAD, state: memberState, mergedAt: memberAt });
+    w.pr(OTHER_TASK, { head: OTHER_HEAD });
+    w.pr(TRAIN, { head: trainHead, mergedAt: TRAIN_AT, body: trainBody(rows) });
+    w.github.commitPulls.set(TRAIN_HEAD, [TRAIN]);
+    w.github.addComment(TRAIN, { body: verdict(word, TRAIN_HEAD), association });
+  };
+  const accepted = w => {
+    const doc = w.doc();
+    assert.deepEqual([doc.gate.state, doc.review], ['RETIRED', { state: 'PASSED', verdicts: [{ reviewer: 'g2-train-1872', head: TRAIN_HEAD, verdict: 'PASSED' }] }]);
+    assert.equal(doc.private.gate_history.at(-1).pr, TRAIN, 'the gate trail names the train PR the verdict came from');
+  };
+  const namesTrain = message => message.includes(`#${TRAIN}`);
+
+  for (const [label, shape] of [['a task with one PR', {}], ['the #1466 shape (more merged PRs and a closed one)', { prs: [[MEMBER, 'MERGED'], [SIBLING, 'MERGED'], [CLOSED_PR, 'CLOSED']] }]]) {
+    await t.test(`T1 merged train at the return's head carried the task's PR, trusted PASS, ${label}: ACCEPT, trail names the train`, () => {
+      const w = world(shape);
+      if (shape.prs) { w.pr(SIBLING, { head: sha('7e8f9a0'), mergedAt: '2026-12-01T00:00:00.000Z' }); w.pr(CLOSED_PR, { head: sha('8f9a0b1'), state: 'CLOSED' }); }
+      merged1466(w);
+      w.record('G2', TRAIN_HEAD);
+      assert.equal(w.consume().outcome, 'WRITTEN');
+      accepted(w);
+      assert.equal(w.lookups(), 1, 'one commit-to-PR read');
+    });
+  }
+
+  await t.test('T2 the newest verdict on the train is a FAIL: REVIEW_FAILED naming the train; REOPEN records it', () => {
+    const w = world();
+    merged1466(w);
+    w.github.addComment(TRAIN, { body: verdict('FAIL', TRAIN_HEAD) });
+    w.record('G2', TRAIN_HEAD);
+    w.refused('REVIEW_FAILED', message => message.includes(`PR #${TRAIN}`));
+    assert.equal(w.consume('g2-train-1872', 'REOPEN').outcome, 'WRITTEN');
+    assert.deepEqual(w.doc().review, { state: 'NOT_PASSED', verdicts: [{ reviewer: 'g2-train-1872', head: TRAIN_HEAD, verdict: 'NOT_PASSED' }] });
+  });
+
+  await t.test('T3 open train, its member open at the head its table names, trusted PASS: ACCEPT', () => {
+    const w = world({ prs: [[MEMBER, 'OPEN']] });
+    w.pr(MEMBER, { head: MEMBER_HEAD, state: 'OPEN' });
+    w.pr(TRAIN, { head: TRAIN_HEAD, state: 'OPEN', body: trainBody(MEMBERS) });
+    w.github.commitPulls.set(TRAIN_HEAD, [TRAIN]);
+    w.github.addComment(TRAIN, { body: verdict('PASS', TRAIN_HEAD) });
+    w.record('G2', TRAIN_HEAD);
+    assert.equal(w.consume().outcome, 'WRITTEN');
+    accepted(w);
+  });
+
+  for (const [label, member] of [['the member merged an hour after the train (ejected, merged later)', { memberAt: LATE_AT }],
+    ['the member never merged', { memberState: 'OPEN' }]]) {
+    await t.test(`T4 the train lists the task's PR but did not carry it, ${label}: EVIDENCE_MISSING naming the train`, () => {
+      const w = world();
+      merged1466(w, member);
+      w.record('G2', TRAIN_HEAD);
+      w.refused('EVIDENCE_MISSING', message => namesTrain(message) && message.includes(`#${MEMBER}`));
+    });
+  }
+
+  await t.test('T4 an open train whose member moved off the head its table names: not counted', () => {
+    const w = world({ prs: [[MEMBER, 'OPEN']] });
+    w.pr(MEMBER, { head: sha('9a0b1c2'), state: 'OPEN' });
+    w.pr(TRAIN, { head: TRAIN_HEAD, state: 'OPEN', body: trainBody(MEMBERS) });
+    w.github.commitPulls.set(TRAIN_HEAD, [TRAIN]);
+    w.github.addComment(TRAIN, { body: verdict('PASS', TRAIN_HEAD) });
+    w.record('G2', TRAIN_HEAD);
+    w.refused('EVIDENCE_MISSING', namesTrain);
+  });
+
+  await t.test('T5 the commit lookup names a PR whose live head is another (an outer stacked train): not counted', () => {
+    const w = world();
+    merged1466(w);
+    w.pr(OUTER, { head: OUTER_HEAD, mergedAt: TRAIN_AT, body: trainBody(MEMBERS) });
+    w.github.addComment(OUTER, { body: verdict('PASS', TRAIN_HEAD) });
+    w.github.commitPulls.set(TRAIN_HEAD, [OUTER]);
+    w.record('G2', TRAIN_HEAD);
+    w.refused('EVIDENCE_MISSING', message => message.includes(`#${OUTER}`));
+  });
+
+  await t.test('T6 the commit lookup names a PR with no train table: not counted', () => {
+    const w = world();
+    merged1466(w, { rows: [] });
+    w.github.prs.get(TRAIN).body = 'An ordinary change.\n';
+    w.record('G2', TRAIN_HEAD);
+    w.refused('EVIDENCE_MISSING', namesTrain);
+  });
+
+  await t.test('T7 the train table lists no PR of this task: another task\'s review is never consumed here', () => {
+    const w = world();
+    merged1466(w, { rows: [[OTHER_TASK, OTHER_HEAD], [THIRD, sha('6c7d8e9')]] });
+    w.record('G2', TRAIN_HEAD);
+    w.refused('EVIDENCE_MISSING', namesTrain);
+  });
+
+  await t.test('T8 two trains qualify: PR_AMBIGUOUS, nothing written; a REOPEN still sends the gate back with no verdict', () => {
+    const w = world();
+    merged1466(w);
+    w.pr(SECOND, { head: TRAIN_HEAD, mergedAt: TRAIN_AT, body: trainBody(MEMBERS) });
+    w.github.addComment(SECOND, { body: verdict('PASS', TRAIN_HEAD) });
+    w.github.commitPulls.set(TRAIN_HEAD, [TRAIN, SECOND]);
+    w.record('G2', TRAIN_HEAD);
+    w.refused('PR_AMBIGUOUS', message => namesTrain(message) && message.includes(`#${SECOND}`));
+    assert.equal(w.consume('g2-train-1872', 'REOPEN').outcome, 'WRITTEN');
+    assert.deepEqual([w.doc().gate.state, w.doc().review], ['ACTIVE', { state: null, verdicts: [] }]);
+  });
+
+  await t.test('T9 a PASS on the train from an account that cannot write here: not counted', () => {
+    const w = world();
+    merged1466(w, { association: 'NONE' });
+    w.record('G2', TRAIN_HEAD);
+    w.refused('EVIDENCE_MISSING', namesTrain);
+  });
+
+  await t.test('T10 a task PR matches the return\'s head: today\'s path, the commit lookup is never read', () => {
+    const w = world({ prs: [[MEMBER, 'OPEN']] });
+    w.pr(MEMBER, { head: MEMBER_HEAD, state: 'OPEN' });
+    w.pr(TRAIN, { head: TRAIN_HEAD, state: 'OPEN', body: trainBody(MEMBERS) });
+    w.github.addComment(TRAIN, { body: verdict('PASS', MEMBER_HEAD) });
+    // GitHub names the train for the member's own head too; the consume must not ask.
+    w.github.commitPulls.set(MEMBER_HEAD, [TRAIN]);
+    w.record('G2', MEMBER_HEAD);
+    w.refused('EVIDENCE_MISSING', message => message.includes(`#${MEMBER}`) && !namesTrain(message));
+    w.github.addComment(MEMBER, { body: verdict('PASS', MEMBER_HEAD) });
+    assert.equal(w.consume().outcome, 'WRITTEN');
+    assert.equal(w.lookups(), 0, 'no commit-to-PR read');
+  });
+
+  await t.test('T10 a merged task PR holds the verdict for the head: accepted from it, the commit lookup is never read', () => {
+    const w = world({ prs: [[MEMBER, 'MERGED'], [SIBLING, 'MERGED']] });
+    merged1466(w);
+    w.pr(SIBLING, { head: sha('7e8f9a0'), mergedAt: '2026-12-01T00:00:00.000Z' });
+    w.github.addComment(SIBLING, { body: verdict('PASS', TRAIN_HEAD) });
+    w.record('G2', TRAIN_HEAD);
+    assert.equal(w.consume().outcome, 'WRITTEN');
+    assert.equal(w.doc().private.gate_history.at(-1).pr, SIBLING);
+    assert.equal(w.lookups(), 0);
+  });
+
+  await t.test('T11 the commit lookup fails: GH_FAILED, nothing written, no fallback', () => {
+    const w = world();
+    merged1466(w);
+    w.github.intercept(call => (/\/commits\/[0-9a-f]{40}\/pulls\b/.test(call.path) ? { status: 502, json: { message: 'Bad Gateway' } } : undefined));
+    w.record('G2', TRAIN_HEAD);
+    w.refused('GH_FAILED', message => message.includes('502'));
+  });
+
+  await t.test('T12 a G1 return at the train head never takes the train path', () => {
+    const w = world();
+    merged1466(w);
+    const id = w.record('G1', TRAIN_HEAD);
+    const revision = w.doc().revision;
+    assert.throws(() => w.consume(id), { code: 'EVIDENCE_STALE' });
+    assert.equal(w.doc().revision, revision, 'nothing was written');
+    assert.equal(w.lookups(), 0);
+  });
+
+  await t.test('T13 the member the train carried is stored CLOSED on the task: not counted', () => {
+    const w = world({ tracked: SIBLING, prs: [[SIBLING, 'MERGED'], [MEMBER, 'CLOSED']] });
+    w.pr(SIBLING, { head: sha('7e8f9a0'), mergedAt: '2026-12-01T00:00:00.000Z' });
+    merged1466(w);
+    w.record('G2', TRAIN_HEAD);
+    w.refused('EVIDENCE_MISSING', namesTrain);
+  });
+
+  await t.test('T14 a return with no head never takes the train path', () => {
+    const w = world();
+    merged1466(w);
+    w.record('G2', null);
+    w.refused('EVIDENCE_MISSING', message => !namesTrain(message));
+    assert.equal(w.lookups(), 0);
+  });
+});
+
 test('the close list shows evidence at an older head as STALE_HEAD', () => {
   const { github, store, reconciler, parentDoc } = setup();
   store.mutate('child', 423, { writer: controller, parentDoc: parentDoc(), create: () => state.newChild({ repository: 'acme/app', outcome: CATALOGUE[0] }), authorise: true,
