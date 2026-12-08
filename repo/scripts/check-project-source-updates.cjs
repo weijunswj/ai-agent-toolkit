@@ -2,13 +2,13 @@
 'use strict';
 
 const fs = require('node:fs');
-const http = require('node:http');
-const https = require('node:https');
 const path = require('node:path');
 const {
   isActiveThirdPartyAttributionLock,
-  isRetiredMigrationLock
+  isRetiredMigrationLock,
+  sourceLockWatchPath
 } = require('./audit-project-source-locks.cjs');
+const { latestCommitForPath, latestCommitOnRef } = require('./source-watch-github.cjs');
 const {
   advisoryFindings,
   defaultAdvisoryDocPath,
@@ -23,7 +23,6 @@ const {
 } = require('./source-watch-review-state.cjs');
 
 const defaultReportPath = 'repo/source-watch/reviews/active-third-party-updates.md';
-const githubApiBaseUrl = 'https://api.github.com';
 
 function slash(value) {
   return value.split(path.sep).join('/');
@@ -93,70 +92,22 @@ function activeThirdPartyLocks(lockFiles) {
   });
 }
 
-function parseGitHubRepo(sourceRepo) {
-  if (typeof sourceRepo !== 'string' || !sourceRepo.trim()) {
-    throw new Error('source_repo must be a non-empty GitHub owner/repo value');
+// Whether upstream changed since `comparisonCommit` (the reviewed-through cursor, else the pin).
+// Without watch_path: the branch tip differs. With it: the newest commit touching the watched
+// path on the branch differs from the newest one touching it at the comparison commit, so branch
+// commits outside the path raise no notice.
+async function upstreamChangeForLock(lock, watchPath, comparisonCommit, env) {
+  const label = `${lock.source_repo}@${lock.source_ref}`;
+  const same = (a, b) => a.toLowerCase() === String(b || '').toLowerCase();
+  if (!watchPath) {
+    const latest = await latestCommitOnRef({ repo: lock.source_repo, ref: lock.source_ref, label }, env);
+    return same(latest, comparisonCommit) ? null : latest;
   }
-  let value = sourceRepo.trim();
-  value = value.replace(/^https:\/\/github\.com\//i, '').replace(/^git@github\.com:/i, '');
-  value = value.replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
-  const parts = value.split('/');
-  if (parts.length !== 2 || !parts[0] || !parts[1]) {
-    throw new Error(`Unsupported GitHub source_repo: ${sourceRepo}`);
-  }
-  return { owner: parts[0], repo: parts[1] };
-}
-
-class SourceWatchHttpRequest {
-  #url; #headers; #request; #chunks=[];
-  constructor(url,headers={}) {this.#url=url;this.#headers=headers;}
-  run() {
-    const url=this.#url,headers=this.#headers;
-
-  const client = url.protocol === 'http:' ? http : https;
-  return new Promise((resolve, reject) => {
-    const request = this.#request = client.request(url, {
-      method: 'GET',
-      headers: {
-        accept: 'application/vnd.github+json',
-        'user-agent': 'ai-agent-toolkit-source-watch',
-        ...headers
-      }
-    }, (response) => {
-      const chunks = this.#chunks;
-      response.on('data', (chunk) => chunks.push(chunk));
-      response.on('end', () => {
-        const body = Buffer.concat(chunks).toString('utf8');
-        if (response.statusCode < 200 || response.statusCode >= 300) {
-          reject(new Error(`GitHub API request failed (${response.statusCode}): ${body.slice(0, 500)}`));
-          return;
-        }
-        try {
-          resolve(JSON.parse(body));
-        } catch (error) {
-          reject(new Error(`GitHub API returned invalid JSON: ${error.message}`));
-        }
-      });
-    });
-    request.on('error', reject);
-    request.end();
-  });
-
-  }
-}
-function requestJson(url,headers={}) {return new SourceWatchHttpRequest(url,headers).run();}
-
-async function latestCommitForLock(lock, env = process.env) {
-  const { owner, repo } = parseGitHubRepo(lock.source_repo);
-  const apiBase = (env.SOURCE_WATCH_GITHUB_API_BASE_URL || env.GITHUB_API_URL || githubApiBaseUrl).replace(/\/+$/, '');
-  const url = new URL(`${apiBase}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(lock.source_ref)}`);
-  const headers = {};
-  if (env.GITHUB_TOKEN) headers.authorization = `Bearer ${env.GITHUB_TOKEN}`;
-  const response = await requestJson(url, headers);
-  if (!response || typeof response.sha !== 'string' || !/^[0-9a-f]{40}$/i.test(response.sha)) {
-    throw new Error(`GitHub API response for ${lock.source_repo}@${lock.source_ref} did not include a full commit SHA`);
-  }
-  return response.sha;
+  const query = { repo: lock.source_repo, path: watchPath, label: `${label}:${watchPath}` };
+  const latest = await latestCommitForPath({ ...query, ref: lock.source_ref }, env);
+  if (same(latest, comparisonCommit)) return null;
+  const atComparison = await latestCommitForPath({ ...query, ref: comparisonCommit }, env);
+  return same(latest, atComparison) ? null : latest;
 }
 
 function sourceLockPathFromLock(lockFile) {
@@ -187,6 +138,7 @@ function renderSourceUpdatesSection(updates) {
       '',
       `- Source repo: \`${update.source_repo}\``,
       `- Source ref: \`${update.source_ref}\``,
+      ...(update.watch_path ? [`- Watched path: \`${update.watch_path}\` (commits outside it are not reported)`] : []),
       `- Adopted commit: \`${update.adopted_commit}\``,
       `- Reviewed-through commit: \`${update.reviewed_through_commit || '(none; adopted commit used)'}\``,
       `- Latest observed commit: \`${update.latest_commit}\``,
@@ -280,17 +232,24 @@ class ProjectSourceUpdateCheck {
   const activeLocks = activeThirdPartyLocks(locks);
   const reviewStateDocument = this.#reviewStateDocument = readReviewState(workspace, reviewState);
 
+  // Every watch_path is checked before the first request, so a bad lock fails closed.
+  const watchPaths = new Map(activeLocks.map((lockFile) => [lockFile, sourceLockWatchPath(lockFile.lock, lockFile.relPath)]));
   const updates = this.#updates = [];
   for (const lockFile of activeLocks) {
     const lock = lockFile.lock;
-    const latestCommit = await latestCommitForLock(lock, env);
+    const watchPath = watchPaths.get(lockFile);
     const reviewRecord = findMatchingReviewRecord(reviewStateDocument, sourceLockIdentity(lockFile));
     const comparisonCommit = reviewRecord ? reviewRecord.reviewed_through_sha : lock.source_commit;
-    if (latestCommit.toLowerCase() === String(comparisonCommit || '').toLowerCase()) continue;
+    const latestCommit = await upstreamChangeForLock(lock, watchPath, comparisonCommit, env);
+    if (!latestCommit) continue;
+    const changed = watchPath
+      ? 'A commit on the source ref changed the watched path after'
+      : 'The latest observed upstream commit differs from';
     updates.push({
        source_lock_path: sourceLockPathFromLock(lockFile),
       source_repo: lock.source_repo,
       source_ref: lock.source_ref,
+      watch_path: watchPath,
       adopted_commit: lock.source_commit,
       locked_commit: lock.source_commit,
       reviewed_through_commit: reviewRecord ? reviewRecord.reviewed_through_sha : null,
@@ -298,8 +257,8 @@ class ProjectSourceUpdateCheck {
       review_disposition: reviewRecord ? reviewRecord.disposition : null,
       review_tracker: reviewRecord ? reviewRecord.owning_tracker : null,
       review_reason: reviewRecord
-        ? 'The latest observed upstream commit differs from the human-reviewed-through commit.'
-        : 'The latest observed upstream commit differs from the adopted SOURCE-LOCK commit; no reviewed-through cursor exists.',
+        ? `${changed} the human-reviewed-through commit.`
+        : `${changed} the adopted SOURCE-LOCK commit; no reviewed-through cursor exists.`,
       update_policy: lock.source_update_policy,
       public_attribution_required: lock.public_attribution_required,
       tracked_files: Array.isArray(lock.files) ? lock.files : []
@@ -375,6 +334,5 @@ if (require.main === module) {
 }
 
 module.exports = {
-  parseArgs,
-  parseGitHubRepo
+  parseArgs
 };
