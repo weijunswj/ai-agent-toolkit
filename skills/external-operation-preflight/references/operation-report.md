@@ -30,7 +30,7 @@ Each attempt holds only these fields, so a failure reason is a class from a list
 
 - **`TRANSPORT_ATTEMPTS_MISSING`:** no list or an empty one, a first attempt marked as a fallback, or a route the plan records as failed that the list leaves out or lists only after the selected route ran.
 - **`TRANSPORT_FAILURE_HIDDEN`:** a failed route marked as not needing repair after only a fallback worked, a fallback not marked as one, or a failure with `notice_given` false.
-- **`ROUTE_FALLBACK_REFUSED`:** an attempt on a route the plan does not name, or a success on a route other than the one the plan selected. A new route needs its own plan. A plan with no `routes` names none, so only the list rules apply: record the routes in the plan.
+- **`ROUTE_FALLBACK_REFUSED`:** an attempt on a route the plan does not name, or a success on a route other than the one the plan selected. A new route needs its own plan. A plan with no `routes` approves only the first route tried, so any attempt on another route refuses. A plan whose fallback the plan check holds (not pre-approved, or another target, privilege, credential or effect) refuses the report too, even when the failure is listed and the user was told.
 - **`PRIOR_ATTEMPT_AMBIGUOUS`:** any attempt after one that failed after an effect or with an unknown outcome. Recover and read back first.
 - **`PLAN_INVALID`:** a malformed report, an unknown field, a report for another plan, or an attempt after the one that succeeded.
 - **`SECRET_IN_PLAN`:** a secret-shaped value anywhere in the report. It is named by place, never echoed.

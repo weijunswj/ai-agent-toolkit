@@ -809,10 +809,6 @@ function reportPlanProblems(report, plan) {
   if (!isObject(plan)) return ['check the report with the approved plan it ran (--plan plan.json)'];
   if (findSecrets(plan, '', []).length) return ['the plan given holds a secret-shaped value; check the plan first'];
   if (validateShape(plan).length) return ['the plan given is not a valid operation plan; check the plan first'];
-  const routes = plan.routes || [];
-  if (routes.length && (routes.filter((route) => route.outcome === 'selected').length !== 1 || routes[routes.length - 1].outcome !== 'selected')) {
-    return ['the plan\'s routes must end with exactly one selected route; check the plan first'];
-  }
   if (report.plan_sha256 !== planHash(plan)) return ['the report names another plan: plan_sha256 differs from the plan given'];
   return [];
 }
@@ -853,27 +849,27 @@ function checkAttempts(report, plan, reasons) {
     }
   });
   // The plan's routes: each one it records as failed is listed before the selected route ran, and
-  // only its routes run.
-  const routes = plan.routes || [];
-  if (routes.length) {
-    const selected = routes[routes.length - 1].route;
-    const selectedAt = attempts.findIndex((item) => item.route === selected);
-    const beforeSelected = selectedAt === -1 ? attempts : attempts.slice(0, selectedAt);
-    for (const route of routes.slice(0, -1)) {
-      // A failure on the selected route itself (a retry the plan recorded) is listed before it worked.
-      const pool = route.route === selected ? attempts : beforeSelected;
-      if (!pool.some((item) => item.route === route.route && failed(item))) {
-        hold(reasons, REASONS.TRANSPORT_ATTEMPTS_MISSING, `the plan records that ${route.route} failed; list that attempt, in order`);
-      }
+  // only its routes run. A plan with no routes approves no fallback, only the first route tried.
+  const named = plan.routes || [];
+  const routes = named.length ? named : [{ route: first.route, outcome: 'selected' }];
+  const selected = routes[routes.length - 1].route;
+  const selectedAt = attempts.findIndex((item) => item.route === selected);
+  const beforeSelected = selectedAt === -1 ? attempts : attempts.slice(0, selectedAt);
+  for (const route of routes.slice(0, -1)) {
+    // A failure on the selected route itself (a retry the plan recorded) is listed before it worked.
+    const pool = route.route === selected ? attempts : beforeSelected;
+    if (!pool.some((item) => item.route === route.route && failed(item))) {
+      hold(reasons, REASONS.TRANSPORT_ATTEMPTS_MISSING, `the plan records that ${route.route} failed; list that attempt, in order`);
     }
-    attempts.forEach((item, index) => {
-      if (!routes.some((route) => route.route === item.route)) {
-        hold(reasons, REASONS.ROUTE_FALLBACK_REFUSED, `attempt ${index + 1} used ${item.route}, which the approved plan does not name; a new route needs its own plan`);
-      } else if (!failed(item) && item.route !== selected) {
-        hold(reasons, REASONS.ROUTE_FALLBACK_REFUSED, `attempt ${index + 1} succeeded on ${item.route}, but the approved plan selected ${selected}`);
-      }
-    });
   }
+  attempts.forEach((item, index) => {
+    if (!routes.some((route) => route.route === item.route)) {
+      const why = named.length ? 'which the approved plan does not name' : `but the approved plan names no routes, so only ${first.route}, the first route tried, is approved`;
+      hold(reasons, REASONS.ROUTE_FALLBACK_REFUSED, `attempt ${index + 1} used ${item.route}, ${why}; a new route needs its own plan`);
+    } else if (!failed(item) && item.route !== selected) {
+      hold(reasons, REASONS.ROUTE_FALLBACK_REFUSED, `attempt ${index + 1} succeeded on ${item.route}, but the approved plan selected ${selected}`);
+    }
+  });
   // A failed route stays broken until it works again itself; a fallback that worked does not repair it.
   attempts.forEach((item, index) => {
     if (!failed(item) || item.needs_repair) return;
@@ -915,6 +911,13 @@ function checkReport(report, options = {}) {
   if (!problems.length) problems.push(...reportPlanProblems(report, plan));
   if (problems.length) {
     for (const problem of problems) hold(result.reasons, REASONS.PLAN_INVALID, problem);
+    return result;
+  }
+  // The plan's own route rules: a fallback the plan check holds is never accepted afterwards.
+  const planReasons = [];
+  checkRoutes(plan, planReasons, []);
+  if (planReasons.length) {
+    for (const reason of planReasons) hold(result.reasons, reason.code, `the plan given: ${reason.detail}`);
     return result;
   }
   const attempts = report.transport_attempts;

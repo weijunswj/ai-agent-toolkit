@@ -1488,16 +1488,63 @@ test('transport attempts: the report stays inside the approved plan', async (t) 
     assert.equal(listed.verdict, 'ACCEPT_WITH_NOTICE', JSON.stringify(listed.reasons));
     assert.deepEqual(codes(checkReportOf(report([attempt('mcp', 'succeeded')], {}, retried), retried)), [TRANSPORT_CODES.missing]);
   });
-  await t.test('a plan with no routes still gets the list checks', () => {
+  await t.test('a plan with no routes approves only the first route tried, and still gets the list checks', () => {
     const bare = plan();
-    assert.equal(checkReportOf(report([MCP_TIMEOUT, API_FALLBACK], {}, bare), bare).verdict, 'ACCEPT_WITH_NOTICE');
-    assert.deepEqual(codes(checkReportOf(report([{ ...MCP_TIMEOUT, needs_repair: false }, API_FALLBACK], {}, bare), bare)), [TRANSPORT_CODES.hidden]);
+    const retry = checkReportOf(report([MCP_TIMEOUT, attempt('mcp', 'succeeded')], {}, bare), bare);
+    assert.equal(retry.verdict, 'ACCEPT_WITH_NOTICE', JSON.stringify(retry.reasons));
+    assert.deepEqual(codes(checkReportOf(report([{ ...MCP_TIMEOUT, needs_repair: false }], {}, bare), bare)), [TRANSPORT_CODES.hidden]);
     assert.deepEqual(codes(checkReportOf(report([API_FALLBACK], {}, bare), bare)), [TRANSPORT_CODES.missing]);
+  });
+  // Each route rule on its own: one row per rule, so removing either rule alone fails a row.
+  await t.test('a failed attempt on a route the plan does not name', () => {
+    const result = checkReportOf(report([MCP_TIMEOUT, attempt('ssh', 'failed_before_effect', { fallback_used: true }), API_FALLBACK]));
+    assert.deepEqual(codes(result), [REASONS.ROUTE_FALLBACK_REFUSED], JSON.stringify(result.reasons));
+    assert.ok(result.reasons.some((reason) => /attempt 2 used ssh/.test(reason.detail)), JSON.stringify(result.reasons));
+  });
+  await t.test('a success on a route the plan names but did not select', () => {
+    const result = checkReportOf(report([MCP_TIMEOUT, attempt('mcp', 'succeeded')]));
+    assert.deepEqual(codes(result), [REASONS.ROUTE_FALLBACK_REFUSED], JSON.stringify(result.reasons));
+    assert.ok(result.reasons.some((reason) => /attempt 2 succeeded on mcp/.test(reason.detail)), JSON.stringify(result.reasons));
   });
   await t.test('no plan at all', () => {
     const { checkReport } = require(checkerPath);
     assert.equal(typeof checkReport, 'function');
     assert.deepEqual(codes(checkReport(report([MCP_TIMEOUT, API_FALLBACK]), { now: NOW })), [REASONS.PLAN_INVALID]);
+  });
+});
+
+test('transport attempts: a fallback the plan never approved refuses, even when listed and told', async (t) => {
+  const failedMcp = { ...ROUTE_FIELDS, route: 'mcp', outcome: 'failed_before_effect' };
+  const sshPlan = (selected) => plan({ routes: [failedMcp, { ...ROUTE_FIELDS, route: 'ssh', outcome: 'selected', pre_approved: true, ...selected }] });
+  const sshReport = (planValue) => report([MCP_TIMEOUT, attempt('ssh', 'succeeded', { fallback_used: true })], {}, planValue);
+  const rows = [
+    ['a fallback that was not pre-approved', sshPlan({ pre_approved: false })],
+    ['a fallback with another credential', sshPlan({ credential: 'ROOT_SSH_KEY_REF' })],
+    ['a fallback with another privilege', sshPlan({ privilege: 'admin' })],
+    ['a plan with no routes', plan()]
+  ];
+  for (const [name, planValue] of rows) {
+    await t.test(name, () => {
+      const result = checkReportOf(sshReport(planValue), planValue);
+      assert.equal(result.verdict, 'REFUSE', JSON.stringify(result.reasons));
+      assert.deepEqual(codes(result), [REASONS.ROUTE_FALLBACK_REFUSED], JSON.stringify(result.reasons));
+    });
+  }
+  await t.test('a plan with no routes: a failed attempt on another route refuses too', () => {
+    const bare = plan();
+    const result = checkReportOf(report([MCP_TIMEOUT, attempt('ssh', 'failed_before_effect', { fallback_used: true })], {}, bare), bare);
+    assert.deepEqual(codes(result), [REASONS.ROUTE_FALLBACK_REFUSED], JSON.stringify(result.reasons));
+  });
+  await t.test('the same fallback, pre-approved with the same fields, passes with a notice', () => {
+    const approved = sshPlan({});
+    const result = checkReportOf(sshReport(approved), approved);
+    assert.equal(result.verdict, 'ACCEPT_WITH_NOTICE', JSON.stringify(result.reasons));
+  });
+  await t.test('the command line refuses it with exit 2', () => {
+    const unapproved = sshPlan({ pre_approved: false });
+    const cli = runReport(sshReport(unapproved), unapproved);
+    assert.equal(cli.status, 2, `${cli.stdout}${cli.stderr}`);
+    assert.deepEqual(JSON.parse(cli.stdout).reasons.map((reason) => reason.code), [REASONS.ROUTE_FALLBACK_REFUSED]);
   });
 });
 
