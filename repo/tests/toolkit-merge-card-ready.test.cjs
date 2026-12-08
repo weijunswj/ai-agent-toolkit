@@ -17,7 +17,7 @@ const BASE = 'b'.repeat(40);
 const GOOD_BODY = 'Summary\n\nUAT: NOT_REQUIRED (scripts and docs only)\n';
 const ROUTES = [`repos/owner/name/commits/${HEAD}/check-runs?per_page=100&page=1`, `repos/owner/name/actions/runs?head_sha=${HEAD}&per_page=100&page=1`, `repos/owner/name/commits/${HEAD}/status`];
 
-function call(argv, { pr = {}, runs = [{ id: 1 }], required = ['validate'], scope = { eligible: true, reasons: [] }, fail = '' } = {}) {
+function call(argv, { pr = {}, runs = [{ id: 1 }], binding = { repository: 'owner/name', required: ['validate'] }, scope = { eligible: true, reasons: [] }, fail = '' } = {}) {
   const out = [], err = [], routes = [];
   const { check_runs: checkRuns, workflow_runs: workflowRuns } = facts.rest(runs);
   const github = route => {
@@ -30,7 +30,7 @@ function call(argv, { pr = {}, runs = [{ id: 1 }], required = ['validate'], scop
     throw new Error(`unexpected route ${route}`);
   };
   const code = main(argv, { stdout: { write: text => out.push(text) }, stderr: { write: text => err.push(text) }, github, scope: () => scope,
-    required: () => { if (required instanceof Error) throw required; return required; } });
+    binding: () => { if (binding instanceof Error) throw binding; return binding; } });
   return { code, out: out.join(''), err: err.join(''), routes };
 }
 const ARGS = ['--repo', 'owner/name', '--pr', '12', '--head', HEAD];
@@ -85,10 +85,37 @@ test('a moved head, a closed pull request, bad arguments, an unreadable GitHub, 
   const noGit = call(ARGS, { scope: null });
   assert.equal(noGit.code, 2);
   assert.match(noGit.err, /fetch the pull request head and its base/);
-  const noBinding = call(ARGS, { required: new Error('merged binding unknown') });
+  const noBinding = call(ARGS, { binding: new Error('merged binding unknown') });
   assert.equal(noBinding.code, 2);
   assert.match(noBinding.err, /the merged programme binding could not be read here/);
-  const none = call(ARGS, { required: [] });
+  const none = call(ARGS, { binding: { repository: 'owner/name', required: [] } });
   assert.equal(none.code, 1);
-  assert.match(none.out, /the merged programme binding lists no required check \(or the repository is not governed\)/);
+  assert.match(none.out, /the merged programme binding lists no required check, so nothing shows this head passes CI: set the required checks \(refresh governance\)/);
+});
+
+// Red on the parent: outside a governed repository the check said "not ready" and sent the agent to
+// "refresh governance" (it never applies there), and run from a clone of another repository it judged
+// --repo by that clone's required checks, so a green validate, plain-text and personal-data beside
+// --repo's own red build read ready.
+test('outside a governed repository, or from a clone of another repository, the check does not apply and reads nothing', t => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const { spawnSync } = require('node:child_process');
+  // The real binding read, in a git folder with no origin: not governed.
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'card-ungoverned-'));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  assert.equal(spawnSync('git', ['init', '-q', folder], { windowsHide: true }).status, 0);
+  const err = [], routes = [];
+  const code = main(ARGS, { stdout: { write: () => {} }, stderr: { write: text => err.push(text) }, cwd: folder, scope: () => ({ eligible: true, reasons: [] }),
+    github: route => { routes.push(route); throw new Error(`unexpected read ${route}`); } });
+  assert.equal(code, 2);
+  assert.match(err.join(''), /^Merge card check does not apply here: this folder's repository is not governed, so it has no required-check list to judge owner\/name#12 by\. Outside a governed repository, read `gh pr checks 12` and ask the merge question once the checks pass\./);
+  assert.doesNotMatch(err.join(''), /refresh governance/);
+  assert.deepEqual(routes, [], 'nothing is read from GitHub');
+  // A clone of another repository: its binding cannot judge --repo.
+  const other = call(ARGS, { binding: { repository: 'owner/toolkit', required: ['validate', 'plain-text', 'personal-data'] } });
+  assert.equal(other.code, 2);
+  assert.match(other.err, /^Merge card check does not apply here: --repo names owner\/name, but this folder is a clone of owner\/toolkit, and only its own binding lists its required checks\. Run the check from a clone of owner\/name\./);
+  assert.deepEqual(other.routes, []);
+  assert.equal(call(ARGS, { binding: { repository: 'Owner/Name', required: ['validate'] } }).code, 0, 'GitHub names are case-insensitive');
 });

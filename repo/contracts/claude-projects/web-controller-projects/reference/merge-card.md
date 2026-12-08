@@ -8,7 +8,7 @@ An owner tap is good for one merge attempt. Anything that starts a required chec
 1. Bring the branch current: merge `main` in, run `bump-version.cjs --next <level>` from the body's `Bump:` line, push, and wait for green CI.
 2. Run `node repo/scripts/toolkit-auto-merge-eligible.cjs --base <base SHA> --head <head SHA> --body-file <PR body>` at that head. Fix every body line it names (the UAT line must read `NOT_REQUIRED`, `OWNER_TEST_NEEDED` or `PASSED`) and finish every other body edit now: update the summary and the external-effects note, run the new body through `toolkit-pr-body.cjs` (it strips platform footers) and write it with the connector.
 3. Wait for the Validate run those edits started to go green.
-4. Run `node repo/scripts/toolkit-merge-card-ready.cjs --repo <owner/name> --pr <n> --head <full SHA>`. Post the card only on exit 0, and keep the body sha256 it prints. It is ready only when every required check the merged programme binding lists is green at that head. Exit 1 names what to fix or wait for; exit 2 means GitHub, git or the merged binding could not be read, so nothing is ready.
+4. Run `node repo/scripts/toolkit-merge-card-ready.cjs --repo <owner/name> --pr <n> --head <full SHA>` from a clone of that repository. Post the card only on exit 0, and keep the body sha256 it prints. It is ready only when every required check the merged programme binding lists is green at that head. Exit 1 names what to fix or wait for; exit 2 means the folder is not a governed clone of that repository, or GitHub, git or the merged binding could not be read, so nothing is ready.
 
 ## After the tap
 - Edit nothing on the pull request until it lands or GitHub refuses it: no body or title edit, no push, no footer strip, no programme page write to its body.
