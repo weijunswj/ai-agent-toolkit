@@ -7628,12 +7628,65 @@ function ownerMergeWaits(read, trainPrs, ready, required, { autoMerge = null } =
 // (boardingFacts) of the ones not drafts, judged by boardingOf. For the controller's turn-end check,
 // which shows a ready pull request left waiting at the same turn end. Nothing is read past the open list
 // when no pull request is open outside drafts. Where merge trains are off, each ready pull request
-// merges alone. Throws what the reads throw.
-function landingDue({ reader, binding, now }) {
-  const open = reader.graphPullRequests('open', () => {}).filter(pr => pr.state === 'OPEN');
-  const live = open.filter(pr => !pr.draft).map(pr => pr.number);
+// merges alone. `open`, when given, is the open list already read (graphPullRequests), so a caller that
+// needs it too reads it once. Throws what the reads throw.
+function landingDue({ reader, binding, now, open = null }) {
+  const listed = (open || reader.graphPullRequests('open', () => {})).filter(pr => pr.state === 'OPEN');
+  const live = listed.filter(pr => !pr.draft).map(pr => pr.number);
   if (!live.length) return { inflight: null, main: 'free', route: 'NONE', ready: [] };
-  return boardingOf(reader.boardingFacts(live), open, binding.required_checks || [], now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null });
+  return boardingOf(reader.boardingFacts(live), listed, binding.required_checks || [], now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null });
+}
+
+// The ready pull requests held on purpose: each LAND_DUE or TRAIN_BOARD_DUE the controller disposed with
+// its reason, as { pr, head } at the head it was disposed at. The attention cache keeps them for the
+// turn-end check, and the open-PR cap leaves them out of the ready list, until the head moves.
+function heldLandings(parent) {
+  return attentionEntries(parent).filter(entry => ['LAND_DUE', 'TRAIN_BOARD_DUE'].includes(entry.code) && entry.state === 'disposed'
+    && Number.isSafeInteger(entry.issue) && entry.issue > 0 && /^[0-9a-f]{40}$/.test(String(entry.head || ''))).map(entry => ({ pr: entry.issue, head: entry.head }));
+}
+
+// What a new G1 build waits on (landing-route.cjs openPrLoad and buildRefusal), read live and never
+// stored: the open list once, then landingDue's boarding read of the ones not drafts, so assign, the
+// turn-end check and the sweep agree on what is ready. A ready pull request held on purpose at its head
+// (heldLandings) is left out, as the turn-end check leaves it out. The builds counted are the tasks whose
+// live gate is a G1, each with the open pull requests that claim it (referencedIssues) or that it tracks.
+// It also checks the pull request a fix round names (fixRoundPr). Throws what the reads throw.
+class BuildCapReader {
+  constructor({ reader, binding, now }) {
+    if (!reader || !binding?.repository || !now) throw new TypeError('BuildCapReader needs a graph reader, the binding and the time');
+    this.reader = reader;
+    this.binding = binding;
+    this.now = now;
+  }
+
+  openList() { return this.reader.graphPullRequests('open', () => {}).filter(pr => pr.state === 'OPEN'); }
+
+  // { load, ready }: `children` maps each task number to its document.
+  read({ parent, children }) {
+    const { openPrLoad } = require('./landing-route.cjs');
+    const open = this.openList();
+    const due = landingDue({ reader: this.reader, binding: this.binding, now: this.now, open });
+    const held = new Set(heldLandings(parent).map(entry => `${entry.pr}:${entry.head}`));
+    const ready = (due.ready || []).filter(entry => !held.has(`${entry.number}:${entry.head}`)).map(entry => ({ number: entry.number, head: entry.head }));
+    const claims = referencedIssues(open, { repository: this.binding.repository });
+    const listed = new Set(open.map(pr => pr.number));
+    const builds = [...children].filter(([, doc]) => doc?.gate?.role === 'G1' && LIVE_GATE_STATES.includes(doc.gate.state))
+      .map(([issue, doc]) => ({ issue, prs: [...(claims.get(issue) || []), ...(listed.has(doc.pr?.number) ? [doc.pr.number] : [])] }));
+    return { load: openPrLoad({ open, builds, repository: this.binding.repository, isBot: author => BOT_ACCOUNT.test(author) }), ready };
+  }
+
+  // A fix round works on an open pull request of this repository (its head here, not a fork's) that the
+  // task tracks or that claims it; anything else is refused, since a build named a fix round would pass
+  // the cap.
+  fixRoundPr({ issue, doc, number }) {
+    const pr = this.openList().find(entry => entry.number === number);
+    const here = this.binding.repository.toLowerCase();
+    if (!pr) throw new ProgrammeError('USAGE', `--for-pr #${number} is not an open pull request here, so this is no fix round. Nothing was written: a fix round names its task's open PR; a new build waits for the open-PR cap.`);
+    if (String(pr.head_repo || '').toLowerCase() !== here) throw new ProgrammeError('USAGE', `--for-pr #${number} comes from another repository's branch, so this is no fix round. Nothing was written.`);
+    const claimed = (referencedIssues([pr], { repository: this.binding.repository }).get(issue) || []).includes(number);
+    if (doc?.pr?.number !== number && !claimed) throw new ProgrammeError('USAGE', `--for-pr #${number} is not #${issue}'s pull request (the task does not track it and its body names no Refs or Closes #${issue}), so this is no fix round. Nothing was written.`);
+    return pr;
+  }
 }
 
 // One row per open pull request, with the owner the records name and the finding owed, if any. Pure.
@@ -11952,7 +12005,7 @@ module.exports = Object.freeze({
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
-  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, reviewDueOf, fixDueOf, prBuilders,
+  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, BuildCapReader, reviewDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
   DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText,
 });

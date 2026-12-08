@@ -1,0 +1,294 @@
+'use strict';
+
+// The open-PR cap and land before launch at `programme.cjs assign` and `reopen` (INT-TK421-1643, scope
+// INT-TK421-1644): a new G1 build is refused while a ready PR waits to land (LAND_FIRST) or while open
+// task work is at the cap of 8 (OPEN_PR_CAP), always on where governance is on, with no setting and no
+// override. G0, G2, fix rounds on the task's open PR (`--for-pr <n>`) and a successor of a live G1 always
+// start. Red on the parent: assign had no cap, no land-first hold and no --for-pr (an unknown option),
+// so every row below that must refuse assigned the build. Rows follow the G0 plan's closure matrix M1
+// (evidence/g0-1030-cap/PLAN.md); the plan's `off` rows are replaced by the owner's pick 4 (no off
+// switch): a programme file cannot set the cap at all.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
+const { OPEN_PR_CAP } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
+const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+
+const REPOSITORY = 'acme/app';
+const TASK = 424;
+const OTHER = 425;
+const LANDED = 423;
+const BUILDS = [430, 431, 432];
+const HEAD = 'c'.repeat(40);
+const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
+const sha = number => String(number).padStart(4, '0').repeat(10);
+const GREEN = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-10-23T00:00:00Z', databaseId: 1,
+  checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false }];
+const temps = [];
+const tmp = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'build-cap-')); temps.push(dir); return dir; };
+test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
+
+// Tasks #423 (landed), #424 (the one assigned), #425 and #430-#432 (builds) under parent #421. `uatOwed`:
+// #423 landed with an owed agent UAT not started; `lanePrefix`: #424 is delegated to that lane controller.
+function fixture({ uatOwed = false, lanePrefix = null } = {}) {
+  const github = new FakeGitHub({ repository: REPOSITORY, store: 'acme/state-store' });
+  const catalogue = [LANDED, TASK, OTHER, ...BUILDS].map((issue, i) => ({ issue, class: 'COMMITTED', parent: 421, order: i + 1, ...(lanePrefix && issue === TASK ? { owner_prefix: lanePrefix } : {}) }));
+  const binding = state.validateBinding({
+    schema: state.SCHEMA.bindingV2, repository: REPOSITORY, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
+    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${REPOSITORY}/` }, required_checks: ['validate'],
+    min_toolkit: require('../../skills/github-program-reconciler/scripts/programme-readers.cjs').NEW_READERS_SINCE,
+  });
+  github.addIssue(421, { body: '## CURRENT\n' });
+  for (const outcome of catalogue) github.addIssue(outcome.issue, { parent: 421 });
+  github.addPr(22, { head: HEAD, merged: true, state: 'MERGED', body: `Refs #${LANDED}` });
+  const store = new state.StateStore({ transport: github, store: binding.store, now: () => new Date(github.clock).toISOString(), toolkitVersion: '3.9.0', readers: true });
+  store.write('parent', 421, state.claimDocument(state.newParent({ repository: REPOSITORY, parentIssue: 421, outcomes: catalogue }), controller, {}), { sha: null, previous: null });
+  for (const outcome of catalogue) {
+    const doc = state.newChild({ repository: REPOSITORY, outcome });
+    if (outcome.issue === LANDED) Object.assign(doc, { lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 22 }, uat: uatOwed ? { state: 'PENDING', at_head: HEAD } : { state: 'NOT_REQUIRED', at_head: null } });
+    store.write('child', outcome.issue, doc, { sha: null, previous: null });
+  }
+  const fx = { github, store, binding, output: '', attentionDir: tmp(), failOpenList: false };
+  // The CLI's transport: the fake GitHub, with the open pull request list failing when asked to.
+  const transport = Object.create(github);
+  transport.request = (method, endpoint, body) => (fx.failOpenList && /\/pulls\?state=open/.test(endpoint) ? { status: 502, json: null } : github.request(method, endpoint, body));
+  fx.parent = () => store.read('parent', 421).doc;
+  fx.child = n => store.read('child', n).doc;
+  fx.run = (argv, { as = ['--session', controller.session, '--controller'] } = {}) => {
+    fx.output = '';
+    const deps = { transport, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
+      attentionDir: fx.attentionDir, environment: {}, localAppData: tmp(), now: () => new Date(github.clock).toISOString(), orderClock: () => github.clock, stdout: { write: text => { fx.output += text; } }, stderr: { write: () => {} } };
+    try {
+      cli.main([...argv, ...as, '--json'], deps);
+      return { result: JSON.parse(fx.output.split(/\n(?=\{)/).at(-1)), error: null };
+    } catch (error) { return { result: null, error }; }
+  };
+  fx.assign = (role, id, { issue = TASK, extra = [] } = {}) => fx.run(['assign', '--issue', String(issue), '--role', role, '--assignment', id, ...extra]);
+  // Open task PRs #101 on, green with no review (not ready), each claiming a task outside the catalogue.
+  fx.openPrs = (count, from = 101) => { for (let n = from; n < from + count; n += 1) github.addPr(n, { head: sha(n), contexts: GREEN, branch: `task/${n}`, body: `Refs #${n + 800}` }); };
+  // A ready PR: a writer's G2 PASS at its head and its required check green.
+  fx.ready = (number, body = `Refs #${number + 800}`) => {
+    github.addPr(number, { head: sha(number), contexts: GREEN, branch: `task/${number}`, body });
+    github.addComment(number, { body: `Toolkit-G2: PASS ${sha(number)} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
+  };
+  fx.setGate = (issue, gate, extra = {}) => store.mutate('child', issue, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE', ...extra, gate: { ...doc.gate, ...gate } }) });
+  fx.refuses = (run, code, what) => {
+    assert.equal(run.error?.code, code, `${what}: ${run.error?.message || 'assigned'}`);
+  };
+  return fx;
+}
+
+const snapshotOf = fx => JSON.stringify(fx.child(TASK));
+
+test('M1 rows 1, 2: G0 and G2 start over the cap and beside a ready PR, and read nothing', () => {
+  const fx = fixture();
+  fx.openPrs(OPEN_PR_CAP + 1);
+  fx.ready(300);
+  const reads = fx.github.calls.length;
+  for (const [role, id] of [['G0', 'g0-a1']]) assert.equal(fx.assign(role, id).error, null, role);
+  fx.run(['interrupt', '--issue', String(TASK), '--reason', 'next gate']);
+  assert.equal(fx.assign('G2', 'g2-a1').error, null, 'G2');
+  assert.equal(fx.github.calls.slice(reads).some(call => /pulls\?state=open/.test(JSON.stringify(call))), false, 'no open-list read for G0 or G2');
+});
+
+test('M1 row 3: a G1 build under the cap with nothing ready is assigned', () => {
+  const fx = fixture();
+  fx.openPrs(OPEN_PR_CAP - 1);
+  const run = fx.assign('G1', 'g1-a1');
+  assert.equal(run.error, null, run.error?.message);
+  assert.equal(fx.child(TASK).gate.state, 'ASSIGNED');
+});
+
+test('M1 rows 4, 5: at or over the cap a new G1 build is refused, naming the count and what counts, and nothing is written', () => {
+  for (const count of [OPEN_PR_CAP, OPEN_PR_CAP + 3]) {
+    const fx = fixture();
+    fx.openPrs(count);
+    const before = snapshotOf(fx);
+    const run = fx.assign('G1', 'g1-a1');
+    fx.refuses(run, 'OPEN_PR_CAP', `${count} open`);
+    assert.match(run.error.message, new RegExp(`open task work is ${count} of ${OPEN_PR_CAP} \\(PRs #101, `));
+    assert.match(run.error.message, /--for-pr <n>; G0 and G2 always start\. Nothing was written\./);
+    assert.equal(snapshotOf(fx), before, 'nothing written');
+  }
+});
+
+test('M2 row 13 through assign: builds with no PR yet count toward the cap; one whose PR is open counts once', () => {
+  const fx = fixture();
+  fx.openPrs(OPEN_PR_CAP - 3);
+  for (const issue of BUILDS) fx.setGate(issue, { role: 'G1', state: 'ACTIVE', assignment: { id: `g1-${issue}`, role: 'G1' } });
+  const run = fx.assign('G1', 'g1-a1');
+  fx.refuses(run, 'OPEN_PR_CAP', 'five PRs and three builds');
+  assert.match(run.error.message, /builds with no PR yet on #430, #431, #432/);
+  // #430's build opens its PR: the PR counts and the build no more, so the work is still 8.
+  fx.github.addPr(140, { head: sha(140), contexts: GREEN, branch: 'task/430', body: 'Refs #430' });
+  const again = fx.assign('G1', 'g1-a2');
+  assert.match(again.error?.message || '', /open task work is 8 of 8 \(PRs #101, #102, #103, #104, #105, #140; builds with no PR yet on #431, #432\)/);
+  // A G0 or G2 gate on a task is no build.
+  fx.setGate(431, { role: 'G2', state: 'ASSIGNED', assignment: { id: 'g2-431', role: 'G2' } });
+  assert.equal(fx.assign('G1', 'g1-a3').error, null, 'seven: assigned');
+});
+
+test('M1 row 6: under the cap, a ready PR waiting to land refuses a new G1 build, naming it and its find step', () => {
+  const fx = fixture();
+  fx.ready(300);
+  const before = snapshotOf(fx);
+  const run = fx.assign('G1', 'g1-a1');
+  fx.refuses(run, 'LAND_FIRST', 'one ready');
+  assert.match(run.error.message, /ready PRs land before new builds, and #300 waits to land: #300 at 0300030 \(`node repo\/scripts\/toolkit-merge-train\.cjs find --pr 300`\)/);
+  assert.match(run.error.message, /Open task work is 1 of 8 \(PRs #300\)\./);
+  assert.equal(snapshotOf(fx), before, 'nothing written');
+});
+
+test('M1 row 7: a ready PR held on purpose at its head (its landing finding disposed) holds no build', () => {
+  const fx = fixture();
+  fx.ready(300);
+  new state.Reconciler({ store: fx.store, reader: new state.ProgrammeGraphReader({ transport: fx.github, repository: REPOSITORY }), mutator: new state.GitHubMutator({ transport: fx.github, repository: REPOSITORY }),
+    binding: fx.binding, writer: state.refreshWriter(fx.parent()), toolkitVersion: '3.9.0', refreshFacts: true, now: () => new Date(fx.github.clock).toISOString() }).run({ apply: true });
+  const finding = fx.parent().attention.find(entry => entry.code === 'LAND_DUE' && entry.issue === 300);
+  assert.ok(finding, JSON.stringify(fx.parent().attention));
+  assert.equal(fx.run(['dispose', '--finding', finding.id, '--reason', 'Owner: hold PR 300 until the release']).error, null);
+  const run = fx.assign('G1', 'g1-a1');
+  assert.equal(run.error, null, run.error?.message);
+  // A new head on it is ready again, and holds builds again.
+  fx.github.prs.get(300).head = sha(301);
+  fx.github.prs.get(300).rollupOid = sha(301);
+  fx.github.addComment(300, { body: `Toolkit-G2: PASS ${sha(301)} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
+  fx.refuses(fx.assign('G1', 'g1-b1', { issue: OTHER }), 'LAND_FIRST', 'moved head');
+});
+
+test('M1 row 8: a fix round on the task\'s own open PR (--for-pr) starts over the cap and beside a ready PR', () => {
+  for (const tracked of [true, false]) {
+    const fx = fixture();
+    fx.openPrs(OPEN_PR_CAP + 2);
+    fx.ready(300);
+    fx.github.addPr(150, { head: sha(150), contexts: GREEN, branch: 'task/424', body: tracked ? 'No reference line.' : `Refs #${TASK}` });
+    if (tracked) fx.setGate(TASK, { role: 'G2', state: 'RETIRED', assignment: { id: 'g2-old', role: 'G2' } }, { pr: { ...fx.child(TASK).pr, number: 150 } });
+    const run = fx.assign('G1', 'g1-fix', { extra: ['--for-pr', '150'] });
+    assert.equal(run.error, null, `${tracked ? 'tracked' : 'claimed'}: ${run.error?.message}`);
+    assert.equal(fx.child(TASK).gate.assignment.id, 'g1-fix');
+  }
+});
+
+test('M1 rows 9-11: --for-pr naming a merged PR, another task\'s PR or a fork\'s branch is refused, and nothing is written', () => {
+  const fx = fixture();
+  fx.github.addPr(160, { head: sha(160), state: 'MERGED', merged: true, branch: 'task/424', body: `Refs #${TASK}` });
+  fx.github.addPr(161, { head: sha(161), contexts: GREEN, branch: 'task/425', body: `Refs #${OTHER}` });
+  fx.github.addPr(162, { head: sha(162), contexts: GREEN, branch: 'task/424', body: `Refs #${TASK}`, headRepository: 'someone/app' });
+  const before = snapshotOf(fx);
+  for (const [number, words] of [[160, /#160 is not an open pull request here/], [161, /#161 is not #424's pull request/], [162, /#162 comes from another repository's branch/], [999, /#999 is not an open pull request here/]]) {
+    const run = fx.assign('G1', `g1-${number}`, { extra: ['--for-pr', String(number)] });
+    fx.refuses(run, 'USAGE', `--for-pr ${number}`);
+    assert.match(run.error.message, words);
+  }
+  assert.equal(snapshotOf(fx), before, 'nothing written');
+  for (const bad of ['0', '-3', 'x', '12a']) fx.refuses(fx.assign('G1', 'g1-bad', { extra: ['--for-pr', bad] }), 'USAGE', `--for-pr ${bad}`);
+  fx.refuses(fx.assign('G0', 'g0-a1', { extra: ['--for-pr', '161'] }), 'USAGE', '--for-pr on a G0');
+});
+
+test('M1 rows 12, 13: superseding a live G1 is its successor and starts; a G1 superseding a live G2 is a new build', () => {
+  const fx = fixture();
+  fx.openPrs(OPEN_PR_CAP + 1);
+  fx.ready(300);
+  fx.setGate(TASK, { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-lost', role: 'G1' } });
+  const run = fx.assign('G1', 'g1-next', { extra: ['--supersede', '--reason', 'session lost'] });
+  assert.equal(run.error, null, run.error?.message);
+  fx.setGate(OTHER, { role: 'G2', state: 'ACTIVE', assignment: { id: 'g2-live', role: 'G2' } });
+  fx.refuses(fx.assign('G1', 'g1-other', { issue: OTHER, extra: ['--supersede', '--reason', 'build again'] }), 'LAND_FIRST', 'G1 over a live G2');
+});
+
+test('M1 rows 14, 15: an open list that cannot be read refuses a G1 build with a retry line, never a G0 or G2', () => {
+  const fx = fixture();
+  fx.failOpenList = true;
+  const before = snapshotOf(fx);
+  const run = fx.assign('G1', 'g1-a1');
+  fx.refuses(run, 'READ_FAILED', 'read failed');
+  assert.match(run.error.message, /the live read of the open PRs and task states did not finish \(\w+\), so the open-PR cap and the ready PRs could not be checked\. Nothing was written; run it again\./);
+  assert.equal(snapshotOf(fx), before, 'nothing written');
+  fx.refuses(fx.assign('G1', 'g1-fix', { extra: ['--for-pr', '150'] }), 'READ_FAILED', 'a fix round that cannot be checked');
+  assert.equal(fx.assign('G0', 'g0-a1').error, null, 'G0');
+  fx.run(['interrupt', '--issue', String(TASK), '--reason', 'next gate']);
+  assert.equal(fx.assign('G2', 'g2-a1').error, null, 'G2');
+});
+
+test('M1 rows 16, 17 (owner pick 4): no programme file turns the cap off or changes it', () => {
+  const base = { schema: state.SCHEMA.bindingV2, repository: REPOSITORY, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
+    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${REPOSITORY}/` }, required_checks: ['validate'] };
+  for (const value of ['off', 20, 0, 8, '8']) {
+    assert.throws(() => state.validateBinding({ ...base, task_prs: { open_cap: value } }), /task_prs may hold only auto_merge/, `open_cap ${JSON.stringify(value)}`);
+  }
+  assert.equal(OPEN_PR_CAP, 8);
+});
+
+test('M1 rows 18-20: reopening an accepted gate into a G1 build is held; with --for-pr, or a submitted gate sent back, it is not', () => {
+  const fx = fixture();
+  fx.openPrs(OPEN_PR_CAP);
+  fx.github.addPr(150, { head: sha(150), contexts: GREEN, branch: 'task/424', body: `Refs #${TASK}` });
+  fx.setGate(TASK, { role: 'G2', state: 'RETIRED', assignment: { id: 'g2-old', role: 'G2' } });
+  const before = snapshotOf(fx);
+  fx.refuses(fx.run(['reopen', '--issue', String(TASK), '--reason', 'next slice', '--assignment', 'g1-next', '--role', 'G1']), 'OPEN_PR_CAP', 'reopen into G1');
+  assert.equal(snapshotOf(fx), before, 'nothing written');
+  // Reopening an accepted G1 keeps its role: still a new build.
+  fx.setGate(OTHER, { role: 'G1', state: 'RETIRED', assignment: { id: 'g1-done', role: 'G1' } });
+  fx.refuses(fx.run(['reopen', '--issue', String(OTHER), '--reason', 'correction', '--assignment', 'g1-again']), 'OPEN_PR_CAP', 'reopen an accepted G1');
+  const fix = fx.run(['reopen', '--issue', String(TASK), '--reason', 'fix round', '--assignment', 'g1-fix', '--role', 'G1', '--for-pr', '150']);
+  assert.equal(fix.error, null, fix.error?.message);
+  // A submitted gate sent back reads nothing and continues.
+  fx.setGate(OTHER, { role: 'G1', state: 'SUBMITTED', assignment: { id: 'g1-done', role: 'G1' } });
+  fx.failOpenList = true;
+  const back = fx.run(['reopen', '--issue', String(OTHER), '--reason', 'send back']);
+  assert.equal(back.error, null, back.error?.message);
+  fx.refuses(fx.run(['reopen', '--issue', String(TASK), '--reason', 'x', '--for-pr', '150']), 'USAGE', '--for-pr without --assignment');
+});
+
+test('M1 row 21: repeating an assignment already issued is no new build and is not refused', () => {
+  const fx = fixture();
+  assert.equal(fx.assign('G1', 'g1-a1').error, null);
+  fx.openPrs(OPEN_PR_CAP + 1);
+  assert.equal(fx.assign('G1', 'g1-a1').error, null, 'the same order again');
+});
+
+test('M1 row 22: a lane controller\'s new G1 build on its delegated task waits like the controller\'s', () => {
+  const prefix = 'CDX-TK469-';
+  const fx = fixture({ lanePrefix: prefix });
+  const lane = ['--session', 'lane-1', '--prefix', prefix, '--controller'];
+  assert.equal(fx.run(['claim', '--issue', String(TASK), '--lane'], { as: lane }).error, null);
+  fx.openPrs(OPEN_PR_CAP);
+  const before = snapshotOf(fx);
+  fx.refuses(fx.run(['assign', '--issue', String(TASK), '--role', 'G1', '--assignment', 'g1-lane'], { as: lane }), 'OPEN_PR_CAP', 'lane controller');
+  assert.equal(snapshotOf(fx), before, 'nothing written');
+  assert.equal(fx.run(['assign', '--issue', String(TASK), '--role', 'G0', '--assignment', 'g0-lane'], { as: lane }).error, null, 'its G0 starts');
+});
+
+test('M1 row 23: an unstarted agent UAT is named first, as before', () => {
+  const fx = fixture({ uatOwed: true });
+  fx.openPrs(OPEN_PR_CAP + 1);
+  new state.Reconciler({ store: fx.store, reader: new state.ProgrammeGraphReader({ transport: fx.github, repository: REPOSITORY }), mutator: new state.GitHubMutator({ transport: fx.github, repository: REPOSITORY }),
+    binding: fx.binding, writer: state.refreshWriter(fx.parent()), toolkitVersion: '3.9.0', now: () => new Date(fx.github.clock).toISOString() }).run({ apply: true });
+  fx.refuses(fx.assign('G1', 'g1-a1'), 'AGENT_UAT_UNSTARTED', 'agent UAT first');
+});
+
+test('a holder order carries for-pr: its fix round runs over the cap, and a new build in one is refused', () => {
+  const holderOrder = require('../../skills/github-program-reconciler/scripts/programme-holder-order.cjs');
+  const fx = fixture();
+  fx.openPrs(OPEN_PR_CAP + 1);
+  fx.github.addPr(150, { head: sha(150), contexts: GREEN, branch: 'task/424', body: `Refs #${TASK}` });
+  const order = ops => ({ schema: holderOrder.SCHEMA, order_id: `fix-${ops.length}`, parent_issue: 421, holder_session: controller.session, epoch: fx.parent().fence.epoch,
+    expires_at: new Date(fx.github.clock + 2 * 3600 * 1000).toISOString(), record: 'INT-TK421-900', ops });
+  const dryRun = ops => {
+    const file = path.join(tmp(), 'order.json');
+    fs.writeFileSync(file, JSON.stringify(order(ops)));
+    return fx.run(['run-order', '--order', file, '--session', 'order-runner', '--dry-run'], { as: [] });
+  };
+  const fix = dryRun([{ command: 'assign', issue: TASK, role: 'G1', assignment: 'g1-fix', 'for-pr': 150 }]);
+  assert.equal(fix.error, null, fix.error?.message);
+  assert.deepEqual(fix.result.ops.map(op => op.status), ['WOULD_RUN']);
+  const build = dryRun([{ command: 'assign', issue: TASK, role: 'G1', assignment: 'g1-new' }, { command: 'assign', issue: OTHER, role: 'G1', assignment: 'g1-x', 'for-pr': 'x' }]);
+  assert.equal(build.error?.code, 'ORDER_INVALID', 'a for-pr that is not a whole number is refused whole');
+  const refused = dryRun([{ command: 'assign', issue: TASK, role: 'G1', assignment: 'g1-new' }]);
+  assert.equal(refused.result.ops[0].code, 'OPEN_PR_CAP', JSON.stringify(refused.result || refused.error?.message));
+});

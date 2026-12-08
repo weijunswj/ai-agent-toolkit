@@ -3,8 +3,11 @@
 // Landing route: how the ready pull requests land right now, under the owner's landing rule
 // (INT-TK421-1443 and -1444: if main can merge, merge; if it cannot, make or board a train; if a train
 // fails, split). It is the one home of that rule: the merge-train finder (`toolkit-merge-train.cjs find`)
-// builds its manifest from it, and attention builds its ready-pull-request findings from it. Pure: it
-// reads only what it is given, and it never reads GitHub.
+// builds its manifest from it, and attention builds its ready-pull-request findings from it. It is also
+// the home of the open-PR cap and land before launch (INT-TK421-1643: ready PRs land before new builds,
+// and past 8 open task PRs new builds wait): openPrLoad counts the open task work and buildRefusal says
+// why a new G1 build waits, for `programme.cjs assign` and `reopen`. Pure: it reads only what it is
+// given, and it never reads GitHub.
 //
 // The rule, by main's state:
 //   - Main free (its required checks done, nothing landing), no open train: one ready pull request
@@ -46,6 +49,14 @@ const { WRITERS } = require('./g2-verdict.cjs');
 const ROUTES = Object.freeze(['NONE', 'LAND_ALONE', 'TRAIN_NEW', 'JOIN', 'STACK_ONTO', 'WAIT_FOR']);
 // A train's cap: `toolkit-merge-train.cjs build` refuses a seventh member.
 const TRAIN_CAP = 6;
+// The open-PR cap: at this much open task work a new G1 build waits (openPrLoad, buildRefusal). It holds
+// in every repository with Toolkit's GitHub governance on (`programme.cjs assign` and `reopen` run only
+// there), always at 8, with no per-repository setting and no override: land pull requests to go on.
+const OPEN_PR_CAP = 8;
+// Branches of automation pull requests, which are never task work. Matched whole, so a task branch that
+// only looks like one still counts: the programme file update (toolkit-governance-proposal.cjs) and the
+// shard timings refresh (refresh-shard-timings.cjs, also a bot's) open from these.
+const AUTOMATION_BRANCHES = Object.freeze([/^toolkit\/programme-update-[0-9a-f]{32}$/, /^toolkit\/shard-timings-[0-9a-f]{7}$/]);
 
 // The train new members stack onto: the newest open train no other open train is stacked on, and the
 // other chain ends, if any. { tip: null, others: [] } when no train is open.
@@ -112,4 +123,44 @@ function waitsForOwner({ autoMerge, autoMergeReason = null, scopeReasons = [], r
   return reasons;
 }
 
-module.exports = { ROUTES, TRAIN_CAP, failedBoarding, landingRoute, stackTip, waitsForOwner };
+// The open task work the open-PR cap counts: every open task pull request (drafts, ones waiting on the
+// owner's merge and ones held on purpose included, stacked ones too), plus each G1 build that no
+// counted pull request claims yet. Never counted: a merge train (this repository's own pull request with
+// the member table; its members count once each), a bot's pull request (dependency updates included),
+// an automation branch (AUTOMATION_BRANCHES), or a fork's head (or one whose head repository is gone).
+//   open        the open pull requests: { number, state, branch, author, head_repo, train }
+//   builds      the tasks whose live gate is a G1: { issue, prs } with `prs` the open pull requests
+//               that claim or track the task
+//   repository  this repository, owner/name
+//   isBot       whether a pull request author is a bot
+// returns { count, prs, builds }: the counted pull request numbers and build task numbers, each ascending.
+function openPrLoad({ open = [], builds = [], repository, isBot }) {
+  if (!repository || typeof isBot !== 'function') throw new TypeError('openPrLoad needs the repository and a bot test');
+  const here = String(repository).toLowerCase();
+  const taskPr = pr => pr.state === 'OPEN' && Boolean(pr.head_repo) && String(pr.head_repo).toLowerCase() === here && !(pr.train || []).length
+    && !isBot(String(pr.author || '')) && !AUTOMATION_BRANCHES.some(pattern => pattern.test(String(pr.branch || '')));
+  const prs = [...new Set(open.filter(taskPr).map(pr => pr.number))].sort((a, b) => a - b);
+  const counted = new Set(prs);
+  const waiting = [...new Set(builds.filter(build => !(build.prs || []).some(number => counted.has(number))).map(build => build.issue))].sort((a, b) => a - b);
+  return { count: prs.length + waiting.length, prs, builds: waiting };
+}
+
+// Why a new G1 build may not start now, or null when it may: a ready pull request waits to land
+// (LAND_FIRST: ready PRs land before new builds), or the open task work is at the cap (OPEN_PR_CAP).
+// `load` is openPrLoad's; `ready` the ready pull requests left waiting: { number, head }. The message
+// names the count, what counts and what to land, and says that fix rounds, G0 and G2 still start.
+function buildRefusal({ load, ready = [], cap = OPEN_PR_CAP }) {
+  const over = load.count >= cap;
+  if (!ready.length && !over) return null;
+  const list = numbers => numbers.map(number => `#${number}`).join(', ');
+  const counted = [load.prs.length ? `PRs ${list(load.prs)}` : 'no PRs', ...(load.builds.length ? [`builds with no PR yet on ${list(load.builds)}`] : [])].join('; ');
+  const work = `Open task work is ${load.count} of ${cap} (${counted})`;
+  const rest = 'A fix round, main merge or CI fix on an open PR starts with --for-pr <n>; G0 and G2 always start. Nothing was written.';
+  if (ready.length) {
+    const land = ready.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} (\`node repo/scripts/toolkit-merge-train.cjs find --pr ${entry.number}\`)`).join(', ');
+    return { code: 'LAND_FIRST', message: `G1 build not assigned: ready PRs land before new builds, and ${list(ready.map(entry => entry.number))} ${ready.length === 1 ? 'waits' : 'wait'} to land: ${land}. ${work}${over ? ', at the cap, so new builds also wait for that to drop' : ''}. ${rest}` };
+  }
+  return { code: 'OPEN_PR_CAP', message: `G1 build not assigned: ${work.charAt(0).toLowerCase()}${work.slice(1)}, at the cap, so new builds wait until it drops below ${cap}. Land or close open PRs first (\`node repo/scripts/toolkit-merge-train.cjs find\` names the ready ones). ${rest}` };
+}
+
+module.exports = { ROUTES, TRAIN_CAP, OPEN_PR_CAP, AUTOMATION_BRANCHES, buildRefusal, failedBoarding, landingRoute, openPrLoad, stackTip, waitsForOwner };

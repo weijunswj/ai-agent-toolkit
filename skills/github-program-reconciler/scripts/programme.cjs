@@ -46,8 +46,11 @@
 //                                                      proof and the record it would post; with it, the record, then the
 //                                                      claim, both read back. Only this moves a parent's epoch
 //   claim --issue <n> --lane [--takeover]
-//   assign --issue <n> --role G0|G1|G2 --assignment <id> [--supersede --reason <text>]
-//   reopen --issue <n> --reason <text> [--assignment <new id> [--role G0|G1|G2]]
+//   assign --issue <n> --role G0|G1|G2 --assignment <id> [--supersede --reason <text>] [--for-pr <n>]
+//   reopen --issue <n> --reason <text> [--assignment <new id> [--role G0|G1|G2] [--for-pr <n>]]
+//                                                      a new G1 build waits while a ready PR waits to land or
+//                                                      open task work is at the cap of 8 (landing-route.cjs);
+//                                                      --for-pr names the open PR a G1 fix round works on
 //   interrupt --issue <n> --reason <text>
 //   update --issue <n> --patch <file>
 //   return --issue <n> (--record <return-id> --assignment <id> [--at-head <sha>] | --consume <return-id> --verdict ACCEPT|REOPEN|WAITING_OWNER)
@@ -109,7 +112,7 @@ const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent'
   'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape'];
 const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
-  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session']);
+  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
 const LANE_COMMANDS = ['assign', 'interrupt'];
 const DRY_RUN_COMMANDS = ['run-order', 'closing-comment', 'migrate-state', 'file', 'shape', 'rows'];
@@ -205,6 +208,11 @@ function parseArgs(argv) {
     needs(args.issue !== undefined && args.assignment && [Boolean(args.host), Boolean(args.closed), Boolean(args.seen)].filter(Boolean).length === 1, 'gate-session needs --issue <n>, --assignment <id> and one of --host <host> [--host-session <id>] (after the launch), --seen (after seeing it still working) or --closed (after the close).');
   } else needs(!args.closed && !args.seen && !args.replace && args.host === undefined && args['host-session'] === undefined, '--host, --host-session, --seen, --closed and --replace go with gate-session.');
   if (command === 'reopen' || command === 'interrupt') needs(args.issue !== undefined && args.reason, `${command} needs --issue <n> and --reason <text>.`);
+  if (args['for-pr'] !== undefined) {
+    needs(command === 'assign' || (command === 'reopen' && args.assignment), '--for-pr goes with assign, or reopen with --assignment: it names the open PR a G1 fix round works on.');
+    needs(/^[1-9][0-9]{0,9}$/.test(args['for-pr']), '--for-pr takes the number of the open PR the fix round works on.');
+    args['for-pr'] = Number(args['for-pr']);
+  }
   if (command === 'return') {
     needs(args.issue !== undefined && Boolean(args.record) !== Boolean(args.consume), 'return needs --issue <n> and either --record <id> --assignment <id> or --consume <id> --verdict ACCEPT|REOPEN|WAITING_OWNER.');
     needs(!args.record || args.assignment, 'return --record needs --assignment <id>.');
@@ -559,6 +567,39 @@ function refuseUnstartedAgentUat(context, parentDoc, role) {
   throw new ProgrammeError('AGENT_UAT_UNSTARTED', `${role} not assigned: the agent UAT of ${named} has not started. Controller: start it now in its own lane, in parallel with the gate lane, and record its start (update --issue <n> --patch with private.agent_uat state STARTED, at_head <the full head> and where it runs), then assign again; or dispose --finding ${waiting.map(entry => entry.id).join(' / ')} --reason <why>. A started agent UAT never blocks.`);
 }
 
+// Ready PRs land before new builds, and at the open-PR cap new builds wait (INT-TK421-1643,
+// landing-route.cjs buildRefusal): a new G1 build (assign, or reopening an accepted gate into a G1) is
+// refused while a ready pull request waits to land (LAND_FIRST) or while the open task work is at the cap
+// (OPEN_PR_CAP), naming the count and what to land. Nothing is written, and there is no override. Never
+// held: a G0 or G2, a fix round, main merge or CI fix on the task's open pull request (`--for-pr <n>`,
+// checked live by BuildCapReader fixRoundPr), and a successor that supersedes a live G1 on the same task
+// (it replaces a build already counted). A read that fails refuses the build (READ_FAILED); a G0 or G2
+// reads nothing.
+function refuseNewBuild(context, parentDoc, { issue, role, forPr = null, successor = false }, deps) {
+  if (role !== 'G1') {
+    if (forPr !== null) throw usage(`--for-pr goes with a G1 fix round; a ${role} always starts without it.`);
+    return;
+  }
+  if (successor && forPr === null) return;
+  const { buildRefusal } = require('./landing-route.cjs');
+  const reader = new state.BuildCapReader({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }),
+    binding: { ...context.binding, repository: context.repository }, now: nowText(deps) });
+  let refusal = null;
+  try {
+    if (forPr !== null) {
+      reader.fixRoundPr({ issue, doc: context.store.read('child', issue).doc, number: forPr });
+      return;
+    }
+    const snapshot = context.store.readSnapshot();
+    const children = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
+    refusal = buildRefusal(reader.read({ parent: parentDoc, children }));
+  } catch (error) {
+    if (!error.code || error.code === 'USAGE') throw error;
+    throw new ProgrammeError('READ_FAILED', `G1 build not assigned: the live read of the open PRs and task states did not finish (${error.code}), so the open-PR cap and the ready PRs could not be checked. Nothing was written; run it again.`);
+  }
+  if (refusal) throw new ProgrammeError(refusal.code, refusal.message);
+}
+
 // The gate session entries an assign or reopen pushed out past the list's limit.
 function gateSessionDrops(before, after) {
   if (!after) return [];
@@ -784,9 +825,7 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   const holder = !session ? 'unheld' : state.isSetupSession(session) ? 'setup' : 'controller';
   // A ready pull request held on purpose: its LAND_DUE or TRAIN_BOARD_DUE disposed with a reason, at the
   // head it was disposed at (the turn-end live read lists it no more there).
-  const heldLandings = state.attentionEntries(parentDoc).filter(entry => ['LAND_DUE', 'TRAIN_BOARD_DUE'].includes(entry.code) && entry.state === 'disposed'
-    && Number.isSafeInteger(entry.issue) && entry.issue > 0 && /^[0-9a-f]{40}$/.test(String(entry.head || ''))).map(entry => ({ pr: entry.issue, head: entry.head }))
-    .slice(-attentionCache.HELD_LIMIT);
+  const heldLandings = state.heldLandings(parentDoc).slice(-attentionCache.HELD_LIMIT);
   attentionCache.writeCache(context.repository, { complete, net, ...owner, holder, heldLandings }, deps);
 }
 
@@ -1573,7 +1612,11 @@ const commands = {
     const current = context.store.read('child', args.issue).doc;
     const writer = requireGateWriter(context, parentDoc, current, outcome);
     // An assignment already issued (a repeated order) is not a new gate start.
-    if (current?.gate?.assignment?.id !== args.assignment) refuseUnstartedAgentUat(context, parentDoc, args.role);
+    if (current?.gate?.assignment?.id !== args.assignment) {
+      refuseUnstartedAgentUat(context, parentDoc, args.role);
+      const successor = Boolean(args.supersede) && current?.gate?.role === 'G1' && state.LIVE_GATE_STATES.includes(current.gate.state);
+      refuseNewBuild(context, parentDoc, { issue: args.issue, role: args.role, forPr: args['for-pr'] ?? null, successor }, deps);
+    }
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
     const result = context.store.mutate('child', args.issue, {
@@ -1592,9 +1635,12 @@ const commands = {
     const parentDoc = readParent(context);
     const writer = requireParentHolder(context, parentDoc);
     // Reopening an accepted gate opens a new assignment of its role, or of the role --role names; sending a
-    // return back does not. The agent UAT hold reads the role the new assignment will have.
+    // return back does not. The agent UAT hold and the open-PR cap read the role the new assignment will have.
     const gate = context.store.read('child', args.issue).doc?.gate;
-    if (gate?.state === 'RETIRED') refuseUnstartedAgentUat(context, parentDoc, args.role || gate.role);
+    if (gate?.state === 'RETIRED') {
+      refuseUnstartedAgentUat(context, parentDoc, args.role || gate.role);
+      refuseNewBuild(context, parentDoc, { issue: args.issue, role: args.role || gate.role, forPr: args['for-pr'] ?? null }, deps);
+    }
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => {
