@@ -196,3 +196,24 @@ test('S4.15 list prints each waiting launch of this chat from its own transcript
   assert.equal(waiting.main(['list'], { environment: { CLAUDE_CONFIG_DIR: dir }, stdout: { write: text => { out += text; } } }), 1, 'no session id');
   assert.equal(waiting.main(['other'], { environment: {}, stdout: { write: () => {} } }), 2);
 });
+
+// G2 of PR 1842, L6: a refused start whose background opens with a pasted session-context tag is read the way
+// the started session would read it (the launcher's brief, `opening: false`), never as a host's opening.
+test('a refused start whose background opens with a pasted context tag reads the gate the started session would', () => {
+  const route = require('../scripts/toolkit-gate-route.cjs');
+  const registry = route.loadRegistry();
+  const brief = 'Gate: G2\nRoute: owner-claude opus opus-5.5/xhigh\nAssignment: 1265-g2-pr1480\n\nReview PR 1480.';
+  const sessionGate = background => route.evaluate({ input: {}, environment: {}, registry,
+    transcript: { brief: `<system-reminder>\nnone\n</system-reminder>\n\nBackground (from the session that started this one):\n${background}\n\nTask:\n${brief}\n`, model: null, effort: null } }).gate;
+  for (const [name, background] of [
+    ['an unclosed nonce context', '<session-context nonce="Ab12Cd34Ef56">\nnotes'],
+    ['an unclosed bare context', '<session-context>\nnotes'],
+    ['a closed context holding G1 lines', '<session-context nonce="Ab12Cd34Ef56">\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\n</session-context nonce="Ab12Cd34Ef56">\nThe builder thread opened like that.'],
+  ]) {
+    const got = waiting.waitingLaunches({ nowMs: NOW, errors: new Set(['a']),
+      calls: [{ id: 'a', name: 'mcp__ccd_session__start_session', input: { title: 'G2 PR 1480', background, prompt: brief }, at: NOW - 60000 }],
+      results: new Map([['a', OPENINGS.go[0]]]) });
+    assert.equal(got.entries.length, 1, name);
+    assert.equal(got.entries[0].gate, sessionGate(background), name);
+  }
+});
