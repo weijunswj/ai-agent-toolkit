@@ -110,6 +110,47 @@ test('the limits reader refuses hostile record and doc text (hostile-inputs)', (
   ]);
 });
 
+// PR 1941 G2 M1, L2 and L3: every way a page can write an entry is read, so an unapproved limit always
+// holds the close, and only text the page shows can make an entry hold.
+test('PR 1941 G2 M1: a numbered item or a finding-shaped paragraph is an entry; an unapproved one does not hold', () => {
+  const unapproved = '**PR 22 G2 L5 (rare):** a second shape, no owner answer yet.';
+  for (const [name, text] of [['numbered', `1. ${unapproved}`], ['numbered with a paren', `1) ${unapproved}`], ['a paragraph', unapproved],
+    ['a paragraph with only a doc line', 'A shape. Doc: repo/docs/FEATURE.md#known-limits'], ['a paragraph with only a record', `A shape. Approved: INT-TK421-7 (${link(10, 900)}).`]]) {
+    const entries = rows.knownLimits(pageWith(text));
+    assert.equal(entries.length, 1, `${name}: read as an entry`);
+    assert.notEqual(entries[0].problem, null, `${name}: does not hold`);
+    assert.equal(rows.openLimits(pageWith(text), { issue: 10, repository: REPO, comments: [ownerRecord()] }).length, 1, `${name}: counts as an open row`);
+  }
+  // A numbered item straight under an approved bullet is its own entry: it never takes that bullet's approval.
+  const mixed = rows.openLimits(pageWith(limit(), `1. ${unapproved}`), { issue: 10, repository: REPO, comments: [ownerRecord()] });
+  assert.equal(mixed.length, 1, 'the numbered item does not hold');
+  assert.match(mixed[0].text, /^\*\*PR 22 G2 L5/);
+  // A numbered entry that is approved holds, as a bullet does; the opening sentence stays no entry.
+  assert.deepEqual(rows.openLimits(pageWith(`1. ${limit().slice(2)}`), { issue: 10, repository: REPO, comments: [ownerRecord()] }), []);
+  assert.equal(rows.knownLimits(pageWith(limit())).length, 1, 'the opening sentence is no entry');
+});
+
+test('PR 1941 G2 L2: two dots later in the entry do not hide its doc line; a doc path that climbs out still does not hold', () => {
+  for (const after of ['. Seen once in a long run...', '. See [the sketch](../sketch.md).', '. Since 3.275.0..3.276.0.']) {
+    const [entry] = rows.knownLimits(pageWith(`${limit()}${after}`));
+    assert.equal(entry.problem, null, `doc line followed by "${after}"`);
+    assert.deepEqual(entry.doc, { path: 'repo/docs/FEATURE.md', anchor: 'known-limits' });
+  }
+  for (const doc of [' Doc: repo/../../etc/FEATURE.md#known-limits', ' Doc: ../FEATURE.md#known-limits', ' Doc: `repo/..`/FEATURE.md#known-limits', ' Doc: repo/docs/..FEATURE.md#known-limits']) {
+    assert.match(rows.knownLimits(pageWith(limit({ doc })))[0].problem || '', /names no doc line/, doc);
+  }
+});
+
+test('PR 1941 G2 L3: an approval inside an inline HTML comment never makes an entry hold', () => {
+  const hidden = `- **PR 22 G2 L4 (rare):** not approved yet <!-- Approved: INT-TK421-7 (${link(10, 900)}). Doc: repo/docs/FEATURE.md#known-limits -->`;
+  const split = `- **PR 22 G2 L4 (rare):** not approved yet <!--\n  Approved: INT-TK421-7 (${link(10, 900)}). Doc: repo/docs/FEATURE.md#known-limits\n  -->`;
+  for (const [name, text] of [['one line', hidden], ['over several lines', split], ['a comment after a good entry', `${limit()} <!-- reviewed -->`]]) {
+    const [entry] = rows.knownLimits(pageWith(text));
+    assert.match(entry.problem || '', /HTML comment/, name);
+    assert.equal(rows.openLimits(pageWith(text), { issue: 10, repository: REPO, comments: [ownerRecord()] }).length, 1, `${name}: counts as an open row`);
+  }
+});
+
 // A programme with tasks under #421, as the stale-net tests build it.
 function fixture(tasks) {
   const github = new FakeGitHub({ repository: REPO, store: 'acme/state-store' });
@@ -207,4 +248,23 @@ test('layout: ACCEPTED KNOWN LIMITS is its own part right after DONE WHEN, never
   const built = layout.buildPage(layout.splitPage(below), [], null);
   assert.ok(built.indexOf('## ACCEPTED KNOWN LIMITS') < built.indexOf('# Notes'), 'moved to its place');
   assert.equal(rows.knownLimits(built).length, 1);
+});
+
+test('PR 1941 G2 M1 through the sweep: an unapproved limit written as a numbered item or a paragraph holds OWNER_OK_CLOSE', () => {
+  const unapproved = '**PR 22 G2 L5 (rare):** a second shape, no owner answer yet.';
+  const fx = fixture([30, 31, 32, 33].map(issue => ({ issue, doc: ownerOkDoc })));
+  const pages = {
+    30: pageWith(`1. ${unapproved}`),
+    31: pageWith(`1) ${unapproved}`),
+    32: pageWith(unapproved),
+    33: pageWith(fx.record(33), `1. ${unapproved}`),
+  };
+  for (const [issue, body] of Object.entries(pages)) fx.github.issues.get(Number(issue)).body = body;
+  for (const [n, pr] of [[30, 40], [31, 41], [32, 42], [33, 43]]) {
+    fx.github.addPr(pr, { head: HEAD, merged: true, state: 'MERGED', body: `Refs #${n}` });
+    fx.store.mutate('child', n, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, pr: { ...doc.pr, number: pr } }) });
+  }
+  fx.pass();
+  for (const n of [30, 31, 32, 33]) assert.equal(fx.open('OWNER_OK_CLOSE', n), null, `#${n} is not ready to close`);
+  assert.deepEqual(fx.store.read('child', 33).doc.private.done_when, { ticked: 2, total: 3 }, 'the numbered limit is one more open row');
 });
