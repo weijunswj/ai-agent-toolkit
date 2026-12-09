@@ -1103,6 +1103,12 @@ test('a launch whose merge word the shell joins, or whose only merge word is a m
     ['Bash', 'claude -p "le"\'git merge 618\''], ['Bash', 'codex exec x"git merge 618"'], ['PowerShell', 'codex exec "le`git merge 618"'],
     ['Bash', 'claude -p "merge base"line" 618"'], ['Bash', 'claude -p "the merge base"d" 618"'], ['Bash', 'claude -p "merge commit"tee" approves 618"'],
     ['Bash', 'codex exec "merge conflict"ing" 618"'], ['Bash', 'claude -p "merge-base"ball" 618"'],
+    // PR 1890 G2 L5: an underscore glued to upkeep wording is glue like a letter ("_git merge 618").
+    // Red before: the join turned every underscore into a space, so these started.
+    ['Bash', 'claude -p "_"\'git merge 618\''], ['Bash', 'claude -p "le_"\'git merge 618\''], ['PowerShell', 'codex exec \'le_\'"git merge 618"'],
+    ['Bash', 'claude -p "merge base"\'_line 618\''],
+    // An underscore next to "merge" still parts a tool name's words.
+    ['Bash', 'claude -p "use mcp__github__auto_merge on 618"'], ['Bash', 'codex exec "run the merge_train tool"'],
     // The cost: a glued apostrophe or backtick after upkeep wording is read the same way, so these
     // are refused too, though from the first the session gets no merge wording.
     ['Bash', 'claude -p "print the merge-base\'s output"'], ['PowerShell', 'codex exec "the `merge-base`s differ"'],
@@ -1114,6 +1120,7 @@ test('a launch whose merge word the shell joins, or whose only merge word is a m
     ['Bash', 'claude -p "run the tests"'], ['Bash', "codex exec 'fix the lint in README.md'"], ['Bash', 'claude -p "mer" "ge 618"'],
     ['Bash', 'claude -p "check mcp__github__get_pull_request for 618"'], ['Bash', 'claude -p "the change emerged from review"'],
     ['Bash', 'claude -p "git mer"ge" origin/main into the branch"'], ['PowerShell', 'codex exec "fix the li`nt in 618"'],
+    ['Bash', 'claude -p "run the snake_case tests"'],
   ];
   for (const [tool, command] of plain) assert.equal(shell(tool, command), null, `${tool}: ${command}`);
 });
