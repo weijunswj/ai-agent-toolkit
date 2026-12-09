@@ -32,11 +32,11 @@ function fixture({ sibling = false, minToolkit = '3.9.0', readers = '3.9.0', sto
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => new Date(github.clock).toISOString(), toolkitVersion: '3.9.0' });
   store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: catalogue }), controller, {}), { sha: null, previous: null });
   for (const outcome of catalogue) store.write('child', outcome.issue, { ...state.newChild({ repository, outcome }), lifecycle: 'ACTIVE' }, { sha: null, previous: null });
-  const fx = { github, store };
+  const fx = { github, store, binding };
   fx.page = () => github.issues.get(30).body;
   fx.child = () => store.read('child', 30).doc;
   fx.reconciler = (pass = null) => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
-    binding, writer: state.refreshWriter(store.read('parent', 421).doc), toolkitVersion: '3.9.0', refreshFacts: true, now: () => new Date(github.clock).toISOString(), frozenReadersSince: readers, pass });
+    binding: fx.binding, writer: state.refreshWriter(store.read('parent', 421).doc), toolkitVersion: '3.9.0', refreshFacts: true, now: () => new Date(github.clock).toISOString(), frozenReadersSince: readers, pass });
   fx.pass = (pass = null) => fx.reconciler(pass).run({ apply: true });
   // Closed as completed with its story; its lifecycle is DONE.
   fx.close = number => {
@@ -208,6 +208,165 @@ test('G: a finished task with an open sub-issue is not frozen under its parent; 
   }
   assert.equal(fx.parentOf(30), null, 'unlinked once the work under it closed');
   assert.ok(fx.frozen(30), 'then frozen');
+});
+
+// #1808 S6: FREEZE_HELD stores why the page is held as fixed reason kinds (and the open PR numbers),
+// never free text, once every Toolkit that may run here reads them (FREEZE_REASONS_READERS_SINCE);
+// `attention` and the handover file say it in words. Red on main 7adbb22: no diagnostics are stored, and
+// `attention` gives only the fixed next action.
+const fs = require('node:fs');
+const os = require('node:os');
+const cli = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme.cjs'));
+const readersGate = () => require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-readers.cjs')).FREEZE_REASONS_READERS_SINCE;
+const temps = [];
+test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
+
+// #30 closed as not planned (RETIRED) with its G2 gate still live and open PR #7 naming it.
+function heldFixture(options = {}) {
+  const fx = fixture({ minToolkit: readersGate(), ...options });
+  Object.assign(fx.github.issues.get(30), { state_reason: 'not_planned' });
+  const { doc, sha } = fx.store.read('child', 30);
+  fx.store.write('child', 30, { ...doc, lifecycle: 'RETIRED', completed_at: null, gate: { role: 'G2', state: 'ACTIVE', session_id: null, route: null, returns: [] } }, { sha, previous: doc });
+  fx.github.addPr(7, { head: 'a'.repeat(40), body: 'Refs #30' });
+  fx.held = () => fx.store.read('parent', 421).doc.attention.find(entry => entry.code === 'FREEZE_HELD' && entry.issue === 30) || null;
+  // The programme command as a controller runs it, plain text or --json: { code, output }.
+  fx.cli = argv => {
+    let output = '';
+    const tmp = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-held-')); temps.push(dir); return dir; };
+    const binding = state.validateBinding({ schema: state.SCHEMA.bindingV2, repository: 'acme/app', governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
+      min_toolkit: options.minToolkit === undefined ? readersGate() : options.minToolkit, store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: 'state/acme/app/' }, required_checks: ['validate'] });
+    const code = cli.main(argv, { transport: fx.github, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
+      attentionDir: tmp(), environment: {}, localAppData: tmp(), now: () => new Date(fx.github.clock).toISOString(), stdout: { write: text => { output += text; } }, stderr: { write: () => {} } });
+    return { code, output };
+  };
+  fx.attention = () => JSON.parse(fx.cli(['attention', '--json']).output.split(/\n(?=\{)/).at(-1)).findings.find(entry => entry.code === 'FREEZE_HELD' && entry.issue === 30);
+  return fx;
+}
+
+test('red-first S6-1: FREEZE_HELD stores its reasons as fixed kinds with the open PRs, and attention says them in words', () => {
+  const fx = heldFixture();
+  fx.later(25);
+  for (let n = 0; n < 4; n += 1) fx.pass();
+  assert.equal(fx.frozen(30), false);
+  const held = fx.held();
+  assert.ok(held && ['new', 'acknowledged'].includes(held.state), 'FREEZE_HELD is open');
+  assert.deepEqual(held.diagnostics, { reasons: ['open_prs', 'live_gate', 'under_parent'], prs: [7] });
+  assert.deepEqual(state.validateParent(fx.store.read('parent', 421).doc), []);
+  const text = state.findingText(held);
+  assert.match(text, /^FREEZE_HELD #30: held because open PR #7 still names or tracks it; a gate is still live on it; it is still a sub-issue of its parent, which it leaves before it freezes \(open work under it waits first\); clear that and the next pass freezes it$/);
+  const listed = fx.attention();
+  assert.deepEqual(listed.diagnostics, held.diagnostics);
+  assert.match(listed.next_action, /held because open PR #7 still names or tracks it; a gate is still live on it; it is still a sub-issue/);
+});
+
+// G2 round 1 M2: the plain-text attention list and refresh report printed any diagnostics without a
+// cause or reason as body-size data, so a FREEZE_HELD with reasons failed the whole list ("Cannot read
+// properties of undefined (reading 'map')"). Red on f090668: attention prints only that failure and
+// exits 1; refresh throws.
+test('red-first S6-6: plain attention and refresh still list every finding once a FREEZE_HELD holds reasons', () => {
+  const fx = heldFixture();
+  fx.later(25);
+  for (let n = 0; n < 4; n += 1) fx.pass();
+  assert.deepEqual(fx.held()?.diagnostics?.reasons, ['open_prs', 'live_gate', 'under_parent']);
+  const attention = fx.cli(['attention']);
+  assert.equal(attention.code, 0, attention.output);
+  assert.doesNotMatch(attention.output, /Cannot read properties|FAIL/);
+  const line = attention.output.split('\n').find(text => / FREEZE_HELD #30/.test(text));
+  assert.match(line || '', /: held because open PR #7 still names or tracks it; a gate is still live on it; it is still a sub-issue/, attention.output);
+  assert.doesNotMatch(attention.output, /UTF-16 units/, 'reasons are never read as body-size data');
+  const refresh = fx.cli(['refresh']);
+  assert.doesNotMatch(refresh.output, /Cannot read properties/);
+  assert.match(refresh.output, /FREEZE_HELD #30/, refresh.output);
+  assert.doesNotMatch(refresh.output, /UTF-16 units/);
+});
+
+// G2 round 1 L2: reasons stored while min_toolkit reached the gate stayed on the open finding after
+// min_toolkit went back below it, so copies below the gate still refused the document. Red on fa2736a:
+// the pass without reasons kept the stored ones.
+test('red-first S6-7: once min_toolkit goes back below the gate, the next pass takes the stored reasons away', () => {
+  const fx = heldFixture();
+  fx.later(25);
+  for (let n = 0; n < 4; n += 1) fx.pass();
+  const before = fx.held();
+  assert.ok(before?.diagnostics, 'reasons stored while every copy reads them');
+  fx.binding = { ...fx.binding, min_toolkit: '3.9.0' };
+  fx.later(1);
+  fx.pass();
+  const after = fx.held();
+  assert.equal(after.id, before.id);
+  assert.equal(after.diagnostics, undefined, 'older copies would refuse a FREEZE_HELD with diagnostics');
+  assert.deepEqual(state.validateParent(fx.store.read('parent', 421).doc), []);
+});
+
+test('red-first S6-8: a FREEZE_HELD that resolved with its reasons loses them once min_toolkit goes back below the gate', () => {
+  const secret = `ghp_${'A1b2C3d4'.repeat(5)}`;
+  const fx = fixture({ minToolkit: readersGate() });
+  const clean = fx.github.issues.get(30).body;
+  // A secret-shaped value holds the freeze, with its reason stored.
+  fx.github.issues.get(30).body = `${clean}\nA pasted token ${secret}\n`;
+  fx.later(25);
+  for (let n = 0; n < 4; n += 1) fx.pass();
+  const held = () => fx.store.read('parent', 421).doc.attention.find(entry => entry.code === 'FREEZE_HELD' && entry.issue === 30);
+  assert.deepEqual(held()?.diagnostics, { reasons: ['secret_shaped'] });
+  // The value goes, the page freezes and the finding resolves, still holding its reasons.
+  fx.github.issues.get(30).body = clean;
+  fx.later(1);
+  for (let n = 0; n < 3; n += 1) fx.pass();
+  assert.equal(fx.frozen(30), true);
+  assert.equal(held().state, 'resolved');
+  assert.deepEqual(held().diagnostics, { reasons: ['secret_shaped'] }, 'a resolved finding keeps what it was raised for while every copy reads it');
+  // Below the gate, older copies refuse a FREEZE_HELD with diagnostics in any state.
+  fx.binding = { ...fx.binding, min_toolkit: '3.9.0' };
+  fx.later(1);
+  for (let n = 0; n < 2; n += 1) fx.pass();
+  assert.equal(held().state, 'resolved');
+  assert.equal(held().diagnostics, undefined, 'older copies would refuse the parent document');
+  assert.deepEqual(state.validateParent(fx.store.read('parent', 421).doc), []);
+});
+
+test('S6-2: while the binding\'s min_toolkit is below the release that reads them, no reasons are stored and the document reads as before', () => {
+  const fx = heldFixture({ minToolkit: '3.9.0' });
+  fx.later(25);
+  for (let n = 0; n < 4; n += 1) fx.pass();
+  const held = fx.held();
+  assert.ok(held, 'FREEZE_HELD is still raised');
+  assert.equal(held.diagnostics, undefined, 'older copies would refuse a FREEZE_HELD with diagnostics');
+  assert.deepEqual(state.validateParent(fx.store.read('parent', 421).doc), []);
+  assert.match(state.findingText(held), /for the reason the finding names/, 'the fixed next action stays as the fallback');
+  assert.match(fx.attention().next_action, /for the reason the finding names/);
+});
+
+test('red-first S6-3: a page the freeze refuses stores the refusal\'s fixed code, never page text', () => {
+  const secret = `ghp_${'A1b2C3d4'.repeat(5)}`;
+  assert.equal(freeze().renderFrozen({ task: 30, chain: [421, 30], page: `# TASK\n\n${secret}\n`, record: {}, secret: () => true }).reason, 'secret_shaped');
+  assert.equal(freeze().renderFrozen({ task: 30, chain: [421, 30], page: `# TASK\n\n${'x'.repeat(65000)}\n`, record: {} }).reason, 'too_long');
+  assert.equal(freeze().renderFrozen({ task: 30, chain: [421, 30], page: '# TASK\n\nArchived notes: [page copy](https://example.test/copy)\n', record: {} }).reason, 'notes_in_copy');
+  // A secret-shaped value lands on the closed page; the freeze refuses it.
+  const fy = fixture({ minToolkit: readersGate() });
+  fy.github.issues.get(30).body = `${fy.github.issues.get(30).body}\nA pasted token ${secret}\n`;
+  fy.later(25);
+  for (let n = 0; n < 4; n += 1) fy.pass();
+  assert.equal(fy.frozen(30), false);
+  const held = fy.store.read('parent', 421).doc.attention.find(entry => entry.code === 'FREEZE_HELD' && entry.issue === 30);
+  assert.deepEqual(held?.diagnostics, { reasons: ['secret_shaped'] });
+  assert.equal(JSON.stringify(fy.store.read('parent', 421).doc).includes(secret), false, 'no page text is stored');
+  assert.match(state.findingText(held), /held because the page holds a secret-shaped value/);
+});
+
+test('red-first S6-4: when the reasons change between passes the open finding\'s reasons update and its id stays', () => {
+  const fx = heldFixture();
+  fx.later(25);
+  for (let n = 0; n < 4; n += 1) fx.pass();
+  const before = fx.held();
+  assert.deepEqual(before?.diagnostics?.reasons, ['open_prs', 'live_gate', 'under_parent']);
+  const { doc, sha } = fx.store.read('child', 30);
+  fx.store.write('child', 30, { ...doc, gate: { ...doc.gate, state: 'RETIRED' } }, { sha, previous: doc });
+  fx.later(1);
+  fx.pass();
+  const after = fx.held();
+  assert.equal(after.id, before.id);
+  assert.ok(['new', 'acknowledged'].includes(after.state));
+  assert.deepEqual(after.diagnostics, { reasons: ['open_prs', 'under_parent'], prs: [7] }, 'the closed gate leaves the reasons; the open PR still holds the unlink');
 });
 
 test('F: a pass that cannot read the parent tree unlinks nothing, so the last task stays until the parent completes', () => {
