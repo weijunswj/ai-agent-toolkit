@@ -408,7 +408,7 @@ test('a held copy proof names --land-refresh first and keeps the merge card and 
 });
 
 // #827: the hold's GitHub reads, at about 0.9 s each as the SQAG controller measured them, after a
-// stored proof, finish inside the hook's 7.5-second call.
+// stored proof, finish within 7.5 seconds, well inside the hook's call.
 test('with a stored proof the hook lets a proved refresh through within its call while each GitHub read takes 0.9 s', t => {
   const ctx = holdContext(t);
   assert.equal(landStored(ctx, ctx.head).route, 'land');

@@ -19,12 +19,15 @@ test('Codex closure deadline shrinks across reads and leaves manifest shutdown m
   t.mock.method(performance,'now',()=>clock);
   const hook=require('../scripts/toolkit-codex-helper-hook.cjs');
   const manifest=JSON.parse(fs.readFileSync(path.join(ROOT,'.codex-plugin/hooks/hooks.json'),'utf8'));
-  const entry=manifest.hooks.PreToolUse.flatMap(row=>row.hooks).find(row=>row.command.includes('toolkit-codex-helper-hook'));
-  assert.ok(hook.CODEX_DEADLINE_MS <= entry.timeout*1000-5000);
+  const entries=manifest.hooks.PreToolUse.flatMap(row=>row.hooks).filter(row=>row.command.includes('toolkit-codex-helper-hook'));
+  assert.equal(entries.length,2);
+  for(const entry of entries) assert.ok(hook.CODEX_DEADLINE_MS <= entry.timeout*1000-5000);
+  // Each read takes two fifths of the deadline, so the third cannot finish in what is left.
+  const read=hook.CODEX_DEADLINE_MS*0.4;
   const timeouts=[];
   const transport={timeoutMs:5000,request(method,endpoint,body,options){
-    timeouts.push(options.timeoutMs); clock+=Math.min(20000,options.timeoutMs);
-    if(options.timeoutMs<20000) throw Object.assign(new Error('timeout'),{code:'ETIMEDOUT'});
+    timeouts.push(options.timeoutMs); clock+=Math.min(read,options.timeoutMs);
+    if(options.timeoutMs<read) throw Object.assign(new Error('timeout'),{code:'ETIMEDOUT'});
     return endpoint.includes('sub_issues') ? {status:200,json:[{number:2,state:'closed',url:'https://api.github.com/repos/example.test/app/issues/2'}]} : {status:200,json:{number:endpoint.endsWith('/2')?2:1,state:'open',sub_issues_summary:{total:1,completed:0}}};
   }};
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'codex-deadline-')); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
@@ -34,8 +37,9 @@ test('Codex closure deadline shrinks across reads and leaves manifest shutdown m
   assert.match(result.hookSpecificOutput.permissionDecisionReason,/Toolkit's check ran out of its own time for this call while GET repos\/example\.test\/app\/issues\/\d+ was still waiting, so Toolkit stopped that read; GitHub had not answered yet\./);
   assert.ok(timeouts.length>=2 && timeouts.length<=3);
   for(let i=1;i<timeouts.length;i++) assert.ok(timeouts[i]<timeouts[i-1]);
-  assert.ok(clock<=50000,'the remaining-time timeout denies before the native hook limit');
-  assert.deepEqual(timeouts,[50000,30000,10000]);
+  assert.ok(clock<=hook.CODEX_DEADLINE_MS,'the remaining-time timeout denies before the native hook limit');
+  // Each read gets what is left of the one deadline.
+  assert.deepEqual(timeouts,[hook.CODEX_DEADLINE_MS,hook.CODEX_DEADLINE_MS-read,hook.CODEX_DEADLINE_MS-2*read].map(Math.round));
 });
 
 test('Codex uses one evidence cache and consumes a merge only after attribution and closure',async t=>{

@@ -2226,12 +2226,15 @@ function setupHeld(root, registryOptions, environment, host) {
 }
 
 // The part of a hook call's deadline a copy proof leaves for the reads after it (the pull request and
-// issue closure reads of the final pass).
-const PROOF_RESERVE_MS = 2500;
+// issue closure reads of the final pass): about 30 reads at 1 s each, a train with several closing
+// issues included.
+const PROOF_RESERVE_MS = 30000;
 // The time one of the final pass's GitHub reads needs (a gh read takes about 0.7 to 1.2 seconds):
 // with less than this left of the hook call none starts, and the refusal says Toolkit ran out of its
 // own time, rather than starting gh and stopping it part way as if GitHub had failed.
 const READ_FLOOR_MS = 1000;
+// A hook call's deadline when its entry point gives none: the hooks' own 90 s merge deadline.
+const HOOK_CALL_MS = 90000;
 
 const RECORD_LOST = "at a later start of this chat, Toolkit's record of how it started was missing or could not be read, so nothing shows the user started it";
 
@@ -2466,7 +2469,7 @@ function checkedMerge(input, merges, routes) {
 // an allow), { checked } for one fully checked merge in the exact shape above (checkedMerge).
 // `host` is the hook's own host ('claude' or 'codex'), set by the entry point, never read from the payload.
 function decide(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs, closureGuard, transport, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
-  deadline ??= globalThis.performance.now() + (host === 'claude' ? 7500 : host === 'codex' ? 50000 : deadlineMs);
+  deadline ??= globalThis.performance.now() + (host ? HOOK_CALL_MS : deadlineMs);
   const tool = String(input && (input.tool_name || input.toolName) || '');
   let merges;
   let cwd = input && typeof input.cwd === 'string' ? input.cwd : null;
