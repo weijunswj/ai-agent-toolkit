@@ -11,8 +11,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const engine =require('../scripts/test-split/engine.cjs');
-const { RUNNER, defaultPython, dirsErrors, readUnittestOutput, unittestPiece } = require('../scripts/test-split/pieces/unittest.cjs');
+const engine = require('../scripts/test-split/engine.cjs');
+const { RUNNER, defaultPython, dirsErrors, otherModules, readUnittestOutput, unittestPiece } = require('../scripts/test-split/pieces/unittest.cjs');
+const nodeTest = require('../scripts/test-split/pieces/node-test.cjs');
+const runTests = require('../scripts/run-tests.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 
 const DIR = 'pkg/tests';
@@ -77,7 +79,10 @@ function fixture(t, sources = SOURCES) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const dir = path.join(root, ...DIR.split('/'));
   fs.mkdirSync(dir, { recursive: true });
-  for (const [name, text] of Object.entries(sources)) fs.writeFileSync(path.join(dir, name), text);
+  for (const [name, text] of Object.entries(sources)) {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), text);
+  }
   return root;
 }
 
@@ -86,7 +91,7 @@ function runUnits(t, root, files, { concurrency = 3 } = {}) {
   t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
   const piece = unittestPiece({ dirs: [DIR] });
   const err = sink();
-  const run = new engine.TestRun({ root, system: engine.platformSystem(), tempRoot, piece, stdio: 'ignore', out: sink(), err });
+  const run = new engine.TestRun({ root, system: engine.platformSystem(), tempRoot, pieces: [piece], stdio: 'ignore', out: sink(), err });
   const result = run.run(files, { concurrency });
   return { ...result, err: err.text(), piece };
 }
@@ -164,7 +169,7 @@ test('the unittest piece picks its Python command and runner script', () => {
   for (const argv of [[], ['--results', 'r', '--jobs', '2', '--python', 'p'], ['--results', 'r', '--jobs', '0', '--python', 'p', PASS], ['--results', 'r', '--python', 'p', PASS], ['--results', 'r', '--jobs', '2', PASS], ['--results', 'r', '--jobs', '2', '--python', 'p', '--other', PASS], ['--results']]) {
     assert.throws(() => runner.parseArgs(argv), /Usage: node unittest-runner\.cjs/, JSON.stringify(argv));
   }
-  assert.throws(() => piece.clockEnv({}, 400), /cannot move the test clock/);
+  assert.equal(piece.clockEnv, undefined, 'a Python run cannot move the test clock, so the piece offers none');
 });
 
 // What `python -m unittest -v test_skip` writes to stderr (Python 3.14, traceback trimmed): a skip
@@ -209,6 +214,8 @@ test('the unittest reader takes counts and skipped tests from unittest\'s own su
     'test_ok (test_sub.SubTests.test_ok) ... ok', '', 'Ran 2 tests in 0.003s', '', 'OK (skipped=2)',
   ].join('\n');
   assert.deepEqual(readUnittestOutput(subskips).skippedTests, [{ name: 'test_cases', kind: 'skip', suite: ['SubTests'] }, { name: 'test_cases', kind: 'skip', suite: ['SubTests'] }]);
+  // A later line that only looks like a skip (a test's own output) names no second test.
+  assert.equal(readUnittestOutput(["test_a (test_x.T.test_a) ... skipped 'later'", "log line ... skipped 'not a test'", '', 'Ran 1 test in 0.000s', '', 'OK (skipped=1)'].join('\n')).skippedTests.length, 1);
   assert.equal(readUnittestOutput(closing('Ran 0 tests in 0.000s', 'NO TESTS RAN')).tests, 0, 'Python 3.12 and later');
   assert.equal(readUnittestOutput(closing('Ran 0 tests in 0.000s', 'OK')).tests, 0, 'Python before 3.12');
   assert.equal(readUnittestOutput(closing('Ran 1 test in 0.002s', 'FAILED (errors=1)').replace('test_a (test_x.T.test_a) ... ok', 'test_broken (unittest.loader._FailedTest.test_broken) ... ERROR')), null, 'a module that did not import has no result');
@@ -321,9 +328,12 @@ test('a unittest unit runs as discover -s runs it from the repository root', (t)
 
 test('a unittest run names every skipped subtest and ignores FORCE_COLOR', (t) => {
   const root = fixture(t, { 'test_subskip.py': 'import unittest\n\nclass SubTests(unittest.TestCase):\n    def test_cases(self):\n        for i in range(2):\n            with self.subTest(i=i):\n                self.skipTest("case not ready")\n' });
-  const previous = process.env.FORCE_COLOR;
+  // NO_COLOR or PYTHON_COLORS in the caller's environment would turn colour off and hide a failure.
+  const saved = { FORCE_COLOR: process.env.FORCE_COLOR, NO_COLOR: process.env.NO_COLOR, PYTHON_COLORS: process.env.PYTHON_COLORS };
   process.env.FORCE_COLOR = '1';
-  t.after(() => { if (previous === undefined) delete process.env.FORCE_COLOR; else process.env.FORCE_COLOR = previous; });
+  delete process.env.NO_COLOR;
+  delete process.env.PYTHON_COLORS;
+  t.after(() => { for (const [name, value] of Object.entries(saved)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } });
   const unit = unitPath('test_subskip.py');
   const { exitCode, summary, err } = runUnits(t, root, [unit]);
   assert.equal(exitCode, 0, err);
@@ -333,11 +343,114 @@ test('a unittest run names every skipped subtest and ignores FORCE_COLOR', (t) =
   assert.deepEqual(file.skipped_tests.map((item) => item.name), ['test_cases', 'test_cases']);
 });
 
-test('a unittest run refuses to move the test clock', (t) => {
+test('a unittest run refuses to move the test clock before it makes a run folder', (t) => {
   const root = fixture(t);
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-unittest-clock-'));
   t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
-  const run = new engine.TestRun({ root, system: engine.platformSystem(), tempRoot, piece: unittestPiece({ dirs: [DIR] }), clockOffsetDays: 400, stdio: 'ignore', out: sink(), err: sink() });
-  assert.throws(() => run.run([PASS]), /cannot move the test clock/);
-  assert.deepEqual(fs.readdirSync(tempRoot), [], 'the run folder is removed');
+  const run = new engine.TestRun({ root, system: engine.platformSystem(), tempRoot, pieces: [unittestPiece({ dirs: [DIR] })], clockOffsetDays: 400, stdio: 'ignore', out: sink(), err: sink() });
+  assert.throws(() => run.run([PASS]), (error) => error instanceof engine.UsageError && /The unittest runner piece cannot move the test clock/.test(error.message));
+  assert.deepEqual(fs.readdirSync(tempRoot), [], 'no run folder was made');
+});
+
+test('the unittest reader names the modules a run\'s results name besides the unit\'s own', () => {
+  assert.deepEqual(otherModules(MIXED, 'test_skip'), []);
+  assert.deepEqual(otherModules(MIXED, 'test_other'), ['test_skip']);
+  // Python before 3.11 names the class, not the test; a package module keeps its dotted name.
+  const old = ["test_a (test_x.T) ... ok", "test_s (sub.test_y.S) ... ok", "test_t (sub.Shared.test_t) ... ok", '', 'Ran 3 tests in 0.000s', '', 'OK'].join('\n');
+  assert.deepEqual(otherModules(old, 'test_x'), ['sub', 'sub.test_y']);
+  // unittest's stand-in for the unit's own module skipped at import is the unit's own; another
+  // module's is not.
+  const skipped = (id) => [`test_m (${id}) ... skipped 'not here'`, '', 'Ran 1 test in 0.000s', '', 'OK (skipped=1)'].join('\n');
+  assert.deepEqual(otherModules(skipped('unittest.loader.ModuleSkipped.test_m'), 'test_m'), []);
+  assert.deepEqual(otherModules(skipped('unittest.loader.ModuleSkipped'), 'test_m'), [], 'Python before 3.11');
+  assert.deepEqual(otherModules(skipped('unittest.loader.ModuleSkipped.test_m'), 'test_other'), ['unittest.loader']);
+  // A one-part id is a module itself: a module fixture's error, or a doctest of a module-level
+  // function (its description follows on the next line).
+  assert.deepEqual(otherModules('setUpModule (test_m) ... ERROR', 'test_m'), []);
+  assert.deepEqual(otherModules('tearDownModule (test_m) ... ERROR', 'test_m'), []);
+  assert.deepEqual(otherModules('double (test_m)\nDoctest: test_m.double ... ok', 'test_m'), []);
+  assert.deepEqual(otherModules('triple (lib)\nDoctest: lib.triple ... ok', 'test_m'), ['lib']);
+  assert.deepEqual(otherModules('setUpModule (test_other) ... ERROR', 'test_m'), ['test_other']);
+});
+
+const otherModuleMessage = (unit, others, module) => `${unit}: its run also ran tests of module ${others}, not only ${module}, so it has no result. Tests of another module would be counted again in every unit that reaches them: a package load_tests that ignores its pattern argument, a TestCase class imported from another module, or a load_tests that adds another module's doctests. Make load_tests use its pattern and add only this module's doctests, and import no TestCase class.\n`;
+
+// A package's load_tests that ignores its pattern adds its tests to every unit's run; each unit would
+// count them again. The runner gives such a unit no result, naming the module and the fix.
+test('a unittest unit whose run also holds another module\'s tests has no result', (t) => {
+  const T = (name, body) => `import unittest\n\nclass ${name}(unittest.TestCase):\n${body}`;
+  const root = fixture(t, {
+    'test_a.py': T('A', '    def test_a(self):\n        pass\n'),
+    'test_b.py': T('B', '    def test_b(self):\n        pass\n'),
+    'sub/__init__.py': 'import unittest\n\nclass Shared(unittest.TestCase):\n    def test_shared(self):\n        pass\n\ndef load_tests(loader, tests, pattern):\n    return loader.loadTestsFromTestCase(Shared)\n',
+  });
+  const units = [unitPath('test_a.py'), unitPath('test_b.py')];
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-unittest-other-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const results = path.join(work, 'results.jsonl');
+  const run = spawnSync(process.execPath, [RUNNER, '--results', results, '--jobs', '1', '--python', defaultPython(), ...units], { cwd: root, encoding: 'utf8' });
+  assert.equal(run.status, 1, run.stderr);
+  for (const unit of units) {
+    const module = path.posix.basename(unit, '.py');
+    assert.ok(run.stderr.includes(otherModuleMessage(unit, 'sub', module)), run.stderr);
+  }
+  assert.equal(fs.existsSync(results) ? fs.readFileSync(results, 'utf8') : '', '', 'no unit has a result');
+});
+
+// The unit's own doctests and its module fixtures have one-part ids; they are the unit's own. A
+// library's doctests added by load_tests are another module's.
+test('a unittest unit keeps its own doctests and module fixture errors, and refuses another module\'s doctests', (t) => {
+  const root = fixture(t, {
+    'lib.py': 'def triple(x):\n    """\n    >>> triple(1)\n    3\n    """\n    return x * 3\n',
+    'test_own.py': 'import doctest\nimport unittest\n\n\ndef double(x):\n    """\n    >>> double(2)\n    4\n    """\n    return x * 2\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite())\n    return tests\n',
+    'test_setup.py': 'import unittest\n\n\ndef setUpModule():\n    raise RuntimeError("module fixture failed")\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n',
+    'test_lib.py': 'import doctest\nimport unittest\n\nimport lib\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite(lib))\n    return tests\n',
+  });
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-unittest-oneparts-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const runOne = (name) => {
+    const results = path.join(work, `${name}.jsonl`);
+    const run = spawnSync(process.execPath, [RUNNER, '--results', results, '--jobs', '1', '--python', defaultPython(), unitPath(name)], { cwd: root, encoding: 'utf8' });
+    const records = fs.existsSync(results) ? fs.readFileSync(results, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
+    return { run, record: records.find((line) => line.file === unitPath(name)) };
+  };
+  const own = runOne('test_own.py');
+  assert.equal(own.run.status, 0, own.run.stderr);
+  assert.equal(own.record.counts.tests, 2, 'the test and the doctest');
+  assert.equal(own.record.counts.failed, 0);
+  const setup = runOne('test_setup.py');
+  assert.equal(setup.run.status, 1, setup.run.stderr);
+  assert.doesNotMatch(setup.run.stderr, /also ran tests of module/);
+  assert.ok(setup.record && setup.record.counts.failed >= 1, `the fixture error is counted as a failure: ${setup.run.stderr}`);
+  const library = runOne('test_lib.py');
+  assert.equal(library.run.status, 1, library.run.stderr);
+  assert.ok(library.run.stderr.includes(otherModuleMessage(unitPath('test_lib.py'), 'lib', 'test_lib')), library.run.stderr);
+  assert.equal(library.record, undefined, 'no result');
+});
+
+// Units of two pieces in one named-file run: one run folder, each piece's runner on its own units,
+// one summary listing both.
+test('a named-file run over a node --test unit and a unittest unit passes into one summary', (t) => {
+  const root = fixture(t, { 'test_py.py': SOURCES['test_pass.py'], 'helper.py': SOURCES['helper.py'] });
+  fs.mkdirSync(path.join(root, 'repo', 'tests'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'repo', 'tests', 'mixed.test.cjs'), "require('node:test')('runs under node --test', () => {});\n");
+  fs.mkdirSync(path.join(root, 'repo', 'contracts', 'ci'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'repo', 'contracts', 'ci', 'test-shards.json'), `${JSON.stringify({ schema: engine.MANIFEST_SCHEMA, systems: { linux: { shards: [{ id: 'linux-1', rest: true }] }, windows: { shards: [{ id: 'windows-1', rest: true }] } } })}\n`);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-mixed-named-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  // The inner node --test is a fresh run, not a file of this one.
+  const context = process.env.NODE_TEST_CONTEXT;
+  delete process.env.NODE_TEST_CONTEXT;
+  t.after(() => { if (context !== undefined) process.env.NODE_TEST_CONTEXT = context; });
+  const pieces = [nodeTest, unittestPiece({ dirs: [DIR] })];
+  const units = ['repo/tests/mixed.test.cjs', unitPath('test_py.py')];
+  const summaryFile = path.join(work, 'summary.json');
+  const err = sink();
+  assert.equal(runTests.main([...units, '--temp-root', path.join(work, 'runs'), '--summary', summaryFile], { root, out: sink(), err, pieces }), 0, err.text());
+  const summary = JSON.parse(fs.readFileSync(summaryFile, 'utf8'));
+  assert.deepEqual(summary.files.map((item) => [item.file, item.tests, item.passed]), [[units[0], 1, 1], [units[1], 2, 2]]);
+  assert.deepEqual(summary.missing, []);
+  assert.equal(summary.node, process.version);
+  assert.equal(summary.python, pieces[1].python);
+  assert.deepEqual(fs.readdirSync(path.join(work, 'runs')), [], 'the one run folder is removed');
 });
