@@ -185,6 +185,30 @@ test('a generic run reads each unit\'s counts and skipped tests from its JUnit r
   assert.deepEqual(fs.readdirSync(path.join(root, 'reports'), { recursive: true }).filter((name) => name.endsWith('.xml')), [], 'each report is removed once read');
 });
 
+test('a generic unit fails when its count shows a failed test or no test, even if its command exits 0', (t) => {
+  const root = fixture(t, { ...UNITS, 'tests/quiet_fail_test.txt': { cases: [['ok', 'pass'], ['broken', 'fail']] } });
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-generic-exit0-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const cases = [
+    ['tests/quiet_fail_test.txt', /tests\/quiet_fail_test\.txt: its command exited 0, but its count shows 1 failed test\(s\), so the run fails\.\n/, { tests: 2, passed: 1, failed: 1, skipped: 0 }],
+    ['tests/empty_test.txt', /tests\/empty_test\.txt: its command exited 0, but its count shows no test, so the run fails\.\n/, { tests: 0, passed: 0, failed: 0, skipped: 0 }],
+  ];
+  for (const declaration of [REGEX_DECLARATION, JUNIT_DECLARATION]) {
+    for (const [unit, message, expected] of cases) {
+      const name = `${declaration.id} ${unit}`;
+      const results = path.join(work, `${declaration.id}-${path.basename(unit)}.jsonl`);
+      const run = spawnSync(process.execPath, [RUNNER, '--results', results, '--jobs', '1', '--declaration', JSON.stringify(declaration), unit], { cwd: root, encoding: 'utf8' });
+      assert.equal(run.status, 1, `${name}: ${run.stderr}`);
+      assert.match(run.stderr, message, name);
+      const record = fs.readFileSync(results, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)).find((line) => line.file === unit);
+      assert.deepEqual(counts(record.counts), expected, `${name}: the counts are still recorded`);
+      assert.equal(runUnits(t, root, declaration, [unit]).exitCode, 1, `${name}: the run through the engine fails`);
+    }
+    // The passing unit beside them still passes.
+    assert.equal(runUnits(t, root, declaration, ['tests/pass_test.txt']).exitCode, 0, declaration.id);
+  }
+});
+
 test('a generic run never counts a JUnit report it did not just write', (t) => {
   const root = fixture(t);
   const stale = path.join(root, 'reports', 'tests', 'pass_test.txt.xml');

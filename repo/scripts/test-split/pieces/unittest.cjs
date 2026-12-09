@@ -101,10 +101,12 @@ function readUnittestOutput(text) {
 
 // The modules other than `module` that a run's verbose result headers name, sorted. A test's id is
 // module.Class.name (Python 3.11 and later) or module.Class (before); the module part may be dotted.
-// unittest's stand-in for the unit's own module skipped at import
-// (`unittest.loader.ModuleSkipped`, named after the module) is the unit's own. One unit's run naming
-// another module's tests (a package load_tests that ignores its pattern, or a TestCase class imported
-// from another module) would count those tests in every unit that reaches them.
+// An id of one part is a module itself: a module fixture's error (`setUpModule (test_m)`) or a
+// doctest of a module-level function (`double (test_m)`). unittest's stand-in for the unit's own
+// module skipped at import (`unittest.loader.ModuleSkipped`, named after the module) is the unit's
+// own. One unit's run naming another module's tests (a package load_tests that ignores its pattern, a
+// TestCase class imported from another module, or another module's doctests added by load_tests)
+// would count those tests again in every unit that reaches them.
 function otherModules(text, module) {
   const found = new Set();
   for (const line of String(text).replace(/\r\n/g, '\n').split('\n')) {
@@ -112,7 +114,7 @@ function otherModules(text, module) {
     if (!head) continue;
     const parts = head[2].split('.');
     const withName = parts[parts.length - 1] === head[1];
-    const owner = parts.slice(0, withName ? -2 : -1).join('.');
+    const owner = parts.length === 1 ? parts[0] : parts.slice(0, withName ? -2 : -1).join('.');
     const suite = parts[parts.length - (withName ? 2 : 1)];
     if (owner === 'unittest.loader' && suite === 'ModuleSkipped' && head[1] === module) continue;
     if (owner !== module) found.add(owner || head[2]);

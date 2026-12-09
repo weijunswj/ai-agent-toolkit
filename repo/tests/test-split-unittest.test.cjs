@@ -364,7 +364,16 @@ test('the unittest reader names the modules a run\'s results name besides the un
   assert.deepEqual(otherModules(skipped('unittest.loader.ModuleSkipped.test_m'), 'test_m'), []);
   assert.deepEqual(otherModules(skipped('unittest.loader.ModuleSkipped'), 'test_m'), [], 'Python before 3.11');
   assert.deepEqual(otherModules(skipped('unittest.loader.ModuleSkipped.test_m'), 'test_other'), ['unittest.loader']);
+  // A one-part id is a module itself: a module fixture's error, or a doctest of a module-level
+  // function (its description follows on the next line).
+  assert.deepEqual(otherModules('setUpModule (test_m) ... ERROR', 'test_m'), []);
+  assert.deepEqual(otherModules('tearDownModule (test_m) ... ERROR', 'test_m'), []);
+  assert.deepEqual(otherModules('double (test_m)\nDoctest: test_m.double ... ok', 'test_m'), []);
+  assert.deepEqual(otherModules('triple (lib)\nDoctest: lib.triple ... ok', 'test_m'), ['lib']);
+  assert.deepEqual(otherModules('setUpModule (test_other) ... ERROR', 'test_m'), ['test_other']);
 });
+
+const otherModuleMessage = (unit, others, module) => `${unit}: its run also ran tests of module ${others}, not only ${module}, so it has no result. Tests of another module would be counted again in every unit that reaches them: a package load_tests that ignores its pattern argument, a TestCase class imported from another module, or a load_tests that adds another module's doctests. Make load_tests use its pattern and add only this module's doctests, and import no TestCase class.\n`;
 
 // A package's load_tests that ignores its pattern adds its tests to every unit's run; each unit would
 // count them again. The runner gives such a unit no result, naming the module and the fix.
@@ -383,9 +392,40 @@ test('a unittest unit whose run also holds another module\'s tests has no result
   assert.equal(run.status, 1, run.stderr);
   for (const unit of units) {
     const module = path.posix.basename(unit, '.py');
-    assert.ok(run.stderr.includes(`${unit}: its run also ran tests of module sub, not only ${module}, so it has no result. A package load_tests that ignores its pattern argument, or a TestCase class imported from another module, runs those tests in every unit that reaches it; make load_tests use its pattern, or import no TestCase class.\n`), run.stderr);
+    assert.ok(run.stderr.includes(otherModuleMessage(unit, 'sub', module)), run.stderr);
   }
   assert.equal(fs.existsSync(results) ? fs.readFileSync(results, 'utf8') : '', '', 'no unit has a result');
+});
+
+// The unit's own doctests and its module fixtures have one-part ids; they are the unit's own. A
+// library's doctests added by load_tests are another module's.
+test('a unittest unit keeps its own doctests and module fixture errors, and refuses another module\'s doctests', (t) => {
+  const root = fixture(t, {
+    'lib.py': 'def triple(x):\n    """\n    >>> triple(1)\n    3\n    """\n    return x * 3\n',
+    'test_own.py': 'import doctest\nimport unittest\n\n\ndef double(x):\n    """\n    >>> double(2)\n    4\n    """\n    return x * 2\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite())\n    return tests\n',
+    'test_setup.py': 'import unittest\n\n\ndef setUpModule():\n    raise RuntimeError("module fixture failed")\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n',
+    'test_lib.py': 'import doctest\nimport unittest\n\nimport lib\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite(lib))\n    return tests\n',
+  });
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-unittest-oneparts-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const runOne = (name) => {
+    const results = path.join(work, `${name}.jsonl`);
+    const run = spawnSync(process.execPath, [RUNNER, '--results', results, '--jobs', '1', '--python', defaultPython(), unitPath(name)], { cwd: root, encoding: 'utf8' });
+    const records = fs.existsSync(results) ? fs.readFileSync(results, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
+    return { run, record: records.find((line) => line.file === unitPath(name)) };
+  };
+  const own = runOne('test_own.py');
+  assert.equal(own.run.status, 0, own.run.stderr);
+  assert.equal(own.record.counts.tests, 2, 'the test and the doctest');
+  assert.equal(own.record.counts.failed, 0);
+  const setup = runOne('test_setup.py');
+  assert.equal(setup.run.status, 1, setup.run.stderr);
+  assert.doesNotMatch(setup.run.stderr, /also ran tests of module/);
+  assert.ok(setup.record && setup.record.counts.failed >= 1, `the fixture error is counted as a failure: ${setup.run.stderr}`);
+  const library = runOne('test_lib.py');
+  assert.equal(library.run.status, 1, library.run.stderr);
+  assert.ok(library.run.stderr.includes(otherModuleMessage(unitPath('test_lib.py'), 'lib', 'test_lib')), library.run.stderr);
+  assert.equal(library.record, undefined, 'no result');
 });
 
 // Units of two pieces in one named-file run: one run folder, each piece's runner on its own units,

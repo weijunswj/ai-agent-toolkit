@@ -12,7 +12,8 @@
 // left alone; the report is removed once read), or the one output line the regex matches. One result
 // record per unit goes to <file>, plus one per skipped test a JUnit report names; a unit with no
 // readable count gets no record, so the engine reports it as missing and the run fails. Exits 0 only
-// when every unit's command exited 0 and every count was read; 2 when the declaration is not usable.
+// when every unit's command exited 0 and every count was read with at least one test and no failed
+// test; 2 when the declaration is not usable.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -91,7 +92,11 @@ function runUnit(unit, { declaration, root }) {
       }
       const lines = read.skippedTests.map((item) => ({ skipped_test: { file: unit, ...item } }));
       lines.push({ file: unit, counts: { tests: read.tests, passed: read.passed, failed: read.failed, skipped: read.skipped, todo: 0, cancelled: 0 }, duration_ms: durationMs });
-      resolve({ ok: code === 0, lines });
+      // The count decides as much as the exit code: a tool that exits 0 with failed tests, or with
+      // none, fails its unit here, not only at the CI check.
+      const countFails = read.failed > 0 || read.tests === 0;
+      if (code === 0 && countFails) process.stderr.write(`${unit}: its command exited 0, but its count shows ${read.failed > 0 ? `${read.failed} failed test(s)` : 'no test'}, so the run fails.\n`);
+      resolve({ ok: code === 0 && !countFails, lines });
     });
   });
 }
