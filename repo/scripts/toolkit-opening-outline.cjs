@@ -9,11 +9,14 @@
 // instructions or a quoted relay as the thread's brief, and nobody sees it; a hand-made capture could also
 // copy private text (project instructions, file names, ids) into the store.
 //
-// It reads the entry the gate route reader reads (readTranscript) and prints JSON: the tags in order (names,
-// attribute names and the values of a few host attributes that hold fixed words), with tags inside the
-// project instructions only counted; the session context's form and its nonce's length and character
+// It reads the entry the gate route reader reads (readTranscript) and prints JSON: the tags in order, each
+// word taken from fixed host lists (HOST_TAGS, HOST_ATTRIBUTES, HOST_VALUES) and any other word printed as
+// `?` (an unknown tag as a bare `<?>`, since what follows a stray `<` in prose is prose), so no word of the
+// opening's text is ever printed; tags inside the project instructions and the session context (owner
+// text) are only counted (hiddenTags); the session context's form and its nonce's length and character
 // classes, never the nonce; HTML escape counts per part (context, wake, note); `<` counts inside the wake's
-// message and the coordinator's note; and the reader's own reading (gate and whether a host relay decided).
+// message and the coordinator's note; and the reader's own reading: its gate, and whether it read a relay's
+// note (the host's relay or one it took as quoted; extra-before-relay tells them apart).
 // `differences` lists each way the opening is not the recorded shape:
 //   bare-context        a `<session-context>` with no nonce;
 //   nonce-shape         a nonce that is not 8 to 128 letters and digits (the reader would not find the
@@ -22,18 +25,30 @@
 //   no-context          the entry does not open with a session context;
 //   no-spawn-wake       no spawn wake between the context and the relay;
 //   no-spawn-relay      no spawn relay after the context;
+//   extra-before-relay  text between the context and the relay other than one closed spawn wake (the
+//                       reader then reads the relay as a quoted one, and Gate and Route lines in that text
+//                       or after the relay can decide the gate);
 //   raw-in-wake-message a raw `<` in the wake's message text (the host escaped it in the recorded shape);
 //   raw-in-note         a raw `<` in the coordinator's note (not yet recorded either way);
-//   reader-not-relay    the reader did not take the host's relay as the brief.
+//   reader-not-relay    the reader read no relay's note though a spawn relay is there.
 // Any difference means the reader needs a new rule; the smoke's G2 row still passes on its own checks.
 // Read-only: it loads only node built-ins and the gate route reader, and never writes.
 
 const gateRoute = require('./toolkit-gate-route.cjs');
 
-// The host attributes whose values are fixed words, printed when the value is one short lowercase word.
-const WORD_ATTRIBUTES = Object.freeze(['reason', 'type', 'from', 'trust', 'role', 'trigger', 'untrusted']);
-// Tags the host writes inside its session context; any other tag there is counted, not named.
-const CONTEXT_TAGS = Object.freeze(['session-context', 'project-instructions']);
+// The only words an outline prints: host tag names, host attribute names, and for a few host attributes
+// the fixed words their values hold. Any other name or value prints as `?`.
+const HOST_TAGS = Object.freeze(['session-context', 'project-instructions', 'wake', 'project', 'thread', 'message', 'relay', 'note', 'system-reminder']);
+const HOST_ATTRIBUTES = Object.freeze(['nonce', 'untrusted', 'reason', 'current-time', 'id', 'name', 'type', 'ts', 'trigger', 'from', 'trust', 'role', 'session']);
+const HOST_VALUES = Object.freeze({
+  reason: Object.freeze(['spawn', 'mention', 'reply']),
+  type: Object.freeze(['project', 'channel', 'thread']),
+  from: Object.freeze(['system', 'coordinator', 'user']),
+  trust: Object.freeze(['principal', 'member', 'guest']),
+  role: Object.freeze(['initiator', 'participant']),
+  trigger: Object.freeze(['true', 'false']),
+  untrusted: Object.freeze(['true', 'false']),
+});
 const NONCE_RULE = /^[A-Za-z0-9]{8,128}$/;
 const MAX_TAGS = 200;
 const MAX_TAG_CHARS = 4096;
@@ -66,15 +81,19 @@ function tagsIn(text, from = 0, to = text.length) {
   return out;
 }
 
-const safeName = name => /^[a-z][a-z0-9-]{0,39}$/.test(name) ? name : '?';
-
-// One tag's outline: `<name attr attr=word>`, values only for WORD_ATTRIBUTES holding one short word.
+// One tag's outline: `<name attr attr=word>` in host words only. A tag that is not a host tag is `<?>`
+// with nothing after it; on a host tag an unknown attribute name is `?`, and a host attribute in
+// HOST_VALUES shows its value when it is one of that attribute's words, else `?`.
 function outlineTag(tag) {
+  const slash = tag.close ? '/' : '';
+  if (!HOST_TAGS.includes(tag.name)) return `<${slash}?>`;
   const attrs = tag.attrs.map(({ name, value }) => {
-    const key = safeName(name);
-    return WORD_ATTRIBUTES.includes(key) && typeof value === 'string' && /^[a-z][a-z_-]{0,23}$/.test(value) ? `${key}=${value}` : key;
+    if (!HOST_ATTRIBUTES.includes(name)) return '?';
+    const words = HOST_VALUES[name];
+    if (!words || typeof value !== 'string') return name;
+    return `${name}=${words.includes(value) ? value : '?'}`;
   });
-  return `<${tag.close ? '/' : ''}${safeName(tag.name)}${attrs.length ? ` ${attrs.join(' ')}` : ''}>`;
+  return `<${slash}${tag.name}${attrs.length ? ` ${attrs.join(' ')}` : ''}>`;
 }
 
 const attr = (tag, name) => (tag.attrs.find(entry => entry.name === name) || {}).value;
@@ -101,7 +120,8 @@ function nonceShape(nonce) {
   return out;
 }
 
-// The leading session context: { form, nonce, start, end, closed } or null. The nonce form ends at the
+// The leading session context: { form, nonce, start, open, closeAt, end, closed } or null (closeAt is
+// where its close starts, or the text's end). The nonce form ends at the
 // first close that repeats its nonce, the bare form at the first bare close.
 function leadingContext(text) {
   const start = text.search(/\S/);
@@ -112,7 +132,33 @@ function leadingContext(text) {
   const form = typeof nonce === 'string' ? 'nonce' : 'bare';
   const closeTag = form === 'nonce' ? `</session-context nonce="${nonce}">` : '</session-context>';
   const close = text.indexOf(closeTag, tag.end);
-  return { form, nonce: form === 'nonce' ? nonce : null, start, open: tag.end, end: close < 0 ? text.length : close + closeTag.length, closed: close >= 0 };
+  return { form, nonce: form === 'nonce' ? nonce : null, start, open: tag.end, closeAt: close < 0 ? text.length : close, end: close < 0 ? text.length : close + closeTag.length, closed: close >= 0 };
+}
+
+// The project instructions: from the first `<project-instructions>` opening tag to its close, the one
+// repeating its nonce, or in the bare form the last bare close inside the session context (the first
+// after it with no context). { open, close } (close: where the closing tag starts) or null. Everything
+// between is owner text, so no tag in it is named, whatever it looks like.
+function instructionsSpan(text, tags, context) {
+  const tag = tags.find(entry => !entry.close && entry.name === 'project-instructions');
+  if (!tag) return null;
+  const inside = context && tag.at > context.start && tag.at < context.closeAt;
+  const nonce = attr(tag, 'nonce');
+  let close;
+  if (typeof nonce === 'string') close = text.indexOf(`</project-instructions nonce="${nonce}">`, tag.end);
+  else if (inside) { close = text.lastIndexOf('</project-instructions>', context.closeAt - '</project-instructions>'.length); if (close < tag.end) close = -1; }
+  else close = text.indexOf('</project-instructions>', tag.end);
+  if (inside && close > context.closeAt) close = -1;
+  return { open: tag.at, close: close >= 0 ? close : inside ? context.closeAt : text.length };
+}
+
+// The host's own spawn wake as the gate route reader takes it (its isSpawnWake): one closed block with
+// the spawn reason, the only text left between the session context and the relay.
+function isSpawnWake(text) {
+  const open = /^<wake\b([^>]*)>/.exec(text);
+  if (!open || !/(?:^|\s)reason="spawn"(?=\s|\/|$)/.test(open[1])) return false;
+  const close = text.indexOf('</wake>', open[0].length);
+  return close >= 0 && text.slice(close + '</wake>'.length).trim() === '';
 }
 
 // The outline of an opening text. Never returns any of the text itself.
@@ -122,15 +168,16 @@ function outline(text) {
   const context = leadingContext(text);
   const after = context ? context.end : 0;
   const tags = tagsIn(text);
-  // Tags inside the project instructions (owner text) are counted only, and so are tags in the context
-  // that the host does not write.
+  // Tags inside the project instructions are counted only, and inside the session context only the
+  // context's own tags and the instructions' opening and closing tags are listed.
+  const instructions = instructionsSpan(text, tags, context);
   let hidden = 0;
-  let depth = 0;
   const listed = [];
   for (const tag of tags) {
-    const inContext = context && tag.at >= context.start && tag.at < context.end;
-    if (inContext && tag.name === 'project-instructions') { depth += tag.close ? -1 : 1; listed.push(tag); continue; }
-    if (inContext && (depth > 0 || !CONTEXT_TAGS.includes(tag.name))) { hidden++; continue; }
+    const inInstructions = instructions && tag.at > instructions.open && tag.at < instructions.close;
+    const inContext = context && tag.at > context.start && tag.at < context.closeAt;
+    const instructionTag = instructions && (tag.at === instructions.open || tag.at === instructions.close);
+    if (inInstructions || (inContext && !instructionTag)) { hidden++; continue; }
     listed.push(tag);
   }
   const spawn = tag => !tag.close && attr(tag, 'reason') === 'spawn';
@@ -164,6 +211,12 @@ function outline(text) {
   }
   if (!wake) differences.push('no-spawn-wake');
   if (!relay) differences.push('no-spawn-relay');
+  // The reader takes the relay as the host's only when nothing but one spawn wake (or nothing) sits
+  // between the session context and it; anything else there is a shape it was not built from.
+  else if (context && context.closed) {
+    const between = text.slice(context.end, relay.at).trim();
+    if (between && !isSpawnWake(between)) differences.push('extra-before-relay');
+  }
   if (wakeMessage) differences.push('raw-in-wake-message');
   if (note) differences.push('raw-in-note');
   const reading = gateRoute.parseBrief(text);
@@ -173,7 +226,8 @@ function outline(text) {
   return {
     found: true,
     entry: { chars: text.length, lines: text.split('\n').length },
-    context: context ? { form: context.form, closed: context.closed, nonce: context.nonce === null ? null : nonceShape(context.nonce), hiddenTags: hidden } : null,
+    context: context ? { form: context.form, closed: context.closed, nonce: context.nonce === null ? null : nonceShape(context.nonce) } : null,
+    hiddenTags: hidden,
     tags: listed.slice(0, MAX_TAGS).map(outlineTag),
     moreTags: Math.max(0, listed.length - MAX_TAGS),
     escapes: {
@@ -200,5 +254,5 @@ function main(argv = process.argv.slice(2), environment = process.env, write = t
   return 0;
 }
 
-module.exports = Object.freeze({ NONCE_RULE, main, outline });
+module.exports = Object.freeze({ HOST_ATTRIBUTES, HOST_TAGS, HOST_VALUES, NONCE_RULE, main, outline });
 if (require.main === module) process.exitCode = main();
