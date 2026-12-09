@@ -1384,8 +1384,13 @@ test('traffic move: bind with last_live adds the receiving app\'s revision read-
     await t.test(action, () => {
       const result = run(trafficPlan(action, 'app', { revision: { ...REVISION, last_live: true } }));
       assert.equal(result.verdict, 'ALLOW', JSON.stringify(result.reasons));
-      assert.ok(result.required_read_back.some((line) => /receiving the traffic/.test(line) && line.includes(SOURCE) && line.includes(ARTEFACT)),
-        JSON.stringify(result.required_read_back));
+      // PR 1917 G2 L1: the read-back that can stop the move comes before it; the after one confirms it.
+      const before = result.required_read_back.findIndex((line) => /^before the action:/.test(line) && /receiving the traffic/.test(line) &&
+        /stop/.test(line) && line.includes(SOURCE) && line.includes(ARTEFACT));
+      const after = result.required_read_back.findIndex((line) => /^after the action:/.test(line) && /receiving the traffic/.test(line) &&
+        line.includes(SOURCE) && line.includes(ARTEFACT));
+      assert.ok(before >= 0, `a before-the-action read-back is required: ${JSON.stringify(result.required_read_back)}`);
+      assert.ok(after > before, `the after-the-action read-back stays, after the before one: ${JSON.stringify(result.required_read_back)}`);
     });
   }
 });

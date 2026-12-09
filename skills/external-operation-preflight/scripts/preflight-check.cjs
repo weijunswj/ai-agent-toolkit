@@ -622,6 +622,8 @@ function checkReleaseUat(plan, reasons, notices, result, now) {
   const readBack = (rev) => `after the action: read back the running revision from the provider; it must be ${revisionText(rev)}`;
   if (!newRevision) {
     if (lastLive && trafficMove) {
+      // last_live is the plan's word: reading it back first is the only point that can stop the move.
+      result.required_read_back.push(`before the action: read back the running revision of the app receiving the traffic from the provider; it must be ${revisionText(revision)}, else stop and do not move the traffic`);
       result.required_read_back.push(`after the action: read back the running revision of the app receiving the traffic from the provider; it must be ${revisionText(revision)}`);
     } else if (lastLive) result.required_read_back.push(readBack(revision));
     return;
