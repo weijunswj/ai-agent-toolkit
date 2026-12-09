@@ -19,7 +19,8 @@
 // median, 99th percentile and maximum in repo/contracts/ci/test-duration-spread.json. A file whose
 // measured 99th percentile reaches its per-file budget gets a raised budget in the shard manifest
 // just above it, with the measurement as its reason; a raise an earlier measurement wrote is removed
-// once the file's 99th percentile is back under the per-file budget. Raises written by hand stay.
+// once the file's 99th percentile is back under the per-file budget, or once the measurement no longer
+// has the file (split, renamed or removed). Raises written by hand stay.
 // repo/tests/test-duration-spread.test.cjs fails while any recorded 99th percentile is not under
 // its file's limit.
 
@@ -124,7 +125,8 @@ function spreadErrors(budgets, record) {
 }
 
 // The budgets after a measurement: a raise just above the 99th percentile for each file that reaches
-// its per-file budget, and no raise this script wrote for a file back under it. Never touches disk.
+// its per-file budget, and no raise this script wrote for a file back under it or no longer measured.
+// Never touches disk.
 function planBudgets(budgets, record) {
   const next = JSON.parse(JSON.stringify(budgets || {}));
   const raised = { ...(next.raised || {}) };
@@ -146,6 +148,15 @@ function planBudgets(budgets, record) {
         changes.push(`${system}: ${file} has a measured p99 of ${p99} s, under the ${base} s per-file budget again; its measured raise is removed`);
       }
     }
+  }
+  // A measured raise rests on its file's measurement, so it goes with a file the new measurement no
+  // longer has (split, renamed or removed). Raises written by hand stay.
+  for (const [key, current] of Object.entries(raised)) {
+    const [system, ...rest] = key.split(':');
+    const file = rest.join(':');
+    if (!String(current.reason).startsWith(RAISE_REASON_PREFIX) || ((record.files[system] || {})[file])) continue;
+    delete raised[key];
+    changes.push(`${system}: ${file} is not in this measurement (split, renamed, removed or never in a passing shard); its measured raise is removed`);
   }
   next.raised = Object.fromEntries(Object.entries(raised).sort(([a], [b]) => a.localeCompare(b)));
   return { budgets: next, changes };
@@ -227,15 +238,23 @@ async function downloadRecent(root, count, keep, gh = ghText) {
   const dir = keep || fs.mkdtempSync(path.join(os.tmpdir(), 'test-spread-'));
   if (keep) fs.mkdirSync(keep, { recursive: true });
   try {
+    // After the first run gives up no more runs are handed out, and every download still going is
+    // waited for, so none writes into the temporary folder after it is removed.
     let next = 0;
+    let failure;
     const found = [];
     const worker = async () => {
-      while (next < runs.length) {
+      while (!failure && next < runs.length) {
         const run = runs[next++];
-        if (await downloadRun(root, dir, String(run.databaseId), gh)) found.push(run);
+        try {
+          if (await downloadRun(root, dir, String(run.databaseId), gh)) found.push(run);
+        } catch (error) {
+          failure = failure || error;
+        }
       }
     };
     await Promise.all(Array.from({ length: DOWNLOADS_AT_ONCE }, worker));
+    if (failure) throw failure;
     if (!found.length) throw new Error(`none of the newest ${count} finished ${WORKFLOW_FILE} runs has shard summaries`);
     const window = windowOf(found);
     if (keep) fs.writeFileSync(path.join(keep, WINDOW_FILE), `${JSON.stringify(window)}\n`);

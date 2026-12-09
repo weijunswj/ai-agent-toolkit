@@ -1,6 +1,6 @@
 ### Added
 
-- **Test time limits rest on a recorded CI measurement:** `repo/contracts/ci/test-duration-spread.json` records, per test file and system, the sample count, median, 99th percentile and maximum of its time across the passing shard runs of recent Validate runs, and a test fails while any recorded 99th percentile is not under its file's limit. `node repo/scripts/measure-test-spread.cjs --runs 400` measures again; `--write` records it, gives a file whose 99th percentile reaches the per-file budget a raised budget just above it with the measurement as its reason, and removes such a raise once the file is back under.
+- **Test time limits rest on a recorded CI measurement:** `repo/contracts/ci/test-duration-spread.json` records, per test file and system, the sample count, median, 99th percentile and maximum of its time across the passing shard runs of recent Validate runs, and a test fails while any recorded 99th percentile is not under its file's limit. `node repo/scripts/measure-test-spread.cjs --runs 400` measures again; `--write` records it, gives a file whose 99th percentile reaches the per-file budget a raised budget just above it with the measurement as its reason, and removes such a raise once the file is back under or no longer measured (split, renamed or removed).
 
 ### Fixed
 

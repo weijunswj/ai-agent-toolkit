@@ -99,6 +99,17 @@ test('a file whose 99th percentile reaches the budget gets a raise just above it
   assert.match(reached.budgets.raised[`windows:${A}`].reason, /^measured p99 185 s over 80 passing CI shard runs/);
 });
 
+test('a measured raise for a file the new measurement no longer has (split, renamed or removed) goes; a raise written by hand stays', () => {
+  const gone = 'repo/tests/gone.test.cjs';
+  const budgets = { ...BUDGETS, raised: {
+    [`windows:${gone}`]: { seconds: 150, reason: `measured p99 128.1 s over 80 passing CI shard runs, 2026-12-02 to 2026-12-09 (${spread.SPREAD_REL})` },
+    [`linux:${gone}`]: { seconds: 150, reason: 'until it is split by area' },
+  } };
+  const plan = spread.planBudgets(budgets, record({ windows: { [A]: [80, 50, 100, 110] } }));
+  assert.deepEqual(plan.budgets.raised, { [`linux:${gone}`]: budgets.raised[`linux:${gone}`] });
+  assert.deepEqual(plan.changes, [`windows: ${gone} is not in this measurement (split, renamed, removed or never in a passing shard); its measured raise is removed`]);
+});
+
 // A temporary checkout with two test files, the shard manifest and a kept download folder.
 function checkout(t, times) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'test-spread-'));
@@ -136,6 +147,15 @@ test('measuring a kept download reports without writing, and --write records it 
   assert.equal(f.read(shards.MANIFEST_REL).budgets.raised[`windows:${B}`].seconds, 140);
   assert.deepEqual(spread.spreadErrors(f.read(shards.MANIFEST_REL).budgets, written), []);
   assert.match(out.text(), /Updated repo\/contracts\/ci\/test-duration-spread\.json and the budgets in repo\/contracts\/ci\/test-shards\.json\./);
+
+  // B is then split away: the next --write drops its measured raise, so the record and the budgets
+  // agree again (the record test above holds every measured raise to a measured file).
+  fs.rmSync(path.join(f.root, ...B.split('/')));
+  out = sink();
+  assert.equal(await spread.main(['--repo-root', f.root, '--from', f.kept, '--write'], { out, err: sink() }), 0);
+  assert.match(out.text(), /^- windows: repo\/tests\/b\.test\.cjs is not in this measurement \(split, renamed, removed or never in a passing shard\); its measured raise is removed$/m);
+  assert.deepEqual(f.read(shards.MANIFEST_REL).budgets.raised, {});
+  assert.deepEqual(Object.keys(f.read(spread.SPREAD_REL).files.windows), [A]);
 });
 
 test('a measurement with no passing shard, or a folder that was never a kept download, is refused', async (t) => {
@@ -194,6 +214,47 @@ test('a download retries a broken run, skips runs with no summaries, keeps the w
   assert.equal(fs.existsSync(path.join(keep, '304')), false, 'a run that never downloaded is not kept');
   const none = fakeGh(runs.slice(2), { 301: 'none' });
   await assert.rejects(spread.downloadRecent(keep, 1, keep, none.gh), /none of the newest 1 finished validate\.yml runs has shard summaries/);
+});
+
+test('a download that gives up hands out no more runs and removes its temporary folder only after every download has stopped', async (t) => {
+  // Run 400 fails every try; the next seven are still downloading when it gives up and finish only
+  // after that; two more are never handed out.
+  const runs = Array.from({ length: 10 }, (_, index) => ({ id: String(400 + index), createdAt: '2026-12-09T08:00:00Z', times: { [A]: index } }));
+  let gaveUp;
+  const givenUp = new Promise((resolve) => { gaveUp = resolve; });
+  const calls = [];
+  const pending = [];
+  const dirs = new Set();
+  let badTries = 0;
+  const gh = (root, args) => {
+    if (args[1] === 'list') return Promise.resolve(JSON.stringify(runs.map(({ id, createdAt }) => ({ databaseId: Number(id), createdAt }))));
+    const id = args[2];
+    const dir = args[args.indexOf('--dir') + 1];
+    calls.push(id);
+    dirs.add(path.dirname(dir));
+    const call = (async () => {
+      if (id === '400') {
+        badTries += 1;
+        // Resolved on a later turn of the event loop, after the third failure has been thrown.
+        if (badTries === spread.DOWNLOAD_TRIES) setTimeout(gaveUp, 0);
+        throw new Error('gh run download failed: TLS handshake timeout');
+      }
+      await givenUp;
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 's.json'), JSON.stringify(summary('windows', runs.find((run) => run.id === id).times)));
+      return '';
+    })();
+    pending.push(call.catch(() => {}));
+    return call;
+  };
+  t.after(() => { for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true }); });
+
+  await assert.rejects(spread.downloadRecent(os.tmpdir(), runs.length, undefined, gh), /run 400: gh run download failed: TLS handshake timeout \(tried 3 times\)/);
+  // Let anything still running finish before looking.
+  for (let seen = -1; seen !== pending.length;) { seen = pending.length; await Promise.all(pending); await new Promise((resolve) => setImmediate(resolve)); }
+  assert.equal(dirs.size, 1);
+  assert.equal(fs.existsSync([...dirs][0]), false, 'the temporary folder is gone after the last download stopped');
+  assert.deepEqual([...new Set(calls)].sort(), runs.slice(0, 8).map((run) => run.id), 'no run is handed out after the first gives up');
 });
 
 test('the command line takes one source and absolute paths', () => {
