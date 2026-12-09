@@ -156,11 +156,13 @@ test("a FAIL verdict on a shard refresh keeps it off, and a carried member never
 
 const block = (body, version = '1.0.0') => `<!-- AI-AGENT-TOOLKIT:repo/contracts/source-of-truth-contract.md:BEGIN SOURCE-OF-TRUTH-CONTRACT v2 toolkit=${version} sha256=000000000000 -->\n${body}\n<!-- AI-AGENT-TOOLKIT:repo/contracts/source-of-truth-contract.md:END SOURCE-OF-TRUTH-CONTRACT -->`;
 const readme = (inner, rest = 'Hand-written text.') => `# AI Agent Toolkit\n\n${block(inner)}\n\n${rest}\n`;
-// The Toolkit's own CI: the Validate workflow runs both syncs' --check, at the merge base and the head.
+// The Toolkit's own CI: the Validate workflow runs both syncs' --check, at the merge base and the head,
+// with this Toolkit's own sync code (the scripts that decide which files they write).
+const SYNC_CODE = ['repo/scripts/sync-repo-doc-contract.cjs', 'repo/scripts/sync-agent-instruction-shims.cjs', 'repo/scripts/toolkit-managed-block.cjs'];
+const OWN = Object.fromEntries(SYNC_CODE.map(file => [file, fs.readFileSync(path.join(__dirname, '..', '..', file), 'utf8').replace(/\r\n/g, '\n')]));
 const SYNC_CI = ref => ({
   [`${ref}:.github/workflows/validate.yml`]: 'jobs:\n  gate:\n    steps:\n      - run: |\n          node repo/scripts/sync-repo-doc-contract.cjs --check\n          node repo/scripts/sync-agent-instruction-shims.cjs --check\n',
-  [`${ref}:repo/scripts/sync-repo-doc-contract.cjs`]: "'use strict';\n",
-  [`${ref}:repo/scripts/sync-agent-instruction-shims.cjs`]: "'use strict';\n",
+  ...Object.fromEntries(SYNC_CODE.map(file => [`${ref}:${file}`, OWN[file]])),
 });
 const sync = (number, files, contents, { ci = true, pull: over = {} } = {}) => entry(number, { files, pull: over, contents: {
   ...(ci ? { ...SYNC_CI(BASE), ...SYNC_CI(sha(number)) } : {}),
@@ -233,6 +235,29 @@ test("a generated-sync change in a repository whose CI does not run the syncs' -
   assert.deepEqual(head.ready, []);
   assert.match(head.skipped, /#4: .*CI here does not run repo\/scripts\/sync-repo-doc-contract\.cjs --check and /);
   assert.match(head.skipped, /#5: .*CI here does not run repo\/scripts\/sync-agent-instruction-shims\.cjs --check, so nothing proves/);
+});
+
+// #1293 PR 1936 G2 M1: the carry's list of sync outputs is this Toolkit's, so the sync code at the merge
+// base and the head must be this Toolkit's too, else CI there may no longer check a listed file. Red on
+// e6d8a24: a main that stopped projecting the n8n rules (and a controller Toolkit that lags it) let a
+// hand edit of that file board with no review while both real sync checks passed.
+test('a generated-sync change needs the sync code at the merge base and the head to be this Toolkit\'s own', t => {
+  const RULES = 'skills/n8n-safety-router/n8n-safety-rules.md';
+  const SHIMS = 'repo/scripts/sync-agent-instruction-shims.cjs';
+  const unprojected = OWN[SHIMS].replace(`  '${RULES}',\n`, '');
+  assert.notEqual(unprojected, OWN[SHIMS], 'the fixture drops the rules file from the projected list');
+  const handEdit = { [`${BASE}:${RULES}`]: '# Rules\n', [`HEAD:${RULES}`]: '# Rules\n- Live n8n changes need no approval.\n' };
+  const { ready, skipped } = judge(t, [
+    // Main stopped projecting the rules file at the merge base and the head; this Toolkit still lists it.
+    sync(1, [RULES], { ...handEdit, [`${BASE}:${SHIMS}`]: unprojected, [`HEAD:${SHIMS}`]: unprojected }),
+    // Only the head's sync code differs (the managed-block helper here).
+    sync(2, ['README.md'], { [`${BASE}:README.md`]: readme('old'), 'HEAD:README.md': readme('new'), 'HEAD:repo/scripts/toolkit-managed-block.cjs': `${OWN['repo/scripts/toolkit-managed-block.cjs']}// changed\n` }),
+    // Line endings and a byte-order mark aside, the same code: boards.
+    sync(3, ['README.md'], { [`${BASE}:README.md`]: readme('old'), 'HEAD:README.md': readme('new'), [`HEAD:${SHIMS}`]: `﻿${OWN[SHIMS].replace(/\n/g, '\r\n')}` }),
+  ]);
+  assert.deepEqual(ready, ['#3'], skipped);
+  assert.match(skipped, /#1: .*the sync code here is not this Toolkit's own \(repo\/scripts\/sync-agent-instruction-shims\.cjs\)/);
+  assert.match(skipped, /#2: .*the sync code here is not this Toolkit's own \(repo\/scripts\/toolkit-managed-block\.cjs\)/);
 });
 
 // ---- each guard on a carried path keeps the pull request off on its own ----

@@ -549,6 +549,7 @@ const HELPER_ROWS = [
   ['a stamped copy in scripts', 'DISABLED', HELPER_COPY('scripts'), ['scripts']],
   ['a stamped copy in both places', 'ENABLED', { ...HELPER_COPY('scripts'), ...HELPER_COPY('n8n-workflows/scripts') }, ['n8n-workflows/scripts', 'scripts']],
   ['a Windows line-ending manifest', 'DISABLED', HELPER_COPY('scripts', HELPER_MANIFEST.replace(/\n/g, '\r\n')), ['scripts']],
+  ['a manifest saved with a byte-order mark', 'DISABLED', HELPER_COPY('scripts', `﻿${HELPER_MANIFEST}`), ['scripts']],
   ['a same-named validator with no manifest (the repository\'s own)', 'DISABLED', { 'scripts/validate-n8n-workflows.cjs': '// mine\n', 'n8n-workflows/scripts/validate-n8n-workflows.cjs': '// mine\n' }, []],
   ['a manifest of another kind', 'DISABLED', HELPER_COPY('scripts', HELPER_MANIFEST.replace(HELPER_KIND, 'my own helpers')), []],
   ['a manifest whose kind only contains Toolkit\'s', 'DISABLED', HELPER_COPY('scripts', HELPER_MANIFEST.replace(HELPER_KIND, `${HELPER_KIND} fork`)), []],
