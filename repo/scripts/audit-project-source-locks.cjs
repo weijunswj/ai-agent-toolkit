@@ -291,13 +291,63 @@ function validateWatchPath(lock, relPath, errors) {
   return errors.length === before ? normalized : null;
 }
 
-// The watched path of a lock for the source-watch notifier: null without the key, the path when
-// valid, and an error (fail closed, before any request) when the key is present but invalid.
-function sourceLockWatchPath(lock, relPath) {
+// watch_also (optional) names up to four upstream files outside watch_path that source watch also
+// follows, meant for the upstream's root LICENSE and NOTICE files: a lock that watches one folder
+// would otherwise miss a licence change at the root. Each entry follows the watch_path rules; the
+// list is unique, no entry is inside or contains watch_path, and no entry is inside another.
+const maxWatchAlso = 4;
+const coversPath = (outer, inner) => inner === outer || inner.startsWith(`${outer}/`);
+
+function validateWatchAlso(lock, relPath, watchPath, errors) {
+  if (!Object.prototype.hasOwnProperty.call(lock, 'watch_also')) return [];
+  if (!isActiveThirdPartyAttributionLock(lock)) {
+    errors.push(`${relPath} watch_also is allowed only on active third-party locks`);
+    return null;
+  }
+  if (!Object.prototype.hasOwnProperty.call(lock, 'watch_path')) {
+    errors.push(`${relPath} watch_also needs watch_path`);
+    return null;
+  }
+  const list = lock.watch_also;
+  if (!Array.isArray(list) || list.length < 1 || list.length > maxWatchAlso) {
+    errors.push(`${relPath} watch_also must be a list of 1 to ${maxWatchAlso} upstream paths: ${JSON.stringify(list)}`);
+    return null;
+  }
+  const before = errors.length;
+  const accepted = [];
+  for (const entry of list) {
+    const normalized = normalizeRepoRelativePath(entry, 'watch_also', relPath, 'watch_also', errors);
+    if (!normalized) continue;
+    if (!normalized.split('/').every((segment) => watchPathSegmentPattern.test(segment))) {
+      errors.push(`${relPath} watch_also may use only letters, digits and . _ @ + - in each segment: ${JSON.stringify(entry)}`);
+      continue;
+    }
+    if (accepted.includes(normalized)) {
+      errors.push(`${relPath} watch_also lists ${normalized} twice`);
+      continue;
+    }
+    if (watchPath && (coversPath(watchPath, normalized) || coversPath(normalized, watchPath))) {
+      errors.push(`${relPath} watch_also entry ${normalized} is inside or contains watch_path ${watchPath}`);
+      continue;
+    }
+    const overlap = accepted.find((other) => coversPath(other, normalized) || coversPath(normalized, other));
+    if (overlap) {
+      errors.push(`${relPath} watch_also entry ${normalized} overlaps ${overlap}`);
+      continue;
+    }
+    accepted.push(normalized);
+  }
+  return errors.length === before ? accepted : null;
+}
+
+// The paths the source-watch notifier follows for a lock: { watchPath, watchAlso }, with null and
+// [] when the keys are absent. Any invalid key is an error (fail closed, before any request).
+function sourceLockWatchTargets(lock, relPath) {
   const errors = [];
   const watchPath = validateWatchPath(lock, relPath, errors);
+  const watchAlso = validateWatchAlso(lock, relPath, watchPath, errors);
   if (errors.length) throw new Error(errors.join('\n'));
-  return watchPath;
+  return { watchPath, watchAlso };
 }
 
 function validateLock(lock, relPath, errors) {
@@ -305,7 +355,7 @@ function validateLock(lock, relPath, errors) {
     if (!(key in lock)) errors.push(`${relPath} missing ${key}`);
   }
   validateLifecycleMetadata(lock, relPath, errors);
-  validateWatchPath(lock, relPath, errors);
+  validateWatchAlso(lock, relPath, validateWatchPath(lock, relPath, errors), errors);
   if (!Array.isArray(lock.files)) {
     errors.push(`${relPath} files must be an array`);
     return;
@@ -399,5 +449,5 @@ module.exports = {
   auditSourceLocks,
   isActiveThirdPartyAttributionLock,
   isRetiredMigrationLock,
-  sourceLockWatchPath
+  sourceLockWatchTargets
 };

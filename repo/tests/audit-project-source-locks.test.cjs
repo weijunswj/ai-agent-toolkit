@@ -237,3 +237,81 @@ test('watch_path must be a safe repo-relative path that covers every tracked fil
     fs.rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+// watch_also names upstream files outside watch_path that source watch also follows, meant for
+// the root LICENSE and NOTICE files: without it a licence change at the root of an upstream whose
+// lock watches one subfolder would never raise a notice. Each entry follows the watch_path rules,
+// and the list is short, unique and outside watch_path.
+test('watch_also must be a short list of safe paths outside watch_path, on a watched third-party lock', () => {
+  const cwd = copyRepo();
+  try {
+    const original = readLock(cwd);
+    const write = (watchAlso, mutate = (lock) => { lock.watch_path = 'docs'; }) => {
+      const lock = JSON.parse(JSON.stringify(original));
+      lock.files = lock.files.filter((file) => file.source_path.startsWith('docs/'));
+      mutate(lock);
+      lock.watch_also = watchAlso;
+      writeLock(cwd, lock);
+      return runAudit(cwd);
+    };
+    const refusedBy = (watchAlso, pattern, mutate) => {
+      const result = write(watchAlso, mutate);
+      assert.notEqual(result.status, 0, JSON.stringify(watchAlso));
+      assert.match(result.stderr, pattern, JSON.stringify(watchAlso));
+    };
+
+    const valid = write(['LICENSE', 'NOTICE.md']);
+    assert.equal(valid.status, 0, valid.stderr);
+
+    refusedBy(['LICENSE'], /watch_also needs watch_path/, () => {});
+    refusedBy(['LICENSE'], /watch_also is allowed only on active third-party locks/, (lock) => {
+      lock.watch_path = 'docs';
+      Object.assign(lock, {
+        source_lifecycle: 'retired_after_migration', source_role: 'migration_provenance_only',
+        source_update_policy: 'none', public_attribution_required: false
+      });
+    });
+    for (const notList of ['LICENSE', 7, null, {}, true]) refusedBy(notList, /watch_also must be a list of 1 to 4 upstream paths/);
+    refusedBy([], /watch_also must be a list of 1 to 4 upstream paths/);
+    refusedBy(['LICENSE', 'NOTICE', 'NOTICE.md', 'COPYING', 'AUTHORS'], /watch_also must be a list of 1 to 4 upstream paths/);
+    refusedBy(['LICENSE', 'LICENSE'], /watch_also lists LICENSE twice/);
+    refusedBy(['docs'], /watch_also entry docs is inside or contains watch_path docs/);
+    refusedBy(['docs/spec.md'], /watch_also entry docs\/spec\.md is inside or contains watch_path docs/);
+    refusedBy(['legal'], /watch_also entry legal is inside or contains watch_path legal\/docs/, (lock) => {
+      lock.watch_path = 'legal/docs';
+      for (const file of lock.files) file.source_path = `legal/${file.source_path}`;
+    });
+    refusedBy(['legal', 'legal/LICENSE'], /watch_also entry legal\/LICENSE overlaps legal/);
+
+    const refused = ['../LICENSE', 'x/../LICENSE', '/LICENSE', 'C:/LICENSE', 'legal\\LICENSE', 'a//LICENSE', 'legal/', './LICENSE', '.', '',
+      7, null, ['LICENSE'], 'LIC`ENSE', 'LIC ENSE', `LIC${String.fromCodePoint(0x200b)}ENSE`, `LIC${String.fromCodePoint(0x0415)}NSE`, 'LICENSE\nx'];
+    for (const bad of refused) refusedBy([bad], /watch_also/);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+// The notifier reads watch_path and watch_also through one default-deny reader before any request.
+// Every hostile input shape must be refused as a watch_also entry, except the plain words a real
+// upstream file may be named (a number, a boolean word, a capitalised name).
+test('the watch_also reader refuses every hostile input shape', () => {
+  const { sourceLockWatchTargets } = require(auditScript);
+  const { shapes, expectDefaultDeny } = require('./support/hostile-inputs.cjs');
+  const lockWith = (entry) => ({
+    source_repo: 'example-owner/example-repo', source_ref: 'main', source_commit: 'a'.repeat(40),
+    source_lifecycle: 'active', source_role: 'third_party_attribution_source',
+    source_update_policy: 'manual_review_required', public_attribution_required: true,
+    watch_path: 'plugins/example', watch_also: [entry], files: []
+  });
+  const accepts = (text) => {
+    try {
+      sourceLockWatchTargets(lockWith(text), 'lock.json');
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  assert.equal(accepts('LICENSE'), true);
+  assert.deepEqual(sourceLockWatchTargets(lockWith('NOTICE.md'), 'lock.json'), { watchPath: 'plugins/example', watchAlso: ['NOTICE.md'] });
+  expectDefaultDeny(assert, accepts, shapes, { allow: ['name-yaml-number', 'name-yaml-boolean', 'name-letter-case'] });
+});
