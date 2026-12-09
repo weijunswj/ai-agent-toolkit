@@ -22,6 +22,16 @@
 //   node repo/scripts/toolkit-merge-train.cjs split  --manifest <file> --out-prefix <path> [--json]
 //   node repo/scripts/toolkit-merge-train.cjs eject  --manifest <file> --branch <train branch> --pr <member PR> --reason <text> [--main <ref>] [--out <file>] [--json]
 //   node repo/scripts/toolkit-merge-train.cjs land   --manifest <file> --pr <train PR> --head <sha> [--main <ref>] [--live <file>] [--json]
+//   node repo/scripts/toolkit-merge-train.cjs load   [--json]
+//
+// load only reads: the open-PR cap's load (INT-TK421-1643), the very read `programme.cjs assign` refuses a
+// new G1 build from (programme.cjs buildLoadOf, landing-route.cjs loadReport). It prints one line,
+// `Open task work: <n> of 8 (...); new builds wait (...)` or `...; new builds may start`, then each ready
+// pull request with its `find --pr <n>` step; --json gives { ok, governance, count, cap, prs, builds,
+// skipped, ready, wait, line, steps }. Where Toolkit's GitHub governance is off there is no cap: it says
+// so (governance "off", wait false). A read that fails exits 2. find prints the same line as `load:`
+// under its own result (with --live, only when the caller brings the programme read too); a load that
+// could not be read there is named, and find goes on, since assign still refuses on its own read.
 //
 // The manifest (JSON) lists the members in the order they board:
 //   { "repository": "owner/name",
@@ -198,7 +208,7 @@ const EJECT_TRAILER = 'Train-Eject-Head';
 const EJECT_PR_TRAILER = 'Train-Eject-PR';
 // A train holds at most this many members; the next ready PRs board the next train (landing-route.cjs).
 const MAX_MEMBERS = require('../../skills/github-program-reconciler/scripts/landing-route.cjs').TRAIN_CAP;
-const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject']);
+const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject', 'load']);
 // The commands that start, grow or land a train; the others only check or unwind one.
 const SWITCHED = Object.freeze(['find', 'build', 'join', 'catchup', 'land']);
 
@@ -1629,7 +1639,7 @@ function parseArgs(argv) {
     const key = arg.slice(2).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
     options[key] = rest[++index];
   }
-  if (!options.manifest && command !== 'find') throw new TrainError('--manifest is required');
+  if (!options.manifest && !['find', 'load'].includes(command)) throw new TrainError('--manifest is required');
   // find takes the pull requests to consider (the owner-approved members); the other commands one number.
   if (options.pr !== undefined && command === 'find') {
     const named = String(options.pr).split(',').map(part => part.trim());
@@ -1639,15 +1649,49 @@ function parseArgs(argv) {
     options.prs = named.map(Number);
     delete options.pr;
   } else if (options.pr !== undefined) options.pr = /^\d+$/.test(options.pr) ? Number(options.pr) : -1;
+  if (command === 'load' && Object.keys(options).some(key => !['command', 'main', 'json'].includes(key))) throw new TrainError('load takes only --json');
   return options;
 }
 
-// `registryOptions` is only for tests (an isolated Toolkit user-state folder).
-function run(argv, cwd = process.cwd(), { registryOptions } = {}) {
-  const options = { ...parseArgs(argv), ...(registryOptions ? { registryOptions } : {}) };
+// The open-PR cap's load for the checkout at `cwd` (programme.cjs buildLoadOf): { governance: 'on', ...loadReport },
+// or { governance: 'off', wait: false, line } where Toolkit's GitHub governance is off (DISABLED or
+// UNDECIDED, as requireTrains decides), since no cap holds there. Governance that is ENABLED but whose
+// merged binding read is stale or incomplete is no "off": assign refuses there, so the load is unknown and
+// this throws, naming the governance status step. Any other read that fails throws, naming why.
+// `programmeDeps` is only for tests (programme.cjs openContext's).
+function readLoad(cwd, options) {
+  const programme = require('../../skills/github-program-reconciler/scripts/programme.cjs');
+  try {
+    return { governance: 'on', ...programme.buildLoadOf(cwd, options.programmeDeps || {}) };
+  } catch (error) {
+    if (error.code === 'GITHUB_GOVERNANCE_OFF' && ['DISABLED', 'UNDECIDED'].includes(error.details?.governance)) {
+      return { governance: 'off', wait: false, line: "Open task work: no open-PR cap here, since Toolkit's GitHub governance is off; new builds may start" };
+    }
+    if (error.code === 'GITHUB_GOVERNANCE_OFF') {
+      throw new TrainError(`governance is ${error.details?.governance || 'not readable'} here but programme commands cannot run yet (the merged binding read is stale or incomplete), so the open-PR cap's load is unknown and assign refuses new builds: read it again online with ${governance.governanceCommand('status')}, then retry`);
+    }
+    throw new TrainError(`the open PRs and task states could not be read (${error.code || error.message}), so the open-PR cap's load is unknown; run it again`);
+  }
+}
+
+// find's load line, under its own result. With --live the other facts come from a file, so the load is
+// read only when the caller brings the programme read too. A load that cannot be read is named, never
+// guessed, and find goes on: assign makes the same read itself before any build starts.
+function findLoad(cwd, options) {
+  if (options.live && !options.programmeDeps) return {};
+  try { return { load: readLoad(cwd, options).line }; } catch (error) { return { load: `not read: ${error.message}` }; }
+}
+
+// `registryOptions` and `programmeDeps` are only for tests (an isolated Toolkit user-state folder, and
+// the programme read's GitHub and store).
+function run(argv, cwd = process.cwd(), { registryOptions, programmeDeps } = {}) {
+  const options = { ...parseArgs(argv), ...(registryOptions ? { registryOptions } : {}), ...(programmeDeps ? { programmeDeps } : {}) };
+  if (options.command === 'load') return { ok: true, command: 'load', ...readLoad(cwd, options) };
   if (SWITCHED.includes(options.command)) requireTrains(cwd, options);
   if (options.command === 'find') {
-    try { return finder.find(cwd, options, MAX_MEMBERS); } catch (error) { throw new TrainError(error.message); }
+    let found;
+    try { found = finder.find(cwd, options, MAX_MEMBERS); } catch (error) { throw new TrainError(error.message); }
+    return { ...found, ...findLoad(cwd, options) };
   }
   const manifest = readManifest(options.manifest);
   if (options.command === 'build') return build(cwd, manifest, options);
@@ -1666,6 +1710,7 @@ function run(argv, cwd = process.cwd(), { registryOptions } = {}) {
 function print(result, json) {
   if (json) { process.stdout.write(`${JSON.stringify(result, null, 2)}\n`); return; }
   if (result.body) { process.stdout.write(result.body); return; }
+  if (result.command === 'load') { process.stdout.write(`${[result.line, ...(result.steps || []).map(step => `- ${step}`)].join('\n')}\n`); return; }
   const lines = [result.ok ? 'OK' : 'REFUSED'];
   for (const [key, value] of Object.entries(result)) {
     if (key === 'ok' || key === 'problems' || key === 'next' || key === 'steps' || key === 'merge_step' || value === undefined) continue;

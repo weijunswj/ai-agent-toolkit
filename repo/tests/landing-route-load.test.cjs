@@ -101,3 +101,33 @@ test('the automation branches match the branches their writers open, whole', () 
   assert.match(shards, /const branch = `toolkit\/shard-timings-\$\{run\.headSha\.slice\(0, 7\)\}`;/, 'the refresh names its branch by a 7-character head');
   assert.equal(route.AUTOMATION_BRANCHES[1].test(`${REFRESH_BRANCH_PREFIX}${'f'.repeat(7)}`), true);
 });
+
+// loadReport (G0 plan slice S2): the load line the merge train's `load` and `find` print and the
+// controller check shows. Its `wait` is exactly buildRefusal's answer, so the line and assign never
+// disagree. Red on the parent: landing-route.cjs had no loadReport.
+test('S2 loadReport: wait matches buildRefusal at every load and ready count, and the line names what counts', () => {
+  for (let count = 0; count <= route.OPEN_PR_CAP + 2; count += 1) {
+    for (const ready of [[], [{ number: 7, head: 'a'.repeat(40) }]]) {
+      const loaded = { count, prs: Array.from({ length: count }, (_, index) => index + 1), builds: [] };
+      const report = route.loadReport({ load: loaded, ready });
+      assert.equal(report.wait, route.buildRefusal({ load: loaded, ready }) !== null, `${count} open, ${ready.length} ready`);
+      assert.match(report.line, new RegExp(`^Open task work: ${count} of ${route.OPEN_PR_CAP} `));
+    }
+  }
+  const report = route.loadReport({ load: { count: 3, prs: [4], builds: [9, 11] }, ready: [{ number: 4, head: 'b'.repeat(40) }], skipped: [2] });
+  assert.equal(report.line, 'Open task work: 3 of 8 (1 PR #4, 2 builds with no PR yet on #9, #11; not counted: G1 gates left live on finished tasks #2); new builds wait (1 ready PR #4 waits to land first)');
+  assert.deepEqual(report.steps, ['#4 at bbbbbbb is ready to land: node repo/scripts/toolkit-merge-train.cjs find --pr 4']);
+  assert.deepEqual(report.ready, [{ number: 4, head: 'b'.repeat(40) }]);
+  assert.equal(route.loadReport({ load: { count: 9, prs: [1, 2, 3, 4, 5, 6, 7, 8, 9], builds: [] }, ready: [{ number: 1 }, { number: 2 }] }).line,
+    'Open task work: 9 of 8 (9 PRs #1, #2, #3, #4, #5, #6, #7, #8, #9, 0 builds with no PR yet); new builds wait (2 ready PRs #1, #2 wait to land first; at the cap, until it drops below 8)');
+  assert.equal(route.loadReport({ load: { count: 0, prs: [], builds: [] } }).line, 'Open task work: 0 of 8 (0 PRs, 0 builds with no PR yet); new builds may start');
+});
+// G2 round 1 L3 (PR 1933): the load line itself names every ready PR, so a reader that shows only the
+// line (the controller check keeps three detail lines unless --expand) still names each one. Red on
+// 0ba541a: the line said only "5 ready PRs wait to land first".
+test('S2 fix 1 L3: the load line names every ready PR, more than three included', () => {
+  const ready = [3, 5, 8, 13, 21].map(number => ({ number, head: String(number).padStart(40, 'a') }));
+  const report = route.loadReport({ load: { count: 5, prs: [3, 5, 8, 13, 21], builds: [] }, ready });
+  assert.equal(report.line, 'Open task work: 5 of 8 (5 PRs #3, #5, #8, #13, #21, 0 builds with no PR yet); new builds wait (5 ready PRs #3, #5, #8, #13, #21 wait to land first)');
+  assert.equal(report.steps.length, 5);
+});
