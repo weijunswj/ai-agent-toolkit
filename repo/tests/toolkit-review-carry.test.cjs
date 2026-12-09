@@ -300,3 +300,39 @@ test('a PASS on a shard refresh stands when the carry reads fail; it only keeps 
   const reading = { mergeBase: () => BASE, text: (ref, file) => good.contents[`${ref}:${file}`] ?? null };
   assert.equal(finder.reviewFor(good.pull, reading, passed, [MANIFEST], 'NOT_REQUIRED', 'RISKY', riskTier.DEFAULT_CONFIG).route.scripted, true);
 });
+
+// #1293 row 5: the line merge and the block mask the carry reader judges a generated-only main merge with.
+// [label, base, ours, theirs, merged (null: a conflict)]
+const MERGE_ROWS = [
+  ['changes apart merge', ['a', 'b', 'c', 'd', 'e'], ['A', 'b', 'c', 'd', 'e'], ['a', 'b', 'c', 'd', 'E'], ['A', 'b', 'c', 'd', 'E']],
+  ['an insertion on each side, apart', ['a', 'b', 'c'], ['a', 'x', 'b', 'c'], ['a', 'b', 'c', 'y'], ['a', 'x', 'b', 'c', 'y']],
+  ['the same change on both sides', ['a', 'b'], ['a', 'B'], ['a', 'B'], ['a', 'B']],
+  ['two insertions at one place', ['a', 'b'], ['a', 'x', 'b'], ['a', 'y', 'b'], null],
+  ['touching lines', ['a', 'b', 'c'], ['a', 'B', 'c'], ['a', 'b', 'C'], null],
+  ['one line changed two ways', ['a', 'b'], ['a', 'B'], ['a', 'b2'], null],
+  ['a deletion beside an edit', ['a', 'b', 'c'], ['a', 'c'], ['a', 'b', 'C'], null],
+];
+for (const [label, base, ours, theirs, merged] of MERGE_ROWS) {
+  test(`line merge: ${label}`, () => {
+    assert.deepEqual(carry.mergeLines(base, ours, theirs), merged);
+    assert.deepEqual(carry.mergeLines(base, theirs, ours), merged, 'either side first');
+  });
+}
+
+test('line merge: a part too large to compare is not merged', () => {
+  const lines = n => Array.from({ length: n }, (_, index) => `line ${index}`);
+  assert.equal(carry.mergeLines(lines(3000), lines(3000).map(line => `${line}!`), lines(3000)), null);
+});
+
+test('block mask: only the hand-written rest of a sync output is kept; a broken or missing block masks nothing', () => {
+  const { renderBlock } = require('../scripts/toolkit-managed-block.cjs');
+  const block = renderBlock({ source: 'repo/contracts/source-of-truth-contract.md', name: 'SOURCE-OF-TRUTH-CONTRACT', version: '1.0.0', body: 'Generated.' });
+  const masked = carry.maskGenerated('README.md', `# Title\r\n${block.replace(/\n/g, '\r\n')}\r\nMine.\r\n`);
+  assert.equal(masked.length, 4);
+  assert.deepEqual([masked[0], masked[2], masked[3]], ['# Title', 'Mine.', '']);
+  assert.equal(masked.join('\n').includes('Generated.'), false);
+  assert.equal(carry.maskGenerated('README.md', '# Title\nMine.\n'), null, 'the named block is missing');
+  assert.equal(carry.maskGenerated('README.md', `# Title\n${block.split('\n')[0]}\n`), null, 'broken markers');
+  assert.equal(carry.maskGenerated('src/app.js', 'x'), null, 'not a sync output');
+  assert.equal(carry.maskGenerated('skills/n8n-safety-router/n8n-safety-rules.md', 'anything').length, 1, 'a whole projected file is one placeholder');
+});

@@ -131,9 +131,77 @@ function generatedSyncProblem(pull, files, read, base) {
   return null;
 }
 
+// A sync output's text as lines, with each named managed block (markers included) one placeholder line,
+// so only the hand-written rest is compared; a whole projected file is one placeholder. Null when the
+// file is no sync output, or its markers are broken or a named block is missing.
+const PLACEHOLDER = '\u0000generated ';
+function maskGenerated(file, text) {
+  if (!OUTPUTS.has(file)) return null;
+  const names = OUTPUTS.get(file);
+  if (names === null) return [`${PLACEHOLDER}${file}`];
+  const unix = String(text).replace(/\r\n/g, '\n');
+  const { blocks, errors } = findBlocks(unix);
+  if (errors.length || !names.every(name => blocks.some(block => block.name === name))) return null;
+  let rest = unix;
+  for (const block of [...blocks].reverse()) if (names.includes(block.name)) rest = `${rest.slice(0, block.start)}${PLACEHOLDER}${block.name}${rest.slice(block.end)}`;
+  return rest.split('\n');
+}
+
+// The runs of lines that turn `from` into `to`, over `from`'s lines: [{ start, end, lines }], from a
+// longest common subsequence after the common start and end are taken off. Null when the part that
+// differs is too large to compare here.
+const MAX_MERGE_CELLS = 4_000_000;
+function lineHunks(from, to) {
+  let head = 0;
+  while (head < from.length && head < to.length && from[head] === to[head]) head += 1;
+  let tail = 0;
+  while (tail < from.length - head && tail < to.length - head && from[from.length - 1 - tail] === to[to.length - 1 - tail]) tail += 1;
+  const a = from.slice(head, from.length - tail), b = to.slice(head, to.length - tail);
+  if ((a.length + 1) * (b.length + 1) > MAX_MERGE_CELLS) return null;
+  const width = b.length + 1;
+  const common = new Uint32Array((a.length + 1) * width);
+  for (let i = a.length - 1; i >= 0; i -= 1) {
+    for (let j = b.length - 1; j >= 0; j -= 1) {
+      common[i * width + j] = a[i] === b[j] ? common[(i + 1) * width + j + 1] + 1 : Math.max(common[(i + 1) * width + j], common[i * width + j + 1]);
+    }
+  }
+  const hunks = [];
+  let open = null;
+  let i = 0, j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) { open = null; i += 1; j += 1; continue; }
+    if (!open) { open = { start: head + i, end: head + i, lines: [] }; hunks.push(open); }
+    if (j < b.length && (i === a.length || common[i * width + j + 1] >= common[(i + 1) * width + j])) { open.lines.push(b[j]); j += 1; }
+    else { i += 1; open.end = head + i; }
+  }
+  return hunks;
+}
+
+// Both sides' line changes against their merge base applied together, as git merges a file: lines, or
+// null when a change on one side overlaps or touches a different change on the other (a conflict), or a
+// side is too large to compare.
+function mergeLines(base, ours, theirs) {
+  const mine = lineHunks(base, ours), other = lineHunks(base, theirs);
+  if (!mine || !other) return null;
+  const same = (x, y) => x.start === y.start && x.end === y.end && x.lines.join('\n') === y.lines.join('\n');
+  const hunks = [...mine];
+  for (const y of other) {
+    if (mine.some(x => same(x, y))) continue;
+    if (mine.some(x => x.start <= y.end && y.start <= x.end)) return null;
+    hunks.push(y);
+  }
+  const merged = [];
+  let at = 0;
+  for (const hunk of hunks.sort((x, y) => x.start - y.start || x.end - y.end)) {
+    merged.push(...base.slice(at, hunk.start), ...hunk.lines);
+    at = hunk.end;
+  }
+  return [...merged, ...base.slice(at)];
+}
+
 // Whether every changed file is a `.md` file the risk-tier list makes LIGHT.
 function wordingOnly(files, tiers) {
   return files.length > 0 && files.every(file => /\.md$/i.test(file) && riskTier.classify([{ path: file }], tiers).tier === 'LIGHT');
 }
 
-module.exports = Object.freeze({ CARRY, OUTPUTS, SHARD_BRANCH, WORDING_EFFORT, carryFloor, generatedSyncProblem, outsideBlocks, shardRefreshProblem, textProblem, uatKept, wordingOnly });
+module.exports = Object.freeze({ CARRY, OUTPUTS, SHARD_BRANCH, WORDING_EFFORT, carryFloor, generatedSyncProblem, maskGenerated, mergeLines, outsideBlocks, shardRefreshProblem, syncCheckProblem, textProblem, uatKept, wordingOnly });

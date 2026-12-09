@@ -16,6 +16,10 @@
 // A CLAUDE.md is never Toolkit's to remove, whatever it holds: a one-line CLAUDE.md is always kept, an
 // older marked shim in one (CLAUDE.SHIM) is listed to be replaced by that one line, and a Toolkit block
 // whose removal would leave CLAUDE.md with nothing in it is not listed.
+// A copy of Toolkit's retired n8n import/export helpers (a folder whose helper-set manifest names their
+// kind) is listed apart, in `retired`, in every governance state: Toolkit no longer ships or updates it,
+// so it is the repository's own now, and its CI may still run it. The governed cleanup deletes only
+// `files`, so it never touches the copy.
 //
 // It never deletes, writes, stages or fetches anything, and it prints no file contents. Removing a
 // leftover is a later step: one pull request per repository, with the owner's OK.
@@ -47,6 +51,11 @@ const GOVERNED_COPY_BLOCKS = Object.freeze(['TOOLKIT-GOVERNED-RULES', 'GLOBAL-AG
 // (no GEMINI.md shim is needed, and a marked CLAUDE.md shim that still loads AGENTS.md becomes the
 // one unmarked line `@AGENTS.md`, which Toolkit no longer writes but leaves in place).
 const RETIRED_COPY_BLOCKS = Object.freeze(['N8N-AGENT-RULES-ADAPTER', 'GEMINI.SHIM', 'CLAUDE.SHIM']);
+// Where Toolkit's n8n helper copies were installed, and the kind their manifest has carried since the
+// copies were stamped. An unstamped copy (older, or the sanitiser) is not provably Toolkit's.
+const HELPER_FOLDERS = Object.freeze(['n8n-workflows/scripts', 'scripts']);
+const HELPER_MANIFEST = 'n8n-helper-set.json';
+const HELPER_KIND = 'ai-agent-toolkit n8n import-export helpers';
 const HISTORY = path.resolve(__dirname, '..', 'contracts', 'agent-rules', 'playbook-history.json');
 const IN_USE = 'governance is on, so it is in use';
 const NEVER_REMOVED = "a CLAUDE.md is the repository's own, so Toolkit never removes one";
@@ -157,7 +166,7 @@ class LeftoverScan {
     try { name = repositoryName(this.#governance.readIdentity(root)) || name; } catch { /* the folder name stands in */ }
     try { state = this.#governance.governanceState(root)?.state; } catch { state = null; }
     if (!Object.hasOwn(SCANNED_STATES, state)) return { root, name, scanned: false, reason: 'its governance could not be checked' };
-    const result = { root, name, scanned: true, governance: SCANNED_STATES[state], governed: state === 'ENABLED', files: [], kept: [], unproven: [] };
+    const result = { root, name, scanned: true, governance: SCANNED_STATES[state], governed: state === 'ENABLED', files: [], kept: [], unproven: [], retired: [] };
     try {
       this.#blocks(root, result);
       this.#pointer(root, result);
@@ -165,6 +174,7 @@ class LeftoverScan {
       this.#checks(root, result);
       this.#workflows(root, result);
       this.#decision(root, result);
+      this.#helpers(root, result);
     } catch { return { root, name, scanned: false, reason: 'its files could not be read' }; }
     return result;
   }
@@ -279,6 +289,19 @@ class LeftoverScan {
     try { off = read.text ? JSON.parse(read.text).governance === 'disabled' : false; } catch { off = false; }
     result.kept.push({ file: DECISION_FILE, reason: off ? "it records this repository's \"governance off\" decision" : "it is the repository's programme file, which Toolkit reads for the on/off decision" });
   }
+
+  // A copy of Toolkit's retired n8n helpers, proved by its manifest's exact kind. Anything else (no
+  // manifest, another kind, a link, too large, not JSON) is not named: a same-named script may be the
+  // repository's own.
+  #helpers(root, result) {
+    for (const folder of HELPER_FOLDERS) {
+      const read = readInside(root, `${folder}/${HELPER_MANIFEST}`);
+      if (!read?.text) continue;
+      let kind = null;
+      try { const manifest = JSON.parse(read.text.replace(/^﻿/, '')); kind = manifest && !Array.isArray(manifest) ? manifest.kind : null; } catch { kind = null; }
+      if (kind === HELPER_KIND) result.retired.push({ folder, kind: 'n8n-helpers', proof: "Toolkit's helper-set manifest" });
+    }
+  }
 }
 
 function describeFile(item) {
@@ -298,8 +321,10 @@ function describe(report) {
     lines.push('');
     if (!repository.scanned) { lines.push(`${repository.name}: not scanned, because ${repository.reason}.`); continue; }
     lines.push(`${repository.name} (${repository.governance}), ${repository.root}:`);
-    if (!repository.files.length) lines.push('- No file here is provably Toolkit\'s.');
+    const retired = repository.retired || [];
+    if (!repository.files.length && !retired.length) lines.push('- No file here is provably Toolkit\'s.');
     for (const item of repository.files) lines.push(describeFile(item));
+    for (const item of retired) lines.push(`- ${item.folder}/: Toolkit's retired n8n helpers; it no longer ships or updates them, so this copy is the repository's own now. Keep it if its CI or people use it; remove it if not.`);
     for (const item of repository.kept) lines.push(`- Kept: ${item.file}, because ${item.reason}.`);
     for (const item of repository.unproven) lines.push(`- Not listed as Toolkit's: ${item.file}, because ${item.reason}.`);
   }

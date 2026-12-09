@@ -134,6 +134,12 @@ const blocksMeet = (a, b) => a.some(x => b.some(y => x.start <= y.end && y.start
 //   file as the added and the removed lines, without their positions, so an edit after the merge that adds,
 //   drops or changes a line fails, and so does one that only moves the branch's lines (they then show
 //   against the first parent). Two edits that move lines yet leave both comparisons alike are not caught.
+// A merge whose only meeting files are generated text CI checks also carries (else each main merge that
+// moves a synced block's version stamp asks for a delta review of one marker line): each such file is a
+// sync output (toolkit-review-carry.cjs OUTPUTS) both sides modified, its hand-written rest (its managed blocks each one placeholder line; a
+// whole projected file has none) is exactly both sides' changes merged as git would (mergeLines), the
+// PR head's Validate workflow runs both syncs' `--check` (so the generated text is proved against its
+// sources there), and every other file passes the two checks above.
 // Gives true or false, or 'unknown' when a read fails or GitHub cuts a list short or leaves a patch out.
 // mergeHeld counts 'unknown' as held, since a reminder the controller checks beats a merge the owner never
 // hears of; a reader that would act on a carried verdict must read 'unknown' as not carried. GitHub reads
@@ -161,43 +167,89 @@ function carryReader({ transport, repository }) {
     }
     return out;
   };
-  const sameChanges = (a, b) => a.size === b.size && [...a].every(([name, lines]) => b.get(name) === lines);
-  // Whether the branch's and the default branch's changes since their merge base meet in a file, as a
-  // git conflict: true, false or 'unknown'.
+  // Each map without the generated files, which the generated-text check judges instead.
+  const sameChanges = (a, b, skip) => {
+    const kept = map => [...map].filter(([name]) => !skip.has(name));
+    const [left, right] = [kept(a), new Map(kept(b))];
+    return left.length === right.size && left.every(([name, lines]) => right.get(name) === lines);
+  };
+  // Where the branch's and the default branch's changes since their merge base meet, as a git conflict:
+  // 'hard' (a file added, removed or renamed on a side both changed), the set of modified files whose
+  // changed lines meet (empty: none), or 'unknown' when a list is cut short; `unread` when a patch is
+  // left out.
   const conflicts = (branchFiles, mainFiles) => {
     if (![branchFiles, mainFiles].every(files => Array.isArray(files) && files.length < MAX_COMPARE_FILES)) return 'unknown';
     const names = file => [file?.filename, file?.previous_filename].filter(name => typeof name === 'string');
     const branch = new Map(branchFiles.flatMap(file => names(file).map(name => [name, file])));
-    let result = false;
+    const meet = new Set();
+    let unread = false;
     for (const file of mainFiles) {
       if (!names(file).length) return 'unknown';
       const other = names(file).map(name => branch.get(name)).find(Boolean);
       if (!other) continue;
-      if (file.status !== 'modified' || other.status !== 'modified') return true;
-      if (typeof file.patch !== 'string' || typeof other.patch !== 'string') { result = 'unknown'; continue; }
-      if (blocksMeet(changedBlocks(file.patch), changedBlocks(other.patch))) return true;
+      if (file.status !== 'modified' || other.status !== 'modified') return 'hard';
+      if (typeof file.patch !== 'string' || typeof other.patch !== 'string') { unread = true; continue; }
+      if (blocksMeet(changedBlocks(file.patch), changedBlocks(other.patch))) meet.add(file.filename);
+    }
+    return { meet, unread };
+  };
+  // A file's text at a commit: its text, null when it is not there, or a throw ('unknown') when the read
+  // fails or GitHub sends no content.
+  const text = (ref, file) => {
+    const response = transport.request('GET', `repos/${repository}/contents/${file.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`);
+    if (response?.status === 404) return null;
+    const json = response?.status === 200 ? response.json : null;
+    if (!json || json.encoding !== 'base64' || typeof json.content !== 'string') throw new Error('unreadable');
+    return Buffer.from(json.content, 'base64').toString('utf8');
+  };
+  // Whether the generated files where both sides met hold only generated conflicts: true, false or
+  // 'unknown' (a file listed as modified that cannot be read at a commit).
+  const generatedOnly = (files, { base, first, second, merge, head }) => {
+    const carry = require('../../../repo/scripts/toolkit-review-carry.cjs');
+    if (carry.syncCheckProblem(text, head)) return false;
+    let result = true;
+    for (const file of files) {
+      const texts = [base, first, second, merge].map(ref => text(ref, file));
+      if (texts.includes(null)) { result = 'unknown'; continue; }
+      const [atBase, atFirst, atSecond, atMerge] = texts.map(entry => carry.maskGenerated(file, entry));
+      if ([atBase, atFirst, atSecond, atMerge].includes(null)) return false;
+      const merged = carry.mergeLines(atBase, atFirst, atSecond);
+      if (!merged || merged.join('\n') !== atMerge.join('\n')) return false;
     }
     return result;
   };
-  const cleanMainMerge = (merge, [first, second]) => {
+  const cleanMainMerge = (merge, [first, second], head) => {
     defaultBranch ??= get(`repos/${repository}`).default_branch;
     if (typeof defaultBranch !== 'string' || !defaultBranch) throw new Error('unreadable');
     if (!['ahead', 'identical'].includes(get(`repos/${repository}/compare/${second}...${encodeURIComponent(defaultBranch)}?per_page=1`).status)) return false;
     // compare A...B is B against the merge base of A and B, so these two share one base.
-    const branchFiles = get(`repos/${repository}/compare/${second}...${first}`).files;
+    const branchCompare = get(`repos/${repository}/compare/${second}...${first}`);
+    const branchFiles = branchCompare.files;
     const mainFiles = get(`repos/${repository}/compare/${first}...${second}`).files;
     const conflict = conflicts(branchFiles, mainFiles);
-    if (conflict === true) return false;
-    // The merge against each parent: the other side's changes, and nothing else.
+    if (conflict === 'hard') return false;
+    const generated = conflict === 'unknown' ? new Set() : conflict.meet;
+    // A meeting file that is not generated text is a hand resolution.
+    if (generated.size && ![...generated].every(file => require('../../../repo/scripts/toolkit-review-carry.cjs').OUTPUTS.has(file))) return false;
+    // The merge against each parent: the other side's changes, and nothing else (generated files aside).
     const branchLines = changedLines(branchFiles);
     const againstMain = changedLines(get(`repos/${repository}/compare/${second}...${merge}`).files);
     if (!branchLines || !againstMain) return 'unknown';
-    if (!sameChanges(branchLines, againstMain)) return false;
+    if (!sameChanges(branchLines, againstMain, generated)) return false;
     const mainLines = changedLines(mainFiles);
     const againstBranch = changedLines(get(`repos/${repository}/compare/${first}...${merge}`).files);
     if (!mainLines || !againstBranch) return 'unknown';
-    if (!sameChanges(mainLines, againstBranch)) return false;
-    return conflict === false ? true : 'unknown';
+    if (!sameChanges(mainLines, againstBranch, generated)) return false;
+    if (conflict === 'unknown') return 'unknown';
+    let result = conflict.unread ? 'unknown' : true;
+    if (generated.size) {
+      const base = shaOf(branchCompare.merge_base_commit);
+      if (!SHA.test(base)) return 'unknown';
+      const proved = generatedOnly(generated, { base, first, second, merge, head });
+      if (proved === false) return false;
+      if (proved === 'unknown') result = 'unknown';
+    }
+    return result;
   };
   const carried = (from, to) => {
     const compare = get(`repos/${repository}/compare/${from}...${to}`);
@@ -216,7 +268,7 @@ function carryReader({ transport, repository }) {
         const { trainBumpFiles } = require('../../../repo/scripts/toolkit-issue-closure.cjs');
         if (!trainBumpFiles(get(`repos/${repository}/commits/${sha}`).files)) return false;
       } else if (parents.length === 2) {
-        const clean = cleanMainMerge(sha, parents);
+        const clean = cleanMainMerge(sha, parents, to);
         if (clean === false) return false;
         if (clean === 'unknown') result = 'unknown';
       } else return false;

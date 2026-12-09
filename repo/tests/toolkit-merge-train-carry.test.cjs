@@ -156,8 +156,8 @@ test('row 11: a PASS carries over a clean main merge (PR 1608 shape); hand-resol
   assert.deepEqual(result.ready, ['#1', '#8'], JSON.stringify(result));
   const short = reviewed.slice(0, 12);
   const member = JSON.parse(fs.readFileSync(out, 'utf8')).members[0];
-  assert.deepEqual([member.pr, member.head, member.g2], [1, heads.clean, `https://example.test/c/pass (PASS at ${short}, carried over clean main merges and version bumps)`]);
-  const notCarried = new RegExp(`^no review verdict comment for its head [0-9a-f]{12}; its PASS at ${short} does not carry to it \\(a commit since is more than a clean main merge or a version bump\\): it needs a delta review$`);
+  assert.deepEqual([member.pr, member.head, member.g2], [1, heads.clean, `https://example.test/c/pass (PASS at ${short}, carried over clean or generated-only main merges and version bumps)`]);
+  const notCarried = new RegExp(`^no review verdict comment for its head [0-9a-f]{12}; its PASS at ${short} does not carry to it \\(a commit since is more than a clean or generated-only main merge or a version bump\\): it needs a delta review$`);
   for (const number of ['#3', '#4', '#5', '#6', '#7']) assert.match(reasons[number] || '', notCarried, `${number} must stay skipped`);
   // Only true carries: an answer the reader cannot read in full is 'unknown', and it is skipped too.
   assert.match(reasons['#2'] || '', new RegExp(`its PASS at ${short} does not carry to it \\(the commits since could not be read in full\\): it needs a delta review$`));
@@ -225,9 +225,12 @@ function generatedScratch() {
   write('rules.js', ['const rules = [', "  'one',", "  'main-rule',", '];']);
   commit('main: code on the same lines');
   // The same as busygen, and main also added a skill row where the branch did (a conflict outside the block).
-  git(['checkout', '-q', '-b', 'busyrow', base]);
+  git(['checkout', '-q', '-b', 'busyrow', 'busygen']);
   readme({ intro: 'Intro line, edited on main.', contract: mainBlock, rows: ['| a | one |', '| m | main |', '| z | last |'] });
   commit('main: bump and a row');
+  // Main's tip holds all three, so each is a commit of the default branch.
+  git(['checkout', '-q', '-b', 'tip', 'busyrow']);
+  git(['merge', '-q', '--no-ff', '-m', 'main tip', 'busycode']);
   const resolved = block('3.2.0', 'Contract text two.');
   const from = (branch, message, resolve) => {
     git(['checkout', '-q', '-B', `case-${message.replace(/\W+/g, '-')}`, reviewed]);
@@ -250,7 +253,7 @@ function generatedScratch() {
     // Both sides added a row at the same place, outside the block: a hand resolution of the owner's text.
     row: from('busyrow', 'Merge main (row)', () => { readme({ intro: 'Intro line, edited on main.', contract: resolved, rows: ['| a | one |', '| m | main |', '| b | two |', '| z | last |'] }); write(RULES, ['# Rules', 'rule one (branch)']); }),
   };
-  const resolve = ref => git(['rev-parse', ref === 'main' ? 'busyrow' : ref]).out;
+  const resolve = ref => git(['rev-parse', ref === 'main' ? 'tip' : ref]).out;
   const ancestor = (a, b) => git(['merge-base', '--is-ancestor', a, b], [0, 1]).status === 0;
   const files = (a, b) => git(['diff', '--name-status', a, b]).out.split('\n').filter(Boolean).map(line => {
     const [code, filename] = line.split('\t');
@@ -275,8 +278,10 @@ function generatedScratch() {
     return null;
   };
   const api = {};
+  const answers = new Map();
+  const answerOnce = endpoint => { if (!answers.has(endpoint)) answers.set(endpoint, answer(endpoint)); return answers.get(endpoint); };
   const reader = (drop = () => false) => carryReader({ repository: REPOSITORY, transport: { request: (method, endpoint) => {
-    const json = method === 'GET' && !drop(endpoint) ? answer(endpoint) : null;
+    const json = method === 'GET' && !drop(endpoint) ? answerOnce(endpoint) : null;
     if (json) api[endpoint] = json;
     return json ? { status: 200, json } : { status: 404, json: null };
   } } });
