@@ -187,11 +187,16 @@ test('only tightens: a rise or a new entry needs a decision record new since the
   const cycle = contractData({ ...before, require_cycles: { known: [{ files: ['repo/scripts/a.cjs', 'repo/scripts/b.cjs'] }] } });
   assert.match(run(loop, cycle, base).errors[0], /known cycle repo\/scripts\/a\.cjs \| repo\/scripts\/b\.cjs is new since the base; it needs a decision record/);
   assert.deepEqual(run(loop, cycle, baseOf(loop, cycle)).errors, []);
-  // Lowering and removing never need one; a new skip glob gets a reviewer note.
-  const lowered = contractData({ file_size: { known_large: [{ path: 'repo/scripts/big.cjs', max_lines: 8 }] }, copied_model_ids: { skip: [{ glob: 'CHANGELOG.md', reason: 'dated' }, { glob: 'notes/**', reason: 'dated notes' }] } });
-  const low = run(big, lowered, base);
-  assert.deepEqual(low.errors, []);
-  assert.ok(low.notes.some(note => /skip notes\/\*\* is new since the base/.test(note)), low.notes.join('\n'));
+  // A new skip glob or a dropped registry file stops counting copies, so it needs a decision too.
+  const skipped = contractData({ ...before, copied_model_ids: { skip: [...before.copied_model_ids.skip, { glob: 'repo/tests/**', reason: 'tests' }] } });
+  assert.deepEqual(run(big, skipped, base).errors, ['only tightens: copied_model_ids skip repo/tests/** is new since the base, which changes what is counted; it needs a decision record']);
+  const noSource = contractData({ ...before, copied_model_ids: { sources: [], decision: 'INT-TK421-4' } });
+  const sourceNote = run(big, noSource, base);
+  assert.deepEqual(sourceNote.errors, []);
+  assert.ok(sourceNote.notes.includes(`copied_model_ids source ${REGISTRY} was dropped under INT-TK421-4: the reviewer checks it holds dated records or a registry only`), sourceNote.notes.join('\n'));
+  // Lowering and removing never need one.
+  const lowered = contractData({ file_size: { known_large: [{ path: 'repo/scripts/big.cjs', max_lines: 8 }] } });
+  assert.deepEqual(run(big, lowered, base).errors, []);
   assert.deepEqual(run(big, before, { ...base, contract: null }).notes, [`no ${CONTRACT} at the base, so the only-tightens check starts once it lands`]);
 });
 

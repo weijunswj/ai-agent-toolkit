@@ -25,8 +25,9 @@
 //     must equal a `known` entry. Prevents new modules from requiring each other in a loop, which
 //     hands one of them a half-built module at load time.
 // Each ratchet only tightens against the contract at the base: a new entry, a higher ceiling or count,
-// or a larger known cycle fails unless that entry names a `decision` (an owner decision record id)
-// it did not carry at the base; the reviewer checks the record. Lowering a number or removing an
+// a larger known cycle, or a change to what is counted (a startup file or the skills glob dropped, a
+// copied-id skip glob added, a registry file added or dropped) fails unless that entry or section
+// names a `decision` (an owner decision record id) it did not carry at the base; the reviewer checks the record. Lowering a number or removing an
 // entry never needs one.
 // The base is DIFF_BASE in CI, else where HEAD left origin/main. With no contract at the base (the
 // change that adds it), the only-tightens check reports that it starts once the contract lands.
@@ -200,6 +201,7 @@ class RatchetContract {
     const copied = data.copied_model_ids;
     need(isRecord(copied) && Array.isArray(copied.sources) && copied.sources.every(isText) && Array.isArray(copied.skip) && Array.isArray(copied.allowlist), 'copied_model_ids needs sources, skip and allowlist');
     if (isRecord(copied)) {
+      decision(copied, 'copied_model_ids');
       for (const item of copied.skip || []) need(isRecord(item) && isText(item.glob) && isText(item.reason), 'each skip entry needs glob and reason');
       for (const entry of copied.allowlist || []) {
         need(isRecord(entry) && isText(entry.path) && isCount(entry.count) && entry.count > 0, 'each allowlist entry needs path and a count above zero');
@@ -433,10 +435,19 @@ class RatchetCheck {
     if (dropped.length || now.startup_text.skills !== was.startup_text.skills) {
       if (!decided(now.startup_text, was.startup_text)) errors.push(`only tightens: startup_text stopped counting ${dropped.length ? dropped.join(', ') : `skills ${was.startup_text.skills}`}; it needs a decision record`);
     }
+    // A new skip glob, or a registry file added or dropped, changes what is counted: like a rise, it
+    // needs a decision on copied_model_ids that the base did not carry.
     const skipWas = new Set(was.copied_model_ids.skip.map(item => item.glob));
-    for (const item of now.copied_model_ids.skip) if (!skipWas.has(item.glob)) notes.push(`copied_model_ids skip ${item.glob} is new since the base: the reviewer checks it holds dated records only`);
     const sourcesWas = new Set(was.copied_model_ids.sources);
-    for (const rel of now.copied_model_ids.sources) if (!sourcesWas.has(rel)) notes.push(`copied_model_ids source ${rel} is new since the base: the reviewer checks it is a registry`);
+    const widened = [
+      ...now.copied_model_ids.skip.filter(item => !skipWas.has(item.glob)).map(item => `skip ${item.glob} is new`),
+      ...now.copied_model_ids.sources.filter(rel => !sourcesWas.has(rel)).map(rel => `source ${rel} is new`),
+      ...was.copied_model_ids.sources.filter(rel => !now.copied_model_ids.sources.includes(rel)).map(rel => `source ${rel} was dropped`),
+    ];
+    for (const change of widened) {
+      if (!decided(now.copied_model_ids, was.copied_model_ids)) errors.push(`only tightens: copied_model_ids ${change} since the base, which changes what is counted; it needs a decision record`);
+      else notes.push(`copied_model_ids ${change} under ${now.copied_model_ids.decision}: the reviewer checks it holds dated records or a registry only`);
+    }
     const copiedWas = byKey(was.copied_model_ids.allowlist, 'path');
     for (const entry of now.copied_model_ids.allowlist) {
       const old = copiedWas.get(entry.path);
