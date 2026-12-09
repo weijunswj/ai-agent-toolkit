@@ -1615,15 +1615,18 @@ function renderRowsBlockBody(child) {
 // removes the count when the page has none. A page the pass did not read completely keeps the
 // stored count.
 function noteDoneWhen(child, issue) {
+  // An accepted known limit whose own text does not hold counts as one more open row (openLimits).
+  const read = issue && !issue.is_pull_request && issue.complete !== false && typeof issue.body === 'string';
+  const limits = read ? childRows().openLimits(issue.body, { issue: child.issue, repository: child.repository }).length : 0;
   // With rows set the count is the rows' (rowsCount), whatever the page shows.
   if (child.private?.rows) {
     const { done, counted } = rowsReader().rowsCount(child.private.rows);
-    child.private = { ...child.private, done_when: { ticked: done, total: Math.max(counted, 1) } };
+    child.private = { ...child.private, done_when: { ticked: done, total: Math.max(counted + limits, 1) } };
     return child;
   }
-  if (!issue || issue.is_pull_request || issue.complete === false || typeof issue.body !== 'string') return child;
+  if (!read) return child;
   const { ticked, total } = childRows().rowTicks(issue.body).done_when;
-  if (total) child.private = { ...child.private, done_when: { ticked, total } };
+  if (total) child.private = { ...child.private, done_when: { ticked, total: total + limits } };
   else if (child.private?.done_when) {
     child.private = { ...child.private };
     delete child.private.done_when;
@@ -8017,6 +8020,16 @@ class BoardFactsReader {
 }
 
 class Reconciler {
+  // The accepted known limits on task `number`'s page that do not hold (programme-child-rows.cjs
+  // openLimits), their records checked against the comments this pass read of the task; each counts as an
+  // open row. `closed`: a closed task whose comments this pass did not read is judged by its page's own
+  // text, so an unread thread never raises a closed task; an open task's unread thread holds none of its
+  // limits, so a task never reads ready to close on a record nobody read.
+  openLimitsOf(number, body, observed, { closed = false } = {}) {
+    const comments = observed?.comments?.get(number);
+    return childRows().openLimits(body, { issue: number, repository: this.binding.repository, comments: Array.isArray(comments) ? comments : closed ? undefined : [] });
+  }
+
   diffParentLifecycle(parent, observed, effects, findings, holds) {
     if (!tidyUpPermitted(this.binding)) return;
     const number = parent.parent_issue;
@@ -9309,11 +9322,13 @@ class Reconciler {
       // A task with rows set is read by its rows' saved states.
       if (doc?.private?.rows) {
         const left = rowsReader().rowsLeft(doc.private.rows);
-        if (left.length) findings.push({ code: 'CLOSED_ROWS_UNTICKED', issue: outcome.issue, detail: `closed as completed with row${left.length === 1 ? '' : 's'} ${left.map(item => item.id).join(', ')} not done, dropped or moved` });
+        const limits = this.openLimitsOf(outcome.issue, issue.body, observed, { closed: true });
+        if (left.length || limits.length) findings.push({ code: 'CLOSED_ROWS_UNTICKED', issue: outcome.issue, detail: `closed as completed with ${left.length ? `row${left.length === 1 ? '' : 's'} ${left.map(item => item.id).join(', ')} not done, dropped or moved` : 'every row settled'}${rows.limitsNote(limits)}` });
         continue;
       }
       const ticks = rows.rowTicks(issue.body);
-      if (ticks.unticked) findings.push({ code: 'CLOSED_ROWS_UNTICKED', issue: outcome.issue, detail: `closed as completed with ${ticks.unticked} of ${ticks.ticked + ticks.unticked} DONE WHEN or ROWS checkbox row(s) unticked` });
+      const limits = this.openLimitsOf(outcome.issue, issue.body, observed, { closed: true });
+      if (ticks.unticked || limits.length) findings.push({ code: 'CLOSED_ROWS_UNTICKED', issue: outcome.issue, detail: `closed as completed with ${ticks.unticked} of ${ticks.ticked + ticks.unticked} DONE WHEN or ROWS checkbox row(s) unticked${rows.limitsNote(limits)}` });
     }
     const open = read.filter(row => row.issue.state === 'open');
     const waits = new Map(ownerWaits(parent, docs).map(wait => [wait.issue, wait]));
@@ -9325,7 +9340,8 @@ class Reconciler {
       // A task with rows set has no checkbox rows on its page: it is read by its rows' saved states, every
       // row but the owner's own test settled.
       const rowsSet = Boolean(doc?.private?.rows);
-      const rowsMet = rowsSet ? !rowsReader().rowsLeft(doc.private.rows, { except: ['You'] }).length : rows.sectionOf(body, rows.DONE_WHEN) && !rows.uncheckedRows(body);
+      const rowsMet = (rowsSet ? !rowsReader().rowsLeft(doc.private.rows, { except: ['You'] }).length : rows.sectionOf(body, rows.DONE_WHEN) && !rows.uncheckedRows(body))
+        && !this.openLimitsOf(outcome.issue, body, observed).length;
       if (wait && wait.agent_uat === 'PASSED' && !wait.after && wait.gate_live === false && wait.pr_state === 'MERGED' && doc && !keptOpen(doc)
         && !issue.open_sub_issues && rowsMet) {
         const head = isSha(wait.uat_head) ? wait.uat_head : wait.head;
@@ -9711,7 +9727,8 @@ class Reconciler {
         const closable = accepted && CLOSABLE_UAT.includes(uat) && reviewSettled && Boolean(pr.base) && pr.base === pr.default_branch && !openSubs;
         // A task with rows set is ready to close only once every row is done, dropped or moved; one with no
         // rows set, once no DONE WHEN row on its page is open (it fired on pages with 10 and 2 open, 3 Dec 2026).
-        if (desired.private?.rows ? !rowsReader().rowsLeft(desired.private.rows).length : !childRows().uncheckedRows(issue.body)) findings.push({ code: 'READY_TO_CLOSE', issue: issueNumber, pr: pr.number, head: pr.head, fact_at: pr.merged_at || null, gate, gate_accepted: gateAccepted, accepted, closable, uat, review,
+        // An accepted known limit that does not hold counts as an open row (INT-TK421-1583).
+        if ((desired.private?.rows ? !rowsReader().rowsLeft(desired.private.rows).length : !childRows().uncheckedRows(issue.body)) && !this.openLimitsOf(issueNumber, issue.body, observed).length) findings.push({ code: 'READY_TO_CLOSE', issue: issueNumber, pr: pr.number, head: pr.head, fact_at: pr.merged_at || null, gate, gate_accepted: gateAccepted, accepted, closable, uat, review,
           detail: `PR #${pr.number} merged, checks GREEN at ${shortSha(pr.head)}; ${gate || 'unassigned gate'} ${gateAccepted ? 'acceptance recorded' : 'not accepted'}${progressNote(desired, issue.body)}` });
       }
       if (desired.candidate.head && pr.state !== 'MERGED' && pr.state !== 'CLOSED' && desired.candidate.head !== pr.head) {
@@ -9732,7 +9749,8 @@ class Reconciler {
     if (!['DONE', 'RETIRED'].includes(desired.lifecycle) && issue.state === 'closed') findings.push({ code: 'CHILD_STATE_CONFLICT', issue: issueNumber, fact_at: issue.closed_at || null, detail: `the issue is closed but the state document says ${desired.lifecycle}` });
     // A merged PR on an open task with rows still open is one slice of more to come, not a conflict; with
     // every row done (or no rows) and no accepted completion it is.
-    const rowsOpen = issue.state === 'open' && (desired.private?.rows ? rowsReader().rowsLeft(desired.private.rows).length > 0 : childRows().uncheckedRows(issue.body) > 0);
+    const rowsOpen = issue.state === 'open' && ((desired.private?.rows ? rowsReader().rowsLeft(desired.private.rows).length > 0 : childRows().uncheckedRows(issue.body) > 0)
+      || this.openLimitsOf(issueNumber, issue.body, observed).length > 0);
     if (pr?.state === 'MERGED' && !TERMINAL_LIFECYCLES.includes(desired.lifecycle) && !completionAccepted(desired) && !rowsOpen) {
       findings.push({ code: 'CHILD_STATE_CONFLICT', issue: issueNumber, detail: `PR #${pr.number} is merged but no accepted completion is recorded` });
     }

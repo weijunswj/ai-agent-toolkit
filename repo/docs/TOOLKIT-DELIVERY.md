@@ -73,7 +73,7 @@ The queue is sorted on every sweep, from fields on the parent's task list, in fo
 
 - **Fix now:** real, likely and small: fixed in the PR before merge, with a short recheck.
 - **Row:** real, likely and bigger, with the same goal: a new row on the same task, taken by its next slice. At most 3 rows are added after the plan is confirmed; a 4th goes to the owner to decide, else it is accepted.
-- **Accept:** rare or theoretical: one line of accepted risk in the review record, with no row and no task. An accepted risk never reopens the task.
+- **Accept:** rare or theoretical: one line of accepted risk in the review record, with no row and no task. An accepted risk never reopens the task. A row the owner chooses to park instead of fix moves to the task page's `## ACCEPTED KNOWN LIMITS` section, right after DONE WHEN, only with the owner's answer: each entry there names the owner's record comment on that task (`Approved: <record ID> (<link>)`) and the doc line that writes the limit down (`Doc: <path>.md#<anchor>`). An entry that holds never blocks closing the task and is never a DONE WHEN row; one that does not, or whose record is not the owner's, counts as an open row, and the programme sweep holds the close for it.
 - **New task:** a different area or files, its own design, a blocker outside the task, or a task already closed.
 
 A G2 marks each Low it lists: `then=fix` for a real defect in new code (fixed in round 1 by the builder), `then=text` for a pull request body or wording Low (fixed by the controller, ticked as a row) and `then=row` for the rest (a row). Round 1 Mediums are fixed now; from round 2 the round cap rows every finding. Row and text Lows hold the merge until rowed, whichever round lands it (gate rules, G2 review and Round cap).

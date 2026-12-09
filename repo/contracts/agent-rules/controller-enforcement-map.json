@@ -1158,7 +1158,7 @@
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Round cap:**",
       "rule_sha": "f50ae7208d4a",
-      "covers": "Counting Toolkit-G2 verdicts per pull request, no fix round from round 2, landing once each finding in the block is a `PR <n> G2 <id>` row on a task the PR names (review-cap.cjs, read by the train finder, the landing sweep and the turn-end owed check), and the review hook refusing a verdict without its count lines and findings block. Whether a finding is a proved High stays the reviewer's judgement.",
+      "covers": "Counting Toolkit-G2 verdicts per pull request, no fix round from round 2, landing once each finding in the block is a `PR <n> G2 <id>` row on a task the PR names, or an entry the owner parked in its ACCEPTED KNOWN LIMITS section (review-cap.cjs, read by the train finder, the landing sweep and the turn-end owed check), a parked entry closing its task only with the owner's record and a doc line, else held as an open row (programme-child-rows.cjs, read by the sweep's close findings), and the review hook refusing a verdict without its count lines and findings block. Whether a finding is a proved High stays the reviewer's judgement.",
       "enforced_by": [
         {
           "kind": "script",
@@ -1184,6 +1184,11 @@
           "kind": "hook",
           "path": "repo/scripts/toolkit-gate-route.cjs",
           "test": "repo/tests/toolkit-gate-route.test.cjs"
+        },
+        {
+          "kind": "reconciler",
+          "path": "skills/github-program-reconciler/scripts/programme-child-rows.cjs",
+          "test": "repo/tests/programme-known-limits.test.cjs"
         }
       ]
     },
