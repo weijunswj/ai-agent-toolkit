@@ -1,7 +1,7 @@
 'use strict';
 
 // Toolkit's scripts stay plain ASCII: a character outside it (a byte-order mark, a curly quote, a dash)
-// is written as an escape such as ﻿. The failure it prevents: a fix that pastes a literal
+// is written as an escape such as \uFEFF. The failure it prevents: a fix that pastes a literal
 // invisible character into a script, which an editor, a copy or a line-ending change can drop or alter
 // without anyone seeing it (it happened twice in one month, each time to a byte-order mark in a regex).
 //
@@ -78,8 +78,8 @@ function scriptFiles(dir = path.join(ROOT, SCRIPTS)) {
 
 test('the reader counts every character outside plain ASCII, and nothing else', () => {
   assert.deepEqual(outsideAscii('a\tb\r\nc d~'), []);
-  assert.deepEqual(outsideAscii('﻿x').map(item => [item.line, hex(item.code)]), [[1, 'U+FEFF']]);
-  assert.deepEqual(outsideAscii('ok\n—\n\u0001\u007f').map(item => [item.line, hex(item.code)]), [[2, 'U+2014'], [3, 'U+0001'], [3, 'U+007F']]);
+  assert.deepEqual(outsideAscii('\uFEFFx').map(item => [item.line, hex(item.code)]), [[1, 'U+FEFF']]);
+  assert.deepEqual(outsideAscii('ok\n\u2014\n\u0001\u007f').map(item => [item.line, hex(item.code)]), [[2, 'U+2014'], [3, 'U+0001'], [3, 'U+007F']]);
   // A character beyond the basic plane counts once, not once per half.
   assert.equal(outsideAscii('\u{1F535}').length, 1);
 });
