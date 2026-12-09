@@ -6479,10 +6479,10 @@ class ProgrammeGraphReader {
       out.toolkit = Boolean(repo.toolkitMarker?.oid);
       // The repository's risk-tier list (toolkit-risk-tier.cjs), or null for none (the default list).
       out.risk_tiers = typeof repo.riskTiers?.text === 'string' ? repo.riskTiers.text : null;
-      out.main = { branch: repo.defaultBranchRef.name, head: target.oid, committed_at: target.committedDate, complete: !target.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: (target.statusCheckRollup?.contexts?.nodes || []).map(rollupContext) };
-      // The default branch's workflows (evaluateChecks): each pull request's checks pass only from the
-      // workflow file the default branch places for them.
+      // The default branch's workflows (evaluateChecks): main's and each pull request's checks pass only
+      // from the workflow file the default branch places for them.
       const workflows = this.#keepWorkflows(repo);
+      out.main = { branch: repo.defaultBranchRef.name, head: target.oid, committed_at: target.committedDate, complete: !target.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: (target.statusCheckRollup?.contexts?.nodes || []).map(rollupContext), workflows };
       for (const number of batch) {
         const pr = repo[`p${number}`];
         if (!pr || pr.number !== number || !isSha(pr.headRefOid)) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'A batched pull request was not returned.');
@@ -7512,9 +7512,11 @@ function boardingOf(read, open, required, now, options = {}) {
   // Main's CI runs while a required check (every check when none is required) has a run not finished,
   // or has no run at main's head yet while that head is new (issue-closure.cjs mainCheckMayStart:
   // GitHub makes a push's check runs a little after it lands); after that, a check with no run on main
-  // is not running.
+  // is not running. Only a run from a required check's own workflow file (the default branch's workflows
+  // the same read gave, evaluateChecks) is its run, so a look-alike pass leaves a new head running.
   const mayStart = mainCheckMayStart(read.main.committed_at, Date.parse(now));
-  const running = [...requiredChecks().checkResults(read.main.contexts, required.length ? required : null).values()]
+  const mainProducers = required.length && Array.isArray(read.main.workflows) ? governanceProtection().requiredCheckProducers(required, read.main.workflows) : null;
+  const running = [...requiredChecks().checkResults(read.main.contexts, required.length ? required : null, mainProducers).values()]
     .some(check => check.running || (check.result === 'missing' && mayStart));
   // A check still running at a pull request's head; one with no run there yet does not count.
   const checksRunning = pr => [...requiredChecks().checkResults(pr.contexts, required.length ? required : null).values()].some(check => check.running);

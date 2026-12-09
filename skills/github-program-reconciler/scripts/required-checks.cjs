@@ -24,7 +24,9 @@
 // older run beside it, cancelled or not, is set aside. A merge path acts only on GREEN at the exact head.
 //
 // The callers pass each name's own workflow file (`producers`, a Map read from the default branch's tree,
-// never the head's, since a pull request can rewrite its own workflows). A name the map leaves out (P3
+// never the head's, since a pull request can rewrite its own workflows). A `pull_request` run still runs
+// the head's copy of its own file, so a pull request that edits that file's job is outside this reader:
+// the owner's review of a workflow change covers it. A name the map leaves out (P3
 // finds no producer, several, or a job whose expression, matrix or reusable name could report it) reads
 // as before: any Actions producer's pass counts, a stated limit that P3 reports to the controller. With
 // no map at all (the default branch's workflows could not be read) no name reads as passed.
