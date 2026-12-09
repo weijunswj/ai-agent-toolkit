@@ -1,5 +1,11 @@
 # Toolkit Changelog
 
+## 3.270.1
+
+### Fixed
+
+- **Merge hold:** glue around branch upkeep wording in a command that starts a Claude or Codex session no longer hides a merge: an underscore is glue like a letter, and a tool name's words (an underscore or a case change next to "merge") are parted only after upkeep wording is set aside. So `claude -p "_"'git merge 618'`, `claude -p "emerge_"'git merge 618'` and `codex exec 'emerge'"Git merge 618"` are refused instead of handing the new session an approval line. Tool names such as `mcp__github__auto_merge` are refused as before; an identifier holding `merge_` or `_merge`, such as `merge_commit_sha`, now reads as a tool name and is refused too.
+
 ## 3.270.0
 
 ### Changed
