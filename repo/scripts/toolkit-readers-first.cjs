@@ -260,17 +260,19 @@ function loadParser() {
     } catch (error) {
       return { problem: `the readers-first check needs its JavaScript parser, the acorn dev dependency, which cannot be loaded here (${error && error.code ? error.code : 'unknown error'}); run npm ci` };
     }
-    // acorn reads a keyword-named property after `.` as a name (`counts.new / 2` is a division) but
-    // not after `?.`, so `counts?.new / 2` fails as an unterminated regular expression. This
-    // extension, through acorn's own plugin interface, applies its `.` rule after `?.` too. acorn's
-    // own rule still runs first: `class` and `function` open a context there that acorn's parser
-    // closes again once it reads them as a property name, so skipping it would close another one.
+    // acorn reads a word after `.` as a property name (`counts.new / 2` is a division) but not after
+    // `?.`, where a keyword, or `of` or `yield` (in a generator), lets a regular expression follow, so
+    // `counts?.new / 2` fails as an unterminated regular expression and a `?.of` division split over
+    // two lines hides the code after it. This extension, through acorn's own plugin interface, reads
+    // every word after `?.` as a name too. acorn's own rule still runs first: `class` and `function`
+    // open a context there that acorn's parser closes again once it reads them as a property name,
+    // so skipping it would close another one.
     loadedParser = Object.freeze({
       tokTypes: acorn.tokTypes,
       Parser: acorn.Parser.extend(Base => class extends Base {
         updateContext(prevType) {
           super.updateContext(prevType);
-          if (this.type.keyword && prevType === acorn.tokTypes.questionDot) this.exprAllowed = false;
+          if (prevType === acorn.tokTypes.questionDot && (this.type.keyword || this.type === acorn.tokTypes.name)) this.exprAllowed = false;
         }
       }),
     });
@@ -354,12 +356,20 @@ function readCode(parser, text) {
   return { lines: Object.freeze(code.split('\n')), tree, lineOf };
 }
 
-// The lists set through a destructuring target, by line index: each `name[...]` inside an array or
-// object pattern that is assigned to (`[keys[3]] = ...`, `({ a: keys[3] } = ...)`) or inside a
-// for...in or for...of target (`for (keys[3] of ...)`), read from the syntax tree wherever the
-// pattern stands and however many lines it spans.
-function destructuredLists(tree, lineOf) {
+// The lists set by index or length, by the line index where the set's target starts, read from the
+// syntax tree wherever it stands, in parentheses or not, however many lines it spans: a `name[...]`
+// or `name.length` target of an assignment with any operator, of `++` or `--`, or of `delete`, and
+// each one inside an array or object pattern that is assigned to (`[keys[3]] = ...`,
+// `({ a: keys[3] } = ...)`) or inside a for...in or for...of target (`for (keys[3] of ...)`).
+function treeListSets(tree, lineOf) {
   const found = new Map();
+  // `name[...]` or `name.length` on a plain name, which sets the list `name` when it is a target.
+  const listSet = node => node.type === 'MemberExpression' && node.object.type === 'Identifier'
+    && (node.computed || (node.property.type === 'Identifier' && node.property.name === 'length'));
+  const record = node => {
+    const line = lineOf(node.start);
+    found.set(line, [...(found.get(line) || []), node.object.name]);
+  };
   // Each node's child nodes, pushed onto `into` (a loop, not array copies: the state module's tree is large).
   const children = (node, into) => {
     for (const key in node) {
@@ -373,10 +383,7 @@ function destructuredLists(tree, lineOf) {
     const pending = [target];
     while (pending.length) {
       const node = pending.pop();
-      if (node.type === 'MemberExpression' && node.computed && node.object.type === 'Identifier') {
-        const line = lineOf(node.start);
-        found.set(line, [...(found.get(line) || []), node.object.name]);
-      }
+      if (listSet(node)) record(node);
       children(node, pending);
     }
   };
@@ -385,6 +392,9 @@ function destructuredLists(tree, lineOf) {
     const node = pending.pop();
     if (node.type === 'AssignmentExpression' && (node.left.type === 'ArrayPattern' || node.left.type === 'ObjectPattern')) inTarget(node.left);
     else if ((node.type === 'ForOfStatement' || node.type === 'ForInStatement') && node.left.type !== 'VariableDeclaration') inTarget(node.left);
+    else if (node.type === 'AssignmentExpression' && listSet(node.left)) record(node.left);
+    else if (node.type === 'UpdateExpression' && listSet(node.argument)) record(node.argument);
+    else if (node.type === 'UnaryExpression' && node.operator === 'delete' && listSet(node.argument)) record(node.argument);
     children(node, pending);
   }
   return found;
@@ -407,14 +417,14 @@ function destructuredLists(tree, lineOf) {
 function inlineSurface(lines, where, code) {
   const items = new Map();
   const problems = [];
-  // Local lists each function changes (push, unshift, splice, fill, copyWithin, an index or length
-  // set with any assignment operator, ++ or --), anywhere in it, so a spread reads only a list that
-  // holds what its declaration says. A list the function uses in any way but a spread, a read
-  // (READ_USE) or its own declaration counts as changed too: given to other code (Object.assign, a
-  // call) or to another name (an alias), it may be changed there. The use scan reads code only
-  // (readCode: comments out, quoted text blanked, template ${...} kept). A change in a function
-  // declared inside another counts for the outer one too, and so does an index set through a
-  // destructuring or loop target (destructuredLists, from the syntax tree).
+  // Local lists each function changes (push, unshift, splice, fill, copyWithin; an index or length
+  // set with any assignment operator, ++, -- or delete, also through a destructuring or loop target,
+  // from the syntax tree: treeListSets), anywhere in it, so a spread reads only a list that holds
+  // what its declaration says. A list the function uses in any way but a spread, a read (READ_USE)
+  // or its own declaration counts as changed too: given to other code (Object.assign, a call) or to
+  // another name (an alias), it may be changed there. The use scan reads code only (readCode:
+  // comments out, quoted text blanked, template ${...} kept). A change in a function declared inside
+  // another counts for the outer one too.
   // A class method is a two-space `name(...) {` line; a two-space `if`, `for`, `while`, `switch`,
   // `catch` or `with` line is a block inside the function, never a function of its own.
   const METHOD = /^ {2}(?!(?:if|for|while|switch|catch|with)\b)(?:static\s+)?(?:get\s+)?#?(\w+)\s*\([^)]*\)\s*\{\s*$/;
@@ -422,7 +432,7 @@ function inlineSurface(lines, where, code) {
   const outerOf = line => (/^(?:async\s+)?function\s*\*?\s*(\w+)\s*\(/.exec(line) || METHOD.exec(line))?.[1];
   const SET = String.raw`(?:(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)?=(?![=>])|\+\+|--)`;
   const READ_USE = new RegExp(String.raw`^\s*(?:\.(?:includes|indexOf|lastIndexOf|join|every|some|find|findIndex|filter|map|slice|at)\s*\(|\.length\b(?!\s*${SET})|\[[^\]]*\](?!\s*${SET}))`);
-  const CHANGE = new RegExp(String.raw`\b([a-z_$][\w$]*)\s*(?:\.(?:push|unshift|splice|fill|copyWithin)\(|\[[^\]]*\]\s*${SET}|\.length\s*${SET})`, 'g');
+  const CHANGE = /\b([a-z_$][\w$]*)\s*\.(?:push|unshift|splice|fill|copyWithin)\(/g;
   // A local list: a one-line `const name = [...];` in a function, holding only quoted values (QUOTED).
   const LOCAL_LIST = /^\s+const ([a-z_$][\w$]*) = (\[.*\]);\s*$/;
   const QUOTED = new RegExp(String.raw`^\[\s*'[^'\\]*'(?:\s*,\s*'[^'\\]*')*\s*,?\s*\]$`);
@@ -437,7 +447,7 @@ function inlineSurface(lines, where, code) {
   }
   const localNames = [...localLists];
   const holdsLocalList = text => localNames.some(name => text.includes(name));
-  const destructured = localNames.length ? destructuredLists(code.tree, code.lineOf) : new Map();
+  const treeSets = localNames.length ? treeListSets(code.tree, code.lineOf) : new Map();
   // Bodies of each function as code, so a check moved into a helper can be matched to the function
   // calling it, never to a comment or message naming it.
   const bodies = new Map();
@@ -452,8 +462,8 @@ function inlineSurface(lines, where, code) {
       changed.add(`${owner}\0${name}`);
       changed.add(`${outer}\0${name}`);
     };
-    if (holdsLocalList(line)) for (const [, name] of line.matchAll(/\b([a-z_$][\w$]*)\s*(?:\.(?:push|unshift|splice|fill|copyWithin)\(|\[[^\]]*\]\s*=(?![=>])|\.length\s*=(?![=>]))/g)) change(name);
-    for (const name of destructured.get(index) || []) change(name);
+    if (holdsLocalList(line)) for (const [, name] of line.matchAll(CHANGE)) change(name);
+    for (const name of treeSets.get(index) || []) change(name);
     const text = code.lines[index];
     if (!holdsLocalList(text)) continue;
     for (const [, name] of text.matchAll(CHANGE)) change(name);

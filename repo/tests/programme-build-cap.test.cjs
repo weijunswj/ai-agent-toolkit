@@ -18,6 +18,8 @@ const state = require('../../skills/github-program-reconciler/scripts/programme-
 const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
 const { OPEN_PR_CAP } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+const train = require('../scripts/toolkit-merge-train.cjs');
+const { fixture: trainFixture } = require('./support/merge-train-fixture.cjs');
 
 const REPOSITORY = 'acme/app';
 const TASK = 424;
@@ -59,10 +61,14 @@ function fixture({ uatOwed = false, lanePrefix = null } = {}) {
   transport.request = (method, endpoint, body) => (fx.failOpenList && /\/pulls\?state=open/.test(endpoint) ? { status: 502, json: null } : github.request(method, endpoint, body));
   fx.parent = () => store.read('parent', 421).doc;
   fx.child = n => store.read('child', n).doc;
+  // The programme CLI's deps; the merge train's load takes the same ones (programmeDeps).
+  fx.deps = () => ({ transport, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
+    attentionDir: fx.attentionDir, environment: {}, localAppData: tmp(), now: () => new Date(github.clock).toISOString(), orderClock: () => github.clock, stdout: { write: text => { fx.output += text; } }, stderr: { write: () => {} } });
+  // `toolkit-merge-train.cjs load --json` on the same GitHub and store.
+  fx.load = () => train.run(['load', '--json'], tmp(), { programmeDeps: fx.deps() });
   fx.run = (argv, { as = ['--session', controller.session, '--controller'] } = {}) => {
     fx.output = '';
-    const deps = { transport, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
-      attentionDir: fx.attentionDir, environment: {}, localAppData: tmp(), now: () => new Date(github.clock).toISOString(), orderClock: () => github.clock, stdout: { write: text => { fx.output += text; } }, stderr: { write: () => {} } };
+    const deps = fx.deps();
     try {
       cli.main([...argv, ...as, '--json'], deps);
       return { result: JSON.parse(fx.output.split(/\n(?=\{)/).at(-1)), error: null };
@@ -322,4 +328,143 @@ test('a holder order carries for-pr: its fix round runs over the cap, and a new 
   assert.equal(build.error?.code, 'ORDER_INVALID', 'a for-pr that is not a whole number is refused whole');
   const refused = dryRun([{ command: 'assign', issue: TASK, role: 'G1', assignment: 'g1-new' }]);
   assert.equal(refused.result.ops[0].code, 'OPEN_PR_CAP', JSON.stringify(refused.result || refused.error?.message));
+});
+
+// The merge train's `load` and `find` (INT-TK421-1643, G0 plan slice S2): the open-PR cap's load and
+// every ready PR, from the very read assign refuses a new build from (programme.cjs buildLoadOf), so the
+// controller sees what holds new builds before it starts one. Red on the parent: `load` was an unknown
+// train command and find printed no load line.
+
+test('S2: load says what assign decides, from the same read: may start, at the cap, a ready PR waiting', () => {
+  const shapes = [
+    ['under the cap, nothing ready', fx => fx.openPrs(3), false, null,
+      'Open task work: 3 of 8 (3 PRs #101, #102, #103, 0 builds with no PR yet); new builds may start'],
+    ['at the cap', fx => fx.openPrs(OPEN_PR_CAP), true, 'OPEN_PR_CAP',
+      'Open task work: 8 of 8 (8 PRs #101, #102, #103, #104, #105, #106, #107, #108, 0 builds with no PR yet); new builds wait (at the cap, until it drops below 8)'],
+    ['a ready PR waits', fx => { fx.openPrs(1); fx.ready(300); }, true, 'LAND_FIRST',
+      'Open task work: 2 of 8 (2 PRs #101, #300, 0 builds with no PR yet); new builds wait (1 ready PR #300 waits to land first)'],
+    ['builds with no PR', fx => { fx.openPrs(1); for (const issue of BUILDS) fx.setGate(issue, { role: 'G1', state: 'ACTIVE', assignment: { id: `g1-${issue}`, role: 'G1' } }); }, false, null,
+      'Open task work: 4 of 8 (1 PR #101, 3 builds with no PR yet on #430, #431, #432); new builds may start'],
+  ];
+  for (const [what, setup, wait, code, line] of shapes) {
+    const fx = fixture();
+    setup(fx);
+    const load = fx.load();
+    assert.equal(load.ok, true, what);
+    assert.equal(load.governance, 'on', what);
+    assert.equal(load.line, line, what);
+    assert.equal(load.wait, wait, what);
+    assert.equal(load.cap, OPEN_PR_CAP, what);
+    const run = fx.assign('G1', 'g1-a1');
+    if (code) fx.refuses(run, code, what);
+    else assert.equal(run.error, null, `${what}: ${run.error?.message}`);
+  }
+});
+
+test('S2: load names each ready PR with its find step', () => {
+  const fx = fixture();
+  fx.ready(300);
+  fx.ready(301);
+  const load = fx.load();
+  assert.deepEqual(load.ready, [{ number: 300, head: sha(300) }, { number: 301, head: sha(301) }]);
+  assert.deepEqual(load.steps, ['#300 at 0300030 is ready to land: node repo/scripts/toolkit-merge-train.cjs find --pr 300',
+    '#301 at 0301030 is ready to land: node repo/scripts/toolkit-merge-train.cjs find --pr 301']);
+  assert.match(load.line, /new builds wait \(2 ready PRs #300, #301 wait to land first\)$/);
+});
+
+test('S2: a load read that fails names why and exits 2, never a guessed load; load takes only --json', () => {
+  const fx = fixture();
+  fx.openPrs(2);
+  fx.failOpenList = true;
+  assert.throws(() => fx.load(), error => error instanceof train.TrainError && error.code === 2
+    && /^the open PRs and task states could not be read \([A-Z_]+\), so the open-PR cap's load is unknown; run it again$/.test(error.message));
+  for (const extra of [['--pr', '3'], ['--live', 'x.json'], ['--manifest', 'm.json'], ['--next-train']]) {
+    assert.throws(() => train.run(['load', ...extra], process.cwd(), { programmeDeps: fx.deps() }), /load takes only --json|unknown or incomplete argument/, extra.join(' '));
+  }
+});
+
+test('S2: where Toolkit\'s GitHub governance is off there is no cap, and load says so without reading GitHub', t => {
+  const f = trainFixture(t);
+  f.governed(null, { governance: 'disabled' });
+  const result = f.cli('load');
+  assert.equal(result.status, 0, result.stderr);
+  const load = JSON.parse(result.stdout);
+  assert.deepEqual(load, { ok: true, command: 'load', governance: 'off', wait: false, line: "Open task work: no open-PR cap here, since Toolkit's GitHub governance is off; new builds may start" });
+});
+
+test('S2: find prints the same load line under its result; a load it cannot read is named and find goes on', t => {
+  const f = trainFixture(t);
+  const live = path.join(f.root, 'none-open.json');
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', pulls: [] }));
+  const fx = fixture();
+  fx.openPrs(OPEN_PR_CAP);
+  const found = train.run(['find', '--out', path.join(f.root, 'found.json'), '--live', live], f.repo, { ...f.opts, programmeDeps: fx.deps() });
+  assert.equal(found.ok, true);
+  assert.equal(found.load, fx.load().line);
+  assert.match(found.load, /^Open task work: 8 of 8 .*new builds wait \(at the cap, until it drops below 8\)$/);
+  fx.failOpenList = true;
+  const unread = train.run(['find', '--out', path.join(f.root, 'found.json'), '--live', live], f.repo, { ...f.opts, programmeDeps: fx.deps() });
+  assert.equal(unread.ok, true);
+  assert.match(unread.load, /^not read: the open PRs and task states could not be read \([A-Z_]+\)/);
+  // With --live and no programme read brought along, find reads no load at all.
+  assert.equal('load' in train.run(['find', '--out', path.join(f.root, 'found.json'), '--live', live], f.repo, f.opts), false);
+});
+
+// PR 1905 G2 L4 (round 2, then=row): a follow-up G1 on a task the catalogue calls COMPLETED reopens its
+// lifecycle and is a running build, so it counts whatever the class. Red on the parent: BuildCapReader
+// read the class first (isFinished), so the COMPLETED build dropped out and a new build on #425 was
+// assigned at a load of 8. A G1 gate left live on a task whose lifecycle is DONE still counts as nothing.
+// A follow-up G1 on #430 (class `cls`, lifecycle DONE before the assign, ACTIVE after), then seven open PRs.
+function followUpBuild(cls) {
+  const fx = fixture();
+  fx.store.mutate('parent', 421, { writer: controller, change: doc => ({ ...doc, outcomes: doc.outcomes.map(outcome => (outcome.issue === 430 ? { ...outcome, class: cls } : outcome)) }) });
+  fx.setGate(430, {}, { lifecycle: 'DONE' });
+  fx.openPrs(OPEN_PR_CAP - 2);
+  const follow = fx.assign('G1', 'g1-430-follow', { issue: 430 });
+  assert.equal(follow.error, null, `${cls}: ${follow.error?.message}`);
+  assert.equal(fx.child(430).lifecycle, 'ACTIVE');
+  fx.openPrs(1, 200);
+  return fx;
+}
+const taskDoneAgain = fx => fx.store.mutate('child', 430, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'DONE' }) });
+
+for (const cls of ['COMMITTED', 'COMPLETED']) {
+  test(`PR 1905 G2 L4: a running G1 on a task of class ${cls} counts toward the cap at assign`, () => {
+    const fx = followUpBuild(cls);
+    fx.refuses(fx.assign('G1', 'g1-425', { issue: OTHER }), 'OPEN_PR_CAP', `${cls}: seven PRs and the #430 build`);
+    // Once its task is DONE again, its left-over live gate counts as nothing: seven, so a build starts.
+    taskDoneAgain(fx);
+    const run = fx.assign('G1', 'g1-425', { issue: OTHER });
+    assert.equal(run.error, null, `${cls}: ${run.error?.message}`);
+  });
+
+  test(`PR 1905 G2 L4: the load line counts a running G1 on a task of class ${cls}, and names it once its task is DONE`, () => {
+    const fx = followUpBuild(cls);
+    assert.match(fx.load().line, /^Open task work: 8 of 8 \(7 PRs [^;]*, 1 build with no PR yet on #430\); new builds wait \(at the cap, until it drops below 8\)$/, cls);
+    taskDoneAgain(fx);
+    assert.match(fx.load().line, /^Open task work: 7 of 8 \(7 PRs [^;]*, 0 builds with no PR yet; not counted: G1 gates left live on finished tasks #430\); new builds may start$/, cls);
+  });
+}
+
+// G2 round 1 L1 (PR 1933): where Toolkit's GitHub governance is ENABLED but programme commands cannot run
+// yet (the merged binding read is over 24 hours old), assign refuses new builds, so load must not say
+// governance is off and that new builds may start: the load is unknown, and it names the governance
+// status step. Only DISABLED or UNDECIDED governance means no cap. Red on 0ba541a: load said
+// "governance is off; new builds may start" and exited 0. (From the reviewer's proof test.)
+test('S2 fix 1 L1: an ENABLED repository whose merged binding read is stale is no "governance off": load is unknown and exits 2', t => {
+  const governance = require('../scripts/toolkit-governance-state.cjs');
+  const bindingCache = require('../scripts/toolkit-governance-binding.cjs');
+  const f = trainFixture(t);
+  const identity = governance.readIdentity(f.repo);
+  const file = bindingCache.cacheFileFor(governance.userStateDirectory(f.opts.registryOptions), identity.repository_id);
+  const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
+  entry.fetched_at = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
+  fs.writeFileSync(file, JSON.stringify(entry));
+  assert.equal(governance.governanceState(f.repo, f.opts.registryOptions).state, 'ENABLED', 'the repository is governed');
+  const result = f.cli('load');
+  assert.equal(result.status, 2, result.stdout);
+  const load = JSON.parse(result.stdout);
+  assert.equal(load.ok, false);
+  assert.equal('governance' in load, false);
+  assert.match(load.error, /^governance is ENABLED here but programme commands cannot run yet \(the merged binding read is stale or incomplete\), so the open-PR cap's load is unknown and assign refuses new builds: read it again online with .*status.*, then retry$/);
 });

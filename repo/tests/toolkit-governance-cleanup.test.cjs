@@ -488,3 +488,19 @@ test('loading the governance command reads no Toolkit version file', () => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, '0');
 });
+
+// A copy of Toolkit's retired n8n helpers is the repository's own now (its CI may run it): the scan names
+// it apart from the leftovers, and the cleanup removes the real leftovers and leaves every helper file
+// byte for byte.
+test('the cleanup never deletes a retired n8n helper copy the scan names', t => {
+  const manifest = `${JSON.stringify({ schemaVersion: 1, kind: 'ai-agent-toolkit n8n import-export helpers', setId: '35defa821c2b', files: {} })}\n`;
+  const helpers = { 'n8n-workflows/scripts/n8n-helper-set.json': manifest, 'n8n-workflows/scripts/validate-n8n-workflows.cjs': '// validator\r\n', 'scripts/n8n-helper-set.json': manifest };
+  const r = repo(t, { 'docs/agent-playbooks/INDEX.md': PLAYBOOKS['INDEX.md'], '.github/toolkit-programme.json': BINDING, ...helpers });
+  const { LeftoverScan } = require('../scripts/toolkit-leftover-files.cjs');
+  assert.deepEqual(new LeftoverScan({ discover: () => [], governance: r.governance }).inspect(r.root).retired.map(item => item.folder), ['n8n-workflows/scripts', 'scripts']);
+  const done = cleanup.run({ root: r.root, write: true, governance: r.governance });
+  assert.equal(done.ok, true, done.lines.join('\n'));
+  assert.deepEqual(done.changes.map(change => change.file), ['docs/agent-playbooks/INDEX.md', '.github/toolkit-programme.json']);
+  assert.equal(read(r.root, 'docs/agent-playbooks/INDEX.md'), null);
+  for (const [file, text] of Object.entries(helpers)) assert.equal(read(r.root, file), text, file);
+});

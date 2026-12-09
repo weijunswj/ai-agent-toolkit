@@ -1807,6 +1807,31 @@ test('a broken merge hold refuses state-changing tools that mention merge or pus
   }
 });
 
+test('a merge hold that fails reads spelled merge and push words on its failure screens too (#1005 PR 1900 G2 L2)', (t) => {
+  const ctx = context(t);
+  // The merge check loaded but failed: its own screen (mayMerge) decides.
+  const afterLoad = { environment: {}, ...ctx.options, mergeHold: { decide() { throw new Error('boom'); }, mayMerge: hold.mayMerge } };
+  for (const command of ['g"it" push origin main', 'gi\\t push origin main', "$'git' push origin main", 'git pu"sh" origin main', 'g"h" pr merge 7 --merge', 'gh pr me\\rge 7 --merge',
+    'node repo/scripts/toolkit-merge-h"old".cjs', 'c"laude" -p hi']) {
+    assert.equal(hold.mayMerge(bash(ctx.root, command)), true, command);
+    assert.match(claudeHook.respond('PreToolUse', bash(ctx.root, command), afterLoad).hookSpecificOutput?.permissionDecisionReason || '', /merge check failed/, command);
+  }
+  // The merge hold cannot load at all: the hook's own screen decides. Its text includes the folder,
+  // so these run in one whose path names neither word (this test's own folder names the merge hold).
+  const away = os.tmpdir();
+  assert.doesNotMatch(JSON.stringify(away), /merge|push/i);
+  const unloaded = { environment: {}, ...ctx.options, mergeHold: { decide() { throw new Error('boom'); }, mayMerge() { throw new Error('boom'); } } };
+  for (const command of ['git pu"sh" origin main', "git pu''sh origin main", 'gh pr mer\\ge 7 --merge']) {
+    assert.match(claudeHook.respond('PreToolUse', bash(away, command), unloaded).hookSpecificOutput?.permissionDecisionReason || '', /merge check failed/, command);
+  }
+  // Both hooks keep their own copy of the shell reader's marks, since that module may be what failed.
+  const marksLine = file => fs.readFileSync(path.join(__dirname, '..', 'scripts', file), 'utf8').match(/^const SPELLING_MARKS = .*$/m)?.[0];
+  for (const hook of ['toolkit-governance-hook.cjs', 'toolkit-codex-helper-hook.cjs']) assert.equal(marksLine(hook), marksLine('toolkit-shell-call.cjs'), hook);
+  // Controls: a plain read is no merge on either screen.
+  assert.equal(hold.mayMerge(bash(ctx.root, 'git status')), false);
+  assert.notEqual(claudeHook.respond('PreToolUse', bash(away, 'git status'), unloaded).hookSpecificOutput?.permissionDecision, 'deny');
+});
+
 test('the Claude Code hook records the typed approval and enforces it; cloud sessions are held too', (t) => {
   const ctx = context(t);
   const merge = { ...connector('merge_pull_request', { pullNumber: 618, expectedHeadSha: SHA }), cwd: ctx.repo };
