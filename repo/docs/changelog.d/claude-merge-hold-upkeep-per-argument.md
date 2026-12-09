@@ -1,0 +1,3 @@
+### Fixed
+
+- **Merge hold:** in a command that starts a Claude or Codex session, branch upkeep wording is now also judged in each argument on its own, as the shell parts them. A flag value ending in `git` before a prompt starting `merge` no longer completes `git merge` across the two arguments and hides the merge, so `codex exec -C git merge" 618"`, `claude --append-system-prompt git merge\ 618` and the PowerShell backtick form are refused instead of handing the new session `merge 618`. Upkeep wording whole inside one prompt argument still starts; upkeep split over unquoted arguments, such as `claude -p git merge origin/main`, is now refused too.

@@ -1130,6 +1130,32 @@ test('a launch whose merge word the shell joins, or whose only merge word is a m
   for (const [tool, command] of plain) assert.equal(shell(tool, command), null, `${tool}: ${command}`);
 });
 
+// PR 1915 G2 L2: the launch rule set upkeep aside on the whole command line, so a flag value ending
+// in "git" completed "git merge" with the prompt argument after it, while the new session reads only
+// its own argument ("merge 618"). Red before: every launch below started.
+test('upkeep wording is judged per launch argument, not completed across arguments', t => {
+  const ctx = context(t);
+  const shell = (tool, command) => decide(ctx, { cwd: ctx.repo, tool_name: tool, tool_input: { command } });
+  const split = [
+    ['Bash', 'codex exec -C git merge" 618"'], ['Bash', 'claude --append-system-prompt git merge\\ 618'],
+    ['PowerShell', 'codex exec -C git merge` 618'], ['Bash', "claude -p --model git merge' 618'"],
+    ['Bash', 'codex exec -C src/git merge" 618"'], ['Bash', 'codex exec -C git\tmerge" 618"'],
+    ['PowerShell', 'claude --append-system-prompt git merge` 618'],
+    // A real merge prompt next to a flag value ending in "git" is still refused.
+    ['Bash', 'codex exec -C git "merge 618"'], ['PowerShell', "claude -p --model git 'merge PR 618'"],
+    // The cost: upkeep split across unquoted arguments is refused too, though the shell may hand it on whole.
+    ['Bash', 'claude -p git merge origin/main'],
+  ];
+  const started = split.filter(([tool, command]) => !/must not approve a merge/.test(shell(tool, command)?.deny || ''));
+  assert.deepEqual(started, []);
+  // Controls: upkeep wording whole inside one argument still starts, beside the same flags.
+  const plain = [
+    ['Bash', 'codex exec -C git "git merge origin/main into the branch"'], ['Bash', 'claude --append-system-prompt git "fix the merge conflicts"'],
+    ['PowerShell', "codex exec -C git 'git merge origin/main and run the tests'"], ['Bash', 'codex exec -C src/git "run the tests"'],
+  ];
+  for (const [tool, command] of plain) assert.equal(shell(tool, command), null, `${tool}: ${command}`);
+});
+
 // The closure table for the launch rule: a launch the hold lets through must never carry text
 // the approval reader counts. Both read merge wording through one definition (mergeWording); the
 // launch rule reads more on top of it (launchMergeWording), so it refuses every text with it.

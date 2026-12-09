@@ -1858,7 +1858,11 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   for (const words of parts) {
     let index = 0;
     while (index < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]) || /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start)$/i.test(words[index]) || (words[index].startsWith('-') && index > 0))) index += 1;
-    if (words.slice(0, index + 1).some(word => HOST_WORD.test(path.basename(word))) && launchMergeWording(text)) {
+    // Upkeep wording is judged per argument too: the new session reads one argument, so upkeep the
+    // whole line completes across arguments (`-C git merge" 618"`, the session reads "merge 618") is
+    // not upkeep there. Only the shared reader's words are read this way, as the shell parts them.
+    if (words.slice(0, index + 1).some(word => HOST_WORD.test(path.basename(word)))
+      && (launchMergeWording(text) || (sharedParts.includes(words) && words.some(word => launchMergeWording(word))))) {
       return refuse('a session an agent starts must not approve a merge, so starting another coding-agent session with a command that mentions merging is refused. Ask the user.');
     }
   }
