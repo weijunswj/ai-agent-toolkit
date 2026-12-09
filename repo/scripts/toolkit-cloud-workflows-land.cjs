@@ -18,13 +18,15 @@
 //             TOOLKIT_REF (or its organization's, shared with it) pins it to one Toolkit commit, or the copy proof fails (a byte differs, a
 //             path a refresh does not write, a Toolkit commit not on main, the owner's settings);
 //   wait      a required check is still running: land at a later turn, nothing to ask;
-//   attention a required check failed or has no GitHub Actions run: the controller finds out why (a copy
+//   attention a required check failed or has no GitHub Actions run from its own workflow file: the
+//             controller finds out why (a copy
 //             that breaks CI needs a person) and tells the owner only if it cannot route it;
 //   land      every condition holds: run `gh pr merge N --merge --match-head-commit <full head>` from
 //             the repository's folder, then post its owner line (the notice).
-// The checks are judged by the reader every merge path shares (required-checks.cjs): only GitHub Actions
-// can pass a check, every workflow and event that runs it must pass on its newest run, and skipped or
-// neutral never passes. A check list cut short or a run it cannot place holds.
+// The checks are judged by the reader every merge path shares (required-checks.cjs): only a GitHub
+// Actions run from the check's own workflow file on the default branch can pass it, every workflow and
+// event that runs it must pass on its newest run, and skipped or neutral never passes. A check list cut
+// short, a run it cannot place or default-branch workflows git cannot read here holds.
 // The owner's `hold N` and "no other merge running" stay the controller's to check (gate rules, Task
 // auto-merge); a G2 verdict is not needed, since the copy proof stands in for it (a scripted carry).
 //
@@ -118,15 +120,18 @@ class RefreshLanding {
     try {
       // Every page of check runs and workflow runs (a busy head holds more than one page of 100), up to ten.
       const checks = requiredChecks.readRest(this.#github, repository, head);
-      read = requiredChecks.evaluate({ head, rollupOid: head, required, contexts: checks.contexts, complete: checks.complete });
+      // Each required check passes only from its own workflow file on the default branch (required-checks.cjs).
+      const producers = require('./toolkit-governance-protection.cjs').mergedProducers(this.#root, required, this.#registryOptions);
+      read = requiredChecks.evaluate({ head, rollupOid: head, required, contexts: checks.contexts, complete: checks.complete, producers });
     } catch (error) {
       // A refused workflow-runs read is the gh sign-in's missing permission: say so, since every later turn holds alike.
       const why = error.code === requiredChecks.RUNS_REFUSED_CODE ? ` ${requiredChecks.RUNS_REFUSED}` : '';
       return said('hold', `The pull request's checks could not be read;${why} try again at a later turn.`, later, { files: proof.files });
     }
+    if (read.reason === 'PRODUCERS_UNREADABLE') return said('hold', `The default branch's workflow files could not be read here (git at the commit the merged binding was read from), so no check at ${head.slice(0, 7)} reads green; run toolkit-governance.cjs status online, then try again.`, later, { files: proof.files });
     if (read.reason) return said('hold', `The pull request's checks at ${head.slice(0, 7)} could not be read in full; try again at a later turn.`, later, { files: proof.files });
     const failed = [...read.failing, ...read.missing].sort();
-    if (failed.length) return said('attention', `Refresh pull request #${pr.number}: ${failed.map(name => `${name} ${read.missing.includes(name) ? 'has no GitHub Actions run' : 'failed'}`).join(', ')} at ${head.slice(0, 7)}. Controller: find out why (gh pr checks ${pr.number}); a Toolkit copy that breaks this repository's CI needs a person, so tell the owner only if you cannot route it.`, `${failed.join(', ')} ${failed.length === 1 ? 'is' : 'are'} not green, so the controller is finding out why`, { files: proof.files });
+    if (failed.length) return said('attention', `Refresh pull request #${pr.number}: ${failed.map(name => `${name} ${read.missing.includes(name) ? 'has no GitHub Actions run from its own workflow file' : 'failed'}`).join(', ')} at ${head.slice(0, 7)}. Controller: find out why (gh pr checks ${pr.number}); a Toolkit copy that breaks this repository's CI needs a person, so tell the owner only if you cannot route it.`, `${failed.join(', ')} ${failed.length === 1 ? 'is' : 'are'} not green, so the controller is finding out why`, { files: proof.files });
     const running = read.pending;
     if (running.length) return said('wait', `Refresh pull request #${pr.number} is proved; ${running.join(', ')} ${running.length === 1 ? 'is' : 'are'} still running at ${head.slice(0, 7)}. Land it at a later turn once green; nothing to ask.`, `it lands on its own once ${running.join(', ')} ${running.length === 1 ? 'is' : 'are'} green, with a notice after`, { files: proof.files });
     if (read.state !== 'GREEN') return said('hold', `Refresh pull request #${pr.number}: ${read.unknown.join(', ')} could not be placed at ${head.slice(0, 7)} (a run whose app, workflow or event is unreadable); try again at a later turn.`, later, { files: proof.files });

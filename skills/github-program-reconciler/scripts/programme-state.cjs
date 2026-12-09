@@ -2899,8 +2899,18 @@ function stopIfRunsRefused(response) {
 // (`configured`). Only GitHub Actions can make a check pass; another app, a status, a second workflow
 // or event can only fail it, hold it or make it unknown; skipped, neutral, missing, paginated or off-head is never
 // GREEN (required-checks.cjs says how each check reads).
-function evaluateChecks({ head, rollupOid, contexts = [], complete = true, configured = [] }) {
-  return requiredChecks().evaluate({ head, rollupOid, contexts, complete, required: configured });
+// `workflows` is the default branch's workflows folder as the same read gave it (workflowsFromTree): it
+// names the one workflow file each required check may pass from. Without it nothing reads GREEN.
+function evaluateChecks({ head, rollupOid, contexts = [], complete = true, configured = [], workflows = null }) {
+  const names = [...new Set([...(configured || []), ...contexts.map(context => context.name)])].filter(isText);
+  const producers = Array.isArray(workflows) ? governanceProtection().requiredCheckProducers(names, workflows) : null;
+  return requiredChecks().evaluate({ head, rollupOid, contexts, complete, required: configured, producers });
+}
+
+// The governance protection module, loaded on first use: it reads workflow files and places each
+// required check's one producing job (P3), the rule evaluateChecks passes checks by.
+function governanceProtection() {
+  return require('../../../repo/scripts/toolkit-governance-protection.cjs');
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -6376,10 +6386,11 @@ const rollupContext = node => requiredChecks().fromRollup(node);
 
 
 
-// Built on use, so the check reader loads only when a pull request is read.
-const prQuery = () => `query($owner: String!, $name: String!, $number: Int!) {
+// Built on use, so the check reader loads only when a pull request is read. `workflows` is the reader's
+// default-branch workflows field while it has not read them (ProgrammeGraphReader).
+const prQuery = (workflows = '') => `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
-    defaultBranchRef { name }
+    defaultBranchRef { name } ${workflows}
     pullRequest(number: $number) {
       number title body state isDraft merged mergedAt mergeCommit { oid } headRefOid baseRefName mergeable
       commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) {
@@ -6413,7 +6424,7 @@ class ProgrammeGraphReader {
       const batch = unique.slice(start, start + 20);
       if (!batch.every(number => Number.isSafeInteger(number) && number > 0)) throw new ProgrammeError('USAGE', 'Pull request numbers must be positive integers.');
       const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number title body state isDraft merged mergedAt mergeCommit { oid } headRefOid baseRefName mergeable commits(last:1) { nodes { commit { oid statusCheckRollup { contexts(first:100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { ${requiredChecks().ROLLUP_CHECK_RUN} isRequired(pullRequestNumber:${number}) } ... on StatusContext { context state isRequired(pullRequestNumber:${number}) } } } } } } } }`).join('\n');
-      const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name} ${selection}}}`, variables: { owner, name } });
+      const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name} ${this.#workflowsField()} ${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
       const repo = response.json?.data?.repository;
       stopIfRunsRefused(response);
@@ -6422,6 +6433,7 @@ class ProgrammeGraphReader {
         continue;
       }
       if (!rest && !batch.every(number => repo[`p${number}`]?.number === number)) continue;
+      const workflows = this.#keepWorkflows(repo);
       for (const number of batch) {
         const pr = repo[`p${number}`];
         if (!pr || pr.number !== number) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'A batched pull request was not returned.');
@@ -6431,7 +6443,7 @@ class ProgrammeGraphReader {
           train: trainRows(pr.body), merged_at: pr.mergedAt || null, merge_sha: pr.mergeCommit?.oid || null, head: pr.headRefOid, base: pr.baseRefName,
           default_branch: repo.defaultBranchRef?.name || null, mergeable: pr.mergeable, rollupOid: commit?.oid || null,
           complete: !rollup?.contexts?.pageInfo?.hasNextPage,
-          contexts: (rollup?.contexts?.nodes || []).map(rollupContext) });
+          contexts: (rollup?.contexts?.nodes || []).map(rollupContext), workflows });
       }
     }
     return result;
@@ -6456,7 +6468,7 @@ class ProgrammeGraphReader {
     if (!batches.length) batches.push([]);
     for (const batch of batches) {
       const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number isDraft headRefOid headRefName baseRefName body files(first:100) { pageInfo { hasNextPage } nodes { path } } comments(last:100) { nodes { body authorAssociation createdAt updatedAt } } commits(last:1) { nodes { commit { oid ${rollup(`isRequired(pullRequestNumber:${number})`)} } } } }`).join('\n');
-      const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup('')}}}} toolkitMarker: object(expression:"HEAD:repo/contracts/agent-rules/global-rules.md") { oid } riskTiers: object(expression:"HEAD:.github/toolkit-risk-tiers.json") { ... on Blob { text } } ${selection}}}`, variables: { owner, name } });
+      const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup('')}}}} toolkitMarker: object(expression:"HEAD:repo/contracts/agent-rules/global-rules.md") { oid } riskTiers: object(expression:"HEAD:.github/toolkit-risk-tiers.json") { ... on Blob { text } } ${this.#workflowsField()} ${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
       const repo = response.json?.data?.repository;
       stopIfRunsRefused(response);
@@ -6468,13 +6480,16 @@ class ProgrammeGraphReader {
       // The repository's risk-tier list (toolkit-risk-tier.cjs), or null for none (the default list).
       out.risk_tiers = typeof repo.riskTiers?.text === 'string' ? repo.riskTiers.text : null;
       out.main = { branch: repo.defaultBranchRef.name, head: target.oid, committed_at: target.committedDate, complete: !target.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: (target.statusCheckRollup?.contexts?.nodes || []).map(rollupContext) };
+      // The default branch's workflows (evaluateChecks): each pull request's checks pass only from the
+      // workflow file the default branch places for them.
+      const workflows = this.#keepWorkflows(repo);
       for (const number of batch) {
         const pr = repo[`p${number}`];
         if (!pr || pr.number !== number || !isSha(pr.headRefOid)) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'A batched pull request was not returned.');
         const commit = pr.commits?.nodes?.[0]?.commit;
         out.pulls.set(number, { head: pr.headRefOid, branch: typeof pr.headRefName === 'string' ? pr.headRefName : null, base: pr.baseRefName, draft: pr.isDraft === true, rollupOid: commit?.oid || null,
           body: typeof pr.body === 'string' ? pr.body : '', files: (pr.files?.nodes || []).map(node => node?.path).filter(isText),
-          complete: !commit?.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: (commit?.statusCheckRollup?.contexts?.nodes || []).map(rollupContext),
+          complete: !commit?.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: (commit?.statusCheckRollup?.contexts?.nodes || []).map(rollupContext), workflows,
           comments: (pr.comments?.nodes || []).map(node => ({ body: node.body, author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })) });
       }
     }
@@ -6546,7 +6561,8 @@ class ProgrammeGraphReader {
       head: pr.head.sha, base: pr.base?.ref, default_branch: pr.base?.repo?.default_branch || null, mergeable: pr.mergeable,
       train: trainRows(pr.body), merged_at: pr.merged_at || null, merge_sha: pr.merge_commit_sha || null, rollupOid: pr.head.sha,
       complete: all(checks, 'check_runs') && all(runs, 'workflow_runs') && all(status, 'statuses'),
-      contexts: requiredChecks().fromRest({ checkRuns: checks.check_runs || [], workflowRuns: runs.workflow_runs || [], statuses: status.statuses || [] }) };
+      contexts: requiredChecks().fromRest({ checkRuns: checks.check_runs || [], workflowRuns: runs.workflow_runs || [], statuses: status.statuses || [] }),
+      workflows: this.defaultWorkflows() };
   }
 
   // The login archive comments are written under. The cloud sweep is given its App's login and
@@ -6742,7 +6758,7 @@ class ProgrammeGraphReader {
 
   pullRequest(number) {
     const [owner, name] = this.repository.split('/');
-    const repo = this.transport.graphql(prQuery(), { owner, name, number })?.repository;
+    const repo = this.transport.graphql(prQuery(this.#workflowsField()), { owner, name, number })?.repository;
     const pr = repo?.pullRequest;
     if (!pr) return null;
     const commit = pr.commits?.nodes?.[0]?.commit;
@@ -6755,7 +6771,30 @@ class ProgrammeGraphReader {
       rollupOid: commit?.oid || null,
       complete: !rollup?.contexts?.pageInfo?.hasNextPage,
       contexts: (rollup?.contexts?.nodes || []).map(rollupContext),
+      workflows: this.#keepWorkflows(repo),
     };
+  }
+
+  // The default branch's workflows folder (protection workflowsFromTree), which names the one workflow
+  // file each required check may pass from (evaluateChecks). Read once a reader, folded into the first
+  // pull request read that asks (no request of its own), and asked again while it reads as unreadable.
+  // Only the REST fallback, whose own read has no such field, asks for it alone (defaultWorkflows).
+  #workflows = null;
+  #workflowsField() {
+    return this.#workflows ? '' : `defaultWorkflows: object(expression: "HEAD:.github/workflows") { ${governanceProtection().WORKFLOW_TREE_FIELDS} }`;
+  }
+  #keepWorkflows(repo) {
+    if (!this.#workflows) this.#workflows = governanceProtection().workflowsFromTree(repo?.defaultWorkflows);
+    return this.#workflows;
+  }
+  defaultWorkflows() {
+    if (this.#workflows) return this.#workflows;
+    const [owner, name] = this.repository.split('/');
+    let response;
+    try { response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){${this.#workflowsField()}}}`, variables: { owner, name } }); } catch { return null; }
+    if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
+    if (response.status !== 200 || response.json?.errors?.length) return null;
+    return this.#keepWorkflows(response.json?.data?.repository);
   }
 
   // The pull request numbers GitHub links to a commit (one page): the merged PR that brought it to the
@@ -7430,7 +7469,7 @@ function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
   if (unowned.length) {
     attempt(() => {
       for (const [number, pr] of reader.pullRequests(unowned)) {
-        const { state, at_head } = evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, configured: binding.required_checks });
+        const { state, at_head } = evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: binding.required_checks });
         facts.checks.set(number, { state, head: at_head, failing: state === 'RED' ? failingJobs(pr.contexts, binding.required_checks || []) : [] });
       }
     }, code => { facts.checks_unread = code; });
@@ -7516,7 +7555,7 @@ function boardingOf(read, open, required, now, options = {}) {
     if (reviewOf(number)?.state !== 'ready') continue;
     // An owner-test pull request lands only with its own Agent UAT: PASSED line, as `find` reads it.
     if (agentUatMissing(pr.body || '')) continue;
-    if (evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, configured: required }).state !== 'GREEN') continue;
+    if (evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: required }).state !== 'GREEN') continue;
     ready.push({ number, head: pr.head, tier: verdict.tier });
   }
   ready.sort((a, b) => a.number - b.number);
@@ -7726,7 +7765,7 @@ function ownerMergeWaits(read, trainPrs, ready, required, { autoMerge = null } =
   };
   const trains = trainPrs.filter(train => {
     const pr = read.pulls.get(train.number);
-    return pr && !pr.draft && evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, configured: required }).state === 'GREEN';
+    return pr && !pr.draft && evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: required }).state === 'GREEN';
   }).map(train => waits(train.number, train.head, (/^Tier: (LIGHT|NORMAL|RISKY)[ \t]*$/m.exec(String(train.body || '')) || [])[1] || 'NORMAL', train.train.map(row => row.pr)));
   return [...ready.map(entry => waits(entry.number, entry.head, entry.tier)), ...trains].filter(Boolean).sort((a, b) => a.number - b.number);
 }
@@ -8266,7 +8305,7 @@ class Reconciler {
       const doc = stored(number);
       const pr = prCache.get(doc?.pr?.number);
       if (!pr) return false;
-      const checks = evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, configured: this.binding.required_checks });
+      const checks = evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: this.binding.required_checks });
       return pr.state !== doc.pr.state || pr.head !== doc.pr.head || checks.state !== doc.pr.checks?.state;
     };
     const detachedFinished = number => TERMINAL_LIFECYCLES.includes(stored(number)?.lifecycle)
@@ -9613,7 +9652,7 @@ class Reconciler {
     if (!child.completed_at && closedAt && (TERMINAL_LIFECYCLES.includes(child.lifecycle) || ['COMPLETED', 'RETIRED'].includes(outcome.class))) child.completed_at = closedAt;
     const pr = observed.prs.get(outcome.issue);
     if (pr) {
-      checks = evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, configured: this.binding.required_checks });
+      checks = evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: this.binding.required_checks });
       child.pr = { number: pr.number, state: pr.state, head: pr.head,
         checks: { state: checks.state, required_total: checks.required_total, required_passed: checks.required_passed, at_head: checks.at_head } };
       // The open PR this pass recorded on an unrecorded task also gives its branch and head; apply
