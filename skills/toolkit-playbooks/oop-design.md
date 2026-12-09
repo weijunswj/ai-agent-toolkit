@@ -36,7 +36,8 @@ OOP by default.
 
 In Toolkit, a CI check (`repo/scripts/check-harness-fence.cjs`, with its list in `repo/contracts/harness-fence.json`) keeps harness code out of generic files.
 
-- **What fails:** a generic file that names a harness in code: in a name, string, template or regular expression, or on a code line of a PowerShell, shell or Python script. The output names the file, line and term. Comments and model ids do not count.
+- **What fails:** a generic file that names a harness in code: in a name, string, template or regular expression, or on a code line of a PowerShell, shell or Python script. The output names the file, line and term. Comments and model ids do not count; a line inside a multi-line string (a here-string, heredoc or triple-quoted string) is text, so a `#` there is not a comment.
+- **Moves:** a generic file that held harness code at the base fails when it moves to a test, third-party or other skipped path, or to a file the check does not read. Moved to an adapter path, it passes with a note, and the reviewer checks it holds only that harness's code.
 - **What is not generic:** a harness's adapter (a file whose path names that harness, or a hook entry the hook scope file lists under one harness only), tests and third-party code.
 - **The fix:** move the code into that harness's adapter, behind the host interface; when no adapter exists yet, add one.
 - **The allowlist:** files that held harness code when the fence landed, each with its exact count, its reason and the issue that clears it. A count only goes down: when a change moves harness code out, it lowers the count to the number the check gives, and removes the entry at zero. A split or rename moves an allowance with `from`, never grows it.
