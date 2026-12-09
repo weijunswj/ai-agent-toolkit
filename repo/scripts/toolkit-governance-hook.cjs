@@ -502,14 +502,16 @@ function sessionStartFailure(input, error) {
   return text ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } } : {};
 }
 
-// A plain git read in Claude Code's Bash or PowerShell tool (toolkit-plain-git-read.cjs) still runs
-// when the check failed, so the agent can look at what is wrong; when that reader cannot load either,
-// the hold stays. No working check refuses such a read, so this lets through nothing they would stop.
+// A plain git read of this repository in Claude Code's Bash or PowerShell tool
+// (toolkit-plain-git-read.cjs, which also refuses Toolkit's own folder and its user-state, as the
+// working checks do) still runs when the check failed, so the agent can look at what is wrong; with
+// no folder named, or when that reader cannot load either, the hold stays.
 const PLAIN_READ_TOOLS = new Set(['Bash', 'PowerShell']);
 function plainRead(input) {
   try {
     const args = input && PLAIN_READ_TOOLS.has(input.tool_name) ? input.tool_input : null;
-    return Boolean(args) && typeof args === 'object' && require('./toolkit-plain-git-read.cjs').plainGitRead(args.command);
+    if (!args || typeof args !== 'object' || typeof input.cwd !== 'string' || !input.cwd) return false;
+    return require('./toolkit-plain-git-read.cjs').plainGitRead(args.command, { folders: [input.cwd] });
   } catch { return false; }
 }
 

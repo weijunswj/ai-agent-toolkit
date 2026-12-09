@@ -40,16 +40,34 @@ function insideRepository(cwd) {
     }
   } catch { return true; }
 }
-// A plain git read (toolkit-plain-git-read.cjs) in one of Codex's shell tools, its command one string,
-// still runs when a check failed to load, so the agent can look at what is wrong; when that reader
-// cannot load either, the hold stays. No working check refuses such a read.
+// A plain git read of this repository (toolkit-plain-git-read.cjs, which also refuses Toolkit's own
+// folder and its user-state, as the working checks do) in one of Codex's shell tools still runs when a
+// check failed to load, so the agent can look at what is wrong. Its command is one string; a folder
+// it names (workdir, cwd) is the chat's folder or one inside it; a shell it names is bash, sh,
+// PowerShell or cmd.exe, the shells the reader's subset is written for. Anything else, or a reader
+// that cannot load either, keeps the hold.
 const PLAIN_READ_TOOLS = new Set(['Bash', 'exec_command', 'shell', 'local_shell']);
+const PLAIN_READ_SHELLS = /^(?:bash|sh|powershell|pwsh|cmd)(?:\.exe)?$/i;
 function plainRead(input) {
   try {
     const args = input && PLAIN_READ_TOOLS.has(input.tool_name) ? input.tool_input : null;
-    if (!args || typeof args !== 'object') return false;
-    const commands = ['command', 'cmd'].filter(field => args[field] !== undefined && args[field] !== null);
-    return commands.length === 1 && require('./toolkit-plain-git-read.cjs').plainGitRead(args[commands[0]]);
+    if (!args || typeof args !== 'object' || typeof input.cwd !== 'string' || !input.cwd) return false;
+    const present = field => args[field] !== undefined && args[field] !== null;
+    const commands = ['command', 'cmd'].filter(present);
+    if (commands.length !== 1) return false;
+    if (present('shell') && !(typeof args.shell === 'string' && PLAIN_READ_SHELLS.test(require('node:path').win32.basename(args.shell)))) return false;
+    const path = require('node:path');
+    const base = path.resolve(input.cwd);
+    const folders = [base];
+    for (const field of ['workdir', 'cwd']) {
+      if (!present(field)) continue;
+      if (typeof args[field] !== 'string') return false;
+      const folder = path.resolve(base, args[field]);
+      const inside = path.relative(base, folder);
+      if (inside.startsWith('..') || path.isAbsolute(inside)) return false;
+      folders.push(folder);
+    }
+    return require('./toolkit-plain-git-read.cjs').plainGitRead(args[commands[0]], { folders });
   } catch { return false; }
 }
 function promptEvent(input) {

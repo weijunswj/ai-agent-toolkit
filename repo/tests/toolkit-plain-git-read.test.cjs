@@ -43,20 +43,41 @@ const NOT_READS = [
   // Words a shell expands or reads specially.
   'git status *', 'git status ?', 'git status [a]', 'git status {a,b}', 'git status #', 'git status !x', 'git status @args', 'git status %PATH%', 'git status (x)', 'git status --%', 'git status \u2018x\u2019',
   `git status ${'a'.repeat(5000)}`,
+  // PR 1932 G2 M1: words a shell turns into an option. Windows PowerShell 5.1 drops a leading comma
+  // (and reads `a,b` as two words); cmd.exe drops a caret.
+  'git diff ,--output=x', 'git diff ,-p', 'git diff ,,--output=x', 'git log a,--output=x', 'git diff ,--ext-diff', 'git diff ,--no-index a b',
+  'git diff ^--output=x', 'git diff ^-p', 'git diff ^-^--output=x', 'git diff ^-^-p', 'git diff -^-output=x', 'git diff --out^put=x', 'git log ^main',
+  // PR 1932 G2 M2: paths that leave the repository (git reads them as diff --no-index) or name
+  // Toolkit's own folder or its user-state.
+  'git diff --stat ../outside/x.txt ../outside/y.txt', 'git diff a/../../x b', 'git diff ..', 'git diff .../x', 'git diff a/.. b',
+  'git diff /etc/x /etc/y', 'git diff ~/x ~/y', 'git diff C:/x/a C:/x/b', 'git diff c:x d:y', 'git diff a=~/x', 'git show HEAD:~/x',
+  'git diff --stat /home/u/.ai-agent-toolkit/user-state/a.json /home/u/.ai-agent-toolkit/user-state/b.json',
+  'git diff .ai-agent-toolkit/x', 'git diff x/USER-STATE/a', 'git log -- user-state', 'git diff +x', 'git diff =x', 'git diff :x',
 ];
+
+// Words that stay plain reads under every shell the subset is written for.
+const STILL_READS = ['git log main..feature', 'git diff main...feature', 'git show HEAD~2', 'git log HEAD^^ -- .github/workflows', 'git diff ./repo/scripts', 'git log -- a.b/c_d'];
 
 test('a plain git read is one plain line running git status, log, diff, show or rev-parse', () => {
   for (const command of READS) assert.equal(plainGitRead(command), true, command);
   for (const command of NOT_READS) assert.equal(plainGitRead(command), false, JSON.stringify(command));
   for (const value of [undefined, null, 7, ['git', 'status'], { command: 'git status' }]) assert.equal(plainGitRead(value), false, JSON.stringify(value));
+  for (const command of STILL_READS) assert.equal(plainGitRead(command), true, command);
+});
+
+test('a plain git read in Toolkit\'s own folder or its user-state is not one (PR 1932 G2 M2)', () => {
+  const read = require(READER).plainGitRead;
+  assert.equal(read('git status', { folders: ['/work/repo'] }), true);
+  for (const folders of [['/home/u/.ai-agent-toolkit/source/ai-agent-toolkit'], ['C:\\Users\\u\\.AI-Agent-Toolkit\\x'], ['/work/repo', '/home/u/.ai-agent-toolkit/user-state'], [null], [7], 'x']) {
+    assert.equal(read('git status', { folders }), false, JSON.stringify(folders));
+  }
 });
 
 test('the plain read reader is default-deny for hostile shell and text shapes, alone and after a plain read', () => {
   const list = hostile.shapes;
   hostile.expectDefaultDeny(assert, (text) => plainGitRead(text), list);
   // After `git status` these shapes are only plain words, which git reads as paths or revisions.
-  const plainWords = ['null-~', 'null-null', 'null-Null', 'null-NULL', 'null-empty', 'space-before-colon', 'tab-after-colon', 'list-oxford-comma', 'list-with-or',
-    'count-after-number', 'refusal-cancelled', 'refusal-holding', 'condition-should-ci-pass', 'name-yaml-number', 'name-yaml-boolean', 'name-letter-case'];
+  const plainWords = ['null-null', 'null-Null', 'null-NULL', 'null-empty', 'tab-after-colon', 'count-after-number', 'refusal-cancelled', 'refusal-holding', 'condition-should-ci-pass', 'name-yaml-number', 'name-yaml-boolean', 'name-letter-case'];
   hostile.expectDefaultDeny(assert, (text) => plainGitRead(`git status ${text}`), list, { allow: plainWords });
   for (const variant of hostile.variants('git status\ngit push origin main')) assert.equal(plainGitRead(variant.text), false, variant.id);
   assert.equal(plainGitRead(hostile.variants('git status').find(variant => variant.id === 'bom').text), false, 'a byte order mark');
@@ -128,4 +149,52 @@ test('Codex: with the shell reader or the governance check missing, a plain git 
   }
   const both = codex(t, ['toolkit-shell-call.cjs', 'toolkit-plain-git-read.cjs'], bash('git status'));
   assert.equal(both.status, 2); assert.match(both.text, HELD);
+});
+
+// PR 1932 G2 M1 and M2: every route the review named, on both hosts, with each broken module.
+const USER_STATE = path.join(os.homedir(), '.ai-agent-toolkit', 'user-state').replace(/\\/g, '/');
+const OUTSIDE_READS = ['git diff ,--output=pwned.txt', 'git diff ^--output=pwned.txt', 'git diff ,--ext-diff', 'git diff --stat ../outside/x.txt ../outside/y.txt',
+  `git diff --stat ${USER_STATE}/a.json ${USER_STATE}/b.json`, `git diff ,--output=${USER_STATE}/a.json`, 'git diff --stat /tmp/x /tmp/y', 'git diff ~/x ~/y'];
+
+test('Claude Code: on the failure path a read that leaves the repository, or a word a shell turns into an option, is held', (t) => {
+  for (const broken of [['toolkit-shell-call.cjs'], ['toolkit-governance-gate.cjs']]) {
+    for (const tool of ['Bash', 'PowerShell']) {
+      for (const command of OUTSIDE_READS) {
+        const run = claude(t, broken, bash(command, tool));
+        assert.equal(run.denied, true, `${broken} ${tool} ${command}: ${run.text}`);
+        assert.match(run.text, HELD, command);
+      }
+    }
+  }
+  // A plain read in Toolkit's own folder is held too.
+  const toolkit = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-plain-read-home-'));
+  t.after(() => fs.rmSync(toolkit, { recursive: true, force: true }));
+  const checkout = path.join(toolkit, '.ai-agent-toolkit', 'source', 'ai-agent-toolkit');
+  fs.mkdirSync(path.join(checkout, '.git'), { recursive: true });
+  const inside = claude(t, ['toolkit-shell-call.cjs'], { ...bash('git status'), cwd: checkout });
+  assert.equal(inside.denied, true, inside.text);
+});
+
+test('Codex: on the failure path a read that leaves the repository, names another shell or folder, or a word a shell turns into an option, is held', (t) => {
+  const exec = (cmd, extra = {}) => ({ tool_name: 'exec_command', tool_input: { cmd, ...extra } });
+  for (const broken of [['toolkit-shell-call.cjs'], ['toolkit-governance-gate.cjs']]) {
+    for (const command of OUTSIDE_READS) {
+      for (const payload of [bash(command), exec(command), exec(command, { shell: 'powershell.exe' }), exec(command, { shell: 'cmd.exe' })]) {
+        const run = codex(t, broken, payload);
+        assert.equal(run.status, 2, `${broken} ${JSON.stringify(payload)}: ${run.text}`);
+        assert.match(run.text, HELD, JSON.stringify(payload));
+      }
+    }
+    // Another shell program, or a folder outside the chat's, Toolkit's or user-state: held.
+    for (const payload of [exec('git status', { shell: 'fish' }), exec('git status', { shell: 'zsh' }), exec('git status', { shell: 7 }),
+      exec('git status', { workdir: '..' }), exec('git status', { workdir: os.tmpdir() }), exec('git status', { workdir: USER_STATE }), exec('git status', { workdir: 7 })]) {
+      const run = codex(t, broken, payload);
+      assert.equal(run.status, 2, `${broken} ${JSON.stringify(payload)}: ${run.text}`);
+    }
+    // Controls: the shells the subset is written for, and a folder inside the chat's, still read.
+    for (const payload of [exec('git status', { shell: 'powershell.exe' }), exec('git status', { shell: 'C:\\Windows\\System32\\cmd.exe' }), exec('git status', { shell: '/bin/bash' }), exec('git log main..feature', { workdir: 'sub' })]) {
+      const run = codex(t, broken, payload);
+      assert.equal(run.status, 0, `${broken} ${JSON.stringify(payload)}: ${run.text}`);
+    }
+  }
 });
