@@ -17,7 +17,7 @@ const FREEZE_REASONS_READERS_SINCE = '3.269.0';
 // reopening a task closed as completed with unticked rows, INT-TK421-1673; programme-state.cjs
 // EFFECT_KINDS). The sweep plans a reopen only once the binding's min_toolkit is at or above it; the merge
 // that ships them keeps it equal to the version it bumps to.
-const CHILD_REOPEN_READERS_SINCE = '3.276.0';
+const CHILD_REOPEN_READERS_SINCE = '3.278.0';
 
 // True when every Toolkit copy the binding lets run here reads what `since` added: the binding's
 // min_toolkit is at or above it.

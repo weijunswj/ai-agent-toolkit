@@ -1,4 +1,0 @@
-### Added
-
-- **Source watch sees a licence change at an upstream's root:** an active `SOURCE-LOCK.json` that watches one upstream folder (`watch_path`) may also list `watch_also`, up to four upstream files outside that folder, meant for the root `LICENSE` and `NOTICE` files. The scheduled notifier compares each one the same way as the folder and raises a review notice when any changed, naming the changed files and their newest commits. The Truthstone lock now follows its upstream's root `LICENSE`, and its watch allowlist names it.
-- **The lock audit checks `watch_also`:** `npm run audit:source-locks` refuses the key without `watch_path`, on a retired lock, as anything but a list of 1 to 4 paths, with an entry named twice, inside or containing `watch_path` or another entry, or not a canonical plain path by the `watch_path` rules. The notifier runs the same check before its first GitHub request and stops on a bad lock.
