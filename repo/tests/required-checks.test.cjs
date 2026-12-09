@@ -1,14 +1,23 @@
 'use strict';
 
 // One strict "are the required checks green" reader on every Toolkit merge path (required-checks.cjs).
-// The closure matrix C1 to C16 runs as one table through each reader's real entry point: the shared
+// The closure matrix C1 to C21 runs as one table through each reader's real entry point: the shared
 // module, the programme's pull request read (GraphQL rollup and its REST fallback) with evaluateChecks,
 // the merge-train finder's `find` (its ready list and main's CI), the refresh landing's decision, train
-// `land` and the merge card check. Who may do what, per required name at one head:
-//   GitHub Actions (app 15368)   its runs alone can make the check pass;
+// `land`, the merge card check and the landed check. Who may do what, per required name at one head:
+//   its own workflow file        GitHub Actions (app 15368) runs from the one workflow file the default
+//                                branch places for the name (P3) alone can make the check pass;
+//   another Actions workflow     a producer of its own: its newest run must pass too, but its pass
+//                                alone never counts;
 //   any other app                can only fail it, hold it or make it unknown;
 //   a commit status              the same, never a pass on its own;
-//   a second workflow or event   a producer of its own: its newest run must pass too.
+//   a second event               a producer of its own: its newest run must pass too.
+// Each reader takes the name's own workflow file from the default branch's tree: the programme from the
+// workflows folder its GitHub read folds in, the local tools from git at the commit the merged binding
+// was read from. C1 to C19 run with `validate` placed at .github/workflows/validate.yml. C20: P3 cannot
+// place the name, which reads as before (a limit P3 reports). C21: the default branch's workflows cannot
+// be read, which never reads GREEN. Red on the parent of the own-file rule: every reader read C17 (only
+// another workflow file's run passed) and C21 as GREEN.
 // Red on the parent: the programme read C2, C5, C6, C7 and C9 GREEN; the finder boarded C3, C4, C6 and
 // C7; the refresh landing landed C2 to C7, C11 and C12; land never read the train's own checks. Red at the
 // first review head: C15b read main's CI as done, skipped and neutral jobs were named failing, and a
@@ -23,6 +32,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const facts = require('./support/check-facts.cjs');
+const governanceProtection = require('../scripts/toolkit-governance-protection.cjs');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { RefreshLanding } = require('../scripts/toolkit-cloud-workflows-land.cjs');
 const { ProgrammeGraphReader, evaluateChecks } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
@@ -57,6 +67,9 @@ const CASES = [
   ['C14', 'only a matrix leg runs, under another name', [{ id: 1, name: 'validate (x)' }], [], 'PENDING', 'missing', false],
   ['C15', 'an Actions run whose workflow run cannot be read', [{ id: 1, joined: false }], [], 'UNKNOWN', 'unknown', false],
   ['C15b', 'a running Actions run whose workflow run cannot be read', [{ id: 1, status: 'in_progress', conclusion: null, joined: false }], [], 'UNKNOWN', 'unknown', true],
+  ['C17', 'only another Actions workflow file passes; its own file has no run', [{ id: 1, workflow: OTHER_WORKFLOW }], [], 'PENDING', 'missing', false],
+  ['C18', 'its own file passes; another workflow file\'s same-named run fails', [{ id: 1 }, { id: 2, workflow: OTHER_WORKFLOW, conclusion: 'failure' }], [], 'RED', 'failed', false],
+  ['C19', 'its own file passes; another workflow file\'s same-named run passes', [{ id: 1 }, { id: 2, workflow: OTHER_WORKFLOW }], [], 'GREEN', 'passed', false],
 ];
 
 // C16: a read that is not at the exact head, or is cut short, is never GREEN.
@@ -65,23 +78,47 @@ const C16 = [
   ['C16b', 'the rollup has another page', { complete: false }],
 ];
 
-test('the shared module reads C1 to C16 alike from GraphQL and REST', () => {
+// The default branch's workflow files for each producer case, and the map they give: C1 to C19 place
+// `validate` at validate.yml. C20: two workflow files have a `validate` job, so P3 places none and any
+// Actions run passes as before (only another file's run here). C21: the workflows cannot be read.
+const PRODUCERS = new Map([['validate', '.github/workflows/validate.yml']]);
+const PRODUCER_CASES = [
+  ['C20', 'P3 cannot place the name; only another workflow file\'s run passes', facts.UNPLACED, new Map(), [{ id: 1, workflow: OTHER_WORKFLOW }], 'GREEN'],
+  ['C21', 'the default branch\'s workflows cannot be read; its own file passes', null, null, [{ id: 1 }], 'UNKNOWN'],
+];
+
+test('the shared module reads C1 to C21 alike from GraphQL and REST', () => {
   const checks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
-  for (const [id, what, runs, statuses, state, result, running] of CASES) {
-    const fromRollup = facts.rollup(runs, statuses).map(checks.fromRollup);
+  const both = (runs, statuses) => {
     const { check_runs: checkRuns, workflow_runs: workflowRuns } = facts.rest(runs);
-    const fromRest = checks.fromRest({ checkRuns, workflowRuns, statuses });
-    for (const [source, contexts] of [['rollup', fromRollup], ['rest', fromRest]]) {
-      const read = checks.evaluate({ head: HEAD, rollupOid: HEAD, contexts, required: ['validate'] });
+    return [['rollup', facts.rollup(runs, statuses).map(checks.fromRollup)], ['rest', checks.fromRest({ checkRuns, workflowRuns, statuses })]];
+  };
+  for (const [id, what, runs, statuses, state, result, running] of CASES) {
+    for (const [source, contexts] of both(runs, statuses)) {
+      const read = checks.evaluate({ head: HEAD, rollupOid: HEAD, contexts, required: ['validate'], producers: PRODUCERS });
       assert.equal(read.state, state, `${id} ${what} (${source})`);
-      const check = checks.checkResult(contexts.filter(context => context.name === 'validate'));
+      const check = checks.checkResult(contexts.filter(context => context.name === 'validate'), PRODUCERS.get('validate'));
       assert.deepEqual({ result: check.result, running: check.running }, { result, running }, `${id} ${what} (${source})`);
       // Only C11 and C12 fail through skipped or neutral runs alone.
       assert.equal(check.skipped, ['C11', 'C12'].includes(id), `${id} ${what} (${source}): skipped`);
     }
   }
+  for (const [id, what, , producers, runs, state] of PRODUCER_CASES) {
+    for (const [source, contexts] of both(runs, [])) {
+      const read = checks.evaluate({ head: HEAD, rollupOid: HEAD, contexts, required: ['validate'], producers });
+      assert.deepEqual([read.state, read.reason], [state, state === 'UNKNOWN' ? 'PRODUCERS_UNREADABLE' : null], `${id} ${what} (${source})`);
+    }
+  }
+  // Without a producer map a pass never reads passed, but a failure or a running run still reads as it is
+  // (the failing and running lists need no map).
+  const [[, passing]] = both([{ id: 1 }], []);
+  assert.equal(checks.checkResults(passing, ['validate']).get('validate').result, 'unknown');
+  const [[, failing]] = both([{ id: 1, conclusion: 'failure' }], []);
+  assert.equal(checks.checkResults(failing, ['validate']).get('validate').result, 'failed');
+  const [[, running]] = both([{ id: 1, status: 'in_progress', conclusion: null }], []);
+  assert.deepEqual(checks.checkResults(running, ['validate']).get('validate'), { result: 'pending', running: true, skipped: false });
   for (const [id, what, extra] of C16) {
-    const read = checks.evaluate({ head: HEAD, rollupOid: HEAD, contexts: facts.rollup([{ id: 1 }]).map(checks.fromRollup), required: ['validate'], ...extra });
+    const read = checks.evaluate({ head: HEAD, rollupOid: HEAD, contexts: facts.rollup([{ id: 1 }]).map(checks.fromRollup), required: ['validate'], producers: PRODUCERS, ...extra });
     assert.equal(read.state, 'UNKNOWN', `${id} ${what}`);
   }
   // A run whose id or app cannot be read is unknown too, and so is an unknown status state.
@@ -90,23 +127,34 @@ test('the shared module reads C1 to C16 alike from GraphQL and REST', () => {
     ['no app', [{ kind: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', id: 1, app: null, workflow: null, event: null }]],
     ['a completed run with no conclusion', [{ kind: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: null, id: 1, app: 15368, workflow: 'w.yml', event: 'push' }]],
     ['a status state it does not know', [{ kind: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', id: 1, app: 15368, workflow: 'w.yml', event: 'push' }, { kind: 'StatusContext', name: 'validate', state: 'MAYBE' }]],
-  ]) assert.equal(checks.evaluate({ head: HEAD, rollupOid: HEAD, contexts, required: ['validate'] }).state, 'UNKNOWN', what);
+  ]) {
+    const unread = checks.evaluate({ head: HEAD, rollupOid: HEAD, contexts, required: ['validate'], producers: PRODUCERS });
+    assert.deepEqual([unread.state, unread.reason], ['UNKNOWN', null], what);
+  }
   // Several required checks: one red among green ones makes the head RED; failed outranks the rest.
+  // The three placed as this repository's default branch places them (the live shape).
+  const own = new Map([...PRODUCERS, ['plain-text', '.github/workflows/plain-text.yml'], ['personal-data', '.github/workflows/personal-data-guard.yml']]);
   const three = [{ id: 1 }, { id: 2, name: 'plain-text', workflow: '.github/workflows/plain-text.yml' }, { id: 3, name: 'personal-data', workflow: '.github/workflows/personal-data-guard.yml', conclusion: 'failure' }, { id: 4, name: 'personal-data', workflow: '.github/workflows/personal-data-guard.yml', event: 'push', status: 'in_progress', conclusion: null }];
-  const read = checks.evaluate({ head: HEAD, rollupOid: HEAD, contexts: facts.rollup(three).map(checks.fromRollup), required: ['validate', 'plain-text', 'personal-data'] });
+  const read = checks.evaluate({ head: HEAD, rollupOid: HEAD, contexts: facts.rollup(three).map(checks.fromRollup), required: ['validate', 'plain-text', 'personal-data'], producers: own });
   assert.deepEqual([read.state, read.required_total, read.required_passed, read.failing], ['RED', 3, 2, ['personal-data']]);
   // GitHub's own isRequired flags add to the binding's list.
-  const flagged = checks.evaluate({ head: HEAD, rollupOid: HEAD, contexts: facts.rollup([{ id: 1 }, { id: 2, name: 'lint', workflow: '.github/workflows/lint.yml', conclusion: 'failure' }], [], { required: true }).map(checks.fromRollup), required: [] });
+  const flagged = checks.evaluate({ head: HEAD, rollupOid: HEAD, contexts: facts.rollup([{ id: 1 }, { id: 2, name: 'lint', workflow: '.github/workflows/lint.yml', conclusion: 'failure' }], [], { required: true }).map(checks.fromRollup), required: [], producers: PRODUCERS });
   assert.deepEqual([flagged.state, flagged.failing], ['RED', ['lint']]);
   assert.equal(checks.evaluate({ head: HEAD, rollupOid: HEAD, contexts: [], required: [] }).reason, 'NO_REQUIRED_CHECKS');
 });
 
-// The programme's pull request read: GraphQL first, and its REST fallback.
-function programmeRead(runs, statuses, { rollupOid = HEAD, complete = true } = {}) {
-  const graphql = new ProgrammeGraphReader({ repository: 'owner/a', transport: { graphql: () => ({ repository: { defaultBranchRef: { name: 'main' }, pullRequest: {
-    number: 7, title: 't', body: '', state: 'OPEN', isDraft: false, merged: false, headRefOid: HEAD, baseRefName: 'main', mergeable: 'MERGEABLE',
-    commits: { nodes: [{ commit: { oid: rollupOid, statusCheckRollup: { state: 'SUCCESS', contexts: { pageInfo: { hasNextPage: !complete }, nodes: facts.rollup(runs, statuses) } } } }] },
-  } } }) } }).pullRequest(7);
+// The programme's pull request read: GraphQL first, and its REST fallback. `tree` is the default branch's
+// workflows folder as GitHub's GraphQL answers it (NO_FIELD: the field is left out of the answer).
+const NO_FIELD = Symbol('no field');
+function programmeRead(runs, statuses, { rollupOid = HEAD, complete = true, tree = facts.workflowTree() } = {}) {
+  const folder = tree === NO_FIELD ? {} : { defaultWorkflows: tree };
+  const graphql = new ProgrammeGraphReader({ repository: 'owner/a', transport: { graphql: query => {
+    assert.match(query, /defaultWorkflows: object\(expression: "HEAD:\.github\/workflows"\)/, 'the read asks for the default branch\'s workflows');
+    return { repository: { defaultBranchRef: { name: 'main' }, ...folder, pullRequest: {
+      number: 7, title: 't', body: '', state: 'OPEN', isDraft: false, merged: false, headRefOid: HEAD, baseRefName: 'main', mergeable: 'MERGEABLE',
+      commits: { nodes: [{ commit: { oid: rollupOid, statusCheckRollup: { state: 'SUCCESS', contexts: { pageInfo: { hasNextPage: !complete }, nodes: facts.rollup(runs, statuses) } } } }] },
+    } } };
+  } } }).pullRequest(7);
   const { check_runs: checkRuns, workflow_runs: workflowRuns } = facts.rest(runs);
   const answers = {
     'repos/owner/a/pulls/7': { number: 7, title: 't', body: '', state: 'open', draft: false, merged: false, head: { sha: HEAD }, base: { ref: 'main', repo: { default_branch: 'main' } } },
@@ -114,22 +162,66 @@ function programmeRead(runs, statuses, { rollupOid = HEAD, complete = true } = {
     [`repos/owner/a/actions/runs?head_sha=${HEAD}&per_page=100`]: { total_count: workflowRuns.length, workflow_runs: workflowRuns },
     [`repos/owner/a/commits/${HEAD}/status`]: { total_count: statuses.length, statuses },
   };
-  const rest = new ProgrammeGraphReader({ repository: 'owner/a', transport: { request: (method, endpoint) => (Object.hasOwn(answers, endpoint) ? { status: 200, json: answers[endpoint] } : { status: 404, json: null }) } }).restPullRequest(7);
+  // The REST fallback's own read has no workflows field: it asks GraphQL for the folder alone.
+  const request = (method, endpoint, body) => {
+    if (method === 'POST' && endpoint === 'graphql') {
+      assert.match(body.query, /^query\(\$owner:String!,\$name:String!\)\{repository\(owner:\$owner,name:\$name\)\{defaultWorkflows: object\(expression: "HEAD:\.github\/workflows"\)/);
+      return { status: 200, json: { data: { repository: folder } } };
+    }
+    return Object.hasOwn(answers, endpoint) ? { status: 200, json: answers[endpoint] } : { status: 404, json: null };
+  };
+  const rest = new ProgrammeGraphReader({ repository: 'owner/a', transport: { request } }).restPullRequest(7);
   return [['graphql', graphql], ['rest', rest]];
 }
 
-test('the programme reads C1 to C16 the strict way, from its GraphQL read and its REST fallback', () => {
+const programmeChecks = pr => evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: ['validate'] });
+
+test('the programme reads C1 to C21 the strict way, from its GraphQL read and its REST fallback', () => {
   for (const [id, what, runs, statuses, state] of CASES) {
-    for (const [source, pr] of programmeRead(runs, statuses)) {
-      const read = evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, configured: ['validate'] });
-      assert.equal(read.state, state, `${id} ${what} (${source})`);
+    for (const [source, pr] of programmeRead(runs, statuses)) assert.equal(programmeChecks(pr).state, state, `${id} ${what} (${source})`);
+  }
+  // C21 three ways: GitHub's answer leaves the folder out, or answers something that is not a folder.
+  for (const [id, what, files, , runs, state] of PRODUCER_CASES) {
+    const trees = files ? [['files', facts.workflowTree(files)]] : [['no field', NO_FIELD], ['a file, not a folder', { __typename: 'Blob' }], ['a nested path', { __typename: 'Tree', entries: [{ name: 'a/validate.yml', type: 'blob', mode: 0o100644, object: {} }] }]];
+    for (const [how, tree] of trees) {
+      for (const [source, pr] of programmeRead(runs, [], { tree })) {
+        const read = programmeChecks(pr);
+        assert.deepEqual([read.state, read.reason], [state, state === 'UNKNOWN' ? 'PRODUCERS_UNREADABLE' : null], `${id} ${what}, ${how} (${source})`);
+      }
     }
   }
+  // A default branch with no workflows folder (GitHub answers null) places nothing: P3 reports it, and
+  // the check reads as before.
+  for (const [source, pr] of programmeRead([{ id: 1, workflow: OTHER_WORKFLOW }], [], { tree: null })) assert.equal(programmeChecks(pr).state, 'GREEN', `no workflows folder (${source})`);
+  // A workflow file too large, binary or cut short is read as unreadable, never as a producer.
+  const big = facts.workflowTree();
+  big.entries[0].object.isTruncated = true;
+  for (const [source, pr] of programmeRead([{ id: 1 }], [], { tree: big })) assert.deepEqual([...governanceProtection.requiredCheckProducers(['validate'], pr.workflows)], [], `cut short (${source})`);
   const [[, offHead]] = programmeRead([{ id: 1 }], [], { rollupOid: OTHER });
-  assert.equal(evaluateChecks({ head: offHead.head, rollupOid: offHead.rollupOid, contexts: offHead.contexts, complete: offHead.complete, configured: ['validate'] }).state, 'UNKNOWN', 'C16 off the head');
+  assert.equal(programmeChecks(offHead).state, 'UNKNOWN', 'C16 off the head');
   for (const [source, pr] of programmeRead([{ id: 1 }], [], { complete: false })) {
-    assert.equal(evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, configured: ['validate'] }).state, 'UNKNOWN', `C16b cut short (${source})`);
+    assert.equal(programmeChecks(pr).state, 'UNKNOWN', `C16b cut short (${source})`);
   }
+});
+
+// The programme reads the default branch's workflows once a reader, in the first read that asks; the
+// next pull request read asks for nothing more.
+test('the programme folds the default branch\'s workflows into its first pull request read, once a reader', () => {
+  const queries = [];
+  const pull = { number: 7, title: 't', body: '', state: 'OPEN', isDraft: false, merged: false, headRefOid: HEAD, headRefName: 'pr-7', baseRefName: 'main', mergeable: 'MERGEABLE',
+    files: { pageInfo: { hasNextPage: false }, nodes: [] }, comments: { nodes: [] },
+    commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: facts.rollup([{ id: 1 }]) } } } }] } };
+  const request = (method, endpoint, body) => {
+    queries.push(body.query);
+    return { status: 200, json: { data: { repository: { defaultBranchRef: { name: 'main', target: { oid: OTHER, committedDate: '2026-12-01T00:00:00Z', statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [] } } } },
+      ...(/defaultWorkflows/.test(body.query) ? { defaultWorkflows: facts.workflowTree() } : {}), p7: pull } } } };
+  };
+  const reader = new ProgrammeGraphReader({ repository: 'owner/a', transport: { request } });
+  const boarding = reader.boardingFacts([7]);
+  const again = reader.pullRequests([7]).get(7);
+  assert.deepEqual(queries.map(query => /defaultWorkflows/.test(query)), [true, false]);
+  assert.equal(evaluateChecks({ head: HEAD, rollupOid: HEAD, contexts: boarding.pulls.get(7).contexts, workflows: boarding.pulls.get(7).workflows, configured: ['validate'] }).state, 'GREEN');
+  assert.equal(programmeChecks(again).state, 'GREEN');
 });
 
 // A token without Actions (read) on a private repository: GitHub refuses the workflow runs (REST 403, or a
@@ -334,16 +426,29 @@ function findFacts(f, number, head, runs, statuses) {
   return file;
 }
 
-test('the merge-train finder boards only C1, C8 and C8b, and main\'s CI runs only while a deciding run, a status or an unplaced run does', t => {
+// Points the fixture's merged binding at a default-branch commit holding `files` (null: a commit git
+// cannot read here), for the local merge paths, which read the workflows with git at that commit.
+function bindWorkflows(repo, registryOptions, files = facts.WORKFLOWS) {
+  facts.bindAt(repo, registryOptions, files ? facts.workflowsCommit(repo, files) : 'e'.repeat(40));
+}
+
+test('the merge-train finder boards only C1, C8, C8b, C19 and C20, and main\'s CI runs only while a deciding run, a status or an unplaced run does', t => {
   const f = fixture(t);
   const head = f.branch('pr-7', { 'b.txt': 'b\n' });
+  bindWorkflows(f.repo, f.opts.registryOptions);
+  const find = (id, runs, statuses) => train.run(['find', '--out', path.join(f.root, `found-${id}.json`), '--live', findFacts(f, 7, head, runs, statuses)], f.repo, f.opts);
   for (const [id, what, runs, statuses, , result, running] of CASES) {
-    const out = path.join(f.root, `found-${id}.json`);
-    const found = train.run(['find', '--out', out, '--live', findFacts(f, 7, head, runs, statuses)], f.repo, f.opts);
+    const found = find(id, runs, statuses);
     const boards = result === 'passed';
     // One ready pull request with main free merges alone; any other is skipped with its reason.
     assert.equal(found.skipped.some(line => /^#7: required checks not green: validate$/.test(line)), !boards, `${id} ${what}: ${JSON.stringify(found.skipped)}`);
     assert.equal(found.main_ci, running ? 'running' : 'done', `${id} ${what}: main's CI`);
+  }
+  for (const [id, what, files, , runs, state] of PRODUCER_CASES) {
+    bindWorkflows(f.repo, f.opts.registryOptions, files);
+    const found = find(id, runs, []);
+    assert.equal(found.ready.includes('#7'), state === 'GREEN', `${id} ${what}: ${JSON.stringify(found)}`);
+    if (state === 'UNKNOWN') assert.deepEqual(found.skipped, ['#7: the default branch\'s workflow files could not be read here (git at the commit the merged binding was read from), so no required check reads passed: run refresh governance, then find again'], id);
   }
 });
 
@@ -379,15 +484,23 @@ function refreshDecide(ctx, runs, statuses, { cut = false, runsError = null } = 
     proof: () => ({ prove: () => ({ proved: true, commit: 'c'.repeat(40), files: ['.github/workflows/plain-text.yml'] }) }) }).decide();
 }
 
-test('the refresh landing lands C1, C8 and C8b only; a failed or missing check needs attention, a running one waits, an unreadable one holds', t => {
+test('the refresh landing lands C1, C8, C8b, C19 and C20 only; a failed or missing check needs attention, a running one waits, an unreadable one holds', t => {
   const ctx = refreshFixture.context(t);
+  bindWorkflows(ctx.repo, ctx.registryOptions);
   const routes = { passed: 'land', failed: 'attention', missing: 'attention', pending: 'wait', unknown: 'hold' };
   const decide = (runs, statuses, options) => refreshDecide(ctx, runs, statuses, options);
   for (const [id, what, runs, statuses, , result] of CASES) {
     const landing = decide(runs, statuses);
     assert.equal(landing.route, routes[result], `${id} ${what}: ${landing.line}`);
-    if (result === 'missing') assert.match(landing.line, /validate has no GitHub Actions run/, id);
+    if (result === 'missing') assert.match(landing.line, /validate has no GitHub Actions run from its own workflow file/, id);
   }
+  for (const [id, what, files, , runs, state] of PRODUCER_CASES) {
+    bindWorkflows(ctx.repo, ctx.registryOptions, files);
+    const landing = decide(runs, []);
+    assert.equal(landing.route, state === 'GREEN' ? 'land' : 'hold', `${id} ${what}: ${landing.line}`);
+    if (state === 'UNKNOWN') assert.match(landing.line, /default branch's workflow files could not be read here/, id);
+  }
+  bindWorkflows(ctx.repo, ctx.registryOptions);
   const cut = decide([{ id: 1 }], [], { cut: true });
   assert.deepEqual([cut.route, /could not be read in full/.test(cut.line)], ['hold', true], `C16b cut short: ${cut.line}`);
 });
@@ -414,10 +527,10 @@ test('the refresh landing holds on a refused workflow-runs read naming the Actio
 // newest validate.yml run, so another app's failure (C3, C3b), a failing status (C4, C4b), a failing
 // second workflow or pull request run (C6, C7), a skipped or neutral run (C11, C12) and a red second
 // required check all read ready.
-test('the merge card check is ready only when every required check reads GREEN at the head (C1 to C16)', () => {
+test('the merge card check is ready only when every required check reads GREEN at the head (C1 to C21)', () => {
   const card = require('../scripts/toolkit-merge-card-ready.cjs');
   const BODY = 'Change.\n\nUAT: NOT_REQUIRED (internal)\n';
-  const check = (runs, statuses = [], { required = ['validate'], cut = false, runsError = null } = {}) => {
+  const check = (runs, statuses = [], { required = ['validate'], cut = false, runsError = null, producers = PRODUCERS } = {}) => {
     const { check_runs: checkRuns, workflow_runs: workflowRuns } = facts.rest(runs);
     const github = route => {
       if (route === 'repos/owner/a/pulls/7') return { state: 'open', merged: false, head: { sha: HEAD }, base: { sha: OTHER }, body: BODY };
@@ -434,11 +547,14 @@ test('the merge card check is ready only when every required check reads GREEN a
       }
       throw new Error(`unexpected read ${route}`);
     };
-    return card.check({ repository: 'owner/a', number: 7, head: HEAD }, { github, scope: () => ({ eligible: true, reasons: [] }), binding: () => ({ repository: 'owner/a', required }) });
+    return card.check({ repository: 'owner/a', number: 7, head: HEAD }, { github, scope: () => ({ eligible: true, reasons: [] }), binding: () => ({ repository: 'owner/a', required, producers }) });
   };
-  const results = CASES.map(([id, what, runs, statuses, state]) => [id, what, state, check(runs, statuses)]);
+  const results = [...CASES.map(([id, what, runs, statuses, state]) => [id, what, state, check(runs, statuses)]),
+    ...PRODUCER_CASES.map(([id, what, , producers, runs, state]) => [id, what, state, check(runs, [], { producers })])];
   for (const [id, what, state, result] of results) assert.equal(result.ready, state === 'GREEN', `${id} ${what}: ${result.reasons.join(' | ')}`);
   for (const [id, what, state, result] of results) assert.equal(result.checks.state, state, `${id} ${what}`);
+  assert.ok(results.find(([id]) => id === 'C17')[3].reasons.includes('validate has no GitHub Actions run from its own workflow file on this head yet: wait for it to start and go green'), 'C17 names its reason');
+  assert.ok(results.find(([id]) => id === 'C21')[3].reasons.some(reason => /^the default branch's workflow files could not be read here/.test(reason)), 'C21 names its reason');
   assert.equal(check([{ id: 1 }], [], { cut: true }).ready, false, 'C16b cut short');
   // Several required checks: a red plain-text beside a green validate holds the card, naming it.
   const two = check([{ id: 1 }, { id: 2, name: 'plain-text', workflow: '.github/workflows/plain-text.yml', conclusion: 'failure' }], [], { required: ['validate', 'plain-text'] });
@@ -468,7 +584,8 @@ test('train land refuses unless the train pull request\'s own required checks ar
       ...facts.live(null, [{ id: 1, event: 'push' }]), main_committed_at: '2026-12-01T00:00:00Z', ...facts.live(trainHead, runs, statuses) }));
     return train.run(['land', '--manifest', first.out, '--pr', '50', '--head', trainHead, '--main', 'main', '--live', file], f.repo, f.opts);
   };
-  const trainProblem = result => result.problems.filter(problem => /train pull request's (required )?checks|lists no required check/.test(problem));
+  bindWorkflows(f.repo, f.opts.registryOptions);
+  const trainProblem = result => result.problems.filter(problem => /train pull request's (required )?checks|lists no required check|workflow files could not be read/.test(problem));
   const red = land([{ id: 1, conclusion: 'failure' }]);
   assert.equal(red.ok, false);
   assert.deepEqual(trainProblem(red), [`the train pull request's required checks are not green at ${trainHead.slice(0, 12)} (validate failed): land once they are green`]);
@@ -478,12 +595,41 @@ test('train land refuses unless the train pull request\'s own required checks ar
     const result = land(runs, statuses);
     assert.equal(trainProblem(result).length === 0, state === 'GREEN', `${id} ${what}: ${result.problems.join(' | ')}`);
   }
+  assert.deepEqual(trainProblem(land([{ id: 1, workflow: OTHER_WORKFLOW }])), [`the train pull request's required checks are not green at ${trainHead.slice(0, 12)} (validate with no GitHub Actions run from its own workflow file): land once they are green`], 'C17');
+  bindWorkflows(f.repo, f.opts.registryOptions, null);
+  assert.deepEqual(trainProblem(land([{ id: 1 }])), [`the default branch's workflow files could not be read here (git at the commit the merged binding was read from), so no required check reads green at ${trainHead.slice(0, 12)}: run refresh governance, then land`], 'C21');
+  bindWorkflows(f.repo, f.opts.registryOptions);
   const green = land([{ id: 1 }]);
   assert.deepEqual(green.problems, [], green.problems.join('\n'));
   assert.equal(green.ok, true);
   // With no required check listed, nothing shows the train passes CI.
   f.governed(null, { required_checks: [] });
   assert.match(trainProblem(land([{ id: 1 }]))[0] || '', /lists no required check/);
+});
+
+// The landed check (main's push checks at a landed commit) passes a required check only from its own
+// workflow file too: C17 reads no run there, C21 cannot read green; C19 and C20 read green.
+test('the landed check reads main green only from each required check\'s own workflow file (C17 to C21)', async t => {
+  const landed = require('../scripts/toolkit-landed-check.cjs');
+  const f = fixture(t);
+  const merge = 'c'.repeat(40);
+  const check = async runs => {
+    const file = path.join(f.root, `landed-${Math.random().toString(16).slice(2)}.json`);
+    fs.writeFileSync(file, JSON.stringify({ 12: { state: 'MERGED', merge_commit_sha: merge }, committed_at: { [merge]: '2026-12-01T00:00:00Z' },
+      ...facts.live(merge, runs.map(run => ({ event: 'push', ...run }))) }));
+    return landed.run(['--pr', '12', '--wait', '0', '--live', file], f.repo, { registryOptions: f.opts.registryOptions });
+  };
+  bindWorkflows(f.repo, f.opts.registryOptions);
+  for (const [id, what, runs, , state] of CASES.filter(([id]) => ['C1', 'C17', 'C18', 'C19'].includes(id))) {
+    const result = await check(runs);
+    assert.equal(result.state, { GREEN: 'green', RED: 'red', PENDING: 'none' }[state], `${id} ${what}: ${result.summary}`);
+  }
+  for (const [id, what, files, , runs, state] of PRODUCER_CASES) {
+    bindWorkflows(f.repo, f.opts.registryOptions, files);
+    const result = await check(runs);
+    assert.equal(result.state, state === 'GREEN' ? 'green' : 'unread', `${id} ${what}: ${result.summary}`);
+    if (state === 'UNKNOWN') assert.match(result.summary, /the default branch's workflow files could not be read here/, id);
+  }
 });
 
 // One run family per head. A required check's workflow runs on pull requests and on pushes to main only:

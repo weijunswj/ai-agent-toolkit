@@ -11,23 +11,37 @@
 // GitHub Free) these readers are the only gate before a merge.
 //
 // Who may do what, for one required check name at one head:
-//   GitHub Actions (app 15368)   its runs are the only ones that can make the check pass;
+//   its own workflow file        GitHub Actions (app 15368) runs from the one workflow file the default
+//                                branch's job named for the check sits in (the producer P3 places,
+//                                toolkit-governance-protection.cjs requiredCheckProducers) are the only
+//                                ones that can make the check pass;
+//   another Actions workflow     a producer of its own: its newest run must pass too, but its pass alone
+//                                never counts as the check's pass;
 //   any other app                its runs can only fail it, hold it (running) or make it unknown;
 //   a commit status              the same: never a pass on its own, a failed or pending one holds it;
-//   a second workflow or event   a producer of its own: its newest run must pass too.
+//   a second event               a producer of its own: its newest run must pass too.
 // A producer is (app, workflow file, event). Within a producer the newest run (highest id) decides; an
 // older run beside it, cancelled or not, is set aside. A merge path acts only on GREEN at the exact head.
 //
+// The callers pass each name's own workflow file (`producers`, a Map read from the default branch's tree,
+// never the head's, since a pull request can rewrite its own workflows). A name the map leaves out (P3
+// finds no producer, several, or a job whose expression, matrix or reusable name could report it) reads
+// as before: any Actions producer's pass counts, a stated limit that P3 reports to the controller. With
+// no map at all (the default branch's workflows could not be read) no name reads as passed.
+//
 // Each required name reads as:
-//   passed   at least one Actions producer exists, every producer's newest run completed SUCCESS, and
-//            no same-named status is failed, pending or unreadable;
+//   passed   a run from the name's own workflow file exists (any Actions run for a name the map leaves
+//            out), every producer's newest run completed SUCCESS, and no same-named status is failed,
+//            pending or unreadable;
 //   failed   a deciding run or a status failed, or a deciding run ended skipped, neutral, cancelled with
 //            nothing newer, timed out, stale or any other conclusion that is not SUCCESS;
 //   pending  a deciding run or a status is still running;
-//   missing  nothing failed or runs, but no Actions run exists (another app's pass or a status alone,
-//            or only a matrix leg such as `validate (x)`, which is another name);
+//   missing  nothing failed or runs, but no run from the name's own workflow file exists (another
+//            workflow's, another app's or a status's pass alone, or only a matrix leg such as
+//            `validate (x)`, which is another name);
 //   unknown  a run's id or app, or an Actions run's workflow file or event, cannot be read, or a
-//            completed run or a status has a result this reader does not know.
+//            completed run or a status has a result this reader does not know, or it would pass but the
+//            default branch's workflows could not be read.
 // The order is failed, then pending, then unknown, then missing, then passed.
 //
 // A check is running when a deciding run or a status is still going, or when a run that cannot be placed
@@ -43,8 +57,8 @@
 // (runsReadFailure); a rate-limited read stops as the failed read it is, never naming the permission.
 //
 // evaluate() turns those into one state: RED (a failed check), PENDING (a pending or missing check),
-// UNKNOWN (an unknown check; or the read is not at the exact head, is cut short, or lists no required
-// check), else GREEN.
+// UNKNOWN (an unknown check; or the read is not at the exact head, is cut short, lists no required
+// check, or comes with no producer map: PRODUCERS_UNREADABLE), else GREEN.
 
 const ACTIONS_APP = 15368;
 const SHA = /^[0-9a-f]{40}$/;
@@ -162,8 +176,10 @@ function statusResult(status) {
 
 // One name's contexts: { result, running, skipped }. `running` is true when a deciding run, a status or
 // a run that cannot be placed is still going, whatever else the check shows (main's CI and lone landings
-// wait on it); `skipped` when only skipped or neutral runs failed it.
-function checkResult(named) {
+// wait on it); `skipped` when only skipped or neutral runs failed it. `expected` is the name's own
+// workflow file (only a run from it can pass the check), undefined for a name P3 cannot place (any
+// Actions run can), or null when the default branch's workflows could not be read (nothing passes).
+function checkResult(named, expected = undefined) {
   const results = [];
   const producers = new Map();
   let actions = false;
@@ -182,7 +198,7 @@ function checkResult(named) {
       results.push('unknown');
       continue;
     }
-    if (context.app === ACTIONS_APP) actions = true;
+    if (context.app === ACTIONS_APP && (typeof expected !== 'string' || context.workflow === expected)) actions = true;
     const key = JSON.stringify([context.app, context.workflow || null, context.event || null]);
     const newest = producers.get(key);
     if (!newest || context.id > newest.id) producers.set(key, context);
@@ -197,26 +213,31 @@ function checkResult(named) {
   if (results.includes('pending')) return { result: 'pending', running, skipped: false };
   if (results.includes('unknown')) return { result: 'unknown', running, skipped: false };
   if (!actions) return { result: 'missing', running, skipped: false };
+  if (expected === null) return { result: 'unknown', running, skipped: false };
   return { result: 'passed', running, skipped: false };
 }
 
-// Every name's result among `contexts`: Map<name, { result, running, skipped }>, for `names` (default: every name).
-function checkResults(contexts, names = null) {
+// Every name's result among `contexts`: Map<name, { result, running, skipped }>, for `names` (default:
+// every name). `producers` is the Map of each name's own workflow file (requiredCheckProducers); without
+// one no name reads as passed, so a caller that decides a pass must pass it.
+function checkResults(contexts, names = null, producers = null) {
   const list = names || [...new Set(contexts.map(contextName))].filter(Boolean);
-  return new Map(list.map(name => [name, checkResult(contexts.filter(context => contextName(context) === name))]));
+  const expected = name => (producers instanceof Map ? producers.get(name) : null);
+  return new Map(list.map(name => [name, checkResult(contexts.filter(context => contextName(context) === name), expected(name))]));
 }
 
 // Required checks at the exact head. Required = GitHub's isRequired flags plus `required` (the merged
-// binding's list). { state, required_total, required_passed, at_head, missing, failing, pending,
-// unknown, reason }.
-function evaluate({ head, rollupOid, contexts = [], complete = true, required = [] }) {
+// binding's list); `producers` is each name's own workflow file (checkResults). { state, required_total,
+// required_passed, at_head, missing, failing, pending, unknown, reason }.
+function evaluate({ head, rollupOid, contexts = [], complete = true, required = [], producers = null }) {
   const empty = { state: 'UNKNOWN', required_total: 0, required_passed: 0, at_head: SHA.test(String(head || '')) ? head : null, missing: [], failing: [], pending: [], unknown: [], reason: null };
   if (!SHA.test(String(head || ''))) return { ...empty, reason: 'NO_HEAD' };
   if (rollupOid !== head) return { ...empty, reason: 'ROLLUP_NOT_AT_HEAD' };
   if (complete !== true) return { ...empty, reason: 'CHECKS_INCOMPLETE' };
   const names = [...new Set([...contexts.filter(context => context.required).map(contextName), ...required])].filter(Boolean).sort();
   if (!names.length) return { ...empty, reason: 'NO_REQUIRED_CHECKS' };
-  const results = checkResults(contexts, names);
+  if (!(producers instanceof Map)) return { ...empty, reason: 'PRODUCERS_UNREADABLE' };
+  const results = checkResults(contexts, names, producers);
   const named = result => names.filter(name => results.get(name).result === result);
   const failing = named('failed');
   const missing = named('missing');
