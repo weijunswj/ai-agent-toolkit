@@ -220,9 +220,9 @@ test('a generic file with harness code that moves into a skipped or unread path 
   const base = baseOf(was, { [GENERIC]: before, 'repo/scripts/plain.cjs': 'a = 1;\n' });
   const vendor = { glob: 'repo/vendor/**', reason: 'vendored' };
   const cases = [
-    { to: 'repo/scripts/tests/generic.cjs', error: `${GENERIC} moved to repo/scripts/tests/generic.cjs, which the fence skips (skip glob **/tests/**): generic code is not a test or third-party code; keep it in a fenced path or move the harness code into its adapter` },
-    { to: 'repo/vendor/generic.cjs', over: { skip: [...REAL.skip, vendor] }, error: `${GENERIC} moved to repo/vendor/generic.cjs, which the fence skips (skip glob repo/vendor/**): generic code is not a test or third-party code; keep it in a fenced path or move the harness code into its adapter` },
-    { to: 'repo/scripts/generic.txt', error: `${GENERIC} moved to repo/scripts/generic.txt, which the fence does not read (not a script the fence reads): keep it a script the fence reads, or move the harness code into its adapter` },
+    { to: 'repo/scripts/tests/generic.cjs', error: `${GENERIC} moved to repo/scripts/tests/generic.cjs, which the fence skips (skip glob **/tests/**): generic code is not a test or third-party code; keep it in a fenced path, or take the harness code out to its adapter in an earlier change, then move the file` },
+    { to: 'repo/vendor/generic.cjs', over: { skip: [...REAL.skip, vendor] }, error: `${GENERIC} moved to repo/vendor/generic.cjs, which the fence skips (skip glob repo/vendor/**): generic code is not a test or third-party code; keep it in a fenced path, or take the harness code out to its adapter in an earlier change, then move the file` },
+    { to: 'repo/scripts/generic.txt', error: `${GENERIC} moved to repo/scripts/generic.txt, which the fence does not read (not a script the fence reads): keep it a script the fence reads, or take the harness code out to its adapter in an earlier change, then move the file` },
     { to: 'repo/scripts/codex-generic.cjs', note: `${GENERIC} moved to repo/scripts/codex-generic.cjs, an adapter path (its path names a harness): the reviewer checks it holds only that harness's code` },
     { to: 'repo/scripts/one-host-hook.cjs', note: `${GENERIC} moved to repo/scripts/one-host-hook.cjs, an adapter path (the hook scope file lists it under claude only): the reviewer checks it holds only that harness's code` },
   ];
@@ -240,6 +240,21 @@ test('a generic file with harness code that moves into a skipped or unread path 
   const plain = new HarnessFence({ files: memory(plainFiles), reader: memory(plainFiles), contract: new FenceContract(contractData({ allowlist: [entry('repo/scripts/moved.cjs', 1, { from: GENERIC })] })), scope: new HookScope(scopeData()), base, renames: [{ from: 'repo/scripts/plain.cjs', to: 'repo/scripts/tests/plain.cjs' }, { from: GENERIC, to: 'repo/scripts/moved.cjs' }] }).check();
   assert.deepEqual(plain.errors, []);
   assert.ok(!plain.notes.some(note => / moved to /.test(note)), plain.notes.join('\n'));
+});
+
+test('a file that held harness code at the base and is gone with no rename leaves a note for the reviewer', () => {
+  // The move check sees only what git pairs as a rename: a copy, or a move rewritten past git's
+  // similarity, reads as a delete plus an add. The delete is noted so the reviewer looks for the code.
+  const split = 'repo/scripts/split.cjs';
+  const was = contractData({ allowlist: [entry(GENERIC, 1), entry(split, 1)] });
+  const base = baseOf(was, { [GENERIC]: "a = 'claude';\n", [split]: "a = 'codex';\n" });
+  const files = { ...skipTargets(), 'repo/scripts/tests/copied.cjs': "a = 'claude';\n", 'repo/scripts/part.cjs': "a = 'codex';\n" };
+  const head = contractData({ allowlist: [entry('repo/scripts/part.cjs', 1, { from: split })] });
+  const result = new HarnessFence({ files: memory(files), reader: memory(files), contract: new FenceContract(head), scope: new HookScope(scopeData()), base, renames: [] }).check();
+  assert.deepEqual(result.errors, []);
+  assert.ok(result.notes.includes(`${GENERIC} held harness code at the base and is gone, with no move git pairs as a rename: the reviewer checks where that code went (a copy, or a move rewritten past git's rename similarity, is not seen)`), result.notes.join('\n'));
+  // A split declared with `from` keeps its code in a fenced file, so it gets no note.
+  assert.ok(!result.notes.some(note => note.startsWith(`${split} `)), result.notes.join('\n'));
 });
 
 // A throwaway git repository with the real scope file and a small contract.

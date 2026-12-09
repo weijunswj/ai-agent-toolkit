@@ -1,0 +1,601 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const test = require('node:test');
+const { variants } = require('./support/hostile-inputs.cjs');
+
+const repoRoot = path.resolve(__dirname, '..', '..');
+const skillRoot = path.join(repoRoot, 'skills', 'external-operation-preflight');
+const mapCheckerPath = path.join(skillRoot, 'scripts', 'rehearsal-map-check.cjs');
+const settingsCheckerPath = path.join(skillRoot, 'scripts', 'settings-names-check.cjs');
+const mapExamplePath = path.join(skillRoot, 'templates', 'rehearsal-resources.example.json');
+const settingsExamplePath = path.join(skillRoot, 'templates', 'release-settings.example.json');
+
+const MAP = require(mapCheckerPath);
+const SETTINGS = require(settingsCheckerPath);
+
+const cp = (...points) => String.fromCodePoint(...points);
+// Secret-shaped values are built at runtime so this source holds none.
+const AWS_KEY = ['AK', 'IA', 'ABCDEFGHIJKLMNOP'].join('');
+const OPENAI_KEY = ['sk', '-', 'a1b2c3d4e5f6g7h8i9j0k1'].join('');
+const PLAIN_SECRET = ['hunter', '2', '-correct-horse'].join('');
+
+function example(file) {
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+function mapExample() {
+  return example(mapExamplePath);
+}
+
+function settingsExample() {
+  return example(settingsExamplePath);
+}
+
+function exampleNames() {
+  const settings = settingsExample();
+  return { schema: SETTINGS.NAMES_SCHEMA, names: [...Object.keys(settings.settings), ...settings.secret_names] };
+}
+
+function codes(result) {
+  return [...new Set(result.reasons.map((reason) => reason.code))].sort();
+}
+
+function resource(map, id) {
+  return map.resources.find((entry) => entry.id === id);
+}
+
+function assertNoEcho(result, ...values) {
+  const out = JSON.stringify(result);
+  for (const value of values) assert.ok(!out.includes(value), 'the result must not echo the value');
+}
+
+// Each file goes in its own temp folder, removed when the test that made it ends.
+function scratch(t, name, value) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rehearsal-checks-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
+  return file;
+}
+
+function cli(script, args) {
+  return spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+}
+
+const HOSTILE = (word) => [
+  ...variants(word).filter((variant) => variant.text !== word).map((variant) => [variant.id, variant.text]),
+  ['zero-width space', `${word}${cp(0x200b)}`],
+  ['trailing space', `${word} `],
+  ['upper case', word.toUpperCase()],
+  ['Cyrillic look-alike', word.replace(/[aeocAEOC]/, (letter) => cp({ a: 0x430, e: 0x435, o: 0x43e, c: 0x441, A: 0x410, E: 0x415, O: 0x41e, C: 0x421 }[letter]))],
+  ['inside a list', [word]]
+];
+
+// ---- map checker ----
+
+test('map: the example passes and names what the standing OK covers', () => {
+  const result = MAP.checkMap(mapExample());
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result.reasons));
+  assert.match(result.map_sha256, /^[0-9a-f]{64}$/);
+  assert.deepEqual(result.standing_ok_covers, { create_and_delete: ['rehearsal-app', 'rehearsal-database'], empty: ['rehearsal-bucket'] });
+});
+
+test('map: a value in a secret field fails and is never echoed', async (t) => {
+  for (const [name, value] of [['plain value', PLAIN_SECRET], ['key-shaped value', OPENAI_KEY], ['empty', ''], ['null', null],
+    ['credential store with a lower-case name', 'credential_store:my-key'], ['credential store with no name', 'credential_store:']]) {
+    await t.test(name, () => {
+      const map = mapExample();
+      resource(map, 'rehearsal-bucket').secret_source = value;
+      const result = MAP.checkMap(map);
+      assert.equal(result.verdict, 'FAIL');
+      assert.deepEqual(codes(result), [MAP.REASONS.SECRET_IN_MAP], JSON.stringify(result.reasons));
+      if (value === PLAIN_SECRET || value === OPENAI_KEY) assertNoEcho(result, value);
+    });
+  }
+  await t.test('a secret-shaped value in any field stops the check', () => {
+    const map = mapExample();
+    resource(map, 'rehearsal-app').creator = `script using ${AWS_KEY}`;
+    const result = MAP.checkMap(map);
+    assert.deepEqual(codes(result), [MAP.REASONS.SECRET_IN_MAP]);
+    assert.equal(result.standing_ok_covers, null);
+    assertNoEcho(result, AWS_KEY);
+  });
+  await t.test('a field named like a secret holding a value', () => {
+    const map = mapExample();
+    resource(map, 'rehearsal-app').password = PLAIN_SECRET;
+    const result = MAP.checkMap(map);
+    assert.deepEqual(codes(result), [MAP.REASONS.SECRET_IN_MAP]);
+    assertNoEcho(result, PLAIN_SECRET);
+  });
+  for (const source of ['none', 'generated_per_run', 'credential_store:REHEARSAL_TEST_KEY']) {
+    await t.test(`allowed source ${source} passes`, () => {
+      const map = mapExample();
+      resource(map, 'rehearsal-database').secret_source = source;
+      resource(map, 'rehearsal-database').env_names = source === 'none' ? ['DATABASE_HOST'] : ['DATABASE_URL'];
+      if (source === 'none') {
+        map.app_env_names = map.app_env_names.map((entry) => (entry === 'DATABASE_URL' ? 'DATABASE_HOST' : entry));
+      }
+      assert.equal(MAP.checkMap(map).verdict, 'PASS', JSON.stringify(MAP.checkMap(map).reasons));
+    });
+    for (const [name, spelling] of HOSTILE(source)) {
+      await t.test(`source ${source}: ${name} fails`, () => {
+        const map = mapExample();
+        resource(map, 'rehearsal-database').secret_source = spelling;
+        assert.deepEqual(codes(MAP.checkMap(map)), [MAP.REASONS.SECRET_IN_MAP]);
+      });
+    }
+  }
+  await t.test('a secret env name with source none fails', () => {
+    const map = mapExample();
+    resource(map, 'rehearsal-app').secret_source = 'none';
+    assert.deepEqual(codes(MAP.checkMap(map)), [MAP.REASONS.MAP_INVALID]);
+  });
+});
+
+test('map: a created resource with no delete step fails', async (t) => {
+  for (const [name, value] of [['missing', undefined], ['empty', ''], ['blank', '   '], ['not text', true]]) {
+    for (const id of ['rehearsal-app', 'rehearsal-bucket']) {
+      await t.test(`${id}: ${name}`, () => {
+        const map = mapExample();
+        if (value === undefined) delete resource(map, id).delete_step;
+        else resource(map, id).delete_step = value;
+        const result = MAP.checkMap(map);
+        assert.equal(result.verdict, 'FAIL');
+        assert.ok(codes(result).includes(MAP.REASONS.DELETE_STEP_MISSING), JSON.stringify(result.reasons));
+      });
+    }
+  }
+});
+
+test('map: a rehearsal name equal to a live name fails', async (t) => {
+  const cases = [
+    ['its own live name', (map) => { resource(map, 'rehearsal-database').name = 'app-db'; }],
+    ['another resource\'s live name', (map) => { resource(map, 'rehearsal-database').name = 'app-files'; }],
+    ['a live name in other case', (map) => { resource(map, 'rehearsal-database').name = 'App-DB'; }],
+    ['a naming rule equal to live', (map) => { resource(map, 'rehearsal-app').live_name = 'app-rehearsal-{run}'; }]
+  ];
+  for (const [name, change] of cases) {
+    await t.test(name, () => {
+      const map = mapExample();
+      change(map);
+      const result = MAP.checkMap(map);
+      assert.equal(result.verdict, 'FAIL');
+      assert.ok(codes(result).includes(MAP.REASONS.REHEARSAL_NAME_IS_LIVE), JSON.stringify(result.reasons));
+    });
+  }
+  await t.test('a name with invisible or look-alike characters is refused, not compared', () => {
+    for (const [, spelling] of HOSTILE('app-db').filter(([id]) => id !== 'upper case')) {
+      const map = mapExample();
+      resource(map, 'rehearsal-database').name = spelling;
+      assert.ok(codes(MAP.checkMap(map)).includes(MAP.REASONS.MAP_INVALID));
+    }
+  });
+  await t.test('live_name null means live has no such resource', () => {
+    const map = mapExample();
+    resource(map, 'rehearsal-ai-key').live_name = null;
+    assert.equal(MAP.checkMap(map).verdict, 'PASS');
+  });
+});
+
+test('map: an app env name the map does not cover fails', async (t) => {
+  await t.test('uncovered name', () => {
+    const map = mapExample();
+    map.app_env_names.push('MAIL_HOST');
+    const result = MAP.checkMap(map);
+    assert.deepEqual(codes(result), [MAP.REASONS.ENV_NAME_UNCOVERED]);
+    assert.match(result.reasons[0].detail, /MAIL_HOST/);
+  });
+  await t.test('a name dropped from the resource that supplied it', () => {
+    const map = mapExample();
+    resource(map, 'rehearsal-bucket').env_names = ['STORAGE_BUCKET', 'STORAGE_ACCESS_KEY_ID'];
+    assert.deepEqual(codes(MAP.checkMap(map)), [MAP.REASONS.ENV_NAME_UNCOVERED]);
+  });
+  await t.test('a name supplied twice fails', () => {
+    const map = mapExample();
+    map.settings_env_names.push('DATABASE_URL');
+    assert.deepEqual(codes(MAP.checkMap(map)), [MAP.REASONS.MAP_INVALID]);
+  });
+  for (const name of ['API_TOKEN', 'DB_PASSWORD', 'SIGNING_SECRET', 'AI_API_KEY', 'SERVICE_CREDENTIALS']) {
+    await t.test(`secret-shaped ${name} from the settings file fails`, () => {
+      const map = mapExample();
+      if (!map.app_env_names.includes(name)) map.app_env_names.push(name);
+      map.settings_env_names.push(name);
+      if (name === 'AI_API_KEY') resource(map, 'rehearsal-ai-key').env_names = [];
+      const result = MAP.checkMap(map);
+      assert.deepEqual(codes(result), [MAP.REASONS.MAP_INVALID]);
+      assert.match(result.reasons.map((reason) => reason.detail).join('\n'), /never the settings file/);
+    });
+  }
+  await t.test('a count such as MAX_TOKENS may come from the settings file', () => {
+    const map = mapExample();
+    map.app_env_names.push('MAX_TOKENS');
+    map.settings_env_names.push('MAX_TOKENS');
+    assert.equal(MAP.checkMap(map).verdict, 'PASS');
+  });
+  await t.test('an env name that is not a key name fails without echo', () => {
+    const map = mapExample();
+    map.app_env_names.push(`MAIL_HOST=${PLAIN_SECRET}`);
+    const result = MAP.checkMap(map);
+    assert.deepEqual(codes(result), [MAP.REASONS.MAP_INVALID]);
+    assertNoEcho(result, PLAIN_SECRET);
+  });
+});
+
+test('map: cleanup naming a bucket that is not a rehearsal bucket fails', async (t) => {
+  const cases = [
+    ['live\'s bucket', 'app-files'],
+    ['a bucket the map does not list', 'other-bucket'],
+    ['a map resource that is not a bucket', 'app-db-rehearsal-{run}'],
+    ['an empty name', '']
+  ];
+  for (const [name, bucket] of cases) {
+    await t.test(name, () => {
+      const map = mapExample();
+      map.cleanup.buckets.push(bucket);
+      assert.deepEqual(codes(MAP.checkMap(map)), [MAP.REASONS.CLEANUP_NOT_REHEARSAL]);
+    });
+  }
+  await t.test('a rehearsal bucket whose name is also a live name is not a rehearsal bucket', () => {
+    const map = mapExample();
+    resource(map, 'rehearsal-bucket').live_name = 'app-files-rehearsal';
+    assert.ok(codes(MAP.checkMap(map)).includes(MAP.REASONS.CLEANUP_NOT_REHEARSAL));
+  });
+  for (const [name, kind] of HOSTILE(MAP.BUCKET_KIND)) {
+    await t.test(`bucket kind ${name} is not a bucket`, () => {
+      const map = mapExample();
+      resource(map, 'rehearsal-bucket').kind = kind;
+      assert.ok(codes(MAP.checkMap(map)).includes(MAP.REASONS.CLEANUP_NOT_REHEARSAL));
+    });
+  }
+  await t.test('the same bucket in other case passes', () => {
+    const map = mapExample();
+    map.cleanup.buckets = ['APP-FILES-REHEARSAL'];
+    assert.equal(MAP.checkMap(map).verdict, 'PASS');
+  });
+});
+
+test('map: the shape is closed and fails closed', async (t) => {
+  const cases = [
+    ['unknown top-level field', (map) => { map.notes = 'x'; }],
+    ['unknown resource field', (map) => { resource(map, 'rehearsal-app').owner = 'x'; }],
+    ['missing app_env_names', (map) => { delete map.app_env_names; }],
+    ['missing cleanup', (map) => { delete map.cleanup; }],
+    ['per_run as text', (map) => { resource(map, 'rehearsal-app').per_run = 'true'; }],
+    ['missing live_name', (map) => { delete resource(map, 'rehearsal-app').live_name; }],
+    ['duplicate id', (map) => { resource(map, 'rehearsal-bucket').id = 'rehearsal-app'; }],
+    ['duplicate name', (map) => { resource(map, 'rehearsal-ai-key').name = 'app-files-rehearsal'; }],
+    ['not an object', () => null]
+  ];
+  for (const [name, change] of cases) {
+    await t.test(name, () => {
+      let map = mapExample();
+      const replaced = change(map);
+      if (replaced === null) map = [];
+      assert.deepEqual(codes(MAP.checkMap(map)), [MAP.REASONS.MAP_INVALID]);
+    });
+  }
+  await t.test('no resources', () => {
+    const map = mapExample();
+    map.resources = [];
+    const result = MAP.checkMap(map);
+    assert.equal(result.verdict, 'FAIL');
+    assert.ok(codes(result).includes(MAP.REASONS.MAP_INVALID));
+  });
+  for (const [name, spelling] of HOSTILE(MAP.MAP_SCHEMA)) {
+    await t.test(`schema ${name} fails`, () => {
+      const map = mapExample();
+      map.schema = spelling;
+      assert.deepEqual(codes(MAP.checkMap(map)), [MAP.REASONS.MAP_INVALID]);
+    });
+  }
+});
+
+test('map: CLI exit codes and no echo of unreadable input', (t) => {
+  assert.equal(cli(mapCheckerPath, [mapExamplePath]).status, 0);
+  const bad = mapExample();
+  bad.cleanup.buckets.push('app-files');
+  const failed = cli(mapCheckerPath, [scratch(t, 'map.json', bad)]);
+  assert.equal(failed.status, 2);
+  assert.equal(JSON.parse(failed.stdout).verdict, 'FAIL');
+  const broken = cli(mapCheckerPath, [scratch(t, 'map.json', `{"secret_source": "${PLAIN_SECRET}"`)]);
+  assert.equal(broken.status, 1);
+  assert.ok(!broken.stderr.includes(PLAIN_SECRET) && !broken.stdout.includes(PLAIN_SECRET));
+  assert.equal(cli(mapCheckerPath, []).status, 1);
+  assert.equal(cli(mapCheckerPath, [mapExamplePath, '--verbose']).status, 1);
+  const piped = spawnSync(process.execPath, [mapCheckerPath, '--stdin'], { input: `﻿${JSON.stringify(mapExample())}`, encoding: 'utf8' });
+  assert.equal(piped.status, 0, piped.stderr);
+});
+
+// ---- settings names checker ----
+
+test('settings: equal names pass; numbers and flags are not read as secrets', () => {
+  const result = SETTINGS.checkSettings(settingsExample(), exampleNames());
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result.reasons));
+  assert.deepEqual([result.missing, result.extra], [[], []]);
+});
+
+test('settings: missing and extra names fail and are named', async (t) => {
+  await t.test('missing', () => {
+    const names = exampleNames();
+    names.names = names.names.filter((name) => name !== 'SESSION_SECRET' && name !== 'APP_MODE');
+    const result = SETTINGS.checkSettings(settingsExample(), names);
+    assert.deepEqual(codes(result), [SETTINGS.REASONS.NAMES_MISSING]);
+    assert.deepEqual(result.missing, ['APP_MODE', 'SESSION_SECRET']);
+  });
+  await t.test('extra', () => {
+    const names = exampleNames();
+    names.names.push('DEBUG_MODE');
+    const result = SETTINGS.checkSettings(settingsExample(), names);
+    assert.deepEqual(codes(result), [SETTINGS.REASONS.NAMES_EXTRA]);
+    assert.deepEqual(result.extra, ['DEBUG_MODE']);
+  });
+  await t.test('both', () => {
+    const names = exampleNames();
+    names.names = names.names.filter((name) => name !== 'AI_MODEL');
+    names.names.push('AI_MODEL_NAME');
+    assert.deepEqual(codes(SETTINGS.checkSettings(settingsExample(), names)), [SETTINGS.REASONS.NAMES_EXTRA, SETTINGS.REASONS.NAMES_MISSING]);
+  });
+  await t.test('names compare exactly, case included', () => {
+    const names = exampleNames();
+    names.names = names.names.map((name) => (name === 'APP_MODE' ? 'App_Mode' : name));
+    assert.deepEqual(codes(SETTINGS.checkSettings(settingsExample(), names)), [SETTINGS.REASONS.NAMES_EXTRA, SETTINGS.REASONS.NAMES_MISSING]);
+  });
+});
+
+test('settings: a secret value fails and is never echoed', async (t) => {
+  const cases = [
+    ['a secret-named setting with a value', (settings) => { settings.settings.WEBHOOK_TOKEN = PLAIN_SECRET; }, PLAIN_SECRET],
+    ['a key-shaped value under any name', (settings) => { settings.settings.NOTE = OPENAI_KEY; }, OPENAI_KEY],
+    ['a key-shaped secret name', (settings) => { settings.secret_names.push(AWS_KEY); }, AWS_KEY]
+  ];
+  for (const [name, change, value] of cases) {
+    await t.test(name, () => {
+      const settings = settingsExample();
+      change(settings);
+      const result = SETTINGS.checkSettings(settings, exampleNames());
+      assert.deepEqual(codes(result), [SETTINGS.REASONS.SECRET_IN_SETTINGS]);
+      assertNoEcho(result, value);
+    });
+  }
+  await t.test('a value in the names file fails without echo', () => {
+    const names = exampleNames();
+    names.names.push(`DEBUG_MODE=${PLAIN_SECRET}`);
+    const result = SETTINGS.checkSettings(settingsExample(), names);
+    assert.deepEqual(codes(result), [SETTINGS.REASONS.SETTINGS_INVALID]);
+    assertNoEcho(result, PLAIN_SECRET);
+  });
+  await t.test('a key-shaped entry in the names file', () => {
+    const names = exampleNames();
+    names.names.push(AWS_KEY);
+    const result = SETTINGS.checkSettings(settingsExample(), names);
+    assert.deepEqual(codes(result), [SETTINGS.REASONS.SECRET_IN_SETTINGS]);
+    assertNoEcho(result, AWS_KEY);
+  });
+});
+
+test('settings: the shapes are closed and fail closed', async (t) => {
+  const cases = [
+    ['unknown settings field', (settings) => { settings.notes = 'x'; }, null],
+    ['missing secret_names', (settings) => { delete settings.secret_names; }, null],
+    ['a nested setting value', (settings) => { settings.settings.LIMITS = { max: 1 }; }, null],
+    ['a setting key that is not an env name', (settings) => { settings.settings['app mode'] = 'x'; }, null],
+    ['a name both setting and secret', (settings) => { settings.secret_names.push('APP_MODE'); }, null],
+    ['a duplicate secret name', (settings) => { settings.secret_names.push('AI_API_KEY'); }, null],
+    ['unknown names field', null, (names) => { names.values = {}; }],
+    ['names not a list', null, (names) => { names.names = 'APP_MODE'; }],
+    ['a duplicate app name', null, (names) => { names.names.push('APP_MODE'); }]
+  ];
+  for (const [name, changeSettings, changeNames] of cases) {
+    await t.test(name, () => {
+      const settings = settingsExample();
+      const names = exampleNames();
+      if (changeSettings) changeSettings(settings);
+      if (changeNames) changeNames(names);
+      assert.deepEqual(codes(SETTINGS.checkSettings(settings, names)), [SETTINGS.REASONS.SETTINGS_INVALID]);
+    });
+  }
+  for (const [schema, which] of [[SETTINGS.SETTINGS_SCHEMA, 'settings'], [SETTINGS.NAMES_SCHEMA, 'names']]) {
+    for (const [name, spelling] of HOSTILE(schema)) {
+      await t.test(`${which} schema ${name} fails`, () => {
+        const settings = settingsExample();
+        const names = exampleNames();
+        (which === 'settings' ? settings : names).schema = spelling;
+        assert.deepEqual(codes(SETTINGS.checkSettings(settings, names)), [SETTINGS.REASONS.SETTINGS_INVALID]);
+      });
+    }
+  }
+  for (const [name, spelling] of HOSTILE('APP_MODE').filter(([id]) => id !== 'upper case')) {
+    await t.test(`app name APP_MODE ${name} is refused, not compared`, () => {
+      const names = exampleNames();
+      names.names = names.names.map((entry) => (entry === 'APP_MODE' ? spelling : entry));
+      assert.deepEqual(codes(SETTINGS.checkSettings(settingsExample(), names)), [SETTINGS.REASONS.SETTINGS_INVALID]);
+    });
+  }
+});
+
+test('settings: CLI exit codes', (t) => {
+  const namesFile = scratch(t, 'names.json', exampleNames());
+  assert.equal(cli(settingsCheckerPath, [settingsExamplePath, '--names', namesFile]).status, 0);
+  const extra = exampleNames();
+  extra.names.push('DEBUG_MODE');
+  assert.equal(cli(settingsCheckerPath, [settingsExamplePath, '--names', scratch(t, 'names.json', extra)]).status, 2);
+  assert.equal(cli(settingsCheckerPath, [settingsExamplePath]).status, 1);
+  assert.equal(cli(settingsCheckerPath, ['--names', namesFile]).status, 1);
+  assert.equal(cli(settingsCheckerPath, [settingsExamplePath, '--names', namesFile, '--names', namesFile]).status, 1);
+  const broken = cli(settingsCheckerPath, [settingsExamplePath, '--names', scratch(t, 'names.json', `["${PLAIN_SECRET}"`)]);
+  assert.equal(broken.status, 1);
+  assert.ok(!broken.stderr.includes(PLAIN_SECRET));
+});
+
+// ---- guidance ----
+
+test('rehearsal guidance covers the steps, traps, defaults, profiles and approvals, and every reason', () => {
+  const guide = fs.readFileSync(path.join(skillRoot, 'references', 'rehearsal.md'), 'utf8');
+  for (const code of [...Object.values(MAP.REASONS), ...Object.values(SETTINGS.REASONS)]) {
+    assert.ok(guide.includes('`' + code + '`'), `rehearsal.md should explain ${code}`);
+  }
+  for (const profile of ['seed', 'verify', 'reopen', 'live-readonly']) {
+    assert.ok(guide.includes(`**${profile}:**`), `rehearsal.md should describe the ${profile} profile`);
+  }
+  for (const phrase of ['ledger trap', 'schema-only branch', 'scoped to that bucket only', 'metadata-only', 'standing_ok_covers',
+    'never covers a live resource', 'keep their own approval', 'Rollback drill', 'Promote', '(release-uat.md)']) {
+    assert.ok(guide.toLowerCase().includes(phrase.toLowerCase()), `rehearsal.md should cover: ${phrase}`);
+  }
+  for (const source of MAP.SECRET_SOURCES) assert.ok(guide.includes('`' + source + '`'), `rehearsal.md should name ${source}`);
+  const release = fs.readFileSync(path.join(skillRoot, 'references', 'release-uat.md'), 'utf8');
+  assert.ok(release.includes('(rehearsal.md)'), 'release-uat.md should link the rehearsal guidance');
+  const readme = fs.readFileSync(path.join(skillRoot, 'README.md'), 'utf8');
+  for (const file of ['references/rehearsal.md', 'scripts/rehearsal-map-check.cjs', 'scripts/settings-names-check.cjs',
+    'templates/rehearsal-resources.example.json', 'templates/release-settings.example.json']) {
+    assert.ok(readme.includes('`' + file + '`'), `README.md should list ${file}`);
+  }
+});
+
+test('rehearsal change names no real project, host or provider resource', () => {
+  const files = ['references/rehearsal.md', 'templates/rehearsal-resources.example.json', 'templates/release-settings.example.json',
+    'scripts/rehearsal-map-check.cjs', 'scripts/settings-names-check.cjs'];
+  for (const file of files) {
+    const text = fs.readFileSync(path.join(skillRoot, file), 'utf8');
+    assert.doesNotMatch(text, /https?:\/\//, `${file} should carry no address`);
+    assert.doesNotMatch(text, /\b(?:neon|minio|seaweedfs|coolify|hostinger|supabase|vercel|aws|gcp|azure)\b/i, `${file} should name no provider`);
+  }
+});
+
+// ---- G2 round 1 fixes ----
+
+// One bucket written other ways a provider or tool reads as the same bucket. Built at runtime from
+// the example's live bucket name.
+const SAME_BUCKET = (bare) => [
+  ['scheme address', `s3://${bare}`],
+  ['other scheme address', `gs://${bare}`],
+  ['resource name prefix', `arn:aws:s3:::${bare}`],
+  ['trailing slash', `${bare}/`],
+  ['trailing dot', `${bare}.`],
+  ['path inside it', `${bare}/run-1`]
+];
+
+test('map: a name written as an address or with a trailing mark never counts as another name', async (t) => {
+  for (const [name, spelling] of SAME_BUCKET('app-files')) {
+    await t.test(`live bucket name as ${name}: the rehearsal bucket named like live fails`, () => {
+      const map = mapExample();
+      const bucket = resource(map, 'rehearsal-bucket');
+      bucket.name = 'app-files';
+      bucket.live_name = spelling;
+      map.cleanup.buckets = ['app-files'];
+      const result = MAP.checkMap(map);
+      assert.equal(result.verdict, 'FAIL', JSON.stringify(result));
+      assert.equal(result.standing_ok_covers, null);
+      assert.ok(codes(result).includes(MAP.REASONS.MAP_INVALID), JSON.stringify(result.reasons));
+    });
+    await t.test(`rehearsal bucket name as ${name} fails`, () => {
+      const map = mapExample();
+      const bucket = resource(map, 'rehearsal-bucket');
+      bucket.name = spelling;
+      map.cleanup.buckets = [spelling];
+      const result = MAP.checkMap(map);
+      assert.equal(result.verdict, 'FAIL', JSON.stringify(result));
+      assert.equal(result.standing_ok_covers, null);
+    });
+    await t.test(`cleanup bucket as ${name} of live's bucket fails`, () => {
+      const map = mapExample();
+      map.cleanup.buckets.push(spelling);
+      assert.ok(codes(MAP.checkMap(map)).includes(MAP.REASONS.CLEANUP_NOT_REHEARSAL));
+    });
+  }
+  for (const [name, spelling] of SAME_BUCKET('app-db')) {
+    await t.test(`any kind: database live name as ${name} fails`, () => {
+      const map = mapExample();
+      const database = resource(map, 'rehearsal-database');
+      database.name = 'app-db';
+      database.live_name = spelling;
+      const result = MAP.checkMap(map);
+      assert.equal(result.verdict, 'FAIL', JSON.stringify(result));
+      assert.equal(result.standing_ok_covers, null);
+    });
+  }
+  await t.test('the example still passes', () => {
+    assert.equal(MAP.checkMap(mapExample()).verdict, 'PASS');
+  });
+});
+
+test('settings: a number under a secret-shaped name is a secret; a count is not', async (t) => {
+  for (const name of ['DB_PASSWORD', 'DB_PASSWORDS', 'SERVICE_API_KEY', 'SIGNING_SECRET', 'PIN_TOKEN']) {
+    await t.test(`${name} with a number fails without echo`, () => {
+      const settings = settingsExample();
+      settings.settings[name] = 83749201;
+      const result = SETTINGS.checkSettings(settings, exampleNames());
+      assert.deepEqual(codes(result), [SETTINGS.REASONS.SECRET_IN_SETTINGS]);
+      assertNoEcho(result, '83749201');
+    });
+  }
+  for (const name of ['AI_MAX_TOKENS', 'MAX_OUTPUT_TOKENS', 'RETRY_COUNT']) {
+    await t.test(`${name} with a number passes`, () => {
+      const settings = settingsExample();
+      const names = exampleNames();
+      settings.settings[name] = 4096;
+      if (!names.names.includes(name)) names.names.push(name);
+      assert.equal(SETTINGS.checkSettings(settings, names).verdict, 'PASS');
+    });
+  }
+});
+
+test('names that are not upper-case snake case are reported by place, never printed', async (t) => {
+  const pasted = ['xK9mQ2', 'vL7pR4wZ'].join('');
+  await t.test('map: an uncovered app env name', () => {
+    const map = mapExample();
+    map.app_env_names.push(pasted);
+    const result = MAP.checkMap(map);
+    assert.deepEqual(codes(result), [MAP.REASONS.ENV_NAME_UNCOVERED]);
+    assertNoEcho(result, pasted);
+    assert.match(result.reasons[0].detail, /app_env_names\[11\]/);
+  });
+  await t.test('map: a name listed twice', () => {
+    const map = mapExample();
+    map.app_env_names.push(pasted, pasted);
+    const result = MAP.checkMap(map);
+    assert.ok(codes(result).includes(MAP.REASONS.MAP_INVALID));
+    assertNoEcho(result, pasted);
+  });
+  await t.test('map: a name supplied twice', () => {
+    const map = mapExample();
+    map.app_env_names.push(pasted);
+    map.settings_env_names.push(pasted);
+    resource(map, 'rehearsal-app').env_names.push(pasted);
+    const result = MAP.checkMap(map);
+    assert.ok(codes(result).includes(MAP.REASONS.MAP_INVALID));
+    assertNoEcho(result, pasted);
+  });
+  await t.test('settings: an extra app name', () => {
+    const names = exampleNames();
+    names.names.push(pasted);
+    const result = SETTINGS.checkSettings(settingsExample(), names);
+    assert.deepEqual(codes(result), [SETTINGS.REASONS.NAMES_EXTRA]);
+    assertNoEcho(result, pasted);
+    assert.deepEqual(result.extra, [`names[${names.names.length - 1}]`]);
+  });
+  await t.test('settings: a missing name', () => {
+    const settings = settingsExample();
+    settings.secret_names.push(pasted);
+    const result = SETTINGS.checkSettings(settings, exampleNames());
+    assert.deepEqual(codes(result), [SETTINGS.REASONS.NAMES_MISSING]);
+    assertNoEcho(result, pasted);
+  });
+  await t.test('settings: a name both setting and secret', () => {
+    const settings = settingsExample();
+    settings.settings[pasted] = 1;
+    settings.secret_names.push(pasted);
+    const result = SETTINGS.checkSettings(settings, exampleNames());
+    assert.ok(codes(result).includes(SETTINGS.REASONS.SETTINGS_INVALID));
+    assertNoEcho(result, pasted);
+  });
+  await t.test('upper-case snake case names are still printed', () => {
+    const names = exampleNames();
+    names.names.push('LEGACY_FLAG');
+    assert.deepEqual(SETTINGS.checkSettings(settingsExample(), names).extra, ['LEGACY_FLAG']);
+  });
+});

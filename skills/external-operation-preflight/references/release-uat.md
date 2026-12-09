@@ -11,7 +11,7 @@ A new revision reaches production only after it ran on a test app and passed age
 5. **Agent UAT:** walk every line of the repository's release UAT checklist on the test app. Fix and start again from step 1 on any failure.
 6. **Owner UAT:** read the test app's address back from the provider and send the owner one message: the address, only the lines that need a human eye, and anything the agent could not run. The owner replies pass or fail.
 7. **Plan the live change** with `operation.revision` equal to the tested one and `operation.release_uat` (below), citing the test-app plan's `plan_sha256`. Run the checker; the owner approves that hash.
-8. **Go live,** read the running revision back from the provider, and do every `required_read_back` item.
+8. **Go live:** first do every `before the action:` read-back item and stop if one fails. Then go live, read the running revision back from the provider, and do every other `required_read_back` item.
 9. **Remove a temporary test app** after the owner's result, and read its absence back from the provider. A test app that later sessions depend on follows [the recovery identity rules](recovery-identity.md).
 
 ## What a test app is
@@ -50,6 +50,7 @@ A running copy of the app outside production, reachable only by the owner and ag
 - **`operation.uat_waiver`:** for an emergency, only the owner skips the test app, by typing it: `granted_by: owner`, `reason`, `reference`, `recorded_at` (not after the check) and `revision`, equal to `operation.revision`, so a waiver never carries over to another commit or build. Only a `create` or `restore` with no `operation.revision` is waived with no revision, and then `recorded_at` is at most one day before the check, so the waiver comes from this emergency, not an older one. The plan shows the waiver as a notice. A rollback to the last live revision needs no waiver.
 - **Check time:** the checker reads the clock, or `--now` with a date (`2026-10-25`, read as 00:00 UTC) or a full UTC time (`2026-10-25T18:00:00Z`). A date alone is the start of that day, so an owner UAT or waiver recorded later that day counts as after the check and holds: give the full time to check it the same day.
 - The [live deploy example](../templates/live-deploy-plan.example.json) cites the hash of the [test-app example](../templates/test-app-plan.example.json).
+- **A rehearsal app** built each release from a names-only map is a test app: [rehearse before redeploy](rehearsal.md).
 
 ## What the checker cannot prove
 
