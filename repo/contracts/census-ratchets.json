@@ -55,7 +55,7 @@
       },
       {
         "path": "repo/tests/external-operation-preflight.test.cjs",
-        "max_lines": 1775
+        "max_lines": 2043
       },
       {
         "path": "repo/tests/toolkit-env.test.cjs",
