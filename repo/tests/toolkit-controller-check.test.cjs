@@ -13,6 +13,7 @@ const CLEAN = {
   [SCRIPTS.instructions]: { status: 0, stdout: 'current\n' },
   [SCRIPTS.tasks]: { status: 0, stdout: 'current\n' },
   [SCRIPTS.programme]: { status: 0, stdout: 'Attention: clear\n' },
+  [SCRIPTS.landing]: { status: 0, stdout: JSON.stringify({ ok: true, command: 'load', governance: 'on', count: 3, cap: 8, wait: false, line: 'Open task work: 3 of 8 (3 PRs #1, #2, #3, 0 builds with no PR yet); new builds may start', steps: [] }) },
   [SCRIPTS.ci]: { status: 0, stdout: JSON.stringify({ items: [{ level: 'CHECK', check: 'speed.jobs', path: '', message: 'judge' }] }) },
   [SCRIPTS.footer]: { status: 0, stdout: 'GitHub footer sweep (report only) of acme/app: no posts with the footer\n' },
   [SCRIPTS.refs]: { status: 0, stdout: 'SCRIPT REFERENCES: clear\n' },
@@ -45,7 +46,7 @@ const ALL = ['--checkout', '/repo', '--instructions', 'i.md', '--memory', 'm.md'
 test('a clean run prints one line and exits 0', () => {
   const { code, text } = run(ALL);
   assert.equal(code, 0);
-  assert.equal(text, 'CONTROLLER CHECK: clear (ok: guidebook instructions memory tasks owner-lines programme ci footer refs; skipped: toolkit)\n');
+  assert.equal(text, 'CONTROLLER CHECK: clear (ok: guidebook instructions memory tasks owner-lines programme ci footer refs; skipped: toolkit landing)\n');
 });
 
 test('checks are segregated by host and governance, and skip cleanly with the reason', () => {
@@ -54,7 +55,7 @@ test('checks are segregated by host and governance, and skip cleanly with the re
   for (const name of ['guidebook', 'instructions', 'memory', 'tasks']) {
     assert.deepEqual(chat.checks.find(check => check.name === name), { name, state: 'skipped', lines: ['Claude Projects only'] });
   }
-  assert.deepEqual(chat.checks.filter(check => check.state === 'ok').map(check => check.name), ['owner-lines', 'programme', 'ci', 'footer', 'refs']);
+  assert.deepEqual(chat.checks.filter(check => check.state === 'ok').map(check => check.name), ['owner-lines', 'programme', 'landing', 'ci', 'footer', 'refs']);
   const off = controllerCheck(parseArgs(['--host', 'chat', '--checkout', '/repo']), world({ binding: { ...GOVERNED, governance: 'disabled' } }).deps);
   assert.deepEqual(off.checks.find(check => check.name === 'programme').lines, ['governance off']);
   const none = controllerCheck(parseArgs(['--host', 'chat', '--checkout', '/repo']), world({ binding: null }).deps);
@@ -78,7 +79,7 @@ test('findings print compactly: counts by code and the top items, full detail be
   const compact = run(ALL, { results });
   assert.equal(compact.code, 1);
   assert.deepEqual(compact.text.trimEnd().split('\n'), [
-    'CONTROLLER CHECK: 1 need attention, 0 could not run (ok: guidebook instructions memory tasks owner-lines ci footer refs; skipped: toolkit)',
+    'CONTROLLER CHECK: 1 need attention, 0 could not run (ok: guidebook instructions memory tasks owner-lines ci footer refs; skipped: toolkit landing)',
     'ATTENTION programme: Attention: 6 new, 0 acknowledged (CLOSING_STORY 4, STALE_PR 2)',
     `  ${findings[0]}`, `  ${findings[1]}`, `  ${findings[2]}`,
     `  ... 3 more (--expand, or ${require('../scripts/toolkit-user-state.cjs').programmeCommand('attention')})`,
@@ -178,25 +179,25 @@ test('--json prints the report as data', () => {
   const report = JSON.parse(text);
   assert.equal(report.host, 'projects');
   assert.equal(report.governed, true);
-  assert.equal(report.checks.length, 10);
+  assert.equal(report.checks.length, 11);
   assert.equal(format(report).split('\n')[0].startsWith('CONTROLLER CHECK: clear'), true);
 });
 
 test('a run where every check is skipped says nothing ran and exits 1, never clear', () => {
   const { code, text } = run(['--host', 'chat', '--skip', 'refs']);
   assert.equal(code, 1);
-  assert.match(text, /^CONTROLLER CHECK: nothing ran \(skipped: toolkit guidebook instructions memory tasks owner-lines programme ci footer refs\): pass the inputs each skipped check names/);
+  assert.match(text, /^CONTROLLER CHECK: nothing ran \(skipped: toolkit guidebook instructions memory tasks owner-lines programme landing ci footer refs\): pass the inputs each skipped check names/);
   // With no inputs at all only the Toolkit's own script-reference check runs, which is not a clear run.
   const bare = run(['--host', 'chat']);
   assert.equal(bare.code, 1);
-  assert.match(bare.text, /^CONTROLLER CHECK: nothing ran \(ok: refs; skipped: toolkit guidebook instructions memory tasks owner-lines programme ci footer\)/);
+  assert.match(bare.text, /^CONTROLLER CHECK: nothing ran \(ok: refs; skipped: toolkit guidebook instructions memory tasks owner-lines programme landing ci footer\)/);
 });
 
 test('there is no stale or traces check: a stored task prompt that still skips one runs the rest', () => {
   for (const name of ['stale', 'traces']) assert.equal(require('../scripts/toolkit-controller-check.cjs').CHECKS.includes(name), false, name);
-  const { code, text, calls } = run([...ALL, '--skip', 'programme,traces,stale,ci']);
+  const { code, text, calls } = run([...ALL, '--skip', 'programme,landing,traces,stale,ci']);
   assert.equal(code, 0);
-  assert.equal(text, 'CONTROLLER CHECK: clear (ok: guidebook instructions memory tasks owner-lines footer refs; skipped: toolkit programme ci)\n');
+  assert.equal(text, 'CONTROLLER CHECK: clear (ok: guidebook instructions memory tasks owner-lines footer refs; skipped: toolkit programme landing ci)\n');
   assert.equal(calls.some(call => call.gh), false, 'no GitHub read of its own');
 });
 
@@ -293,4 +294,61 @@ test('a clear stored attention line, with where and when it was stored, is ok', 
   assert.match(text, /^CONTROLLER CHECK: clear /);
   const other = run(ALL, { results: { [SCRIPTS.programme]: { status: 0, stdout: 'Attention: clear-ish (stored on #7)\n' } } });
   assert.equal(other.code, 1, 'only the clear line with its stored note is clear');
+});
+
+// The landing row (toolkit-merge-train.cjs load, the read assign refuses a new G1 build from): every ready
+// PR and the open-PR cap's load, so ready PRs land before any new slice starts. Red on the parent: the
+// controller check had no landing row, so a run never named a ready PR or the load.
+test('the landing row names the load and every ready PR, from the merge train load, where governance is on', () => {
+  const load = more => ({ status: 0, stdout: JSON.stringify({ ok: true, command: 'load', governance: 'on', cap: 8, steps: [], ...more }) });
+  const landing = (results, argv = ['--host', 'chat', '--checkout', '/repo'], setup = {}) => {
+    const { deps, calls } = world({ results: { [SCRIPTS.landing]: results }, ...setup });
+    return { check: controllerCheck(parseArgs(argv), deps).checks.find(check => check.name === 'landing'), calls };
+  };
+  const ready = landing(load({ count: 4, wait: true, line: 'Open task work: 4 of 8 (4 PRs #1, #2, #3, #9, 0 builds with no PR yet); new builds wait (1 ready PR #9 waits to land first)',
+    steps: ['#9 at aaaaaaa is ready to land: node repo/scripts/toolkit-merge-train.cjs find --pr 9'] }));
+  assert.deepEqual(ready.check, { name: 'landing', state: 'attention', command: 'toolkit-merge-train.cjs load',
+    lines: ['Open task work: 4 of 8 (4 PRs #1, #2, #3, #9, 0 builds with no PR yet); new builds wait (1 ready PR #9 waits to land first)', '#9 at aaaaaaa is ready to land: node repo/scripts/toolkit-merge-train.cjs find --pr 9'] });
+  // It runs the merge train's load, read only, in the checkout.
+  assert.deepEqual(ready.calls.filter(call => call.script === SCRIPTS.landing).map(call => [call.args, call.options]), [[['load', '--json'], { cwd: path.resolve('/repo') }]]);
+  const full = landing(load({ count: 8, wait: true, line: 'Open task work: 8 of 8 (8 PRs #1, #2, #3, #4, #5, #6, #7, #8, 0 builds with no PR yet); new builds wait (at the cap, until it drops below 8)' }));
+  assert.equal(full.check.state, 'attention');
+  const clear = landing(load({ count: 2, wait: false, line: 'Open task work: 2 of 8 (2 PRs #1, #2, 0 builds with no PR yet); new builds may start' }));
+  assert.deepEqual(clear.check, { name: 'landing', state: 'ok', lines: ['Open task work: 2 of 8 (2 PRs #1, #2, 0 builds with no PR yet); new builds may start'] });
+  // A read that did not finish is a check that could not run, never a clear one.
+  const failed = landing({ status: 2, stdout: JSON.stringify({ ok: false, error: 'the open PRs and task states could not be read (GH_FAILED), so the open-PR cap\'s load is unknown; run it again' }) });
+  assert.deepEqual(failed.check, { name: 'landing', state: 'failed', lines: ["the open PRs and task states could not be read (GH_FAILED), so the open-PR cap's load is unknown; run it again"] });
+  assert.equal(landing({ status: 0, stdout: 'not json' }).check.state, 'failed');
+  assert.equal(landing(load({ count: 2, wait: false })).check.state, 'failed', 'a report with no line');
+  // Where governance is off, or there is no binding or checkout, it is skipped and nothing runs.
+  const off = landing(load({}), undefined, { binding: { ...GOVERNED, governance: 'disabled' } });
+  assert.deepEqual(off.check.lines, ['governance off']);
+  assert.equal(off.calls.some(call => call.script === SCRIPTS.landing), false);
+  assert.deepEqual(landing(load({}), undefined, { binding: null }).check.lines, ['no programme binding in the checkout']);
+  assert.deepEqual(landing(load({}), ['--host', 'chat']).check.lines, ['pass --checkout <dir>']);
+  // A Claude Projects thread has no GitHub CLI or programme store: its hourly run lists ready PRs itself.
+  const projects = landing(load({}), ['--host', 'projects', '--checkout', '/repo']);
+  assert.deepEqual(projects.check.lines, ['chat only']);
+  assert.equal(projects.calls.some(call => call.script === SCRIPTS.landing), false);
+  // It counts toward the run's exit: a ready PR left waiting is never a clear run.
+  const { code, text } = run(['--host', 'chat', '--checkout', '/repo'], { results: { [SCRIPTS.landing]: load({ count: 4, wait: true, line: 'Open task work: 4 of 8 (...); new builds wait (1 ready PR #9 waits to land first)', steps: ['#9 at aaaaaaa is ready to land: node repo/scripts/toolkit-merge-train.cjs find --pr 9'] }) } });
+  assert.equal(code, 1);
+  assert.match(text, /\nATTENTION landing: Open task work: 4 of 8 \(\.\.\.\); new builds wait \(1 ready PR #9 waits to land first\)\n  #9 at aaaaaaa is ready to land: node repo\/scripts\/toolkit-merge-train\.cjs find --pr 9\n/);
+});
+
+// G2 round 1 L3 (PR 1933): with four or more ready PRs the default (compact) check prints three detail
+// lines, so the load line from the merge train's own loadReport must name every ready PR. Red on 0ba541a:
+// the compact output named only the first three ready PRs.
+test('S2 fix 1 L3: the compact controller check names every ready PR, more than three included', () => {
+  const route = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
+  // Seven open PRs, five of them ready: the counted list alone does not say which five.
+  const numbers = [11, 12, 13, 14, 15];
+  const report = route.loadReport({ load: { count: 7, prs: [10, ...numbers, 16], builds: [] }, ready: numbers.map(number => ({ number, head: String(number).repeat(20) })) });
+  const { code, text } = run(['--host', 'chat', '--checkout', '/repo'], { results: { [SCRIPTS.landing]: { status: 0, stdout: JSON.stringify({ ok: true, command: 'load', governance: 'on', ...report }) } } });
+  assert.equal(code, 1);
+  assert.match(text, /\.\.\. 2 more \(--expand/, 'compact: three of the five steps shown');
+  assert.doesNotMatch(text, /#14 at |#15 at /, 'the last two steps are not shown');
+  const landingLines = text.split('\n').filter(line => line.startsWith('ATTENTION landing:'));
+  assert.equal(landingLines.length, 1);
+  assert.match(landingLines[0], /; new builds wait \(5 ready PRs #11, #12, #13, #14, #15 wait to land first\)$/, 'the shown line names every ready PR');
 });

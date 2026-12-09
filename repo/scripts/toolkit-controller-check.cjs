@@ -14,6 +14,10 @@
 //   guidebook, instructions, memory, tasks   Claude Projects only
 //   programme                                only where the checkout's programme binding says
 //                                            governance is enabled
+//   landing                                  chat only, where governance is enabled: the open-PR cap's
+//                                            load and every ready PR (toolkit-merge-train.cjs load, the
+//                                            read assign refuses a new build from), so ready PRs land
+//                                            before any new slice starts
 //   owner-lines                              any controller given --owner-lines <file>: the owner's own
 //                                            lines in its instructions or memory, linted against the
 //                                            controller settings (--settings) and, on a Projects host,
@@ -56,7 +60,7 @@ const { spawnSync } = require('node:child_process');
 const ROOT = path.resolve(__dirname, '..', '..');
 const LIBRARY = '/mnt/project-files/toolkit/web-controller-projects';
 const BINDING_REL = '.github/toolkit-programme.json';
-const CHECKS = ['toolkit', 'guidebook', 'instructions', 'memory', 'tasks', 'owner-lines', 'programme', 'ci', 'footer', 'refs'];
+const CHECKS = ['toolkit', 'guidebook', 'instructions', 'memory', 'tasks', 'owner-lines', 'programme', 'landing', 'ci', 'footer', 'refs'];
 // Check names --skip still accepts after the check was removed, so a stored Claude Projects task
 // prompt or an older guidebook copy written before the removal still runs. Remove a name once no stored
 // prompt or guidebook checklist passes it. `traces` ran the decision-trace audit, which checks the body
@@ -72,6 +76,7 @@ const SCRIPTS = {
   tasks: 'repo/scripts/toolkit-projects-tasks.cjs',
   ownerLines: 'repo/scripts/toolkit-owner-lines.cjs',
   programme: 'skills/github-program-reconciler/scripts/programme.cjs',
+  landing: 'repo/scripts/toolkit-merge-train.cjs',
   ci: 'skills/secure-ci-cd/scripts/ci-checkup.cjs',
   footer: 'repo/scripts/toolkit-github-footer-sweep.cjs',
   refs: 'repo/scripts/check-script-references.cjs',
@@ -215,6 +220,19 @@ function checkProgramme(run, checkout) {
   return { state: 'attention', lines: [byCode ? `${first} (${byCode})` : first, ...items.map(item => item.line)], command: require('./toolkit-user-state.cjs').programmeCommand('attention') };
 }
 
+// The open-PR cap's load and the ready PRs (toolkit-merge-train.cjs load, the read assign refuses from):
+// attention while new builds wait (a ready PR waits to land, or the work is at the cap), with each ready
+// PR's find step; ok otherwise; failed when the read did not finish.
+function checkLanding(run, checkout) {
+  const result = run(SCRIPTS.landing, ['load', '--json'], { cwd: checkout });
+  let report = null;
+  try { report = JSON.parse(result.stdout); } catch { /* reported below */ }
+  if (!report || typeof report !== 'object') return { state: 'failed', lines: [why(result)] };
+  if (result.status !== 0 || report.ok !== true || typeof report.line !== 'string') return { state: 'failed', lines: [typeof report.error === 'string' ? report.error : why(result)] };
+  if (report.wait === true) return { state: 'attention', lines: [report.line, ...(Array.isArray(report.steps) ? report.steps : [])], command: 'toolkit-merge-train.cjs load' };
+  return { state: 'ok', lines: [report.line] };
+}
+
 const SHARD_CODES = new Set(['speed.shards', 'speed.shards-lopsided']);
 function checkCi(run, checkout) {
   const result = run(SCRIPTS.ci, ['--repo', checkout, '--json']);
@@ -275,6 +293,14 @@ function controllerCheck(options, deps = {}) {
       if (!binding) { skip(name, 'no programme binding in the checkout'); continue; }
       if (!governed) { skip(name, 'governance off'); continue; }
       outcome = checkProgramme(run, options.checkout);
+    } else if (name === 'landing') {
+      // The load is read with the GitHub CLI and the programme store, which a Projects thread has not;
+      // its hourly run lists the ready PRs in its own PR step.
+      if (host === 'projects') { skip(name, 'chat only'); continue; }
+      if (!options.checkout) { skip(name, 'pass --checkout <dir>'); continue; }
+      if (!binding) { skip(name, 'no programme binding in the checkout'); continue; }
+      if (!governed) { skip(name, 'governance off'); continue; }
+      outcome = checkLanding(run, options.checkout);
     } else if (name === 'ci') {
       if (!options.checkout) { skip(name, 'pass --checkout <dir>'); continue; }
       outcome = checkCi(run, options.checkout);
