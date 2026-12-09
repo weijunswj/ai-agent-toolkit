@@ -1391,8 +1391,9 @@ const unreadChecks = read => (read.refused ? requiredChecks.RUNS_REFUSED.replace
 const requiredChecksOf = (cwd, options) => governance.mergedBinding(cwd, options.registryOptions || {})?.required_checks || [];
 
 // Whether main's CI is still running at `main`: { state: 'running', 'done' or 'unread', why } (why: what
-// to do when unread). The required checks are the merged binding's (every check when it lists none);
-// --live's "main_committed_at" stands in for the commit's own time.
+// to do when unread). The required checks are the merged binding's (every check when it lists none), each
+// run only from its own workflow file on the default branch (finder mainRunning); --live's
+// "main_committed_at" stands in for the commit's own time.
 function mainCiState(cwd, manifest, main, options) {
   let committedAt;
   if (options.live) committedAt = JSON.parse(fs.readFileSync(options.live, 'utf8')).main_committed_at || null;
@@ -1403,7 +1404,9 @@ function mainCiState(cwd, manifest, main, options) {
   }
   const read = commitChecks(manifest, main, options, true);
   if (!read.contexts) return { state: 'unread', why: unreadChecks(read) };
-  return { state: finder.mainRunning(read.contexts, requiredChecksOf(cwd, options), { committedAt }) ? 'running' : 'done' };
+  const required = requiredChecksOf(cwd, options);
+  const producers = required.length ? protection.mergedProducers(cwd, required, options.registryOptions || {}) : null;
+  return { state: finder.mainRunning(read.contexts, required, { committedAt, producers }) ? 'running' : 'done' };
 }
 
 // Why the train pull request's own required checks at `head` do not allow the merge, or null: every

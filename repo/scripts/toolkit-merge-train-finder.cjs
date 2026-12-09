@@ -255,10 +255,12 @@ function missingChecks(contexts, required, producers) {
 // Whether main's CI is still running: a required check (every check when none is required) with a
 // deciding run or status not finished at the default branch's head, or with no GitHub Actions run there
 // yet while main's head is new (mainCheckMayStart, issue-closure.cjs). With none required and no run at
-// all yet, a new head counts as running too.
-function mainRunning(contexts, required, { committedAt = null, now = Date.now() } = {}) {
+// all yet, a new head counts as running too. `producers` is each required check's own workflow file
+// (missingChecks): only a run from it is the check's run, so a look-alike pass from another workflow
+// file leaves a new head running; without the map a pass reads unknown, which is not running.
+function mainRunning(contexts, required, { committedAt = null, now = Date.now(), producers = null } = {}) {
   const mayStart = mainCheckMayStart(committedAt, now);
-  const checks = [...requiredChecks.checkResults(contexts, required.length ? required : null).values()];
+  const checks = [...requiredChecks.checkResults(contexts, required.length ? required : null, producers).values()];
   if (!checks.length) return mayStart;
   return checks.some(check => check.running || (check.result === 'missing' && mayStart));
 }
@@ -557,7 +559,7 @@ function find(cwd, options, maxMembers) {
   // The owner's landing rule (landing-route.cjs): merge alone, start or join a train, stack the next
   // train behind a closed one, or wait for a lone landing in flight.
   const main = facts.mainChecks(branch);
-  const running = mainRunning(main.checks, required, { committedAt: main.committedAt });
+  const running = mainRunning(main.checks, required, { committedAt: main.committedAt, producers });
   // Lone landings are looked for only when one could hold a ready pull request back (G2 round 1 L3).
   const lone = tip || !ready.length ? [] : loneLandings(pulls, facts, { branch, required, held, trains });
   const plan = landingRoute({ branch, mainRunning: running, lone, trains, ready: ready.map(member => member.pr), maxMembers, nextTrain: Boolean(options.nextTrain) });
