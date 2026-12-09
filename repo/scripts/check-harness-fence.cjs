@@ -40,9 +40,9 @@
 // Moves: a generic file that held counted harness code at the base and moved (git's rename
 // detection, 50% similarity) to a path the fence skips or does not read fails; moved to an adapter
 // path, it leaves a note for the reviewer. Known limit: it sees only the moves git pairs as a rename.
-// A copy, a merge into an existing file, or a move with about half the file rewritten or added reads
-// as a delete plus an add; a base allowlisted file deleted that way gets a note, and the reviewer
-// checks where its code went.
+// A copy (the original kept or trimmed), a merge into an existing file, or a move with about half the
+// file rewritten or added is not seen as a move. A base allowlisted file that is deleted gets a note,
+// and the reviewer checks where its code went; a copy whose original stays gets none.
 // The base is DIFF_BASE in CI, else where HEAD left origin/main (toolkit-diff-base.cjs). It runs
 // only in this repository's own CI and writes nothing.
 //
@@ -466,10 +466,10 @@ class HarnessFence {
 
   // A generic file that held counted harness code at the base stays fenced when it moves: moved to
   // a path the fence skips or does not read, it fails; moved to an adapter path, the reviewer checks
-  // it holds only that harness's code. A move git does not pair as a rename (a copy, a merge into an
-  // existing file, about half the file rewritten or added) reads as a delete plus an add, so the
-  // move is not seen; a base allowlisted file deleted that way, with no `from` entry carrying its
-  // allowance, gets a note so the reviewer checks where its code went.
+  // it holds only that harness's code. A move git does not pair as a rename (a merge into an existing
+  // file, about half the file rewritten or added) is not seen, nor is a copy that keeps or trims its
+  // original. A base allowlisted file that is deleted, with no `from` entry carrying its allowance,
+  // gets a note so the reviewer checks where its code went; a copy whose original stays gets none.
   checkRenames(before, errors, notes) {
     const view = { contract: before, scanner: new HarnessScanner({ names: this.scope.names, modelIdPattern: before.modelIdPattern }) };
     for (const { from, to } of this.renames) {
