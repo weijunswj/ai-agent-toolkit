@@ -349,13 +349,15 @@ function rowsTableBody(rows, { states = storedStates(rows), repository = '', tas
   return [...lines, '', `${done} of ${counted}${plan} · ${link}`].join('\n');
 }
 
-// The rows a task page still holds open, for the closing check (issue-closure.cjs rowsLeft) (INT-TK421-1673: a `Closes` merge closed a
-// task with a DONE WHEN row unticked). { ids } in page order, or { unreadable } with why. A page with a
-// drawn ROWS block (a task with rows set) is read from its table: a row counts as settled only when its
-// mark is done or moved, or its text is struck through (dropped); any other line that does not read as the
-// table the sweep draws makes the block unreadable. Any other page counts its DONE WHEN checkbox rows
-// (programme-child-rows.cjs doneWhenChecks), whose place is the id a Rows line names. Pure; the readers
-// load only for a page that holds rows.
+// The rows a task page still holds open, read alike by the closing check (issue-closure.cjs rowsLeft) and
+// the sweep's reopen of a closed task (programme-state.cjs diffStaleNet) (INT-TK421-1673: a `Closes` merge
+// closed a task with a DONE WHEN row unticked). { ids, rows: [{ id, text }] } in page order, or
+// { unreadable } with why. A page with a drawn ROWS block (a task with rows set) is read from its table: a
+// row counts as settled only when its mark is done or moved, or its text is struck through (dropped); any
+// other line that does not read as the table the sweep draws makes the block unreadable. Any other page
+// counts its DONE WHEN checkbox rows (programme-child-rows.cjs doneWhenChecks), whose place is the id a
+// Rows line names; checkbox rows under a ROWS heading (polish rows) have no such id and are not counted.
+// Pure; the readers load only for a page that holds rows.
 const ROWS_BEGIN = /^<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS /m;
 // The ROWS table marks of a settled row (MARKS): done and moved.
 const SETTLED_MARKS = new Set(['\u2705', '\u27a1\ufe0f']);
@@ -365,19 +367,20 @@ function openPageRows(body) {
     const { findStateBlock } = require('./programme-state.cjs');
     const { block, error } = findStateBlock(text, 'ROWS');
     if (error || !block) return { unreadable: `its ROWS block cannot be read (${error || 'no end marker'})` };
-    const ids = [];
+    const rows = [];
     for (const line of block.body.split('\n')) {
       if (!line.trim() || line === '| Row | What | PRs |' || line === '|---|---|---|' || /^\d+ of \d+\b/.test(line)) continue;
       const cells = line.replace(/^\|/, '').replace(/\|[ \t]*$/, '').split(/(?<!\\)\|/).map(cell => cell.trim());
       const row = cells.length === 3 && line.startsWith('|') ? /^(\S+) ([1-9][0-9]?)$/u.exec(cells[0]) : null;
       if (!row) return { unreadable: 'its ROWS table has a line that does not read as a row' };
-      if (!SETTLED_MARKS.has(row[1]) && !/^~~[\s\S]*~~$/.test(cells[1])) ids.push(Number(row[2]));
+      if (!SETTLED_MARKS.has(row[1]) && !/^~~[\s\S]*~~$/.test(cells[1])) rows.push({ id: Number(row[2]), text: cells[1] });
     }
-    return { ids };
+    return { ids: rows.map(row => row.id), rows };
   }
-  if (!/^#{1,6} +DONE WHEN\b/im.test(text)) return { ids: [] };
-  const checks = require('./programme-child-rows.cjs').doneWhenChecks(text);
-  return { ids: checks.map((check, index) => (check.ticked ? null : index + 1)).filter(Boolean) };
+  if (!/^#{1,6} +DONE WHEN\b/im.test(text)) return { ids: [], rows: [] };
+  const rows = require('./programme-child-rows.cjs').doneWhenChecks(text).map((check, index) => ({ id: index + 1, ...check })).filter(check => !check.ticked)
+    .map(({ id, text: what }) => ({ id, text: what }));
+  return { ids: rows.map(row => row.id), rows };
 }
 
 // The row ids the PR's texts settle whole for task `number` in this repository: every readable Rows line
@@ -390,8 +393,25 @@ function settledRows(texts, repository, number) {
   }
   return ids;
 }
-// The closing check's row readers, passed into IssueClosureGuard as `rows`.
+
+// The row ids a task's merged PRs settle whole, for the reopen (programme-state.cjs diffStaleNet): `claims`
+// is each merged PR's claim for the task ({ merged_at, claim }, the claim parsed as prClaims or recordClaim
+// gives it, or null), and a row a PR settles whole counts unless a PR that merged later takes it back
+// `(undo)`. A closing PR's own Rows line settles its rows on both sides of the close, so the task its
+// last-row PR closed is not reopened for them.
+function mergedSettled(claims) {
+  const ids = new Set();
+  for (const { claim } of [...claims].sort((a, b) => Date.parse(a.merged_at) - Date.parse(b.merged_at))) {
+    for (const item of claim?.items || []) {
+      if (item.kind === 'done') ids.add(item.id);
+      else if (item.kind === 'undo') ids.delete(item.id);
+    }
+  }
+  return ids;
+}
+// The closing check's row readers, passed into IssueClosureGuard as `rows`; the reopen reads pages with
+// the same `open`.
 const closureRows = Object.freeze({ open: openPageRows, settled: settledRows });
 
-module.exports = Object.freeze({ closureRows, parseRowsLine, rowsLines, namedTasks, prClaims, recordClaim, recordSettles, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
+module.exports = Object.freeze({ closureRows, mergedSettled, parseRowsLine, rowsLines, namedTasks, prClaims, recordClaim, recordSettles, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
   ROWS_MAX, rowsProblems, rowsChangeProblems, doneWhenList, withoutDoneWhenList, storedStates, rowsCount, rowsLeft, rowsTableBody });

@@ -7238,9 +7238,9 @@ const REOPEN_ROWS_LISTED = 20;
 // The one comment a reopen posts on a task closed as completed with rows left (INT-TK421-1673), with the
 // marker that keeps it to one comment per close. `rows` lists the rows left: for a task with rows set its
 // rows not done, dropped or moved ({ id, slice, text }); else the page's unticked DONE WHEN checkbox rows
-// ({ id, text }) and `more`, the unticked checkbox rows under a ROWS heading. Row text is the page's own,
+// that no merged PR settled whole ({ id, text }, Reconciler closedRowsLeft). Row text is the page's own,
 // on one line, cut to REOPEN_TEXT_MAX, with no mention or markup that would ping someone or hide text.
-function childReopenNotice({ issue, closedAt, rows, more = 0, rowsSet = false }) {
+function childReopenNotice({ issue, closedAt, rows, rowsSet = false }) {
   const plain = value => {
     const text = String(value ?? '').replace(/\s+/g, ' ').trim().replace(/@/g, '(at)').replace(/</g, '&lt;');
     return text.length > REOPEN_TEXT_MAX ? `${text.slice(0, REOPEN_TEXT_MAX - 3)}...` : text;
@@ -7248,7 +7248,6 @@ function childReopenNotice({ issue, closedAt, rows, more = 0, rowsSet = false })
   const listed = rows.slice(0, REOPEN_ROWS_LISTED).map(row => (rowsSet ? `- Row ${row.id} (${plain(row.slice)}): ${plain(row.text)}` : `- DONE WHEN row ${row.id}: ${plain(row.text)}`));
   const rest = rows.length - listed.length;
   if (rest > 0) listed.push(`- and ${rest} more row${rest === 1 ? '' : 's'} left`);
-  if (more > 0) listed.push(`- and ${more} more unticked checkbox row${more === 1 ? '' : 's'} under ROWS`);
   const settle = rowsSet
     ? 'Settle each row with a Rows line in the pull request that builds it, or a record comment marking it dropped or moved; close the task as not planned only if the rest is dropped.'
     : 'Tick each row its merged pull requests delivered, or tick a row that moved with where it went (moved to #n); close the task as not planned only if the rest is dropped.';
@@ -9225,7 +9224,7 @@ class Reconciler {
   // answer). A pass that did not read the task's PRs or comments decides nothing: its open finding is carried
   // as it stands. The pick reads an open one as the rows chore (boardFacts rowsDue).
   rowsUnticked(parent, outcome, observed, findings, { page = null } = {}) {
-    const { prClaims, recordClaim } = require('./programme-rows.cjs');
+    const { prClaims } = require('./programme-rows.cjs');
     const seen = observed.prGraph?.discovery?.get(outcome.issue);
     const carry = () => findings.push(...openFindings(parent.attention || []).filter(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === outcome.issue)
       .map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
@@ -9237,10 +9236,8 @@ class Reconciler {
     if (!unlined.length && (page === null || !read.length)) return undefined;
     const comments = observed.comments.get(outcome.issue);
     if (!comments) return carry();
-    const { entriesFromComments, writerComments } = require('./decision-history.cjs');
-    const records = entriesFromComments(outcome.issue, writerComments(comments), { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries
-      .filter(entry => entry.record).sort((a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0));
-    const recorded = entry => records.map(record => recordClaim(record.text, { task: outcome.issue, pr: entry.pr.number })).filter(Boolean).at(-1) || null;
+    const recordedFor = this.recordedClaims(outcome.issue, comments);
+    const recorded = entry => recordedFor(entry.pr.number);
     const parts = [];
     const named = [];
     const open = unlined.filter(entry => !recorded(entry));
@@ -9256,6 +9253,46 @@ class Reconciler {
     }
     if (parts.length) findings.push({ code: 'ROWS_UNTICKED', issue: outcome.issue, detail: parts.join('; '), fact_at: new Date(Math.max(...named.map(entry => Date.parse(entry.pr.merged_at)))).toISOString() });
     return undefined;
+  }
+
+  // For task `issue`, a function of a PR number giving the rows claim of the newest record comment that
+  // names that PR (programme-rows.cjs recordClaim; a record ID of the binding's prefix, from an account that
+  // can write here), or null; `comments` are the task's comments as read.
+  recordedClaims(issue, comments) {
+    const { recordClaim } = rowsReader();
+    const { entriesFromComments, writerComments } = require('./decision-history.cjs');
+    const records = entriesFromComments(issue, writerComments(comments), { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries
+      .filter(entry => entry.record).sort((a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0));
+    return pr => records.map(record => recordClaim(record.text, { task: issue, pr })).filter(Boolean).at(-1) || null;
+  }
+
+  // The DONE WHEN rows a task without rows set, closed as completed, still keeps open, read as the closing
+  // check reads them (PR 1935 G2 M1): the page's unticked DONE WHEN rows (programme-rows.cjs closureRows.open,
+  // so polish rows under a ROWS heading are out on both sides) less every row the task's merged PRs settle
+  // whole (mergedSettled). A PR's claim is the newest record comment naming it, else its body's Rows line.
+  // The task's comments are read only when the bodies leave a row open, so a closed task whose rows its
+  // PRs settled costs no read. [{ id, text }], or null when the page's rows, the task's merged PRs, a body
+  // or the comments could not be read this pass: the reopen then decides nothing.
+  closedRowsLeft(parent, outcome, issue, observed) {
+    const { closureRows, mergedSettled, prClaims } = rowsReader();
+    const page = closureRows.open(issue.body);
+    if (page.unreadable) return null;
+    if (!page.rows.length) return [];
+    const seen = observed.prGraph?.discovery?.get(outcome.issue);
+    if (!seen?.complete || !Array.isArray(seen.merged)) return null;
+    const merged = seen.merged.map(pr => ({ ...pr, body: this.prBody(pr) }));
+    if (merged.some(pr => pr.body === null)) return null;
+    const claimOf = pr => prClaims(pr.body, { parent: parent.parent_issue, repository: this.binding.repository }).claims.get(outcome.issue) || null;
+    const left = recorded => {
+      const settled = mergedSettled(merged.map(pr => ({ merged_at: pr.merged_at, claim: recorded(pr.number) || claimOf(pr) })));
+      return page.rows.filter(row => !settled.has(row.id));
+    };
+    if (!left(() => null).length) return [];
+    let comments = observed.comments.get(outcome.issue);
+    if (!comments) {
+      try { comments = this.reader.comments(outcome.issue); } catch (error) { if (STOPS_PASS.has(error.code)) throw error; return null; }
+    }
+    return left(this.recordedClaims(outcome.issue, comments));
   }
 
   // Blocked tasks are rechecked on every pass (INT-TK421-1425). For each started task that lists blockers
@@ -9333,7 +9370,10 @@ class Reconciler {
   //                    it closed. A row moved to another task is ticked with where it went. With
   //                    governance on and min_toolkit at CHILD_REOPEN_READERS_SINCE or later, the pass
   //                    also plans `reopen_child` (INT-TK421-1673): the task reopens with one comment
-  //                    naming its rows left (childReopenNotice), at most CHILD_REOPEN_PER_PASS a pass;
+  //                    naming its rows left (childReopenNotice), at most CHILD_REOPEN_PER_PASS a pass.
+  //                    A task without rows set reopens only for DONE WHEN rows no merged PR settled
+  //                    whole, the rows the closing check counts (closedRowsLeft), so its last-row
+  //                    PR's `Closes` holds and polish rows under a ROWS heading reopen nothing;
   //   DONE_WHEN_ROWS_MISSING an open task with no checkbox row under DONE WHEN (rowTicks), so the graph
   //                    shows no Progress count: no DONE WHEN, plain or numbered rows, or none at all.
   // A task the pass did not read is left as it stands (the attention fold holds its findings).
@@ -9366,8 +9406,8 @@ class Reconciler {
       const ticks = rows.rowTicks(issue.body);
       if (ticks.unticked) {
         findings.push({ code: 'CLOSED_ROWS_UNTICKED', issue: outcome.issue, detail: `closed as completed with ${ticks.unticked} of ${ticks.ticked + ticks.unticked} DONE WHEN or ROWS checkbox row(s) unticked` });
-        const doneWhen = rows.doneWhenChecks(issue.body).map((check, index) => ({ ...check, id: index + 1 })).filter(check => !check.ticked);
-        reopen({ ...issue, number: outcome.issue }, { rows: doneWhen, more: ticks.unticked - doneWhen.length });
+        const left = reopenReady && reopens < CHILD_REOPEN_PER_PASS ? this.closedRowsLeft(parent, outcome, issue, observed) : null;
+        if (left?.length) reopen({ ...issue, number: outcome.issue }, { rows: left });
       }
     }
     const open = read.filter(row => row.issue.state === 'open');
