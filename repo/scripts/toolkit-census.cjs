@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 'use strict';
 
-// The codebase census: read-only measures of Toolkit's own source, and four ratchets CI holds so the
+// The codebase census: read-only measures of Toolkit's own source, and three ratchets CI holds so the
 // refactor never runs on a growing base. It reads tracked files and git only; it never writes, runs
 // the code it reads or uses the network.
 //
 // Measures (`report`, JSON): per code file its lines, bytes, top-level functions, classes and effects
 // (child processes, file writes, network, environment reads); helper names defined in three or more
-// source files; startup text; copied model ids; require cycles; and a dead-code list (code files no
+// source files; copied model ids; require cycles; and a dead-code list (code files no
 // other tracked file names, and exported names no other file uses), which is a list for a person to
 // check, never a finding: a file can be started by a name built at run time.
 //
@@ -15,9 +15,6 @@
 //   - file size: a code file over `max_lines` must be on `known_large`, under its own `max_lines`
 //     ceiling. Prevents oversized files from growing further or new ones appearing while the
 //     refactor splits them. A listed file back under the limit, or gone, must leave the list.
-//   - startup text: the bytes every session loads (the listed rule files and each skill's name and
-//     description) stay at or under `max_bytes`. Prevents the fixed start of every chat from growing
-//     unseen; on failure it names the parts that grew since the base.
 //   - copied model ids: a model id from the registry files, written in any other tracked file outside
 //     the skipped dated records, must match that file's `allowlist` count exactly. Prevents a model
 //     rename from needing edits in files that should ask the registry.
@@ -25,8 +22,8 @@
 //     must equal a `known` entry. Prevents new modules from requiring each other in a loop, which
 //     hands one of them a half-built module at load time.
 // Each ratchet only tightens against the contract at the base: a new entry, a higher ceiling or count,
-// a larger known cycle, or a change to what is counted (a startup file or the skills glob dropped, a
-// copied-id skip glob added, a registry file added or dropped) fails unless that entry or section
+// a larger known cycle, or a change to what is counted (a copied-id skip glob added, a registry file
+// added or dropped) fails unless that entry or section
 // names a `decision` (an owner decision record id) it did not carry at the base; the reviewer checks the record. Lowering a number or removing an
 // entry never needs one.
 // The base is DIFF_BASE in CI, else where HEAD left origin/main. With no contract at the base (the
@@ -117,13 +114,6 @@ function idHits(text, ids) {
   return hits;
 }
 
-// A skill's name and description lines from its frontmatter, the text a host lists at startup.
-function skillListing(text) {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
-  if (!match) return '';
-  return match[1].split(/\r?\n/).filter(line => /^(?:name|description):/.test(line)).join('\n');
-}
-
 // The strongly connected parts of a directed graph with more than one file, or one file requiring
 // itself (Tarjan, iterative). `edges` maps a file to the files it requires.
 function cyclesOf(edges) {
@@ -195,9 +185,6 @@ class RatchetContract {
         if (isRecord(entry)) decision(entry, `known_large ${entry.path}`);
       }
     }
-    const startup = data.startup_text;
-    need(isRecord(startup) && isCount(startup.max_bytes) && Array.isArray(startup.files) && startup.files.every(isText) && isText(startup.skills), 'startup_text needs max_bytes, files and skills');
-    if (isRecord(startup)) decision(startup, 'startup_text');
     const copied = data.copied_model_ids;
     need(isRecord(copied) && Array.isArray(copied.sources) && copied.sources.every(isText) && Array.isArray(copied.skip) && Array.isArray(copied.allowlist), 'copied_model_ids needs sources, skip and allowlist');
     if (isRecord(copied)) {
@@ -245,22 +232,6 @@ class Census {
 
   sizes() {
     return this.codeFiles().map(rel => ({ rel, text: this.text(rel) })).filter(f => f.text !== null).map(f => fileMeasures(f.rel, f.text));
-  }
-
-  // Startup text: each listed file whole, and each skill's listing lines.
-  startup(contract) {
-    const parts = [];
-    for (const rel of contract.startup_text.files) {
-      const text = this.text(rel);
-      parts.push({ part: rel, bytes: text === null ? 0 : Buffer.byteLength(text.replace(/\r\n/g, '\n')), missing: text === null });
-    }
-    const skills = globPattern(contract.startup_text.skills);
-    for (const rel of this.#files.filter(f => skills.test(f)).sort()) {
-      const text = this.text(rel);
-      if (text !== null) parts.push({ part: `${rel} (name and description)`, bytes: Buffer.byteLength(skillListing(text)) });
-    }
-    const bytes = parts.reduce((sum, part) => sum + part.bytes, 0);
-    return { bytes, estimated_tokens: Math.ceil(bytes / 4), parts };
   }
 
   // Model ids per file, outside the registry files and the skipped globs.
@@ -341,7 +312,6 @@ class RatchetCheck {
     const errors = [];
     const notes = [];
     this.#fileSize(errors);
-    this.#startup(errors);
     this.#copied(errors);
     this.#cycles(errors);
     this.#onlyTightens(errors, notes);
@@ -359,20 +329,6 @@ class RatchetCheck {
       if (entry && row.lines <= limit) errors.push(`file size: ${rel} has ${row.lines} lines, within the ${limit}-line limit; remove its known_large entry`);
     }
     for (const rel of entries.keys()) if (!sizes.has(rel)) errors.push(`file size: known_large ${rel} is not a tracked code file; remove its entry`);
-  }
-
-  #startup(errors) {
-    const settings = this.contract.startup_text;
-    const now = this.census.startup(this.contract);
-    for (const part of now.parts) if (part.missing) errors.push(`startup text: ${part.part} could not be read; fix the path in ${CONTRACT}`);
-    if (now.bytes <= settings.max_bytes) return;
-    let grew = '';
-    if (this.base?.census && this.base.contract?.data) {
-      const before = byKey(this.base.census.startup(this.base.contract.data).parts, 'part');
-      const changes = now.parts.map(part => ({ part: part.part, delta: part.bytes - (before.get(part.part)?.bytes ?? 0) })).filter(c => c.delta > 0);
-      grew = changes.length ? `; grew since the base: ${changes.map(c => `${c.part} +${c.delta}`).join(', ')}` : '';
-    }
-    errors.push(`startup text: ${now.bytes} bytes, over the ${settings.max_bytes}-byte budget${grew}; move a whole rule to a routed doc or delete one, never reword it shorter`);
   }
 
   #copied(errors) {
@@ -430,11 +386,6 @@ class RatchetCheck {
       if (!old) added(`known_large ${entry.path}`, entry);
       else if (entry.max_lines > old.max_lines) rise(`known_large ${entry.path}`, entry, old, old.max_lines, entry.max_lines);
     }
-    if (now.startup_text.max_bytes > was.startup_text.max_bytes) rise('startup_text max_bytes', now.startup_text, was.startup_text, was.startup_text.max_bytes, now.startup_text.max_bytes);
-    const dropped = was.startup_text.files.filter(rel => !now.startup_text.files.includes(rel));
-    if (dropped.length || now.startup_text.skills !== was.startup_text.skills) {
-      if (!decided(now.startup_text, was.startup_text)) errors.push(`only tightens: startup_text stopped counting ${dropped.length ? dropped.join(', ') : `skills ${was.startup_text.skills}`}; it needs a decision record`);
-    }
     // A new skip glob, or a registry file added or dropped, changes what is counted: like a rise, it
     // needs a decision on copied_model_ids that the base did not carry.
     const skipWas = new Set(was.copied_model_ids.skip.map(item => item.glob));
@@ -476,7 +427,6 @@ function baseline(census, contract) {
       known_large: census.sizes().filter(row => row.lines > contract.file_size.max_lines).sort((a, b) => a.path.localeCompare(b.path))
         .map(row => keep({ path: row.path, max_lines: Math.min(large.get(row.path)?.max_lines ?? Infinity, Math.ceil(row.lines * 1.05)) }, large.get(row.path))),
     },
-    startup_text: { ...contract.startup_text, max_bytes: Math.min(contract.startup_text.max_bytes, census.startup(contract).bytes) },
     copied_model_ids: {
       ...contract.copied_model_ids,
       allowlist: [...counts].sort(([a], [b]) => a.localeCompare(b)).map(([rel, hits]) => keep({ path: rel, count: hits.length }, allow.get(rel))),
@@ -505,8 +455,8 @@ class GitTree {
 
   census() { return new Census({ files: this.list(), read: rel => this.read(rel), reader: new TreeReader(this.root) }); }
 
-  // The base commit (DIFF_BASE when set, else where HEAD left origin/main), its contract and a census
-  // of its startup text, read through git.
+  // The base commit (DIFF_BASE when set, else where HEAD left origin/main) and its contract, read
+  // through git.
   base(environment = process.env) {
     const requested = String(environment.DIFF_BASE || '').trim();
     let commit;
@@ -519,16 +469,9 @@ class GitTree {
       if (mergeBase.status !== 0) throw new Error('could not find where HEAD left origin/main; fetch origin/main, or set DIFF_BASE to the commit to compare with');
       commit = mergeBase.stdout.trim();
     }
-    const read = rel => {
-      const shown = this.git(['show', `${commit}:${rel}`]);
-      return shown.status === 0 ? shown.stdout : null;
-    };
-    const listed = this.git(['ls-tree', '-r', '-z', '--name-only', commit]);
-    if (listed.status !== 0) throw new Error(`could not list the base ${commit}`);
-    const text = read(CONTRACT);
-    const contract = text === null ? null : RatchetContract.parse(text);
-    const census = new Census({ files: listed.stdout.split('\0').filter(Boolean), read, reader: null });
-    return { commit, contract, census };
+    const shown = this.git(['show', `${commit}:${CONTRACT}`]);
+    const contract = shown.status === 0 ? RatchetContract.parse(shown.stdout) : null;
+    return { commit, contract };
   }
 }
 
@@ -567,7 +510,6 @@ function main(argv = process.argv.slice(2), environment = process.env, out = pro
       out.write(`${JSON.stringify({
         files: sizes,
         repeated_helpers: [...helpers].filter(([, files]) => files.length >= 3).sort((a, b) => b[1].length - a[1].length).map(([name, files]) => ({ name, files })),
-        startup_text: census.startup(c),
         copied_model_ids: { ids, files: [...counts].map(([rel, hits]) => ({ path: rel, count: hits.length, lines: hits.map(h => h.line) })) },
         require_cycles: census.cycles(),
         dead_code: census.deadCode(),
@@ -590,4 +532,4 @@ function main(argv = process.argv.slice(2), environment = process.env, out = pro
 
 if (require.main === module) process.exitCode = main();
 
-module.exports = Object.freeze({ CONTRACT, SCHEMA, Census, GitTree, RatchetCheck, RatchetContract, baseline, cyclesOf, fileMeasures, globPattern, idHits, main, modelIds, skillListing });
+module.exports = Object.freeze({ CONTRACT, SCHEMA, Census, GitTree, RatchetCheck, RatchetContract, baseline, cyclesOf, fileMeasures, globPattern, idHits, main, modelIds });

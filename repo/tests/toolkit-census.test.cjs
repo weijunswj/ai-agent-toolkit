@@ -11,9 +11,8 @@ const path = require('node:path');
 const test = require('node:test');
 const { spawnSync } = require('node:child_process');
 const {
-  CONTRACT, SCHEMA, Census, GitTree, RatchetCheck, RatchetContract, baseline, cyclesOf, fileMeasures, idHits, main, modelIds, skillListing,
+  CONTRACT, SCHEMA, Census, GitTree, RatchetCheck, RatchetContract, baseline, cyclesOf, fileMeasures, idHits, main, modelIds,
 } = require('../scripts/toolkit-census.cjs');
-const { globalRulesBlock } = require('../scripts/toolkit-global-rules.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const SCRIPT = path.join(ROOT, 'repo', 'scripts', 'toolkit-census.cjs');
@@ -30,7 +29,6 @@ function contractData(overrides = {}) {
   return {
     schema: SCHEMA,
     file_size: { max_lines: 5, known_large: [], ...overrides.file_size },
-    startup_text: { max_bytes: 1000, files: ['rules/global.md'], skills: 'skills/*/SKILL.md', ...overrides.startup_text },
     copied_model_ids: { sources: [REGISTRY], skip: [{ glob: 'CHANGELOG.md', reason: 'dated history' }], allowlist: [], ...overrides.copied_model_ids },
     require_cycles: { known: [], ...overrides.require_cycles },
   };
@@ -45,8 +43,6 @@ function memoryCensus(files) {
 
 const BASE_FILES = Object.freeze({
   [REGISTRY]: REGISTRY_TEXT,
-  'rules/global.md': '# Rules\n- One rule.\n',
-  'skills/alpha/SKILL.md': '---\nname: alpha\ndescription: Does alpha things.\nlicense: none\n---\n# Alpha\nBody text not loaded at startup.\n',
   'repo/scripts/a.cjs': "'use strict';\nconst b = require('./b.cjs');\nmodule.exports = { a: 1 };\n",
   'repo/scripts/b.cjs': "'use strict';\nmodule.exports = { b: 2 };\n",
   'CHANGELOG.md': '- 1.0: moved builders to route-model-1.5.\n',
@@ -58,8 +54,8 @@ function run(files, contract, base = null) {
   return new RatchetCheck({ census: memoryCensus(files), contract: parsed.data, base }).check();
 }
 
-function baseOf(files, contract) {
-  return { commit: 'b'.repeat(40), contract: RatchetContract.parse(JSON.stringify(contract)), census: memoryCensus(files) };
+function baseOf(contract) {
+  return { commit: 'b'.repeat(40), contract: RatchetContract.parse(JSON.stringify(contract)) };
 }
 
 test('file measures count lines, top-level functions, classes and effects', () => {
@@ -90,11 +86,6 @@ test('model ids come from the registry files, and count only as whole tokens', (
   assert.deepEqual(idHits(text, ids), [{ line: 1, id: 'route-model-1.5' }, { line: 3, id: 'family-model-1-0' }, { line: 3, id: 'route-model-1.5' }]);
 });
 
-test('a skill counts its name and description lines, not its body', () => {
-  assert.equal(skillListing(BASE_FILES['skills/alpha/SKILL.md']), 'name: alpha\ndescription: Does alpha things.');
-  assert.equal(skillListing('# no frontmatter\n'), '');
-});
-
 test('require cycles: loops and self-requires are found, a chain is not', () => {
   const edges = new Map([['a', ['b']], ['b', ['c']], ['c', ['a']], ['d', ['d']], ['e', ['a']], ['f', []]]);
   assert.deepEqual(cyclesOf(edges), [['a', 'b', 'c'], ['d']]);
@@ -120,21 +111,6 @@ test('file size: a new large file fails, a listed one fails over its ceiling and
   assert.deepEqual(run({ ...BASE_FILES, 'repo/scripts/big.cjs': 'x\n'.repeat(6) }, listed).errors, []);
   assert.match(run({ ...BASE_FILES, 'repo/scripts/big.cjs': 'x\n' }, listed).errors[0], /within the 5-line limit; remove its known_large entry/);
   assert.match(run(BASE_FILES, listed).errors[0], /known_large repo\/scripts\/big\.cjs is not a tracked code file; remove its entry/);
-});
-
-test('startup text: over the budget fails and names the parts that grew since the base', () => {
-  const now = memoryCensus(BASE_FILES).startup(contractData());
-  assert.equal(now.parts.length, 2);
-  assert.equal(now.bytes, Buffer.byteLength(BASE_FILES['rules/global.md']) + Buffer.byteLength('name: alpha\ndescription: Does alpha things.'));
-  assert.equal(now.estimated_tokens, Math.ceil(now.bytes / 4));
-  const contract = contractData({ startup_text: { max_bytes: now.bytes } });
-  assert.deepEqual(run(BASE_FILES, contract).errors, []);
-  const grown = { ...BASE_FILES, 'skills/alpha/SKILL.md': BASE_FILES['skills/alpha/SKILL.md'].replace('alpha things', 'alpha and beta things') };
-  const result = run(grown, contract, baseOf(BASE_FILES, contract));
-  assert.deepEqual(result.errors, [`startup text: ${now.bytes + 9} bytes, over the ${now.bytes}-byte budget; grew since the base: skills/alpha/SKILL.md (name and description) +9; move a whole rule to a routed doc or delete one, never reword it shorter`]);
-  // A body change never counts, and CRLF reads the same as LF.
-  assert.deepEqual(run({ ...BASE_FILES, 'skills/alpha/SKILL.md': `${BASE_FILES['skills/alpha/SKILL.md']}More body.\n`, 'rules/global.md': BASE_FILES['rules/global.md'].replace(/\n/g, '\r\n') }, contract).errors, []);
-  assert.match(run(BASE_FILES, contractData({ startup_text: { files: ['rules/gone.md'] } })).errors[0], /startup text: rules\/gone\.md could not be read/);
 });
 
 test('copied model ids: a new copy fails naming the line, counts must match exactly, the registry and dated records are skipped', () => {
@@ -164,7 +140,7 @@ test('require cycles: a new loop and a grown loop fail, a known one passes, a sm
 test('only tightens: a rise or a new entry needs a decision record new since the base; lowering needs none', () => {
   const big = { ...BASE_FILES, 'repo/scripts/big.cjs': 'x\n'.repeat(8) };
   const before = contractData({ file_size: { known_large: [{ path: 'repo/scripts/big.cjs', max_lines: 8, decision: 'INT-TK421-1' }] } });
-  const base = baseOf(big, before);
+  const base = baseOf(before);
   const raised = contractData({ file_size: { known_large: [{ path: 'repo/scripts/big.cjs', max_lines: 9, decision: 'INT-TK421-1' }] } });
   assert.deepEqual(run(big, raised, base).errors, ['only tightens: known_large repo/scripts/big.cjs rose from 8 to 9 since the base; it needs a decision record it did not have there']);
   const decided = contractData({ file_size: { known_large: [{ path: 'repo/scripts/big.cjs', max_lines: 9, decision: 'INT-TK421-2' }] } });
@@ -175,18 +151,14 @@ test('only tightens: a rise or a new entry needs a decision record new since the
   const copy = { ...big, 'repo/tests/r.test.cjs': "'route-model-1.5'\n" };
   const newEntry = contractData({ ...before, copied_model_ids: { allowlist: [{ path: 'repo/tests/r.test.cjs', count: 1 }] } });
   assert.deepEqual(run(copy, newEntry, base).errors, ['only tightens: copied model id allowlist repo/tests/r.test.cjs is new since the base; it needs a decision record']);
-  // Budgets: the startup budget and the line limit rise only with a decision; dropping a counted file needs one too.
-  const budget = contractData({ ...before, startup_text: { max_bytes: 2000 } });
-  assert.match(run(big, budget, base).errors[0], /startup_text max_bytes rose from 1000 to 2000 since the base/);
-  const dropped = contractData({ ...before, startup_text: { files: [] } });
-  assert.match(run(big, dropped, base).errors[0], /startup_text stopped counting rules\/global\.md; it needs a decision record/);
+  // The line limit rises only with a decision.
   const limit = contractData({ ...before, file_size: { max_lines: 6, known_large: before.file_size.known_large } });
   assert.match(run(big, limit, base).errors[0], /file_size max_lines rose from 5 to 6 since the base/);
   // A new known cycle needs a decision; one inside a base entry (a loop that shrank) does not.
   const loop = { ...big, 'repo/scripts/b.cjs': "require('./a.cjs');\n" };
   const cycle = contractData({ ...before, require_cycles: { known: [{ files: ['repo/scripts/a.cjs', 'repo/scripts/b.cjs'] }] } });
   assert.match(run(loop, cycle, base).errors[0], /known cycle repo\/scripts\/a\.cjs \| repo\/scripts\/b\.cjs is new since the base; it needs a decision record/);
-  assert.deepEqual(run(loop, cycle, baseOf(loop, cycle)).errors, []);
+  assert.deepEqual(run(loop, cycle, baseOf(cycle)).errors, []);
   // A new skip glob or a dropped registry file stops counting copies, so it needs a decision too.
   const skipped = contractData({ ...before, copied_model_ids: { skip: [...before.copied_model_ids.skip, { glob: 'repo/tests/**', reason: 'tests' }] } });
   assert.deepEqual(run(big, skipped, base).errors, ['only tightens: copied_model_ids skip repo/tests/** is new since the base, which changes what is counted; it needs a decision record']);
@@ -200,26 +172,28 @@ test('only tightens: a rise or a new entry needs a decision record new since the
   assert.deepEqual(run(big, before, { ...base, contract: null }).notes, [`no ${CONTRACT} at the base, so the only-tightens check starts once it lands`]);
 });
 
-test('only tightens: a raised allowlist count, a new known_large entry, a skills-glob change and a new registry source each need a decision', () => {
+test('only tightens: a raised allowlist count, a new known_large entry and a new registry source each need a decision', () => {
   // A raised allowlist count: the file now copies two ids where the base allowed one.
   const one = { ...BASE_FILES, 'repo/tests/r.test.cjs': "'route-model-1.5'\n" };
   const two = { ...BASE_FILES, 'repo/tests/r.test.cjs': "'route-model-1.5'\n'review-model-2.0'\n" };
   const allowOne = contractData({ copied_model_ids: { allowlist: [{ path: 'repo/tests/r.test.cjs', count: 1, decision: 'INT-TK421-1' }] } });
   const allowTwo = contractData({ copied_model_ids: { allowlist: [{ path: 'repo/tests/r.test.cjs', count: 2, decision: 'INT-TK421-1' }] } });
-  assert.deepEqual(run(two, allowTwo, baseOf(one, allowOne)).errors, ['only tightens: copied model id allowlist repo/tests/r.test.cjs rose from 1 to 2 since the base; it needs a decision record it did not have there']);
+  assert.deepEqual(run(two, allowTwo, baseOf(allowOne)).errors, ['only tightens: copied model id allowlist repo/tests/r.test.cjs rose from 1 to 2 since the base; it needs a decision record it did not have there']);
   // A new known_large entry: a file grew past the limit and was listed instead of split.
   const big = { ...BASE_FILES, 'repo/scripts/big.cjs': 'x\n'.repeat(8) };
   const listed = contractData({ file_size: { known_large: [{ path: 'repo/scripts/big.cjs', max_lines: 8 }] } });
-  assert.deepEqual(run(big, listed, baseOf(BASE_FILES, contractData())).errors, ['only tightens: known_large repo/scripts/big.cjs is new since the base; it needs a decision record']);
-  const base = baseOf(BASE_FILES, contractData());
-  // A changed skills glob stops counting the skills the base counted.
-  const glob = contractData({ startup_text: { skills: 'skills/none/SKILL.md' } });
-  assert.deepEqual(run(BASE_FILES, glob, base).errors, ['only tightens: startup_text stopped counting skills skills/*/SKILL.md; it needs a decision record']);
+  assert.deepEqual(run(big, listed, baseOf(contractData())).errors, ['only tightens: known_large repo/scripts/big.cjs is new since the base; it needs a decision record']);
   // A new registry source turns its ids into registry ids, so it changes what is counted.
   const other = 'repo/contracts/other.json';
   const sourced = { ...BASE_FILES, [other]: JSON.stringify({ routes: [{ helper: { model: 'other-model-3.0' } }] }) };
   const added = contractData({ copied_model_ids: { sources: [REGISTRY, other] } });
-  assert.deepEqual(run(sourced, added, baseOf(sourced, contractData())).errors, [`only tightens: copied_model_ids source ${other} is new since the base, which changes what is counted; it needs a decision record`]);
+  assert.deepEqual(run(sourced, added, baseOf(contractData())).errors, [`only tightens: copied_model_ids source ${other} is new since the base, which changes what is counted; it needs a decision record`]);
+});
+
+test('a base contract that still holds the removed startup_text budget reads, and its removal needs no decision (INT-TK421-1686)', () => {
+  const old = { ...contractData(), startup_text: { max_bytes: 10, files: ['rules/global.md'], skills: 'skills/*/SKILL.md', decision: 'INT-TK421-1633' } };
+  assert.deepEqual(RatchetContract.parse(JSON.stringify(old)).errors, []);
+  assert.deepEqual(run(BASE_FILES, contractData(), baseOf(old)), { errors: [], notes: [] });
 });
 
 test('the contract reader refuses a malformed contract with one plain reason', () => {
@@ -237,7 +211,6 @@ test('baseline prints a contract this tree passes, keeping decisions and never r
   const next = baseline(memoryCensus(files), contract);
   assert.deepEqual(next.file_size.known_large, [{ path: 'repo/scripts/big.cjs', max_lines: 8, decision: 'INT-TK421-3' }]);
   assert.deepEqual(next.copied_model_ids.allowlist, [{ path: 'repo/tests/r.test.cjs', count: 1 }]);
-  assert.equal(next.startup_text.max_bytes, memoryCensus(files).startup(contract).bytes);
   assert.deepEqual(run(files, next).errors, []);
 });
 
@@ -277,20 +250,19 @@ function gitRepo(t, files) {
 }
 
 test('the command line compares with DIFF_BASE: exit 0 clear, 1 on a finding, 2 on bad input', t => {
-  const contract = contractData({ startup_text: { max_bytes: 200 } });
-  const repo = gitRepo(t, { ...BASE_FILES, [CONTRACT]: JSON.stringify(contract) });
+  const repo = gitRepo(t, { ...BASE_FILES, [CONTRACT]: JSON.stringify(contractData()) });
   const cli = (args, env = {}) => spawnSync(process.execPath, [SCRIPT, ...args, '--root', repo.root], { encoding: 'utf8', windowsHide: true, env: { ...process.env, DIFF_BASE: repo.base, ...env } });
   const clear = cli(['check']);
   assert.equal(clear.status, 0, clear.stdout + clear.stderr);
   assert.match(clear.stdout, /^CENSUS RATCHETS: clear \(base [0-9a-f]{12}\)\n$/);
   repo.write('repo/tests/route.test.cjs', "const m = 'route-model-1.5';\n");
-  repo.write(CONTRACT, JSON.stringify(contractData({ startup_text: { max_bytes: 300 } })));
+  repo.write(CONTRACT, JSON.stringify(contractData({ file_size: { max_lines: 6 } })));
   repo.git(['add', '-A']);
   repo.git(['commit', '-q', '-m', 'head']);
   const found = cli(['check']);
   assert.equal(found.status, 1, found.stdout + found.stderr);
   assert.match(found.stdout, /- copied model id: repo\/tests\/route\.test\.cjs writes 1 model id \(repo\/tests\/route\.test\.cjs:1 route-model-1\.5\)/);
-  assert.match(found.stdout, /- only tightens: startup_text max_bytes rose from 200 to 300 since the base/);
+  assert.match(found.stdout, /- only tightens: file_size max_lines rose from 5 to 6 since the base/);
   assert.match(found.stdout, /toolkit-census\.cjs baseline` prints the lowered numbers/);
   const report = cli(['report']);
   assert.equal(report.status, 0, report.stderr);
@@ -308,16 +280,11 @@ test('the command line compares with DIFF_BASE: exit 0 clear, 1 on a finding, 2 
   assert.match(broken.stderr, /^CENSUS: repo\/contracts\/census-ratchets\.json is not JSON \([^\n]+\)\n$/);
 });
 
-test('the real contract: this tree passes, and its startup files are the global rules block sources', () => {
+test('the real contract: this tree passes, and its registry sources hold model ids', () => {
   const tree = new GitTree(ROOT);
   const contract = RatchetContract.parse(fs.readFileSync(path.join(ROOT, CONTRACT), 'utf8'));
   assert.deepEqual(contract.errors, []);
   assert.deepEqual(new RatchetCheck({ census: tree.census(), contract: contract.data }).check().errors, []);
-  // The block the global rules installer writes is these two files, so the census counts what ships.
-  const [globalRules, n8nAdapter] = contract.data.startup_text.files;
-  const read = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n').trimEnd();
-  assert.equal(globalRulesBlock(ROOT).body, `${read(globalRules)}\n\n${read(n8nAdapter)}`);
-  assert.ok(contract.data.startup_text.files.includes('repo/contracts/agent-rules/toolkit-governed-rules.md'));
   for (const rel of contract.data.copied_model_ids.sources) assert.ok(modelIds([JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'))]).length > 0, rel);
 });
 

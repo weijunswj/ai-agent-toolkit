@@ -7,3 +7,4 @@
 ### Rules
 
 - **Long waits in the background:** the global rules now say to run long waits (CI watches, builds, slow record writes) in the background where the host supports it, so a user message sent mid-turn is not held.
+- **No Toolkit byte caps on always-loaded text:** the per-file caps on the global rules, governed rules, root AGENTS.md and the controller files, and the census startup-text budget, are gone. The check that the user and repository instruction files fit Codex's raised limit stays.
