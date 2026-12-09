@@ -3,8 +3,9 @@
 
 // Runs Toolkit's tests, locally and in CI, from one shard manifest (repo/contracts/ci/test-shards.json),
 // through the test-split engine (repo/scripts/test-split/engine.cjs) and the runner pieces Toolkit's
-// binding names (ci-test-shards.cjs PIECES: node --test). A test unit two pieces claim stops every
-// mode before anything runs, and one run starts only the runner of the piece that claims its units.
+// binding names (ci-test-shards.cjs PIECES: node --test). A test unit two pieces claim, or two pieces
+// with one id, stops every mode before anything runs. One run may hold units of several pieces: it
+// starts each piece's runner in turn on only that piece's units, in one temp folder, into one summary.
 //
 //   node repo/scripts/run-tests.cjs                    the test files your change affects (same as --changed)
 //   node repo/scripts/run-tests.cjs --all              every test file
@@ -19,9 +20,10 @@
 //
 // --clock-offset-days <n> moves Node's clock n days ahead in the test processes (never in this
 // runner) through the test-clock-offset.cjs preload, for --clock-ahead or any named, --changed or
-// --all run, and records n in the summary as clock_offset_days. A moved run never counts toward
-// the CI shard check. A test that pins a date passes the same clock to everything that reads the
-// time, so it passes at any real date; the clock-ahead run proves that in CI.
+// --all run, and records n in the summary as clock_offset_days. A run that holds any unit of a piece
+// that cannot move the clock (Python unittest, for one) is refused before it starts. A moved run
+// never counts toward the CI shard check. A test that pins a date passes the same clock to
+// everything that reads the time, so it passes at any real date; the clock-ahead run proves that in CI.
 //
 // Every run gets its own scratch temp folder, <temp root>\<run id>, set as TEMP, TMP and TMPDIR for
 // the run and every child process. It is removed when the run finishes, also when tests fail.
@@ -187,7 +189,13 @@ function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.
   try {
     options = parseArgs(argv);
     if (options.mode === 'help') { out.write(`${USAGE}\n`); return 0; }
-    // A unit two pieces claim stops every mode before anything is read or run.
+    // Pieces that are not plain or bound twice, or a unit two pieces claim, stop every mode before
+    // anything is read or run.
+    const idErrors = engine.pieceIdErrors(pieces);
+    if (idErrors.length) {
+      err.write(`Runner pieces to fix before anything runs:\n- ${idErrors.join('\n- ')}\n`);
+      return 1;
+    }
     const claims = engine.discoverUnits(root, pieces);
     if (claims.errors.length) {
       err.write(`Test units claimed by more than one runner piece, so nothing runs until one piece gives each up:\n- ${claims.errors.join('\n- ')}\n`);
@@ -205,18 +213,10 @@ function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.
       out.write('No test file is affected by the change. Use --all to run every test file.\n');
       return 0;
     }
-    // One run starts one piece's runner; a run over units of several pieces is refused, never run
-    // under the wrong runner.
-    const owners = [...new Set(selection.files.map((file) => claims.owner.get(file)))].sort();
-    if (owners.length > 1) {
-      err.write(`These test files belong to more than one runner piece (${owners.join(', ')}); a run starts one piece's runner, so run each piece's files on their own.\n`);
-      return 1;
-    }
-    const piece = pieces.find((item) => item.id === owners[0]);
     const system = shards.platformSystem();
     const manifest = shards.loadManifest(root);
     const durations = (manifest.durations_seconds || {})[system] || {};
-    const newRun = () => new TestRun({ root, system, tempRoot: options.tempRoot || path.join(os.homedir(), 't'), piece, clockOffsetDays: options.clockOffsetDays, out, err });
+    const newRun = () => new TestRun({ root, system, tempRoot: options.tempRoot || path.join(os.homedir(), 't'), pieces, owner: claims.owner, clockOffsetDays: options.clockOffsetDays, out, err });
     let { exitCode, summary } = newRun().run(shards.runOrder(selection.files, durations), { concurrency: options.concurrency, label: selection.label });
     if (selection.shard) exitCode = new ShardRemeasure({ budgets: manifest.budgets, system, newRun, out, err }).apply(summary, exitCode);
     if (summary) {

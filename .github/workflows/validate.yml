@@ -340,6 +340,7 @@ jobs:
           node repo/scripts/check-script-references.cjs
           node repo/scripts/check-hook-scope.cjs
           node repo/scripts/check-harness-fence.cjs
+          node repo/scripts/toolkit-census.cjs check
           node repo/scripts/run-tests.cjs --verify-ci "$RUNNER_TEMP/test-summaries" --legs gate
 
   validate:

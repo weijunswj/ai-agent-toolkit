@@ -380,11 +380,14 @@ test('patches touch only the holder fields, and only the controller records acce
 
 // A check run as the readers give it (required-checks.cjs): its id, the app that set it and, for GitHub
 // Actions, the workflow file and event that made it.
+// The default branch's workflows as the programme reads them: validate's own file is validate.yml.
+const checkFacts = require('./support/check-facts.cjs');
+const WORKFLOWS = require('../scripts/toolkit-governance-protection.cjs').workflowsFromTree(checkFacts.workflowTree(checkFacts.WORKFLOWS));
 const checkRun = (name, conclusion, extra = {}) => ({ kind: 'CheckRun', name, status: 'COMPLETED', conclusion, required: false, id: 1, app: 15368, workflow: '.github/workflows/validate.yml', event: 'pull_request', ...extra });
 
 test('checks are GREEN only when every required check passed at the exact head', () => {
   const run = checkRun;
-  const evaluate = (contexts, extra = {}) => state.evaluateChecks({ head: SHA_A, rollupOid: SHA_A, contexts, configured: ['validate'], ...extra });
+  const evaluate = (contexts, extra = {}) => state.evaluateChecks({ head: SHA_A, rollupOid: SHA_A, contexts, configured: ['validate'], workflows: WORKFLOWS, ...extra });
   assert.equal(evaluate([run('validate', 'SUCCESS')]).state, 'GREEN');
   assert.equal(evaluate([run('validate', 'SUCCESS'), run('codeql', 'FAILURE', { required: true })]).state, 'RED', 'GitHub-required checks count too');
   assert.equal(evaluate([run('validate', 'FAILURE')]).state, 'RED');
@@ -412,7 +415,7 @@ test('checks are GREEN only when every required check passed at the exact head',
 test('the newest run of each producer decides a required check, and every producer must pass', () => {
   const run = (conclusion, id, extra = {}) => checkRun('validate', conclusion, { id, ...extra });
   const going = id => run(null, id, { status: 'IN_PROGRESS' });
-  const evaluate = contexts => state.evaluateChecks({ head: SHA_A, rollupOid: SHA_A, contexts, configured: ['validate'] }).state;
+  const evaluate = contexts => state.evaluateChecks({ head: SHA_A, rollupOid: SHA_A, contexts, configured: ['validate'], workflows: WORKFLOWS }).state;
   const rows = [
     ['failure, then success', [run('FAILURE', 1), run('SUCCESS', 2)], 'GREEN'],
     ['success, then failure', [run('SUCCESS', 1), run('FAILURE', 2)], 'RED'],
@@ -441,7 +444,7 @@ test('the newest run of each producer decides a required check, and every produc
     ['a status error beside a passing run', [{ kind: 'StatusContext', name: 'validate', state: 'ERROR', required: true }, run('SUCCESS', 1)], 'RED'],
   ];
   for (const [name, contexts, expected] of rows) assert.equal(evaluate(contexts), expected, name);
-  const two = state.evaluateChecks({ head: SHA_A, rollupOid: SHA_A, configured: ['validate', 'lint'],
+  const two = state.evaluateChecks({ head: SHA_A, rollupOid: SHA_A, configured: ['validate', 'lint'], workflows: WORKFLOWS,
     contexts: [run('FAILURE', 1), run('SUCCESS', 2), checkRun('lint', 'SUCCESS', { id: 3 }), checkRun('lint', 'FAILURE', { id: 4 })] });
   assert.deepEqual([two.state, two.failing, two.required_passed], ['RED', ['lint'], 1], 'two checks: one passed by its newest run, one failed by its newest run');
 });
@@ -469,7 +472,7 @@ test('both GraphQL check reads and the REST fallback carry each run\'s id, app, 
   const fallback = new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { request: (method, apiPath) => ({ status: 200, json: rest[apiPath.replace('repos/example.test/app/', '')] }) } });
   const facts = fallback.restPullRequest(7);
   assert.deepEqual(facts.contexts, [{ ...expected, required: false }], 'REST\'s lower-case states read as GraphQL spells them, joined to their workflow run');
-  assert.equal(state.evaluateChecks({ head: facts.head, rollupOid: facts.rollupOid, contexts: facts.contexts, configured: ['validate'] }).state, 'GREEN', 'so a passing run read over REST can read GREEN');
+  assert.equal(state.evaluateChecks({ head: facts.head, rollupOid: facts.rollupOid, contexts: facts.contexts, configured: ['validate'], workflows: WORKFLOWS }).state, 'GREEN', 'so a passing run read over REST can read GREEN');
 });
 
 // The PR reads carry no commit time: nothing reads it since the lane-wait detector went.

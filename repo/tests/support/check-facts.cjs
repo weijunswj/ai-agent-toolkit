@@ -66,4 +66,50 @@ function rollup(runs, statuses = [], { required = false } = {}) {
 const GREEN = Object.freeze([{ id: 1 }]);
 const RUNNING = Object.freeze([{ id: 9, status: 'in_progress', conclusion: null }]);
 
-module.exports = Object.freeze({ ACTIONS, GREEN, RUNNING, live, liveAll, rest, rollup, status });
+// The default branch's workflow files that place each required check's one producer (toolkit-governance-
+// protection.cjs requiredCheckProducers): `validate` from `.github/workflows/validate.yml`, as this
+// repository's own default branch has it. `workflow(job)` is one plain workflow running `job` on pull
+// requests and pushes to main.
+const workflow = (...jobs) => ['name: CI', 'on:', '  pull_request:', '  push:', '    branches: [main]', 'jobs:',
+  ...jobs.flatMap(job => [`  ${job}:`, '    runs-on: ubuntu-latest', '    steps:', '      - run: node --version']), ''].join('\n');
+const WORKFLOWS = Object.freeze({ '.github/workflows/validate.yml': workflow('validate') });
+// Workflow files where P3 cannot place `validate`: two workflow files each have a job of that name.
+const UNPLACED = Object.freeze({ ...WORKFLOWS, '.github/workflows/validate-extra.yml': workflow('validate') });
+
+// The same files as GitHub's GraphQL answers `object(expression: "HEAD:.github/workflows")` (a Tree whose
+// entries carry each blob's text), the shape the programme's pull request reads fold in.
+function workflowTree(files = WORKFLOWS) {
+  return { __typename: 'Tree', entries: Object.entries(files).map(([file, text]) => ({ name: file.replace(/^\.github\/workflows\//, ''), type: 'blob', mode: 0o100644,
+    object: { byteSize: Buffer.byteLength(text), isBinary: false, isTruncated: false, text } })) };
+}
+
+// A commit in the git repository at `repo` holding only `files` (not on any branch), as git reads the
+// default-branch commit a merged binding was read from. Its SHA.
+function workflowsCommit(repo, files = WORKFLOWS) {
+  const { spawnSync } = require('node:child_process');
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const index = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'check-facts-index-')), 'index');
+  const git = (args, input) => {
+    const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8', input, env: { ...process.env, GIT_INDEX_FILE: index }, windowsHide: true });
+    if (result.status !== 0) throw new Error(`git ${args[0]}: ${result.stderr}`);
+    return result.stdout.trim();
+  };
+  try {
+    for (const [file, text] of Object.entries(files)) git(['update-index', '--add', '--cacheinfo', `100644,${git(['hash-object', '-w', '--stdin'], text)},${file}`]);
+    return git(['commit-tree', git(['write-tree']), '-m', 'workflows']);
+  } finally { fs.rmSync(path.dirname(index), { recursive: true, force: true }); }
+}
+
+// Points this computer's read of the merged binding of `repo` at `commit` (the default-branch commit it
+// was read from), leaving the binding itself as it is.
+function bindAt(repo, registryOptions, commit) {
+  const fs = require('node:fs');
+  const governance = require('../../scripts/toolkit-governance-state.cjs');
+  const bindingCache = require('../../scripts/toolkit-governance-binding.cjs');
+  const file = bindingCache.cacheFileFor(governance.userStateDirectory(registryOptions), governance.readIdentity(repo).repository_id);
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), commit }));
+}
+
+module.exports = Object.freeze({ ACTIONS, GREEN, RUNNING, UNPLACED, WORKFLOWS, bindAt, live, liveAll, rest, rollup, status, workflow, workflowTree, workflowsCommit });
