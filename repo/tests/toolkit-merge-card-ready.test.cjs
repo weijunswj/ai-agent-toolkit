@@ -15,9 +15,11 @@ const { bodySha, main, ReadError } = require(path.join(ROOT, 'repo', 'scripts', 
 const HEAD = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
 const GOOD_BODY = 'Summary\n\nUAT: NOT_REQUIRED (scripts and docs only)\n';
+// Each required check's own workflow file on the default branch (protection defaultBranchProducers).
+const PRODUCERS = new Map([['validate', '.github/workflows/validate.yml']]);
 const ROUTES = [`repos/owner/name/commits/${HEAD}/check-runs?per_page=100&page=1`, `repos/owner/name/actions/runs?head_sha=${HEAD}&per_page=100&page=1`, `repos/owner/name/commits/${HEAD}/status`];
 
-function call(argv, { pr = {}, runs = [{ id: 1 }], binding = { repository: 'owner/name', required: ['validate'] }, scope = { eligible: true, reasons: [] }, fail = '' } = {}) {
+function call(argv, { pr = {}, runs = [{ id: 1 }], binding = { repository: 'owner/name', required: ['validate'], producers: PRODUCERS }, scope = { eligible: true, reasons: [] }, fail = '' } = {}) {
   const out = [], err = [], routes = [];
   const { check_runs: checkRuns, workflow_runs: workflowRuns } = facts.rest(runs);
   const github = route => {
@@ -52,7 +54,7 @@ test('#1006: a body or title edit after the last green run (a newer run still go
   assert.equal(result.code, 1);
   assert.match(result.out, /validate is still running at this head: a body, title or branch change starts a new run; wait for it to go green/);
   assert.equal(call(ARGS, { runs: [{ id: 2, conclusion: 'failure', minute: 5 }, { id: 1, minute: 0 }] }).code, 1, 'the newest run decides, whatever the order GitHub lists');
-  assert.match(call(ARGS, { runs: [] }).out, /validate has no GitHub Actions run on this head yet/);
+  assert.match(call(ARGS, { runs: [] }).out, /validate has no GitHub Actions run from its own workflow file on this head yet/);
 });
 
 test('#1006: a UAT line that cannot merge is fixed before the card, never after the tap', () => {
@@ -117,5 +119,5 @@ test('outside a governed repository, or from a clone of another repository, the 
   assert.equal(other.code, 2);
   assert.match(other.err, /^Merge card check does not apply here: --repo names owner\/name, but this folder is a clone of owner\/toolkit, and only its own binding lists its required checks\. Run the check from a clone of owner\/name\./);
   assert.deepEqual(other.routes, []);
-  assert.equal(call(ARGS, { binding: { repository: 'Owner/Name', required: ['validate'] } }).code, 0, 'GitHub names are case-insensitive');
+  assert.equal(call(ARGS, { binding: { repository: 'Owner/Name', required: ['validate'], producers: PRODUCERS } }).code, 0, 'GitHub names are case-insensitive');
 });

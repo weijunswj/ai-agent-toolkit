@@ -455,6 +455,12 @@ class FakeGitHub {
   }
 
   graphqlRoute(body) {
+    // The default branch's workflows folder, answered like GitHub only where a read asks for it:
+    // `defaultWorkflows` (a Tree the test sets, as check-facts.cjs workflowTree builds it), else null,
+    // GitHub's answer for a default branch with no .github/workflows folder.
+    const folder = /\bdefaultWorkflows:/.test(body.query) ? { defaultWorkflows: this.defaultWorkflows ?? null } : {};
+    // The REST fallback asks for the folder alone (ProgrammeGraphReader defaultWorkflows).
+    if (folder.defaultWorkflows !== undefined && !/pullRequest/.test(body.query)) return ok(200, { data: { repository: folder } });
     // The turn-end prerequisite read: each issue's state and each pull request's merged flag, null when
     // there is no such issue or pull request.
     if (body.query.includes('prerequisiteStates')) {
@@ -611,7 +617,7 @@ class FakeGitHub {
     if (/p\d+: pullRequest/.test(body.query) && body.query.includes('toolkitMarker')) {
       const repository = { defaultBranchRef: { name: 'main', target: { oid: this.mainHead || 'f'.repeat(40), committedDate: this.mainCommittedAt || '2026-01-01T00:00:00Z', statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: this.mainContexts || [] } } } },
         // The repository's risk-tier list at its default branch (riskTiersText), if a test sets one.
-        riskTiers: typeof this.riskTiersText === 'string' ? { text: this.riskTiersText } : null };
+        riskTiers: typeof this.riskTiersText === 'string' ? { text: this.riskTiersText } : null, ...folder };
       for (const match of body.query.matchAll(/p(\d+): pullRequest/g)) {
         const pr = this.prs.get(Number(match[1]));
         repository[`p${match[1]}`] = pr ? { number: pr.number, isDraft: pr.isDraft, headRefOid: pr.head, headRefName: pr.branch || '', baseRefName: pr.base || 'main', body: pr.body || '',
@@ -622,7 +628,7 @@ class FakeGitHub {
       return ok(200, { data: { repository } });
     }
     if (/p\d+: pullRequest/.test(body.query)) {
-      const repository = { defaultBranchRef: { name: 'main' } };
+      const repository = { defaultBranchRef: { name: 'main' }, ...folder };
       for (const match of body.query.matchAll(/p(\d+): pullRequest/g)) repository[`p${match[1]}`] = this.graphqlRoute({ query: `pullRequest { title }`, variables: { number: Number(match[1]) } }).json.data.repository.pullRequest;
       return ok(200, { data: { repository } });
     }
@@ -660,7 +666,7 @@ class FakeGitHub {
     }
     const pr = this.prs.get(body.variables.number);
     if (!pr) return ok(200, { data: { repository: { pullRequest: null } } });
-    return ok(200, { data: { repository: { defaultBranchRef: { name: 'main' }, pullRequest: {
+    return ok(200, { data: { repository: { defaultBranchRef: { name: 'main' }, ...folder, pullRequest: {
       // Like GitHub, a field is returned only when the query asks for it.
       number: pr.number, ...(/\btitle\b/.test(body.query) ? { title: pr.title || '' } : {}), body: pr.body || '', state: pr.merged ? 'MERGED' : pr.state, isDraft: pr.isDraft, merged: pr.merged, headRefOid: pr.head, baseRefName: pr.base || 'main', mergeable: 'MERGEABLE',
       mergedAt: pr.mergedAt, mergeCommit: pr.merged ? {oid:pr.head} : null,
