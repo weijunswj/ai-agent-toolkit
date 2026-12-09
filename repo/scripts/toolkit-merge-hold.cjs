@@ -1838,6 +1838,10 @@ function judge(merge, approvals, standing = null, evidence = null) {
   return { approval };
 }
 
+// PowerShell's special escapes, which stand for another character (`t a tab, `u{20} a space).
+const PS_SPECIAL_ESCAPE = /`(?:[0abefnrtv]|u\{[0-9A-Fa-f]{1,6}\})/;
+const PS_SPECIAL_ESCAPES = new RegExp(PS_SPECIAL_ESCAPE.source, 'g');
+
 // A refusal for a shell command that could make an approval without the user, or merges outside
 // what an approval can allow; '' when there is none.
 function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
@@ -1854,7 +1858,12 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   const shared = sharedCommands(text, shell);
   if (shared === null && /\b(?:push|merge)\b/i.test(text)) return refuse('Toolkit\'s shell reader cannot read this command (shells nested too deeply), and it may push or merge, so it is refused. Split it into plain commands.');
   const sharedParts = (shared || []).filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
-  const parts = [...segments(text), ...sharedParts];
+  // The shared reader reads a PowerShell special escape as its letter (merge`t618 as "merget618"),
+  // so outside a POSIX shell the launch rule also reads each as an escaped space: one argument,
+  // "merge 618", as the new session reads it.
+  const special = shell !== 'posix' && PS_SPECIAL_ESCAPE.test(text) ? sharedCommands(text.replace(PS_SPECIAL_ESCAPES, '` '), shell) : null;
+  const specialParts = (special || []).filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
+  const parts = [...segments(text), ...sharedParts, ...specialParts];
   for (const words of parts) {
     let index = 0;
     while (index < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]) || /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start)$/i.test(words[index]) || (words[index].startsWith('-') && index > 0))) index += 1;
@@ -1862,7 +1871,7 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
     // whole line completes across arguments (`-C git merge" 618"`, the session reads "merge 618") is
     // not upkeep there. Only the shared reader's words are read this way, as the shell parts them.
     if (words.slice(0, index + 1).some(word => HOST_WORD.test(path.basename(word)))
-      && (launchMergeWording(text) || (sharedParts.includes(words) && words.some(word => launchMergeWording(word))))) {
+      && (launchMergeWording(text) || ((sharedParts.includes(words) || specialParts.includes(words)) && words.some(word => launchMergeWording(word))))) {
       return refuse('a session an agent starts must not approve a merge, so starting another coding-agent session with a command that mentions merging is refused. Ask the user.');
     }
   }

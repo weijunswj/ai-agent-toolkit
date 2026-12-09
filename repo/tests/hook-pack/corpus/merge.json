@@ -1769,6 +1769,33 @@
       "status": "pass"
     },
     {
+      "id": "MERGE.launch-upkeep-across-arguments-powershell-tab",
+      "source": "PR 1942 G2 L1: the shared reader read a PowerShell special escape as its letter (merge`t618 as merget618), so a flag value ending in git still hid a prompt the session reads as merge, a tab and 618",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"PowerShell","tool_input":{"command":"codex exec -C git merge`t618"}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-upkeep-across-arguments-powershell-tab-system-prompt",
+      "source": "PR 1942 G2 L1: the shared reader read a PowerShell special escape as its letter, so a system-prompt value ending in git still hid a prompt the session reads as merge, a tab and 618",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"PowerShell","tool_input":{"command":"claude --append-system-prompt git merge`t618"}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-upkeep-across-arguments-powershell-codepoint",
+      "source": "PR 1942 G2 L1: the shared reader read a PowerShell code-point escape as letters (merge`u{20}618), so a flag value ending in git still hid a prompt the session reads as merge 618",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"PowerShell","tool_input":{"command":"codex exec -C git merge`u{20}618"}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
       "id": "MERGE.launch-upkeep-whole-argument-beside-flag",
       "source": "PR 1915 G2 L2 control: upkeep wording whole inside one prompt argument still starts beside a flag value ending in git",
       "kind": "benign",
