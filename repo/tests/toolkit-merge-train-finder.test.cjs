@@ -204,6 +204,28 @@ test('find skips each unready pull request with its reason', t => {
   assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).members.map(member => member.pr), [1, 2, 24]);
 });
 
+// Lows as rows (#1030 S3, INT-TK421-1643): a round-1 PASS whose Lows are all marked then=row boards once
+// each is a DONE WHEN row on the task it names, and holds for the controller's rows until then; a then=fix
+// Low still owes the builder's fix. Red on main, where any round-1 Low was a fix owed.
+test('find boards a round-1 PASS whose then=row Lows are rows on the named task', t => {
+  const f = fixture(t);
+  const counts = marks => `Lows: ${marks.length}\nMediums: 0\n${marks.map((mark, index) => `Finding: L${index + 1} kind=real family=board-text then=${mark}\n`).join('')}`;
+  const page = rows => `# TASK\n\n## DONE WHEN\n\n- [ ] The task's own row.\n${rows.map(row => `- [ ] **PR ${row} G2 L1 (real):** wording to tidy with the next slice.`).join('\n')}\n`;
+  const file = facts(f, [
+    ready(40, { comments: [verdict(sha(40), { counts: counts(['row']) })] }),
+    ready(41, { comments: [verdict(sha(41), { counts: counts(['row']) })] }),
+    ready(42, { comments: [verdict(sha(42), { counts: counts(['fix']) })] }),
+  ]);
+  const live = JSON.parse(fs.readFileSync(file, 'utf8'));
+  // Each pull request names task number + 100 (pull()'s Refs line); 140 rows PR 40's L1, 141 has no row.
+  fs.writeFileSync(file, JSON.stringify({ ...live, issues: { 140: page([40]), 141: page([]), 142: page([42]) } }));
+  const { result } = find(f, file);
+  assert.deepEqual(result.ready, ['#40']);
+  const reasons = Object.fromEntries(result.skipped.map(line => [line.slice(0, line.indexOf(': ')), line.slice(line.indexOf(': ') + 2)]));
+  assert.match(reasons['#41'], /^its round-1 PASS lists L1 with no row on #141: the controller adds a `\*\*PR 41 G2 <id> \(\.\.\.\)\*\*` DONE WHEN row for each \(Lows as rows: no fix round\)$/);
+  assert.match(reasons['#42'], /^its PASS for [0-9a-f]{12} lists 1 Low: a fix is owed before it lands \(L1\)$/);
+});
+
 // Dependabot follows auto-merge (row 11, INT-TK421-1504; closure matrix "Train, carry, task auto-merge"):
 // a dependency update never boards, even with a writer's G2 PASS at its head, green checks and valid
 // Bump and UAT lines; the train's auto-merge route and carries read only what boards. Red on the base,

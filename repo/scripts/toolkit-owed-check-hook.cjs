@@ -48,8 +48,9 @@
 // - ready pull requests left waiting: read live from GitHub at this turn end (landingRead: the open list
 //   and one batched boarding read with gh, within 8 seconds), each ready pull request the landing rule
 //   says should be landing now (LAND_DUE with main free, TRAIN_BOARD_DUE while a landing is in flight).
-//   From the same read, the round cap's holds (reviewCapItems, review-cap.cjs): a PASS whose
-//   round-2-or-later findings have no row, or whose count lines or findings block do not read.
+//   From the same read, the round cap's holds (reviewCapItems, review-cap.cjs): a PASS whose findings
+//   land as rows (round-1 Lows marked row or text, any finding from round 2) and have no row, or a
+//   `then=text` Low's row not ticked, or whose count lines or findings block do not read.
 // - landed tasks whose agent UAT has not started: the attention cache's agent_uats list, patched on
 //   each accepted controller write, so recording a merge with its UAT owed stops that same turn end.
 // - governance rows not read: the parts a governance table on this computer could not read, which it
@@ -543,18 +544,25 @@ function landingRead({ root, repository, env, deps }) {
   }
 }
 
-// The round cap's holds (#1467 S2, review-cap.cjs), from the live landing read: an open pull request whose
-// G2 PASS at its head lists round-2-or-later findings with no row (rows owed), or whose count lines or
-// findings block do not read (invalid), is the controller's step this turn, never a builder's fix round.
-// Each stops the turn once per head and set of findings. A task page the read could not get is a note.
+// The round cap's holds (#1467 S2, #1030 S3, review-cap.cjs), from the live landing read: an open pull
+// request whose G2 PASS at its head lists findings that land as rows with no row, or a `then=text` Low
+// whose row is not ticked (rows owed), or whose count lines or findings block do not read (invalid), is
+// the controller's step this turn, never a builder's fix round. Each stops the turn once per head and set
+// of findings. A task page the read could not get is a note.
 function reviewCapItems(landing) {
   const out = { items: [], notes: [] };
   for (const entry of landing.verdicts || []) {
     if (entry.verdict !== 'PASS') continue;
     const at = `PR #${entry.number} at ${String(entry.head).slice(0, 7)}`;
     if (entry.state === 'rows') {
-      out.items.push({ key: `reviewcap:${entry.number}:${entry.head}:rows:${entry.unrowed.join(',')}`, section: 'reviewcap',
-        text: `${at}: its round-${entry.round} G2 PASS lists ${entry.unrowed.join(', ')} with no row on ${entry.tasks.map(task => `#${task}`).join(' or ')}: add \`- [ ] **PR ${entry.number} G2 <id> (<kind>):** ...\` DONE WHEN rows` });
+      const unticked = entry.unticked || [];
+      const on = entry.tasks.map(task => `#${task}`).join(' or ');
+      const missing = entry.unrowed.filter(id => !unticked.includes(id));
+      const earlier = entry.unrowed.filter(id => (entry.carried || []).includes(id));
+      const parts = [missing.length ? `lists ${missing.join(', ')} with no row on ${on}: add \`- [ ] **PR ${entry.number} G2 <id> (<kind>):** ...\` DONE WHEN rows` : null,
+        unticked.length ? `lists ${unticked.join(', ')} (then=text) with ${unticked.length === 1 ? 'its row' : 'their rows'} not ticked on ${on}: fix the pull request body or wording, then tick ${unticked.length === 1 ? 'it' : 'them'}` : null].filter(Boolean);
+      out.items.push({ key: `reviewcap:${entry.number}:${entry.head}:rows:${entry.unrowed.join(',')}${unticked.length ? `:unticked:${unticked.join(',')}` : ''}`, section: 'reviewcap',
+        text: `${at}: its round-${entry.round} G2 PASS ${parts.join('; it ')}${earlier.length ? ` (${earlier.join(', ')} from an earlier round's verdict)` : ''}` });
     } else if (entry.state === 'invalid') {
       out.items.push({ key: `reviewcap:${entry.number}:${entry.head}:invalid`, section: 'reviewcap', text: `${at}: its G2 PASS cannot land: ${oneLine(entry.reason, 200)}` });
     } else if (entry.state === 'unread') {
@@ -1155,7 +1163,7 @@ const SECTIONS = Object.freeze({
   waitmiss: { title: 'Owner turn ended without the waiting session starts', step: () => `Start each first at the owner's next message, before any other tool call, with its same title and brief (${require('./toolkit-claude-waiting-launches.cjs').listCommand()} prints them); the prompt hook lists them at the top of that turn. Never retry it in this turn: a start after this stop may be refused because of the stop. While starts wait keep chained background work short: an owner message sent into a running turn opens no turn. It is not the owner's step: keep it off the Needs you list: the owner owes no go-ahead for it.` },
   unblocked: { title: 'Tasks whose prerequisites cleared since the last sweep (read live from GitHub)', step: (command, rows) => unblockedStep(command, rows) },
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: () => 'Land each this turn by the landing rule: run node repo/scripts/toolkit-merge-train.cjs find --pr <n>. With main free one ready pull request merges alone and two or more go as one train; while a landing is in flight it joins or starts a train. Where its merge waits for the owner\'s merge card, put the card up this turn.' },
-  reviewcap: { title: 'G2 findings with no row, or verdicts that cannot land (round cap, read live from GitHub)', step: () => 'For each finding with no row, add the DONE WHEN row on the named task page this turn, its text starting `**PR <n> G2 <id> (` (one row may name several ids, `L1 and L2`; a delta review writes `G2d`), so the pull request lands; never send round-2-or-later findings back to the builder for a fix round. For a verdict that cannot land, ask its reviewer to post it again with `Lows:`, `Mediums:` and one `Finding:` line per finding.' },
+  reviewcap: { title: 'G2 findings with no row, or verdicts that cannot land (round cap, read live from GitHub)', step: () => 'For each finding with no row, add the DONE WHEN row on the named task page this turn, its text starting `**PR <n> G2 <id> (` (one row may name several ids, `L1 and L2`; a delta review writes `G2d`), so the pull request lands; for a `then=text` Low, fix the pull request body or wording first and tick its row. Never send these findings back to the builder for a fix round. For a verdict that cannot land, ask its reviewer to post it again with `Lows:`, `Mediums:` and one `Finding:` line per finding, each Low marked `then=row|fix|text`.' },
   agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
   freelane: { title: 'Free lanes while a merge waits for the owner', step: command => `A lane is free while a merge waits for the owner: start the named task's gate this turn (${command('show --queue')} shows the pick order and why). If you hold the lane on purpose, such as for the usage pace, say so in your closing message; this check asks again the next day.` },
   lanehop: { title: 'Lane-hops: a new task started while every lane holds a task', step: command => `A lane stays on its task until every row is done: CI, a review, a merge or the owner never free it, only a prerequisite on another task does. Send the lane back to its held task (${command('show --queue')} lists them), or record that prerequisite on the held task as a readable blocker (\`task #<n>: ...\` or \`pr #<n>: ...\`). If the owner chose the start, say so in your closing message.` },

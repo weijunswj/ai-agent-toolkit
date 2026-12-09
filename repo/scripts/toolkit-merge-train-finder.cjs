@@ -158,7 +158,7 @@ class GitHubFacts {
   }
   #carries = null;
   // A task page's text (an issue body), or null when it could not be read: the round cap reads the rows a
-  // round-2-or-later verdict's findings need, one REST read per named task, once a run.
+  // verdict's findings need when they land as rows, one REST read per named task, once a run.
   issueBody(number) {
     return this.#once(`issue:${number}`, () => {
       const result = spawnSync('gh', ['api', `repos/${this.repository}/issues/${number}`, '--jq', '.body // ""'], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
@@ -335,8 +335,9 @@ function judge(pull, facts, { required, branch, held, tiers, registry }) {
 }
 
 // Why the round cap keeps `verdict` (at `head`) from landing, or null (review-cap.cjs landingReview): a fix
-// owed in round 1, rows owed from round 2, a verdict whose count lines or findings block does not read, or a
-// named task page that could not be read. Task pages are read only for a round-2-or-later verdict with findings.
+// owed in round 1, rows owed (round-1 Lows marked row or text, any finding from round 2), a verdict whose
+// count lines or findings block does not read, or a named task page that could not be read. Task pages are
+// read only for a verdict whose findings land as rows.
 function capProblem(pull, facts, comments, verdict, head) {
   const review = reviewCap.landingReview({ comments, verdict, number: pull.number, body: String(pull.body || ''), repository: facts.repository, issueBody: number => facts.issueBody(number) });
   return review.state === 'ready' ? null : reviewCap.skipText(review, { number: pull.number, head, verdict: verdict.verdict });
