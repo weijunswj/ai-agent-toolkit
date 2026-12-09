@@ -39,8 +39,10 @@
 // text or a new file leaves a note for the reviewer.
 // Moves: a generic file that held counted harness code at the base and moved (git's rename
 // detection, 50% similarity) to a path the fence skips or does not read fails; moved to an adapter
-// path, it leaves a note for the reviewer. A file rewritten past that similarity reads as a delete
-// plus an add, which this check does not see.
+// path, it leaves a note for the reviewer. Known limit: it sees only the moves git pairs as a rename.
+// A copy, a merge into an existing file, or a move with about half the file rewritten or added reads
+// as a delete plus an add; a base allowlisted file deleted that way gets a note, and the reviewer
+// checks where its code went.
 // The base is DIFF_BASE in CI, else where HEAD left origin/main (toolkit-diff-base.cjs). It runs
 // only in this repository's own CI and writes nothing.
 //
@@ -464,9 +466,10 @@ class HarnessFence {
 
   // A generic file that held counted harness code at the base stays fenced when it moves: moved to
   // a path the fence skips or does not read, it fails; moved to an adapter path, the reviewer checks
-  // it holds only that harness's code. A file rewritten past git's rename similarity reads as a
-  // delete plus an add, so this check does not see it; the reviewer checks diffs that delete a
-  // listed file.
+  // it holds only that harness's code. A move git does not pair as a rename (a copy, a merge into an
+  // existing file, about half the file rewritten or added) reads as a delete plus an add, so the
+  // move is not seen; a base allowlisted file deleted that way, with no `from` entry carrying its
+  // allowance, gets a note so the reviewer checks where its code went.
   checkRenames(before, errors, notes) {
     const view = { contract: before, scanner: new HarnessScanner({ names: this.scope.names, modelIdPattern: before.modelIdPattern }) };
     for (const { from, to } of this.renames) {
@@ -474,9 +477,15 @@ class HarnessFence {
       const baseText = this.base.read(from);
       if (baseText === null || !view.scanner.scan(from, baseText).some(hit => !before.isNotHarness(from, hit.text))) continue;
       const now = this.classify(to);
-      if (now.kind === 'skip') errors.push(`${from} moved to ${to}, which the fence skips (${now.cause}): generic code is not a test or third-party code; keep it in a fenced path or move the harness code into its adapter`);
-      else if (now.kind === 'unread') errors.push(`${from} moved to ${to}, which the fence does not read (${now.reason}): keep it a script the fence reads, or move the harness code into its adapter`);
+      if (now.kind === 'skip') errors.push(`${from} moved to ${to}, which the fence skips (${now.cause}): generic code is not a test or third-party code; keep it in a fenced path, or take the harness code out to its adapter in an earlier change, then move the file`);
+      else if (now.kind === 'unread') errors.push(`${from} moved to ${to}, which the fence does not read (${now.reason}): keep it a script the fence reads, or take the harness code out to its adapter in an earlier change, then move the file`);
       else if (now.kind === 'adapter') notes.push(`${from} moved to ${to}, an adapter path (${now.reason}): the reviewer checks it holds only that harness's code`);
+    }
+    const present = new Set(this.files.list());
+    const accounted = new Set([...this.renames.map(item => item.from), ...[...this.contract.allowlist.values()].map(entry => entry.from).filter(Boolean)]);
+    for (const [rel] of before.allowlist) {
+      if (present.has(rel) || accounted.has(rel) || this.contract.allowlist.has(rel)) continue;
+      notes.push(`${rel} held harness code at the base and is gone, with no move git pairs as a rename: the reviewer checks where that code went (a copy, or a move rewritten past git's rename similarity, is not seen)`);
     }
   }
 
@@ -597,7 +606,7 @@ function main(argv = process.argv.slice(2), environment = process.env) {
   const where = `base ${fence.base.commit.slice(0, 12)}, ${fence.contract.allowlist.size} allowlisted`;
   if (!errors.length) { process.stdout.write(`HARNESS FENCE: clear (${where})\n`); return 0; }
   process.stdout.write(`HARNESS FENCE: ${errors.length} found (${where})\n${errors.map(e => `- ${e}`).join('\n')}\n`);
-  process.stdout.write(`Move the harness code into that harness's adapter, behind the host interface; renaming a generic file, or moving it into a test or third-party folder, does not fix it: ${PLAYBOOK}, "Harness fence".\n`);
+  process.stdout.write(`Move the harness code into that harness's adapter, behind the host interface; renaming a generic file, or moving it into a test or third-party folder, does not fix it, and a file moves only in a change after the one that takes its harness code out: ${PLAYBOOK}, "Harness fence".\n`);
   return 1;
 }
 
