@@ -371,10 +371,13 @@ test('hostText: unavailable command and native spawn errors keep precise start d
   } finally { launch.directSpawnParts = original; }
 });
 
-test('runtime: an answer survives failed shutdown; repair probes still require exit', async t => {
-  const f = configFake(t, { mode: 'answer-orphan' });
-  // The fake answers at once; only its shutdown is held. The quick shutdown budgets are what the
-  // repair probe's refusal measures.
+// orphanDelayMs holds the fake for that long after it answers, as a loaded runner can: the bounded
+// process-tree stop must still find an answer whose pipes outlive the stop, never a fake it can kill
+// with its pipe holder (Validate run 47773975513 read MultiAgentV1 here on windows-1).
+for (const orphanDelayMs of [0, 1500]) test(`runtime: an answer survives failed shutdown; repair probes still require exit (fake held ${orphanDelayMs} ms)`, async t => {
+  const f = configFake(t, { mode: 'answer-orphan', orphanDelayMs });
+  // Only the fake's shutdown is held. The quick shutdown budgets are what the repair probe's refusal
+  // measures.
   const options = { ...quickProbe, codexHome: f.codexHome, codexCommand: CONFIG_FAKE };
   const saved = { ...process.env };
   const env = isolatedEnv(f.codexHome, f.root);
