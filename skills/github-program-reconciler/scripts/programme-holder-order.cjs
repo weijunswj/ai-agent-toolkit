@@ -26,9 +26,9 @@ const OPS = Object.freeze({
   dispose: { required: ['finding', 'reason'], optional: [] },
   update: { required: ['issue', 'patch'], optional: [] },
   'update-parent': { required: ['patch'], optional: [] },
-  reopen: { required: ['issue', 'reason'], optional: ['assignment'] },
+  reopen: { required: ['issue', 'reason'], optional: ['assignment', 'for-pr'] },
   interrupt: { required: ['issue', 'reason'], optional: [] },
-  assign: { required: ['issue', 'role', 'assignment'], optional: ['supersede', 'reason'] },
+  assign: { required: ['issue', 'role', 'assignment'], optional: ['supersede', 'reason', 'for-pr'] },
   return: { required: ['issue'], optional: ['record', 'assignment', 'at-head', 'consume', 'verdict', 'reason'] },
   'mark-archive': { required: ['issue'], optional: ['before', 'remove'] },
   'gate-session': { required: ['issue', 'assignment'], optional: ['host', 'host-session', 'closed', 'seen', 'replace', 'reason'] },
@@ -67,6 +67,8 @@ function checkOp(op, at) {
   const missing = shape.required.filter(key => op[key] === undefined);
   if (missing.length) throw refuse(`write ${at + 1} (${op.command}) needs ${missing.join(', ')}`);
   if (op.issue !== undefined && !(Number.isSafeInteger(op.issue) && op.issue > 0)) throw refuse(`write ${at + 1} needs a whole issue number`);
+  // The open pull request a G1 fix round works on, as `--for-pr` takes it.
+  if (op['for-pr'] !== undefined && !(Number.isSafeInteger(op['for-pr']) && op['for-pr'] > 0 && op['for-pr'] < 1e10)) throw refuse(`write ${at + 1} needs for-pr as a whole pull request number`);
   if (op.finding !== undefined && !/^[0-9a-f]{12}$/.test(String(op.finding))) throw refuse(`write ${at + 1} needs the 12-character finding id`);
   if (op.patch !== undefined && (!op.patch || typeof op.patch !== 'object' || Array.isArray(op.patch))) throw refuse(`write ${at + 1} needs its patch as a JSON object`);
   if (op.command === 'shape' && (typeof op.page !== 'string' || !op.page.trim() || op.page.length > 60000)) throw refuse(`write ${at + 1} (shape) needs page as text of at most 60000 characters`);
