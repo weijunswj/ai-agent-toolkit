@@ -11,13 +11,14 @@
 // same-named file in a package below its folder. Its output is passed through once it finishes, and its counts are
 // read from unittest's summary (readUnittestOutput). One result record per unit goes to <file>, plus
 // one per skipped test; a unit whose output has no readable summary (it did not import, or something
-// wrote after the summary) gets no record, so the engine reports it as missing and the run fails.
+// wrote after the summary), or whose results name another module's tests (otherModules), gets no
+// record, so the engine reports it as missing and the run fails.
 // Exits 0 only when every unit's Python exited 0 and every summary was read.
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { readUnittestOutput } = require('./unittest.cjs');
+const { otherModules, readUnittestOutput } = require('./unittest.cjs');
 
 const USAGE = 'Usage: node unittest-runner.cjs --results <file> --jobs <n> --python <command> <unit>...';
 
@@ -59,6 +60,13 @@ function runUnit(unit, { python, env, root }) {
       const read = readUnittestOutput(errText);
       if (!read) {
         process.stderr.write(`${unit}: no readable unittest summary (the module did not import, or output followed the summary), so it has no result.\n`);
+        resolve({ ok: false, lines: [] });
+        return;
+      }
+      const module = path.posix.basename(unit, '.py');
+      const others = otherModules(errText, module);
+      if (others.length) {
+        process.stderr.write(`${unit}: its run also ran tests of module ${others.join(', ')}, not only ${module}, so it has no result. A package load_tests that ignores its pattern argument, or a TestCase class imported from another module, runs those tests in every unit that reaches it; make load_tests use its pattern, or import no TestCase class.\n`);
         resolve({ ok: false, lines: [] });
         return;
       }

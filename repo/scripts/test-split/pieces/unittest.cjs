@@ -99,6 +99,27 @@ function readUnittestOutput(text) {
   return { tests, passed: Math.max(0, tests - counts.failed - counts.skipped), failed: counts.failed, skipped: counts.skipped, skippedTests };
 }
 
+// The modules other than `module` that a run's verbose result headers name, sorted. A test's id is
+// module.Class.name (Python 3.11 and later) or module.Class (before); the module part may be dotted.
+// unittest's stand-in for the unit's own module skipped at import
+// (`unittest.loader.ModuleSkipped`, named after the module) is the unit's own. One unit's run naming
+// another module's tests (a package load_tests that ignores its pattern, or a TestCase class imported
+// from another module) would count those tests in every unit that reaches them.
+function otherModules(text, module) {
+  const found = new Set();
+  for (const line of String(text).replace(/\r\n/g, '\n').split('\n')) {
+    const head = RESULT_HEAD.exec(line);
+    if (!head) continue;
+    const parts = head[2].split('.');
+    const withName = parts[parts.length - 1] === head[1];
+    const owner = parts.slice(0, withName ? -2 : -1).join('.');
+    const suite = parts[parts.length - (withName ? 2 : 1)];
+    if (owner === 'unittest.loader' && suite === 'ModuleSkipped' && head[1] === module) continue;
+    if (owner !== module) found.add(owner || head[2]);
+  }
+  return [...found].sort();
+}
+
 // The files in every package below a folder, as discover walks them: a sub-folder holding an
 // __init__.py file, at each level. Keyed by lower-case name, since discover's -p match ignores case on
 // Windows; values are repo-relative paths. A folder reached twice through a link is walked once.
@@ -173,10 +194,8 @@ function unittestPiece({ dirs, python = defaultPython() } = {}) {
     command({ files, concurrency, resultsFile }) {
       return { command: process.execPath, args: [RUNNER, '--results', resultsFile, '--jobs', String(concurrency), '--python', python, ...files] };
     },
-    // Moving the clock is a node --test feature (test-clock-offset.cjs); a Python run refuses it.
-    clockEnv() {
-      throw new Error('The unittest piece cannot move the test clock; clock-ahead runs node --test units only.');
-    },
+    // No clockEnv: moving the clock is a node --test feature (test-clock-offset.cjs), so a run that
+    // would move it over a unittest unit is refused before it starts.
     readResults,
     summaryFields() {
       return { python };
@@ -184,4 +203,4 @@ function unittestPiece({ dirs, python = defaultPython() } = {}) {
   });
 }
 
-module.exports = Object.freeze({ RUNNER, defaultPython, dirsErrors, readUnittestOutput, unittestPiece });
+module.exports = Object.freeze({ RUNNER, defaultPython, dirsErrors, otherModules, readUnittestOutput, unittestPiece });

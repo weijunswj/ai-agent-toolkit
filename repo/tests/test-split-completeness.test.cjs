@@ -8,10 +8,16 @@
 //
 // Model (who may do what, what must always be true):
 // - Pieces claim units. A runner piece (repo/scripts/test-split/pieces/) finds its own test units.
-//   A unit belongs to exactly one piece: a unit two pieces claim stops every runner mode before
-//   anything is read or run, so it never runs twice or under the wrong runner, and one run starts one
-//   piece's runner (a run over units of two pieces is refused). A file no piece claims is not a
-//   unit: it is not run, and nothing reports it yet.
+//   A unit belongs to exactly one piece: a unit two pieces claim, or two pieces with one id, stops
+//   every runner mode before anything is read or run, so a unit never runs twice or under the wrong
+//   runner. A file no piece claims is not a unit: it is not run, and nothing reports it yet.
+// - One run, several pieces. A run (a leg, or named files) may hold units of several pieces: one run
+//   folder and one summary, each piece's runner started in turn over only its own units. A piece's
+//   result counts only for its own units, so one piece never stands in for another's missing unit.
+//   Any piece's runner failing fails the run. Summary fields two pieces both set stop the run before
+//   anything starts. Every piece's unit errors stop every mode; a clock-ahead run hands each piece
+//   only its own units, and a moved clock on a unit whose piece cannot move it is refused before any
+//   run folder exists.
 // - The manifest gives units to legs. Per system, every named leg lists its units and exactly one
 //   rest leg takes every unit no named leg lists; a unit in two named legs, an unknown unit, no or two
 //   rest legs, or an empty rest leg makes the manifest unusable, and nothing runs from it.
@@ -90,6 +96,19 @@ const leg = (state, shard) => state.summaries.find((item) => item.shard === shar
 const unit = (state, shard, file) => leg(state, shard).files.find((item) => item.file === file);
 const skipEntry = (file, test, systems) => ({ file, test, systems, reason: 'needs a real network to run' });
 
+// A runner piece a test stands in for. Its runner refuses to start unless the test gives it one, so
+// a run the rules should have stopped fails the test instead of running anything.
+const fakePiece = (id, units, extra = {}) => ({
+  id,
+  discover: () => [...units],
+  unitErrors: () => [],
+  command: () => { throw new Error(`${id} must not start`); },
+  clockEnv: () => ({}),
+  readResults: () => [],
+  summaryFields: () => ({}),
+  ...extra,
+});
+
 // Claims: [pieces' discovered units, expected units, expected unclaimed-by-two error or null].
 const CLAIM_ROWS = [
   ['a unit claimed by one piece is a unit of that piece', { 'node-test': [B, A] }, [A, B], null],
@@ -107,6 +126,22 @@ test('completeness model: pieces claim each unit exactly once', () => {
       assert.deepEqual(result.errors, [], name);
       assert.deepEqual(result.units, units, name);
     }
+  }
+});
+
+// Piece ids: [name, pieces, expected error or null]. Units are keyed by piece id, so two pieces with
+// one id would merge their claims silently, and the id names the piece's results file.
+const PIECE_ID_ROWS = [
+  ['distinct plain ids are usable', [['first', [A]], ['second', [B]]], null],
+  ['two pieces with one id stop the run', [['same', [A]], ['same', [B]]], /runner piece id same is bound twice/],
+  ['an id that is not lower-case letters, digits and dashes', [['Bad/Id', [A]]], /runner piece id "Bad\/Id" must be lower-case letters, digits and dashes/],
+];
+
+test('completeness model: every bound piece has its own plain id', () => {
+  for (const [name, specs, error] of PIECE_ID_ROWS) {
+    const result = engine.discoverUnits(engine.ROOT, specs.map(([id, units]) => fakePiece(id, units)));
+    if (error) assert.ok(result.errors.some((text) => error.test(text)), `${name}: ${result.errors.join('; ') || 'no error'}`);
+    else assert.deepEqual(result.errors, [], name);
   }
 });
 
@@ -226,19 +261,7 @@ test('completeness model: a passing leg re-runs at most three over-budget units,
 });
 
 // Claims at the runner: a unit two pieces claim stops every run-tests.cjs mode before anything is
-// read or run. Each piece a runner test builds refuses to start, so a run the rule should have
-// stopped fails the test instead of running anything.
-const fakePiece = (id, units, extra = {}) => ({
-  id,
-  discover: () => [...units],
-  unitErrors: () => [],
-  command: () => { throw new Error(`${id} must not start`); },
-  clockEnv: () => ({}),
-  readResults: () => [],
-  summaryFields: () => ({}),
-  ...extra,
-});
-
+// read or run.
 const SELF = 'repo/tests/test-split-completeness.test.cjs';
 const SYSTEM = engine.platformSystem();
 const RUNNER_MODES = [
@@ -264,30 +287,140 @@ test('completeness model: a unit two pieces claim stops every runner mode', () =
   }
 });
 
-test('completeness model: one run starts one piece, the one that claims its units', (t) => {
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-piece-run-'));
-  t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
-  const firstUnit = 'first/unit_1.x';
-  const otherUnit = 'other/unit_a.py';
-  // A runner that reports its one unit as passed: run-tests.cjs must start it, not the first piece's.
-  const record = JSON.stringify({ file: otherUnit, counts: { tests: 1, passed: 1 }, duration_ms: 5 });
-  const other = fakePiece('other', [otherUnit], {
-    command: ({ resultsFile }) => ({ command: process.execPath, args: ['-e', `require('node:fs').writeFileSync(process.argv[1], ${JSON.stringify(`${record}\n`)})`, resultsFile] }),
-    readResults: nodeTest.readResults,
-    summaryFields: () => ({ runner: 'other' }),
-  });
-  const pieces = [fakePiece('first', [firstUnit]), other];
+const FIRST_UNIT = 'first/unit_1.x';
+const OTHER_UNIT = 'other/unit_a.py';
+
+// A piece whose runner writes a passing record for each unit it reports (by default the units it
+// was given) and exits with status; every start is recorded in calls.
+const recordingPiece = (id, units, calls, { fields = {}, report = null, status = 0 } = {}) => fakePiece(id, units, {
+  command: ({ files, resultsFile }) => {
+    calls.push({ id, files });
+    const lines = (report || files).map((file) => `${JSON.stringify({ file, counts: { tests: 1, passed: 1 }, duration_ms: 5 })}\n`).join('');
+    return { command: process.execPath, args: ['-e', `require('node:fs').writeFileSync(process.argv[1], ${JSON.stringify(lines)}); process.exitCode = ${status};`, resultsFile] };
+  },
+  readResults: nodeTest.readResults,
+  summaryFields: () => ({ ...fields }),
+});
+
+function tempFolder(t, prefix) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  return folder;
+}
+
+test('completeness model: a run over units of several pieces starts each piece\'s runner on its own units, into one summary', (t) => {
+  const tempRoot = tempFolder(t, 'toolkit-piece-run-');
+  const calls = [];
+  const pieces = [recordingPiece('first', [FIRST_UNIT], calls, { fields: { first: 'yes' } }), recordingPiece('other', [OTHER_UNIT], calls, { fields: { runner: 'other' } })];
   const runs = path.join(tempRoot, 'runs');
   const summaryFile = path.join(tempRoot, 'summary.json');
   const out = sink();
-  assert.equal(runTests.main([otherUnit, '--temp-root', runs, '--summary', summaryFile], { root: engine.ROOT, out, err: sink(), pieces }), 0, out.text());
-  const written = JSON.parse(fs.readFileSync(summaryFile, 'utf8'));
-  assert.equal(written.runner, 'other');
-  assert.deepEqual(written.files.map((item) => [item.file, item.tests]), [[otherUnit, 1]]);
-
   const err = sink();
-  assert.equal(runTests.main([firstUnit, otherUnit, '--temp-root', runs], { root: engine.ROOT, out: sink(), err, pieces }), 1);
-  assert.match(err.text(), /These test files belong to more than one runner piece \(first, other\); a run starts one piece's runner/);
+  assert.equal(runTests.main([OTHER_UNIT, FIRST_UNIT, '--temp-root', runs, '--summary', summaryFile], { root: engine.ROOT, out, err, pieces }), 0, err.text());
+  assert.deepEqual(calls, [{ id: 'first', files: [FIRST_UNIT] }, { id: 'other', files: [OTHER_UNIT] }], 'each runner gets only its own units, in the order the pieces are bound');
+  assert.equal((out.text().match(/^Running /gm) || []).length, 1, 'one run folder');
+  assert.deepEqual(fs.readdirSync(runs), [], 'the run folder is removed');
+  const written = JSON.parse(fs.readFileSync(summaryFile, 'utf8'));
+  assert.deepEqual(written.files.map((item) => [item.file, item.tests]), [[OTHER_UNIT, 1], [FIRST_UNIT, 1]], 'one summary lists both, in run order');
+  assert.deepEqual([written.first, written.runner, written.missing], ['yes', 'other', []], 'both pieces\' fields');
+});
+
+// A run over two pieces' units, with each runner stood in for: [name, first runner, second runner,
+// expected exit, expected missing]. A runner is { status, reports } (the units its records name).
+const MIXED_ROWS = [
+  ['both runners pass and report their own units', { status: 0, reports: [A] }, { status: 0, reports: [B] }, 0, []],
+  ['the second runner exits 0 but reports nothing for its unit', { status: 0, reports: [A] }, { status: 0, reports: [] }, 1, [B]],
+  ['a runner\'s record for another piece\'s unit never counts', { status: 0, reports: [] }, { status: 0, reports: [A, B] }, 1, [A]],
+  ['the second runner fails', { status: 0, reports: [A] }, { status: 1, reports: [B] }, 1, []],
+  ['the first runner fails, and the second still runs', { status: 2, reports: [A] }, { status: 0, reports: [B] }, 2, []],
+];
+
+test('completeness model: a run over several pieces fails when any piece fails or leaves its unit with no result', (t) => {
+  const tempRoot = tempFolder(t, 'toolkit-mixed-run-');
+  for (const [name, first, second, exitCode, missing] of MIXED_ROWS) {
+    const runners = { 'runner-first': first, 'runner-second': second };
+    const started = [];
+    const piece = (id, units) => fakePiece(id, units, {
+      command: ({ files }) => ({ command: `runner-${id}`, args: files }),
+      readResults: () => runners[`runner-${id}`].reports.map((file) => ({ file, counts: { tests: 2, passed: 2 }, duration_ms: 1000 })),
+      summaryFields: () => ({ [id]: 'fields' }),
+    });
+    const spawn = (command, args) => { started.push([command, ...args]); return { status: runners[command].status }; };
+    const owner = new Map([[A, 'first'], [B, 'second']]);
+    const run = new engine.TestRun({ root: engine.ROOT, system: 'linux', tempRoot, pieces: [piece('first', [A]), piece('second', [B])], owner, spawn, out: sink(), err: sink() });
+    const result = run.run([A, B]);
+    assert.deepEqual(started, [['runner-first', A], ['runner-second', B]], `${name}: every piece's runner starts, on its own units`);
+    assert.equal(result.exitCode, exitCode, name);
+    assert.equal(result.summary.exit_code, exitCode, `${name}: the summary records the run's result`);
+    assert.deepEqual(result.summary.missing, missing, `${name}: missing`);
+    assert.deepEqual([result.summary.first, result.summary.second], ['fields', 'fields'], `${name}: both pieces' fields`);
+  }
+});
+
+test('completeness model: summary fields two pieces both set, or a unit no piece of the run owns, stop the run before it starts', (t) => {
+  const tempRoot = tempFolder(t, 'toolkit-mixed-stop-');
+  const spawned = [];
+  const spawn = (command) => { spawned.push(command); return { status: 0 }; };
+  const runOf = (pieces, owner) => new engine.TestRun({ root: engine.ROOT, system: 'linux', tempRoot, pieces, owner, spawn, out: sink(), err: sink() });
+  const clash = runOf([fakePiece('first', [A], { summaryFields: () => ({ python: '3.12' }) }), fakePiece('second', [B], { summaryFields: () => ({ python: '3.14' }) })], new Map([[A, 'first'], [B, 'second']]));
+  assert.throws(() => clash.run([A, B]), (error) => error instanceof engine.UsageError && /Runner pieces first and second both set the summary field python; give each piece its own field names/.test(error.message));
+  const unowned = runOf([fakePiece('first', [A]), fakePiece('second', [B])], new Map([[A, 'first']]));
+  assert.throws(() => unowned.run([A, B]), /repo\/tests\/b\.test\.cjs belongs to no runner piece of this run/);
+  const unbound = runOf([fakePiece('first', [A]), fakePiece('second', [B])], undefined);
+  assert.throws(() => unbound.run([A]), /repo\/tests\/a\.test\.cjs belongs to no runner piece of this run/);
+  assert.deepEqual(spawned, [], 'no runner started');
+  assert.deepEqual(fs.readdirSync(tempRoot), [], 'no run folder was made');
+});
+
+// The run-tests.cjs branches that only matter with two pieces bound.
+test('completeness model: every piece\'s unit errors stop every runner mode', () => {
+  const pieces = [fakePiece('first', [FIRST_UNIT]), fakePiece('other', [OTHER_UNIT], { unitErrors: () => ['other/bad name.py needs a name Python can import'] })];
+  for (const [name, argv] of RUNNER_MODES) {
+    const out = sink();
+    const err = sink();
+    assert.equal(runTests.main(argv, { root: engine.ROOT, out, err, pieces }), 1, name);
+    assert.match(err.text(), /other\/bad name\.py needs a name Python can import/, name);
+    assert.doesNotMatch(out.text(), /Running|Every test leg passed|file\(s\), about/, `${name}: nothing was run`);
+  }
+});
+
+test('completeness model: the CI check reads the units of the pieces it is given', () => {
+  const err = sink();
+  assert.equal(runTests.main(['--verify-ci', 'no-such-summary-folder'], { root: engine.ROOT, out: sink(), err, pieces: [nodeTest, fakePiece('extra', ['x/extra_test.py'])] }), 1);
+  for (const system of engine.SYSTEMS) assert.match(err.text(), new RegExp(`${system}: x/extra_test\\.py was not run by any shard`));
+});
+
+test('completeness model: a clock-ahead run hands each piece only its own units', () => {
+  const given = {};
+  const dated = (id, units) => fakePiece(id, units, { dateBoundUnits: (list) => { given[id] = list; return []; } });
+  const out = sink();
+  assert.equal(runTests.main(['--clock-ahead'], { root: engine.ROOT, out, err: sink(), pieces: [dated('first', [FIRST_UNIT]), dated('other', [OTHER_UNIT])] }), 0);
+  assert.deepEqual(given, { first: [FIRST_UNIT], other: [OTHER_UNIT] });
+  assert.match(out.text(), /No test file is affected/);
+});
+
+test('completeness model: a moved clock on a unit whose piece cannot move it is refused before any run folder exists', (t) => {
+  const runs = path.join(tempFolder(t, 'toolkit-clock-stop-'), 'runs');
+  // No clockEnv: the piece cannot move its tests' clock. It still names date-bound units.
+  const fixed = fakePiece('fixed', [OTHER_UNIT], { clockEnv: undefined, dateBoundUnits: (list) => list });
+  const pieces = [fakePiece('first', [FIRST_UNIT]), fixed];
+  const modes = [
+    ['named files', [OTHER_UNIT, '--clock-offset-days', '5']],
+    ['named files of both pieces', [FIRST_UNIT, OTHER_UNIT, '--clock-offset-days', '5']],
+    ['all', ['--all', '--clock-offset-days', '5']],
+    ['clock-ahead', ['--clock-ahead']],
+  ];
+  for (const [name, argv] of modes) {
+    const out = sink();
+    const err = sink();
+    assert.equal(runTests.main([...argv, '--temp-root', runs], { root: engine.ROOT, out, err, pieces }), 2, name);
+    assert.match(err.text(), /^The fixed runner piece cannot move the test clock, so these test files cannot run with a moved clock: other\/unit_a\.py\. Run them without --clock-offset-days or --clock-ahead\.\n/, name);
+    assert.doesNotMatch(out.text(), /Running/, name);
+    assert.equal(fs.existsSync(runs), false, `${name}: no run folder`);
+  }
+  const run = new engine.TestRun({ root: engine.ROOT, system: 'linux', tempRoot: runs, pieces: [fixed], clockOffsetDays: 5, out: sink(), err: sink() });
+  assert.throws(() => run.run([OTHER_UNIT]), (error) => error instanceof engine.UsageError && /The fixed runner piece cannot move the test clock/.test(error.message));
+  assert.equal(fs.existsSync(runs), false, 'the engine refuses it too, before making a run folder');
 });
 
 // A run's summary, from a piece whose runner the test stands in for: [name, piece fields, units the
@@ -308,7 +441,7 @@ test('completeness model: a run keeps the engine\'s lists and fails on a unit wi
       summaryFields: () => ({ ...fields }),
     });
     const spawn = () => ({ status });
-    const run = new engine.TestRun({ root: engine.ROOT, system: 'linux', tempRoot, piece, spawn, out: sink(), err: sink() });
+    const run = new engine.TestRun({ root: engine.ROOT, system: 'linux', tempRoot, pieces: [piece], spawn, out: sink(), err: sink() });
     const result = run.run([A, B]);
     assert.equal(result.exitCode, exitCode, name);
     assert.equal(result.summary.exit_code, exitCode, `${name}: the summary records the run's result`);
