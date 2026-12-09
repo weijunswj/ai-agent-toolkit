@@ -1859,9 +1859,10 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   if (shared === null && /\b(?:push|merge)\b/i.test(text)) return refuse('Toolkit\'s shell reader cannot read this command (shells nested too deeply), and it may push or merge, so it is refused. Split it into plain commands.');
   const sharedParts = (shared || []).filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
   // The shared reader reads a PowerShell special escape as its letter (merge`t618 as "merget618"),
-  // so outside a POSIX shell the launch rule also reads each as an escaped space: one argument,
-  // "merge 618", as the new session reads it.
-  const special = shell !== 'posix' && PS_SPECIAL_ESCAPE.test(text) ? sharedCommands(text.replace(PS_SPECIAL_ESCAPES, '` '), shell) : null;
+  // so the launch rule also reads each as an escaped space, as PowerShell reads the text (a POSIX
+  // shell can start PowerShell, and an unknown shell would pair two backticks as a substitution):
+  // one argument, "merge 618", as the new session reads it.
+  const special = PS_SPECIAL_ESCAPE.test(text) ? sharedCommands(text.replace(PS_SPECIAL_ESCAPES, '` '), 'powershell') : null;
   const specialParts = (special || []).filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
   const parts = [...segments(text), ...sharedParts, ...specialParts];
   for (const words of parts) {

@@ -1,0 +1,4 @@
+### Fixed
+
+- **Merge check time:** the merge check now has 90 seconds for its GitHub reads on Claude Code and Codex (was 7.5 seconds on Claude Code and 50 on Codex), and both apps stop the hook at 120 seconds. With GitHub answering each read in about a second, a merge train that closes several issues no longer stops itself with "Toolkit's check ran out of its own time" before it can merge. Calls that are not merges still answer at once, and prompts keep their 10-second limit.
+- **Merge hold:** PowerShell's special escapes such as `` `t `` are now read as PowerShell reads them in every shell, so a session started through PowerShell from Claude Code's Bash tool (``pwsh -Command 'codex exec -C git merge`t618'``) and a Codex launch with two escapes, one glued before merge (``codex exec please`tmerge`t618``), are refused instead of handing the new session `merge 618`.

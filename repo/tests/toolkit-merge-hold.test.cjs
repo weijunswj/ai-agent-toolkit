@@ -1167,6 +1167,39 @@ test('upkeep wording is judged per launch argument, not completed across argumen
   for (const [tool, command] of plain) assert.equal(shell(tool, command), null, `${tool}: ${command}`);
 });
 
+// PR 1942 G2d L3: the special-escape pass ran only outside a POSIX shell and read the escaped text
+// with the outer shell's reading, so two routes still handed the session "merge<TAB>618": PowerShell
+// started from Claude's Bash tool (read as POSIX, so the pass was skipped), and Codex, which names no
+// shell, with two escapes, one glued before merge (its unknown-shell reading pairs the two backticks
+// as a Bash substitution). The pass now runs in every shell and reads the escaped text as PowerShell,
+// where special escapes exist. Red before: every launch below started.
+test('PowerShell special escapes are read as PowerShell in every shell, nested in Bash and on Codex', t => {
+  const ctx = context(t);
+  const on = (host, tool, command) => hold.decide({ cwd: ctx.repo, tool_name: tool, tool_input: { command } }, { ...ctx.options, environment: {}, host });
+  const refused = (host, tool, command) => /must not approve a merge/.test(on(host, tool, command)?.deny || '');
+  // (a) PowerShell started from Claude's Bash tool.
+  const nested = [
+    "pwsh -Command 'codex exec -C git merge`t618'", "pwsh -c 'claude --append-system-prompt git merge`t618'",
+    "pwsh -Command 'codex exec -C git merge`u{20}618'", 'pwsh -Command "codex exec -C git merge\\`t618"',
+    "pwsh -NoProfile -Command 'codex exec -C git merge`t618'", "powershell.exe -Command 'codex exec -C git merge`t618'",
+  ];
+  assert.deepEqual(nested.filter(command => !refused('claude', 'Bash', command)), []);
+  // (b) Codex, two escapes with one glued before merge.
+  const twoEscapes = [
+    'codex exec please`tmerge`t618', 'codex exec ok`tmerge`t618', 'claude -p go`tmerge`t618', 'codex exec please`tmerge` 618',
+    'codex exec `tmerge`t618', 'codex exec "please`tmerge`t618"', 'codex exec please`tmerge`t#618',
+  ];
+  assert.deepEqual(twoEscapes.filter(command => !refused('codex', 'Bash', command)), []);
+  // Controls: no merge wording, upkeep wording whole in one argument and Bash substitutions still start.
+  const plain = [
+    ['claude', 'Bash', "pwsh -Command 'codex exec run`tthe`ttests'"], ['claude', 'Bash', "pwsh -Command 'codex exec -C git \"git merge origin/main`tinto the branch\"'"],
+    ['claude', 'Bash', 'codex exec "report `date` and run the tests"'], ['claude', 'Bash', 'codex exec "git merge origin/main, then `npm test`"'],
+    ['codex', 'Bash', 'codex exec please`trun`ttests'], ['codex', 'Bash', 'codex exec "git merge origin/main`tthen run the tests"'],
+    ['claude', 'PowerShell', 'codex exec please`trun`ttests'],
+  ];
+  for (const [host, tool, command] of plain) assert.equal(on(host, tool, command), null, `${host} ${tool}: ${command}`);
+});
+
 // The closure table for the launch rule: a launch the hold lets through must never carry text
 // the approval reader counts. Both read merge wording through one definition (mergeWording); the
 // launch rule reads more on top of it (launchMergeWording), so it refuses every text with it.
