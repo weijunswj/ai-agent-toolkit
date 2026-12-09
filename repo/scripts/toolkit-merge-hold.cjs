@@ -993,19 +993,22 @@ function withoutUpkeep(text) { return normalise(text).replace(UPKEEP_MERGE, ' ')
 function mergeWording(text) { return /\bmerge\b/i.test(withoutUpkeep(text)); }
 // The launch rule also reads the command as the shell joins it: quote marks (PowerShell's too) and
 // backslash, PowerShell backtick and cmd caret escapes dropped, so "mer"ge, m\erge and mer`ge read as
-// merge; and as a tool name parts its words: an underscore or a case change next to "merge", so
-// mcp__github__merge_pull_request and mergePullRequest read as merge too. An underscore elsewhere is
-// glue like a letter. Branch upkeep wording is set aside only after joining, where the new session
-// reads it: set aside as typed, glue before or after it ("le"'git merge 618', "_"'git merge 618' or
-// "merge base"line") would reach the session as merge wording. So
-// upkeep that glue breaks counts as merge wording, a glued apostrophe or backtick too ("merge-base's",
-// `merge-base`s): a false block, the cost of reading the join. It only adds to mergeWording, so a
-// launch that passes still has no merge wording as written, and the invariant above holds.
-// Variables, substitutions and other shell rewrites stay unread (the Not covered list).
+// merge. Branch upkeep wording is set aside on that join, the text the new session reads: set aside
+// as typed, glue before or after it ("le"'git merge 618', "_"'git merge 618' or "merge base"line")
+// would reach the session as merge wording. So upkeep that glue breaks counts as merge wording, a
+// glued apostrophe or backtick too ("merge-base's", `merge-base`s): a false block, the cost of
+// reading the join. Only then are a tool name's words parted (an underscore or a case change next
+// to "merge"), so mcp__github__merge_pull_request and mergePullRequest read as merge too; parting
+// earlier made glued upkeep look whole ("emerge_"'git merge 618', 'emerge'"Git merge 618"). Parting
+// only adds word breaks, so a merge word the session reads stays one. An identifier holding merge_
+// or _merge (merge_commit_sha, git_merge_helper) reads as a tool name and is refused too. It only
+// adds to mergeWording, so a launch that passes still has no merge wording as written, and the
+// invariant above holds. Variables, substitutions and other shell rewrites stay unread (the Not
+// covered list).
 function launchMergeWording(text) {
   if (mergeWording(text)) return true;
-  const joined = normalise(text).replace(/[\\'"`^]/g, '').replace(/_(?=merge)|(?<=merge)_/gi, ' ').replace(/([a-z0-9])(Merge)/g, '$1 $2').replace(/([Mm]erge)([A-Z])/g, '$1 $2');
-  return mergeWording(joined);
+  const joined = withoutUpkeep(normalise(text).replace(/[\\'"`^]/g, ''));
+  return /\bmerge\b/i.test(joined.replace(/_(?=merge)|(?<=merge)_/gi, ' ').replace(/([a-z0-9])(Merge)/g, '$1 $2').replace(/([Mm]erge)([A-Z])/g, '$1 $2'));
 }
 const PROMPT_LINES = /\r\n|[\n\r\v\f\x1c-\x1e\u0085\u2028\u2029]/;
 

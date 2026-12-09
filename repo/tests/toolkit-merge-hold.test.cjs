@@ -1109,6 +1109,11 @@ test('a launch whose merge word the shell joins, or whose only merge word is a m
     ['Bash', 'claude -p "merge base"\'_line 618\''],
     // An underscore next to "merge" still parts a tool name's words.
     ['Bash', 'claude -p "use mcp__github__auto_merge on 618"'], ['Bash', 'codex exec "run the merge_train tool"'],
+    // PR 1915 G2 M1: parting tool-name words before upkeep was set aside made glued upkeep look
+    // whole again ("emerge_git merge 618", "emergeGit merge 618"). Red before: these started.
+    ['Bash', 'claude -p "emerge_"\'git merge 618\''], ['PowerShell', 'codex exec \'emerge_\'"git merge 618"'],
+    ['Bash', 'claude -p "emerge"\'Git merge 618\''], ['PowerShell', 'codex exec \'emerge\'"Git merge 618"'],
+    ['Bash', 'claude -p "merge commit"\'_merged 618\''], ['Bash', 'claude -p "merge base"\'Merged 618\''],
     // The cost: a glued apostrophe or backtick after upkeep wording is read the same way, so these
     // are refused too, though from the first the session gets no merge wording.
     ['Bash', 'claude -p "print the merge-base\'s output"'], ['PowerShell', 'codex exec "the `merge-base`s differ"'],

@@ -1724,6 +1724,24 @@
       "status": "pass"
     },
     {
+      "id": "MERGE.launch-upkeep-toolname-split-glue",
+      "source": "PR 1915 G2 M1: tool-name words were parted before upkeep was set aside, so an underscore next to merge made glued upkeep look whole and handed the session an approval",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"claude -p \"emerge_\"'git merge 618'"}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-upkeep-case-split-glue-powershell",
+      "source": "PR 1915 G2 M1: tool-name words were parted before upkeep was set aside, so a case change next to Merge made glued upkeep look whole and handed the session an approval",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"PowerShell","tool_input":{"command":"codex exec 'emerge'\"Git merge 618\""}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
       "id": "MERGE.terminal-gh-merge-unapproved",
       "source": "PR 1464 G2 P1: a merge typed through the Terminal panel tool passed the merge hold that refuses it in Bash",
       "kind": "hostile",
