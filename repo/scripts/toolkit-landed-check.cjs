@@ -91,10 +91,13 @@ class LiveReader {
 }
 
 // Where the checks at one commit stand (pure). `required` is the merged binding's list (every check
-// there when empty, a skipped-only name left out). { state: green | red | running | none | unread, failed, running, unread, not_run, passed }.
-function judge(contexts, required, { committedAt = null, now = Date.now() } = {}) {
+// there when empty, a skipped-only name left out); `producers` each required check's own workflow file
+// (required-checks.cjs checkResults: without it no check reads passed). { state: green | red | running |
+// none | unread, failed, running, unread, not_run, passed }.
+function judge(contexts, required, { committedAt = null, now = Date.now(), producers = null } = {}) {
   const mayStart = mainCheckMayStart(committedAt, now);
-  const results = requiredChecks.checkResults(contexts, required.length ? required : null);
+  // With no required list nothing is placed, so every check there reads as it is.
+  const results = requiredChecks.checkResults(contexts, required.length ? required : null, required.length ? producers : new Map());
   const named = test => [...results].filter(([, check]) => test(check)).map(([name]) => name).sort();
   // With no required list, a name whose runs were all skipped or neutral is no failure (failingJobs's rule).
   const failed = named(check => check.result === 'failed' && (required.length > 0 || !check.skipped));
@@ -115,10 +118,13 @@ function judge(contexts, required, { committedAt = null, now = Date.now() } = {}
 // reader (GitHubReader or LiveReader), the clock and the sleep are passed in, so a test runs the wait
 // without waiting.
 class LandedCheck {
-  constructor({ reader, repository = null, required = [], now = () => Date.now(), sleep = ms => new Promise(done => setTimeout(done, ms)), pollMs = POLL_MS }) {
+  // `producers` is each required check's own workflow file (protection mergedProducers); null reads no
+  // check as passed.
+  constructor({ reader, repository = null, required = [], producers = null, now = () => Date.now(), sleep = ms => new Promise(done => setTimeout(done, ms)), pollMs = POLL_MS }) {
     this.reader = reader;
     this.repository = repository;
     this.required = required;
+    this.producers = producers;
     this.now = now;
     this.sleep = sleep;
     this.pollMs = pollMs;
@@ -137,7 +143,7 @@ class LandedCheck {
     for (;;) {
       try {
         committedAt ??= this.reader.committedAt(commit);
-        last = judge(this.reader.checks(commit), this.required, { committedAt, now: this.now() });
+        last = judge(this.reader.checks(commit), this.required, { committedAt, now: this.now(), producers: this.producers });
         problem = null;
       } catch (error) {
         problem = `main's checks at ${commit.slice(0, 12)} could not be read (${error.message})`;
@@ -149,6 +155,8 @@ class LandedCheck {
     if (!last) return this.#result('unread', { pr, commit, problem: `${problem}: run the landed check again` });
     // A required check that failed is red even while another still runs at the deadline.
     const state = last.state === 'running' && last.failed.length ? 'red' : last.state;
+    // Without each check's own workflow file no check reads passed: say why, never "read it again" alone.
+    if (state === 'unread' && !problem && this.required.length && !(this.producers instanceof Map)) problem = `main's checks at ${commit.slice(0, 12)} cannot read green: the default branch's workflow files could not be read here (git at the commit the merged binding was read from); run toolkit-governance.cjs status online, then the landed check again`;
     return this.#result(state, { pr, commit, ...last, ...(state === 'red' ? { jobs: this.#failingJobs(commit) } : {}), ...(problem ? { problem } : {}) });
   }
 
@@ -209,8 +217,11 @@ async function run(argv, cwd = process.cwd(), { registryOptions, clock } = {}) {
   const repository = options.repo || governance.remoteSlug(governance.readIdentity(cwd).remote);
   if (!options.live && !repository) throw new LandedCheckError('this folder has no github.com repository: pass --repo owner/name');
   const required = governance.mergedBinding(cwd, registryOptions || {})?.required_checks || [];
+  // Each required check passes only from its own workflow file on the default branch (required-checks.cjs);
+  // with no required list there is nothing to place (judge).
+  const producers = required.length ? require('./toolkit-governance-protection.cjs').mergedProducers(cwd, required, registryOptions || {}) : null;
   const reader = options.live ? new LiveReader(options.live) : new GitHubReader(repository);
-  return new LandedCheck({ reader, repository, required: [...required], ...(clock || {}) }).run({ pr: options.pr, waitMinutes: options.wait });
+  return new LandedCheck({ reader, repository, required: [...required], producers, ...(clock || {}) }).run({ pr: options.pr, waitMinutes: options.wait });
 }
 
 if (require.main === module) {

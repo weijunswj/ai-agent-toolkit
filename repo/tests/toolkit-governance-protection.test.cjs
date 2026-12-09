@@ -1099,3 +1099,56 @@ test('P-23: each shared hostile input placed among the push filters or the event
     });
   }
 });
+
+// The merge readers count a required check's pass only from the one workflow file P3 places it at
+// (required-checks.cjs). Red on the parent: a pass from any GitHub Actions workflow file counted, so a
+// second workflow with a job of the same name could turn a required check green.
+test('P-24: a required name is placed only where P3 finds exactly one plain producer, alike from git and from GitHub\'s folder read', (t) => {
+  const facts = require('./support/check-facts.cjs');
+  const plain = facts.workflow('validate');
+  const cases = [
+    ['one producer', { 'ci.yml': AGGREGATE }, 'ok', '.github/workflows/ci.yml'],
+    ['no producer', { 'ci.yml': AGGREGATE.replace('  validate:  # the required check', '  verify:') }, 'drift', undefined],
+    ['two producers', { 'ci.yml': AGGREGATE, 'other.yml': plain }, 'drift', undefined],
+    ['a matrix job beside the producer', { 'ci.yml': AGGREGATE, 'm.yml': 'on: pull_request\njobs:\n  validate:\n    strategy:\n      matrix:\n        os: [x]\n' }, 'unverified', undefined],
+    ['an expression name beside the producer', { 'ci.yml': AGGREGATE, 'e.yml': 'on: pull_request\njobs:\n  a:\n    name: validate${{ matrix.os }}\n' }, 'unverified', undefined],
+    ['a name differing only in case beside the producer', { 'ci.yml': AGGREGATE, 'c.yml': facts.workflow('Validate') }, 'unverified', undefined],
+  ];
+  for (const [label, files, p3, file] of cases) {
+    const root = repo(t, files);
+    assert.equal(check(root).checks.P3.status, p3, label);
+    const fromGit = protection.defaultBranchProducers(root, headOf(root), ['validate']);
+    assert.equal(fromGit.get('validate'), file, `${label}: git`);
+    const tree = facts.workflowTree(Object.fromEntries(Object.entries(files).map(([name, text]) => [`.github/workflows/${name}`, text])));
+    assert.deepEqual(protection.requiredCheckProducers(['validate'], protection.workflowsFromTree(tree)), fromGit, `${label}: GraphQL`);
+  }
+  // A workflow file that cannot be read never names a producer, so a pass from it never counts.
+  const root = repo(t, { 'ci.yml': AGGREGATE });
+  assert.equal(protection.defaultBranchProducers(root, 'f'.repeat(40), ['validate']), null, 'an unreadable commit places nothing');
+});
+
+test('P-24: GitHub\'s folder read is read only as a plain listing of whole blob texts', () => {
+  const facts = require('./support/check-facts.cjs');
+  const tree = facts.workflowTree();
+  const entry = tree.entries[0];
+  const read = protection.workflowsFromTree(tree);
+  assert.deepEqual(read.map(item => item.file), ['.github/workflows/validate.yml']);
+  assert.ok(read[0].workflow, 'a plain blob is read');
+  assert.deepEqual(protection.workflowsFromTree(null), [], 'no folder: no workflows');
+  for (const bad of [undefined, {}, { __typename: 'Blob' }, { __typename: 'Tree' }, { __typename: 'Tree', entries: [{ ...entry, name: 'a/b.yml' }] }, { __typename: 'Tree', entries: [{ ...entry, name: null }] }]) {
+    assert.equal(protection.workflowsFromTree(bad), null, JSON.stringify(bad));
+  }
+  const unreadable = {
+    truncated: { ...entry, object: { ...entry.object, isTruncated: true } },
+    binary: { ...entry, object: { ...entry.object, isBinary: true } },
+    symlink: { ...entry, mode: 0o120000 },
+    subtree: { ...entry, type: 'tree' },
+    oversized: { ...entry, object: { ...entry.object, byteSize: 10 * 1024 * 1024 } },
+    'no text': { ...entry, object: { ...entry.object, text: null } },
+    'no object': { ...entry, object: null },
+  };
+  for (const [label, item] of Object.entries(unreadable)) {
+    assert.deepEqual(protection.workflowsFromTree({ __typename: 'Tree', entries: [item] }), [{ file: '.github/workflows/validate.yml', error: 'unreadable' }], label);
+  }
+  assert.deepEqual(protection.workflowsFromTree({ __typename: 'Tree', entries: [{ ...entry, name: 'README.md' }] }), [], 'only .yml and .yaml files are workflows');
+});

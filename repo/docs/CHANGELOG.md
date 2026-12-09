@@ -1,5 +1,60 @@
 # Toolkit Changelog
 
+## 3.272.0
+
+### Added
+
+- **Codebase census and ratchets:** `node repo/scripts/toolkit-census.cjs report` measures Toolkit's own source (file sizes and effects, repeated helpers, startup text, copied model ids, require cycles and a dead-code list to check by hand). CI runs `toolkit-census.cjs check`, which holds four numbers in `repo/contracts/census-ratchets.json` that only go down: lines of each oversized code file, the bytes every session loads, model ids copied outside the registry, and require cycles. A rise needs an owner decision record named on its entry; `toolkit-census.cjs baseline` prints the lowered numbers.
+
+## 3.271.0
+
+### Added
+
+- **Test runs over several runner pieces:** one `run-tests.cjs` run, a CI leg or named files, may now hold test units of several runner pieces. It keeps one temp folder and one summary, starts each piece's runner in turn on only its own units, and fails when any piece fails or leaves a unit with no result; a piece's result never counts for another piece's unit. Summary fields two pieces both set, or two pieces with one id, stop the run before it starts.
+- **Generic runner piece:** `repo/scripts/test-split/pieces/generic.cjs` runs a test runner Toolkit has no piece for, from a repository's declaration: an id, a pattern over its tracked files, a per-unit command as an argument list with `{file}` for the unit (no shell), and a count rule, either a JUnit XML report path or a pattern that exactly one output line matches. The declaration, the JUnit reader and the count reader each refuse anything outside their shape, a JUnit report from an earlier run is never counted, and a unit whose count shows a failed test or no test fails even when its command exits 0. No Toolkit leg uses it yet.
+
+### Changed
+
+- **Moved clock on Python units:** `--clock-offset-days` or `--clock-ahead` over a unit whose piece cannot move the test clock (unittest, generic) now stops with a plain message before any run folder exists, instead of a stack trace.
+- **Python unittest runs that hold another module's tests:** a unit whose results name tests of another module (a package `load_tests` that ignores its pattern, an imported TestCase class, or another module's doctests added by `load_tests`) now has no result and fails the run, naming the module and the fix, instead of counting those tests in every unit.
+- **Test hardening:** the unittest colour test clears `NO_COLOR` and `PYTHON_COLORS` so it fails on every computer when colour leaks in, and the unittest reader's reset after a skipped test is tested.
+- **A required check passes only from its own workflow file:** every merge reader (the programme's pull request reads, the merge-train finder and land, the refresh landing, the merge card check and the landed check) now counts a passing GitHub Actions run of a required check only when it comes from the one workflow file the default-branch protection check places that check at. A pass from another workflow file with a job of the same name reads as missing, and a failure from it still turns the check red.
+- **Unreadable workflows hold:** when the default branch's workflow files cannot be read (the programme's GitHub read, or git at the commit the merged binding was read from), no required check reads passed, and each reader says why and what to run. A required check the protection check cannot place at one workflow file reads as before.
+- **One read, no new request:** the programme reads the default branch's workflow folder inside the pull request reads it already makes, once per reader; the merge commands read it with git from the local clone.
+- **Merge eligibility command carries the Toolkit path:** the gate rules and the Projects controller skill give `node <Toolkit>/repo/scripts/toolkit-auto-merge-eligible.cjs`.
+
+## 3.270.2
+
+### Changed
+
+- **Dashboards get the app layout:** the design-system generator gives any query whose main phrase is a dashboard ("web map dashboard", "SaaS dashboard", "analytics dashboard") the app-shell pattern instead of a marketing landing page. Dashboard sites, shops, guides and landing-page asks keep their own pattern, and so does a business named as making or selling dashboards ("agency building SaaS dashboards"), when it uses a listed making or selling word. The app-shell text now reads "Application workflow" instead of "Internal application workflow".
+- **Design-system requests read what they are for:** "give me a design system for a web map dashboard" is read from "web map dashboard", so it gets the app shell and keeps its GIS / Web Map Dashboard category. Only request words before "design system for" are dropped, so "admin dashboard design system for a SaaS product" still gets the app shell and "blog about design systems for dashboards" keeps its own pattern.
+- **Mixed audiences read more of the people:** "family members", "client users" and "passenger groups" now name the public, and a hyphenated word such as "check-in" or "on-site" no longer stops the audience before a public group ("operations app for staff check-in and guests" keeps its own pattern).
+
+## 3.270.1
+
+### Fixed
+
+- **Merge hold:** glue around branch upkeep wording in a command that starts a Claude or Codex session no longer hides a merge: an underscore is glue like a letter, and a tool name's words (an underscore or a case change next to "merge") are parted only after upkeep wording is set aside. So `claude -p "_"'git merge 618'`, `claude -p "emerge_"'git merge 618'` and `codex exec 'emerge'"Git merge 618"` are refused instead of handing the new session an approval line. Tool names such as `mcp__github__auto_merge` are refused as before; an identifier holding `merge_` or `_merge`, such as `merge_commit_sha`, now reads as a tool name and is refused too.
+
+## 3.270.0
+
+### Changed
+
+- **Traffic moves need release UAT:** in `external-operation-preflight`, a production `bind` or `rename` can switch live traffic onto an app at an untested revision, so it now holds as `RELEASE_UAT_MISSING` unless `operation.release_uat` passed at the revision going live, or `operation.revision.last_live: true` marks the last live revision (then the plan asks for read-backs, before the move (else stop) and after it, that the app receiving the traffic runs it). Only a target or resource whose `kind` is exactly `database`, `volume`, `bucket`, `cache` or `queue` is exempt; any other, missing or look-alike kind counts as serving. A waiver for a traffic move names its revision.
+- **Exact builds:** an artefact with a `refs/heads/` branch is a moving name and refused. Any other live artefact that ends in neither a sha256 digest nor a full commit SHA (a version tag, build number or package version, of any kind word) now allows with a notice and a read-back that live runs the exact build UAT passed, where it passed silently before.
+- **Recent no-revision waivers:** the owner's waiver for a `create` or `restore` that names no revision must be recorded at most one day before the check.
+- **Check time wording:** the checker's usage and `references/release-uat.md` say `--now` takes a date (00:00 UTC) or a full UTC time, and that a same-day record needs the full time. Date handling is unchanged.
+
+## 3.269.2
+
+### Fixed
+
+- **Harness fence reads multi-line strings:** a line inside a PowerShell here-string, a shell heredoc or a Python triple-quoted string is read as text, so a harness name there after a `#` now counts; real comments around it still do not.
+- **Harness fence follows moves:** a generic file that held harness code fails when it moves into a test, third-party or other skipped path, or to a file the check does not read; moved to an adapter path, it passes with a note for the reviewer. The closing advice no longer reads as "rename the file".
+- **Harness fence settings check:** a skip glob added over old code edited to look new, or over a file moved with `from`, now fails the same as over unchanged code.
+- **One base lookup:** the harness fence, the hook scope check, the whitespace check and the skill portability audit find the commit to compare with through one shared helper, `repo/scripts/toolkit-diff-base.cjs`, and say the same thing when it is missing.
+
 ## 3.269.1
 
 ### Changed
