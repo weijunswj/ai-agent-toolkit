@@ -554,7 +554,7 @@ const HELPER_ROWS = [
   ['a manifest whose kind only contains Toolkit\'s', 'DISABLED', HELPER_COPY('scripts', HELPER_MANIFEST.replace(HELPER_KIND, `${HELPER_KIND} fork`)), []],
   ['a malformed manifest', 'DISABLED', HELPER_COPY('scripts', `${HELPER_MANIFEST.slice(0, 40)}`), []],
   ['a manifest that is a JSON list', 'DISABLED', HELPER_COPY('scripts', `[${JSON.stringify(HELPER_KIND)}]`), []],
-  ['a manifest over the size limit', 'DISABLED', HELPER_COPY('scripts', HELPER_MANIFEST.replace('{', `{ "pad": "${'x'.repeat(1024 * 1024)}",`)), []],
+  ['a manifest over the size limit', 'DISABLED', HELPER_COPY('scripts', JSON.stringify({ pad: 'x'.repeat(1024 * 1024), kind: HELPER_KIND })), []],
   ['a manifest at another path', 'DISABLED', HELPER_COPY('tools/n8n'), []],
 ];
 for (const [label, state, files, expected] of HELPER_ROWS) {
