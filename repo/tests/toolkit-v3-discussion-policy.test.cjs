@@ -199,36 +199,70 @@ test('the contract keeps the three-role workflow current and leaves dated histor
 // No chat rotates because it compacted (owner, 8 Dec 2026): not gate chats, controllers, non-gate workers
 // or the Projects scheduled home threads. Milestone, age and run-out-of-context rebuilds stay.
 const REPO = path.join(__dirname, '..', '..');
-const ROTATE = /\brotat|\brenew|\brebuild|RESET DUE|\bsuccessor|(?:fresh|new) (?:thread|chat|session)\b|new home|\bhand(?:s|ed)? (?:it )?off\b/i;
-// Bare "compact" stays out: "compact JSON" beside "a new chat" is not a compaction.
-const COMPACTED = /\bcompact(?:ed|ion|s)\b|\bsummari[sz](?:ed|es)\b|\d+\s?(?:%|percent) of the (?:context )?window|context use/i;
+// "fresh chats" and "new sessions" count as well as the singular. "Restart" counts only with the chat it
+// restarts: "a resume after a restart and a compaction keep the session id" is not a rotation.
+const ROTATE = /\brotat|\brenew|\brebuild|RESET DUE|\bsuccessor|\b(?:fresh|new) (?:thread|chat|session|conversation)s?\b|new home|\bhand(?:s|ed|ing)? (?:it )?(?:off|over)\b|\brestart(?:s|ed|ing)? (?:the |a |its |this |that )?(?:chat|thread|session|conversation|controller|worker)s?\b/i;
+// Bare "compact" stays out: "compact JSON" beside "a new chat" is not a compaction. The verb counts after
+// a subject or modal word ("before it would compact"), and so do a nearly full window and its wordings.
+const COMPACTED = /\bcompact(?:ed|ion|s|ing)\b|\b(?:to|would|will|may|might|can|could|must|should|it|they|chats?|threads?|sessions?|host|context) compact\b|\bauto-?compact|\bcompress(?:ed|es|ion)\b|\bsummari[sz](?:ed|es)\b|\d+\s?(?:%|percent) of the (?:context )?window|context use|\b(?:nearly|almost|close to|mostly) full\b/i;
 const ALLOWED = [/A Toolkit release or compaction never rotates a chat\./, /A compaction alone never rotates a thread: it carries on with its summary\./];
+// A list item, heading, table row, quote or code fence starts a new unit; any other non-blank line
+// continues the unit above it, so a rule wrapped over two lines is read whole.
+const UNIT_START = /^\s*(?:[-*+]\s|\d+[.)]\s|#|\||>|```)/;
+// A sentence ends at . ! or ? before a capital, a backtick, a quote, a bold mark or a bracket.
+const SENTENCE_END = /(?<=[.!?])\s+(?=[A-Z`"*(])/;
 
+const walkFiles = (rel, ends, files, skip = () => false) => {
+  for (const entry of fs.readdirSync(path.join(REPO, rel), { withFileTypes: true })) {
+    const child = `${rel}/${entry.name}`;
+    if (skip(child)) continue;
+    if (entry.isDirectory()) walkFiles(child, ends, files, skip); else if (ends.some(end => entry.name.endsWith(end))) files.push(child);
+  }
+  return files;
+};
+
+// Rules and contracts are read a whole unit at a time. Other docs are read a sentence at a time: their long
+// paragraphs mix topics ("session marks still rotate on resume" beside "clear and compaction keep the run").
+// The changelog is left out: it records what changed, the rotations this guard removed included. Text a
+// hook or script prints is read a line at a time.
 function ruleFiles() {
   const files = ['AGENTS.md', 'repo/CONTROLLER.md', 'repo/docs/TOOLKIT-DELIVERY.md', 'repo/docs/HOST-CONTRACT.md'];
-  const walk = rel => {
-    for (const entry of fs.readdirSync(path.join(REPO, rel), { withFileTypes: true })) {
-      const child = `${rel}/${entry.name}`;
-      if (entry.isDirectory()) { if (child !== 'repo/contracts/third-party') walk(child); } else if (entry.name.endsWith('.md')) files.push(child);
-    }
-  };
-  for (const root of ['skills', 'repo/contracts', 'repo/controller', 'repo/docs/agent-playbooks']) walk(root);
+  for (const root of ['skills', 'repo/contracts', 'repo/controller', 'repo/docs/agent-playbooks']) walkFiles(root, ['.md'], files, child => child === 'repo/contracts/third-party');
   return files;
 }
+function docFiles() {
+  const rules = new Set(ruleFiles());
+  return walkFiles('repo/docs', ['.md'], ['README.md'], child => child === 'repo/docs/CHANGELOG.md' || child === 'repo/docs/changelog.d').filter(file => !rules.has(file));
+}
+const codeFiles = () => ['repo/scripts', 'skills'].flatMap(root => walkFiles(root, ['.cjs', '.js', '.mjs', '.ps1', '.sh'], []));
+const scanned = { rules: ruleFiles(), docs: docFiles(), code: codeFiles() };
 
-function compactionRotations(read) {
+function units(text) {
   const found = [];
-  for (const file of ruleFiles()) {
-    read(file).replace(/\r\n/g, '\n').split('\n').forEach((line, index) => {
-      if (!ROTATE.test(line) || !COMPACTED.test(line)) return;
-      if (ALLOWED.some(allowed => allowed.test(line)) && !COMPACTED.test(ALLOWED.reduce((rest, allowed) => rest.replace(allowed, ''), line))) return;
-      found.push(`${file}:${index + 1}`);
-    });
-  }
+  text.replace(/\r\n/g, '\n').split('\n').forEach((line, index) => {
+    if (!line.trim()) { found.push(null); return; }
+    const last = found[found.length - 1];
+    if (last && !UNIT_START.test(line)) last.text += ` ${line.trim()}`; else found.push({ line: index + 1, text: line });
+  });
+  return found.filter(Boolean);
+}
+const rotates = text => {
+  if (!ROTATE.test(text) || !COMPACTED.test(text)) return false;
+  return !ALLOWED.some(allowed => allowed.test(text)) || COMPACTED.test(ALLOWED.reduce((rest, allowed) => rest.replace(allowed, ''), text));
+};
+
+// The guard over every scanned file, or over `only` (the files a mutation row edits).
+function compactionRotations(read, only = null) {
+  const found = [];
+  const pick = files => (only ? files.filter(file => only.includes(file)) : files);
+  for (const file of pick(scanned.rules)) for (const unit of units(read(file))) if (rotates(unit.text)) found.push(`${file}:${unit.line}`);
+  for (const file of pick(scanned.docs)) for (const unit of units(read(file))) if (unit.text.split(SENTENCE_END).some(rotates)) found.push(`${file}:${unit.line}`);
+  for (const file of pick(scanned.code)) read(file).replace(/\r\n/g, '\n').split('\n').forEach((line, index) => { if (rotates(line)) found.push(`${file}:${index + 1}`); });
   return found;
 }
 
-const readRule = file => fs.readFileSync(path.join(REPO, file), 'utf8');
+const ruleText = new Map();
+const readRule = file => { if (!ruleText.has(file)) ruleText.set(file, fs.readFileSync(path.join(REPO, file), 'utf8')); return ruleText.get(file); };
 
 test('no rule or contract rotates or rebuilds a chat because it compacted', () => {
   const files = ruleFiles();
@@ -237,6 +271,9 @@ test('no rule or contract rotates or rebuilds a chat because it compacted', () =
     'repo/contracts/claude-projects/web-controller-projects/tasks/hourly-nudge.md', 'repo/contracts/claude-projects/web-controller-projects/tasks/run-setup.md']) {
     assert.ok(files.includes(watched), `scanned: ${watched}`);
   }
+  for (const watched of ['README.md', 'repo/docs/TOOLKIT-LOCAL-BRIDGE.md', 'repo/docs/FOR_AI_AGENTS.md']) assert.ok(scanned.docs.includes(watched), `scanned: ${watched}`);
+  assert.ok(!scanned.docs.some(file => file === 'repo/docs/CHANGELOG.md' || file.startsWith('repo/docs/changelog.d/')), 'the changelog is history, not a rule');
+  for (const watched of ['repo/scripts/toolkit-keep-this.cjs', 'repo/scripts/toolkit-codex-session-start.cjs', 'repo/scripts/toolkit-governance-hook.cjs']) assert.ok(scanned.code.includes(watched), `scanned: ${watched}`);
   assert.deepEqual(compactionRotations(readRule), []);
   // The non-gate triggers that stay: milestones, age, and a home thread that ran out of context.
   const cost = readRule('skills/agent-cost-control/SKILL.md');
@@ -264,15 +301,36 @@ test('the compaction-rotation guard catches each trigger coming back', () => {
     ['skills/agent-cost-control/SKILL.md', '- After a compaction, the worker hands off to a new thread.'],
     ['repo/CONTROLLER.md', '- A controller starts a successor after its second compaction.'],
     ['skills/agent-cost-control/SKILL.md', '- A record keeper moves to a new chat once its context was summarised.'],
-    ['skills/agent-cost-control/SKILL.md', '- Rotate a worker past about 40 percent of the window.']
+    ['skills/agent-cost-control/SKILL.md', '- Rotate a worker past about 40 percent of the window.'],
+    // Plurals, the verb, and other wordings of a compaction or a new chat.
+    ['skills/agent-cost-control/SKILL.md', '- Standing threads move to fresh chats after a compaction.'],
+    ['skills/agent-cost-control/SKILL.md', '- Open fresh sessions for workers whose context was summarised.'],
+    ['skills/agent-cost-control/SKILL.md', '- Rotate the chat before it would compact.'],
+    ['skills/agent-cost-control/SKILL.md', '- Rotate a worker when the host is about to compact it.'],
+    ['skills/agent-cost-control/SKILL.md', '- Rotate a worker that keeps compacting.'],
+    ['repo/CONTROLLER.md', '- A controller hands over to a new controller after a compaction.'],
+    ['skills/agent-cost-control/SKILL.md', '- Start a new conversation once the context was compacted.'],
+    ['skills/agent-cost-control/SKILL.md', '- After the context is compressed, open a fresh chat.'],
+    ['skills/agent-cost-control/SKILL.md', '- Rotate the thread once auto-compact fires.'],
+    ['repo/CONTROLLER.md', '- Restart the chat after its second compaction.'],
+    ['skills/agent-cost-control/SKILL.md', '- Rotate a worker when the context window is nearly full.'],
+    // A rule wrapped over two lines, a doc outside the rules, and text a script prints.
+    ['skills/agent-cost-control/SKILL.md', '- Rotate a long-lived worker\n  after its second compaction.'],
+    ['repo/docs/TOOLKIT-LOCAL-BRIDGE.md', 'Clear keeps the run. Rotate a worker once its context was compacted.'],
+    ['README.md', '- A controller renews its chat at its second compaction.'],
+    ['repo/scripts/toolkit-keep-this.cjs', "console.log('Start a new chat after this compaction.');"]
   ]) {
-    const found = compactionRotations(name => name === file ? `${readRule(name)}\n${line}\n` : readRule(name));
+    const found = compactionRotations(name => name === file ? `${readRule(name)}\n${line}\n` : readRule(name), [file]);
     assert.equal(found.length, 1, `caught: ${line}`);
     assert.ok(found[0].startsWith(`${file}:`), found[0]);
   }
-  // Controls: compact as a plain adjective, and a re-read after compaction, are not rotations.
-  for (const line of ['- A replacement controller (a new chat included) writes orders as compact JSON.',
-    '- After a compaction, re-read the handover file before acting.']) {
-    assert.deepEqual(compactionRotations(name => name === 'repo/CONTROLLER.md' ? `${readRule(name)}\n${line}\n` : readRule(name)), [], line);
+  // Controls: compact as a plain adjective, a re-read after compaction and a restart that keeps the session
+  // are not rotations; in other docs, a sentence about rotating marks beside one about a compaction is not.
+  for (const [file, line] of [['repo/CONTROLLER.md', '- A replacement controller (a new chat included) writes orders as compact JSON.'],
+    ['repo/CONTROLLER.md', '- After a compaction, re-read the handover file before acting.'],
+    ['repo/CONTROLLER.md', '- A resume after a restart and a compaction keep the session id.'],
+    ['repo/docs/TOOLKIT-LOCAL-BRIDGE.md', 'Starting or resuming a session rotates its mark. Clear and compaction keep the run.'],
+    ['repo/scripts/toolkit-keep-this.cjs', "const note = 'Compact JSON keeps the new chat list short.';"]]) {
+    assert.deepEqual(compactionRotations(name => name === file ? `${readRule(name)}\n${line}\n` : readRule(name), [file]), [], line);
   }
 });
