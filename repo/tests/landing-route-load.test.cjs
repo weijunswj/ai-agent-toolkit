@@ -115,10 +115,19 @@ test('S2 loadReport: wait matches buildRefusal at every load and ready count, an
     }
   }
   const report = route.loadReport({ load: { count: 3, prs: [4], builds: [9, 11] }, ready: [{ number: 4, head: 'b'.repeat(40) }], skipped: [2] });
-  assert.equal(report.line, 'Open task work: 3 of 8 (1 PR #4, 2 builds with no PR yet on #9, #11; not counted: G1 gates left live on finished tasks #2); new builds wait (1 ready PR waits to land first)');
+  assert.equal(report.line, 'Open task work: 3 of 8 (1 PR #4, 2 builds with no PR yet on #9, #11; not counted: G1 gates left live on finished tasks #2); new builds wait (1 ready PR #4 waits to land first)');
   assert.deepEqual(report.steps, ['#4 at bbbbbbb is ready to land: node repo/scripts/toolkit-merge-train.cjs find --pr 4']);
   assert.deepEqual(report.ready, [{ number: 4, head: 'b'.repeat(40) }]);
   assert.equal(route.loadReport({ load: { count: 9, prs: [1, 2, 3, 4, 5, 6, 7, 8, 9], builds: [] }, ready: [{ number: 1 }, { number: 2 }] }).line,
-    'Open task work: 9 of 8 (9 PRs #1, #2, #3, #4, #5, #6, #7, #8, #9, 0 builds with no PR yet); new builds wait (2 ready PRs wait to land first; at the cap, until it drops below 8)');
+    'Open task work: 9 of 8 (9 PRs #1, #2, #3, #4, #5, #6, #7, #8, #9, 0 builds with no PR yet); new builds wait (2 ready PRs #1, #2 wait to land first; at the cap, until it drops below 8)');
   assert.equal(route.loadReport({ load: { count: 0, prs: [], builds: [] } }).line, 'Open task work: 0 of 8 (0 PRs, 0 builds with no PR yet); new builds may start');
+});
+// G2 round 1 L3 (PR 1933): the load line itself names every ready PR, so a reader that shows only the
+// line (the controller check keeps three detail lines unless --expand) still names each one. Red on
+// 0ba541a: the line said only "5 ready PRs wait to land first".
+test('S2 fix 1 L3: the load line names every ready PR, more than three included', () => {
+  const ready = [3, 5, 8, 13, 21].map(number => ({ number, head: String(number).padStart(40, 'a') }));
+  const report = route.loadReport({ load: { count: 5, prs: [3, 5, 8, 13, 21], builds: [] }, ready });
+  assert.equal(report.line, 'Open task work: 5 of 8 (5 PRs #3, #5, #8, #13, #21, 0 builds with no PR yet); new builds wait (5 ready PRs #3, #5, #8, #13, #21 wait to land first)');
+  assert.equal(report.steps.length, 5);
 });

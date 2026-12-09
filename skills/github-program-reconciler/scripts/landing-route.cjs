@@ -176,13 +176,16 @@ function atCap(load, cap = OPEN_PR_CAP) { return load.count >= cap; }
 // The load line and the ready steps the merge train's `load` and `find` print and the controller check's
 // `landing` row shows, from the same read assign makes (openPrLoad, the ready PRs, the skipped tasks):
 // { count, cap, prs, builds, skipped, ready, wait, line, steps }. `wait` is true exactly when buildRefusal
-// would refuse a new build. Each ready PR gets its `find --pr` step, as the refusal names it.
+// would refuse a new build. The line names every ready PR, and each gets its `find --pr` step, as the
+// refusal names it.
 function loadReport({ load, ready = [], skipped = [], cap = OPEN_PR_CAP }) {
   const list = numbers => numbers.map(number => `#${number}`).join(', ');
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const over = atCap(load, cap);
   const wait = Boolean(ready.length) || over;
-  const why = [...(ready.length ? [`${plural(ready.length, 'ready PR')} ${ready.length === 1 ? 'waits' : 'wait'} to land first`] : []),
+  // The ready PRs are named in the line itself, so a reader that shows only the line (the controller
+  // check's compact output keeps three detail lines) still names every one.
+  const why = [...(ready.length ? [`${plural(ready.length, 'ready PR')} ${list(ready.map(entry => entry.number))} ${ready.length === 1 ? 'waits' : 'wait'} to land first`] : []),
     ...(over ? [`at the cap, until it drops below ${cap}`] : [])].join('; ');
   const counted = [`${plural(load.prs.length, 'PR')}${load.prs.length ? ` ${list(load.prs)}` : ''}`,
     `${plural(load.builds.length, 'build')} with no PR yet${load.builds.length ? ` on ${list(load.builds)}` : ''}`].join(', ');

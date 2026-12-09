@@ -1654,14 +1654,22 @@ function parseArgs(argv) {
 }
 
 // The open-PR cap's load for the checkout at `cwd` (programme.cjs buildLoadOf): { governance: 'on', ...loadReport },
-// or { governance: 'off', wait: false, line } where Toolkit's GitHub governance is off, since no cap holds
-// there. A read that fails throws, naming why. `programmeDeps` is only for tests (programme.cjs openContext's).
+// or { governance: 'off', wait: false, line } where Toolkit's GitHub governance is off (DISABLED or
+// UNDECIDED, as requireTrains decides), since no cap holds there. Governance that is ENABLED but whose
+// merged binding read is stale or incomplete is no "off": assign refuses there, so the load is unknown and
+// this throws, naming the governance status step. Any other read that fails throws, naming why.
+// `programmeDeps` is only for tests (programme.cjs openContext's).
 function readLoad(cwd, options) {
   const programme = require('../../skills/github-program-reconciler/scripts/programme.cjs');
   try {
     return { governance: 'on', ...programme.buildLoadOf(cwd, options.programmeDeps || {}) };
   } catch (error) {
-    if (error.code === 'GITHUB_GOVERNANCE_OFF') return { governance: 'off', wait: false, line: "Open task work: no open-PR cap here, since Toolkit's GitHub governance is off; new builds may start" };
+    if (error.code === 'GITHUB_GOVERNANCE_OFF' && ['DISABLED', 'UNDECIDED'].includes(error.details?.governance)) {
+      return { governance: 'off', wait: false, line: "Open task work: no open-PR cap here, since Toolkit's GitHub governance is off; new builds may start" };
+    }
+    if (error.code === 'GITHUB_GOVERNANCE_OFF') {
+      throw new TrainError(`governance is ${error.details?.governance || 'not readable'} here but programme commands cannot run yet (the merged binding read is stale or incomplete), so the open-PR cap's load is unknown and assign refuses new builds: read it again online with ${governance.governanceCommand('status')}, then retry`);
+    }
     throw new TrainError(`the open PRs and task states could not be read (${error.code || error.message}), so the open-PR cap's load is unknown; run it again`);
   }
 }

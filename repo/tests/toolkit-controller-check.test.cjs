@@ -305,10 +305,10 @@ test('the landing row names the load and every ready PR, from the merge train lo
     const { deps, calls } = world({ results: { [SCRIPTS.landing]: results }, ...setup });
     return { check: controllerCheck(parseArgs(argv), deps).checks.find(check => check.name === 'landing'), calls };
   };
-  const ready = landing(load({ count: 4, wait: true, line: 'Open task work: 4 of 8 (4 PRs #1, #2, #3, #9, 0 builds with no PR yet); new builds wait (1 ready PR waits to land first)',
+  const ready = landing(load({ count: 4, wait: true, line: 'Open task work: 4 of 8 (4 PRs #1, #2, #3, #9, 0 builds with no PR yet); new builds wait (1 ready PR #9 waits to land first)',
     steps: ['#9 at aaaaaaa is ready to land: node repo/scripts/toolkit-merge-train.cjs find --pr 9'] }));
   assert.deepEqual(ready.check, { name: 'landing', state: 'attention', command: 'toolkit-merge-train.cjs load',
-    lines: ['Open task work: 4 of 8 (4 PRs #1, #2, #3, #9, 0 builds with no PR yet); new builds wait (1 ready PR waits to land first)', '#9 at aaaaaaa is ready to land: node repo/scripts/toolkit-merge-train.cjs find --pr 9'] });
+    lines: ['Open task work: 4 of 8 (4 PRs #1, #2, #3, #9, 0 builds with no PR yet); new builds wait (1 ready PR #9 waits to land first)', '#9 at aaaaaaa is ready to land: node repo/scripts/toolkit-merge-train.cjs find --pr 9'] });
   // It runs the merge train's load, read only, in the checkout.
   assert.deepEqual(ready.calls.filter(call => call.script === SCRIPTS.landing).map(call => [call.args, call.options]), [[['load', '--json'], { cwd: path.resolve('/repo') }]]);
   const full = landing(load({ count: 8, wait: true, line: 'Open task work: 8 of 8 (8 PRs #1, #2, #3, #4, #5, #6, #7, #8, 0 builds with no PR yet); new builds wait (at the cap, until it drops below 8)' }));
@@ -331,7 +331,24 @@ test('the landing row names the load and every ready PR, from the merge train lo
   assert.deepEqual(projects.check.lines, ['chat only']);
   assert.equal(projects.calls.some(call => call.script === SCRIPTS.landing), false);
   // It counts toward the run's exit: a ready PR left waiting is never a clear run.
-  const { code, text } = run(['--host', 'chat', '--checkout', '/repo'], { results: { [SCRIPTS.landing]: load({ count: 4, wait: true, line: 'Open task work: 4 of 8 (...); new builds wait (1 ready PR waits to land first)', steps: ['#9 at aaaaaaa is ready to land: node repo/scripts/toolkit-merge-train.cjs find --pr 9'] }) } });
+  const { code, text } = run(['--host', 'chat', '--checkout', '/repo'], { results: { [SCRIPTS.landing]: load({ count: 4, wait: true, line: 'Open task work: 4 of 8 (...); new builds wait (1 ready PR #9 waits to land first)', steps: ['#9 at aaaaaaa is ready to land: node repo/scripts/toolkit-merge-train.cjs find --pr 9'] }) } });
   assert.equal(code, 1);
-  assert.match(text, /\nATTENTION landing: Open task work: 4 of 8 \(\.\.\.\); new builds wait \(1 ready PR waits to land first\)\n  #9 at aaaaaaa is ready to land: node repo\/scripts\/toolkit-merge-train\.cjs find --pr 9\n/);
+  assert.match(text, /\nATTENTION landing: Open task work: 4 of 8 \(\.\.\.\); new builds wait \(1 ready PR #9 waits to land first\)\n  #9 at aaaaaaa is ready to land: node repo\/scripts\/toolkit-merge-train\.cjs find --pr 9\n/);
+});
+
+// G2 round 1 L3 (PR 1933): with four or more ready PRs the default (compact) check prints three detail
+// lines, so the load line from the merge train's own loadReport must name every ready PR. Red on 0ba541a:
+// the compact output named only the first three ready PRs.
+test('S2 fix 1 L3: the compact controller check names every ready PR, more than three included', () => {
+  const route = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
+  // Seven open PRs, five of them ready: the counted list alone does not say which five.
+  const numbers = [11, 12, 13, 14, 15];
+  const report = route.loadReport({ load: { count: 7, prs: [10, ...numbers, 16], builds: [] }, ready: numbers.map(number => ({ number, head: String(number).repeat(20) })) });
+  const { code, text } = run(['--host', 'chat', '--checkout', '/repo'], { results: { [SCRIPTS.landing]: { status: 0, stdout: JSON.stringify({ ok: true, command: 'load', governance: 'on', ...report }) } } });
+  assert.equal(code, 1);
+  assert.match(text, /\.\.\. 2 more \(--expand/, 'compact: three of the five steps shown');
+  assert.doesNotMatch(text, /#14 at |#15 at /, 'the last two steps are not shown');
+  const landingLines = text.split('\n').filter(line => line.startsWith('ATTENTION landing:'));
+  assert.equal(landingLines.length, 1);
+  assert.match(landingLines[0], /; new builds wait \(5 ready PRs #11, #12, #13, #14, #15 wait to land first\)$/, 'the shown line names every ready PR');
 });
