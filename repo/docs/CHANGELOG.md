@@ -1,5 +1,11 @@
 # Toolkit Changelog
 
+## 3.272.0
+
+### Added
+
+- **Codebase census and ratchets:** `node repo/scripts/toolkit-census.cjs report` measures Toolkit's own source (file sizes and effects, repeated helpers, startup text, copied model ids, require cycles and a dead-code list to check by hand). CI runs `toolkit-census.cjs check`, which holds four numbers in `repo/contracts/census-ratchets.json` that only go down: lines of each oversized code file, the bytes every session loads, model ids copied outside the registry, and require cycles. A rise needs an owner decision record named on its entry; `toolkit-census.cjs baseline` prints the lowered numbers.
+
 ## 3.271.0
 
 ### Added
