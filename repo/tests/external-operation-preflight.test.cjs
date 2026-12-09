@@ -1162,14 +1162,16 @@ test('release UAT: a moving tag is not an exact build', async (t) => {
       assert.deepEqual(codes(result), [REASONS.PLAN_INVALID]);
     });
   }
+  // A build number or package version names one build only by the registry's word: it allows with a
+  // notice and a read-back (L5 rows below).
   const allowed = [
-    ['image by digest', `image:registry.example.test/app@sha256:${'d'.repeat(64)}`],
-    ['image digest alone', `image:sha256:${'d'.repeat(64)}`],
-    ['build number', 'build:20261025.3'],
-    ['package version', 'package:app@1.4.2'],
-    ['workflow export hash', `export:sha256:${'d'.repeat(64)}`]
+    ['image by digest', `image:registry.example.test/app@sha256:${'d'.repeat(64)}`, 'ALLOW'],
+    ['image digest alone', `image:sha256:${'d'.repeat(64)}`, 'ALLOW'],
+    ['build number', 'build:20261025.3', 'ALLOW_WITH_NOTICE'],
+    ['package version', 'package:app@1.4.2', 'ALLOW_WITH_NOTICE'],
+    ['workflow export hash', `export:sha256:${'d'.repeat(64)}`, 'ALLOW']
   ];
-  for (const [name, artefact] of allowed) {
+  for (const [name, artefact, verdict] of allowed) {
     await t.test(`${name} on every side allows`, () => {
       const revision = { source_sha: SOURCE, artefact };
       const release = releaseUat({
@@ -1178,13 +1180,248 @@ test('release UAT: a moving tag is not an exact build', async (t) => {
         owner_uat: { ...releaseUat().owner_uat, revision }
       });
       const result = run(livePlan({ revision, release_uat: release }));
-      assert.equal(result.verdict, 'ALLOW', JSON.stringify(result.reasons));
+      assert.equal(result.verdict, verdict, JSON.stringify(result.reasons));
     });
   }
   await t.test('a UAT part at a moving tag while live names a digest is stale', () => {
     const release = releaseUat({ agent_uat: { ...releaseUat().agent_uat, revision: { source_sha: SOURCE, artefact: 'image:registry.example.test/app:latest' } } });
     assert.deepEqual(codes(run(livePlan({ release_uat: release }))), [RELEASE_CODES.stale]);
   });
+});
+
+// A live plan whose test app, agent UAT and owner UAT all ran at this artefact.
+function sameBuildEverywhere(artefact, operation = {}) {
+  const revision = { source_sha: SOURCE, artefact };
+  const release = releaseUat({
+    test_app: testAppSummary({ revision }),
+    agent_uat: { ...releaseUat().agent_uat, revision },
+    owner_uat: { ...releaseUat().owner_uat, revision }
+  });
+  return livePlan({ revision, release_uat: release, ...operation });
+}
+
+const COMMIT_40 = 'f'.repeat(40);
+const COMMIT_64 = '9'.repeat(64);
+
+// PR 1867 G2 L5: only four image kind words needed a digest, so other kinds passed on a tag.
+test('exact build: img/docker-image/ghcr version tags give a notice and digest read-back', async (t) => {
+  const tagged = [
+    ['img version tag', 'img:registry.example.test/app:1.4.2'],
+    ['docker-image version tag', 'docker-image:registry.example.test/app:1.4.2'],
+    ['ghcr version tag', 'ghcr:example/app:v1.4.2'],
+    ['build number', 'build:20261025.3'],
+    ['package version', 'package:app@1.4.2'],
+    ['git branch name with no refs prefix', 'git:develop'],
+    ['upper-case commit SHA', `git:${'F'.repeat(40)}`],
+    ['commit SHA one character short', `git:${'f'.repeat(39)}`]
+  ];
+  for (const [name, artefact] of tagged) {
+    await t.test(`${name} with a passed UAT`, () => {
+      const result = run(sameBuildEverywhere(artefact));
+      assert.equal(result.verdict, 'ALLOW_WITH_NOTICE', JSON.stringify(result));
+      assert.ok(result.notices.some((notice) => notice.includes(artefact) && /no digest or full commit SHA/.test(notice)), JSON.stringify(result.notices));
+      assert.ok(result.required_read_back.some((line) => line.includes(artefact) && /digest or commit/.test(line) && /UAT passed/.test(line)),
+        JSON.stringify(result.required_read_back));
+    });
+    await t.test(`${name} with the owner's waiver`, () => {
+      const revision = { source_sha: SOURCE, artefact };
+      const result = run(livePlan({ revision, release_uat: undefined, uat_waiver: { ...WAIVER, revision } }));
+      assert.equal(result.verdict, 'ALLOW_WITH_NOTICE', JSON.stringify(result));
+      assert.ok(result.notices.some((notice) => notice.includes(artefact) && /no digest or full commit SHA/.test(notice)), JSON.stringify(result.notices));
+      assert.ok(result.required_read_back.some((line) => line.includes(artefact) && /digest or commit/.test(line)), JSON.stringify(result.required_read_back));
+    });
+  }
+});
+
+test('exact build: git refs/heads branch artefact is a moving name', async (t) => {
+  const branches = [
+    ['branch ref', 'git:refs/heads/develop'],
+    ['repository and branch ref', 'git:example/app@refs/heads/release-1.4'],
+    ['upper-case branch ref', 'git:REFS/HEADS/feature'],
+    ['branch ref on another kind', 'source:refs/heads/hotfix']
+  ];
+  for (const [name, artefact] of branches) {
+    await t.test(`${name} on the live revision is refused`, () => {
+      const result = run(sameBuildEverywhere(artefact));
+      assert.equal(result.verdict, 'HOLD', JSON.stringify(result));
+      assert.deepEqual(codes(result), [REASONS.PLAN_INVALID]);
+    });
+  }
+  await t.test('a UAT part at a branch ref while live names a commit is stale', () => {
+    const live = sameBuildEverywhere(`git:${COMMIT_40}`);
+    const release = live.operation.release_uat;
+    release.owner_uat = { ...release.owner_uat, revision: { source_sha: SOURCE, artefact: 'git:refs/heads/develop' } };
+    assert.deepEqual(codes(run(live)), [RELEASE_CODES.stale]);
+  });
+});
+
+test('exact build: digest and full commit SHA artefacts stay plain ALLOW', async (t) => {
+  const exact = [
+    ['image digest', `image:sha256:${'d'.repeat(64)}`],
+    ['image by digest', `img:registry.example.test/app@sha256:${'d'.repeat(64)}`],
+    ['export hash', `export:sha256:${'d'.repeat(64)}`],
+    ['full commit SHA', `git:${COMMIT_40}`],
+    ['full SHA-256 commit', `git:${COMMIT_64}`],
+    ['build named by its commit', `build:app@${COMMIT_40}`],
+    ['package path ending in a commit', `package:example/app/${COMMIT_40}`]
+  ];
+  for (const [name, artefact] of exact) {
+    await t.test(name, () => {
+      const result = run(sameBuildEverywhere(artefact));
+      assert.equal(result.verdict, 'ALLOW', JSON.stringify(result));
+      assert.deepEqual(result.notices, []);
+    });
+  }
+});
+
+// PR 1867 G2 L6: a waiver that names no revision has nothing else tying it to this emergency.
+test('waiver: no-revision waiver older than one day holds; same-day allows', async (t) => {
+  const waived = (action, recordedAt) => livePlan({
+    action, revision: undefined, release_uat: undefined, uat_waiver: { ...withoutKey(WAIVER, 'revision'), recorded_at: recordedAt }
+  });
+  for (const action of SPEC_NO_REVISION_WAIVABLE) {
+    for (const recordedAt of ['2026-10-25', '2026-10-24T12:00:00Z', '2026-10-24T00:00:00Z']) {
+      await t.test(`${action}: waiver given ${recordedAt} allows`, () => {
+        assert.equal(run(waived(action, recordedAt)).verdict, 'ALLOW_WITH_NOTICE');
+      });
+    }
+    for (const recordedAt of ['2026-10-23T23:59:59Z', '2026-10-01']) {
+      await t.test(`${action}: waiver given ${recordedAt} holds`, () => {
+        const result = run(waived(action, recordedAt));
+        assert.deepEqual(codes(result), [RELEASE_CODES.missing]);
+        assert.ok(result.reasons.some((reason) => /a waiver from this emergency, not an older one/.test(reason.detail)), JSON.stringify(result.reasons));
+      });
+    }
+  }
+  await t.test('a waiver bound to a revision keeps no date window', () => {
+    const result = run(livePlan({ release_uat: undefined, uat_waiver: { ...WAIVER, recorded_at: '2026-10-01' } }));
+    assert.equal(result.verdict, 'ALLOW_WITH_NOTICE', JSON.stringify(result.reasons));
+  });
+});
+
+// PR 1867 G2 L7: a bare --now date is 00:00 UTC, so a record from later that day is "after the check".
+test('usage: --now help names a full UTC time for same-day records', () => {
+  const usage = spawnSync(process.execPath, [checkerPath], { encoding: 'utf8' });
+  assert.equal(usage.status, 1);
+  assert.match(usage.stderr, /YYYY-MM-DDTHH:MM:SSZ/);
+  assert.match(usage.stderr, /a date alone is 00:00 UTC/);
+  const badDate = spawnSync(process.execPath, [checkerPath, '--stdin', '--now', 'today'], { encoding: 'utf8', input: '{}' });
+  assert.equal(badDate.status, 1);
+  assert.match(badDate.stderr, /2026-10-25T18:00:00Z/);
+  const source = fs.readFileSync(checkerPath, 'utf8');
+  assert.equal(source.includes('[--now <YYYY-MM-DD>]'), false, 'the usage comment should name the full time form');
+  const release = fs.readFileSync(path.join(skillRoot, 'references', 'release-uat.md'), 'utf8');
+  assert.match(release, /--now/);
+  assert.match(release, /00:00 UTC/);
+});
+
+test('--now with a full time allows a same-day owner UAT', () => {
+  const input = JSON.stringify(livePlan({ release_uat: releaseUat({ owner_uat: { ...releaseUat().owner_uat, recorded_at: '2026-10-25T10:00:00Z' } }) }));
+  const cli = (now) => spawnSync(process.execPath, [checkerPath, '--stdin', '--now', now], { encoding: 'utf8', input });
+  const later = cli('2026-10-25T18:00:00Z');
+  assert.equal(later.status, 0, later.stdout);
+  assert.equal(JSON.parse(later.stdout).verdict, 'ALLOW');
+  // A bare date is midnight, before the record: it fails closed rather than reading as end of day.
+  assert.equal(cli('2026-10-25').status, 2);
+});
+
+// PR 1867 G2 L8: a bind or rename on production can move live traffic to an app at an untested
+// revision (owner, 9 Dec 2026: Q4 A). Only data stores that serve no traffic are exempt.
+const SPEC_TRAFFIC_ACTIONS = ['bind', 'rename'];
+const SPEC_DATA_STORE_KINDS = ['database', 'volume', 'bucket', 'cache', 'queue'];
+
+function trafficPlan(action, kind, operation = {}) {
+  const extra = kind === undefined ? {} : { kind };
+  const app = { ...target('app', 'production', 'production', extra) };
+  if (kind === undefined) delete app.kind;
+  return livePlan({ action, revision: undefined, release_uat: undefined, ...operation }, { targets: [app] });
+}
+
+test('traffic move: production bind or rename of an app or domain without last_live or release_uat holds RELEASE_UAT_MISSING', async (t) => {
+  for (const action of SPEC_TRAFFIC_ACTIONS) {
+    for (const [kindName, kind] of [['app', 'app'], ['domain', 'domain'], ['no kind', undefined], ['an unknown kind', 'router']]) {
+      await t.test(`${action} of ${kindName} with nothing`, () => {
+        const result = run(trafficPlan(action, kind));
+        assert.equal(result.verdict, 'HOLD', JSON.stringify(result));
+        assert.deepEqual(codes(result), [RELEASE_CODES.missing]);
+      });
+    }
+    await t.test(`${action} with a no-revision waiver holds: the waiver must name the revision`, () => {
+      const result = run(trafficPlan(action, 'app', { uat_waiver: withoutKey(WAIVER, 'revision') }));
+      assert.deepEqual(codes(result), [RELEASE_CODES.missing]);
+      assert.ok(result.reasons.some((reason) => /names the revision it covers/.test(reason.detail)), JSON.stringify(result.reasons));
+    });
+    await t.test(`${action} with release UAT but no revision holds`, () => {
+      assert.deepEqual(codes(run(trafficPlan(action, 'app', { release_uat: releaseUat() }))), [RELEASE_CODES.missing]);
+    });
+    await t.test(`${action} with a passed UAT at the revision going live allows`, () => {
+      const result = run(trafficPlan(action, 'app', { revision: REVISION, release_uat: releaseUat() }));
+      assert.equal(result.verdict, 'ALLOW', JSON.stringify(result.reasons));
+    });
+    await t.test(`${action} with the owner's waiver at the revision allows with a notice`, () => {
+      assert.equal(run(trafficPlan(action, 'app', { revision: REVISION, uat_waiver: WAIVER })).verdict, 'ALLOW_WITH_NOTICE');
+    });
+    await t.test(`${action} listed in operation.actions beside a restart holds`, () => {
+      const value = trafficPlan('restart', 'app', { actions: [{ resource: 'app', action }] });
+      value.authority.push(allow('app', action, 'production'));
+      assert.deepEqual(codes(run(value)), [RELEASE_CODES.missing]);
+    });
+    await t.test(`${action} on staging needs no UAT`, () => {
+      const value = plan({
+        environment: 'staging',
+        operation: { action, environment: 'staging', targets: ['app'] },
+        authority: [allow('app', action, 'staging')]
+      });
+      assert.equal(run(value).verdict, 'ALLOW', JSON.stringify(run(value).reasons));
+    });
+  }
+});
+
+test('traffic move: bind with last_live adds the receiving app\'s revision read-back', async (t) => {
+  for (const action of SPEC_TRAFFIC_ACTIONS) {
+    await t.test(action, () => {
+      const result = run(trafficPlan(action, 'app', { revision: { ...REVISION, last_live: true } }));
+      assert.equal(result.verdict, 'ALLOW', JSON.stringify(result.reasons));
+      assert.ok(result.required_read_back.some((line) => /receiving the traffic/.test(line) && line.includes(SOURCE) && line.includes(ARTEFACT)),
+        JSON.stringify(result.required_read_back));
+    });
+  }
+});
+
+test('traffic move: data-store kinds stay exempt; hostile kind spellings count as serving', async (t) => {
+  for (const action of SPEC_TRAFFIC_ACTIONS) {
+    for (const kind of SPEC_DATA_STORE_KINDS) {
+      await t.test(`${action} of a ${kind} needs no UAT`, () => {
+        const result = run(trafficPlan(action, kind));
+        assert.equal(result.verdict, 'ALLOW', JSON.stringify(result.reasons));
+      });
+    }
+    await t.test(`${action} of a database resource listed in operation.actions needs no UAT`, () => {
+      const value = trafficPlan('restart', 'app', { actions: [{ resource: 'db', action }] });
+      value.authority.push(allow('db', action, 'production'));
+      assert.equal(run(value).verdict, 'ALLOW', JSON.stringify(run(value).reasons));
+    });
+  }
+  const cp = (...points) => String.fromCodePoint(...points);
+  for (const kind of SPEC_DATA_STORE_KINDS) {
+    const spellings = [
+      ...variants(kind).filter((variant) => variant.text !== kind).map((variant) => [variant.id, variant.text]),
+      ['zero-width space', `${kind}${cp(0x200b)}`],
+      ['trailing space', `${kind} `],
+      ['upper case', kind.toUpperCase()],
+      ['title case', kind[0].toUpperCase() + kind.slice(1)],
+      ['plural', `${kind}s`],
+      ['Cyrillic look-alike', kind.replace(/a|e|o|c/, (letter) => cp({ a: 0x430, e: 0x435, o: 0x43e, c: 0x441 }[letter]))],
+      ['inside a list', [kind]]
+    ];
+    for (const [name, spelling] of spellings) {
+      await t.test(`bind of kind ${kind}: ${name} counts as serving`, () => {
+        const result = run(trafficPlan('bind', spelling));
+        assert.equal(result.verdict, 'HOLD', JSON.stringify(result));
+        assert.deepEqual(codes(result), [RELEASE_CODES.missing]);
+      });
+    }
+  }
 });
 
 test('release UAT: the test app id differs from every live target and resource id', async (t) => {
@@ -1231,8 +1468,15 @@ const MATRIX_ACTIONS = [
   { name: 'rollback to the last live revision', action: 'rollback', revision: { ...REVISION, last_live: true }, needsUat: false },
   { name: 'rollback with no last-live revision', action: 'rollback', revision: REVISION, needsUat: true },
   { name: 'rollback naming no revision', action: 'rollback', revision: undefined, needsUat: true },
-  ...['restart', 'pause_trigger', 'resume_trigger', 'env_change', 'bind', 'rename', 'delete', 'resize', 'deactivate']
+  ...['restart', 'pause_trigger', 'resume_trigger', 'env_change', 'delete', 'resize', 'deactivate']
     .map((action) => ({ name: action, action, revision: undefined, needsUat: false })),
+  // bind and rename can move live traffic onto an app (the matrix target is an app): a new revision
+  // unless the plan marks the last live one.
+  ...['bind', 'rename'].flatMap((action) => [
+    { name: `${action} naming no revision`, action, revision: undefined, needsUat: true },
+    { name: `${action} at a new revision`, action, revision: REVISION, needsUat: true },
+    { name: `${action} to the last live revision`, action, revision: { ...REVISION, last_live: true }, needsUat: false }
+  ]),
   ...SPEC_NO_REVISION_WAIVABLE.flatMap((action) => [
     { name: `${action} naming no revision`, action, revision: undefined, needsUat: true },
     { name: `${action} of the last live revision`, action, revision: { ...REVISION, last_live: true }, needsUat: true }
@@ -1291,6 +1535,10 @@ test('release UAT: the checker action lists match the spec', () => {
   assert.deepEqual(checker.REVISION_ACTIONS, SPEC_REVISION_ACTIONS);
   assert.deepEqual(checker.OTHER_PRODUCTION_ACTIONS, SPEC_OTHER_PRODUCTION_ACTIONS);
   assert.deepEqual(checker.NO_REVISION_WAIVABLE, SPEC_NO_REVISION_WAIVABLE);
+  assert.deepEqual(checker.TRAFFIC_ACTIONS, SPEC_TRAFFIC_ACTIONS);
+  assert.deepEqual(checker.DATA_STORE_KINDS, SPEC_DATA_STORE_KINDS);
+  const release = fs.readFileSync(path.join(skillRoot, 'references', 'release-uat.md'), 'utf8');
+  for (const kind of SPEC_DATA_STORE_KINDS) assert.ok(release.includes('`' + kind + '`'), `release-uat.md should name the data-store kind ${kind}`);
 });
 
 test('release UAT: example test-app and live plans allow, and the live plan cites the test-app plan hash', () => {
