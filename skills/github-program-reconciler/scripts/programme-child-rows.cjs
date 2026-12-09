@@ -202,18 +202,21 @@ function doneWhenRows(body) {
 //   - lines split on LF (CRLF counts as LF); fenced code (``` or ~~~) and HTML comment blocks hold nothing;
 //   - the section is a `#` or `##` ATX heading whose text is `ACCEPTED KNOWN LIMITS` (any case), up to the next
 //     heading of the same or a higher level;
-//   - an entry is a list item at the top of that section (`-`, `*` or `+` with 0 to 3 spaces before it, a
-//     `[ ]` or `[x]` box after it read past), with the lines straight under it up to a blank line, the next
-//     item or a heading; other text in the section (an opening sentence) is no entry;
+//   - an entry is a list item at the top of that section (`-`, `*`, `+`, `1.` or `1)` with 0 to 3 spaces
+//     before it, a `[ ]` or `[x]` box after it read past), with the lines straight under it up to a blank
+//     line, the next item or a heading; a paragraph that reads like an entry (a `**PR <n> G2` tag, an
+//     `Approved:` or a `Doc:`) is an entry too; other text in the section (an opening sentence) is no entry;
 //   - an entry holds exactly one `Approved: <record ID> (<link to that record's comment on this task>)`,
 //     the record ID as decision records write it (`INT-TK421-1636`), and exactly one
-//     `Doc: <repository path>.md#<anchor>`, the feature doc line where the limit is written down.
+//     `Doc: <repository path>.md#<anchor>`, the feature doc line where the limit is written down;
+//   - an entry holding an inline HTML comment (`<!--`) does not hold: hidden text never makes it hold.
 // An entry may start `**PR <n> G2 <id>` (several ids as for a row) to say which review finding it parks.
 const LIMITS_TITLE = 'ACCEPTED KNOWN LIMITS';
-const LIMIT_ITEM = /^ {0,3}[-*+][ \t]+(?:\[[ xX]\][ \t]+)?(.*)$/;
+const LIMIT_ITEM = /^ {0,3}(?:[-*+]|[0-9]{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?(.*)$/;
+const ENTRY_SHAPED = /\*\*PR [1-9][0-9]{0,8} G2|\bApproved:|\bDoc:/;
 const APPROVED = /(?:^|[ \t(])Approved: ([A-Z][A-Z0-9]{0,19}(?:-[A-Z0-9]{1,20}){0,3}-[1-9][0-9]{0,6}) \(https:\/\/github\.com\/([A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100})\/issues\/([1-9][0-9]{0,8})#issuecomment-([1-9][0-9]{0,19})\)/g;
 const APPROVED_WORD = /\bApproved:/g;
-const DOC = /(?:^|[ \t(])Doc: `?((?!\/)(?!.*\.\.)[A-Za-z0-9_.][A-Za-z0-9_./-]{0,199}\.md)#([a-z0-9][a-z0-9-]{0,99})`?(?=$|[ \t.,;)])/g;
+const DOC = /(?:^|[ \t(])Doc: `?((?!\/)(?![^\s`#]*\.\.)[A-Za-z0-9_.][A-Za-z0-9_./-]{0,199}\.md)#([a-z0-9][a-z0-9-]{0,99})`?(?=$|[ \t.,;)])/g;
 const DOC_WORD = /\bDoc:/g;
 const LIMIT_TAG = /^\*\*PR ([1-9][0-9]{0,8}) G2d? ([LM][1-9][0-9]?(?:(?:, | and )[LM][1-9][0-9]?)*)(?: \(|:\*\*)/;
 // The record kinds the owner's answer is posted as.
@@ -250,6 +253,8 @@ function knownLimits(body) {
     const indent = /^ */.exec(line)[0].length;
     if (item && !(entry && indent > entry.indent)) { close(); entry = { line: index + 1, indent, text: item[1].trim() }; return; }
     if (entry) entry.text += ` ${line.trim()}`;
+    // A paragraph that reads like an entry is one, so an unapproved limit is never skipped.
+    else if (ENTRY_SHAPED.test(line)) entry = { line: index + 1, indent, text: line.trim() };
   });
   close();
   return entries.map(read);
@@ -261,6 +266,7 @@ function read({ line, text }) {
   const records = [...text.matchAll(APPROVED)];
   const docs = [...text.matchAll(DOC)];
   const out = { line, text, tag: tag ? { pr: Number(tag[1]), ids: tag[2].split(/, | and /) } : null, record: null, doc: null, problem: null };
+  if (text.includes('<!--')) return { ...out, problem: 'it holds an HTML comment: write its owner record and doc line as text the page shows' };
   if (records.length !== 1 || (text.match(APPROVED_WORD) || []).length !== 1) {
     return { ...out, problem: records.length > 1 || (text.match(APPROVED_WORD) || []).length > 1 ? 'it names more than one owner record'
       : 'it names no owner record (`Approved: <record ID> (<link to the owner\'s record comment on this task>)`)' };
