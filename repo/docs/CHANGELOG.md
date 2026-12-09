@@ -1,5 +1,14 @@
 # Toolkit Changelog
 
+## 3.270.0
+
+### Changed
+
+- **Traffic moves need release UAT:** in `external-operation-preflight`, a production `bind` or `rename` can switch live traffic onto an app at an untested revision, so it now holds as `RELEASE_UAT_MISSING` unless `operation.release_uat` passed at the revision going live, or `operation.revision.last_live: true` marks the last live revision (then the plan asks for read-backs, before the move (else stop) and after it, that the app receiving the traffic runs it). Only a target or resource whose `kind` is exactly `database`, `volume`, `bucket`, `cache` or `queue` is exempt; any other, missing or look-alike kind counts as serving. A waiver for a traffic move names its revision.
+- **Exact builds:** an artefact with a `refs/heads/` branch is a moving name and refused. Any other live artefact that ends in neither a sha256 digest nor a full commit SHA (a version tag, build number or package version, of any kind word) now allows with a notice and a read-back that live runs the exact build UAT passed, where it passed silently before.
+- **Recent no-revision waivers:** the owner's waiver for a `create` or `restore` that names no revision must be recorded at most one day before the check.
+- **Check time wording:** the checker's usage and `references/release-uat.md` say `--now` takes a date (00:00 UTC) or a full UTC time, and that a same-day record needs the full time. Date handling is unchanged.
+
 ## 3.269.2
 
 ### Fixed
