@@ -2,7 +2,7 @@
   "schema": "toolkit.programme-binding.v2",
   "repository": "weijunswj/ai-agent-toolkit",
   "governance": "enabled",
-  "min_toolkit": "3.274.0",
+  "min_toolkit": "3.275.0",
   "parents": [
     { "issue": 421, "record_prefix": "INT-TK421-", "writer_prefix": "INT-TK421-" }
   ],
