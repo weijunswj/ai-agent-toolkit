@@ -509,7 +509,20 @@
       "linux": 120,
       "windows": 120
     },
-    "raised": {}
+    "raised": {
+      "windows:repo/tests/toolkit-governance-summary.test.cjs": {
+        "seconds": 140,
+        "reason": "measured p99 124.8 s over 152 passing CI shard runs, 2026-12-08 to 2026-12-09 (repo/contracts/ci/test-duration-spread.json)"
+      },
+      "windows:repo/tests/toolkit-push-matrix.test.cjs": {
+        "seconds": 150,
+        "reason": "measured p99 127.7 s over 149 passing CI shard runs, 2026-12-08 to 2026-12-09 (repo/contracts/ci/test-duration-spread.json)"
+      },
+      "windows:repo/tests/toolkit-readers-first.test.cjs": {
+        "seconds": 150,
+        "reason": "measured p99 128.1 s over 153 passing CI shard runs, 2026-12-08 to 2026-12-09 (repo/contracts/ci/test-duration-spread.json)"
+      }
+    }
   },
   "durations_seconds": {
     "linux": {
