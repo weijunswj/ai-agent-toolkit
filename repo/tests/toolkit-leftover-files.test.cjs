@@ -532,3 +532,66 @@ for (const [label, state, agents, claude, expected, kept] of KEEP_CLAUDE_ROWS) {
     if (kept) assert.match(text, /- Kept: CLAUDE\.md, because /);
   });
 }
+
+// Toolkit retired its n8n import/export helpers. A repository that copied them keeps a stamped copy (a
+// helper-set manifest whose kind names Toolkit's helpers) that its CI or people may still run, so the
+// scan names it apart, as the repository's own now, in every governance state, and never in `files`,
+// which the governed cleanup deletes. A same-named script without that manifest is the repository's own.
+const HELPER_KIND = 'ai-agent-toolkit n8n import-export helpers';
+const HELPER_MANIFEST = `${JSON.stringify({ schemaVersion: 1, kind: HELPER_KIND, setId: '35defa821c2b', files: { 'validate-n8n-workflows.cjs': '0'.repeat(64) } }, null, 2)}\n`;
+const HELPER_COPY = (folder, manifest = HELPER_MANIFEST) => ({ [`${folder}/n8n-helper-set.json`]: manifest, [`${folder}/validate-n8n-workflows.cjs`]: '#!/usr/bin/env node\n// a validator\n' });
+const HELPER_WORDING = "Toolkit's retired n8n helpers; it no longer ships or updates them, so this copy is the repository's own now. Keep it if its CI or people use it; remove it if not.";
+// [label, governance, files, expected retired folders]
+const HELPER_ROWS = [
+  ['a stamped copy in n8n-workflows/scripts, governance off', 'DISABLED', HELPER_COPY('n8n-workflows/scripts'), ['n8n-workflows/scripts']],
+  ['a stamped copy in n8n-workflows/scripts, governance on', 'ENABLED', HELPER_COPY('n8n-workflows/scripts'), ['n8n-workflows/scripts']],
+  ['a stamped copy in n8n-workflows/scripts, no governance decision', 'UNDECIDED', HELPER_COPY('n8n-workflows/scripts'), ['n8n-workflows/scripts']],
+  ['a stamped copy in scripts', 'DISABLED', HELPER_COPY('scripts'), ['scripts']],
+  ['a stamped copy in both places', 'ENABLED', { ...HELPER_COPY('scripts'), ...HELPER_COPY('n8n-workflows/scripts') }, ['n8n-workflows/scripts', 'scripts']],
+  ['a Windows line-ending manifest', 'DISABLED', HELPER_COPY('scripts', HELPER_MANIFEST.replace(/\n/g, '\r\n')), ['scripts']],
+  ['a manifest saved with a byte-order mark', 'DISABLED', HELPER_COPY('scripts', `﻿${HELPER_MANIFEST}`), ['scripts']],
+  ['a same-named validator with no manifest (the repository\'s own)', 'DISABLED', { 'scripts/validate-n8n-workflows.cjs': '// mine\n', 'n8n-workflows/scripts/validate-n8n-workflows.cjs': '// mine\n' }, []],
+  ['a manifest of another kind', 'DISABLED', HELPER_COPY('scripts', HELPER_MANIFEST.replace(HELPER_KIND, 'my own helpers')), []],
+  ['a manifest whose kind only contains Toolkit\'s', 'DISABLED', HELPER_COPY('scripts', HELPER_MANIFEST.replace(HELPER_KIND, `${HELPER_KIND} fork`)), []],
+  ['a malformed manifest', 'DISABLED', HELPER_COPY('scripts', `${HELPER_MANIFEST.slice(0, 40)}`), []],
+  ['a manifest that is a JSON list', 'DISABLED', HELPER_COPY('scripts', `[${JSON.stringify(HELPER_KIND)}]`), []],
+  ['a manifest over the size limit', 'DISABLED', HELPER_COPY('scripts', JSON.stringify({ pad: 'x'.repeat(1024 * 1024), kind: HELPER_KIND })), []],
+  ['a manifest at another path', 'DISABLED', HELPER_COPY('tools/n8n'), []],
+];
+for (const [label, state, files, expected] of HELPER_ROWS) {
+  test(`retired n8n helper copy: ${label}`, t => {
+    const w = world(t, { repo: { state, files } });
+    const before = treeOf(w.folder);
+    const row = w.of(w.scan(), 'repo');
+    assert.deepEqual(treeOf(w.folder), before, 'the scan changes nothing');
+    assert.equal(row.scanned, true);
+    assert.deepEqual((row.retired || []).map(item => [item.folder, item.kind]), expected.map(folder => [folder, 'n8n-helpers']));
+    assert.equal(row.files.some(item => /n8n|^scripts\//.test(item.file)), false, 'never in the list the cleanup deletes');
+    assert.equal([...row.kept, ...row.unproven].some(item => /n8n|^scripts\//.test(item.file)), false);
+    const text = leftovers.describe({ folder: w.folder, readable: true, repositories: [row] }).join('\n');
+    for (const folder of expected) assert.ok(text.includes(`- ${folder}/: ${HELPER_WORDING}`), text);
+    if (expected.length) assert.equal(text.includes("No file here is provably Toolkit's"), false, 'a repository with a helper copy is not called clean');
+    else assert.equal(text.includes("Toolkit's retired n8n helpers"), false);
+    assert.equal(text.includes('0000000000'), false, 'no file contents are printed');
+  });
+}
+
+test('retired n8n helper copy: a linked scripts folder or manifest is never followed', t => {
+  const w = world(t, { repo: { state: 'DISABLED', files: {} } });
+  const root = path.join(w.folder, 'repo');
+  fs.mkdirSync(path.join(w.folder, 'elsewhere'));
+  for (const [file, text] of Object.entries(HELPER_COPY('.'))) fs.writeFileSync(path.join(w.folder, 'elsewhere', path.basename(file)), text);
+  fs.mkdirSync(path.join(root, 'n8n-workflows'));
+  fs.symlinkSync(path.join(w.folder, 'elsewhere'), path.join(root, 'n8n-workflows', 'scripts'), 'junction');
+  fs.symlinkSync(path.join(w.folder, 'elsewhere'), path.join(root, 'scripts'), 'junction');
+  const row = w.of(w.scan(), 'repo');
+  assert.deepEqual([row.retired, row.files], [[], []]);
+});
+
+test('retired n8n helper copy: --json carries the same list', t => {
+  const w = world(t, { repo: { state: 'DISABLED', files: HELPER_COPY('n8n-workflows/scripts') } });
+  const lines = [];
+  assert.equal(leftovers.main(['scan', '--github-folder', w.folder, '--json'], { governance: w.governance, log: line => lines.push(line) }), 0);
+  const row = JSON.parse(lines.join('\n')).repositories.find(entry => entry.name === 'example/repo');
+  assert.deepEqual(row.retired, [{ folder: 'n8n-workflows/scripts', kind: 'n8n-helpers', proof: "Toolkit's helper-set manifest" }]);
+});

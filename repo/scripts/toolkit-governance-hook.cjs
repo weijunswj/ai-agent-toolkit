@@ -35,8 +35,8 @@
 //                     the chat, after the governance text and within the same limit
 //                     (toolkit-keep-this.cjs). In the desktop app it ends with ASKING_LINE, in any folder.
 // The gate module loads inside the guarded path, so a missing or broken module still holds in a
-// repository instead of crashing; hooks.json also sets onFailure: "block" for prompts and for the
-// state-changing tools (STATE_CHANGING_TOOLS below).
+// repository instead of crashing, except a plain git read (plainRead below); hooks.json also sets
+// onFailure: "block" for prompts and for the state-changing tools (STATE_CHANGING_TOOLS below).
 //
 // Cloud sessions (CLAUDE_CODE_REMOTE=true) run the merge hold too, but are not asked the governance
 // question. Their session start reads the start folder's repository or, outside one, each repository
@@ -450,11 +450,20 @@ function closureDecision(input, options) {
 function mergeDecision(input, options = {}) {
   try { return (options.mergeHold || mergeHold()).decide(input, { registryOptions: options.registryOptions, now: options.now, environment: options.environment || process.env, host: 'claude', continuation: continuationOf(options), consume: options.consume !== false, checked: options.checked === true, readEvidenceGitHub: options.readEvidenceGitHub, evidenceResponses: options.evidenceResponses, scopeProofs: options.scopeProofs, closureGuard: options.closureGuard, transport: options.transport, deadline: options.deadline }); } catch {
     let mayMerge = true;
-    try { mayMerge = (options.mergeHold || mergeHold()).mayMerge(input); } catch { mayMerge = STATE_CHANGING_TOOLS.test(String(input && input.tool_name || '')) && /merge|push/i.test(JSON.stringify(input || {})); }
+    try { mayMerge = (options.mergeHold || mergeHold()).mayMerge(input); } catch { mayMerge = STATE_CHANGING_TOOLS.test(String(input && input.tool_name || '')) && mentionsMergeOrPush(input); }
     return mayMerge ? { deny: MERGE_CHECK_FAILED } : null;
   }
 }
 const MERGE_CHECK_FAILED = 'Toolkit: the merge check failed, so this merge or push is refused. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.';
+// The screen when the merge hold cannot load: the call's text names merge or push, as written or
+// without what a shell removes from inside a word (SPELLING_MARKS in toolkit-shell-call.cjs, written
+// out here because that module may be what failed): `git pu"sh"` runs git push.
+const SPELLING_MARKS = /["'`\\$\u2018-\u201e]/g;
+function mentionsMergeOrPush(input) {
+  let text;
+  try { text = JSON.stringify(input || {}); } catch { return true; }
+  return /merge|push/i.test(text) || /merge|push/i.test(text.replace(SPELLING_MARKS, ''));
+}
 
 // Claude Code's shape for the host allow (#827, owner option A): the merge hold named one checked
 // merge (its exact command), and the call is that command alone in Claude Code's own shell tool, with
@@ -493,6 +502,19 @@ function sessionStartFailure(input, error) {
   return text ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } } : {};
 }
 
+// A plain git read of this repository in Claude Code's Bash or PowerShell tool
+// (toolkit-plain-git-read.cjs, which also refuses Toolkit's own folder and its user-state, as the
+// working checks do) still runs when the check failed, so the agent can look at what is wrong; with
+// no folder named, or when that reader cannot load either, the hold stays.
+const PLAIN_READ_TOOLS = new Set(['Bash', 'PowerShell']);
+function plainRead(input) {
+  try {
+    const args = input && PLAIN_READ_TOOLS.has(input.tool_name) ? input.tool_input : null;
+    if (!args || typeof args !== 'object' || typeof input.cwd !== 'string' || !input.cwd) return false;
+    return require('./toolkit-plain-git-read.cjs').plainGitRead(args.command, { folders: [input.cwd] });
+  } catch { return false; }
+}
+
 function failed(event, input, gate, error, options = {}) {
   // A failed session start blocks nothing, but says so: the governed rules arrive only through this
   // check, so it names their file inside a repository (toolkit-governance-unavailable.cjs).
@@ -506,6 +528,7 @@ function failed(event, input, gate, error, options = {}) {
   let inside = true;
   try { inside = (gate || require('./toolkit-governance-gate.cjs')).insideRepository(input.cwd); } catch { inside = true; }
   if (!inside) return {};
+  if (event === 'PreToolUse' && plainRead(input)) return {};
   if (event === 'UserPromptSubmit') return { decision: 'block', reason: `Toolkit: the governance check failed, so your message was held and not sent. If this keeps happening, open Claude Code in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}` };
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `Toolkit: the governance check failed, so nothing runs in this repository until it works again. ${NEVER_OWNER}` } };
 }
