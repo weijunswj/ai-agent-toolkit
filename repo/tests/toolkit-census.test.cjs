@@ -19,10 +19,11 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const SCRIPT = path.join(ROOT, 'repo', 'scripts', 'toolkit-census.cjs');
 const REGISTRY = 'repo/contracts/registry.json';
 
-// A registry-shaped model id source: two route models and an alias map.
+// A registry-shaped model id source: two route models and an alias map. The ids are made up, so this
+// file copies no real one.
 const REGISTRY_TEXT = JSON.stringify({
-  routes: [{ builder: { model: 'opus-5.5', effort: 'high' } }, { reviewer: { model: 'gpt-6.2-sol' } }],
-  ladder: { aliases: { opus: 'claude-opus-5-5' } },
+  routes: [{ builder: { model: 'route-model-1.5', effort: 'high' } }, { reviewer: { model: 'review-model-2.0' } }],
+  ladder: { aliases: { opus: 'family-model-1-0' } },
 });
 
 function contractData(overrides = {}) {
@@ -48,7 +49,7 @@ const BASE_FILES = Object.freeze({
   'skills/alpha/SKILL.md': '---\nname: alpha\ndescription: Does alpha things.\nlicense: none\n---\n# Alpha\nBody text not loaded at startup.\n',
   'repo/scripts/a.cjs': "'use strict';\nconst b = require('./b.cjs');\nmodule.exports = { a: 1 };\n",
   'repo/scripts/b.cjs': "'use strict';\nmodule.exports = { b: 2 };\n",
-  'CHANGELOG.md': '- 1.0: moved builders to opus-5.5.\n',
+  'CHANGELOG.md': '- 1.0: moved builders to route-model-1.5.\n',
 });
 
 function run(files, contract, base = null) {
@@ -83,10 +84,10 @@ test('file measures count lines, top-level functions, classes and effects', () =
 });
 
 test('model ids come from the registry files, and count only as whole tokens', () => {
-  assert.deepEqual(modelIds([JSON.parse(REGISTRY_TEXT)]), ['claude-opus-5-5', 'gpt-6.2-sol', 'opus-5.5']);
-  const ids = ['opus-5.5', 'claude-opus-5-5'];
-  const text = "route: 'opus-5.5'\nnot opus-5.55 or my-opus-5.5 or opus-5.5x\nmodel claude-opus-5-5, opus-5.5.\n";
-  assert.deepEqual(idHits(text, ids), [{ line: 1, id: 'opus-5.5' }, { line: 3, id: 'claude-opus-5-5' }, { line: 3, id: 'opus-5.5' }]);
+  assert.deepEqual(modelIds([JSON.parse(REGISTRY_TEXT)]), ['family-model-1-0', 'review-model-2.0', 'route-model-1.5']);
+  const ids = ['route-model-1.5', 'family-model-1-0'];
+  const text = "route: 'route-model-1.5'\nnot route-model-1.55 or my-route-model-1.5 or route-model-1.5x\nmodel family-model-1-0, route-model-1.5.\n";
+  assert.deepEqual(idHits(text, ids), [{ line: 1, id: 'route-model-1.5' }, { line: 3, id: 'family-model-1-0' }, { line: 3, id: 'route-model-1.5' }]);
 });
 
 test('a skill counts its name and description lines, not its body', () => {
@@ -137,12 +138,12 @@ test('startup text: over the budget fails and names the parts that grew since th
 });
 
 test('copied model ids: a new copy fails naming the line, counts must match exactly, the registry and dated records are skipped', () => {
-  const copy = "const route = 'opus-5.5';\n";
+  const copy = "const route = 'route-model-1.5';\n";
   const fresh = run({ ...BASE_FILES, 'repo/tests/route.test.cjs': copy }, contractData());
-  assert.deepEqual(fresh.errors, ['copied model id: repo/tests/route.test.cjs writes 1 model id (repo/tests/route.test.cjs:1 opus-5.5); read it from the registry instead']);
+  assert.deepEqual(fresh.errors, ['copied model id: repo/tests/route.test.cjs writes 1 model id (repo/tests/route.test.cjs:1 route-model-1.5); read it from the registry instead']);
   const listed = contractData({ copied_model_ids: { allowlist: [{ path: 'repo/tests/route.test.cjs', count: 1 }] } });
   assert.deepEqual(run({ ...BASE_FILES, 'repo/tests/route.test.cjs': copy }, listed).errors, []);
-  assert.match(run({ ...BASE_FILES, 'repo/tests/route.test.cjs': `${copy}x('gpt-6.2-sol');\n` }, listed).errors[0], /writes 2, above its allowlist count 1 \(repo\/tests\/route\.test\.cjs:1 opus-5\.5, repo\/tests\/route\.test\.cjs:2 gpt-6\.2-sol\)/);
+  assert.match(run({ ...BASE_FILES, 'repo/tests/route.test.cjs': `${copy}x('review-model-2.0');\n` }, listed).errors[0], /writes 2, above its allowlist count 1 \(repo\/tests\/route\.test\.cjs:1 route-model-1\.5, repo\/tests\/route\.test\.cjs:2 review-model-2\.0\)/);
   const twice = contractData({ copied_model_ids: { allowlist: [{ path: 'repo/tests/route.test.cjs', count: 2 }] } });
   assert.match(run({ ...BASE_FILES, 'repo/tests/route.test.cjs': copy }, twice).errors[0], /writes 1, below its allowlist count 2; lower the count to 1/);
   assert.match(run(BASE_FILES, listed).errors[0], /allowlist repo\/tests\/route\.test\.cjs writes none now; remove its entry/);
@@ -171,7 +172,7 @@ test('only tightens: a rise or a new entry needs a decision record new since the
   assert.deepEqual(ok.errors, []);
   assert.ok(ok.notes.includes('known_large repo/scripts/big.cjs rose from 8 to 9 under INT-TK421-2: the reviewer checks the record'), ok.notes.join('\n'));
   // A new entry with no decision fails; the same with one passes with a note for the reviewer.
-  const copy = { ...big, 'repo/tests/r.test.cjs': "'opus-5.5'\n" };
+  const copy = { ...big, 'repo/tests/r.test.cjs': "'route-model-1.5'\n" };
   const newEntry = contractData({ ...before, copied_model_ids: { allowlist: [{ path: 'repo/tests/r.test.cjs', count: 1 }] } });
   assert.deepEqual(run(copy, newEntry, base).errors, ['only tightens: copied model id allowlist repo/tests/r.test.cjs is new since the base; it needs a decision record']);
   // Budgets: the startup budget and the line limit rise only with a decision; dropping a counted file needs one too.
@@ -204,7 +205,7 @@ test('the contract reader refuses a malformed contract with one plain reason', (
 });
 
 test('baseline prints a contract this tree passes, keeping decisions and never raising a ceiling', () => {
-  const files = { ...BASE_FILES, 'repo/scripts/big.cjs': 'x\n'.repeat(8), 'repo/tests/r.test.cjs': "'opus-5.5'\n" };
+  const files = { ...BASE_FILES, 'repo/scripts/big.cjs': 'x\n'.repeat(8), 'repo/tests/r.test.cjs': "'route-model-1.5'\n" };
   const contract = contractData({ file_size: { known_large: [{ path: 'repo/scripts/big.cjs', max_lines: 8, decision: 'INT-TK421-3' }] } });
   const next = baseline(memoryCensus(files), contract);
   assert.deepEqual(next.file_size.known_large, [{ path: 'repo/scripts/big.cjs', max_lines: 8, decision: 'INT-TK421-3' }]);
@@ -255,13 +256,13 @@ test('the command line compares with DIFF_BASE: exit 0 clear, 1 on a finding, 2 
   const clear = cli(['check']);
   assert.equal(clear.status, 0, clear.stdout + clear.stderr);
   assert.match(clear.stdout, /^CENSUS RATCHETS: clear \(base [0-9a-f]{12}\)\n$/);
-  repo.write('repo/tests/route.test.cjs', "const m = 'opus-5.5';\n");
+  repo.write('repo/tests/route.test.cjs', "const m = 'route-model-1.5';\n");
   repo.write(CONTRACT, JSON.stringify(contractData({ startup_text: { max_bytes: 300 } })));
   repo.git(['add', '-A']);
   repo.git(['commit', '-q', '-m', 'head']);
   const found = cli(['check']);
   assert.equal(found.status, 1, found.stdout + found.stderr);
-  assert.match(found.stdout, /- copied model id: repo\/tests\/route\.test\.cjs writes 1 model id \(repo\/tests\/route\.test\.cjs:1 opus-5\.5\)/);
+  assert.match(found.stdout, /- copied model id: repo\/tests\/route\.test\.cjs writes 1 model id \(repo\/tests\/route\.test\.cjs:1 route-model-1\.5\)/);
   assert.match(found.stdout, /- only tightens: startup_text max_bytes rose from 200 to 300 since the base/);
   assert.match(found.stdout, /toolkit-census\.cjs baseline` prints the lowered numbers/);
   const report = cli(['report']);

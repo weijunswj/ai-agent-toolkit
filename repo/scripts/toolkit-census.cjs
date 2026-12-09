@@ -105,7 +105,7 @@ function modelIds(documents) {
 }
 
 // Each line holding a model id, as { line, id }. An id counts only as a whole token: not inside a
-// longer name, so `opus-5.5` does not count inside `opus-5.55` or `my-opus-5.5`.
+// longer name, so `model-1.5` does not count inside `model-1.55` or `my-model-1.5`.
 function idHits(text, ids) {
   if (!ids.length) return [];
   const pattern = new RegExp(`(?<![\\w.-])(?:${ids.map(escape).join('|')})(?![\\w-]|\\.\\w)`, 'g');
