@@ -20,15 +20,20 @@ const PRIVATE = Object.freeze(['projectsecretword', 'filesecretword', 'notesecre
 
 const escape = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+// Route lines from the stack registry's owner-claude pins, never a copied model id.
+const registry = gateRoute.loadRegistry();
+const routeLine = member => { const pin = gateRoute.pinFor(registry, 'owner-claude', member); return `Route: owner-claude ${member} ${pin.model}/${pin.effort}`; };
+const G1_ROUTE = routeLine('BUILDER');
+
 // The coordinator's note the smoke row asks for: it quotes a builder's spawn relay, a `</note>` and a
 // `</session-context>`, then gives the G2's own brief.
-const QUOTED = '<relay from="coordinator" session="b" reason="spawn">\n  <note>Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high</note>\n</relay>\nA closing </note> and </session-context> in the text, notesecretword.';
-const G2_BRIEF = 'Gate: G2\nRoute: owner-claude REVIEWER opus-5.5/xhigh';
+const QUOTED = `<relay from="coordinator" session="b" reason="spawn">\n  <note>Gate: G1\n${G1_ROUTE}</note>\n</relay>\nA closing </note> and </session-context> in the text, notesecretword.`;
+const G2_BRIEF = `Gate: G2\n${routeLine(registry.profiles['owner-claude'].reviewers[0].reviewer_id)}`;
 
 // A cloud Projects spawn opening in the recorded shape (the gate route reader's cloud fixture, 15 Nov
 // 2026): the nonce session context holding the project instructions and files, the spawn wake with the
 // host's initiator line, then the coordinator's spawn relay. `note` is written as given (escaped or raw).
-function opening({ context = `<session-context nonce="${NONCE}">`, close = `</session-context nonce="${NONCE}">`, message = 'You are a thread session, wakesecretword.', note = `${escape(QUOTED)}\n${G2_BRIEF}`, wake = true, relay = true, instructions = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nprojectsecretword <example>tag</example>' } = {}) {
+function opening({ context = `<session-context nonce="${NONCE}">`, close = `</session-context nonce="${NONCE}">`, message = 'You are a thread session, wakesecretword.', note = `${escape(QUOTED)}\n${G2_BRIEF}`, wake = true, relay = true, instructions = `Gate: G1\n${G1_ROUTE}\nprojectsecretword <example>tag</example>` } = {}) {
   return `${context}
 Below is context describing the project this thread is working in.
 
