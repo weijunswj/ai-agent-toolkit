@@ -156,11 +156,13 @@ test("a FAIL verdict on a shard refresh keeps it off, and a carried member never
 
 const block = (body, version = '1.0.0') => `<!-- AI-AGENT-TOOLKIT:repo/contracts/source-of-truth-contract.md:BEGIN SOURCE-OF-TRUTH-CONTRACT v2 toolkit=${version} sha256=000000000000 -->\n${body}\n<!-- AI-AGENT-TOOLKIT:repo/contracts/source-of-truth-contract.md:END SOURCE-OF-TRUTH-CONTRACT -->`;
 const readme = (inner, rest = 'Hand-written text.') => `# AI Agent Toolkit\n\n${block(inner)}\n\n${rest}\n`;
-// The Toolkit's own CI: the Validate workflow runs both syncs' --check, at the merge base and the head.
+// The Toolkit's own CI: the Validate workflow runs both syncs' --check, at the merge base and the head,
+// with this Toolkit's own sync code (the scripts that decide which files they write).
+const SYNC_CODE = ['repo/scripts/sync-repo-doc-contract.cjs', 'repo/scripts/sync-agent-instruction-shims.cjs', 'repo/scripts/toolkit-managed-block.cjs'];
+const OWN = Object.fromEntries(SYNC_CODE.map(file => [file, fs.readFileSync(path.join(__dirname, '..', '..', file), 'utf8').replace(/\r\n/g, '\n')]));
 const SYNC_CI = ref => ({
   [`${ref}:.github/workflows/validate.yml`]: 'jobs:\n  gate:\n    steps:\n      - run: |\n          node repo/scripts/sync-repo-doc-contract.cjs --check\n          node repo/scripts/sync-agent-instruction-shims.cjs --check\n',
-  [`${ref}:repo/scripts/sync-repo-doc-contract.cjs`]: "'use strict';\n",
-  [`${ref}:repo/scripts/sync-agent-instruction-shims.cjs`]: "'use strict';\n",
+  ...Object.fromEntries(SYNC_CODE.map(file => [`${ref}:${file}`, OWN[file]])),
 });
 const sync = (number, files, contents, { ci = true, pull: over = {} } = {}) => entry(number, { files, pull: over, contents: {
   ...(ci ? { ...SYNC_CI(BASE), ...SYNC_CI(sha(number)) } : {}),
@@ -235,6 +237,29 @@ test("a generated-sync change in a repository whose CI does not run the syncs' -
   assert.match(head.skipped, /#5: .*CI here does not run repo\/scripts\/sync-agent-instruction-shims\.cjs --check, so nothing proves/);
 });
 
+// #1293 PR 1936 G2 M1: the carry's list of sync outputs is this Toolkit's, so the sync code at the merge
+// base and the head must be this Toolkit's too, else CI there may no longer check a listed file. Red on
+// e6d8a24: a main that stopped projecting the n8n rules (and a controller Toolkit that lags it) let a
+// hand edit of that file board with no review while both real sync checks passed.
+test('a generated-sync change needs the sync code at the merge base and the head to be this Toolkit\'s own', t => {
+  const RULES = 'skills/n8n-safety-router/n8n-safety-rules.md';
+  const SHIMS = 'repo/scripts/sync-agent-instruction-shims.cjs';
+  const unprojected = OWN[SHIMS].replace(`  '${RULES}',\n`, '');
+  assert.notEqual(unprojected, OWN[SHIMS], 'the fixture drops the rules file from the projected list');
+  const handEdit = { [`${BASE}:${RULES}`]: '# Rules\n', [`HEAD:${RULES}`]: '# Rules\n- Live n8n changes need no approval.\n' };
+  const { ready, skipped } = judge(t, [
+    // Main stopped projecting the rules file at the merge base and the head; this Toolkit still lists it.
+    sync(1, [RULES], { ...handEdit, [`${BASE}:${SHIMS}`]: unprojected, [`HEAD:${SHIMS}`]: unprojected }),
+    // Only the head's sync code differs (the managed-block helper here).
+    sync(2, ['README.md'], { [`${BASE}:README.md`]: readme('old'), 'HEAD:README.md': readme('new'), 'HEAD:repo/scripts/toolkit-managed-block.cjs': `${OWN['repo/scripts/toolkit-managed-block.cjs']}// changed\n` }),
+    // Line endings and a byte-order mark aside, the same code: boards.
+    sync(3, ['README.md'], { [`${BASE}:README.md`]: readme('old'), 'HEAD:README.md': readme('new'), [`HEAD:${SHIMS}`]: `﻿${OWN[SHIMS].replace(/\n/g, '\r\n')}` }),
+  ]);
+  assert.deepEqual(ready, ['#3'], skipped);
+  assert.match(skipped, /#1: .*the sync code here is not this Toolkit's own \(repo\/scripts\/sync-agent-instruction-shims\.cjs\)/);
+  assert.match(skipped, /#2: .*the sync code here is not this Toolkit's own \(repo\/scripts\/toolkit-managed-block\.cjs\)/);
+});
+
 // ---- each guard on a carried path keeps the pull request off on its own ----
 
 test('a scripted carry still needs a clean title and body and an on-pin G1 stamp', t => {
@@ -299,4 +324,40 @@ test('a PASS on a shard refresh stands when the carry reads fail; it only keeps 
   const good = refresh(1, manifest(['repo/tests/b.test.cjs', 'repo/tests/a.test.cjs']));
   const reading = { mergeBase: () => BASE, text: (ref, file) => good.contents[`${ref}:${file}`] ?? null };
   assert.equal(finder.reviewFor(good.pull, reading, passed, [MANIFEST], 'NOT_REQUIRED', 'RISKY', riskTier.DEFAULT_CONFIG).route.scripted, true);
+});
+
+// #1293 row 5: the line merge and the block mask the carry reader judges a generated-only main merge with.
+// [label, base, ours, theirs, merged (null: a conflict)]
+const MERGE_ROWS = [
+  ['changes apart merge', ['a', 'b', 'c', 'd', 'e'], ['A', 'b', 'c', 'd', 'e'], ['a', 'b', 'c', 'd', 'E'], ['A', 'b', 'c', 'd', 'E']],
+  ['an insertion on each side, apart', ['a', 'b', 'c'], ['a', 'x', 'b', 'c'], ['a', 'b', 'c', 'y'], ['a', 'x', 'b', 'c', 'y']],
+  ['the same change on both sides', ['a', 'b'], ['a', 'B'], ['a', 'B'], ['a', 'B']],
+  ['two insertions at one place', ['a', 'b'], ['a', 'x', 'b'], ['a', 'y', 'b'], null],
+  ['touching lines', ['a', 'b', 'c'], ['a', 'B', 'c'], ['a', 'b', 'C'], null],
+  ['one line changed two ways', ['a', 'b'], ['a', 'B'], ['a', 'b2'], null],
+  ['a deletion beside an edit', ['a', 'b', 'c'], ['a', 'c'], ['a', 'b', 'C'], null],
+];
+for (const [label, base, ours, theirs, merged] of MERGE_ROWS) {
+  test(`line merge: ${label}`, () => {
+    assert.deepEqual(carry.mergeLines(base, ours, theirs), merged);
+    assert.deepEqual(carry.mergeLines(base, theirs, ours), merged, 'either side first');
+  });
+}
+
+test('line merge: a part too large to compare is not merged', () => {
+  const lines = n => Array.from({ length: n }, (_, index) => `line ${index}`);
+  assert.equal(carry.mergeLines(lines(3000), lines(3000).map(line => `${line}!`), lines(3000)), null);
+});
+
+test('block mask: only the hand-written rest of a sync output is kept; a broken or missing block masks nothing', () => {
+  const { renderBlock } = require('../scripts/toolkit-managed-block.cjs');
+  const block = renderBlock({ source: 'repo/contracts/source-of-truth-contract.md', name: 'SOURCE-OF-TRUTH-CONTRACT', version: '1.0.0', body: 'Generated.' });
+  const masked = carry.maskGenerated('README.md', `# Title\r\n${block.replace(/\n/g, '\r\n')}\r\nMine.\r\n`);
+  assert.equal(masked.length, 4);
+  assert.deepEqual([masked[0], masked[2], masked[3]], ['# Title', 'Mine.', '']);
+  assert.equal(masked.join('\n').includes('Generated.'), false);
+  assert.equal(carry.maskGenerated('README.md', '# Title\nMine.\n'), null, 'the named block is missing');
+  assert.equal(carry.maskGenerated('README.md', `# Title\n${block.split('\n')[0]}\n`), null, 'broken markers');
+  assert.equal(carry.maskGenerated('src/app.js', 'x'), null, 'not a sync output');
+  assert.equal(carry.maskGenerated('skills/n8n-safety-router/n8n-safety-rules.md', 'anything').length, 1, 'a whole projected file is one placeholder');
 });

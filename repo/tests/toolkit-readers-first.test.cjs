@@ -539,6 +539,27 @@ test('validate fails a pull request that adds what older copies cannot read with
     ].map(([what, line]) => [`a local list changed by a destructuring index set ${what} before its spread`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
       () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
         `const keys = ['schema', 'repository', 'started_at', 'passes'];\n    ${line}\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');`)]),
+    // An index or length set, ++, -- or delete is read from the syntax tree however it is written: in
+    // parentheses, or with its target and operator on different lines.
+    ...[
+      ['an index set in parentheses', ["(keys[4]) = 'example_set';"]],
+      ['an index set split over two lines', ['keys[4]', "      = 'example_set';"]],
+      ['a computed index set in parentheses with a compound operator', ['const i = 3;', "(keys[i]) += '_example';"]],
+      ['a length set in parentheses', ['(keys.length) = 0;']],
+      ['a length set split over two lines', ['keys.length', '      = 0;']],
+      ['an index set by ++ in parentheses', ['(keys[4])++;']],
+      ['an index set by a prefix -- split over two lines', ['--', '      keys[4];']],
+      ['the list in parentheses with an index set', ["(keys)[4] = 'example_set';"]],
+      ['an index deleted', ['delete keys[3];']],
+      ['a length set through a destructuring target', ['[keys.length] = [0];']],
+    ].map(([what, body]) => [`a local list changed by ${what} before its spread`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+        `const keys = ['schema', 'repository', 'started_at', 'passes'];\n${body.map(line => `    ${line}\n`).join('')}    checkShape(errors, doc, { all: [...keys] }, 'sweep history');`)]),
+    // A division after a property named `of` behind ?., split over two lines, stays a division, so the
+    // change after it on the next line is still read.
+    ['a local list changed through Object.assign after a ?.of division split over two lines', /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+        "const keys = ['schema', 'repository', 'started_at', 'passes'];\n    const g = 1; const exampleHalf = doc?.of\n      / 2; Object.assign(keys, { 4: 'example_assigned' }); const exampleTail = 1 /g;\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');")],
     ['a readers gate as an object property after a comment opened on an earlier line', /programme-freeze\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
       () => edit(FREEZE, /const FROZEN_READERS_SINCE = '[^']+';/.exec(read(FREEZE))[0], 'const GATES = {\n  /* note\n  */ FROZEN_READERS_SINCE: NEXT_RELEASE,\n};')],
     ['a readers gate as a getter', /programme-freeze\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
@@ -635,6 +656,18 @@ test('validate fails a pull request that adds what older copies cannot read with
     "const keys = ['schema', 'repository', 'started_at', 'passes'];\n    /* keys = more */ const note = `${keys.join(',')} or Object.assign(keys)`; // alias = keys\n    checkShape(errors, doc, { all: [...keys] }, `sweep history ${note}`);");
   write(FRAGMENT, notes);
   assert.deepEqual(readers.readersFirstProblems({ workspace: root, base }), [], 'a local list read in a template and named in comments and text');
+  // An index set on another name, or an index read in parentheses or over two lines, leaves a local
+  // list read.
+  for (const [what, body] of [
+    ['an index set on another list', ['const other = [];', "(other[4]) = 'example_set';", 'other[4]', "  = 'example_set';"]],
+    ['an index read in parentheses and over two lines', ['const third = (keys[3]);', 'const fourth = keys[3]', '  || keys.length;']],
+  ]) {
+    restore();
+    edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+      `const keys = ['schema', 'repository', 'started_at', 'passes'];\n${body.map(line => `    ${line}\n`).join('')}    checkShape(errors, doc, { all: [...keys] }, 'sweep history');`);
+    write(FRAGMENT, notes);
+    assert.deepEqual(readers.readersFirstProblems({ workspace: root, base }), [], what);
+  }
   // A division after a property named like a keyword, inside a one-line template, reads as closed code.
   restore();
   edit(STATE, 'function validateSweepHistory(doc) {', 'const share = `${counts.new / counts.all}`;\n\nfunction validateSweepHistory(doc) {');
@@ -648,6 +681,10 @@ test('validate fails a pull request that adds what older copies cannot read with
     ['?.class and ?.function in a template expression', () => edit(STATE, 'function validateSweepHistory(doc) {\n', 'function validateSweepHistory(doc) {\n  const exampleNote = `kind ${doc?.class} ${doc?.function}`;\n')],
     ['a division after ?.class inside parentheses', () => edit(STATE, 'function validateSweepHistory(doc) {\n', 'function validateSweepHistory(doc) {\n  const exampleShare = (doc?.class || 0) / 3;\n')],
     ['void ?.class at the top level of a readers-gate script', () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], `${/const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0]}\nvoid exampleKinds?.class;`)],
+    // So is any other word: a property named `of`, or `yield` in a generator, before a division.
+    ['a division after ?.of', () => edit(STATE, 'function validateSweepHistory(doc) {\n', 'function validateSweepHistory(doc) {\n  void (doc?.of / 2);\n')],
+    ['a division after ?.of in a template expression', () => edit(STATE, 'function validateSweepHistory(doc) {\n', 'function validateSweepHistory(doc) {\n  const exampleNote = `half ${doc?.of / 2}`;\n')],
+    ['a division after ?.yield in a generator', () => edit(STATE, 'function validateSweepHistory(doc) {', 'function* exampleSteps(x) { yield x?.yield / 2; }\n\nfunction validateSweepHistory(doc) {')],
   ]) {
     restore();
     change();

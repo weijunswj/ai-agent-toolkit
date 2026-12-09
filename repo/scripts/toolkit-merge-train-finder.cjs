@@ -28,9 +28,10 @@
 //     host-verified or launcher-attested, never missing or UNVERIFIED;
 //   - or, with no verdict for the head, a PASS at an earlier head when it is the newest verdict and the
 //     programme's carry reader (programme-owner-steps.cjs carryReader) answers exactly true: every commit
-//     since is a merge of the default branch git makes with no conflict, unchanged after, or a commit
-//     that changes only version stamps and changelog notes. False or 'unknown' (a read that failed or
-//     came back cut short) never carries; that pull request needs a delta review;
+//     since is a merge of the default branch git makes with no conflict, unchanged after, a merge whose
+//     only conflicts are in generated text CI checks (sync outputs, the rest of each file as git would
+//     merge it), or a commit that changes only version stamps and changelog notes. False or 'unknown'
+//     (a read that failed or came back cut short) never carries; that pull request needs a delta review;
 //   - or, with no PASS for the head, a scripted review carry (toolkit-review-carry.cjs) stands in: a
 //     FAIL whose `Carry: body-only uat=<state>` line says only the body failed, with the fixed body's
 //     UAT kept or made stricter; the shard-timing bot's manifest-only refresh; or a change to sync
@@ -404,8 +405,8 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers) {
   }
   let none = `no review verdict comment for its head ${String(head).slice(0, 12)}`;
   // The newest verdict is a PASS at an earlier head (#1430 row 11): it stands for this head only when the
-  // carry reader says every commit since is a clean merge of main or a version-only bump. 'unknown' and
-  // false are not carried; that pull request needs a delta review.
+  // carry reader says every commit since is a clean or generated-only merge of main or a version-only bump.
+  // 'unknown' and false are not carried; that pull request needs a delta review.
   const newest = newestVerdict(facts.comments(pull.number));
   if (newest && newest.verdict === 'PASS' && newest.head !== head) {
     const carried = facts.carries(newest.head, head);
@@ -415,9 +416,9 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers) {
       // A carried PASS is judged by the round cap like one at the head: its Lows still count.
       const cap = capProblem(pull, facts, facts.comments(pull.number), passed, newest.head);
       if (cap) return { skip: cap };
-      return { verdict: passed, tier: higher(byFiles, passed.tier), g2: `${passed.link} (PASS at ${from}, carried over clean main merges and version bumps)`, route: { wording } };
+      return { verdict: passed, tier: higher(byFiles, passed.tier), g2: `${passed.link} (PASS at ${from}, carried over clean or generated-only main merges and version bumps)`, route: { wording } };
     }
-    none += `; its PASS at ${from} does not carry to it (${carried === false ? 'a commit since is more than a clean main merge or a version bump' : 'the commits since could not be read in full'}): it needs a delta review`;
+    none += `; its PASS at ${from} does not carry to it (${carried === false ? 'a commit since is more than a clean or generated-only main merge or a version bump' : 'the commits since could not be read in full'}): it needs a delta review`;
   }
   if (!isShard && !isSync) return { skip: none };
   const problem = carryProblem();

@@ -1,5 +1,21 @@
 # Toolkit Changelog
 
+## 3.275.2
+
+### Fixed
+
+- **A plain git read still runs while a check is broken:** when Toolkit's shell reader or governance check cannot load inside a repository, Claude Code and Codex now let `git status`, `git log`, `git diff`, `git show` and `git rev-parse` run when written as plain words about this repository, so the agent can see what is wrong. The read is still held if it has a comma or caret (which Windows shells can turn into an option), names a path outside the repository or Toolkit's own folder or user-state, runs in Toolkit's own folder, or (on Codex) asks for another shell program or folder. Every other call is held as before, and so is that read if its own small reader cannot load.
+- **Broken merge checks read spelled words:** when the merge check fails, or cannot load at all, its fallback screens now also read the call without quotes and escapes, so `git pu"sh" origin main` or `gh pr me\rge 7` is refused like the plain spelling.
+- The readers-first check reads every index or length set of a local list from the syntax tree, with any assignment operator, `++`, `--` or `delete`, in parentheses or with the target and operator on different lines. Before, `(keys[4]) = 'x'` or a set split over two lines left the list counted as unchanged, so a spread of it was read as its declaration.
+- The readers-first check reads any word after `?.` as a property name, as after `.`. Before, `doc?.of / 2` (or `x?.yield / 2` in a generator) was refused as an unterminated regular expression, and such a division split over two lines could hide the code after it.
+
+## 3.275.1
+
+### Changed
+
+- **Leftover scan names retired n8n helper copies:** a repository holding a copy of Toolkit's retired n8n import/export helpers (`n8n-workflows/scripts/` or `scripts/` with Toolkit's `n8n-helper-set.json`) gets its own line in every governance state: Toolkit no longer ships or updates the copy, so it is the repository's own now, to keep if its CI or people use it and remove if not. The governed cleanup never deletes it, and a same-named script without that manifest is not named.
+- **Merge train carry over generated-block conflicts:** a passed review now carries over a main merge whose only conflicts are inside generated text CI checks (the README's synced contract block, or a whole synced file), when the rest of each such file is exactly both sides' changes and the head's Validate workflow runs both syncs' checks with sync code that is the running Toolkit's own. Any other conflict still needs a delta review. A sync-output-only pull request now needs that same sync code at its merge base and head, so a sync that stopped writing a file cannot let a hand edit of it board unreviewed.
+
 ## 3.275.0
 
 ### Added
