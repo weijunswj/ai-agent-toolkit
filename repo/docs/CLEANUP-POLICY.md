@@ -8,8 +8,6 @@ Temporary scratch files are allowed only outside committed toolkit content or in
 
 - `.tmp/`
 - `.n8n-local/`
-- `.to-sanitise/`
-- `.sanitised/`
 - `.n8n-workflow-backups/`
 - `_dist/`
 

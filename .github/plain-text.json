@@ -123,11 +123,6 @@
       "file": "skills/n8n-environment-setup/references/n8n-safety-rules.md",
       "text": "H1",
       "reason": "Markdown's top heading level"
-    },
-    {
-      "file": "skills/n8n-workflow-transport/references/n8n-safety-rules.md",
-      "text": "H1",
-      "reason": "Markdown's top heading level"
     }
   ],
   "baseline": ".github/plain-text-baseline.json"

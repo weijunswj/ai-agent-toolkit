@@ -7,10 +7,7 @@ Source: skills/n8n-safety-router/README.md
 
 Instruction-only skill for the full n8n operating ruleset.
 
-Install or load this skill for every n8n task. Other n8n skills depend on it:
-
-- `n8n-environment-setup`
-- `n8n-workflow-transport`
+Install or load this skill for every n8n task. `n8n-environment-setup` depends on it.
 
 The full rules live at [n8n-safety-rules.md](n8n-safety-rules.md). Keep that file available locally when copying this skill folder.
 

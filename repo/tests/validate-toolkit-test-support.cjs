@@ -29,7 +29,6 @@ const currentSkillIds = [
   'managed-app-foundation-review',
   'n8n-environment-setup',
   'n8n-safety-router',
-  'n8n-workflow-transport',
   'release-readiness-audit',
   'repository-agent-rules',
   'secure-ci-cd',

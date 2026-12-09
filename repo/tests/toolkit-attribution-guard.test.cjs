@@ -569,6 +569,40 @@ test('push check: credentials are refused everywhere, plain-text findings are le
   }
 });
 
+// Named failure (#1005, PR 1865 G2 L5): `g"it" push` runs git push, but the push reader skipped any line
+// whose raw text had no plain `git` word, so a credential went out unchecked on both hosts.
+const quotes = require('./support/hostile-inputs.cjs').POWERSHELL_QUOTES;
+const GIT_SPELLINGS = ['g"it"', "g'it'", 'gi""t', "g''it", 'G"IT"', 'g"it".exe', 'g\\it', 'gi\\t', "$'git'",
+  `g${quotes['left-double']}it${quotes['right-double']}`, `g${quotes['low-single']}it${quotes['reversed-single']}`];
+
+test('push check: a git word spelled with quotes, escapes or PowerShell quote marks is still read as git', (t) => {
+  const { repos } = pushFixtures();
+  const repo = repos['settings-secret'];
+  // Each check runs git, so every spelling gets the top-level and nested forms and one gets them all.
+  for (const [at, word] of GIT_SPELLINGS.entries()) {
+    const forms = [`${word} push origin feature`, `pwsh -Command "${word.replace(/"/g, "'")} push"`];
+    if (at === 0) forms.push(`${word} push`, `${word} -C . push`, `git status; ${word} push`);
+    for (const command of forms) {
+      assert.match(outgoingRefusal(command, repo, quiet()), /GitHub token/, command);
+    }
+    // The hook entry under both tool names, once per spelling (each call runs git, so not per form).
+    for (const tool_name of ['Bash', 'PowerShell']) {
+      assert.equal(attributionDecision({ tool_name, tool_input: { command: `${word} push origin feature` }, cwd: repo }, { host: 'claude' }).hookSpecificOutput?.permissionDecision, 'deny', `${tool_name}: ${word}`);
+    }
+    assert.equal(outgoingChanges(`bash -c "${word.replace(/"/g, "'")} push origin feature"`, repo).length, 1, `nested: ${word}`);
+  }
+  // The subcommand word is read the same way (git pu\sh runs git push in bash).
+  for (const sub of ['p"ush"', 'pu\\sh', "$'push'", `p${quotes['left-single']}ush${quotes['right-single']}`]) {
+    assert.match(outgoingRefusal(`git ${sub} origin feature`, repo, quiet()), /GitHub token/, sub);
+  }
+  const forced = guardRepos(t);
+  for (const word of GIT_SPELLINGS) assert.equal(forceRefusal(`${word} push --force origin feature`, forced.governed), FORCE_MESSAGE, word);
+  // Controls: another program that ends in git, a quoted git word in data, and a read stay as they were.
+  for (const command of ['"legit" push origin feature', 'di"git" push origin feature', 'echo "g\\"it\\" push"', 'g"it" status', "Write-Output 'g\"it\" push'"]) {
+    assert.equal(outgoingRefusal(command, repo, quiet()), '', command);
+  }
+});
+
 test('push check: every command form finds the folder, remote and branch it sends', () => {
   const { dir, repos } = pushFixtures();
   const repo = repos['settings-secret'];

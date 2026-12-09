@@ -1,5 +1,53 @@
 # Toolkit Changelog
 
+## 3.269.2
+
+### Fixed
+
+- **Harness fence reads multi-line strings:** a line inside a PowerShell here-string, a shell heredoc or a Python triple-quoted string is read as text, so a harness name there after a `#` now counts; real comments around it still do not.
+- **Harness fence follows moves:** a generic file that held harness code fails when it moves into a test, third-party or other skipped path, or to a file the check does not read; moved to an adapter path, it passes with a note for the reviewer. The closing advice no longer reads as "rename the file".
+- **Harness fence settings check:** a skip glob added over old code edited to look new, or over a file moved with `from`, now fails the same as over unchanged code.
+- **One base lookup:** the harness fence, the hook scope check, the whitespace check and the skill portability audit find the commit to compare with through one shared helper, `repo/scripts/toolkit-diff-base.cjs`, and say the same thing when it is missing.
+
+## 3.269.1
+
+### Changed
+
+- **A required check run by both pull request events is named everywhere:** the task Toolkit files for a required check that can run twice on the same commit now says that a workflow with both `pull_request` and `pull_request_target` does so, and its fix says to keep one of the two. The default-branch protection paragraph in the Bridge page and the protection check's own notes say the same; the check itself already flagged it.
+- **Merge readiness commands carry the Toolkit path:** the pull request playbook and the Projects merge card steps give `node <Toolkit>/repo/scripts/toolkit-merge-card-ready.cjs` and `node <Toolkit>/repo/scripts/toolkit-auto-merge-eligible.cjs`, since both run from a clone of the governed repository, where `repo/scripts/` does not exist.
+- **Tested:** a required check pinned to another app in the repository's own ruleset, which refresh governance cannot change, gives a session-start line that asks the owner nothing and promises no yes.
+
+## 3.269.0
+
+### Fixed
+
+- **Spelled git words no longer hide a push:** `g"it" push`, `gi\t push` and `$'git' push` run git push, but the credential check, the force-push and evidence-store checks and the merge hold's default-branch check let them through on Claude Code and Codex. These checks now also read the git word and its subcommand without the quotes and escapes a shell removes, and the merge hold also judges each push as the shared shell reader reads it (quotes and escapes as the shell reads them), so `"g"it push origin "HEAD:ma"in` and `GIT_AUTHOR_NAME=O\'Brien git push origin main` are refused too. Other words of a git command spelled with a backslash or `$'...'` (`git push origin fea\ture`) stay an accepted gap, written down in the hook design playbook.
+- **Spelled `gh pr merge` no longer skips the merge hold:** `g"h" pr merge 7`, `"g"h pr merge 7`, `gh pr me\rge 7` and `gh pr "mer"ge 7` merged with no approval on Claude Code and Codex. So did the same spelling behind `env`, `nohup`, `time`, `!`, `( )`, `$( )` or `then`, or in `bash -c` or `pwsh -Command`. The merge hold now reads each command with the shared shell reader and refuses a `gh pr merge` its merge reader cannot read, saying to write it plainly.
+- **Broken-check screens match any letter case and spelling:** when Toolkit's attribution check cannot load, Claude Code refuses `Git push`, `GIT commit` and `g"it" push` as it already refused `git push`. The Codex Windows launcher and the screen for shell calls Toolkit cannot read do the same, and the launcher now reads its input as UTF-8.
+
+### Added
+
+- **Ready PRs land before new builds, and at 8 open PRs new builds wait:** in every repository with Toolkit's GitHub governance on, `programme.cjs assign` and `reopen` refuse a new G1 build while a ready pull request waits to land (`LAND_FIRST`, naming each one and its `toolkit-merge-train.cjs find --pr <n>` step) or while open task work is at 8 (`OPEN_PR_CAP`, naming the count and what counts). A G1 build counts only on a task not finished: a G1 gate left live on a DONE or RETIRED task is named in the hold, not counted, and the hold names `programme.cjs interrupt` for a counted build that is no longer running. Nothing is written, and there is no override or setting: land pull requests to go on. A ready pull request whose landing finding the controller disposed at its head holds nothing.
+- **What counts toward the 8:** every open task pull request (drafts, ones waiting on the owner's merge and ones held on purpose included) plus each G1 build with no pull request yet. Merge trains, bots' pull requests (dependency updates included), the programme file update and shard timings branches, and forks never count.
+- **Fix rounds always start:** `assign --for-pr <n>` (and `reopen --assignment <id> --for-pr <n>`, or `for-pr` in a holder order) names the open pull request a G1 fix round, main merge or CI fix works on; it must be the task's own open pull request from this repository. G0, G2 and a successor that supersedes a G1 still being built (`ASSIGNED` or `ACTIVE`) always start; a new G1 over a submitted or owner-waiting G1 is held like any new build. A live read that fails refuses only the G1 build (`READ_FAILED`).
+
+### Older copies must update
+
+- **Copies before this release do not hold the open-PR cap:** they assign new G1 builds past `OPEN_PR_CAP` and beside a ready pull request (`LAND_FIRST`), and they refuse a holder order whose `assign` or `reopen` carries `for-pr`.
+- **Governed repositories raise min_toolkit to this release:** a `FREEZE_HELD` finding may carry `diagnostics` with `reasons` and `prs`, its reasons one or more of `readers`, `open`, `lifecycle`, `open_prs`, `live_gate`, `owed_uat`, `under_parent`, `no_plan`, `notes_in_copy`, `secret_shaped`, `block_unreadable`, `unknown_block` and `too_long`, which older copies refuse. The sweep writes them only once min_toolkit reaches `FREEZE_REASONS_READERS_SINCE`.
+
+### Removed
+
+- **The `n8n-workflow-transport` skill is gone:** Toolkit no longer ships the offline n8n sanitise, validate, compare and import/export helper scripts, their references, or their tests. Agents do this work directly, under the `n8n-safety-router` rules. A plugin update drops the skill from Claude Code and Codex; the next Antigravity refresh removes its global copy.
+- **The three test-only n8n workflow fixtures and the n8n CLI export fixture are gone,** with the checks that only tested them.
+- **What stays:** `n8n-environment-setup` with its launchers, the `n8n-safety-router` rules and the copy of n8n's official skills. A repository that copied the helpers keeps a working, self-contained copy; Toolkit no longer updates it.
+
+### Changed
+
+- The n8n safety rules now sync into two skills, not three, and the migration ledger records the removal.
+- **Frozen-page holds say why:** a `FREEZE_HELD` finding now stores why the closed task's page is not frozen, as fixed reason words and the open PR numbers, never page text. `attention` and the handover file say it in a sentence, such as "held because a gate is still live on it; clear that and the next pass freezes it". Until a repository's binding reads them, the finding stays as before and its fixed next step stands.
+- **Readers gates follow the merge bump:** `bump-version.cjs --next` sets each readers gate a branch adds or changes to the version it picks, and CI refuses a gate this branch sets to anything but the release it becomes. A gate written at review time no longer goes stale when main ships first or a merge train bumps above the branch's own level.
+
 ## 3.268.0
 
 ### Added
