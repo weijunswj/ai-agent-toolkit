@@ -9,7 +9,9 @@
 //
 // What it reads:
 //   - .cjs, .js and .mjs files, tokenized with comments dropped (toolkit-hook-graph.cjs);
-//   - .ps1, .sh and .py files, line by line, with `#` comments dropped.
+//   - .ps1, .sh and .py files, line by line, with `#` comments dropped; each line of a multi-line
+//     string body (a PowerShell here-string, a shell heredoc, a Python triple-quoted string) is read
+//     whole, since a `#` there is text.
 // A hit is one identifier, string, template or regular expression (or one line of a line-read
 // script) holding a harness name from the hook scope vocabulary (repo/contracts/hooks/hook-scope.json,
 // `vocabulary.harness_names`) anywhere inside it, in any case: `claudeHome`, `CLAUDE_X`, '.codex/',
@@ -35,8 +37,12 @@
 // The skip globs, model id pattern and not_harness terms only narrow what the fence counts: a hit the
 // base list counts on a file the base holds fails once this list stops counting it, and one on new
 // text or a new file leaves a note for the reviewer.
-// The base is DIFF_BASE in CI, else where HEAD left origin/main. It runs only in this repository's
-// own CI and writes nothing.
+// Moves: a generic file that held counted harness code at the base and moved (git's rename
+// detection, 50% similarity) to a path the fence skips or does not read fails; moved to an adapter
+// path, it leaves a note for the reviewer. A file rewritten past that similarity reads as a delete
+// plus an add, which this check does not see.
+// The base is DIFF_BASE in CI, else where HEAD left origin/main (toolkit-diff-base.cjs). It runs
+// only in this repository's own CI and writes nothing.
 //
 // Usage: node repo/scripts/check-harness-fence.cjs [--root <dir>] [--inventory]
 //   --inventory prints every generic file holding harness terms, with its count and hits, as JSON.
@@ -46,6 +52,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { SCOPE, tokenize } = require('./toolkit-hook-graph.cjs');
+const { diffBase } = require('./toolkit-diff-base.cjs');
 
 const CONTRACT = 'repo/contracts/harness-fence.json';
 const SCHEMA = 'toolkit-harness-fence/v1';
@@ -151,32 +158,126 @@ class HarnessScanner {
 
   scanLines(rel, source) {
     const hits = [];
-    let inBlock = false;
-    source.split('\n').forEach((raw, index) => {
-      let line = raw.replace(/\r$/, '');
-      if (rel.endsWith('.ps1')) {
-        if (inBlock) { const end = line.indexOf('#>'); if (end < 0) return; line = line.slice(end + 2); inBlock = false; }
-        const open = line.indexOf('<#');
-        if (open >= 0) { const end = line.indexOf('#>', open + 2); if (end < 0) inBlock = true; line = line.slice(0, open) + (end < 0 ? '' : line.slice(end + 2)); }
-      }
-      const code = HarnessScanner.dropComment(line).trim();
+    codeLines(path.posix.extname(rel), source).forEach((line, index) => {
+      const code = line.trim();
       const term = code && this.termIn(code);
       if (term) hits.push(new Hit({ path: rel, line: index + 1, term, text: code, kind: 'line' }));
     });
     return hits;
   }
+}
 
-  // A line without its `#` comment: a `#` at the start or after white space, outside quotes.
-  static dropComment(line) {
+// ---------------------------------------------------------------------------------------------
+// Line-read scripts: each line's code, in order, with `#` comments dropped. A line inside a
+// multi-line string body (a PowerShell here-string, a shell heredoc, a Python triple-quoted string)
+// is text, so it is read whole: a `#` there is not a comment. A body opens only outside quotes, and a
+// false open makes the fence read more lines, never fewer.
+
+function codeLines(extension, source) {
+  const lines = source.split('\n');
+  if (extension === '.ps1') return powerShellLines(lines);
+  if (extension === '.sh') return shellLines(lines);
+  return pythonLines(lines);
+}
+
+// A line without its `#` comment: a `#` at the start or after white space, outside quotes.
+function dropComment(line) {
+  let quote = null;
+  for (let k = 0; k < line.length; k += 1) {
+    const c = line[k];
+    if (quote) { if (c === quote) quote = null; continue; }
+    if (c === '"' || c === "'") quote = c;
+    else if (c === '#' && (k === 0 || /\s/.test(line[k - 1]))) return line.slice(0, k);
+  }
+  return line;
+}
+
+// PowerShell: `<# #>` block comments, and here-strings from `@'` or `@"` at the end of a line to a
+// line starting `'@` or `"@`.
+function powerShellLines(lines) {
+  let inBlock = false;
+  let close = null;
+  return lines.map(raw => {
+    let line = raw;
+    if (close) {
+      if (!line.startsWith(close)) return line;
+      line = line.slice(close.length);
+      close = null;
+    }
+    if (inBlock) { const end = line.indexOf('#>'); if (end < 0) return ''; line = line.slice(end + 2); inBlock = false; }
+    const open = line.indexOf('<#');
+    if (open >= 0) { const end = line.indexOf('#>', open + 2); if (end < 0) inBlock = true; line = line.slice(0, open) + (end < 0 ? '' : line.slice(end + 2)); }
+    const code = dropComment(line);
     let quote = null;
-    for (let k = 0; k < line.length; k += 1) {
-      const c = line[k];
+    for (let k = 0; k < code.length; k += 1) {
+      const c = code[k];
       if (quote) { if (c === quote) quote = null; continue; }
       if (c === '"' || c === "'") quote = c;
-      else if (c === '#' && (k === 0 || /\s/.test(line[k - 1]))) return line.slice(0, k);
+      else if (c === '@' && (code[k + 1] === "'" || code[k + 1] === '"') && code.slice(k + 2).trim() === '') { close = `${code[k + 1]}@`; break; }
     }
-    return line;
-  }
+    return code;
+  });
+}
+
+// Shell: heredocs `<<WORD`, `<<'WORD'`, `<<"WORD"`, `<<\WORD` and `<<-WORD` (tabs stripped before
+// the end line), each to the line that is exactly WORD. A here-string (`<<<`) is one line.
+const HEREDOC = /^<<(-?)[ \t]*(?:'([^']+)'|"([^"]+)"|\\?([A-Za-z_][A-Za-z0-9_]*))/;
+function shellLines(lines) {
+  const pending = [];
+  return lines.map(line => {
+    if (pending.length) {
+      const { word, tabs } = pending[0];
+      if ((tabs ? line.replace(/^\t+/, '') : line) !== word) return line;
+      pending.shift();
+    }
+    const code = dropComment(line);
+    let quote = null;
+    for (let k = 0; k < code.length; k += 1) {
+      const c = code[k];
+      if (quote) { if (c === quote) quote = null; continue; }
+      if (c === '"' || c === "'") { quote = c; continue; }
+      if (!code.startsWith('<<', k) || code[k + 2] === '<' || code[k - 1] === '<') continue;
+      const match = code.slice(k).match(HEREDOC);
+      if (!match) continue;
+      pending.push({ word: match[2] ?? match[3] ?? match[4], tabs: match[1] === '-' });
+      k += match[0].length - 1;
+    }
+    return code;
+  });
+}
+
+// Python: `#` comments outside strings, and `'''` or `"""` strings, which may run over many lines.
+function pythonLines(lines) {
+  let close = null;
+  return lines.map(line => {
+    let code = '';
+    let k = 0;
+    if (close) {
+      const end = line.indexOf(close);
+      if (end < 0) return line;
+      code = line.slice(0, end + 3);
+      k = end + 3;
+      close = null;
+    }
+    let quote = null;
+    for (; k < line.length; k += 1) {
+      const c = line[k];
+      if (quote) { code += c; if (c === quote) quote = null; continue; }
+      const triple = line.startsWith("'''", k) ? "'''" : line.startsWith('"""', k) ? '"""' : null;
+      if (triple) {
+        const end = line.indexOf(triple, k + 3);
+        if (end < 0) { close = triple; return code + line.slice(k); }
+        code += line.slice(k, end + 3);
+        k = end + 2;
+      } else if (c === '#' && (k === 0 || /\s/.test(line[k - 1]))) {
+        return code;
+      } else {
+        if (c === '"' || c === "'") quote = c;
+        code += c;
+      }
+    }
+    return code;
+  });
 }
 
 // The contract file, checked once where it is read.
@@ -245,10 +346,10 @@ class HookScope {
 
 // The fence over one repository snapshot. Dependencies come in: `files` lists tracked paths, `reader`
 // reads a path's text (null when absent), `base` is null or { commit, contract (FenceContract or
-// null), read(rel) } for the base commit.
+// null), read(rel) } for the base commit, and `renames` lists the { from, to } moves since the base.
 class HarnessFence {
-  constructor({ files, reader, contract, scope, base = null }) {
-    Object.assign(this, { files, reader, contract, scope, base });
+  constructor({ files, reader, contract, scope, base = null, renames = [] }) {
+    Object.assign(this, { files, reader, contract, scope, base, renames });
     this.scanner = new HarnessScanner({ names: scope.names, modelIdPattern: contract.modelIdPattern });
   }
 
@@ -358,6 +459,25 @@ class HarnessFence {
       if (!before.notHarness.has(id)) notes.push(`not_harness ${item.path} "${item.term}" is new since the base: the reviewer checks it is data, not harness code`);
     }
     this.checkSettingsNarrow(before, counted, errors, notes);
+    this.checkRenames(before, errors, notes);
+  }
+
+  // A generic file that held counted harness code at the base stays fenced when it moves: moved to
+  // a path the fence skips or does not read, it fails; moved to an adapter path, the reviewer checks
+  // it holds only that harness's code. A file rewritten past git's rename similarity reads as a
+  // delete plus an add, so this check does not see it; the reviewer checks diffs that delete a
+  // listed file.
+  checkRenames(before, errors, notes) {
+    const view = { contract: before, scanner: new HarnessScanner({ names: this.scope.names, modelIdPattern: before.modelIdPattern }) };
+    for (const { from, to } of this.renames) {
+      if (this.classify(from, view).kind !== 'generic') continue;
+      const baseText = this.base.read(from);
+      if (baseText === null || !view.scanner.scan(from, baseText).some(hit => !before.isNotHarness(from, hit.text))) continue;
+      const now = this.classify(to);
+      if (now.kind === 'skip') errors.push(`${from} moved to ${to}, which the fence skips (${now.cause}): generic code is not a test or third-party code; keep it in a fenced path or move the harness code into its adapter`);
+      else if (now.kind === 'unread') errors.push(`${from} moved to ${to}, which the fence does not read (${now.reason}): keep it a script the fence reads, or move the harness code into its adapter`);
+      else if (now.kind === 'adapter') notes.push(`${from} moved to ${to}, an adapter path (${now.reason}): the reviewer checks it holds only that harness's code`);
+    }
   }
 
   // The skip globs, model id pattern and not_harness terms only narrow what the fence counts: every
@@ -374,9 +494,13 @@ class HarnessFence {
     for (const [rel, hits] of this.survey(view).counted) {
       const dropped = without(hits, counted.get(rel) || []);
       if (!dropped.length) continue;
-      const baseText = this.base.read(rel);
-      const old = baseText === null ? [] : view.scanner.scan(rel, baseText).filter(hit => !before.isNotHarness(rel, hit.text));
-      const fresh = without(dropped, old);
+      // The base copy: this path, else the base file a `from` move names.
+      const from = this.base.read(rel) !== null ? rel : this.contract.allowlist.get(rel)?.from;
+      const baseText = from ? this.base.read(from) : null;
+      const old = baseText === null ? [] : view.scanner.scan(rel, baseText).filter(hit => !before.isNotHarness(from, hit.text));
+      // Matching by text alone lets a small edit make old code read as new, so no more hits are new
+      // than the file gained over its base copy.
+      const fresh = without(dropped, old).slice(0, Math.max(0, hits.length - old.length));
       const lost = dropped.filter(hit => !fresh.includes(hit));
       const cause = hit => {
         const cls = this.classify(rel);
@@ -413,23 +537,29 @@ class GitRepository {
 
   // The base commit: DIFF_BASE when set, else where HEAD left origin/main.
   base(environment = process.env) {
-    const requested = String(environment.DIFF_BASE || '').trim();
-    let commit;
-    if (requested) {
-      const verified = this.git(['rev-parse', '--verify', '--quiet', `${requested}^{commit}`]);
-      if (verified.status !== 0) throw new Error(`the base ${requested} is not a commit in this checkout; fetch full history, or set DIFF_BASE to a commit`);
-      commit = verified.stdout.trim();
-    } else {
-      const mergeBase = this.git(['merge-base', 'HEAD', 'origin/main']);
-      if (mergeBase.status !== 0) throw new Error('could not find where HEAD left origin/main; fetch origin/main, or set DIFF_BASE to the commit to compare with');
-      commit = mergeBase.stdout.trim();
-    }
+    const commit = diffBase({ git: args => this.git(args), environment });
     const read = rel => {
       const shown = this.git(['show', `${commit}:${rel}`]);
       return shown.status === 0 ? shown.stdout : null;
     };
     const text = read(CONTRACT);
     return { commit, contract: text === null ? null : FenceContract.parse(text), read };
+  }
+
+  // The files moved since the base commit, as git finds them (tracked files, its default 50%
+  // similarity).
+  renames(commit) {
+    const listed = this.git(['diff', '-M', '--name-status', '-z', commit]);
+    if (listed.status !== 0) throw new Error(`git diff could not list the files moved since ${commit.slice(0, 12)}`);
+    const fields = listed.stdout.split('\0');
+    const moves = [];
+    for (let k = 0; k < fields.length && fields[k];) {
+      const status = fields[k];
+      const paths = /^[RC]/.test(status) ? 2 : 1;
+      if (status.startsWith('R')) moves.push({ from: fields[k + 1], to: fields[k + 2] });
+      k += 1 + paths;
+    }
+    return moves;
   }
 }
 
@@ -443,7 +573,7 @@ function fenceFor(root, { base = null } = {}) {
   const contract = FenceContract.parse(read(CONTRACT));
   let scopeData;
   try { scopeData = JSON.parse(read(SCOPE)); } catch (error) { throw new Error(`${SCOPE} is not readable JSON (${error.message})`); }
-  return new HarnessFence({ files: repo, reader: repo, contract, scope: new HookScope(scopeData), base });
+  return new HarnessFence({ files: repo, reader: repo, contract, scope: new HookScope(scopeData), base, renames: base ? repo.renames(base.commit) : [] });
 }
 
 function main(argv = process.argv.slice(2), environment = process.env) {
@@ -467,7 +597,7 @@ function main(argv = process.argv.slice(2), environment = process.env) {
   const where = `base ${fence.base.commit.slice(0, 12)}, ${fence.contract.allowlist.size} allowlisted`;
   if (!errors.length) { process.stdout.write(`HARNESS FENCE: clear (${where})\n`); return 0; }
   process.stdout.write(`HARNESS FENCE: ${errors.length} found (${where})\n${errors.map(e => `- ${e}`).join('\n')}\n`);
-  process.stdout.write(`Harness code goes in that harness's adapter (a file named after the harness), never in a generic file: ${PLAYBOOK}, "Harness fence".\n`);
+  process.stdout.write(`Move the harness code into that harness's adapter, behind the host interface; renaming a generic file, or moving it into a test or third-party folder, does not fix it: ${PLAYBOOK}, "Harness fence".\n`);
   return 1;
 }
 

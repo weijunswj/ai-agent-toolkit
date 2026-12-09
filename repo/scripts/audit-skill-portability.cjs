@@ -4,6 +4,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { diffBase } = require('./toolkit-diff-base.cjs');
 
 function workspaceRootFromArgs(args = process.argv.slice(2)) {
   for (let i = 0; i < args.length; i += 1) {
@@ -230,16 +231,13 @@ function publicSkillText(skillRel) {
 // origin/main. null when there is no git history to compare with, or the base had no contract yet.
 function baseContract() {
   const git = (args) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', windowsHide: true });
-  const requested = String(process.env.DIFF_BASE || '').trim();
   let base;
-  if (requested) {
-    const verified = git(['rev-parse', '--verify', '--quiet', `${requested}^{commit}`]);
-    if (verified.status !== 0) return { error: `DIFF_BASE ${requested} is not a commit in this checkout; fetch full history or set DIFF_BASE to a commit` };
-    base = verified.stdout.trim();
-  } else {
-    const mergeBase = git(['merge-base', 'HEAD', 'origin/main']);
-    if (mergeBase.status !== 0) return null;
-    base = mergeBase.stdout.trim();
+  try {
+    base = diffBase({ git });
+  } catch (error) {
+    // No merge base means no history to compare with, so the check runs without a base.
+    if (error.code === 'NO_MERGE_BASE') return null;
+    return { error: error.message };
   }
   const shown = git(['show', `${base}:${CONTRACT_REL}`]);
   if (shown.status !== 0) return null;
