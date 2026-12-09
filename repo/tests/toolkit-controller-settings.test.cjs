@@ -115,6 +115,39 @@ test('show states the live lanes and the stack profile with where each comes fro
   assert.deepEqual(stored(file).said.live_lanes, { at: '2026-11-27T08:00:00.000Z', owner_said: 'lanes 3' });
 });
 
+// INT-TK421-1673: the owner wants no lane cap, only builds waiting while more than 8 PRs are open, but the
+// settings stopped at 9 live lanes, so lane-hop findings fired above 9. The owner can now say "no cap":
+// `--live-lanes uncapped` stores the one word `uncapped`, show and liveLanes say so, and a number above 9
+// is still refused. Red on cac1ca1: `--live-lanes uncapped` was refused as not a number from 1 to 9.
+test('no lane cap: set --live-lanes uncapped stores it, show and liveLanes say there is no cap, and a count above 9 is still refused', t => {
+  const file = settingsFile(t);
+  const changed = set(file, ['--live-lanes', 'uncapped', '--owner-said', 'its supposed to be uncapped'], { now: DAY('2026-12-09') });
+  assert.equal(changed.code, 0, changed.err);
+  assert.match(changed.out, /^Changed and read back: live_lanes\.$/m);
+  assert.equal(stored(file).live_lanes, 'uncapped');
+  assert.deepEqual(stored(file).said.live_lanes, { at: '2026-12-09T08:00:00.000Z', owner_said: 'its supposed to be uncapped' });
+  const shown = JSON.parse(cli(['show', '--file', file, '--json'], { environment: CLAUDE }).out);
+  assert.equal(shown.stated.live_lanes, 'uncapped');
+  assert.equal(shown.stated.text, 'no live-lane cap (the owner), stack profile owner-claude (from Claude Code)');
+  assert.match(cli(['show', '--file', file], { environment: CLAUDE }).out, /^Controller settings: no live-lane cap \(the owner\), stack profile owner-claude \(from Claude Code\)\.$/m);
+  // The rendered lines still only point to the file.
+  assert.deepEqual(render(file).project_lines[0], POINTER);
+  // The local reader the checks use hands back the word, never a number or null.
+  const home = scratch(t);
+  const registryOptions = { userHome: home, testOnly: true };
+  const made = settingsModule.localSettings({ repositoryId: 'repo-id-uncapped', repository: 'example-owner/example-repo', registryOptions });
+  assert.equal(set(made.file, ['--live-lanes', 'uncapped', '--owner-said', 'no cap']).code, 0);
+  assert.equal(settingsModule.liveLanes({ repositoryId: 'repo-id-uncapped', repository: 'example-owner/example-repo', registryOptions }), 'uncapped');
+  // A number again puts a cap back; anything else stays refused.
+  assert.equal(set(file, ['--live-lanes', '4', '--owner-said', 'four lanes']).code, 0);
+  assert.equal(stored(file).live_lanes, 4);
+  for (const word of ['10', '0', 'Uncapped', 'none', 'unlimited', 'uncapped ', '-1']) {
+    const refused = set(file, ['--live-lanes', word, '--owner-said', 'lanes']);
+    assert.equal(refused.code, 2, word);
+    assert.match(refused.err, /^--live-lanes is a whole number from 1 to 9, or uncapped for no cap\.$/m, word);
+  }
+});
+
 // INT-TK421-1513: the stack profile follows the app the controller runs in, never asked where the app
 // gives one. Red on the parent: there was no per-app rule, and a file with no profile read "from the app".
 test('the stack profile follows the app: Claude Code owner-claude, Codex owner-gpt, a Claude Code cloud session owner-claude, both or neither none', () => {
@@ -318,6 +351,9 @@ test('the settings reader is default-deny: unknown keys, types, characters and f
     ['lanes zero', { ...good, live_lanes: 0 }],
     ['lanes ten', { ...good, live_lanes: 10 }],
     ['lanes one and a half', { ...good, live_lanes: 1.5 }],
+    ['no cap in another case', { ...good, live_lanes: 'Uncapped' }],
+    ['no cap as another word', { ...good, live_lanes: 'none' }],
+    ['no cap as null', { ...good, live_lanes: null }],
     ['unknown place', { ...good, placement: { default: 'laptop' } }],
     ['unknown gate', { ...good, placement: { default: 'cloud', gates: { G9: 'cloud' } } }],
     ['placement extra key', { ...good, placement: { ...good.placement, owner: 'me' } }],
@@ -354,6 +390,9 @@ test('the settings reader is default-deny: unknown keys, types, characters and f
     ['empty', ''],
   ]) assert.equal(read(form), false, name);
   assert.equal(read(Buffer.concat([bytes.subarray(0, 20), Buffer.from([0xe9]), bytes.subarray(20)])), false, 'not UTF-8');
+  // The one word for no cap reads (INT-TK421-1673); every hostile value in its place does not.
+  assert.equal(read(pretty({ ...good, live_lanes: 'uncapped' })), true, 'no cap');
+  hostile.expectDefaultDeny(assert, value => read(pretty({ ...good, live_lanes: value })), hostile.shapes.filter(shape => typeof shape.text === 'string' && shape.text.length < 4000));
 });
 
 test('hostile inputs: as the whole file, as another line-break form, inside the text and as each free value', t => {

@@ -653,7 +653,7 @@ function queueOf(context, deps = {}) {
   const queue = state.explainQueue(parentDoc, children, facts);
   const held = state.heldTasks(parentDoc, children, facts);
   const live = context.settingsHome ? require('../../../repo/scripts/toolkit-controller-settings.cjs').liveLanes({ ...context.settingsHome, repository: context.repository }) : null;
-  const lanes = { held, live: Number.isSafeInteger(live) ? live : null };
+  const lanes = { held, live: Number.isSafeInteger(live) || live === 'uncapped' ? live : null };
   return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue, lanes: { ...lanes, hop: laneHop(lanes, queue.next) },
     ...(read.unread ? { verdicts_unread: read.unread } : {}) };
 }
@@ -661,9 +661,10 @@ function queueOf(context, deps = {}) {
 // The lane-hop flag (INT-TK421-1603, -1604): a lane stays on its task until every row is done, so a new
 // task starts only while fewer tasks are held than there are live lanes. More held tasks than lanes means
 // a lane already left a task with open rows (`over`); as many means the next pick, if it is not a held
-// task, would (`next`). Null when nothing hops or the live lanes are unknown.
+// task, would (`next`). Null when nothing hops, the live lanes are unknown, or there is no lane cap
+// (`uncapped`, INT-TK421-1673).
 function laneHop({ held, live }, next) {
-  if (live === null) return null;
+  if (live === null || live === 'uncapped') return null;
   if (held.length > live) return { kind: 'over', held: held.length, live };
   if (held.length >= live && next !== null && next !== undefined && !held.includes(next)) return { kind: 'next', held: held.length, live, next };
   return null;
@@ -683,7 +684,7 @@ function formatQueue(result) {
 function laneLines(lanes) {
   if (!lanes) return [];
   const named = lanes.held.length ? lanes.held.map(number => `#${number}`).join(', ') : 'none';
-  const lines = [`Held by their lanes (open rows, no prerequisite block): ${named}; live lanes: ${lanes.live === null ? 'unknown on this computer, so lane-hops were not checked' : lanes.live}.`];
+  const lines = [`Held by their lanes (open rows, no prerequisite block): ${named}; live lanes: ${lanes.live === null ? 'unknown on this computer, so lane-hops were not checked' : lanes.live === 'uncapped' ? 'no cap, so nothing is a lane-hop' : lanes.live}.`];
   if (lanes.hop?.kind === 'over') lines.push(`Lane-hop: ${lanes.hop.held} tasks are held for ${lanes.hop.live} lanes, so a new task started while a lane's task still had open rows. Finish a held task before starting another.`);
   if (lanes.hop?.kind === 'next') lines.push(`Lane-hop: every lane holds a task (${lanes.hop.held} of ${lanes.hop.live}), so starting #${lanes.hop.next} now would leave a task with open rows. Go back to a held task, or record its prerequisite block.`);
   return lines;

@@ -636,6 +636,45 @@ function ownerTestSetup(prBody, { merged = true, otherRepo = false } = {}) {
   const { uatVerdict } = require('../scripts/toolkit-auto-merge-eligible.cjs');
   return new IssueClosureGuard({ transport: github, repository: repo, uatState: body => uatVerdict(body).state });
 }
+// INT-TK421-1673: PR 1915 said `Closes #1585`, and GitHub closed #1585 on merge with a DONE WHEN row still
+// unticked. A closing word now waits while the task keeps an unticked row the PR's own Rows line does not
+// settle whole, and asks for Refs; a row the PR settles, a Refs, or a page with every row ticked passes. A
+// task with rows set is read from its drawn ROWS table. Red on cac1ca1: every case below was allowed.
+test('closing words are refused for a task that keeps unticked rows the PR does not settle, and Refs is asked for', () => {
+  const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+  const rows = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
+  const page = '## WHY\n\nText.\n\n## DONE WHEN\n\n- [x] the first row\n- [ ] the second row\n- [ ] the third row\n';
+  const rowsSet = { record: '9001', items: [{ id: 1, slice: 'S1', text: 'the first row' }, { id: 2, slice: 'S2', text: 'the second row' }, { id: 3, slice: 'S3', text: 'the third row' }],
+    facts: { states: { 1: { state: 'done' }, 3: { state: 'moved', to: 9 } } } };
+  const drawn = `## DONE WHEN\n\n${state.renderBlock(rows.rowsTableBody(rowsSet, { repository: repo, task: 2 }), '3.270.2', state.ROWS_BLOCK_NAME)}\n`;
+  const check = (body, text, sources = ['body']) => new IssueClosureGuard({ repository: repo, transport: { request(method, apiPath) {
+    const known = { [`repos/${repo}/issues/2`]: { number: 2, state: 'open', body, sub_issues_summary: { total: 0 } }, [`repos/${repo}/issues/2/sub_issues?per_page=100&page=1`]: [] };
+    if (!(apiPath in known)) assert.fail(apiPath);
+    return { status: 200, json: known[apiPath] };
+  } } }).checkTexts(Array.isArray(text) ? text : [text], undefined, { sources });
+  const refused = check(page, 'UAT: NOT_REQUIRED (docs)\n\nCloses #2');
+  assert.equal(refused.status, 'refused');
+  assert.equal(refused.reason, `body, line 3, closing-keyword, target ${repo}#2: Issue ${repo}#2 keeps unticked DONE WHEN rows 2, 3 that this PR's Rows line does not settle, so merging it would close the task with work left. Use Refs #2 instead of a closing word, or list in a Rows line the rows this PR finishes.`);
+  for (const [why, text, left] of [
+    ['one row settled, one left', 'Closes #2\n\nRows: 2', 'row 3'],
+    ['a part row is not settled', 'Closes #2\n\nRows: 2, 3 (part)', 'row 3'],
+    ['a rows line for another task', 'Closes #2 and #5\n\nRows #5: 2, 3', 'rows 2, 3'],
+    ['an unreadable rows line', 'Closes #2\n\nRows: two and three', 'rows 2, 3'],
+    ['a rows line inside a code block', 'Closes #2\n\n```\nRows: 2, 3\n```', 'rows 2, 3'],
+  ]) assert.match(check(page, text).reason || '', new RegExp(`keeps unticked DONE WHEN ${left} that`), why);
+  for (const [why, body, text] of [
+    ['every unticked row settled', page, 'Closes #2\n\nRows: 2, 3'],
+    ['settled in another text of the same PR', page, ['Refs #2\n\nRows: 2, 3', 'Build it\n\nCloses #2']],
+    ['Refs only', page, 'Refs #2'],
+    ['every row ticked', page.replace(/- \[ \]/g, '- [x]'), 'Closes #2'],
+    ['no DONE WHEN rows', '## WHY\n\nText.\n', 'Closes #2'],
+    ['a row set settled (row 2 by the PR, 1 done, 3 moved)', drawn, 'Closes #2\n\nRows: 2'],
+  ]) assert.equal(check(body, text, Array.isArray(text) ? ['body', 'commit 1'] : ['body']).status, 'allowed', why);
+  assert.match(check(drawn, 'Closes #2').reason, /keeps unticked DONE WHEN row 2 that/, 'a task with rows set is read from its drawn ROWS table');
+  // The refusal is a proven one: no unreadable-state recovery is offered.
+  assert.doesNotMatch(refused.reason, /retry when GitHub is readable/);
+});
+
 test('closing words are refused for a task a merged OWNER_TEST_NEEDED PR references', () => {
   const guard = ownerTestSetup('Refs #1\n\nUAT: OWNER_TEST_NEEDED (open the board and check the new line)');
   const result = guard.checkTexts(['Closes #1']);

@@ -663,6 +663,8 @@ test('the summary after a GitHub Free finish says what is on and what GitHub Fre
   assert.equal(summary.TABLE_HEADER, '| What | Description | Status | Recommended | Other options |');
   // Live lanes, where this run read them: one MANDATORY row the owner may change.
   assert.ok(tableOf(summary.renderSummary({ ...facts, liveLanes: 1 })).includes('| Live lanes | Tasks worked at once | ON - 1 | A. MANDATORY | B. Change |'));
+  // No lane cap (INT-TK421-1673): the row says so. Red on cac1ca1: no row at all for a word.
+  assert.ok(tableOf(summary.renderSummary({ ...facts, liveLanes: 'uncapped' })).includes('| Live lanes | Tasks worked at once | ON - no cap | A. MANDATORY | B. Change |'));
   // Held: the top line says what waits; a store that cannot be used is a step; an unread App is never missing.
   const held = summary.renderSummary({ ...facts, store: { repository: 'example-owner/TRANSPORT-toolkit-uat-v4', state: 'not-private' }, app: { variable: 'unverified', secret: 'found' } }, { held: true });
   assert.equal(held.split('\n')[0], '**Governance: on, not ready: 1 step left.** Programme records, gate records and task auto-merge are held until then.');

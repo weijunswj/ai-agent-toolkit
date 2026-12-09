@@ -26,13 +26,14 @@ const unticked = '## DONE WHEN\n- [ ] the first row\n- [ ] the second row\n';
 
 // A programme with the given tasks under #421. Each task: { issue, title?, body?, state?, createdAt?, doc? }
 // where `doc` changes the task's state document after it is made.
-function fixture(tasks) {
+function fixture(tasks, { minToolkit = null } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   const catalogue = tasks.map((task, i) => ({ issue: task.issue, class: 'COMMITTED', parent: 421, order: i + 1 }));
   const binding = state.validateBinding({
     schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
     store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
+    ...(minToolkit ? { min_toolkit: minToolkit } : {}),
   });
   github.addIssue(421, { body: '## CURRENT\n' });
   for (const task of tasks) github.addIssue(task.issue, { parent: 421, title: task.title, body: task.body || '', state: task.state || 'open', createdAt: task.createdAt || null });
@@ -310,6 +311,70 @@ test('N-13: CLOSED_ROWS_UNTICKED for a task closed as completed with a DONE WHEN
   fx.pass();
   assert.equal(fx.open('CLOSED_ROWS_UNTICKED', 70), null, 'resolved once every row is ticked');
   assert.ok(fx.open('CLOSED_ROWS_UNTICKED', 71), 'the other task stays raised');
+  // A binding below the readers gate (no min_toolkit here) reopens nothing: older copies could not read
+  // the reopen's intent on the parent.
+  assert.equal(fx.github.issues.get(71).state, 'closed', 'below the readers gate the task stays closed');
+});
+
+// INT-TK421-1673: #1585 closed on PR 1915's `Closes` with a DONE WHEN row unticked, and only a finding
+// said so. Once the binding's min_toolkit reaches the readers gate, the sweep reopens a task closed as
+// completed with unticked rows, with one comment naming them (a task with rows set names its rows left);
+// a task closed as not planned, one with every row ticked, and the comment of a reopen already made are
+// left alone; a second close as completed reopens it again with one new comment. At most
+// CHILD_REOPEN_PER_PASS tasks reopen in a pass. Red on cac1ca1: every task stayed closed.
+test('N-14: the sweep reopens a task closed as completed with unticked rows, with one comment naming them', () => {
+  const done = doc => Object.assign(doc, { lifecycle: 'DONE', closed_by_sweep: true });
+  const page = '## DONE WHEN\n- [x] the first row\n- [ ] the second row @someone\n- [ ] the third row\n### ROWS\n- [ ] P1 a polish row\n';
+  const withRows = doc => Object.assign(done(doc), { private: { ...doc.private, rows: { record: '9001', set_at: '2026-12-01T00:00:00.000Z', taken: null,
+    items: [{ id: 1, slice: 'S1', text: 'the first row' }, { id: 2, slice: 'S2', text: 'the second row' }] } } });
+  const fx = fixture([
+    { issue: 80, state: 'closed', body: page, doc: done },
+    { issue: 81, state: 'closed', body: unticked, doc: doc => Object.assign(doc, { lifecycle: 'RETIRED', closed_by_sweep: true }) },
+    { issue: 82, state: 'closed', body: ticked, doc: done },
+    { issue: 83, state: 'closed', body: '', doc: withRows },
+  ], { minToolkit: require('../../skills/github-program-reconciler/scripts/programme-readers.cjs').CHILD_REOPEN_READERS_SINCE });
+  for (const n of [80, 82, 83]) fx.github.issues.get(n).state_reason = 'completed';
+  fx.github.issues.get(81).state_reason = 'not_planned';
+  const closedAt = fx.github.issues.get(80).closed_at;
+  fx.pass();
+  const reopens = n => fx.github.commentsOf(n).filter(comment => comment.body.startsWith('<!-- toolkit-child-reopen:'));
+  assert.equal(fx.github.issues.get(80).state, 'open', 'reopened');
+  assert.equal(fx.github.issues.get(83).state, 'open', 'a task with rows set is reopened too');
+  for (const n of [81, 82]) assert.equal(fx.github.issues.get(n).state, 'closed', `#${n} stays closed`);
+  assert.equal(reopens(80).length, 1);
+  assert.equal(reopens(80)[0].body, [`<!-- toolkit-child-reopen:80:${closedAt} -->`,
+    'Reopened by the programme sweep: this task closed as completed with rows still unticked.', '',
+    '- DONE WHEN row 2: the second row (at)someone', '- DONE WHEN row 3: the third row', '- and 1 more unticked checkbox row under ROWS', '',
+    'Tick each row its merged pull requests delivered, or tick a row that moved with where it went (moved to #n); close the task as not planned only if the rest is dropped. Until every row is done, pull requests for it say `Refs #80`, not `Closes`.'].join('\n'));
+  // A task with rows set lists its rows left as the pass works them out from GitHub (none delivered here).
+  assert.match(reopens(83)[0].body, /\n- Row 1 \(S1\): the first row\n- Row 2 \(S2\): the second row\n\nSettle each row with a Rows line/);
+  // The next pass leaves the open task alone: no second comment.
+  fx.pass();
+  assert.equal(reopens(80).length, 1, 'one comment per close');
+  // Closed as completed again with the rows still open: reopened again, with one new comment.
+  Object.assign(fx.github.issues.get(80), { state: 'closed', state_reason: 'completed', closed_at: fx.github.tick() });
+  fx.github.tick();
+  fx.pass();
+  assert.equal(fx.github.issues.get(80).state, 'open');
+  assert.equal(reopens(80).length, 2);
+  // A pass stopped after its notice and before the reopen: the next one reopens with no second notice.
+  const again = fx.github.tick();
+  Object.assign(fx.github.issues.get(80), { state: 'closed', state_reason: 'completed', closed_at: again });
+  fx.github.addComment(80, { body: `<!-- toolkit-child-reopen:80:${again} -->\nReopened by the programme sweep: (notice posted before a stop)` });
+  fx.pass();
+  assert.equal(fx.github.issues.get(80).state, 'open');
+  assert.equal(reopens(80).length, 3, 'the notice already posted for this close is not posted again');
+});
+
+test('N-14b: at most CHILD_REOPEN_PER_PASS tasks reopen in one pass; the rest reopen in the next', () => {
+  const done = doc => Object.assign(doc, { lifecycle: 'DONE', closed_by_sweep: true });
+  const issues = Array.from({ length: state.CHILD_REOPEN_PER_PASS + 1 }, (_, i) => 90 + i);
+  const fx = fixture(issues.map(issue => ({ issue, state: 'closed', body: unticked, doc: done })), { minToolkit: require('../../skills/github-program-reconciler/scripts/programme-readers.cjs').CHILD_REOPEN_READERS_SINCE });
+  for (const n of issues) fx.github.issues.get(n).state_reason = 'completed';
+  fx.pass();
+  assert.equal(issues.filter(n => fx.github.issues.get(n).state === 'open').length, state.CHILD_REOPEN_PER_PASS);
+  fx.pass();
+  assert.equal(issues.filter(n => fx.github.issues.get(n).state === 'open').length, issues.length);
 });
 
 test('N-7: BODY_OVER_BUDGET only at 5 per cent over the budget', () => {

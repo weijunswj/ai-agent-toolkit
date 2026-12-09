@@ -196,7 +196,7 @@ class KeepThis {
     if (lanes) {
       let live = null;
       try { live = this.#settings.liveLanes({ repositoryId: state.repository_id, repository }); } catch { live = null; }
-      const parts = [`${lanes.in_use} in use${positive(live) ? ` of ${live} live` : ''}`];
+      const parts = [`${lanes.in_use} in use${live === 'uncapped' ? ', no lane cap' : positive(live) ? ` of ${live} live` : ''}`];
       if (Array.isArray(lanes.held) && lanes.held.length) parts.push(`held tasks ${listed(lanes.held.map(issue => `#${issue}`))}`);
       if (lanes.picks.length) parts.push(`next picks ${listed(lanes.picks.map(pick => `#${pick.issue}${positive(pick.pr) ? ` (PR #${pick.pr})` : ''}`))}`);
       items.push({ rank: 4, order: 20, text: `- Lanes: ${parts.join('; ')}.` });

@@ -114,7 +114,7 @@ const CHECK_STATES = ['GREEN', 'PENDING', 'RED', 'UNKNOWN'];
 const UAT_STATES = ['NOT_REQUIRED', 'PENDING', 'PASSED', 'UAT_RETAINED', 'UAT_PARTIAL_REQUIRED', 'UAT_FULL_REQUIRED'];
 const REVIEW_STATES = ['NOT_STARTED', 'IN_REVIEW', 'PASSED', 'NOT_PASSED'];
 const REVIEW_VERDICTS = ['PASSED', 'NOT_PASSED'];
-const EFFECT_KINDS = ['attach', 'reparent', 'detach', 'reorder', 'replace_block', 'post_index_comment', 'post_archive_comment', 'edit_archive_comment', 'replace_pr_nav', 'set_parent_state', 'post_parent_repair', 'post_closing_backstop', 'freeze_page'];
+const EFFECT_KINDS = ['attach', 'reparent', 'detach', 'reorder', 'replace_block', 'post_index_comment', 'post_archive_comment', 'edit_archive_comment', 'replace_pr_nav', 'set_parent_state', 'post_parent_repair', 'post_closing_backstop', 'freeze_page', 'reopen_child'];
 const EFFECT_STATES = ['IN_FLIGHT', 'DONE', 'UNKNOWN'];
 // Fields that never count towards a document's content digest or revision: the revision itself,
 // observation timestamps, pending effects (an intent write must not make the rendered state stale),
@@ -7190,6 +7190,32 @@ function recordDetached(doc, targets, at) {
 const DETACH_PER_PASS = 25;
 // Frozen at close: at most this many pages a pass (the #1540 plan 5.6).
 const FREEZE_PER_PASS = 10;
+// Reopened at most this many tasks a pass (INT-TK421-1673): a first run over old closes spreads its writes.
+const CHILD_REOPEN_PER_PASS = 10;
+// The longest row text a reopen notice quotes, and the most rows it lists.
+const REOPEN_TEXT_MAX = 120;
+const REOPEN_ROWS_LISTED = 20;
+
+// The one comment a reopen posts on a task closed as completed with rows left (INT-TK421-1673), with the
+// marker that keeps it to one comment per close. `rows` lists the rows left: for a task with rows set its
+// rows not done, dropped or moved ({ id, slice, text }); else the page's unticked DONE WHEN checkbox rows
+// ({ id, text }) and `more`, the unticked checkbox rows under a ROWS heading. Row text is the page's own,
+// on one line, cut to REOPEN_TEXT_MAX, with no mention or markup that would ping someone or hide text.
+function childReopenNotice({ issue, closedAt, rows, more = 0, rowsSet = false }) {
+  const plain = value => {
+    const text = String(value ?? '').replace(/\s+/g, ' ').trim().replace(/@/g, '(at)').replace(/</g, '&lt;');
+    return text.length > REOPEN_TEXT_MAX ? `${text.slice(0, REOPEN_TEXT_MAX - 3)}...` : text;
+  };
+  const listed = rows.slice(0, REOPEN_ROWS_LISTED).map(row => (rowsSet ? `- Row ${row.id} (${plain(row.slice)}): ${plain(row.text)}` : `- DONE WHEN row ${row.id}: ${plain(row.text)}`));
+  const rest = rows.length - listed.length;
+  if (rest > 0) listed.push(`- and ${rest} more row${rest === 1 ? '' : 's'} left`);
+  if (more > 0) listed.push(`- and ${more} more unticked checkbox row${more === 1 ? '' : 's'} under ROWS`);
+  const settle = rowsSet
+    ? 'Settle each row with a Rows line in the pull request that builds it, or a record comment marking it dropped or moved; close the task as not planned only if the rest is dropped.'
+    : 'Tick each row its merged pull requests delivered, or tick a row that moved with where it went (moved to #n); close the task as not planned only if the rest is dropped.';
+  return [`<!-- toolkit-child-reopen:${issue}:${closedAt} -->`, 'Reopened by the programme sweep: this task closed as completed with rows still unticked.', '',
+    ...listed, '', `${settle} Until every row is done, pull requests for it say \`Refs #${issue}\`, not \`Closes\`.`].join('\n');
+}
 
 class GitHubMutator {
   setIssueState(number, state, { binding, expected, fence }) {
@@ -7244,6 +7270,15 @@ class GitHubMutator {
   writeBody(number, body) {
     this.mutations += 1;
     return this.transport.request('PATCH', `repos/${this.repository}/issues/${number}`, { body });
+  }
+
+  // Reopen a catalogued task closed as completed with rows left (INT-TK421-1673). Only an enabled v2
+  // binding whose min_toolkit reads the intent permits it; the task's page and comments are never edited.
+  reopenChild(number, { binding }) {
+    if (!tidyUpPermitted(binding) || binding.repository.toLowerCase() !== this.repository.toLowerCase() || number === binding.parent_issue
+      || !require('./programme-readers.cjs').readersReady(binding, require('./programme-readers.cjs').CHILD_REOPEN_READERS_SINCE)) throw new ProgrammeError('LIFECYCLE_REFUSED', 'No bound permission to reopen a task.');
+    this.mutations += 1;
+    return this.transport.request('PATCH', `repos/${this.repository}/issues/${number}`, { state: 'open' });
   }
 }
 
@@ -7877,6 +7912,7 @@ function checkLifecycleObservation(observed, fresh) {
 
 const EFFECT_TEXT = {
   freeze_page: effect => `Freeze the closed task page #${effect.target.issue}: write it whole with its RECORD part and the mark, its present page saved first`,
+  reopen_child: effect => `Reopen #${effect.target.issue}, closed as completed with rows still unticked, and name them in one comment`,
   set_parent_state: effect => `${effect.target.state === 'open' ? 'Reopen' : 'Complete'} the programme parent #${effect.target.issue} from every native descendant's state`,
   post_parent_repair: effect => `Report the repaired parent closure on #${effect.target.issue}`,
   create_state: effect => `Create the state document for #${effect.target.issue}`,
@@ -7922,7 +7958,7 @@ function describeEffect(effect) {
 // What a hold on an issue stops for the rest of a pass: its body, its links, or everything.
 function holdScope(kind) {
   if (kind === 'post_closing_backstop') return 'closing';
-  if (kind === 'set_parent_state' || kind === 'post_parent_repair') return 'lifecycle';
+  if (kind === 'set_parent_state' || kind === 'post_parent_repair' || kind === 'reopen_child') return 'lifecycle';
   if (['replace_block', 'post_index_comment', 'post_archive_comment', 'edit_archive_comment', 'freeze_page'].includes(kind)) return 'body';
   if (kind === 'replace_pr_nav') return 'pr';
   if (kind === 'attach' || kind === 'reparent' || kind === 'detach' || kind === 'reorder') return 'links';
@@ -9255,14 +9291,26 @@ class Reconciler {
   //                    (rowTicks). GitHub closes a task on any `Closes` merge (the Merge button, task
   //                    auto-merge, a train, a cloud thread) and anyone can close one by hand, so no
   //                    close path can refuse every such close; the sweep reads every task page however
-  //                    it closed. A row moved to another task is ticked with where it went;
+  //                    it closed. A row moved to another task is ticked with where it went. With
+  //                    governance on and min_toolkit at CHILD_REOPEN_READERS_SINCE or later, the pass
+  //                    also plans `reopen_child` (INT-TK421-1673): the task reopens with one comment
+  //                    naming its rows left (childReopenNotice), at most CHILD_REOPEN_PER_PASS a pass;
   //   DONE_WHEN_ROWS_MISSING an open task with no checkbox row under DONE WHEN (rowTicks), so the graph
   //                    shows no Progress count: no DONE WHEN, plain or numbered rows, or none at all.
   // A task the pass did not read is left as it stands (the attention fold holds its findings).
-  diffStaleNet(parent, docs, observed, only, findings) {
+  diffStaleNet(parent, docs, observed, only, findings, effects = []) {
     const rows = childRows();
     const now = Date.parse(this.now());
     const inScope = number => !(only && number !== only) && !(this.scope && !this.scope.has(number));
+    const readers = require('./programme-readers.cjs');
+    const reopenReady = tidyUpPermitted(this.binding) && readers.readersReady(this.binding, readers.CHILD_REOPEN_READERS_SINCE);
+    let reopens = 0;
+    const reopen = (issue, notice) => {
+      if (!reopenReady || reopens >= CHILD_REOPEN_PER_PASS || typeof issue.closed_at !== 'string' || !issue.closed_at) return;
+      reopens += 1;
+      const marker = `<!-- toolkit-child-reopen:${issue.number}:${issue.closed_at} -->`;
+      effects.push({ kind: 'reopen_child', target: { issue: issue.number, closed_at: issue.closed_at, marker, body: childReopenNotice({ issue: issue.number, closedAt: issue.closed_at, ...notice }) } });
+    };
     const read = parent.outcomes.map(outcome => ({ outcome, issue: observed.issues.get(outcome.issue), doc: docs.get(outcome.issue) }))
       .filter(row => row.issue && !row.issue.is_pull_request);
     for (const { outcome, issue, doc } of read) {
@@ -9270,11 +9318,18 @@ class Reconciler {
       // A task with rows set is read by its rows' saved states.
       if (doc?.private?.rows) {
         const left = rowsReader().rowsLeft(doc.private.rows);
-        if (left.length) findings.push({ code: 'CLOSED_ROWS_UNTICKED', issue: outcome.issue, detail: `closed as completed with row${left.length === 1 ? '' : 's'} ${left.map(item => item.id).join(', ')} not done, dropped or moved` });
+        if (left.length) {
+          findings.push({ code: 'CLOSED_ROWS_UNTICKED', issue: outcome.issue, detail: `closed as completed with row${left.length === 1 ? '' : 's'} ${left.map(item => item.id).join(', ')} not done, dropped or moved` });
+          reopen({ ...issue, number: outcome.issue }, { rows: left, rowsSet: true });
+        }
         continue;
       }
       const ticks = rows.rowTicks(issue.body);
-      if (ticks.unticked) findings.push({ code: 'CLOSED_ROWS_UNTICKED', issue: outcome.issue, detail: `closed as completed with ${ticks.unticked} of ${ticks.ticked + ticks.unticked} DONE WHEN or ROWS checkbox row(s) unticked` });
+      if (ticks.unticked) {
+        findings.push({ code: 'CLOSED_ROWS_UNTICKED', issue: outcome.issue, detail: `closed as completed with ${ticks.unticked} of ${ticks.ticked + ticks.unticked} DONE WHEN or ROWS checkbox row(s) unticked` });
+        const doneWhen = rows.doneWhenChecks(issue.body).map((check, index) => ({ ...check, id: index + 1 })).filter(check => !check.ticked);
+        reopen({ ...issue, number: outcome.issue }, { rows: doneWhen, more: ticks.unticked - doneWhen.length });
+      }
     }
     const open = read.filter(row => row.issue.state === 'open');
     const waits = new Map(ownerWaits(parent, docs).map(wait => [wait.issue, wait]));
@@ -10258,6 +10313,9 @@ class Reconciler {
           try { const issue = this.reader.issue(target.issue); done = issue ? issue.state === target.state : null; } catch { done = null; }
         } else if (effect.kind === 'post_parent_repair') {
           try { done = this.reader.comments(target.issue).some(comment => comment.body.includes(target.marker)); } catch { done = null; }
+        } else if (effect.kind === 'reopen_child') {
+          // Open again is done, however it opened; still closed is re-planned from the page.
+          try { const issue = this.reader.issue(target.issue); done = issue ? issue.state === 'open' : null; } catch { done = null; }
         } else if (effect.kind === 'attach' || effect.kind === 'reparent') {
           const issue = observed.issues.has(target.issue) ? observed.issues.get(target.issue) : this.reader.issue(target.issue);
           done = issue ? issue.parent === target.parent : null;
@@ -10612,7 +10670,7 @@ class Reconciler {
     if (!only) this.diffBlockers(parent, desiredDocs, observed, findings);
     this.diffAged(parent, desiredDocs, observed, only, findings);
     this.diffBoard(parent, desiredDocs, observed, only, findings);
-    this.diffStaleNet(parent, desiredDocs, observed, only, findings);
+    this.diffStaleNet(parent, desiredDocs, observed, only, findings, effects);
     this.diffOpenPrs(parent, desiredDocs, observed, findings);
     this.diffMergeWait(parent, desiredDocs, observed, findings);
     if (!only && !parentOverride) this.diffVisibility(parent, effects, findings);
@@ -11820,6 +11878,33 @@ class Reconciler {
     }
 
     flush();
+    // A task closed as completed with rows left reopens (INT-TK421-1673): its notice first, once per close
+    // (the marker names the close), then the reopen, each read back. A task that changed since planning
+    // is left to the next pass.
+    for (const effect of plan.effects.filter(entry => entry.kind === 'reopen_child')) {
+      if (this.pass.stop()) break;
+      requireRefresh();
+      const number = effect.target.issue;
+      if (isHeld(`#${number}`, 'lifecycle')) { record(effect, 'SKIPPED', 'held earlier in this pass'); continue; }
+      withIntent(effect, () => {
+        const before = this.reader.issue(number);
+        if (!before) return { outcome: 'NOT_DONE', detail: `#${number} could not be read` };
+        if (before.state !== 'closed' || before.closed_at !== effect.target.closed_at || String(before.state_reason || '').toLowerCase() !== 'completed') return { outcome: 'SKIPPED', detail: 'the task changed since planning; the next pass reads it again' };
+        if (!this.reader.comments(number).some(comment => comment.body.includes(effect.target.marker))) {
+          if (postsLeft(number) <= 0) return { outcome: 'NOT_DONE', detail: 'the comment budget for this task is spent; the reopen waits for the next pass' };
+          guard();
+          posted(number);
+          this.mutator.postComment(number, effect.target.body);
+          if (!this.reader.comments(number).some(comment => comment.body.includes(effect.target.marker))) return { outcome: 'UNKNOWN', detail: 'the reopen notice did not read back' };
+        }
+        guard();
+        const response = this.mutator.reopenChild(number, { binding: this.binding });
+        const after = this.reader.issue(number);
+        if (after?.state === 'open') return { outcome: 'DONE' };
+        return { outcome: okStatus(response.status) ? 'UNKNOWN' : 'NOT_DONE', detail: 'the task did not read back open' };
+      });
+    }
+    flush();
     phase('closing', plan.effects.filter(entry=>entry.kind==='post_closing_backstop').length);
     for (const effect of plan.effects.filter(entry=>entry.kind==='post_closing_backstop')) {
       if (this.pass.stop(QUEUE_RESERVE_MS)) break;
@@ -12166,7 +12251,7 @@ module.exports = Object.freeze({
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
-  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, BuildCapReader, reviewDueOf, fixDueOf, prBuilders,
+  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, BuildCapReader, reviewDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
   DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText,
 });
