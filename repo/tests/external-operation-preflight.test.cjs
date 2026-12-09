@@ -1344,6 +1344,8 @@ test('traffic move: production bind or rename of an app or domain without last_l
         const result = run(trafficPlan(action, kind));
         assert.equal(result.verdict, 'HOLD', JSON.stringify(result));
         assert.deepEqual(codes(result), [RELEASE_CODES.missing]);
+        assert.ok(result.reasons.some((reason) => /move live traffic/.test(reason.detail) && /last_live: true/.test(reason.detail)),
+          'the hold should say how a traffic move passes');
       });
     }
     await t.test(`${action} with a no-revision waiver holds: the waiver must name the revision`, () => {

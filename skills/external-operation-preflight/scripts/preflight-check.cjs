@@ -661,9 +661,13 @@ function checkReleaseUat(plan, reasons, notices, result, now) {
   }
   const uat = op.release_uat;
   if (uat === undefined) {
-    hold(reasons, REASONS.RELEASE_UAT_MISSING, coupled
-      ? 'this action deploys a new revision to production; pause the trigger and promote the tested artefact as its own plan, or add release_uat from a passed test-app UAT at this revision'
-      : 'a new revision on production needs release_uat: a passed agent and owner UAT on a test app at this exact revision');
+    let detail = 'a new revision on production needs release_uat: a passed agent and owner UAT on a test app at this exact revision';
+    if (coupled) {
+      detail = 'this action deploys a new revision to production; pause the trigger and promote the tested artefact as its own plan, or add release_uat from a passed test-app UAT at this revision';
+    } else if (trafficMove && !revisionVerb && !rollback && revision === undefined) {
+      detail = 'a bind or rename on production can move live traffic onto an app at another revision; give operation.revision with last_live: true when the receiving app runs the last live revision, or release_uat at the revision going live';
+    }
+    hold(reasons, REASONS.RELEASE_UAT_MISSING, detail);
     return;
   }
   if (!isObject(revision)) {
