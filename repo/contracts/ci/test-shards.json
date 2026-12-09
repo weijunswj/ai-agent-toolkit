@@ -35,10 +35,7 @@
             "repo/tests/lane-map.test.cjs",
             "repo/tests/n8n-environment-setup-fidelity.test.cjs",
             "repo/tests/n8n-launcher-runtime.test.cjs",
-            "repo/tests/n8n-portable-import.test.cjs",
             "repo/tests/n8n-safety-router.test.cjs",
-            "repo/tests/n8n-workflow-toolkit-surface-declarations.test.cjs",
-            "repo/tests/n8n-workflow-transport.test.cjs",
             "repo/tests/observability-guidance.test.cjs",
             "repo/tests/plugin-eval-hygiene.test.cjs",
             "repo/tests/product-portfolio.test.cjs",
@@ -216,10 +213,7 @@
             "repo/tests/hook-scope.test.cjs",
             "repo/tests/host-config-writes.test.cjs",
             "repo/tests/hostinger-coolify-production-guide.test.cjs",
-            "repo/tests/n8n-portable-import.test.cjs",
             "repo/tests/n8n-safety-router.test.cjs",
-            "repo/tests/n8n-workflow-toolkit-surface-declarations.test.cjs",
-            "repo/tests/n8n-workflow-transport.test.cjs",
             "repo/tests/owner-terminal.test.cjs",
             "repo/tests/personal-data-guard-hooks.test.cjs",
             "repo/tests/programme-archive-marks.test.cjs",
@@ -515,12 +509,7 @@
       "linux": 120,
       "windows": 120
     },
-    "raised": {
-      "linux:repo/tests/n8n-workflow-transport.test.cjs": {
-        "seconds": 180,
-        "reason": "split pending: 62 to 117 s on Linux in CI; CI runs vary up to about 1.5x, so 120 s fails runs at random until the file is split by area"
-      }
-    }
+    "raised": {}
   },
   "durations_seconds": {
     "linux": {
@@ -570,10 +559,7 @@
       "repo/tests/local-security-scan.test.cjs": 8.6,
       "repo/tests/n8n-environment-setup-fidelity.test.cjs": 0,
       "repo/tests/n8n-launcher-runtime.test.cjs": 3.7,
-      "repo/tests/n8n-portable-import.test.cjs": 7.5,
       "repo/tests/n8n-safety-router.test.cjs": 0.7,
-      "repo/tests/n8n-workflow-toolkit-surface-declarations.test.cjs": 1.1,
-      "repo/tests/n8n-workflow-transport.test.cjs": 57.2,
       "repo/tests/observability-guidance.test.cjs": 0,
       "repo/tests/oop-design-playbook.test.cjs": 0,
       "repo/tests/owner-terminal.test.cjs": 4.4,
@@ -986,10 +972,7 @@
       "repo/tests/local-security-scan.test.cjs": 48.4,
       "repo/tests/n8n-environment-setup-fidelity.test.cjs": 0,
       "repo/tests/n8n-launcher-runtime.test.cjs": 15.3,
-      "repo/tests/n8n-portable-import.test.cjs": 14.8,
       "repo/tests/n8n-safety-router.test.cjs": 1.8,
-      "repo/tests/n8n-workflow-toolkit-surface-declarations.test.cjs": 2.3,
-      "repo/tests/n8n-workflow-transport.test.cjs": 46.8,
       "repo/tests/observability-guidance.test.cjs": 0,
       "repo/tests/oop-design-playbook.test.cjs": 0,
       "repo/tests/owner-terminal.test.cjs": 4.7,

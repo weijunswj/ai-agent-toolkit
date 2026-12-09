@@ -120,6 +120,17 @@ test('AT11: unreadable shapes with issue close refuse; harmless unreadable shape
   for (const { id, text } of hostile.variants('gh issue close 9001\n')) assert.ok(ShellCall.from({ tool_name: 'Bash', tool_input: { command: { text } } }).refusal(), id);
 });
 
+test('unreadable shapes with a git word spelled with quotes, escapes or PowerShell quote marks refuse', () => {
+  // Named failure (#1005, PR 1865 G2 L5): the screen read only raw text, so `g"it" push` passed it.
+  const q = hostile.POWERSHELL_QUOTES;
+  for (const word of ['g"it"', "g'it'", 'gi\\t', "$'git'", 'Git', `g${q['left-double']}it${q['right-double']}`]) {
+    for (const command of [`${word} push origin feature`, `${word} commit -m x`]) {
+      assert.ok(ShellCall.from({ tool_name: 'Bash', tool_input: { command: { a: command } } }).refusal(), command);
+    }
+  }
+  assert.equal(ShellCall.from({ tool_name: 'Bash', tool_input: { command: { a: 'g"it" status' } } }).refusal(), '');
+});
+
 test('AT20: the launcher and reader screens use the same wide gh patterns', () => {
   // Named failure: the broken launcher and unreadable reader missed global repo flags and pr new.
   const launcher = require('node:fs').readFileSync(path.join(__dirname, '../scripts/toolkit-codex-helper-hook.ps1'), 'utf8');

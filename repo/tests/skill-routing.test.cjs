@@ -95,54 +95,6 @@ function duplicates(values) {
   return [...repeated].sort();
 }
 
-function fixtureBoundaryViolations(boundary, product) {
-  const clauses = boundary.toLowerCase().split(/[.;]/).map((clause) => clause.trim()).filter(Boolean);
-  const fixtureClauses = clauses.filter((clause, index) => {
-    if (/\bfixtures?\b/.test(clause)) return true;
-    return index > 0 && /^(?:they|these|those)\b/.test(clause) && /\bfixtures?\b/.test(clauses[index - 1]);
-  });
-  const fixtureStatements = fixtureClauses
-    .flatMap((clause) => clause.split(/\b(?:and|but)\b/))
-    .map((statement) => statement.trim())
-    .filter(Boolean);
-  const violations = [];
-  const isNegated = (clause) => /\b(?:cannot|must not|do not|not|never)\b/.test(clause);
-  const fixtureEvidenceOnly = fixtureClauses.some((clause) =>
-    /\btest-only\b/.test(clause) && /\bevidence\b/.test(clause)
-  );
-  const rejectsTemplateRequests = fixtureClauses.some((clause) =>
-    isNegated(clause) &&
-    /\b(?:satisfy|serve|provide|route)\b/.test(clause) &&
-    /\breusable\b/.test(clause) &&
-    /\bpublic\b/.test(clause) &&
-    /\bworkflow[- ]template requests?\b/.test(clause)
-  );
-  const rejectsTemplateProductStatus = fixtureClauses.some((clause) =>
-    isNegated(clause) &&
-    /\bselectable\b/.test(clause) &&
-    /\binstallable\b/.test(clause) &&
-    /\btemplates?\b/.test(clause)
-  );
-  const positiveTemplateRoute = fixtureStatements.some((statement) =>
-    !isNegated(statement) &&
-    /\b(?:use|satisfy|serve|provide|route|select|install)\b/.test(statement) &&
-    /\b(?:reusable|public)\b/.test(statement) &&
-    /\b(?:json|workflow[- ]templates?|templates?)\b/.test(statement)
-  );
-  const positiveTemplateProductStatus = fixtureStatements.some((statement) =>
-    !isNegated(statement) &&
-    /\b(?:selectable|installable)\b/.test(statement) &&
-    /\btemplates?\b/.test(statement)
-  );
-
-  if (!fixtureEvidenceOnly) violations.push(`${product}: fixtures must be explicit test-only evidence`);
-  if (!rejectsTemplateRequests) violations.push(`${product}: fixtures must not satisfy reusable/public workflow-template requests`);
-  if (!rejectsTemplateProductStatus) violations.push(`${product}: fixtures must not be selectable/installable templates`);
-  if (positiveTemplateRoute) violations.push(`${product}: fixtures must not positively route reusable/public workflow-template or JSON requests`);
-  if (positiveTemplateProductStatus) violations.push(`${product}: fixtures must not have selectable/installable template status`);
-  return violations;
-}
-
 function isInsideRoot(rootRealPath, realPath) {
   const relative = path.relative(rootRealPath, realPath);
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
@@ -358,6 +310,7 @@ test('canonical behavioural routing corpus admits implicit discovery without pre
     'n8n-local-setup',
     'n8n-workflow-helper-scripts',
     'n8n-workflow-templates',
+    'n8n-workflow-transport',
     'project-completion-audit',
     'secure-cicd-installer',
     'ui-ux-secure-frontend-design',
@@ -368,40 +321,20 @@ test('canonical behavioural routing corpus admits implicit discovery without pre
   }
 });
 
-test('n8n creation evidence keeps test fixtures out of workflow-template routing', () => {
+test('n8n creation evidence names no retired transport product or removed workflow fixtures', () => {
   const creationBaseline = JSON.parse(readText(path.join(
     repoRoot,
     'repo',
     'docs',
     'skill-creation-center-baseline.json'
   )));
-  const products = ['n8n-safety-router', 'n8n-workflow-transport'];
-  const violations = [];
-  const boundaries = {};
+  const reviews = creationBaseline.skill_creation_review;
 
-  for (const product of products) {
-    const boundary = creationBaseline.skill_creation_review[product].overlap_boundary;
-    boundaries[product] = boundary;
-    violations.push(...fixtureBoundaryViolations(boundary, product));
-  }
-
-  assert.deepEqual(violations, [], 'fixture routing evidence must preserve the accepted n8n product boundary');
-
-  const adversarialReplays = [
-    {
-      product: 'n8n-safety-router',
-      claim: 'Use test-only n8n workflow fixtures for reusable JSON.'
-    },
-    {
-      product: 'n8n-workflow-transport',
-      claim: 'Use test-only n8n workflow fixtures for public reusable JSON.'
-    }
-  ];
-  const escapedReplays = adversarialReplays
-    .filter(({ product, claim }) => fixtureBoundaryViolations(`${boundaries[product]} ${claim}`, product).length === 0)
-    .map(({ product }) => product);
-
-  assert.deepEqual(escapedReplays, [], 'fixture validator must reject prior positive reusable-JSON routes');
+  assert.equal(Object.hasOwn(reviews, 'n8n-workflow-transport'), false, 'retired n8n-workflow-transport keeps a creation record');
+  const stale = Object.entries(reviews)
+    .filter(([, review]) => /n8n-workflow-transport|fixtures\/n8n-workflows|workflow fixtures?/i.test(JSON.stringify(review)))
+    .map(([product]) => product);
+  assert.deepEqual(stale, [], 'creation records still route to the retired transport product or removed workflow fixtures');
 });
 
 test('skill safety matrix covers current skill folders and safety boundaries', () => {

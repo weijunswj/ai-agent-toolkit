@@ -969,6 +969,35 @@ test('P-22: P2 drifts on a required check pinned to another app; Toolkit\'s rule
   assert.equal(protectionOffer(other).fixes, false);
 });
 
+// PR 1855 G2 L2: a pin to another app in the repository's own ruleset is not a change refresh
+// governance can make, so the session-start line must never promise that the owner's yes fixes it.
+// Read through the real protection check, the summary's settings rows and the saved session line.
+test('P-22b: a pin to another app that Toolkit cannot change gives a settings line that asks the owner nothing', (t) => {
+  const summary = require(path.join(scripts, 'toolkit-governance-summary.cjs'));
+  const parts = require(path.join(scripts, 'toolkit-governance-parts.cjs'));
+  const root = repo(t);
+  const registryOptions = { testOnly: true, stateDirectory: path.join(root, '.state') };
+  const state = { state: 'ENABLED', rule: 'M1', materials_complete: true, programme_records_bind: true, root, repository_id: 'repo-id-1', repository: 'example-owner/example-repo' };
+  const security = { status: 'conformant', fixes: {}, checks: {} };
+  const lineFor = (protectionResult, rulesetResult, drift) => {
+    const fix = Boolean(summary.settingsRows({ rulesetResult, keepState: null, protectionResult, securityResult: security }).fix);
+    parts.record(registryOptions, state.repository_id, { settings: drift.map(id => ({ id, severity: 'drift', message: 'from the governance check' })), settingsFix: fix });
+    return { fix, lines: parts.sessionLines(state, registryOptions, { now: () => new Date().toISOString(), store: null, startCheck: () => {} }) };
+  };
+  const otherApp = check(root, github({ checks: [{ context: 'validate', integration_id: 99 }] }));
+  assert.equal(otherApp.checks.P2.status, 'drift');
+  const alone = lineFor(otherApp, { status: 'present' }, ['PROTECTION_CHECK_UNPINNED']);
+  assert.equal(alone.fix, false, 'refresh governance offers no change for a pin it cannot make');
+  assert.equal(alone.lines.length, 1);
+  assert.match(alone.lines[0], /: a required check is not pinned to GitHub Actions\. .*refresh governance shows who it waits on, and ask them nothing about it/);
+  assert.doesNotMatch(alone.lines[0], /yes/i, 'no yes is promised');
+  // Beside a drift Toolkit can fix (no ruleset blocks force pushes), the one question's yes covers
+  // only what Toolkit can fix.
+  const mixed = lineFor(otherApp, { status: 'missing' }, ['RULESET_NO_FORCE_PUSH_MISSING', 'PROTECTION_CHECK_UNPINNED']);
+  assert.equal(mixed.fix, true);
+  assert.match(mixed.lines[0], /with one question for what Toolkit can fix: their yes to that question fixes it/);
+});
+
 // #466 S3: P7, one run family per head. A required check's workflow may run only on pull requests, a
 // push to exactly the default branch (or `main`, the form Toolkit's templates ship) and the merge queue;
 // any other trigger can give the same commit a second run of the check, so one run can hide the other.
@@ -1041,6 +1070,11 @@ test('P-23: P7 allows only pull request, default-branch push and merge queue tri
   const task = weakness.taskFor(migration.workflowFindings(pushAll).find(item => item.kind === 'second-run'));
   assert.match(task.title, /^CI: Required check "validate" can run twice on the same commit \(\.github\/workflows\/ci\.yml\)$/);
   assert.match(task.body, /\*\*The fix:\*\* .*refresh governance/);
+  // PR 1855 G2 L3: the task names the both-events case and says to keep one of the two events.
+  const bothEvents = check(repo(t, { 'ci.yml': withOn('on: [pull_request, pull_request_target]\n') }), github({ checks: [] }));
+  const bothTask = weakness.taskFor(migration.workflowFindings(bothEvents).find(item => item.kind === 'second-run'));
+  assert.match(bothTask.body, /\*\*Why it matters:\*\* .*both `pull_request` and `pull_request_target`/);
+  assert.match(bothTask.body, /\*\*The fix:\*\* .*keep `pull_request` or `pull_request_target`, not both/);
   // PR 1822 G2 round 2 S1: an older plain-text workflow edited by hand (a tag pin) keeps the push to
   // every branch, and the refresh leaves it as it is; P7 names it.
   const olderEdited = ['name: Plain text', 'on:', '  pull_request:', '  push:', "    branches: ['**']", 'permissions:', '  contents: read', 'jobs:', '  plain-text:', '    runs-on: ubuntu-latest', '    steps:', '      - uses: actions/checkout@v4', '      - run: node .github/scripts/plain-text-check.cjs', ''].join('\n');

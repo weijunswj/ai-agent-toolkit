@@ -36,6 +36,14 @@ const UNREADABLE = 'Toolkit could not read this shell command, so it was refused
 // The same broad screen the launcher uses when a check cannot run (toolkit-codex-helper-hook.ps1):
 // git ... commit or push, gh ... pr ... create, new, edit or merge, gh ... issue ... close, and gh ... merge, sync, alias or api.
 const GUARDED = [/\bgit\b[\s\S]*\b(?:commit|push)\b/i, /\bgh\b[\s\S]*\bpr\b[\s\S]*\b(?:create|new|edit|merge)\b/i, /\bgh\b[\s\S]*\bissue\b[\s\S]*\bclose\b/i, /\bgh\b[\s\S]*\b(?:merge|sync|alias|api)\b/i];
+// What a shell may remove from inside a word: ASCII quotes, PowerShell's other quote marks, the
+// backslash and backtick escapes, and the $ of bash's $'...' quoting. `g"it"`, `gi\t` and `$'git'` run
+// git, so a raw-text screen for a word also reads the text without these (mentions) and the git
+// command reader matches a program word without them.
+const SPELLING_MARKS = /["'`\\$\u2018-\u201e]/g;
+const withoutSpellingMarks = (text) => String(text).replace(SPELLING_MARKS, '');
+// Whether raw text may hold a word a screen looks for, as written or as the shell would join it.
+const mentions = (pattern, text) => pattern.test(text) || pattern.test(withoutSpellingMarks(text));
 
 // A shell program at the start of an argument list, and the option that hands it a script.
 const POSIX_SHELL = /^(?:bash|sh|zsh|dash|ksh)$/;
@@ -342,7 +350,7 @@ class ShellCall {
   // push, close an issue or touch a pull request, or ''.
   refusal() {
     if (!this.#unreadable) return '';
-    return GUARDED.some(pattern => pattern.test(this.#raw)) ? UNREADABLE : '';
+    return GUARDED.some(pattern => mentions(pattern, this.#raw)) ? UNREADABLE : '';
   }
 }
 
@@ -1032,4 +1040,4 @@ function githubSlug(url) {
   return match ? match[1].toLowerCase() : null;
 }
 
-module.exports = Object.freeze({ GUARDED_SCREEN: GUARDED, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, shellCommands, shellOf, shellPath, shellReadings });
+module.exports = Object.freeze({ GUARDED_SCREEN: GUARDED, mentions, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, shellCommands, shellOf, shellPath, shellReadings });

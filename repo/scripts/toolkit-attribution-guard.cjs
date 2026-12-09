@@ -39,7 +39,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { STORE_PUSH_MESSAGE, SHELLS, ShellCall, absoluteShellPath, githubSlug, assignVariable, assignmentOf, folderWord, plainGitLine, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { STORE_PUSH_MESSAGE, SHELLS, ShellCall, absoluteShellPath, githubSlug, assignVariable, assignmentOf, folderWord, mentions, plainGitLine, shellCommands, shellOf, shellPath, shellReadings, withoutSpellingMarks } = require('./toolkit-shell-call.cjs');
 
 const MESSAGE = 'Remove the AI attribution trailers, session links and generated footers, then retry.';
 const ATTRIBUTION_PATTERNS = Object.freeze([
@@ -272,10 +272,16 @@ const FORCE_MESSAGE = 'This command force-pushes (--force, -f, --force-with-leas
 const PUSH_VALUE_LETTERS = 'o';
 const PUSH_VALUE_OPTIONS = new Set(['--repo', '--receive-pack', '--exec', '--push-option']);
 
+// The program word git: a path to git, or git spelled with marks a shell removes that the shell reader
+// keeps (g\it, $'git', PowerShell's other quote marks in a bash reading; it has already removed ASCII
+// quotes, as in g"it"). gitCommand reads the subcommand without them too (pu\sh), since no git
+// subcommand holds one. Other words keep them: an accepted gap (hook design playbook).
+const gitWord = (word) => /(?:^|[\\/])git(?:\.exe)?$/i.test(word) || /^git(?:\.exe)?$/i.test(withoutSpellingMarks(word));
+
 // git's global options and its subcommand, with the folder the command runs in. `absolute` says
 // whether a -C or --work-tree folder that stands on its own set that folder.
 function gitCommand({ words }, root) {
-  const start = words.findIndex((word) => /(?:^|[\\/])git(?:\.exe)?$/i.test(word));
+  const start = words.findIndex(gitWord);
   if (start === -1) return null;
   let base = root;
   let absolute = false;
@@ -300,7 +306,7 @@ function gitCommand({ words }, root) {
       const value = word === '--work-tree' ? words[++index] : word.slice(12);
       if (value) { base = shellPath(base, value); absolute ||= absoluteShellPath(value); }
     } else if (GIT_VALUE_OPTIONS.has(word)) index += 1;
-    else if (!word.startsWith('-')) return { base, absolute, sub: word, args: words.slice(index + 1), ...(gitDir ? { gitDir: shellPath(base, gitDir) } : {}) };
+    else if (!word.startsWith('-')) return { base, absolute, sub: withoutSpellingMarks(word), args: words.slice(index + 1), ...(gitDir ? { gitDir: shellPath(base, gitDir) } : {}) };
   }
   return { base, absolute, sub: null, args: [] };
 }
@@ -418,7 +424,7 @@ function forceRefusal(command, cwd, depth = 0, registryOptions = {}, shell = nul
 // read with each of its quotings (quotings).
 function eachGitCommand(command, cwd, depth, shell, quoting, judge) {
   const text = String(command || '');
-  if (text.length > MAX_COMMAND_CHARS || !/\bgit\b/i.test(text)) return '';
+  if (text.length > MAX_COMMAND_CHARS || !mentions(/\bgit\b/i, text)) return '';
   const readings = quotings(text, quoting);
   if (readings.length > 1) {
     for (const powershell of readings) {
@@ -441,7 +447,7 @@ function eachGitCommand(command, cwd, depth, shell, quoting, judge) {
     if (refused) return refused;
     if (depth < 2 && SHELLS.test(current.words[0])) {
       for (const word of current.words.slice(1)) {
-        if (/\s/.test(word) && /\bgit\b/i.test(word)) {
+        if (/\s/.test(word) && mentions(/\bgit\b/i, word)) {
           const nested = eachGitCommand(word, root, depth + 1, null, nestedQuoting(current.words[0], powershell), judge);
           if (nested) return nested;
         }
@@ -640,7 +646,7 @@ function branchCreated(sub, args) {
 function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = true, shell = null, quoting = 'posix', detail = false) {
   const text = String(command || '');
   const found = [];
-  if (text.length > MAX_COMMAND_CHARS || !/\b(?:git|gh)\b/i.test(text)) return found;
+  if (text.length > MAX_COMMAND_CHARS || !mentions(/\b(?:git|gh)\b/i, text)) return found;
   const readings = quotings(text, quoting);
   if (readings.length > 1) {
     const added = [];
@@ -682,7 +688,7 @@ function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = tr
     if (pullRequest) found.push(withPreceding(marked(pullRequest, confirmed)));
     if (depth < 2 && SHELLS.test(current.words[0])) {
       for (const word of current.words.slice(1)) {
-        if (/\s/.test(word) && /\b(?:git|gh)\b/i.test(word)) found.push(...outgoingChanges(word, root, depth + 1, preceding, confirmed, null, nestedQuoting(current.words[0], powershell), detail));
+        if (/\s/.test(word) && mentions(/\b(?:git|gh)\b/i, word)) found.push(...outgoingChanges(word, root, depth + 1, preceding, confirmed, null, nestedQuoting(current.words[0], powershell), detail));
       }
     }
   }

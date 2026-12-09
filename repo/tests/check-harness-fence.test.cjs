@@ -103,6 +103,28 @@ test('line-read scripts count code lines and drop # comments', () => {
   assert.deepEqual(errors.map(e => e.split(' in ')[0]), ['repo/scripts/run.ps1:2: codex', 'repo/scripts/run.sh:2: claude']);
 });
 
+test('a line inside a multi-line string is text, so a # there counts; real comments around it still do not', () => {
+  const files = {
+    'repo/scripts/run.ps1': [
+      "$a = @'", '# codex here', "'@", '# claude comment',
+      '$b = @"', '  #opencode', '"@ # codex after the end',
+      '$c = "@"', '# claude: "@" in quotes opens nothing',
+    ].join('\n'),
+    'repo/scripts/run.sh': [
+      "cat <<'EOF'", '#claude', 'EOF', '# codex comment',
+      'cat <<-END', '\t# opencode', '\tEND', 'echo done # claude',
+      'echo $((1<<2)) "<<EOF"', '# codex: no word or quoted, so no body', 'cat <<<"x" # claude: a here-string is one line',
+    ].join('\n'),
+    'repo/scripts/tool.py': ['x = """', '# codex', '"""  # claude after the end', 'y = 1 # opencode', "z = '''one line''' # claude"].join('\n'),
+  };
+  const { errors } = fence({ ...skipTargets(), ...files }).check();
+  assert.deepEqual(errors.map(e => e.split(' in ')[0]), [
+    'repo/scripts/run.ps1:2: codex', 'repo/scripts/run.ps1:6: opencode',
+    'repo/scripts/run.sh:2: claude', 'repo/scripts/run.sh:6: opencode',
+    'repo/scripts/tool.py:2: codex',
+  ]);
+});
+
 test('an allowlisted file passes at its count, fails above it naming the new line, and asks to lower or remove the entry', () => {
   const before = "const a = 'claude';\nconst b = 'codex';\n";
   const contract = contractData({ allowlist: [entry(GENERIC, 2)] });
@@ -182,6 +204,42 @@ test('the fence settings only narrow: a skip glob, model id pattern or not_harne
   const newFile = run({ allowlist: [entry(GENERIC, 2)], skip: [...REAL.skip, { glob: 'repo/vendor/**', reason: 'vendored' }] }, before, { 'repo/vendor/x.cjs': "x = 'codex';\n" });
   assert.deepEqual(newFile.errors, []);
   assert.ok(newFile.notes.some(note => /skip glob repo\/vendor\/\*\* is new since the base/.test(note)), newFile.notes.join('\n'));
+  // Old code edited to read as new (a string made a template) under a new skip glob still fails: no
+  // more hits are new than the file gained over its base copy.
+  const rewritten = run({ skip: [...REAL.skip, { glob: GENERIC, reason: 'mine' }] }, "a = `claude`;\nb = `codex`;\n");
+  assert.match(rewritten.errors.join('\n'), /repo\/scripts\/generic\.cjs: 2 harness terms the base list counts are not counted now \(skip glob repo\/scripts\/generic\.cjs\)/);
+  // A `from` move compares with the base file it names.
+  const moved = 'repo/scripts/moved.cjs';
+  const fromMove = fence({ ...skipTargets(), [moved]: before }, { contract: contractData({ allowlist: [entry(moved, 1, { from: GENERIC })], not_harness: [{ path: moved, term: 'codex', reason: 'data' }] }), base }).check();
+  assert.match(fromMove.errors.join('\n'), /^repo\/scripts\/moved\.cjs:2: codex in "codex": counted at the base, not now \(not_harness "codex"\)$/m);
+});
+
+test('a generic file with harness code that moves into a skipped or unread path fails; into an adapter path it leaves a note', () => {
+  const before = "a = 'claude';\n";
+  const was = contractData({ allowlist: [entry(GENERIC, 1)] });
+  const base = baseOf(was, { [GENERIC]: before, 'repo/scripts/plain.cjs': 'a = 1;\n' });
+  const vendor = { glob: 'repo/vendor/**', reason: 'vendored' };
+  const cases = [
+    { to: 'repo/scripts/tests/generic.cjs', error: `${GENERIC} moved to repo/scripts/tests/generic.cjs, which the fence skips (skip glob **/tests/**): generic code is not a test or third-party code; keep it in a fenced path or move the harness code into its adapter` },
+    { to: 'repo/vendor/generic.cjs', over: { skip: [...REAL.skip, vendor] }, error: `${GENERIC} moved to repo/vendor/generic.cjs, which the fence skips (skip glob repo/vendor/**): generic code is not a test or third-party code; keep it in a fenced path or move the harness code into its adapter` },
+    { to: 'repo/scripts/generic.txt', error: `${GENERIC} moved to repo/scripts/generic.txt, which the fence does not read (not a script the fence reads): keep it a script the fence reads, or move the harness code into its adapter` },
+    { to: 'repo/scripts/codex-generic.cjs', note: `${GENERIC} moved to repo/scripts/codex-generic.cjs, an adapter path (its path names a harness): the reviewer checks it holds only that harness's code` },
+    { to: 'repo/scripts/one-host-hook.cjs', note: `${GENERIC} moved to repo/scripts/one-host-hook.cjs, an adapter path (the hook scope file lists it under claude only): the reviewer checks it holds only that harness's code` },
+  ];
+  for (const item of cases) {
+    const files = { ...skipTargets(), [item.to]: before };
+    const result = new HarnessFence({ files: memory(files), reader: memory(files), contract: new FenceContract(contractData(item.over)), scope: new HookScope(scopeData()), base, renames: [{ from: GENERIC, to: item.to }] }).check();
+    if (item.error) assert.ok(result.errors.includes(item.error), `${item.to}:\n${result.errors.join('\n')}`);
+    else {
+      assert.deepEqual(result.errors, [], item.to);
+      assert.ok(result.notes.includes(item.note), `${item.to}:\n${result.notes.join('\n')}`);
+    }
+  }
+  // A file with no harness code at the base, or a move between generic paths, is not a finding.
+  const plainFiles = { ...skipTargets(), 'repo/scripts/tests/plain.cjs': 'a = 1;\n', 'repo/scripts/moved.cjs': before };
+  const plain = new HarnessFence({ files: memory(plainFiles), reader: memory(plainFiles), contract: new FenceContract(contractData({ allowlist: [entry('repo/scripts/moved.cjs', 1, { from: GENERIC })] })), scope: new HookScope(scopeData()), base, renames: [{ from: 'repo/scripts/plain.cjs', to: 'repo/scripts/tests/plain.cjs' }, { from: GENERIC, to: 'repo/scripts/moved.cjs' }] }).check();
+  assert.deepEqual(plain.errors, []);
+  assert.ok(!plain.notes.some(note => / moved to /.test(note)), plain.notes.join('\n'));
 });
 
 // A throwaway git repository with the real scope file and a small contract.
@@ -240,6 +298,27 @@ test('the command line compares with DIFF_BASE, names the new line and exits 1; 
   const notJson = run([]);
   assert.equal(notJson.status, 2);
   assert.match(notJson.stderr, /^HARNESS FENCE: repo\/contracts\/harness-fence\.json: is not readable JSON \([^\n]+\)\n$/);
+});
+
+test('the command line finds moves with git: into a test folder fails naming both paths, into an adapter path leaves a note', t => {
+  const contract = contractData({ skip: [{ glob: '**/tests/**', reason: 'tests' }], allowlist: [entry(GENERIC, 1)] });
+  const body = "'use strict';\n\nconst a = 'claude';\nmodule.exports = { a };\n";
+  const repo = gitRepo(t, { [CONTRACT]: JSON.stringify(contract), [GENERIC]: body, 'repo/tests/x.test.cjs': '' });
+  const run = () => spawnSync(process.execPath, [SCRIPT, '--root', repo.root], { encoding: 'utf8', windowsHide: true, env: { ...process.env, DIFF_BASE: repo.base } });
+  const move = to => {
+    repo.git(['reset', '-q', '--hard', repo.base]);
+    fs.mkdirSync(path.dirname(path.join(repo.root, to)), { recursive: true });
+    repo.git(['mv', GENERIC, to]);
+    repo.write(CONTRACT, JSON.stringify({ ...contract, allowlist: [] }));
+    repo.git(['commit', '-q', '-am', `move to ${to}`]);
+    return run();
+  };
+  const tested = move('repo/scripts/tests/generic.cjs');
+  assert.equal(tested.status, 1, tested.stdout + tested.stderr);
+  assert.match(tested.stdout, /- repo\/scripts\/generic\.cjs moved to repo\/scripts\/tests\/generic\.cjs, which the fence skips \(skip glob \*\*\/tests\/\*\*\)/);
+  const adapter = move('repo/scripts/codex-generic.cjs');
+  assert.equal(adapter.status, 0, adapter.stdout + adapter.stderr);
+  assert.match(adapter.stdout, /^Note: repo\/scripts\/generic\.cjs moved to repo\/scripts\/codex-generic\.cjs, an adapter path/m);
 });
 
 test('the real repository passes at this head, and the inventory reproduces every allowlist count', () => {
