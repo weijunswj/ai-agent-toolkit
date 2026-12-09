@@ -1260,7 +1260,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "With On, the controller, in a session the owner started, merges when",
-      "rule_sha": "c5e89fc5b2e7",
+      "rule_sha": "b806f503fbbd",
       "covers": "The auto-merge eligibility check exits non-zero for a head whose scope or UAT line does not qualify, and the merge hold checks the scope before a standing merge; recording G2 PASS, the other conditions and the notice after it stay the controller's.",
       "enforced_by": [
         {

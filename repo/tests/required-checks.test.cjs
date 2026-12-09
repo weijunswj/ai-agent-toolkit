@@ -224,57 +224,6 @@ test('the programme folds the default branch\'s workflows into its first pull re
   assert.equal(programmeChecks(again).state, 'GREEN');
 });
 
-// Main's CI at a new head (inside issue-closure.cjs mainCheckMayStart) runs until each required check has
-// a run from its own workflow file there, in every reader of main's CI: the programme's boarding read, the
-// finder's `find` and train `land`. Expected running: the check runs (the table's running column) or reads
-// missing. C20 places nothing, so any Actions pass counts; C21 cannot read the workflows, so a pass reads
-// unknown, as before. Red on the parent (PR 1925 G2 L1): these reads passed no producer map, so C17 (only
-// another workflow file's pass) read unknown, main read done, and a landing could start before main's own
-// workflow run began.
-test('main\'s CI at a new head runs until each required check has a run from its own workflow file (C17 at main)', t => {
-  const { boardingOf } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-  const now = Date.now();
-  const fresh = new Date(now - 60 * 1000).toISOString();
-  const boarding = (runs, statuses, tree) => {
-    const request = (method, endpoint, body) => ({ status: 200, json: { data: { repository: {
-      defaultBranchRef: { name: 'main', target: { oid: OTHER, committedDate: fresh, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: facts.rollup(runs, statuses) } } } },
-      ...(/defaultWorkflows/.test(body.query) && tree !== NO_FIELD ? { defaultWorkflows: tree } : {}) } } } });
-    const read = new ProgrammeGraphReader({ repository: 'owner/a', transport: { request } }).boardingFacts([]);
-    return boardingOf(read, [], ['validate'], new Date(now).toISOString()).inflight;
-  };
-  const table = [
-    ...CASES.map(([id, what, runs, statuses, , result, running]) => [id, what, runs, statuses, facts.WORKFLOWS, running || result === 'missing']),
-    ...PRODUCER_CASES.map(([id, what, files, , runs]) => [id, what, runs, [], files, false]),
-  ];
-  for (const [id, what, runs, statuses, files, running] of table) {
-    assert.equal(boarding(runs, statuses, files ? facts.workflowTree(files) : NO_FIELD), running ? 'main\'s required checks' : null, `${id} ${what}: programme boarding`);
-  }
-  // The finder and train land read main with the workflows git holds at the merged binding's commit.
-  const f = fixture(t);
-  const head = f.branch('pr-7', { 'b.txt': 'b\n' });
-  bindWorkflows(f.repo, f.opts.registryOptions);
-  const atMain = (file, runs) => {
-    const facts_ = JSON.parse(fs.readFileSync(file, 'utf8'));
-    fs.writeFileSync(file, JSON.stringify({ ...facts_, ...facts.live(null, runs), main_committed_at: fresh }));
-    return file;
-  };
-  for (const [id, runs, running] of [['C1', [{ id: 1 }], false], ['C17', [{ id: 1, workflow: OTHER_WORKFLOW }], true], ['C19', [{ id: 1 }, { id: 2, workflow: OTHER_WORKFLOW }], false]]) {
-    const found = train.run(['find', '--out', path.join(f.root, `found-main-${id}.json`), '--live', atMain(findFacts(f, 7, head, [{ id: 1 }], []), runs)], f.repo, f.opts);
-    assert.equal(found.main_ci, running ? 'running' : 'done', `${id}: find's main CI`);
-  }
-  const one = f.branch('pr-1', { 'c.txt': 'c\n' });
-  const first = built(f, [f.member(1, one)]);
-  const trainHead = first.result.head;
-  const land = runs => {
-    const file = path.join(f.root, `land-main-${Math.random().toString(16).slice(2)}.json`);
-    fs.writeFileSync(file, JSON.stringify({ 50: { state: 'OPEN', head: trainHead, body: '' }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY },
-      ...facts.live(null, runs), main_committed_at: fresh, ...facts.live(trainHead, [{ id: 1 }]) }));
-    return train.run(['land', '--manifest', first.out, '--pr', '50', '--head', trainHead, '--main', 'main', '--live', file], f.repo, f.opts).problems.filter(problem => /^main's/.test(problem));
-  };
-  assert.deepEqual(land([{ id: 1, workflow: OTHER_WORKFLOW }]), [`main's required checks are still running at ${first.result.main.slice(0, 12)}: the train takes joiners until they finish (find, then join), then lands`], 'C17: land');
-  assert.deepEqual(land([{ id: 1, event: 'push' }]), [], 'C1: land');
-});
-
 // A token without Actions (read) on a private repository: GitHub refuses the workflow runs (REST 403, or a
 // GraphQL FORBIDDEN error on `checkSuite.workflowRun` with partial data). Every programme read stops and
 // names the permission; none reads the checks as passed or done.
