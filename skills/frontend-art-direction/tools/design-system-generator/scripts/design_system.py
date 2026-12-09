@@ -172,8 +172,17 @@ _APP_SHELL_PATTERN = {
     ),
 }
 # A request for a design system names what it is for after it ("give me a design system for a web map
-# dashboard"): that part is read, not the request.
-_REQUEST_WRAPPER = re.compile(r"^.*?\bdesign[ -]systems?\s+for\s+(?:(?:an?|the|my|our)\s+)?", re.I)
+# dashboard"): that part is read, not the request. Only request words may stand before it; any other word
+# is what the query names ("admin dashboard design system for a SaaS product", "blog about design systems").
+_REQUEST_WRAPPER = re.compile(
+    r"^(?:(?:please|can|could|would|you|i|we|need|want|like|to|give|get|me|us|create|make|build|generate"
+    r"|write|draft|suggest|propose|a|an|the|my|our|new)[\s,]+)*"
+    r"design[ -]systems?\s+for\s+(?:(?:an?|the|my|our)\s+)?", re.I)
+# A business word and a making or selling word before a dashboard name the business ("agency building SaaS
+# dashboards"); an -ing word that says what a dashboard covers does not ("charity fundraising dashboards").
+_BUSINESS_VERBS = (
+    "building", "selling", "designing", "making", "creating", "teaching", "developing", "offering", "crafting",
+)
 # People nouns: after a singular public word they name people ("family members", "client users"), so the
 # word names the public instead of describing a role.
 _PEOPLE_NOUNS = (
@@ -252,20 +261,21 @@ def _audience(query, phrase_words):
     ("door-to-door customers"). When the phrase names no listed person, the word right before the head
     decides ("Driver App for Dispatch"). Any public group makes it public ("booking app for guests and
     staff")."""
-    words, joined = [], set()
+    words, joined, hyphenated = [], set(), set()
     for chunk in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", (query or "").lower()):
         parts = chunk.split("-")
         if len(parts) > 1:
             joined.update(range(len(words) + 1, len(words) + len(parts)))
+            hyphenated.update(range(len(words), len(words) + len(parts)))
         words.extend(parts)
-    spoken, spoken_joined = [], []
+    spoken, spoken_hyphenated = [], []
     for index, word in enumerate(words):
         if word == "for" and index + 1 < len(words) and not words[index + 1].endswith("ing"):
             for later in range(index + 1, len(words)):
                 if words[later] in _AUDIENCE_ENDS and later not in joined:
                     break
                 spoken.append(words[later])
-                spoken_joined.append(later in joined)
+                spoken_hyphenated.append(later in hyphenated)
             break
     listed = _STAFF_AUDIENCE + _PUBLIC_AUDIENCE
     groups, group, named = [], [], False
@@ -274,8 +284,8 @@ def _audience(query, phrase_words):
             groups.append((group, named))
             group, named = [], False
             continue
-        # A place word inside a hyphenated word ("check-in", "log-in") is part of that word.
-        if named and (word.endswith("ing") or (word in _PLACE_WORDS and not spoken_joined[position])):
+        # A place word in any part of a hyphenated word ("check-in", "on-site") is part of that word.
+        if named and (word.endswith("ing") or (word in _PLACE_WORDS and not spoken_hyphenated[position])):
             break
         group.append(word)
         # A singular public word with more of its group after it describes the role ("patient scheduling
@@ -345,9 +355,14 @@ def _phrase_names_a_tool(words, query, whole=True):
         inside = sum(word in _INTERNAL_TOOL_WORDS and word != "console" for word in named)
         return other_tool_words - inside > 0 and (staff or who == "staff")
     # A dashboard heading the whole main phrase is an application whoever it is for ("web map dashboard");
-    # one read from inside a longer phrase still needs a tool word ("SaaS dashboard blog posts").
+    # one read from inside a longer phrase still needs a tool word ("SaaS dashboard blog posts"), and a
+    # business making or selling them names the business ("agency building SaaS dashboards").
     if head == "dashboard" and whole:
-        return True
+        return not any(
+            words[index + 1] in _BUSINESS_VERBS
+            and (_is_listed_noun(words[index], _SITE_NOUNS + _OBJECT_SITE_NOUNS)
+                 or words[index] in ("seller", "sellers", "freelancer", "freelancers"))
+            for index in range(len(words) - 2))
     if head in _TOOL_HEAD_WORDS:
         return other_tool_words > 0 or (tool_words > 0 and staff)
     return False

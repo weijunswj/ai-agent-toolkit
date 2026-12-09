@@ -92,6 +92,37 @@ class Upstream9b553f6Tests(unittest.TestCase):
             "design system for a coffee shop website", "give me a design system for my bakery",
             "landing page design system for a SaaS dashboard", "marketing design system for our analytics dashboard",
         ), internal=False)
+        # The article after "for" is part of the request ("an on call admin panel" would end at "on").
+        self.assert_reading(("design system for an on call admin panel",), internal=True)
+
+    def test_only_request_words_before_design_system_for_are_dropped(self):
+        # Other words before "design system for" are what the query names (G2 PR 1919 M1: dropping them lost
+        # the app shell main gives tools and gave it to design-system sites).
+        self.assert_reading((
+            "admin dashboard design system for a SaaS product", "internal tool design system for a logistics company",
+            "back-office design system for a bank", "ERP design system for a shoe shop",
+            "operations dashboard design system for a warehouse", "please create a design system for an admin panel",
+            "I need a design system for our fleet tracking dashboard",
+        ), internal=True)
+        self.assert_reading((
+            "website for our design system for dashboards", "blog about design systems for dashboards",
+            "documentation site for a design system for admin panels", "we sell a design system for dashboards",
+            "online course on design systems for admin panels", "agency that builds design systems for SaaS dashboards",
+        ), internal=False)
+
+    def test_a_business_making_dashboards_keeps_its_own_pattern(self):
+        # A business word and a making or selling word before the dashboard name the business (G2 PR 1919 L2);
+        # an -ing word that says what the dashboard covers does not.
+        self.assert_reading((
+            "agency building SaaS dashboards", "Power BI consultancy building dashboards for retailers",
+            "company selling fleet tracking dashboards", "studio designing custom dashboards",
+            "startup making analytics dashboards", "freelancer creating Power BI dashboards",
+            "Etsy shop selling Notion dashboards", "online course teaching Excel dashboards",
+        ), internal=False)
+        self.assert_reading((
+            "charity fundraising dashboards", "school reporting dashboards", "blog publishing dashboards",
+            "smart building dashboard", "office building energy dashboard",
+        ), internal=True)
 
     def test_the_owners_sentence_keeps_its_map_category_with_the_app_shell(self):
         result = self.generate("give me a design system for a web map dashboard")
@@ -517,6 +548,12 @@ class Upstream9b553f6Tests(unittest.TestCase):
             "operations app for staff check-in and guests", "dispatch app for drivers log-in and passengers",
         ), internal=False)
         self.assert_reading(("operations app for staff check-in at the warehouse",), internal=True)
+        # So is a place word as the first part ("on-site", "in-house"; G2 PR 1919 L1).
+        self.assert_reading((
+            "operations app for staff on-site and visitors", "dispatch app for drivers on-call and passengers",
+            "operations app for staff in-house and guests", "operations portal for nurses on-duty and patients",
+        ), internal=False)
+        self.assert_reading(("operations app for staff on-site at the plant",), internal=True)
 
     def test_case_is_never_read(self):
         # The same words in any case get the same reading.
