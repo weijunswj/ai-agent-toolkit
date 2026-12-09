@@ -1,0 +1,434 @@
+{
+  "schema": "toolkit-census-ratchets/v1",
+  "description": "The census ratchets (repo/scripts/toolkit-census.cjs check, in CI). Every number here only goes down: a new entry or a higher number needs an owner decision record named in that entry's decision field, which the reviewer checks. Lower a number or remove an entry freely; `toolkit-census.cjs baseline` prints the lowered numbers.",
+  "file_size": {
+    "why": "Stops oversized code files from growing further, or new ones appearing, while the refactor splits them. Ceilings were set 5 per cent above each file's size when the check landed.",
+    "max_lines": 1500,
+    "known_large": [
+      {
+        "path": ".github/scripts/personal-data-guard.cjs",
+        "max_lines": 1684
+      },
+      {
+        "path": "repo/scripts/setup-codex-toolkit-plugin.cjs",
+        "max_lines": 2028
+      },
+      {
+        "path": "repo/scripts/setup-toolkit-core.cjs",
+        "max_lines": 4545
+      },
+      {
+        "path": "repo/scripts/toolkit-env.cjs",
+        "max_lines": 1888
+      },
+      {
+        "path": "repo/scripts/toolkit-governance-gate.cjs",
+        "max_lines": 2085
+      },
+      {
+        "path": "repo/scripts/toolkit-governance.cjs",
+        "max_lines": 2015
+      },
+      {
+        "path": "repo/scripts/toolkit-hook-pack.cjs",
+        "max_lines": 1600
+      },
+      {
+        "path": "repo/scripts/toolkit-local-bridge.cjs",
+        "max_lines": 3962
+      },
+      {
+        "path": "repo/scripts/toolkit-merge-hold.cjs",
+        "max_lines": 2859
+      },
+      {
+        "path": "repo/scripts/toolkit-merge-train.cjs",
+        "max_lines": 1776
+      },
+      {
+        "path": "repo/scripts/toolkit-owed-check-hook.cjs",
+        "max_lines": 1624
+      },
+      {
+        "path": "repo/tests/codex-toolkit-plugin-setup.test.cjs",
+        "max_lines": 1782
+      },
+      {
+        "path": "repo/tests/external-operation-preflight.test.cjs",
+        "max_lines": 1775
+      },
+      {
+        "path": "repo/tests/toolkit-env.test.cjs",
+        "max_lines": 1987
+      },
+      {
+        "path": "repo/tests/toolkit-governance-summary.test.cjs",
+        "max_lines": 2027
+      },
+      {
+        "path": "repo/tests/toolkit-local-bridge.test.cjs",
+        "max_lines": 3891
+      },
+      {
+        "path": "repo/tests/toolkit-merge-hold.test.cjs",
+        "max_lines": 2855
+      },
+      {
+        "path": "repo/tests/toolkit-owed-check-hook.test.cjs",
+        "max_lines": 2947
+      },
+      {
+        "path": "repo/tests/toolkit-programme-reconcile.test.cjs",
+        "max_lines": 2210
+      },
+      {
+        "path": "repo/tests/toolkit-projects-tasks.test.cjs",
+        "max_lines": 1910
+      },
+      {
+        "path": "skills/github-program-reconciler/scripts/programme-state.cjs",
+        "max_lines": 12781
+      },
+      {
+        "path": "skills/github-program-reconciler/scripts/programme.cjs",
+        "max_lines": 2551
+      },
+      {
+        "path": "skills/n8n-environment-setup/templates/.n8n-local/scripts/n8n-local-menu.ps1",
+        "max_lines": 4950
+      },
+      {
+        "path": "skills/n8n-environment-setup/templates/.n8n-production-cloudflare/scripts/n8n-production-cloudflare-menu.ps1",
+        "max_lines": 3511
+      },
+      {
+        "path": "skills/secure-ci-cd/scripts/personal-data-guard.cjs",
+        "max_lines": 1683
+      }
+    ]
+  },
+  "startup_text": {
+    "why": "Stops the fixed text every session loads (the global rules block, the governed rules and each skill's name and description) from growing unseen. Grow it by moving or deleting a whole rule, never by rewording it shorter.",
+    "max_bytes": 35867,
+    "files": [
+      "repo/contracts/agent-rules/global-rules.md",
+      "repo/contracts/agent-rules/n8n-safety-router-adapter.md",
+      "repo/contracts/agent-rules/toolkit-governed-rules.md"
+    ],
+    "skills": "skills/*/SKILL.md"
+  },
+  "copied_model_ids": {
+    "why": "Stops model ids from being copied into files that should ask the registry, so a model rename changes the registry and dated records only.",
+    "sources": [
+      "repo/contracts/controller-kernel/stack-registry-v3.json",
+      "repo/contracts/claude-model-ladder.json"
+    ],
+    "skip": [
+      {
+        "glob": "CHANGELOG.md",
+        "reason": "dated release history"
+      },
+      {
+        "glob": "repo/docs/changelog.d/**",
+        "reason": "dated release notes"
+      }
+    ],
+    "allowlist": [
+      {
+        "path": "repo/contracts/claude-projects/web-controller-projects/SKILL.md",
+        "count": 2
+      },
+      {
+        "path": "repo/contracts/controller-kernel/qualification-overrides-v1.json",
+        "count": 1
+      },
+      {
+        "path": "repo/scripts/toolkit-claude-agent-route.cjs",
+        "count": 1
+      },
+      {
+        "path": "repo/scripts/toolkit-claude-gate-launch-hook.cjs",
+        "count": 2
+      },
+      {
+        "path": "repo/scripts/toolkit-claude-task-session.cjs",
+        "count": 3
+      },
+      {
+        "path": "repo/scripts/toolkit-gate-route.cjs",
+        "count": 2
+      },
+      {
+        "path": "repo/scripts/toolkit-hook-pack.cjs",
+        "count": 1
+      },
+      {
+        "path": "repo/tests/check-harness-fence.test.cjs",
+        "count": 2
+      },
+      {
+        "path": "repo/tests/fixtures/merge-train-agent-uat-2026-12.json",
+        "count": 6
+      },
+      {
+        "path": "repo/tests/hook-pack/corpus/fault.json",
+        "count": 32
+      },
+      {
+        "path": "repo/tests/hook-pack/corpus/gate-chat.json",
+        "count": 76
+      },
+      {
+        "path": "repo/tests/hook-pack/corpus/governance.json",
+        "count": 287
+      },
+      {
+        "path": "repo/tests/programme-board-due.test.cjs",
+        "count": 2
+      },
+      {
+        "path": "repo/tests/programme-build-cap.test.cjs",
+        "count": 2
+      },
+      {
+        "path": "repo/tests/programme-holder-order.test.cjs",
+        "count": 1
+      },
+      {
+        "path": "repo/tests/programme-merge-wait-idle.test.cjs",
+        "count": 6
+      },
+      {
+        "path": "repo/tests/programme-review-due.test.cjs",
+        "count": 7
+      },
+      {
+        "path": "repo/tests/programme-row-findings.test.cjs",
+        "count": 1
+      },
+      {
+        "path": "repo/tests/programme-row-state.test.cjs",
+        "count": 1
+      },
+      {
+        "path": "repo/tests/programme-row-ticks.test.cjs",
+        "count": 2
+      },
+      {
+        "path": "repo/tests/programme-rows-rebuild.test.cjs",
+        "count": 1
+      },
+      {
+        "path": "repo/tests/programme-rows.test.cjs",
+        "count": 1
+      },
+      {
+        "path": "repo/tests/required-checks.test.cjs",
+        "count": 2
+      },
+      {
+        "path": "repo/tests/review-cap.test.cjs",
+        "count": 2
+      },
+      {
+        "path": "repo/tests/support/claude-helper-matrix.cjs",
+        "count": 10
+      },
+      {
+        "path": "repo/tests/toolkit-claude-agent-route.test.cjs",
+        "count": 90
+      },
+      {
+        "path": "repo/tests/toolkit-claude-gate-launch-hook.test.cjs",
+        "count": 27
+      },
+      {
+        "path": "repo/tests/toolkit-claude-haiku-context.test.cjs",
+        "count": 5
+      },
+      {
+        "path": "repo/tests/toolkit-claude-helper-policy.test.cjs",
+        "count": 22
+      },
+      {
+        "path": "repo/tests/toolkit-claude-task-session.test.cjs",
+        "count": 3
+      },
+      {
+        "path": "repo/tests/toolkit-claude-waiting-launches.test.cjs",
+        "count": 3
+      },
+      {
+        "path": "repo/tests/toolkit-claude-waiting-start-prompt.test.cjs",
+        "count": 3
+      },
+      {
+        "path": "repo/tests/toolkit-controller-settings.test.cjs",
+        "count": 7
+      },
+      {
+        "path": "repo/tests/toolkit-current-controller-selection.test.cjs",
+        "count": 3
+      },
+      {
+        "path": "repo/tests/toolkit-gate-chats.test.cjs",
+        "count": 7
+      },
+      {
+        "path": "repo/tests/toolkit-gate-route.test.cjs",
+        "count": 107
+      },
+      {
+        "path": "repo/tests/toolkit-helper-preset-retirement.test.cjs",
+        "count": 2
+      },
+      {
+        "path": "repo/tests/toolkit-install-health.test.cjs",
+        "count": 2
+      },
+      {
+        "path": "repo/tests/toolkit-merge-train-boarding.test.cjs",
+        "count": 2
+      },
+      {
+        "path": "repo/tests/toolkit-merge-train-carry.test.cjs",
+        "count": 2
+      },
+      {
+        "path": "repo/tests/toolkit-merge-train-finder.test.cjs",
+        "count": 9
+      },
+      {
+        "path": "repo/tests/toolkit-merge-train-queue.test.cjs",
+        "count": 2
+      },
+      {
+        "path": "repo/tests/toolkit-merge-train-recovery.test.cjs",
+        "count": 2
+      },
+      {
+        "path": "repo/tests/toolkit-merge-train-route.test.cjs",
+        "count": 2
+      },
+      {
+        "path": "repo/tests/toolkit-owed-check-hook.test.cjs",
+        "count": 28
+      },
+      {
+        "path": "repo/tests/toolkit-owner-lines.test.cjs",
+        "count": 1
+      },
+      {
+        "path": "repo/tests/toolkit-programme-authority.test.cjs",
+        "count": 3
+      },
+      {
+        "path": "repo/tests/toolkit-programme-custody.test.cjs",
+        "count": 1
+      },
+      {
+        "path": "repo/tests/toolkit-review-carry.test.cjs",
+        "count": 6
+      },
+      {
+        "path": "repo/tests/toolkit-stack-selection.test.cjs",
+        "count": 1
+      },
+      {
+        "path": "repo/tests/toolkit-usage-report.test.cjs",
+        "count": 5
+      },
+      {
+        "path": "repo/tests/toolkit-v3-current-procedure-consistency.test.cjs",
+        "count": 2
+      },
+      {
+        "path": "repo/tests/toolkit-v3-launch-ownership.test.cjs",
+        "count": 8
+      }
+    ]
+  },
+  "require_cycles": {
+    "why": "Stops new require loops between modules, which hand one of them a half-built module at load time and tangle the modules the refactor separates. The known loops are mostly requires made inside functions to dodge that.",
+    "known": [
+      {
+        "files": [
+          "repo/scripts/codex-config-load-check.cjs",
+          "repo/scripts/codex-delegation-backup.cjs"
+        ]
+      },
+      {
+        "files": [
+          "repo/scripts/setup-codex-toolkit-plugin.cjs",
+          "repo/scripts/toolkit-codex-install-state.cjs"
+        ]
+      },
+      {
+        "files": [
+          "repo/scripts/toolkit-auto-merge-eligible.cjs",
+          "repo/scripts/toolkit-cloud-workflows-copied.cjs",
+          "repo/scripts/toolkit-cloud-workflows-land.cjs",
+          "repo/scripts/toolkit-cloud-workflows-refresh.cjs",
+          "repo/scripts/toolkit-cloud-workflows.cjs",
+          "repo/scripts/toolkit-commands.cjs",
+          "repo/scripts/toolkit-copies-proof.cjs",
+          "repo/scripts/toolkit-copies-receipt.cjs",
+          "repo/scripts/toolkit-governance-bank.cjs",
+          "repo/scripts/toolkit-governance-conformance.cjs",
+          "repo/scripts/toolkit-governance-finish.cjs",
+          "repo/scripts/toolkit-governance-first-sweep.cjs",
+          "repo/scripts/toolkit-governance-gate.cjs",
+          "repo/scripts/toolkit-governance-journey.cjs",
+          "repo/scripts/toolkit-governance-migration.cjs",
+          "repo/scripts/toolkit-governance-owner-files.cjs",
+          "repo/scripts/toolkit-governance-parts.cjs",
+          "repo/scripts/toolkit-governance-proposal.cjs",
+          "repo/scripts/toolkit-governance-protection.cjs",
+          "repo/scripts/toolkit-governance-ready.cjs",
+          "repo/scripts/toolkit-governance-ruleset.cjs",
+          "repo/scripts/toolkit-governance-security.cjs",
+          "repo/scripts/toolkit-governance-state.cjs",
+          "repo/scripts/toolkit-governance-summary.cjs",
+          "repo/scripts/toolkit-governance-turnoff.cjs",
+          "repo/scripts/toolkit-merge-hold.cjs",
+          "repo/scripts/toolkit-permissions.cjs",
+          "repo/scripts/toolkit-user-state.cjs",
+          "skills/github-program-reconciler/scripts/closing-comments.cjs",
+          "skills/github-program-reconciler/scripts/programme-checkpoint.cjs",
+          "skills/github-program-reconciler/scripts/programme-freeze.cjs",
+          "skills/github-program-reconciler/scripts/programme-handover.cjs",
+          "skills/github-program-reconciler/scripts/programme-page-archive.cjs",
+          "skills/github-program-reconciler/scripts/programme-page-layout.cjs",
+          "skills/github-program-reconciler/scripts/programme-rows.cjs",
+          "skills/github-program-reconciler/scripts/programme-state.cjs",
+          "skills/github-program-reconciler/scripts/programme-task-shape.cjs",
+          "skills/github-program-reconciler/scripts/review-cap.cjs"
+        ]
+      },
+      {
+        "files": [
+          "repo/scripts/toolkit-claude-agent-route.cjs",
+          "repo/scripts/toolkit-claude-helper-policy.cjs"
+        ]
+      },
+      {
+        "files": [
+          "repo/scripts/toolkit-claude-waiting-launches.cjs",
+          "repo/scripts/toolkit-owed-check-hook.cjs"
+        ]
+      },
+      {
+        "files": [
+          "repo/scripts/toolkit-controller-settings.cjs",
+          "repo/scripts/toolkit-gate-route.cjs"
+        ]
+      },
+      {
+        "files": [
+          "repo/scripts/toolkit-gate-contract-compiler.cjs",
+          "repo/scripts/toolkit-stack-selection.cjs"
+        ]
+      }
+    ]
+  }
+}
