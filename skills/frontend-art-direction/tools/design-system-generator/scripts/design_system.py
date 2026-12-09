@@ -215,7 +215,7 @@ def _singular(word):
     return word
 
 
-def _main_phrase_words(query):
+def _main_phrase_words(query, keep_design_words=False):
     """The query's words before the first comma, "for", "about" and similar, without trailing design
     words: "ERP for a shoe shop" -> ["erp"], "admin dashboard UI" -> ["admin", "dashboard"]."""
     words, joined = [], set()
@@ -229,7 +229,7 @@ def _main_phrase_words(query):
         if index > 0 and index not in joined and word in _MAIN_PHRASE_ENDS:
             words = words[:index]
             break
-    while words and words[-1] in _TRAILING_DESIGN_WORDS:
+    while words and words[-1] in _TRAILING_DESIGN_WORDS and not keep_design_words:
         words = words[:-1]
     return words
 
@@ -361,9 +361,13 @@ def _phrase_names_a_tool(words, query, whole=True):
     # one read from inside a longer phrase still needs a tool word ("SaaS dashboard blog posts"), and a
     # business making or selling them names the business ("agency building SaaS dashboards"), only before a
     # plural dashboard or an article: "school building energy dashboard" is a dashboard for a building.
+    # The plural is read before trailing design words are dropped ("agency selling dashboard templates"),
+    # and selling names a business whatever the number ("shop selling a dashboard template").
     if head == "dashboard" and whole:
+        last = _main_phrase_words(query, keep_design_words=True)[-1]
+        plural = last == "dashboards" or (last in _TRAILING_DESIGN_WORDS and last.endswith("s"))
         return not any(
-            (words[-1] == "dashboards" or words[index + 2] in ("a", "an", "the"))
+            (plural or words[index + 1] == "selling" or words[index + 2] in ("a", "an", "the"))
             and words[index + 1] in _BUSINESS_VERBS
             and (_is_listed_noun(words[index], _SITE_NOUNS + _OBJECT_SITE_NOUNS)
                  or words[index] in ("seller", "sellers", "freelancer", "freelancers"))

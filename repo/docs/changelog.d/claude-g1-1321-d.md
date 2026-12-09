@@ -5,4 +5,4 @@
 ### Fixed
 
 - **Design-system generator taglines:** "we build design systems for SaaS dashboards" and similar `I` or `we` taglines are no longer read as a request for a design system, so they keep their own pattern; "we create a design system for our analytics dashboard" is still a request.
-- **Design-system generator compound nouns:** a site word before `building`, `offering` or `creating` used as a noun ("school building energy dashboard", "service offering dashboard") no longer reads as a business making dashboards, so it gets the app layout; a business is read only with a plural dashboard or an article ("agency building a SaaS dashboard").
+- **Design-system generator compound nouns:** a site word before `building`, `offering` or `creating` used as a noun ("school building energy dashboard", "service offering dashboard") no longer reads as a business making dashboards, so it gets the app layout; a business is read only with a plural dashboard (also "dashboard templates"), the word `selling`, or an article ("agency building a SaaS dashboard", "agency selling dashboard templates").

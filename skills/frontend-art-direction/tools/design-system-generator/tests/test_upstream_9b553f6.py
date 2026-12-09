@@ -139,6 +139,19 @@ class Upstream9b553f6Tests(unittest.TestCase):
             "agency building a SaaS dashboard", "Etsy shop selling a Notion dashboard",
         ), internal=False)
 
+    def test_a_business_making_dashboard_templates_keeps_its_own_pattern(self):
+        # The plural is read before trailing design words are dropped, so "dashboard templates" counts as
+        # plural (G2 PR 1930 M1: these got the app shell main did not give them).
+        self.assert_reading((
+            "agency selling dashboard templates", "marketplace selling dashboard templates",
+            "Etsy shop selling Notion dashboard templates", "creator shop selling Notion dashboard designs",
+            "store selling dashboard mockups", "agency building SaaS dashboard templates",
+        ), internal=False)
+        # A shop selling one template is still a shop: selling names the business whatever the number.
+        self.assert_reading(("Etsy shop selling Notion dashboard template",), internal=False)
+        # A single dashboard with a design word after it is still a dashboard for the building.
+        self.assert_reading(("school building energy dashboard UI",), internal=True)
+
     def test_a_business_making_dashboards_keeps_its_own_pattern(self):
         # A business word and a making or selling word before the dashboard name the business (G2 PR 1919 L2);
         # an -ing word that says what the dashboard covers does not.
