@@ -30,7 +30,8 @@ const allowlists = {
     'plugins/truthstone-practices/skills/diff-review/SKILL.md',
     'plugins/truthstone-practices/skills/ground-claims/SKILL.md',
     'plugins/truthstone-practices/skills/safe-shell/SKILL.md',
-    'plugins/truthstone-practices/LICENSE'
+    'plugins/truthstone-practices/LICENSE',
+    'LICENSE'
   ]
 };
 
