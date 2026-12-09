@@ -465,3 +465,137 @@ test('rehearsal change names no real project, host or provider resource', () => 
     assert.doesNotMatch(text, /\b(?:neon|minio|seaweedfs|coolify|hostinger|supabase|vercel|aws|gcp|azure)\b/i, `${file} should name no provider`);
   }
 });
+
+// ---- G2 round 1 fixes ----
+
+// One bucket written other ways a provider or tool reads as the same bucket. Built at runtime from
+// the example's live bucket name.
+const SAME_BUCKET = (bare) => [
+  ['scheme address', `s3://${bare}`],
+  ['other scheme address', `gs://${bare}`],
+  ['resource name prefix', `arn:aws:s3:::${bare}`],
+  ['trailing slash', `${bare}/`],
+  ['trailing dot', `${bare}.`],
+  ['path inside it', `${bare}/run-1`]
+];
+
+test('map: a name written as an address or with a trailing mark never counts as another name', async (t) => {
+  for (const [name, spelling] of SAME_BUCKET('app-files')) {
+    await t.test(`live bucket name as ${name}: the rehearsal bucket named like live fails`, () => {
+      const map = mapExample();
+      const bucket = resource(map, 'rehearsal-bucket');
+      bucket.name = 'app-files';
+      bucket.live_name = spelling;
+      map.cleanup.buckets = ['app-files'];
+      const result = MAP.checkMap(map);
+      assert.equal(result.verdict, 'FAIL', JSON.stringify(result));
+      assert.equal(result.standing_ok_covers, null);
+      assert.ok(codes(result).includes(MAP.REASONS.MAP_INVALID), JSON.stringify(result.reasons));
+    });
+    await t.test(`rehearsal bucket name as ${name} fails`, () => {
+      const map = mapExample();
+      const bucket = resource(map, 'rehearsal-bucket');
+      bucket.name = spelling;
+      map.cleanup.buckets = [spelling];
+      const result = MAP.checkMap(map);
+      assert.equal(result.verdict, 'FAIL', JSON.stringify(result));
+      assert.equal(result.standing_ok_covers, null);
+    });
+    await t.test(`cleanup bucket as ${name} of live's bucket fails`, () => {
+      const map = mapExample();
+      map.cleanup.buckets.push(spelling);
+      assert.ok(codes(MAP.checkMap(map)).includes(MAP.REASONS.CLEANUP_NOT_REHEARSAL));
+    });
+  }
+  for (const [name, spelling] of SAME_BUCKET('app-db')) {
+    await t.test(`any kind: database live name as ${name} fails`, () => {
+      const map = mapExample();
+      const database = resource(map, 'rehearsal-database');
+      database.name = 'app-db';
+      database.live_name = spelling;
+      const result = MAP.checkMap(map);
+      assert.equal(result.verdict, 'FAIL', JSON.stringify(result));
+      assert.equal(result.standing_ok_covers, null);
+    });
+  }
+  await t.test('the example still passes', () => {
+    assert.equal(MAP.checkMap(mapExample()).verdict, 'PASS');
+  });
+});
+
+test('settings: a number under a secret-shaped name is a secret; a count is not', async (t) => {
+  for (const name of ['DB_PASSWORD', 'DB_PASSWORDS', 'SERVICE_API_KEY', 'SIGNING_SECRET', 'PIN_TOKEN']) {
+    await t.test(`${name} with a number fails without echo`, () => {
+      const settings = settingsExample();
+      settings.settings[name] = 83749201;
+      const result = SETTINGS.checkSettings(settings, exampleNames());
+      assert.deepEqual(codes(result), [SETTINGS.REASONS.SECRET_IN_SETTINGS]);
+      assertNoEcho(result, '83749201');
+    });
+  }
+  for (const name of ['AI_MAX_TOKENS', 'MAX_OUTPUT_TOKENS', 'RETRY_COUNT']) {
+    await t.test(`${name} with a number passes`, () => {
+      const settings = settingsExample();
+      const names = exampleNames();
+      settings.settings[name] = 4096;
+      if (!names.names.includes(name)) names.names.push(name);
+      assert.equal(SETTINGS.checkSettings(settings, names).verdict, 'PASS');
+    });
+  }
+});
+
+test('names that are not upper-case snake case are reported by place, never printed', async (t) => {
+  const pasted = ['xK9mQ2', 'vL7pR4wZ'].join('');
+  await t.test('map: an uncovered app env name', () => {
+    const map = mapExample();
+    map.app_env_names.push(pasted);
+    const result = MAP.checkMap(map);
+    assert.deepEqual(codes(result), [MAP.REASONS.ENV_NAME_UNCOVERED]);
+    assertNoEcho(result, pasted);
+    assert.match(result.reasons[0].detail, /app_env_names\[11\]/);
+  });
+  await t.test('map: a name listed twice', () => {
+    const map = mapExample();
+    map.app_env_names.push(pasted, pasted);
+    const result = MAP.checkMap(map);
+    assert.ok(codes(result).includes(MAP.REASONS.MAP_INVALID));
+    assertNoEcho(result, pasted);
+  });
+  await t.test('map: a name supplied twice', () => {
+    const map = mapExample();
+    map.app_env_names.push(pasted);
+    map.settings_env_names.push(pasted);
+    resource(map, 'rehearsal-app').env_names.push(pasted);
+    const result = MAP.checkMap(map);
+    assert.ok(codes(result).includes(MAP.REASONS.MAP_INVALID));
+    assertNoEcho(result, pasted);
+  });
+  await t.test('settings: an extra app name', () => {
+    const names = exampleNames();
+    names.names.push(pasted);
+    const result = SETTINGS.checkSettings(settingsExample(), names);
+    assert.deepEqual(codes(result), [SETTINGS.REASONS.NAMES_EXTRA]);
+    assertNoEcho(result, pasted);
+    assert.deepEqual(result.extra, [`names[${names.names.length - 1}]`]);
+  });
+  await t.test('settings: a missing name', () => {
+    const settings = settingsExample();
+    settings.secret_names.push(pasted);
+    const result = SETTINGS.checkSettings(settings, exampleNames());
+    assert.deepEqual(codes(result), [SETTINGS.REASONS.NAMES_MISSING]);
+    assertNoEcho(result, pasted);
+  });
+  await t.test('settings: a name both setting and secret', () => {
+    const settings = settingsExample();
+    settings.settings[pasted] = 1;
+    settings.secret_names.push(pasted);
+    const result = SETTINGS.checkSettings(settings, exampleNames());
+    assert.ok(codes(result).includes(SETTINGS.REASONS.SETTINGS_INVALID));
+    assertNoEcho(result, pasted);
+  });
+  await t.test('upper-case snake case names are still printed', () => {
+    const names = exampleNames();
+    names.names.push('LEGACY_FLAG');
+    assert.deepEqual(SETTINGS.checkSettings(settingsExample(), names).extra, ['LEGACY_FLAG']);
+  });
+});

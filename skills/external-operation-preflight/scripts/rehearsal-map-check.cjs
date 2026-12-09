@@ -30,14 +30,20 @@ const NONE = 'none';
 const CREDENTIAL_STORE = /^credential_store:[A-Z][A-Z0-9_]{2,127}$/;
 // The only kind cleanup may empty or delete as a bucket. Matched exactly.
 const BUCKET_KIND = 'bucket';
-// Plain ASCII names and naming rules, such as app-rehearsal-{run}. Anything else (spaces, invisible
-// or look-alike characters) fails, so two names that look alike never compare as different.
-const NAME = /^[A-Za-z0-9][A-Za-z0-9._:{}/-]{0,199}$/;
+// Bare names and naming rules, such as app-rehearsal-{run}: plain ASCII letters, digits, . _ - and
+// {}, ending in a letter, digit or }. Anything else fails, so one resource never passes as two names:
+// spaces, invisible or look-alike characters, and the address forms a tool reads as the same
+// resource (a scheme address such as <scheme>://name, a prefixed id such as arn:...:name, a path
+// name/part, and a trailing / or .).
+const NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._{}-]{0,198}[A-Za-z0-9}])?$/;
 const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+// Only an upper-case snake case name is printed; any other name, such as a value pasted into a name
+// list, is reported by its place.
+const SHOWN_NAME = /^[A-Z][A-Z0-9_]*$/;
 // Env names that hold a secret come from a resource with a secret source, never the settings file.
 // A plural TOKENS is a count (MAX_TOKENS), not a token.
-const SECRET_ENV_NAME = /(?:password|passwd|passphrase|secrets?|token|api_?keys?|apikeys?|private_?keys?|credentials?)$/i;
+const SECRET_ENV_NAME = /(?:passwords?|passwd|passphrases?|secrets?|token|api_?keys?|apikeys?|private_?keys?|credentials?)$/i;
 
 const REASONS = Object.freeze({
   MAP_INVALID: 'MAP_INVALID',
@@ -69,19 +75,25 @@ function closedKeys(value, keys, where, reasons) {
   }
 }
 
-// A list of unique env key names; each bad entry is named by place only.
+// How a name appears in a reason: the name itself only when it is upper-case snake case.
+function shownName(name, place) {
+  return SHOWN_NAME.test(name) ? name : `the name at ${place}`;
+}
+
+// A list of unique env key names, each with its place; each bad entry is named by place only.
 function envNames(list, where, reasons) {
   if (!Array.isArray(list)) {
     fail(reasons, REASONS.MAP_INVALID, `${where} must be a list of env key names`);
     return [];
   }
-  const names = [];
+  const entries = [];
   list.forEach((name, index) => {
-    if (typeof name !== 'string' || !ENV_NAME.test(name)) fail(reasons, REASONS.MAP_INVALID, `${where}[${index}] is not an env key name`);
-    else if (names.includes(name)) fail(reasons, REASONS.MAP_INVALID, `${where} lists ${name} twice`);
-    else names.push(name);
+    const place = `${where}[${index}]`;
+    if (typeof name !== 'string' || !ENV_NAME.test(name)) fail(reasons, REASONS.MAP_INVALID, `${place} is not an env key name`);
+    else if (entries.some((entry) => entry.name === name)) fail(reasons, REASONS.MAP_INVALID, `${shownName(name, place)} is listed twice in ${where}`);
+    else entries.push({ name, place, shown: shownName(name, place) });
   });
-  return names;
+  return entries;
 }
 
 function nameKey(name) {
@@ -114,8 +126,8 @@ function checkResource(resource, where, reasons) {
   }
   const env = envNames(resource.env_names, `${where}.env_names`, reasons);
   if (source === NONE) {
-    for (const name of env.filter((entry) => SECRET_ENV_NAME.test(entry))) {
-      fail(reasons, REASONS.MAP_INVALID, `${where} supplies ${name} with secret_source none; name where that secret comes from`);
+    for (const entry of env.filter((item) => SECRET_ENV_NAME.test(item.name))) {
+      fail(reasons, REASONS.MAP_INVALID, `${where} supplies ${entry.shown} with secret_source none; name where that secret comes from`);
     }
   }
   return { id: resource.id, kind: resource.kind, name: resource.name, live_name: resource.live_name, per_run: resource.per_run === true, env };
@@ -141,8 +153,8 @@ function checkMap(map) {
   if (map.schema !== MAP_SCHEMA) fail(reasons, REASONS.MAP_INVALID, `map.schema must be ${MAP_SCHEMA}`);
   const appEnv = envNames(map.app_env_names, 'app_env_names', reasons);
   const settingsEnv = envNames(map.settings_env_names, 'settings_env_names', reasons);
-  for (const name of settingsEnv.filter((entry) => SECRET_ENV_NAME.test(entry))) {
-    fail(reasons, REASONS.MAP_INVALID, `settings_env_names lists ${name}; a secret comes from a resource with a secret_source, never the settings file`);
+  for (const entry of settingsEnv.filter((item) => SECRET_ENV_NAME.test(item.name))) {
+    fail(reasons, REASONS.MAP_INVALID, `settings_env_names lists ${entry.shown}; a secret comes from a resource with a secret_source, never the settings file`);
   }
 
   const resources = [];
@@ -177,19 +189,15 @@ function checkMap(map) {
 
   // Every env name the rehearsal app reads comes from exactly one place in the map.
   const supplied = new Map();
-  for (const resource of resources) {
-    for (const name of resource.env) {
-      if (supplied.has(name)) fail(reasons, REASONS.MAP_INVALID, `${name} is supplied by both ${supplied.get(name)} and ${resource.where}`);
-      else supplied.set(name, resource.where);
-    }
-  }
-  for (const name of settingsEnv) {
-    if (supplied.has(name)) fail(reasons, REASONS.MAP_INVALID, `${name} is supplied by both ${supplied.get(name)} and settings_env_names`);
-    else supplied.set(name, 'settings_env_names');
-  }
-  for (const name of appEnv) {
-    if (!supplied.has(name)) {
-      fail(reasons, REASONS.ENV_NAME_UNCOVERED, `app env name ${name} is not covered: list it under a resource's env_names or settings_env_names`);
+  const supply = (entry, from) => {
+    if (supplied.has(entry.name)) fail(reasons, REASONS.MAP_INVALID, `${entry.shown} is supplied by both ${supplied.get(entry.name)} and ${from}`);
+    else supplied.set(entry.name, from);
+  };
+  for (const resource of resources) for (const entry of resource.env) supply(entry, resource.where);
+  for (const entry of settingsEnv) supply(entry, 'settings_env_names');
+  for (const entry of appEnv) {
+    if (!supplied.has(entry.name)) {
+      fail(reasons, REASONS.ENV_NAME_UNCOVERED, `app env name ${entry.shown} is not covered: list it under a resource's env_names or settings_env_names`);
     }
   }
 
@@ -259,4 +267,4 @@ function main(argv) {
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = { BUCKET_KIND, MAP_SCHEMA, REASONS, SECRET_SOURCES, checkMap, readJson };
+module.exports = { BUCKET_KIND, MAP_SCHEMA, REASONS, SECRET_ENV_NAME, SECRET_SOURCES, checkMap, readJson, shownName };

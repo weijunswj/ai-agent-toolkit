@@ -15,7 +15,7 @@
 // Exit codes: 0 PASS; 2 FAIL; 1 usage error or unreadable file.
 
 const { findSecrets } = require('./preflight-check.cjs');
-const { readJson } = require('./rehearsal-map-check.cjs');
+const { SECRET_ENV_NAME, readJson } = require('./rehearsal-map-check.cjs');
 
 const SETTINGS_SCHEMA = 'toolkit.release-settings.v1';
 const NAMES_SCHEMA = 'toolkit.app-env-names.v1';
@@ -23,6 +23,9 @@ const RESULT_SCHEMA = 'toolkit.release-settings-check.v1';
 const SETTINGS_KEYS = Object.freeze(['schema', 'settings', 'secret_names']);
 const NAMES_KEYS = Object.freeze(['schema', 'names']);
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+// Only an upper-case snake case name is printed; any other name, such as a value pasted into a name
+// list, is reported by its place.
+const SHOWN_NAME = /^[A-Z][A-Z0-9_]*$/;
 
 const REASONS = Object.freeze({
   SETTINGS_INVALID: 'SETTINGS_INVALID',
@@ -48,25 +51,33 @@ function closedKeys(value, keys, where, reasons) {
   }
 }
 
+function entry(name, place) {
+  return { name, place, shown: SHOWN_NAME.test(name) ? name : place };
+}
+
+// A list of unique env key names, each with its place; each bad entry is named by place only.
 function nameList(list, where, reasons) {
   if (!Array.isArray(list)) {
     fail(reasons, REASONS.SETTINGS_INVALID, `${where} must be a list of env key names`);
     return [];
   }
-  const names = [];
+  const entries = [];
   list.forEach((name, index) => {
-    if (typeof name !== 'string' || !ENV_NAME.test(name)) fail(reasons, REASONS.SETTINGS_INVALID, `${where}[${index}] is not an env key name`);
-    else if (names.includes(name)) fail(reasons, REASONS.SETTINGS_INVALID, `${where} lists ${name} twice`);
-    else names.push(name);
+    const place = `${where}[${index}]`;
+    if (typeof name !== 'string' || !ENV_NAME.test(name)) fail(reasons, REASONS.SETTINGS_INVALID, `${place} is not an env key name`);
+    else if (entries.some((item) => item.name === name)) fail(reasons, REASONS.SETTINGS_INVALID, `${entry(name, place).shown} is listed twice in ${where}`);
+    else entries.push(entry(name, place));
   });
-  return names;
+  return entries;
 }
 
-// Numbers and booleans are limits and flags, such as MAX_TOKENS: 4096; the screen reads strings.
-// A secret that is a number goes in secret_names like every other secret.
+// Numbers and booleans are limits and flags, such as MAX_TOKENS: 4096, so the screen skips them,
+// except a number under a secret-shaped name (DB_PASSWORD: 83749201), which is screened as a secret.
+// A plural TOKENS is a count, not a token. A boolean cannot hold a secret.
 function secretScreen(settings, names) {
+  const screened = (key, value) => (typeof value === 'string' || (typeof value === 'number' && SECRET_ENV_NAME.test(key)) ? value : null);
   const strings = isObject(settings.settings)
-    ? Object.fromEntries(Object.entries(settings.settings).map(([key, value]) => [key, typeof value === 'string' ? value : null]))
+    ? Object.fromEntries(Object.entries(settings.settings).map(([key, value]) => [key, screened(key, value)]))
     : settings.settings;
   return [
     ...findSecrets({ ...settings, settings: strings }, 'settings file', []),
@@ -96,22 +107,24 @@ function checkSettings(settings, names) {
   const expected = [];
   if (!isObject(settings.settings)) fail(reasons, REASONS.SETTINGS_INVALID, 'settings must map each non-secret env key name to its value');
   else {
-    for (const [name, value] of Object.entries(settings.settings)) {
-      if (!ENV_NAME.test(name)) fail(reasons, REASONS.SETTINGS_INVALID, 'settings has a key that is not an env key name');
+    Object.entries(settings.settings).forEach(([name, value], index) => {
+      const item = entry(name, `settings key ${index + 1}`);
+      if (!ENV_NAME.test(name)) fail(reasons, REASONS.SETTINGS_INVALID, `${item.place} is not an env key name`);
       else if (!['string', 'number', 'boolean'].includes(typeof value)) {
-        fail(reasons, REASONS.SETTINGS_INVALID, `settings.${name} must be a string, number or boolean`);
-      } else expected.push(name);
-    }
+        fail(reasons, REASONS.SETTINGS_INVALID, `setting ${item.shown} must be a string, number or boolean`);
+      } else expected.push(item);
+    });
   }
-  for (const name of nameList(settings.secret_names, 'secret_names', reasons)) {
-    if (expected.includes(name)) fail(reasons, REASONS.SETTINGS_INVALID, `${name} is both a setting and a secret name`);
-    else expected.push(name);
+  for (const item of nameList(settings.secret_names, 'secret_names', reasons)) {
+    if (expected.some((known) => known.name === item.name)) fail(reasons, REASONS.SETTINGS_INVALID, `${item.shown} is both a setting and a secret name`);
+    else expected.push(item);
   }
   const actual = nameList(names.names, 'names', reasons);
   if (reasons.length) return result;
 
-  result.missing = expected.filter((name) => !actual.includes(name)).sort();
-  result.extra = actual.filter((name) => !expected.includes(name)).sort();
+  const lacks = (list, other) => list.filter((item) => !other.some((known) => known.name === item.name)).map((item) => item.shown).sort();
+  result.missing = lacks(expected, actual);
+  result.extra = lacks(actual, expected);
   if (result.missing.length) {
     fail(reasons, REASONS.NAMES_MISSING, `the app lacks ${result.missing.join(', ')}; writing a value into an app is an env change with its own approval`);
   }
