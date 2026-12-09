@@ -39,7 +39,6 @@ Each skill is a folder under [skills/](skills/). Portable skills work in any pro
 |---|---|
 | [n8n Safety Router](skills/n8n-safety-router/) | The safety rules to load before any n8n work. |
 | [n8n Environment Setup](skills/n8n-environment-setup/) | Set up n8n locally or on a server, with backups and the official n8n skills. |
-| [n8n Workflow Transport](skills/n8n-workflow-transport/) | Clean, check and compare n8n workflow files before an approved import or export. |
 | [Secure CI/CD](skills/secure-ci-cd/) | Plan security-first CI/CD and GitHub Actions; block personal data in commits and pull requests; scan a repository for committed credentials. |
 | [Skill Product Review](skills/skill-product-review/) | Review third-party agent skills before using or adapting them. |
 | [Local AI Safety](skills/local-ai-safety/) | Review local AI runtimes, model downloads and exposed endpoints. |
@@ -79,12 +78,12 @@ Maintainers start with [AGENTS.md](AGENTS.md). There is no repo-wide MCP server;
 
 ## Appendix: Source-of-Truth Contract
 
-<!-- AI-AGENT-TOOLKIT:repo/contracts/source-of-truth-contract.md:BEGIN SOURCE-OF-TRUTH-CONTRACT v2 toolkit=3.268.0 sha256=c117d9f1e540 -->
+<!-- AI-AGENT-TOOLKIT:repo/contracts/source-of-truth-contract.md:BEGIN SOURCE-OF-TRUTH-CONTRACT v2 toolkit=3.269.0 sha256=64008ff0f6df -->
 ## Source-of-Truth Contract
 
 - `skills/**` is the canonical product surface; each skill folder is the install unit and is edited directly. Portable skills may be copied into other agents; Toolkit's own skills ship in the plugin and are not for copying. `skills/controller-bootstrap/` is an explicit-only re-entry procedure for an assigned Toolkit controller; it depends on the live `repo/CONTROLLER.md` and `repo/contracts/controller-kernel/stack-registry-v3.json` and is not a policy copy, role assignment or permission.
 - `repo/contracts/**` holds the machine contracts (schemas, policies, fixtures, templates, agent-rule sources); `repo/scripts/**` the runtime and maintenance code; `repo/tests/**` the focused tests. `repo/contracts/agent-rules/toolkit-skill-routing.md` routes the current skill set and records omitted skills.
-- One direct canonical tree: new skills go under `skills/**` after Skill Creation Center review, everything else under `repo/**`. No secondary ownership, publication, packaging or generic sync layers. Only two synchronizers exist: `repo/scripts/sync-repo-doc-contract.cjs` (this block) and `repo/scripts/sync-agent-instruction-shims.cjs` (the three n8n safety derivatives of `repo/contracts/agent-rules/n8n-safety-rules.md` in `skills/n8n-safety-router/`, `skills/n8n-environment-setup/references/` and `skills/n8n-workflow-transport/references/`). Repair with those exact commands; there is no generic `run sync`.
+- One direct canonical tree: new skills go under `skills/**` after Skill Creation Center review, everything else under `repo/**`. No secondary ownership, publication, packaging or generic sync layers. Only two synchronizers exist: `repo/scripts/sync-repo-doc-contract.cjs` (this block) and `repo/scripts/sync-agent-instruction-shims.cjs` (the two n8n safety derivatives of `repo/contracts/agent-rules/n8n-safety-rules.md` in `skills/n8n-safety-router/` and `skills/n8n-environment-setup/references/`). Repair with those exact commands; there is no generic `run sync`.
 - `repo/source-watch/provenance/**/SOURCE-LOCK.json` holds only active third-party pins (upstream repo, ref, commit, update policy, attribution, allowlist, blob pins). Scheduled source-watch only opens or refreshes a review PR: it never copies upstream files, edits locks, runs upstream code, merges, pushes to main or runs live n8n, and a notification is not approval.
 - `.codex-plugin/` and `.claude-plugin/` hold each host's native plugin metadata and never update the other host. There is no repo-wide MCP surface; n8n work uses the official n8n Skills and API, with setup guidance in `skills/n8n-environment-setup/`. Skill and runtime context stays local and traceable; external links may support provenance but are never required to run.
 - Coordinated decisions use controller-decision v2, the captured registry v3 revision and raw digest, nested IR v3, Codex adapter v2 and CURRENT v2, and no other versions. The canonical profiles are owner-gpt and owner-claude; their independent full-scope reviewer sets are defined only by the pinned registry and currently contain one member each, with no additional peer. Source progress does not establish native or installed qualification.

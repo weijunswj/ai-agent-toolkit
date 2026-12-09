@@ -5,7 +5,8 @@
 // plugin manifests hosts read, then refreshes the generated surfaces that carry the version
 // (managed-block markers, the README contract block and the published-surface baseline).
 // The merging agent runs --next on the PR branch at merge time, after merging main, to fold the
-// PR's changelog fragments (the level comes from the PR body's Bump: line). An older PR that
+// PR's changelog fragments (the level comes from the PR body's Bump: line) and set each readers gate the
+// branch adds or changes to the version it picks. An older PR that
 // already carries its own bump is reapplied above main by toolkit-rebump-prs.cjs.
 // Usage: node repo/scripts/bump-version.cjs <x.y.z> [--workspace <repo root>]
 //        node repo/scripts/bump-version.cjs --next patch|minor|major [--base <ref>] [--workspace <repo root>]
@@ -119,6 +120,8 @@ function bumpNext({ level, base, workspace, today = new Date().toISOString().sli
   if (changelogHeadings(changelog).some((heading) => topChangelogVersion(heading) === version)) {
     throw new Error(`the CHANGELOG already has a ${version} heading`);
   }
+  // A readers gate this branch adds or changes names the release it becomes, which only this bump knows.
+  const gates = require('./toolkit-readers-first.cjs').setBranchGates(workspace, baseSha, version);
 
   let skillVersion = '';
   const skillChanged = git(workspace, ['diff', '--quiet', baseSha, 'HEAD', '--', PROJECTS_SKILL_DIR_REL_PATH]).status === 1;
@@ -136,7 +139,7 @@ function bumpNext({ level, base, workspace, today = new Date().toISOString().sli
   fs.writeFileSync(changelogFile, folded);
   for (const rel of fragmentRels) fs.rmSync(path.join(workspace, ...rel.split('/')));
   const result = bumpVersion(version, workspace);
-  return { ...result, baseSha, baseVersion, folded: [...fragmentRels, ...(unreleased.notes ? [`the "${UNRELEASED_HEADING}" section`] : [])], skillVersion,
+  return { ...result, baseSha, baseVersion, folded: [...fragmentRels, ...(unreleased.notes ? [`the "${UNRELEASED_HEADING}" section`] : [])], skillVersion, gates,
     olderCopiesMustUpdate: require('./toolkit-readers-first.cjs').readersFirstRelease(folded) === version };
 }
 
@@ -147,6 +150,7 @@ function main() {
       const result = bumpNext({ level: args.next, base: args.base, workspace: args.workspace });
       console.log(`Toolkit version is now ${result.version} (${args.base} at ${result.baseSha} was ${result.baseVersion}). Wrote ${result.files.join(', ')}; refreshed ${result.refreshed.join(', ')}.`);
       console.log(`Folded ${result.folded.join(', ')} into ${CHANGELOG_REL_PATH}.${result.skillVersion ? ` Projects skill Version is now ${result.skillVersion}.` : ''}`);
+      for (const gate of result.gates) console.log(`Set ${gate.name} in ${gate.rel} from ${gate.from} to ${result.version}, the release this branch becomes.`);
       if (result.olderCopiesMustUpdate) console.log(`This release carries an "Older copies must update" section: governed repositories raise min_toolkit to ${result.version}.`);
       console.log('Review the diff, commit it as the last commit, push and wait for green CI before the merge.');
       return;

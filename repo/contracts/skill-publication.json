@@ -73,10 +73,6 @@
       "class": "portable",
       "reason": "Safety rules for any n8n work."
     },
-    "n8n-workflow-transport": {
-      "class": "portable",
-      "reason": "Prepares n8n workflow files offline in any project."
-    },
     "release-readiness-audit": {
       "class": "portable",
       "reason": "Runs a guarded release-readiness audit on any repository."

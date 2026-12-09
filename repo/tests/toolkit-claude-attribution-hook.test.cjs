@@ -23,13 +23,19 @@ function brokenHook(t, guardSource) {
 
 const GUARDED = ['git commit -m "Fix"', 'git -C sub commit -F msg.txt', 'gh pr create --title x --body y', 'gh pr edit 5 --body y', 'gh pr merge 5', 'gh --% pr create --title x --body y'];
 const PUSHES = ['git push origin feature', 'git -C sub push', 'git push --force-with-lease origin feature', 'cd sub && git push', 'git --% push origin feature'];
-const OTHER = ['git status', 'npm test', 'gh pr view 5', 'git log --oneline', 'echo commit', 'echo push'];
+const OTHER = ['git status', 'npm test', 'gh pr view 5', 'git log --oneline', 'echo commit', 'echo push', 'G"it" status', 'gi\\t log'];
+// Named failures (#1005, PR 1865 G2 L4 and L5): the healthy guard reads Git, GIT and git.EXE as git, and a
+// shell removes quotes, escapes and PowerShell quote marks from g"it", so the fallback must refuse them too.
+const quotes = require('./support/hostile-inputs.cjs').POWERSHELL_QUOTES;
+const SPELLED = ['Git', 'GIT', 'git.EXE', 'g"it"', "g'it'", 'gi\\t', "$'git'", `g${quotes['left-double']}it${quotes['right-double']}`];
+const SPELLED_GUARDED = [...SPELLED.map(word => `${word} commit -m "Fix"`), 'Gh pr create --title x --body y', 'g"h" pr merge 5'];
+const SPELLED_PUSHES = SPELLED.map(word => `${word} push origin feature`);
 
 test('A23: when the attribution check cannot run, only commit, push and pull request commands are refused, with a plain reason', t => {
   for (const [label, source] of [['missing guard', null], ['guard throws on load', 'throw new Error("broken");\n'],
     ['guard throws on call', 'module.exports = { attributionDecision() { throw new Error("broken"); } };\n']]) {
     const run = brokenHook(t, source);
-    for (const command of GUARDED) {
+    for (const command of [...GUARDED, ...SPELLED_GUARDED]) {
       const result = run(command);
       assert.equal(result.status, 2, `${label}: ${command}`);
       const decision = JSON.parse(result.stdout).hookSpecificOutput;
@@ -38,7 +44,7 @@ test('A23: when the attribution check cannot run, only commit, push and pull req
       assert.equal(result.stderr.trim(), CHECK_FAILED_REASON);
     }
     // A push the credential check could not check is refused, as on Codex, wherever it runs.
-    for (const command of PUSHES) {
+    for (const command of [...PUSHES, ...SPELLED_PUSHES]) {
       const result = run(command);
       assert.equal(result.status, 2, `${label}: ${command}`);
       assert.equal(JSON.parse(result.stdout).hookSpecificOutput.permissionDecisionReason, PUSH_CHECK_FAILED_REASON, `${label}: ${command}`);
@@ -74,12 +80,16 @@ test('input that is not JSON is refused in governed work, where it could be a pu
 });
 
 test('A23: the fallback screen is broader than the guard, never narrower', () => {
-  for (const command of [...GUARDED, 'git commit', 'git -c x=y commit --amend', 'gh  pr  create']) assert.ok(mayCarryAttribution(command), command);
-  for (const command of [...PUSHES, 'git push', 'git -c x=y push', 'git.exe push origin HEAD:main']) assert.ok(mayPush(command), command);
+  for (const command of [...GUARDED, ...SPELLED_GUARDED, 'git commit', 'git -c x=y commit --amend', 'gh  pr  create']) assert.ok(mayCarryAttribution(command), command);
+  for (const command of [...PUSHES, ...SPELLED_PUSHES, 'git push', 'git -c x=y push', 'git.exe push origin HEAD:main']) assert.ok(mayPush(command), command);
   for (const command of OTHER) {
     assert.equal(mayCarryAttribution(command), false, command);
     assert.equal(mayPush(command), false, command);
   }
+  // The hook's own copy of the spelling marks matches the shell reader's, character for character.
+  const { withoutSpellingMarks } = require('../scripts/toolkit-shell-call.cjs');
+  const characters = [...Array.from({ length: 95 }, (_, index) => 32 + index), ...Array.from({ length: 7 }, (_, index) => 0x2018 + index)].map(point => String.fromCodePoint(point));
+  for (const mark of characters) assert.equal(mayPush(`g${mark}it push`), withoutSpellingMarks(`g${mark}it`) === 'git', `U+${mark.codePointAt(0).toString(16)}`);
   assert.match(PUSH_CHECK_FAILED_REASON, /^Toolkit could not check this push or pull request for credentials \(the check could not load\), so it refused it\./);
 });
 

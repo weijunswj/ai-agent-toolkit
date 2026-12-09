@@ -13,7 +13,8 @@
 // - readersFirstProblems: the CI check (validate-toolkit.cjs, against the pull request base). A branch
 //   that adds a finding code, record field, programme schema property or value, or stored value
 //   without the section naming it fails, and so does a readers gate (a `<NAME>_READERS_SINCE`
-//   release) above the newest such release, which governed repositories would never reach.
+//   release) above the newest such release, which governed repositories would never reach, or one this
+//   branch adds or changes to any release but the one this branch becomes.
 //
 // The failure this prevents: every release, patches included, opened a programme file pull request in
 // every governed repository, though min_toolkit only has to move for readers before writers; and once
@@ -33,6 +34,7 @@ const RELEASE = /^## (\d+\.\d+\.\d+)(?:\s.*)?$/;
 // What older copies read, checked here from text so a base commit is judged without running it.
 const STATE_REL_PATH = 'skills/github-program-reconciler/scripts/programme-state.cjs';
 const ARCHIVE_REL_PATH = 'skills/github-program-reconciler/scripts/programme-page-archive.cjs';
+const FREEZE_REL_PATH = 'skills/github-program-reconciler/scripts/programme-freeze.cjs';
 const SCHEMA_DIR_REL_PATH = 'repo/contracts/programme-state';
 const SCHEMA_SUFFIX = '.schema.json';
 // The stored value lists the programme state reader checks documents against, by file: each is every
@@ -48,6 +50,7 @@ const STORED_VALUE_LISTS = Object.freeze({
     'HEAD_BOUND_CODES', 'ISSUELESS_CODES',
   ]),
   [ARCHIVE_REL_PATH]: Object.freeze(['NOTE_REASONS', 'GROUPS', 'LEGACY_GROUPS']),
+  [FREEZE_REL_PATH]: Object.freeze(['HELD_REASONS']),
 });
 // Two of those lists work the other way round: a value in them makes a check require more of a
 // document (HEAD_BOUND_UAT an at_head, DECIDED_REVIEW a verdict). Adding one asks less of older
@@ -698,6 +701,52 @@ function readersGates(workspace, read) {
   return { gates, problems };
 }
 
+// The readers gates the base holds, as `<name>@<version>` (one git run), or null when git cannot read
+// them. A gate the base already holds at that version is one this branch left as it was.
+function baseGates(workspace, base) {
+  const found = git(workspace, ['grep', '-h', '-E', "^const [A-Z][A-Z0-9_]*_READERS_SINCE = '", `${base}^{commit}`, '--',
+    ':(glob)repo/scripts/**/*.cjs', ':(glob)skills/*/scripts/**/*.cjs']);
+  if (found.status !== 0 && found.status !== 1) return null;
+  const held = new Set();
+  for (const line of String(found.stdout).split('\n')) {
+    const match = GATE.exec(line.replace(/\r$/, ''));
+    if (match) held.add(`${match[1]}@${match[2]}`);
+  }
+  return held;
+}
+
+// The readers gates this branch adds or changes (its `<name>@<version>` is not held at the base), each
+// set to `version`, the release the merge bump picks: [{ rel, name, from }]. A gate written at review
+// time names a next version of the base it saw; once main ships that release first, or a merge train
+// bumps above the branch's own level, only the bump knows the release the branch becomes, and a merge
+// train's verify reruns this same bump. Reads the plain gate lines only, with no parser: what the
+// readers-first check cannot read it still fails. Throws when git cannot read the base's gates.
+function setBranchGates(workspace, base, version) {
+  const held = baseGates(workspace, base);
+  if (!held) throw new Error(`cannot read the readers gates at the base ${base}; fetch full history`);
+  const dirs = ['repo/scripts'];
+  try {
+    for (const skill of fs.readdirSync(path.join(workspace, 'skills')).sort()) dirs.push(`skills/${skill}/scripts`);
+  } catch { /* no skills folder */ }
+  const set = [];
+  for (const rel of dirs.flatMap(dir => scriptsUnder(workspace, dir))) {
+    const file = path.join(workspace, ...rel.split('/'));
+    const text = fs.readFileSync(file, 'utf8');
+    if (!text.includes('_READERS_SINCE')) continue;
+    const lines = text.split('\n');
+    let changed = false;
+    for (const [index, line] of lines.entries()) {
+      const match = GATE.exec(line.replace(/\r$/, ''));
+      if (!match || match[2] === version || held.has(`${match[1]}@${match[2]}`)) continue;
+      lines[index] = line.replace(`'${match[2]}'`, `'${version}'`);
+      set.push({ rel, name: match[1], from: match[2] });
+      changed = true;
+    }
+    if (changed) fs.writeFileSync(file, lines.join('\n'));
+  }
+  return set;
+}
+
 const listed = labels => (labels.length > LISTED ? `${labels.slice(0, LISTED).join(', ')} and ${labels.length - LISTED} more` : labels.join(', '));
 // A name counts only in backticks, exactly: a common value (`PENDING`, `open`) is never named by an
 // unrelated use of the word, and an empty value is named only as ``.
@@ -721,7 +770,10 @@ function readersFirstProblems({ workspace, base }) {
   if (!baseVersion || !headVersion || headChangelog === null) {
     return [`the readers-first check cannot read ${VERSION_REL_PATH} or ${CHANGELOG_REL_PATH} at the base ${base} and on this branch; fetch full history`];
   }
-  const bumped = headVersion !== baseVersion;
+  // Bumped only to one of the base's next versions: a tree behind the base (a local run against a newer
+  // main) is not bumped, so the gate advice never names a release that already shipped.
+  const nextVersions = LEVELS.map(level => nextVersion(baseVersion, level));
+  const bumped = nextVersions.includes(headVersion);
 
   // This branch's own notes: its fragments, any "## Unreleased" notes and, once bumped, its release entry.
   const notes = fragmentFiles(workspace).map(rel => parseFragment(fs.readFileSync(path.join(workspace, ...rel.split('/')), 'utf8')).body);
@@ -780,12 +832,21 @@ function readersFirstProblems({ workspace, base }) {
   // Readers gates: governed repositories reach only releases older copies must update to (while none
   // is flagged, every release), so a gate above the newest one never switches on. Before the bump, a
   // gate at the base's next version passes when this branch carries the section; the bumped head's
-  // run then checks it exactly.
+  // run then checks it exactly. A gate this branch adds or changes waits for readers this branch
+  // brings, so it must name the release this branch becomes: a base's next version before the bump,
+  // exactly the bumped version after it. A release that already shipped lacks those readers, and its
+  // copies would refuse what the gate lets through.
   const newest = readersFirstRelease(headChangelog) || firstRelease(headChangelog)?.release || headVersion;
-  const nextVersions = LEVELS.map(level => nextVersion(baseVersion, level));
   const gates = readersGates(workspace, parser.read);
   problems.push(...gates.problems);
+  const held = gates.gates.length ? baseGates(workspace, base) : new Set();
+  if (!held) problems.push(`the readers-first check cannot read the readers gates at the base ${base}; fetch full history`);
   for (const gate of gates.gates) {
+    const becomes = bumped ? [headVersion] : nextVersions;
+    if (held && !held.has(`${gate.name}@${gate.version}`) && !becomes.includes(gate.version)) {
+      problems.push(`${gate.rel} sets ${gate.name} to ${gate.version}, which this branch sets but is not the release this branch becomes, so copies of releases that lack its readers would refuse what it lets through; set it to ${bumped ? headVersion : `the base ${baseVersion}'s next version (${nextVersions.join(', ')})`}`);
+      continue;
+    }
     if (compareVersions(gate.version, newest) <= 0) continue;
     const reachable = !bumped && nextVersions.includes(gate.version);
     if (reachable && section) continue;
@@ -797,5 +858,5 @@ function readersFirstProblems({ workspace, base }) {
 }
 
 module.exports = Object.freeze({
-  STORED_VALUE_LISTS, neededRelease, readersFirstProblems, readersFirstRelease,
+  STORED_VALUE_LISTS, neededRelease, readersFirstProblems, readersFirstRelease, setBranchGates,
 });
