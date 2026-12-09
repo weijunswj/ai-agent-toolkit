@@ -620,23 +620,42 @@ function refuseNewBuild(context, parentDoc, { issue, role, forPr = null, success
   }
   if (successor && forPr === null) return;
   const { buildRefusal } = require('./landing-route.cjs');
-  const reader = new state.BuildCapReader({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }),
-    binding: { ...context.binding, repository: context.repository }, now: nowText(deps) });
   let refusal = null;
   try {
     if (forPr !== null) {
-      reader.fixRoundPr({ issue, doc: context.store.read('child', issue).doc, number: forPr });
+      buildCapReader(context, deps).fixRoundPr({ issue, doc: context.store.read('child', issue).doc, number: forPr });
       return;
     }
-    const snapshot = context.store.readSnapshot();
-    const children = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
     const interruptStep = require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('interrupt --issue <n> --reason <why>');
-    refusal = buildRefusal({ ...reader.read({ parent: parentDoc, children }), interruptStep });
+    refusal = buildRefusal({ ...buildCapRead(context, parentDoc, deps), interruptStep });
   } catch (error) {
     if (!error.code || error.code === 'USAGE') throw error;
     throw new ProgrammeError('READ_FAILED', `G1 build not assigned: the live read of the open PRs and task states did not finish (${error.code}), so the open-PR cap and the ready PRs could not be checked. Nothing was written; run it again.`);
   }
   if (refusal) throw new ProgrammeError(refusal.code, refusal.message);
+}
+
+function buildCapReader(context, deps) {
+  return new state.BuildCapReader({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }),
+    binding: { ...context.binding, repository: context.repository }, now: nowText(deps) });
+}
+
+// The one live read of what a new G1 build waits on (BuildCapReader.read over every child document of
+// one store snapshot): { load, ready, skipped }. Assign and reopen refuse from it (refuseNewBuild), and
+// the merge train's `load` and `find` print it (buildLoadOf), so they can never disagree.
+function buildCapRead(context, parentDoc, deps) {
+  const snapshot = context.store.readSnapshot();
+  const children = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
+  return buildCapReader(context, deps).read({ parent: parentDoc, children });
+}
+
+// The open-PR cap's load for the repository at `root`, read only: landing-route.cjs loadReport of
+// buildCapRead, with the repository it is for. Throws GITHUB_GOVERNANCE_OFF where governance is off (no
+// cap there) and what the reads throw.
+function buildLoadOf(root, deps = {}) {
+  const context = openContext({ command: 'show', 'repo-root': root }, deps);
+  const report = require('./landing-route.cjs').loadReport(buildCapRead(context, readParent(context), deps));
+  return { repository: context.repository, ...report };
 }
 
 // The gate session entries an assign or reopen pushed out past the list's limit.
@@ -2464,4 +2483,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = Object.freeze({ queueOf, ownerDoneWhenBackfill, ownerParentHolder, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });
+module.exports = Object.freeze({ queueOf, buildLoadOf, ownerDoneWhenBackfill, ownerParentHolder, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });
