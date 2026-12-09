@@ -1,6 +1,0 @@
-### Changed
-
-- **A required check passes only from its own workflow file:** every merge reader (the programme's pull request reads, the merge-train finder and land, the refresh landing, the merge card check and the landed check) now counts a passing GitHub Actions run of a required check only when it comes from the one workflow file the default-branch protection check places that check at. A pass from another workflow file with a job of the same name reads as missing, and a failure from it still turns the check red.
-- **Unreadable workflows hold:** when the default branch's workflow files cannot be read (the programme's GitHub read, or git at the commit the merged binding was read from), no required check reads passed, and each reader says why and what to run. A required check the protection check cannot place at one workflow file reads as before.
-- **One read, no new request:** the programme reads the default branch's workflow folder inside the pull request reads it already makes, once per reader; the merge commands read it with git from the local clone.
-- **Merge eligibility command carries the Toolkit path:** the gate rules and the Projects controller skill give `node <Toolkit>/repo/scripts/toolkit-auto-merge-eligible.cjs`.
