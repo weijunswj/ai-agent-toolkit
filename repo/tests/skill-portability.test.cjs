@@ -148,7 +148,7 @@ test('skill classes: the contract holds the owner-confirmed classes for every sk
     'controller-bootstrap', 'github-program-reconciler', 'repository-agent-rules',
     'toolkit-env', 'toolkit-playbooks', 'toolkit-setup'
   ]);
-  assert.equal(byClass('portable').length, 15);
+  assert.equal(byClass('portable').length, 14);
   const folders = fs.readdirSync(path.join(repoRoot, 'skills'), { withFileTypes: true })
     .filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
   assert.deepEqual(Object.keys(contract.skills).sort(), folders);

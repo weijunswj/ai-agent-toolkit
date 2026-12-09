@@ -455,6 +455,22 @@ test('AT10: broken Windows launcher refuses issue close and pr create, new, edit
   }
 });
 
+test('broken Windows launcher refuses a commit or push whose git word is spelled with quotes, escapes or capitals', { skip: process.platform !== 'win32' }, t => {
+  // Named failure (#1005, PR 1865 G2 L5): the launcher screen read raw text, so `g"it" push` ran unchecked.
+  const q = require('./support/hostile-inputs.cjs').POWERSHELL_QUOTES;
+  for (const word of ['g"it"', "g'it'", 'gi\\t', "$'git'", 'GIT', `g${q['left-double']}it${q['right-double']}`]) {
+    for (const command of [`${word} push origin feature`, `${word} commit -m x`]) {
+      const r = runBrokenWindowsLauncher(t, { tool_name: 'Bash', tool_input: { command } });
+      assert.equal(r.status, 2, `${command}: ${r.stderr}`);
+      assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'deny');
+    }
+  }
+  for (const command of ['g"it" status', 'gi\\t log']) {
+    const r = runBrokenWindowsLauncher(t, { tool_name: 'Bash', tool_input: { command } });
+    assert.equal(r.status, 1, `${command}: ${r.stderr}`);
+  }
+});
+
 test('Windows launcher without Node blocks helper launches and unreadable input with exit 2 and a deny', { skip: process.platform !== 'win32' }, t => {
   const cases = [
     { tool_name: 'spawn_agent', cwd: ROOT, tool_input: { agent_type: 'toolkit-g1-helper' } },

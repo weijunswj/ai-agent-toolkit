@@ -22,13 +22,13 @@
 //      and a script of plain `node <file>.cjs` lines ending with `node repo/scripts/run-tests.cjs
 //      --verify-ci`, which fails unless every needed job succeeded (see aggregateProblem). Without
 //      one, P4 is unverified, never conformant.
-//   P7 one run per commit: that job's workflow runs only on pull requests (`pull_request`,
-//      `pull_request_target`), the merge queue (`merge_group`) and pushes to exactly one branch,
-//      the default branch or `main` (the form Toolkit's templates ship, accepted where the default
-//      branch is another one; there a branch named main would also get push runs). Any other trigger
-//      (a push to every or another branch, a tag push, `workflow_dispatch`, `schedule`, `workflow_run`
-//      or any other event) can give a pull request's commit a second run of the same check, and one
-//      run can hide the other; it is drift. A push filter this check does not read, an empty branch
+//   P7 one run per commit: that job's workflow runs only on pull requests (`pull_request` or
+//      `pull_request_target`, not both), the merge queue (`merge_group`) and pushes to exactly one
+//      branch, the default branch or `main` (the form Toolkit's templates ship, accepted where the
+//      default branch is another one; there a branch named main would also get push runs). Both pull
+//      request events together, or any other trigger (a push to every or another branch, a tag push,
+//      `workflow_dispatch`, `schedule`, `workflow_run` or any other event), can give a pull request's
+//      commit a second run of the same check, and one run can hide the other; it is drift. A push filter this check does not read, an empty branch
 //      list, or a branch other than main while the default branch is unknown is unverified. Like P3
 //      and P4 it is a workflow problem for the repository's controller, and it never holds back
 //      Toolkit's ruleset.

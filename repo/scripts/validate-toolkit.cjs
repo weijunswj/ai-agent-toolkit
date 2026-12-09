@@ -76,7 +76,7 @@ const skillProductMigrationEntryKeys = Object.freeze([
   'successor_ids',
   'transition_id'
 ]);
-const ignoredDirs = new Set(['.git', 'node_modules', '_dist', 'dist', 'coverage', '.tmp', '.ai-agent-toolkit', '.n8n-local', '.n8n-production-cloudflare', '.to-sanitise', '.sanitised', '.n8n-workflow-backups', '.claude']);
+const ignoredDirs = new Set(['.git', 'node_modules', '_dist', 'dist', 'coverage', '.tmp', '.ai-agent-toolkit', '.n8n-local', '.n8n-production-cloudflare', '.n8n-workflow-backups', '.claude']);
 const allowedRootEntries = new Set([
   '.git', '.github', '.gitattributes', '.gitignore', '.codex-plugin', '.claude-plugin', '.claude', '.agents',
   'AGENTS.md', 'README.md', 'package.json', 'package-lock.json', 'repo', 'skills'
@@ -95,8 +95,6 @@ const executablePrefixes = [
   'skills/frontend-art-direction/tools/design-system-generator/scripts/',
   'skills/frontend-art-direction/tools/design-system-generator/tests/',
   'skills/external-operation-preflight/scripts/',
-  'skills/n8n-workflow-transport/templates/helper-scripts/import-export-sync/',
-  'skills/n8n-workflow-transport/templates/helper-scripts/sanitizer/',
   'skills/n8n-safety-router/scripts/', 'skills/github-program-reconciler/scripts/', 'skills/n8n-environment-setup/templates/.n8n-local/',
   'skills/n8n-environment-setup/templates/.n8n-production-cloudflare/',
   'skills/codex-ssh-hostinger-coolify-setup-maintainer/scripts/', 'skills/secure-ci-cd/scripts/',

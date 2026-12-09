@@ -196,7 +196,11 @@ test('validate fails a pull request that adds what older copies cannot read with
   const read = rel => fs.readFileSync(path.join(root, ...rel.split('/')), 'utf8');
   run('init', '-q', '-b', 'main');
   run('config', 'core.autocrlf', 'false');
-  for (const rel of [STATE, READERS, FREEZE, ARCHIVE, VERSION_REL_PATH, ...schemaFiles]) atBase.set(rel, real(rel));
+  // A gate this branch adds before its bump is held at the base version (support/pending-readers-gates),
+  // so the rows below test only what each one changes.
+  const realVersion = JSON.parse(real(VERSION_REL_PATH)).version;
+  const { pinPendingGates } = require('./support/pending-readers-gates.cjs');
+  for (const rel of [STATE, READERS, FREEZE, ARCHIVE, VERSION_REL_PATH, ...schemaFiles]) atBase.set(rel, [READERS, FREEZE].includes(rel) ? pinPendingGates(real(rel), { version: realVersion }) : real(rel));
   atBase.set(CHANGELOG, baseChangelog);
   atBase.set('repo/docs/changelog.d/README.md', real('repo/docs/changelog.d/README.md'));
   for (const [rel, text] of atBase) write(rel, text);
@@ -206,6 +210,7 @@ test('validate fails a pull request that adds what older copies cannot read with
   const base = run('rev-parse', 'HEAD');
   const baseVersion = JSON.parse(read(VERSION_REL_PATH)).version;
   const nextMinor = versionAtMerge.nextVersion(baseVersion, 'minor');
+  const nextPatch = versionAtMerge.nextVersion(baseVersion, 'patch');
 
   // Each change edits a real file at a real anchor; a missing anchor fails the test, never passes it.
   const edit = (rel, from, to) => {
@@ -279,8 +284,12 @@ test('validate fails a pull request that adds what older copies cannot read with
         edit(STATE, /\n {2}ATTENTION_FULL: [^\n]*/.exec(read(STATE))[0], '');
         edit(STATE, "'reparent', 'detach', ", "'reparent', ");
       } },
-    { id: 'C7 gate at or below the newest flagged release', name: 'NEW_READERS_SINCE', change: gate(baseVersion) },
+    // A gate this branch raises to a release that already shipped: copies at that release lack the
+    // readers it waits for, so it fails even at or below the newest flagged release.
+    { id: 'C7 gate raised to a release that already shipped', name: 'NEW_READERS_SINCE', why: /NEW_READERS_SINCE to [\d.]+, which this branch sets/, change: gate(baseVersion) },
     { id: 'C8 gate at the base\'s next version', name: 'NEW_READERS_SINCE', why: /NEW_READERS_SINCE/, change: gate(nextMinor) },
+    // Once bumped, a gate this branch sets must be the release it became, not another next version.
+    { id: 'C8 gate at a next version the bump did not pick', name: 'NEW_READERS_SINCE', why: /NEW_READERS_SINCE to [\d.]+, (?:which this branch sets|above)/, change: gate(nextPatch) },
     { id: 'C9 gate above both', name: 'NEW_READERS_SINCE', why: /NEW_READERS_SINCE/, change: gate('99.0.0') },
   ];
   const FRAGMENT = 'repo/docs/changelog.d/feature.md';
@@ -321,8 +330,9 @@ test('validate fails a pull request that adds what older copies cannot read with
     'C5 key another check holds, in a check moved to a new helper': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
     'C5 value removed from a list that requires more': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
     'C6 removed code and value': { none: P, fragment: P, bumped: P, unnamed: P, empty: F },
-    'C7 gate at or below the newest flagged release': { none: P, fragment: P, bumped: P, unnamed: P, empty: F },
+    'C7 gate raised to a release that already shipped': { none: F, fragment: F, bumped: F, unnamed: F, empty: F },
     'C8 gate at the base\'s next version': { none: F, fragment: P, bumped: P, unnamed: P, empty: F },
+    'C8 gate at a next version the bump did not pick': { none: F, fragment: P, bumped: F, unnamed: P, empty: F },
     'C9 gate above both': { none: F, fragment: F, bumped: F, unnamed: F, empty: F },
   };
 
@@ -358,7 +368,7 @@ test('validate fails a pull request that adds what older copies cannot read with
       }
       assert.ok(errors.length > 0, `${label} should fail`);
       if (column === 'empty') assert.ok(errors.some(error => /has an empty "### Older copies must update" section/.test(error)), label);
-      else if (column === 'unnamed' && !/^C[89] /.test(row.id)) assert.ok(errors.some(error => new RegExp(`does not name [^|]*${row.name}`).test(error)), label);
+      else if (column === 'unnamed' && !/^C[789] /.test(row.id)) assert.ok(errors.some(error => new RegExp(`does not name [^|]*${row.name}`).test(error)), label);
       else assert.ok(errors.some(error => row.why.test(error)), label);
     }
   }
@@ -369,6 +379,18 @@ test('validate fails a pull request that adds what older copies cannot read with
   const missing = 'f'.repeat(40);
   assert.match(validate(missing).join('\n'), /fetch full history/);
   assert.match(readers.readersFirstProblems({ workspace: root, base: missing }).join('\n'), /cannot read the base [0-9a-f]{40}.*fetch full history/);
+
+  // C11: a tree behind the base (a local run against a newer main) is not bumped, so the gate advice
+  // names the base's next versions, never the older release it holds, which already shipped.
+  const shipped = realEntries(2).versions[1];
+  write(VERSION_REL_PATH, `${JSON.stringify({ ...JSON.parse(read(VERSION_REL_PATH)), version: shipped }, null, 2)}\n`);
+  write(FRAGMENT, naming('NEW_READERS_SINCE'));
+  gate(baseVersion)();
+  const behind = readers.readersFirstProblems({ workspace: root, base }).filter(problem => problem.includes('NEW_READERS_SINCE to'));
+  assert.equal(behind.length, 1, behind.join(' | '));
+  assert.ok(behind[0].includes(`set it to the base ${baseVersion}'s next version (${nextPatch}, `), behind[0]);
+  assert.ok(!behind[0].includes(`set it to ${shipped}`), behind[0]);
+  restore();
 
   // What the check cannot read on this branch is a problem, never a skip.
   const unreadable = [
