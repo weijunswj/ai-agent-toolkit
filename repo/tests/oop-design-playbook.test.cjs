@@ -72,6 +72,26 @@ test('it holds the full design policy', () => {
   ]) assert.match(policy, rule);
 });
 
+test('the global principle line and the gate rules point to it, and only the playbook holds the policy', () => {
+  // One home for the policy (INT-TK421-1633): the global rules carry one principle line, the gate rules
+  // one pointer that keeps the review duty, and the playbook says both point to it.
+  const principles = section(read('repo/contracts/agent-rules/global-rules.md'), 'Development Principles');
+  const oop = principles.split('\n').filter(line => line.startsWith('- **OOP by default:**'));
+  assert.equal(oop.length, 1, 'one "OOP by default" principle line');
+  assert.match(oop[0], /owner objects behind interfaces, with dependencies passed in/);
+  assert.match(oop[0], /plug-ins \(hosts, stores, transports\) are adapters, never branches in shared code/);
+  assert.match(oop[0], /\(OOP design playbook\)\.$/);
+  const gate = read('repo/contracts/agent-rules/gate-rules.md');
+  const pointer = gate.split('\n').filter(line => line.startsWith('- **Design policy:**'));
+  assert.equal(pointer.length, 1, 'one gate-rules design policy line');
+  assert.match(pointer[0], /^- \*\*Design policy:\*\* follow the OOP design playbook \(`toolkit-playbooks`, `oop-design\.md`\); /);
+  assert.match(pointer[0], /planning, validation and every review check the actual state and effect owners and their dependency contracts, not class counts\.$/);
+  for (const copy of ['cohesive owner object', 'classes that only forward', 'Refactors keep public behaviour', 'canonical source']) {
+    assert.ok(!gate.includes(copy), `the gate rules no longer repeat the policy: ${copy}`);
+  }
+  assert.match(read(PLAYBOOK), /^# OOP Design\n\n[^\n]*The global rules' OOP principle and the gate rules' design policy point here\.\n/);
+});
+
 test('both playbook indexes route every code change to it', () => {
   assert.match(read('skills/toolkit-playbooks/SKILL.md'), /^- Writing or changing code[^\n]*: read \[OOP design\]\(oop-design\.md\)\.$/m);
   const index = read('repo/docs/agent-playbooks/INDEX.md');
