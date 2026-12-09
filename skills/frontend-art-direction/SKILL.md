@@ -22,7 +22,7 @@ For design and review tasks, read the relevant references only when useful:
 - `references/design-system-workflow.md` for design system templates.
 - `references/component-patterns.md` for common UI patterns.
 - `references/existing-design-sources.md` before visual changes, for the discovery list, stop rule and precedence.
-- `references/design-md-contract.md` when the target app has `DESIGN.md` / `design.md`, or when the user asks for one or says yes to the `DESIGN.md` offer.
+- `references/design-md-contract.md` when the target app has `DESIGN.md` / `design.md`, when the user asks for one, or before writing one.
 - `references/frontend-quality-rubric.md` for scoring reviews.
 - `references/privacy-security-safety.md` for high-risk surface gates.
 - `references/stack-playbooks.md` for React, Next.js, Tailwind, shadcn/ui, charts, forms, and accessibility guidance.
@@ -35,7 +35,7 @@ Before visual changes, make one bounded discovery pass for the repository's exis
 
 When sources disagree, follow the precedence in that reference. When shipped code and a written spec conflict, report the conflict, the files on each side and the source you followed; never silently change either one to match the other. Name what you relied on in the report with one `Design sources used:` line: the files you used, `none found` after a pass that found nothing, or `skipped (tiny fix)` when you skipped the pass.
 
-If the target app has a `DESIGN.md` or `design.md`, read it as one of those sources. Never propose a new `DESIGN.md` when any design source exists. When none exists, you may offer a `DESIGN.md` once, at the end of material design work, and write it only after the user says yes.
+If the target app has a `DESIGN.md` or `design.md`, read it as one of those sources. When material design work builds or redesigns an app that has neither, write one as `references/design-md-contract.md` says: after the pass, ask the user once for a brand voice, design or site to follow, then write `DESIGN.md`. Never overwrite or rewrite an existing `DESIGN.md` or `design.md` this way.
 
 Do not overwrite an existing `DESIGN.md` without explicit current-turn approval. Do not run `npx @google/design.md`, install `@google/design.md`, add package scripts, fetch remote assets, call external validators, or use upstream executable tooling unless the user explicitly approves that exact action and the repo policy allows it.
 
@@ -277,6 +277,7 @@ Choose the smallest useful format:
 
 - Existing files and stack inspected.
 - Existing design sources named in a `Design sources used:` line, with any code-versus-doc conflict reported.
+- A `DESIGN.md: written (<sources>)` line when this work wrote one.
 - Design system or page overrides produced when needed.
 - Components reuse existing patterns where practical.
 - If a mockup or screenshot was confirmed as the implementation target, screenshot comparison was repeated until the UI closely matched it.

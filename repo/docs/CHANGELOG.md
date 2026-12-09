@@ -1,5 +1,35 @@
 # Toolkit Changelog
 
+## 3.275.1
+
+### Changed
+
+- **Leftover scan names retired n8n helper copies:** a repository holding a copy of Toolkit's retired n8n import/export helpers (`n8n-workflows/scripts/` or `scripts/` with Toolkit's `n8n-helper-set.json`) gets its own line in every governance state: Toolkit no longer ships or updates the copy, so it is the repository's own now, to keep if its CI or people use it and remove if not. The governed cleanup never deletes it, and a same-named script without that manifest is not named.
+- **Merge train carry over generated-block conflicts:** a passed review now carries over a main merge whose only conflicts are inside generated text CI checks (the README's synced contract block, or a whole synced file), when the rest of each such file is exactly both sides' changes and the head's Validate workflow runs both syncs' checks with sync code that is the running Toolkit's own. Any other conflict still needs a delta review. A sync-output-only pull request now needs that same sync code at its merge base and head, so a sync that stopped writing a file cannot let a hand edit of it board unreviewed.
+
+## 3.275.0
+
+### Added
+
+- **Merge train load:** `node repo/scripts/toolkit-merge-train.cjs load [--json]` prints the open-PR cap's load in one line, `Open task work: <n> of 8 (...); new builds wait (...)` or `...; new builds may start`, then each ready pull request with its `find --pr <n>` step; the line itself names every ready pull request. It only reads, and it reads exactly what `programme.cjs assign` refuses a new G1 build from, so the two never disagree. Where Toolkit's GitHub governance is off (disabled or undecided) it says there is no cap. Where governance is on but its merged binding read is stale or incomplete, assign refuses, so `load` says the load is unknown and names the governance status step. A read that fails exits 2 and names why.
+- **Find shows the load:** `toolkit-merge-train.cjs find` prints the same load line under its result; a load it cannot read is named, and find goes on.
+- **Controller check landing row:** `toolkit-controller-check.cjs --checkout <dir>` runs the merge train's `load` in a chat where governance is on and needs attention while new builds wait (a ready pull request waits to land, or the open task work is at the cap), naming every ready pull request and its find step, so ready pull requests land before a new slice starts. A Claude Projects run skips it.
+
+### Fixed
+
+- **Open-PR cap counts every running build:** a follow-up G1 on a task the catalogue calls COMPLETED reopens its lifecycle and now counts toward the cap; only a G1 gate left live on a task whose lifecycle is DONE or RETIRED is left out.
+
+## 3.274.0
+
+### Changed
+
+- **The design skill writes DESIGN.md for a new app:** when material design work builds or redesigns an app with no `DESIGN.md` or `design.md`, `frontend-art-direction` makes its discovery pass, asks the user once for a brand voice, design or site to follow, then writes `DESIGN.md` from the sources found, that reference and the generator's picks, and reports it with a `DESIGN.md: written (<sources>)` line. It never overwrites or rewrites an existing one, and keeps shipped code tokens as they are. This replaces the old offer that waited for the user's yes.
+
+### Fixed
+
+- **Design-system generator taglines:** "we build design systems for SaaS dashboards" and similar `I` or `we` taglines are no longer read as a request for a design system, so they keep their own pattern; "we create a design system for our analytics dashboard" is still a request.
+- **Design-system generator compound nouns:** a site word before `building`, `offering` or `creating` used as a noun ("school building energy dashboard", "service offering dashboard") no longer reads as a business making dashboards, so it gets the app layout; a business is read only with a plural dashboard (also "dashboard templates"), the word `selling`, or an article ("agency building a SaaS dashboard", "agency selling dashboard templates").
+
 ## 3.273.0
 
 ### Added
