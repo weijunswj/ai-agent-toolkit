@@ -33,8 +33,8 @@ const WORDS = Object.freeze({
   },
   'second-run': {
     title: 'can run twice on the same commit',
-    why: 'A trigger other than pull requests, the merge queue and pushes to the default branch can start a second run of the check on a pull request\'s commit, and a passing run can hide a failing one.',
-    fix: 'Run its workflow only on pull requests and on pushes to the default branch (`push: branches: [<default branch>]`), and scan other pushes or schedules in a job with another name. Where the file is a workflow Toolkit copied (such as plain-text.yml or personal-data-guard.yml), say refresh governance: its refresh pull request brings the current copy, unless the copy was edited by hand.',
+    why: 'A trigger other than pull requests, the merge queue and pushes to the default branch, or both `pull_request` and `pull_request_target` in one workflow, can start a second run of the check on a pull request\'s commit, and a passing run can hide a failing one.',
+    fix: 'Run its workflow only on pull requests (keep `pull_request` or `pull_request_target`, not both) and on pushes to the default branch (`push: branches: [<default branch>]`), and scan other pushes or schedules in a job with another name. Where the file is a workflow Toolkit copied (such as plain-text.yml or personal-data-guard.yml), say refresh governance: its refresh pull request brings the current copy, unless the copy was edited by hand.',
   },
   'no-producer': {
     title: 'has no job that produces it',
