@@ -1,8 +1,8 @@
 """The dense internal-tool fix adopted from upstream ui-ux-pro-max (#633), reviewed through 9b553f6.
 
 An internal tool (admin, back-office, dispatch, ERP, console) gets an app-shell layout instead of a
-marketing landing pattern, and never a glass or blur-heavy style. Landing-page asks, other
-dashboards and ordinary sites that only mention a tool word keep their old result.
+marketing landing pattern, and never a glass or blur-heavy style; so does any dashboard that heads the
+query. Landing-page asks and ordinary sites that only mention a tool word keep their old result.
 """
 
 import csv
@@ -57,12 +57,83 @@ class Upstream9b553f6Tests(unittest.TestCase):
         pattern = self.generate("admin dashboard landing page")["pattern"]
         self.assertNotEqual(pattern["name"], APP_SHELL)
 
-    def test_other_dashboards_and_word_parts_are_unchanged(self):
-        # "dashboard" alone is not an internal-tool word, and markers match whole words only:
-        # "interpretive" holds "erp" and "administration" holds "admin".
-        for query in ("SaaS analytics dashboard", "interpretive dance studio", "school administration blog"):
+    def test_word_parts_are_unchanged(self):
+        # Markers match whole words only: "interpretive" holds "erp" and "administration" holds "admin".
+        for query in ("interpretive dance studio", "school administration blog"):
             with self.subTest(query=query):
                 self.assertNotEqual(self.generate(query)["pattern"]["name"], APP_SHELL)
+
+    def test_a_dashboard_heading_the_whole_phrase_gets_the_app_shell(self):
+        # A dashboard is an application whoever it is for, with no other tool word (owner decision on
+        # ordinary dashboards: main gave these a marketing landing pattern).
+        self.assert_reading((
+            "web map dashboard", "SaaS dashboard", "analytics dashboard", "SaaS analytics dashboard",
+            "energy usage dashboard for homeowners", "GIS web map dashboard for flood risk",
+        ), internal=True)
+
+    def test_a_dashboard_inside_a_longer_phrase_needs_a_tool_word(self):
+        # Only a dashboard that heads the whole main phrase counts alone; one read from inside a longer phrase
+        # still needs a tool word, and site, content and sale words still win.
+        self.assert_reading((
+            "analytics dashboard landing page", "dashboard template marketplace", "analytics dashboard buying guide",
+            "BI dashboard consulting firm", "SaaS dashboard blog posts", "dashboard cleaning kit",
+            "car dashboard repair shop", "hosting price panel",
+        ), internal=False)
+        self.assert_reading(("admin dashboard sidebar",), internal=True)
+
+    def test_a_design_system_request_is_read_from_what_it_is_for(self):
+        # "give me a design system for a ..." is the request, not what the query names (the owner's own
+        # row 8 sentence kept a landing page on main).
+        self.assert_reading((
+            "give me a design system for a web map dashboard", "create a design-system for our fleet tracking dashboard",
+            "design systems for the admin panel",
+        ), internal=True)
+        self.assert_reading((
+            "design system for a coffee shop website", "give me a design system for my bakery",
+            "landing page design system for a SaaS dashboard", "marketing design system for our analytics dashboard",
+        ), internal=False)
+        # The article after "for" is part of the request ("an on call admin panel" would end at "on").
+        self.assert_reading(("design system for an on call admin panel",), internal=True)
+
+    def test_only_request_words_before_design_system_for_are_dropped(self):
+        # Other words before "design system for" are what the query names (G2 PR 1919 M1: dropping them lost
+        # the app shell main gives tools and gave it to design-system sites).
+        self.assert_reading((
+            "admin dashboard design system for a SaaS product", "internal tool design system for a logistics company",
+            "back-office design system for a bank", "ERP design system for a shoe shop",
+            "operations dashboard design system for a warehouse", "please create a design system for an admin panel",
+            "I need a design system for our fleet tracking dashboard",
+        ), internal=True)
+        self.assert_reading((
+            "website for our design system for dashboards", "blog about design systems for dashboards",
+            "documentation site for a design system for admin panels", "we sell a design system for dashboards",
+            "online course on design systems for admin panels", "agency that builds design systems for SaaS dashboards",
+        ), internal=False)
+
+    def test_a_business_making_dashboards_keeps_its_own_pattern(self):
+        # A business word and a making or selling word before the dashboard name the business (G2 PR 1919 L2);
+        # an -ing word that says what the dashboard covers does not.
+        self.assert_reading((
+            "agency building SaaS dashboards", "Power BI consultancy building dashboards for retailers",
+            "company selling fleet tracking dashboards", "studio designing custom dashboards",
+            "startup making analytics dashboards", "freelancer creating Power BI dashboards",
+            "Etsy shop selling Notion dashboards", "online course teaching Excel dashboards",
+        ), internal=False)
+        self.assert_reading((
+            "charity fundraising dashboards", "school reporting dashboards", "blog publishing dashboards",
+            "smart building dashboard", "office building energy dashboard",
+        ), internal=True)
+
+    def test_the_owners_sentence_keeps_its_map_category_with_the_app_shell(self):
+        result = self.generate("give me a design system for a web map dashboard")
+        self.assertEqual(result["pattern"]["name"], APP_SHELL)
+        self.assertEqual(result["category"], "GIS / Web Map Dashboard")
+
+    def test_the_app_shell_reads_as_an_application_for_anyone(self):
+        # Customer and product dashboards get the app layout too, so it no longer says "Internal".
+        conversion = self.generate("SaaS dashboard")["pattern"]["conversion"]
+        self.assertTrue(conversion.startswith("Application workflow:"), conversion)
+        self.assertNotIn("Internal", conversion)
 
     def test_public_sites_with_a_weak_tool_word_keep_their_pattern(self):
         # "console", "dispatch" and "operations" also name products and topics; a shop, newsletter
@@ -460,6 +531,30 @@ class Upstream9b553f6Tests(unittest.TestCase):
             "dispatch app for door-to-door customers", "dispatch app for drop-by visitors",
         ), internal=False)
 
+    def test_a_public_word_before_a_people_noun_names_the_public(self):
+        # "family members" and "client users" are people, not a role the word describes (G2 PR 1887 L6: main
+        # gave these the app shell); staff with a staff group still get it.
+        self.assert_reading((
+            "operations portal for family members and care staff", "dispatch app for passenger groups and drivers",
+            "operations app for client users and support agents", "dispatch app for patient relatives and drivers",
+            "operations portal for customer users and admin staff",
+        ), internal=False)
+        self.assert_reading(("dispatch app for field technicians and supervisors",), internal=True)
+
+    def test_a_place_word_inside_a_hyphenated_word_ends_no_group(self):
+        # "check-in" and "log-in" are single words, so the public group after them is still read (G2 PR 1887
+        # L7: main gave these the app shell); a staff-only phrase keeps the app shell.
+        self.assert_reading((
+            "operations app for staff check-in and guests", "dispatch app for drivers log-in and passengers",
+        ), internal=False)
+        self.assert_reading(("operations app for staff check-in at the warehouse",), internal=True)
+        # So is a place word as the first part ("on-site", "in-house"; G2 PR 1919 L1).
+        self.assert_reading((
+            "operations app for staff on-site and visitors", "dispatch app for drivers on-call and passengers",
+            "operations app for staff in-house and guests", "operations portal for nurses on-duty and patients",
+        ), internal=False)
+        self.assert_reading(("operations app for staff on-site at the plant",), internal=True)
+
     def test_case_is_never_read(self):
         # The same words in any case get the same reading.
         for query in ("rota app for drivers on the Dispatch floor", "loyalty app for Dispatch customers and drivers",
@@ -536,7 +631,8 @@ class Upstream9b553f6Tests(unittest.TestCase):
             "on-call admin panel", "in-house admin dashboard", "to-do admin dashboard", "on-call ERP dashboard",
             "on call admin panel",
         ), internal=True)
-        self.assert_reading(("on-call dashboard for gamers", "to-do app"), internal=False)
+        self.assert_reading(("on-call dashboard for gamers",), internal=True)
+        self.assert_reading(("to-do app",), internal=False)
 
     def test_on_in_or_to_inside_a_hyphenated_word_never_ends_the_phrase(self):
         # "in-house", "on-call", "to-do", "clock-in" and "sign-in" are single words, wherever they stand.
