@@ -1,5 +1,30 @@
 # Toolkit Changelog
 
+## 3.271.0
+
+### Added
+
+- **Test runs over several runner pieces:** one `run-tests.cjs` run, a CI leg or named files, may now hold test units of several runner pieces. It keeps one temp folder and one summary, starts each piece's runner in turn on only its own units, and fails when any piece fails or leaves a unit with no result; a piece's result never counts for another piece's unit. Summary fields two pieces both set, or two pieces with one id, stop the run before it starts.
+- **Generic runner piece:** `repo/scripts/test-split/pieces/generic.cjs` runs a test runner Toolkit has no piece for, from a repository's declaration: an id, a pattern over its tracked files, a per-unit command as an argument list with `{file}` for the unit (no shell), and a count rule, either a JUnit XML report path or a pattern that exactly one output line matches. The declaration, the JUnit reader and the count reader each refuse anything outside their shape, a JUnit report from an earlier run is never counted, and a unit whose count shows a failed test or no test fails even when its command exits 0. No Toolkit leg uses it yet.
+
+### Changed
+
+- **Moved clock on Python units:** `--clock-offset-days` or `--clock-ahead` over a unit whose piece cannot move the test clock (unittest, generic) now stops with a plain message before any run folder exists, instead of a stack trace.
+- **Python unittest runs that hold another module's tests:** a unit whose results name tests of another module (a package `load_tests` that ignores its pattern, an imported TestCase class, or another module's doctests added by `load_tests`) now has no result and fails the run, naming the module and the fix, instead of counting those tests in every unit.
+- **Test hardening:** the unittest colour test clears `NO_COLOR` and `PYTHON_COLORS` so it fails on every computer when colour leaks in, and the unittest reader's reset after a skipped test is tested.
+- **A required check passes only from its own workflow file:** every merge reader (the programme's pull request reads, the merge-train finder and land, the refresh landing, the merge card check and the landed check) now counts a passing GitHub Actions run of a required check only when it comes from the one workflow file the default-branch protection check places that check at. A pass from another workflow file with a job of the same name reads as missing, and a failure from it still turns the check red.
+- **Unreadable workflows hold:** when the default branch's workflow files cannot be read (the programme's GitHub read, or git at the commit the merged binding was read from), no required check reads passed, and each reader says why and what to run. A required check the protection check cannot place at one workflow file reads as before.
+- **One read, no new request:** the programme reads the default branch's workflow folder inside the pull request reads it already makes, once per reader; the merge commands read it with git from the local clone.
+- **Merge eligibility command carries the Toolkit path:** the gate rules and the Projects controller skill give `node <Toolkit>/repo/scripts/toolkit-auto-merge-eligible.cjs`.
+
+## 3.270.2
+
+### Changed
+
+- **Dashboards get the app layout:** the design-system generator gives any query whose main phrase is a dashboard ("web map dashboard", "SaaS dashboard", "analytics dashboard") the app-shell pattern instead of a marketing landing page. Dashboard sites, shops, guides and landing-page asks keep their own pattern, and so does a business named as making or selling dashboards ("agency building SaaS dashboards"), when it uses a listed making or selling word. The app-shell text now reads "Application workflow" instead of "Internal application workflow".
+- **Design-system requests read what they are for:** "give me a design system for a web map dashboard" is read from "web map dashboard", so it gets the app shell and keeps its GIS / Web Map Dashboard category. Only request words before "design system for" are dropped, so "admin dashboard design system for a SaaS product" still gets the app shell and "blog about design systems for dashboards" keeps its own pattern.
+- **Mixed audiences read more of the people:** "family members", "client users" and "passenger groups" now name the public, and a hyphenated word such as "check-in" or "on-site" no longer stops the audience before a public group ("operations app for staff check-in and guests" keeps its own pattern).
+
 ## 3.270.1
 
 ### Fixed

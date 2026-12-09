@@ -7,17 +7,19 @@
 // with no failure. The completeness model and its table test are in
 // repo/tests/test-split-completeness.test.cjs.
 //
-// A runner piece (repo/scripts/test-split/pieces/) knows one test runner: `id`, `discover(root)`
-// (its units, repo-relative with forward slashes, sorted), `unitErrors(root)` (entries named like a
-// unit that would not run), `command({ files, concurrency, resultsFile })` (the child process that
-// runs the units and writes one result record per line to resultsFile), `clockEnv(env, days)` (the
-// environment that moves the test clock), `readResults(resultsFile)` and `summaryFields()` (fields
-// every summary of the piece's runs carries). A result record is `{ file, counts, duration_ms }` per
-// unit, or `{ skipped_test: { file, name, kind, suite } }` per skipped or todo test; a unit that did
-// not load has no record.
+// A runner piece (repo/scripts/test-split/pieces/) knows one test runner: `id` (lower-case letters,
+// digits and dashes, one per bound piece), `discover(root)` (its units, repo-relative with forward
+// slashes, sorted), `unitErrors(root)` (entries named like a unit that would not run),
+// `command({ files, concurrency, resultsFile })` (the child process that runs the units and writes
+// one result record per line to resultsFile), `clockEnv(env, days)` (the environment that moves the
+// test clock; a piece that cannot move it has none), `readResults(resultsFile)` and `summaryFields()`
+// (fields every summary of the piece's runs carries; two pieces of one run never set the same one). A
+// result record is `{ file, counts, duration_ms }` per unit, or `{ skipped_test: { file, name, kind,
+// suite } }` per skipped or todo test; a unit that did not load has no record.
 //
 // The pure functions here (manifest, skips, claims, the CI check) never touch the file system;
-// TestRun owns a run's temp folder and child process, and ShardRemeasure the re-runs of a leg.
+// TestRun owns a run's temp folder and child processes (one per piece with units in the run), and
+// ShardRemeasure the re-runs of a leg.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -39,7 +41,6 @@ const DEFAULT_CONCURRENCY = 3;
 const STALE_RUN_AGE_MS = 24 * 60 * 60 * 1000;
 // Written into every run folder this engine creates; the stale sweep removes only folders that carry it.
 const RUN_MARKER = '.toolkit-test-run';
-const RESULTS_FILE = 'test-results.jsonl';
 // The most files a passing shard re-measures alone: a few stalled files cost a few minutes at most.
 const REMEASURE_MAX_FILES = 3;
 // How long a run folder's removal waits out a held file: the wait rmSync's maxRetries 10 x 200 ms
@@ -69,9 +70,38 @@ function claimUnits(found) {
   return { units: [...owner.keys()].sort(), owner, errors: errors.sort() };
 }
 
-// Every unit the pieces find in root.
+// A piece id: it keys the claims and names the piece's results file in a run folder.
+const PIECE_ID = /^[a-z][a-z0-9-]{0,39}$/;
+
+// Every problem with the pieces' ids: not plain, or bound twice (their claims would merge).
+function pieceIdErrors(pieces) {
+  const errors = [];
+  const seen = new Set();
+  for (const piece of pieces) {
+    if (typeof piece.id !== 'string' || !PIECE_ID.test(piece.id)) errors.push(`runner piece id ${JSON.stringify(piece.id)} must be lower-case letters, digits and dashes`);
+    else if (seen.has(piece.id)) errors.push(`runner piece id ${piece.id} is bound twice`);
+    seen.add(piece.id);
+  }
+  return errors;
+}
+
+// Every unit the pieces find in root. Pieces with ids that are not plain, or bound twice, claim
+// nothing until that is fixed.
 function discoverUnits(root, pieces) {
+  const idErrors = pieceIdErrors(pieces);
+  if (idErrors.length) return { units: [], owner: new Map(), errors: idErrors.sort() };
   return claimUnits(Object.fromEntries(pieces.map((piece) => [piece.id, piece.discover(root)])));
+}
+
+// Whether a piece can move its tests' clock.
+const movesClock = (piece) => typeof piece.clockEnv === 'function';
+
+// Why a moved clock cannot run these units: groups are { piece, files } of pieces that cannot move it.
+function clockRefusal(groups) {
+  const ids = groups.map(({ piece }) => piece.id);
+  const named = ids.length === 1 ? `The ${ids[0]} runner piece cannot` : `The ${ids.slice(0, -1).join(', ')} and ${ids[ids.length - 1]} runner pieces cannot`;
+  const files = groups.flatMap(({ files }) => files);
+  return `${named} move the test clock, so these test files cannot run with a moved clock: ${files.join(', ')}. Run them without --clock-offset-days or --clock-ahead.`;
 }
 
 function loadManifest(root = ROOT) {
@@ -406,14 +436,17 @@ function tempRootError(root) {
 // moved Date; with Date.now() the stale sweep would see every live run folder as a day old and remove it.
 const wallClock = () => Math.round(performance.timeOrigin + performance.now());
 
-// One test run: owns its temp folder (removed when the run finishes), the runner piece's child
-// process and the summary it reports. The piece is node --test unless another is given.
+// One test run: owns its temp folder (removed when the run finishes), one child process per runner
+// piece with units in the run, and the one summary it reports. pieces: the bound runner pieces
+// (node --test unless others are given); owner: unit -> piece id, as claimUnits gives it, needed
+// when more than one piece is bound. A unit no piece of the run owns is never run.
 class TestRun {
-  constructor({ root, system, tempRoot, piece = nodeTest, clockOffsetDays = null, env = process.env, spawn = spawnSync, now = wallClock, stdio = 'inherit', out = process.stdout, err = process.stderr, heldWaitMs = HELD_WAIT_MS }) {
+  constructor({ root, system, tempRoot, pieces = [nodeTest], owner = null, clockOffsetDays = null, env = process.env, spawn = spawnSync, now = wallClock, stdio = 'inherit', out = process.stdout, err = process.stderr, heldWaitMs = HELD_WAIT_MS }) {
     this.root = root;
     this.system = system;
     this.tempRoot = path.resolve(tempRoot);
-    this.piece = piece;
+    this.pieces = pieces;
+    this.owner = owner;
     this.clockOffsetDays = clockOffsetDays;
     this.env = env;
     this.spawn = spawn;
@@ -424,6 +457,32 @@ class TestRun {
     this.heldWaitMs = heldWaitMs;
     this.folder = null;
     this.leftBehind = [];
+    this.resultFiles = new Set();
+  }
+
+  // The run's files grouped by the piece that owns each, in the order the pieces are bound and,
+  // within a piece, the order given. A file no piece of the run owns stops the run.
+  groups(files) {
+    const byId = new Map(this.pieces.map((piece) => [piece.id, { piece, files: [] }]));
+    for (const file of files) {
+      const id = this.owner ? this.owner.get(relativeTestFile(this.root, file)) : (this.pieces.length === 1 ? this.pieces[0].id : undefined);
+      if (!byId.has(id)) throw new Error(`${relativeTestFile(this.root, file)} belongs to no runner piece of this run, so it cannot run.`);
+      byId.get(id).files.push(file);
+    }
+    return [...byId.values()].filter((group) => group.files.length);
+  }
+
+  // The summary fields of the pieces that run. Every bound piece is checked: two pieces setting one
+  // field would leave one piece's value standing for both.
+  summaryFields(groups) {
+    const setBy = new Map();
+    for (const piece of this.pieces) {
+      for (const key of Object.keys(piece.summaryFields())) {
+        if (setBy.has(key)) throw new UsageError(`Runner pieces ${setBy.get(key)} and ${piece.id} both set the summary field ${key}; give each piece its own field names.`);
+        setBy.set(key, piece.id);
+      }
+    }
+    return Object.assign({}, ...groups.map(({ piece }) => piece.summaryFields()));
   }
 
   createFolder() {
@@ -459,7 +518,7 @@ class TestRun {
     // Tests clean up after themselves; whatever they left is named, fails the run and goes with the
     // run folder, also when tests fail.
     try {
-      try { this.leftBehind = fs.readdirSync(this.folder).filter((name) => name !== RESULTS_FILE && name !== RUN_MARKER).sort(); }
+      try { this.leftBehind = fs.readdirSync(this.folder).filter((name) => !this.resultFiles.has(name) && name !== RUN_MARKER).sort(); }
       catch (error) { if (error.code !== 'ENOENT') throw error; }
       if (this.leftBehind.length) this.err.write(`Tests left ${this.leftBehind.length} temp item(s) behind: ${this.leftBehind.join(', ')}. Each test removes what it makes (t.after or finally with fs.rmSync), so this run fails.\n`);
       removeHeld(this.folder, { timeoutMs: this.heldWaitMs });
@@ -469,7 +528,7 @@ class TestRun {
     return false;
   }
 
-  childEnv() {
+  childEnv(piece) {
     const env = { ...this.env, TEMP: this.folder, TMP: this.folder, TMPDIR: this.folder };
     // toolkit-test-temp-guard.cjs watches the real update-report folder; it lives under the
     // temp root the run started with, not the run's own folder.
@@ -477,26 +536,43 @@ class TestRun {
     // Fixture repositories name origins that do not exist: governance never reads the network in a
     // test run (a credential helper asked about them leaves files in the run folder).
     env.TOOLKIT_GOVERNANCE_OFFLINE = '1';
-    if (this.clockOffsetDays !== null) Object.assign(env, this.piece.clockEnv(this.env, this.clockOffsetDays));
+    if (this.clockOffsetDays !== null) Object.assign(env, piece.clockEnv(this.env, this.clockOffsetDays));
     return env;
   }
 
-  // Runs the files and returns { exitCode, summary }. The run folder is removed in every case and
-  // anything tests left in it fails the run; a marked folder an interrupted run left is removed by
-  // the next run once it is a day old.
+  // Runs the files and returns { exitCode, summary }: each piece's runner in turn over only its own
+  // files, in one run folder, into one summary. A piece's records count only for its own files, and
+  // the run's exit code is the first non-zero exit of a runner. The run folder is removed in every
+  // case and anything tests left in it fails the run; a marked folder an interrupted run left is
+  // removed by the next run once it is a day old.
   run(files, { concurrency = DEFAULT_CONCURRENCY, label = 'tests' } = {}) {
+    const groups = this.groups(files);
+    const fixed = groups.filter(({ piece }) => !movesClock(piece));
+    if (this.clockOffsetDays !== null && fixed.length) throw new UsageError(clockRefusal(fixed));
+    const fields = this.summaryFields(groups);
     this.createFolder();
     let exitCode = 1;
     let summary = null;
     try {
-      const results = path.join(this.folder, RESULTS_FILE);
       this.out.write(`Running ${files.length} test file(s) (${label}) in temp folder ${this.folder}, removed when the run finishes.\n`);
       if (this.clockOffsetDays !== null) this.out.write(`Node's clock runs ${this.clockOffsetDays} days ahead in the test processes.\n`);
-      const { command, args } = this.piece.command({ files, concurrency, resultsFile: results });
-      const result = this.spawn(command, args, { cwd: this.root, env: this.childEnv(), stdio: this.stdio, windowsHide: true });
-      if (result.error) throw result.error;
-      exitCode = result.status === null ? 1 : result.status;
-      summary = summarize(this.root, this.system, files, this.piece.readResults(results), exitCode, this.piece.summaryFields());
+      const records = [];
+      let status = 0;
+      for (const { piece, files: own } of groups) {
+        if (groups.length > 1) this.out.write(`${piece.id}: ${own.length} test file(s).\n`);
+        const name = `test-results-${piece.id}.jsonl`;
+        this.resultFiles.add(name);
+        const results = path.join(this.folder, name);
+        const { command, args } = piece.command({ files: own, concurrency, resultsFile: results });
+        const result = this.spawn(command, args, { cwd: this.root, env: this.childEnv(piece), stdio: this.stdio, windowsHide: true });
+        if (result.error) throw result.error;
+        if (status === 0) status = result.status === null ? 1 : result.status;
+        const mine = new Set(own.map((file) => relativeTestFile(this.root, file)));
+        const fileOf = (record) => (record.skipped_test ? record.skipped_test.file : record.file);
+        records.push(...piece.readResults(results).filter((record) => fileOf(record) && mine.has(relativeTestFile(this.root, fileOf(record)))));
+      }
+      exitCode = status;
+      summary = summarize(this.root, this.system, files, records, exitCode, fields);
       if (this.clockOffsetDays !== null) summary.clock_offset_days = this.clockOffsetDays;
       if (exitCode === 0 && summary.missing.length) exitCode = 1;
     } finally {
@@ -717,6 +793,7 @@ module.exports = Object.freeze({
   loadSkipList,
   manifestErrors,
   measuringRun,
+  pieceIdErrors,
   platformSystem,
   readSummaries,
   relativeTestFile,

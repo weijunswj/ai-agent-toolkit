@@ -28,10 +28,14 @@
 //      default branch is another one; there a branch named main would also get push runs). Both pull
 //      request events together, or any other trigger (a push to every or another branch, a tag push,
 //      `workflow_dispatch`, `schedule`, `workflow_run` or any other event), can give a pull request's
-//      commit a second run of the same check, and one run can hide the other; it is drift. A push filter this check does not read, an empty branch
-//      list, or a branch other than main while the default branch is unknown is unverified. Like P3
-//      and P4 it is a workflow problem for the repository's controller, and it never holds back
-//      Toolkit's ruleset.
+//      commit a second run of the same check, and one run can hide the other; it is drift. A push
+//      filter this check does not read, an empty branch list, or a branch other than main while the
+//      default branch is unknown is unverified. Like P3 and P4 it is a workflow problem for the
+//      repository's controller, and it never holds back Toolkit's ruleset.
+//
+// The job P3 places is also the only one whose pass Toolkit's merge readers count: requiredCheckProducers
+// gives each required name its one producing workflow file (producersOf, the loop P3 uses), and the
+// required-checks reader passes a name only when that file's run exists and passed.
 //
 // The workflow reader is default-deny: it follows only a plain subset of YAML (see
 // strictSubsetProblem), and a workflow with any line outside it makes P3, P4 and P7 unverified.
@@ -681,6 +685,80 @@ function derivedNameProblem(job, check) {
   return match ? `${match.says} could produce "${check}"` : null;
 }
 
+// The jobs across read `workflows` that yield `check`: { producers: [{ file, workflow, job }], unclear:
+// [{ detail, file }] }, where `unclear` lists each job whose name could come out as `check` without being
+// a plain producer (P3 unverified). P3 and the required-checks reader both read producers through this.
+function producersOf(check, workflows) {
+  const producers = [];
+  const unclear = [];
+  for (const entry of workflows) {
+    if (!entry.workflow) continue;
+    for (const job of entry.workflow.jobs) {
+      if (job.name_unreadable) unclear.push({ detail: `${entry.file} ${job.key} has an empty or unreadable name, so it could produce "${check}"`, file: entry.file });
+      else if (job.dynamic_name || job.matrix || job.reusable) {
+        const problem = derivedNameProblem(job, check);
+        if (problem) unclear.push({ detail: `${entry.file} ${job.key} ${problem}`, file: entry.file });
+      } else if (job.name === check) producers.push({ file: entry.file, workflow: entry.workflow, job });
+      else if (job.name.toLowerCase() === check.toLowerCase()) unclear.push({ detail: `${entry.file} ${job.key} is named "${job.name}", which differs from "${check}" only in letter case`, file: entry.file });
+    }
+  }
+  return { producers, unclear };
+}
+
+// The workflow file each required name may pass from: Map<name, file> for each name P3 places at exactly
+// one plain producer with no other job that could report it. A name left out (no producer, several, or an
+// expression, matrix or reusable name that could report it) is one P3 already flags, and the reader reads
+// it as before. A workflow this check cannot read never names a producer: a pass from it is not from the
+// job P3, P4 and P7 checked.
+function requiredCheckProducers(requiredChecks, workflows) {
+  const placed = new Map();
+  for (const check of requiredChecks) {
+    const { producers, unclear } = producersOf(check, workflows);
+    if (producers.length === 1 && unclear.length === 0) placed.set(check, producers[0].file);
+  }
+  return placed;
+}
+
+// The same at `commit` of the clone at `root` (readMergedWorkflows: the merged default-branch commit the
+// binding was read from, never the working tree), or null when the workflows there cannot be read.
+function defaultBranchProducers(root, commit, requiredChecks, options = {}) {
+  const workflows = readMergedWorkflows(root, commit, options);
+  return workflows ? requiredCheckProducers(requiredChecks, workflows) : null;
+}
+
+// The same for the clone holding `cwd`, at the default-branch commit this computer's merged binding was
+// read from (toolkit-governance-state.cjs mergedBindingRead), so the merge paths read the workflows P3
+// checked: null when no binding is merged or git cannot read that commit here.
+function mergedProducers(cwd, requiredChecks, registryOptions = {}) {
+  const read = governance.mergedBindingRead(cwd, registryOptions);
+  const root = read.binding ? governance.findGitRoot(cwd) : null;
+  return root ? defaultBranchProducers(root, read.commit, requiredChecks) : null;
+}
+
+// The workflows of a GitHub GraphQL read of the default branch's `.github/workflows` folder
+// (`object(expression: "HEAD:.github/workflows")` with WORKFLOW_TREE_FIELDS), in readMergedWorkflows's
+// shape: [] when the folder is not there (GitHub answers null), null when the answer is not a folder
+// listing. Each file reads as readMergedWorkflows reads it: only a plain blob within the size limit whose
+// whole text came back is read; any other `.yml` or `.yaml` entry is unreadable.
+const WORKFLOW_TREE_FIELDS = '__typename ... on Tree { entries { name type mode object { ... on Blob { byteSize isBinary isTruncated text } } } }';
+const BLOB_MODES = Object.freeze([0o100644, 0o100755]);
+function workflowsFromTree(tree) {
+  if (tree === null) return [];
+  if (!tree || tree.__typename !== 'Tree' || !Array.isArray(tree.entries)) return null;
+  const found = [];
+  for (const entry of tree.entries) {
+    const name = typeof entry?.name === 'string' ? entry.name : null;
+    if (!name || name.includes('/')) return null;
+    if (!/\.ya?ml$/i.test(name)) continue;
+    const file = `.github/workflows/${name}`;
+    const blob = entry.object;
+    const plain = entry.type === 'blob' && BLOB_MODES.includes(entry.mode) && blob && blob.isBinary === false && blob.isTruncated === false
+      && Number.isSafeInteger(blob.byteSize) && blob.byteSize <= MAX_WORKFLOW_BYTES && typeof blob.text === 'string';
+    found.push(plain ? { file, workflow: readWorkflow(blob.text) } : { file, error: 'unreadable' });
+  }
+  return found.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+}
+
 // P3, P4 and P7 for each required name over read workflows.
 function producerVerdict(requiredChecks, workflows, defaultBranch) {
   const p3 = [];
@@ -700,18 +778,8 @@ function producerVerdict(requiredChecks, workflows, defaultBranch) {
   for (const entry of workflows.filter(item => item.workflow && item.workflow.problems && item.workflow.problems.length)) say(unreadable, `${entry.file}: ${entry.workflow.problems.join('; ')}`, 'workflow-unreadable', null, entry.file);
   const neverReports = [];
   for (const check of requiredChecks) {
-    const producers = [];
-    for (const entry of workflows) {
-      if (!entry.workflow) continue;
-      for (const job of entry.workflow.jobs) {
-        if (job.name_unreadable) say(p3Unverified, `${entry.file} ${job.key} has an empty or unreadable name, so it could produce "${check}"`, 'name-unclear', check, entry.file);
-        else if (job.dynamic_name || job.matrix || job.reusable) {
-          const problem = derivedNameProblem(job, check);
-          if (problem) say(p3Unverified, `${entry.file} ${job.key} ${problem}`, 'name-unclear', check, entry.file);
-        } else if (job.name === check) producers.push({ file: entry.file, workflow: entry.workflow, job });
-        else if (job.name.toLowerCase() === check.toLowerCase()) say(p3Unverified, `${entry.file} ${job.key} is named "${job.name}", which differs from "${check}" only in letter case`, 'name-unclear', check, entry.file);
-      }
-    }
+    const { producers, unclear } = producersOf(check, workflows);
+    for (const item of unclear) say(p3Unverified, item.detail, 'name-unclear', check, item.file);
     if (producers.length === 0) missing.push(check);
     // No producer among the workflows read is drift only when every workflow could be read.
     if (producers.length === 0 && unreadable.length) { say(p3Unverified, `no readable workflow job is named "${check}"`, 'no-producer', check, null); continue; }
@@ -1102,8 +1170,13 @@ module.exports = Object.freeze({
   RULESET_NAME,
   SETTINGS_CHECKS,
   GITHUB_ACTIONS_APP_ID,
+  WORKFLOW_TREE_FIELDS,
   readWorkflow,
   producerVerdict,
+  requiredCheckProducers,
+  defaultBranchProducers,
+  mergedProducers,
+  workflowsFromTree,
   settingsVerdict,
   protectionRulesetBody,
   ghProtectionReader,
