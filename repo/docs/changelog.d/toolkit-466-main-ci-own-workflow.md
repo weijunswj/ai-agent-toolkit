@@ -1,4 +1,0 @@
-### Fixed
-
-- **Main's CI waits for each required check's own workflow:** the merge-train finder, train `land` and the programme's boarding read now count main's CI as still running at a new head (its first ten minutes) until each required check has a run from its own workflow file there. Before, a pass of the same name from another workflow file read as unknown, so main read as done and a landing could start before main's own run began.
-- The programme skill and the shared check reader now say that a required check passes only from its own workflow file on the default branch, that unreadable default-branch workflows hold every check (`PRODUCERS_UNREADABLE`), and that a pull request editing that file's job is for the owner's review of the workflow change. The gate rules again write the merge-readiness check as `--base <base SHA> --head <head SHA>`, since it takes only commit SHAs.
