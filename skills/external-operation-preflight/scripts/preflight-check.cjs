@@ -15,9 +15,11 @@
 // After the change it also checks the operation report (references/operation-report.md) against the
 // approved plan: every route tried, in order, so a fallback that worked never hides a failed route.
 //
-// Usage: node preflight-check.cjs <plan.json> [--now <YYYY-MM-DD>]
-//        node preflight-check.cjs --stdin [--now <YYYY-MM-DD>]
-//        node preflight-check.cjs --report <report.json> --plan <plan.json> [--now <YYYY-MM-DD>]
+// Usage: node preflight-check.cjs <plan.json> [--now <time>]
+//        node preflight-check.cjs --stdin [--now <time>]
+//        node preflight-check.cjs --report <report.json> --plan <plan.json> [--now <time>]
+// --now takes YYYY-MM-DD or a full UTC time, YYYY-MM-DDTHH:MM:SSZ. A date alone is 00:00 UTC, so a
+// record dated later that day counts as after the check: give the full time to check it the same day.
 // Exit codes: 0 ALLOW, ALLOW_WITH_NOTICE, ACCEPT or ACCEPT_WITH_NOTICE; 2 HOLD or REFUSE; 1 usage error.
 
 const crypto = require('node:crypto');
@@ -66,6 +68,12 @@ const OTHER_PRODUCTION_ACTIONS = Object.freeze([
 // The only new-revision actions that may start no code at all, so the only ones the owner may waive
 // with no operation.revision. Every other waiver names the revision it covers.
 const NO_REVISION_WAIVABLE = Object.freeze(['create', 'restore']);
+// Actions that can move live traffic onto an app at another revision (a blue/green switch). On
+// production they count as a new revision unless operation.revision marks the last live one.
+const TRAFFIC_ACTIONS = Object.freeze(['bind', 'rename']);
+// The only kinds a traffic action may move with no UAT: stores that serve no traffic. Matched
+// exactly; any other, look-alike or missing kind counts as serving.
+const DATA_STORE_KINDS = Object.freeze(['database', 'volume', 'bucket', 'cache', 'queue']);
 // Who can open a test app, and what data it may hold.
 const ACCESS_LIMITS = Object.freeze(['platform_auth', 'ip_allowlist', 'private_network']);
 const DATA_RULES = Object.freeze(['synthetic', 'schema_only', 'live_copy']);
@@ -77,6 +85,11 @@ const IMAGE_DIGEST = /(?:^|@)sha256:[0-9a-f]{64}$/;
 const MOVING_NAMES = Object.freeze([
   'latest', 'next', 'main', 'master', 'stable', 'edge', 'nightly', 'canary', 'dev', 'beta', 'staging', 'production', 'prod', 'current', 'head'
 ]);
+// A branch ref always moves, whatever its name.
+const BRANCH_REF = /refs\/heads\//i;
+// An artefact names one exact build only when it ends in a sha256 digest or a full commit SHA; any
+// other name (a version tag, build number or package version) is the registry's word for a build.
+const EXACT_BUILD = /(?:^|[@:/])(?:sha256:[0-9a-f]{64}|[0-9a-f]{40}(?:[0-9a-f]{24})?)$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 // One attempt in the operation report. Fields are closed, so a failure reason is a class from a
@@ -342,7 +355,7 @@ function revisionProblems(revision) {
   } else if (typeof revision.artefact !== 'string' || !ARTEFACT_ID.test(revision.artefact)) {
     problems.push('operation.revision.artefact must be <kind>:<id>, or null with rebuilds_from_source: true');
   } else if (movingArtefact(revision.artefact)) {
-    problems.push('operation.revision.artefact must name one exact build: an image by its sha256 digest, and never a moving name such as latest');
+    problems.push('operation.revision.artefact must name one exact build: an image by its sha256 digest, and never a moving name such as latest or a refs/heads/ branch');
   }
   return problems;
 }
@@ -352,7 +365,23 @@ function movingArtefact(artefact) {
   const kind = artefact.slice(0, split);
   const id = artefact.slice(split + 1);
   if (IMAGE_KINDS.includes(kind) && !IMAGE_DIGEST.test(id)) return true;
+  if (BRANCH_REF.test(id)) return true;
   return MOVING_NAMES.includes(id.split(/[:@/]/).pop().toLowerCase());
+}
+
+// A live artefact named by neither digest nor commit SHA allows, but the owner sees a notice and
+// the agent reads back that live runs the very build UAT passed (or the waiver named).
+function exactBuildCheck(revision, notices, result, waived) {
+  if (revision.artefact === null || EXACT_BUILD.test(revision.artefact.slice(revision.artefact.indexOf(':') + 1))) return;
+  const build = waived ? 'the build the waiver names' : 'the build UAT passed';
+  notices.push(`artefact ${revision.artefact} has no digest or full commit SHA, so the same name could later mean another build; read back that live runs ${build}`);
+  result.required_read_back.push(`after the action: read back from the provider the digest or commit of the build live runs; it must be ${build} as ${revision.artefact}`);
+}
+
+// The kind of the target or resource an action names, when it is exactly a data-store kind.
+function dataStore(plan, id) {
+  const item = [...plan.targets, ...plan.resources].find((entry) => entry.id === id);
+  return typeof item.kind === 'string' && DATA_STORE_KINDS.includes(item.kind);
 }
 
 function exceptionCovers(exception, resourceId, environment, now) {
@@ -588,10 +617,15 @@ function checkReleaseUat(plan, reasons, notices, result, now) {
   const revisionVerb = requested.some((request) => REVISION_ACTIONS.includes(request.action));
   const rollback = requested.some((request) => request.action === 'rollback');
   const lastLive = isObject(revision) && revision.last_live === true;
-  const newRevision = coupled || revisionVerb || (revision !== undefined && !lastLive) || (rollback && !lastLive);
+  const trafficMove = requested.some((request) => TRAFFIC_ACTIONS.includes(request.action) && !dataStore(plan, request.resource));
+  const newRevision = coupled || revisionVerb || (revision !== undefined && !lastLive) || ((rollback || trafficMove) && !lastLive);
   const readBack = (rev) => `after the action: read back the running revision from the provider; it must be ${revisionText(rev)}`;
   if (!newRevision) {
-    if (lastLive) result.required_read_back.push(readBack(revision));
+    if (lastLive && trafficMove) {
+      // last_live is the plan's word: reading it back first is the only point that can stop the move.
+      result.required_read_back.push(`before the action: read back the running revision of the app receiving the traffic from the provider; it must be ${revisionText(revision)}, else stop and do not move the traffic`);
+      result.required_read_back.push(`after the action: read back the running revision of the app receiving the traffic from the provider; it must be ${revisionText(revision)}`);
+    } else if (lastLive) result.required_read_back.push(readBack(revision));
     return;
   }
 
@@ -609,24 +643,33 @@ function checkReleaseUat(plan, reasons, notices, result, now) {
         missing.push('the revision it covers (revision equal to operation.revision)');
       }
     } else {
-      const codeFree = !coupled && !rollback &&
+      const codeFree = !coupled && !rollback && !trafficMove &&
         requested.every((request) => !REVISION_ACTIONS.includes(request.action) || NO_REVISION_WAIVABLE.includes(request.action));
       if (!codeFree) missing.push('operation.revision, so the waiver names the revision it covers');
       else if (waiver.revision !== undefined) missing.push('no revision, since operation.revision names none');
+      // Nothing else ties a no-revision waiver to this emergency, so it must be recent.
+      else if (given !== null && given < now - DAY_MS) missing.push('a waiver from this emergency, not an older one (recorded_at at most one day before this check)');
     }
     if (missing.length) {
       hold(reasons, REASONS.RELEASE_UAT_MISSING, `the release UAT waiver needs ${missing.join(', ')}`);
       return;
     }
     notices.push(`owner waiver: this new revision goes live with no test-app UAT (${text(waiver.reason)}; ${text(waiver.reference)})`);
-    if (isObject(revision)) result.required_read_back.push(readBack(revision));
+    if (isObject(revision)) {
+      result.required_read_back.push(readBack(revision));
+      exactBuildCheck(revision, notices, result, true);
+    }
     return;
   }
   const uat = op.release_uat;
   if (uat === undefined) {
-    hold(reasons, REASONS.RELEASE_UAT_MISSING, coupled
-      ? 'this action deploys a new revision to production; pause the trigger and promote the tested artefact as its own plan, or add release_uat from a passed test-app UAT at this revision'
-      : 'a new revision on production needs release_uat: a passed agent and owner UAT on a test app at this exact revision');
+    let detail = 'a new revision on production needs release_uat: a passed agent and owner UAT on a test app at this exact revision';
+    if (coupled) {
+      detail = 'this action deploys a new revision to production; pause the trigger and promote the tested artefact as its own plan, or add release_uat from a passed test-app UAT at this revision';
+    } else if (trafficMove && !revisionVerb && !rollback && revision === undefined) {
+      detail = 'a bind or rename on production can move live traffic onto an app at another revision; give operation.revision with last_live: true when the receiving app runs the last live revision, or release_uat at the revision going live';
+    }
+    hold(reasons, REASONS.RELEASE_UAT_MISSING, detail);
     return;
   }
   if (!isObject(revision)) {
@@ -682,6 +725,7 @@ function checkReleaseUat(plan, reasons, notices, result, now) {
   }
   if (missing.length || guards.length || stale.length) return;
   result.required_read_back.push(readBack(revision));
+  exactBuildCheck(revision, notices, result, false);
   if (revision.artefact === null) {
     notices.push(`live is rebuilt from source ${revision.source_sha}, not the tested artefact; read back that the rebuild came from that commit`);
   }
@@ -953,6 +997,8 @@ function checkReport(report, options = {}) {
   return result;
 }
 
+const NOW_HELP = '--now needs a real date or UTC time, such as 2026-10-25 (00:00 UTC) or 2026-10-25T18:00:00Z';
+
 function parseArgs(argv) {
   const args = { file: '', stdin: false, now: undefined, report: '', plan: '' };
   const valueOf = (name, index) => {
@@ -963,7 +1009,7 @@ function parseArgs(argv) {
     const arg = argv[index];
     if (arg === '--stdin') args.stdin = true;
     else if (arg === '--now') {
-      if (index + 1 >= argv.length) throw new Error('--now needs a date such as 2026-10-25');
+      if (index + 1 >= argv.length) throw new Error(NOW_HELP);
       args.now = argv[++index];
     } else if (arg.startsWith('--now=')) args.now = arg.slice('--now='.length);
     else if (arg === '--report' || arg === '--plan') {
@@ -974,13 +1020,14 @@ function parseArgs(argv) {
     } else if (!arg.startsWith('-') && !args.file) args.file = arg;
     else throw new Error('unknown argument');
   }
-  const usage = 'usage: preflight-check.cjs <plan.json> | --stdin | --report <report.json> --plan <plan.json> [--now <YYYY-MM-DD>]';
+  const usage = 'usage: preflight-check.cjs <plan.json> | --stdin | --report <report.json> --plan <plan.json> ' +
+    '[--now <YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ>]; a date alone is 00:00 UTC, so give the full time to check a record from the same day';
   if (args.report || args.plan) {
     if (!args.report || !args.plan || args.file || args.stdin) throw new Error(usage);
   } else if (args.stdin === Boolean(args.file)) throw new Error(usage);
   if (args.now !== undefined) {
     const now = parseDate(args.now);
-    if (now === null) throw new Error('--now needs a real date such as 2026-10-25');
+    if (now === null) throw new Error(NOW_HELP);
     args.now = now;
   }
   return args;
@@ -1024,7 +1071,8 @@ function main(argv) {
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
 module.exports = {
-  ACCESS_LIMITS, ATTEMPT_EFFECTS, ATTEMPT_OUTCOMES, BACKUP_LEVELS, DATA_RULES, FAILURE_CLASSES, NON_PRODUCTION_WORDS, OTHER_PRODUCTION_ACTIONS,
-  PLAN_SCHEMA, PRODUCTION_WORDS, REASONS, REPORT_SCHEMA, NO_REVISION_WAIVABLE, REVISION_ACTIONS, ROUTES, TEMPORARY_WORDS, TRIGGERS,
+  ACCESS_LIMITS, ATTEMPT_EFFECTS, ATTEMPT_OUTCOMES, BACKUP_LEVELS, DATA_RULES, DATA_STORE_KINDS, FAILURE_CLASSES, NON_PRODUCTION_WORDS,
+  OTHER_PRODUCTION_ACTIONS, PLAN_SCHEMA, PRODUCTION_WORDS, REASONS, REPORT_SCHEMA, NO_REVISION_WAIVABLE, REVISION_ACTIONS, ROUTES,
+  TEMPORARY_WORDS, TRAFFIC_ACTIONS, TRIGGERS,
   checkPlan, checkReport, findSecrets, parseDate, planHash
 };

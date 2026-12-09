@@ -33,6 +33,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { SCOPE, TreeReader, graph, hookEntriesOf, tokenize } = require('./toolkit-hook-graph.cjs');
+const { diffBase } = require('./toolkit-diff-base.cjs');
 
 const SCHEMA = 'toolkit-hook-scope/v1';
 const MODULE_KINDS = Object.freeze(['policy', 'library']);
@@ -305,17 +306,7 @@ function check(root, { baseScope = null, trackedFiles } = {}) {
 // The scope file at the base commit, or null when the base has none.
 function baseScopeAt(root, environment = process.env) {
   const git = args => spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
-  const requested = String(environment.DIFF_BASE || '').trim();
-  let base;
-  if (requested) {
-    const verified = git(['rev-parse', '--verify', '--quiet', `${requested}^{commit}`]);
-    if (verified.status !== 0) throw new Error(`the base ${requested} is not a commit in this checkout; fetch full history, or set DIFF_BASE to a commit`);
-    base = verified.stdout.trim();
-  } else {
-    const mergeBase = git(['merge-base', 'HEAD', 'origin/main']);
-    if (mergeBase.status !== 0) throw new Error('could not find where HEAD left origin/main; fetch origin/main, or set DIFF_BASE to the commit to compare with');
-    base = mergeBase.stdout.trim();
-  }
+  const base = diffBase({ git, environment });
   const shown = git(['show', `${base}:${SCOPE}`]);
   if (shown.status !== 0) return { base, scope: null };
   return { base, scope: JSON.parse(shown.stdout) };
