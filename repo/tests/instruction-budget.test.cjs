@@ -70,7 +70,9 @@ test('each block stays inside its own budget', () => {
   // every controller catch joins the net, with a row to fix any check the net had to cover for.
   // The gates page may hold 5,100 (owner record 1525): the G2 verdict comment's shape names the
   // optional Mediums line, which scripts read so a PASS with open Mediums is a fix owed, not a landing.
-  const PAGE_CAPS = { 'repo/controller/principles.md': 5720, 'repo/controller/gates.md': 5100 };
+  // Then 5,135 (owner record 1643, 8 December): Lows as rows, so only round-1 Mediums and `then=fix`
+  // Lows owe a fix and every other Low is a task row.
+  const PAGE_CAPS = { 'repo/controller/principles.md': 5720, 'repo/controller/gates.md': 5135 };
   for (const rel of pages) assert.ok(crlfBytes(read(rel)) <= (PAGE_CAPS[rel] ?? 5000), `${rel} ${crlfBytes(read(rel))} bytes`);
   // The gate rules load on demand for gate sessions only, but stay compact. The cap rose from
   // 10,500 to hold the review-round rules (self-check, finding severities, narrow rechecks), then to
@@ -89,8 +91,10 @@ test('each block stays inside its own budget', () => {
   // then to 15,850 (owner asked for this rule in the gate rules, 15 November) for the scripted review
   // carry: the classes that board with no fresh G2, and the wording-only G2 at high; then to 16,150
   // (owner asked for this rule in the gate rules, 4 December) for one gate chat per job: G0 per plan,
-  // G1 per pull request, G2 per review round, and when a second chat on one job is allowed.
-  assert.ok(crlfBytes(read('repo/contracts/agent-rules/gate-rules.md')) <= 16150, 'gate rules');
+  // G1 per pull request, G2 per review round, and when a second chat on one job is allowed; then to
+  // 16,460 (owner asked for this rule in the gate rules, INT-TK421-1643, 8 December) for Lows as rows:
+  // each Low marked then=row, fix or text, and every Medium and High fixed before merge.
+  assert.ok(crlfBytes(read('repo/contracts/agent-rules/gate-rules.md')) <= 16460, 'gate rules');
 });
 
 test('the Projects controller skill fits a claude.ai skill card, with room for lanes in flight', () => {
