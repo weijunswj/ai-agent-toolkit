@@ -1,0 +1,262 @@
+#!/usr/bin/env node
+'use strict';
+
+// Checks a rehearsal resource map (references/rehearsal.md): the names-only list of everything a
+// release rehearsal creates, who creates it, how it is deleted and where its secret comes from.
+// It returns PASS or FAIL with typed reasons and the map's SHA-256.
+//
+// Read-only and offline: it never calls a provider, reads no credentials and writes nothing. It
+// fails closed: a missing, unknown or malformed field fails the map. It never prints a value from
+// the map: reasons name the place and the rule, plus env key names once they passed the secret screen.
+//
+// Usage: node rehearsal-map-check.cjs <map.json>
+//        node rehearsal-map-check.cjs --stdin
+// Exit codes: 0 PASS; 2 FAIL; 1 usage error or unreadable file.
+
+const fs = require('node:fs');
+const { findSecrets, planHash } = require('./preflight-check.cjs');
+
+const MAP_SCHEMA = 'toolkit.rehearsal-resources.v1';
+const RESULT_SCHEMA = 'toolkit.rehearsal-map-check.v1';
+const TOP_KEYS = Object.freeze(['schema', 'app_env_names', 'settings_env_names', 'resources', 'cleanup']);
+const RESOURCE_KEYS = Object.freeze([
+  'id', 'kind', 'name', 'live_name', 'creator', 'per_run', 'delete_step', 'secret_source', 'env_names'
+]);
+const CLEANUP_KEYS = Object.freeze(['buckets']);
+// Where a resource's secret comes from. Anything else may be a pasted value, so it fails as one.
+const SECRET_SOURCES = Object.freeze(['none', 'generated_per_run', 'credential_store:<NAME>']);
+const GENERATED = 'generated_per_run';
+const NONE = 'none';
+const CREDENTIAL_STORE = /^credential_store:[A-Z][A-Z0-9_]{2,127}$/;
+// The only kind cleanup may empty or delete as a bucket. Matched exactly.
+const BUCKET_KIND = 'bucket';
+// Plain ASCII names and naming rules, such as app-rehearsal-{run}. Anything else (spaces, invisible
+// or look-alike characters) fails, so two names that look alike never compare as different.
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._:{}/-]{0,199}$/;
+const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+// Env names that hold a secret come from a resource with a secret source, never the settings file.
+// A plural TOKENS is a count (MAX_TOKENS), not a token.
+const SECRET_ENV_NAME = /(?:password|passwd|passphrase|secrets?|token|api_?keys?|apikeys?|private_?keys?|credentials?)$/i;
+
+const REASONS = Object.freeze({
+  MAP_INVALID: 'MAP_INVALID',
+  SECRET_IN_MAP: 'SECRET_IN_MAP',
+  DELETE_STEP_MISSING: 'DELETE_STEP_MISSING',
+  REHEARSAL_NAME_IS_LIVE: 'REHEARSAL_NAME_IS_LIVE',
+  ENV_NAME_UNCOVERED: 'ENV_NAME_UNCOVERED',
+  CLEANUP_NOT_REHEARSAL: 'CLEANUP_NOT_REHEARSAL'
+});
+
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function nonEmpty(value) {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
+function fail(reasons, code, detail) {
+  reasons.push({ code, detail });
+}
+
+function closedKeys(value, keys, where, reasons) {
+  for (const key of Object.keys(value)) {
+    if (!keys.includes(key)) fail(reasons, REASONS.MAP_INVALID, `${where} has an unknown field; allowed: ${keys.join(', ')}`);
+  }
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(value, key)) fail(reasons, REASONS.MAP_INVALID, `${where}.${key} is missing`);
+  }
+}
+
+// A list of unique env key names; each bad entry is named by place only.
+function envNames(list, where, reasons) {
+  if (!Array.isArray(list)) {
+    fail(reasons, REASONS.MAP_INVALID, `${where} must be a list of env key names`);
+    return [];
+  }
+  const names = [];
+  list.forEach((name, index) => {
+    if (typeof name !== 'string' || !ENV_NAME.test(name)) fail(reasons, REASONS.MAP_INVALID, `${where}[${index}] is not an env key name`);
+    else if (names.includes(name)) fail(reasons, REASONS.MAP_INVALID, `${where} lists ${name} twice`);
+    else names.push(name);
+  });
+  return names;
+}
+
+function nameKey(name) {
+  return name.toLowerCase();
+}
+
+function checkResource(resource, where, reasons) {
+  if (!isObject(resource)) {
+    fail(reasons, REASONS.MAP_INVALID, `${where} must be an object`);
+    return null;
+  }
+  closedKeys(resource, RESOURCE_KEYS, where, reasons);
+  const shape = [];
+  if (typeof resource.id !== 'string' || !ID.test(resource.id)) shape.push('id must be lower-case letters, digits, - or _');
+  if (!nonEmpty(resource.kind)) shape.push('kind is needed');
+  if (typeof resource.name !== 'string' || !NAME.test(resource.name)) shape.push('name must be a plain ASCII name or naming rule');
+  if (resource.live_name !== null && (typeof resource.live_name !== 'string' || !NAME.test(resource.live_name))) {
+    shape.push('live_name must be a plain ASCII name, or null when live has no such resource');
+  }
+  if (!nonEmpty(resource.creator)) shape.push('creator must say who creates it');
+  if (typeof resource.per_run !== 'boolean') shape.push('per_run must be true or false');
+  for (const problem of shape) fail(reasons, REASONS.MAP_INVALID, `${where}: ${problem}`);
+  if (!nonEmpty(resource.delete_step)) {
+    fail(reasons, REASONS.DELETE_STEP_MISSING, `${where} needs delete_step: how it is deleted (per run) or emptied and later retired (kept)`);
+  }
+  const source = resource.secret_source;
+  if (source !== NONE && source !== GENERATED && !(typeof source === 'string' && CREDENTIAL_STORE.test(source))) {
+    fail(reasons, REASONS.SECRET_IN_MAP, `${where}.secret_source must be ${SECRET_SOURCES.join(', ')}; ` +
+      'anything else may be a secret value: treat it as exposed and replace it with where the secret comes from');
+  }
+  const env = envNames(resource.env_names, `${where}.env_names`, reasons);
+  if (source === NONE) {
+    for (const name of env.filter((entry) => SECRET_ENV_NAME.test(entry))) {
+      fail(reasons, REASONS.MAP_INVALID, `${where} supplies ${name} with secret_source none; name where that secret comes from`);
+    }
+  }
+  return { id: resource.id, kind: resource.kind, name: resource.name, live_name: resource.live_name, per_run: resource.per_run === true, env };
+}
+
+function checkMap(map) {
+  const result = { schema: RESULT_SCHEMA, verdict: 'FAIL', reasons: [], map_sha256: null, standing_ok_covers: null };
+  if (!isObject(map)) {
+    fail(result.reasons, REASONS.MAP_INVALID, 'the map must be a JSON object');
+    return result;
+  }
+  result.map_sha256 = planHash(map);
+  // A secret anywhere stops the check before anything else is read or reported.
+  const secrets = findSecrets(map, '', []);
+  if (secrets.length) {
+    for (const where of secrets) {
+      fail(result.reasons, REASONS.SECRET_IN_MAP, `${where} looks like a secret value; the map carries names and sources only. Treat it as exposed`);
+    }
+    return result;
+  }
+  const reasons = result.reasons;
+  closedKeys(map, TOP_KEYS, 'map', reasons);
+  if (map.schema !== MAP_SCHEMA) fail(reasons, REASONS.MAP_INVALID, `map.schema must be ${MAP_SCHEMA}`);
+  const appEnv = envNames(map.app_env_names, 'app_env_names', reasons);
+  const settingsEnv = envNames(map.settings_env_names, 'settings_env_names', reasons);
+  for (const name of settingsEnv.filter((entry) => SECRET_ENV_NAME.test(entry))) {
+    fail(reasons, REASONS.MAP_INVALID, `settings_env_names lists ${name}; a secret comes from a resource with a secret_source, never the settings file`);
+  }
+
+  const resources = [];
+  if (!Array.isArray(map.resources) || map.resources.length === 0) {
+    fail(reasons, REASONS.MAP_INVALID, 'resources must list every resource the rehearsal uses');
+  } else {
+    map.resources.forEach((resource, index) => {
+      const checked = checkResource(resource, `resources[${index}]`, reasons);
+      if (checked) resources.push({ ...checked, where: `resources[${index}]` });
+    });
+  }
+  const seenIds = new Set();
+  const seenNames = new Set();
+  for (const resource of resources) {
+    if (typeof resource.id === 'string') {
+      if (seenIds.has(resource.id)) fail(reasons, REASONS.MAP_INVALID, `${resource.where}.id is used twice`);
+      seenIds.add(resource.id);
+    }
+    if (typeof resource.name === 'string') {
+      if (seenNames.has(nameKey(resource.name))) fail(reasons, REASONS.MAP_INVALID, `${resource.where}.name is used twice`);
+      seenNames.add(nameKey(resource.name));
+    }
+  }
+
+  // A rehearsal name equal to any live name (case aside) could point the rehearsal at live.
+  const liveNames = new Set(resources.filter((entry) => typeof entry.live_name === 'string').map((entry) => nameKey(entry.live_name)));
+  for (const resource of resources) {
+    if (typeof resource.name === 'string' && liveNames.has(nameKey(resource.name))) {
+      fail(reasons, REASONS.REHEARSAL_NAME_IS_LIVE, `${resource.where}.name equals a live name; a rehearsal resource needs a name of its own`);
+    }
+  }
+
+  // Every env name the rehearsal app reads comes from exactly one place in the map.
+  const supplied = new Map();
+  for (const resource of resources) {
+    for (const name of resource.env) {
+      if (supplied.has(name)) fail(reasons, REASONS.MAP_INVALID, `${name} is supplied by both ${supplied.get(name)} and ${resource.where}`);
+      else supplied.set(name, resource.where);
+    }
+  }
+  for (const name of settingsEnv) {
+    if (supplied.has(name)) fail(reasons, REASONS.MAP_INVALID, `${name} is supplied by both ${supplied.get(name)} and settings_env_names`);
+    else supplied.set(name, 'settings_env_names');
+  }
+  for (const name of appEnv) {
+    if (!supplied.has(name)) {
+      fail(reasons, REASONS.ENV_NAME_UNCOVERED, `app env name ${name} is not covered: list it under a resource's env_names or settings_env_names`);
+    }
+  }
+
+  // Cleanup may only empty or delete buckets the map names as rehearsal buckets.
+  const rehearsalBuckets = new Set(resources.filter((entry) => entry.kind === BUCKET_KIND && typeof entry.name === 'string' &&
+    !liveNames.has(nameKey(entry.name))).map((entry) => nameKey(entry.name)));
+  if (!isObject(map.cleanup)) fail(reasons, REASONS.MAP_INVALID, 'cleanup must be an object with buckets');
+  else {
+    closedKeys(map.cleanup, CLEANUP_KEYS, 'cleanup', reasons);
+    if (!Array.isArray(map.cleanup.buckets)) fail(reasons, REASONS.MAP_INVALID, 'cleanup.buckets must be a list of bucket names');
+    else {
+      map.cleanup.buckets.forEach((bucket, index) => {
+        if (typeof bucket !== 'string' || !NAME.test(bucket) || !rehearsalBuckets.has(nameKey(bucket))) {
+          fail(reasons, REASONS.CLEANUP_NOT_REHEARSAL, `cleanup.buckets[${index}] is not a rehearsal bucket in this map (a resource of kind ${BUCKET_KIND} whose name is no live name)`);
+        }
+      });
+    }
+  }
+
+  // The owner's standing OK covers only this: creating and deleting the per-run resources and
+  // emptying the kept rehearsal buckets. Live resources, new keys and live changes keep their own.
+  if (!reasons.length) {
+    result.verdict = 'PASS';
+    const cleanup = new Set(map.cleanup.buckets.map(nameKey));
+    result.standing_ok_covers = {
+      create_and_delete: resources.filter((entry) => entry.per_run).map((entry) => entry.id),
+      empty: resources.filter((entry) => cleanup.has(nameKey(entry.name))).map((entry) => entry.id)
+    };
+  }
+  return result;
+}
+
+function parseArgs(argv) {
+  const usage = 'usage: rehearsal-map-check.cjs <map.json> | --stdin';
+  if (argv.length !== 1) throw new Error(usage);
+  if (argv[0] === '--stdin') return { source: 0 };
+  if (argv[0].startsWith('-')) throw new Error(usage);
+  return { source: argv[0] };
+}
+
+function readJson(source, label) {
+  let raw;
+  try {
+    raw = fs.readFileSync(source, 'utf8').replace(/^﻿/, '');
+  } catch (error) {
+    throw new Error(`could not read the ${label} file (${error.code || 'read error'})`);
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    // Never echo the input: a pasted secret would end up in the log.
+    throw new Error(`the ${label} is not valid JSON`);
+  }
+}
+
+function main(argv) {
+  let result;
+  try {
+    result = checkMap(readJson(parseArgs(argv).source, 'map'));
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    return 1;
+  }
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  return result.verdict === 'PASS' ? 0 : 2;
+}
+
+if (require.main === module) process.exitCode = main(process.argv.slice(2));
+
+module.exports = { BUCKET_KIND, MAP_SCHEMA, REASONS, SECRET_SOURCES, checkMap, readJson };

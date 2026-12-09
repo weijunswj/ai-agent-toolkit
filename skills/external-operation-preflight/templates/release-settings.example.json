@@ -1,0 +1,18 @@
+{
+  "schema": "toolkit.release-settings.v1",
+  "settings": {
+    "APP_MODE": "production",
+    "REQUEST_TIMEOUT_SECONDS": 30,
+    "AI_MODEL": "model-name",
+    "AI_MAX_TOKENS": 4096,
+    "FEATURE_EXPORTS": true,
+    "STORAGE_BUCKET": "app-files"
+  },
+  "secret_names": [
+    "DATABASE_URL",
+    "STORAGE_ACCESS_KEY_ID",
+    "STORAGE_SECRET_ACCESS_KEY",
+    "SESSION_SECRET",
+    "AI_API_KEY"
+  ]
+}
