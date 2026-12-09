@@ -885,7 +885,10 @@ function validateAttention(errors, attention) {
         check(errors, isObject(entry.diagnostics) && SETTING_KEY.test(String(entry.diagnostics.waits)), `${at}.diagnostics.waits must be one setting key`);
       }
     }
-    else check(errors, entry.diagnostics === undefined, `${at}.diagnostics belongs only to page findings, PASS_STOPPED or SETUP_TASK_FILED`);
+    else if (entry.code === 'FREEZE_HELD') {
+      if (entry.diagnostics !== undefined) validateHeldDiagnostics(errors, entry.diagnostics, `${at}.diagnostics`);
+    }
+    else check(errors, entry.diagnostics === undefined, `${at}.diagnostics belongs only to page findings, PASS_STOPPED, SETUP_TASK_FILED or FREEZE_HELD`);
     check(errors, Boolean(known) && entry.source === known.source, `${at}.source must be the code's source`);
     check(errors, ISSUELESS_CODES.has(entry.code) ? entry.issue === null : isInt(entry.issue, 1), `${at}.issue must be an issue number${ISSUELESS_CODES.has(entry.code) ? ' or null' : ''}`);
     check(errors, HEAD_BOUND_CODES.has(entry.code) ? optional(entry.head, isSha) : entry.head === null, `${at}.head must be a full 40-character SHA for a head-bound code, otherwise null`);
@@ -898,6 +901,19 @@ function validateAttention(errors, attention) {
     check(errors, !ids.has(entry.id), `${at}.id is repeated`);
     ids.add(entry.id);
   }
+}
+
+// Why a page is not frozen (#1808 S6): fixed reason kinds, each once, and the open PR numbers exactly
+// when `open_prs` is one of them; no free text.
+function validateHeldDiagnostics(errors, value, at) {
+  const { HELD_REASONS, HELD_PRS_LIMIT } = freezer();
+  check(errors, isObject(value), `${at} must be an object`);
+  checkShape(errors, value, { all: ['reasons', 'prs'], optional: ['prs'] }, at);
+  const reasons = isObject(value) && Array.isArray(value.reasons) ? value.reasons : null;
+  check(errors, Boolean(reasons) && reasons.length > 0 && new Set(reasons).size === reasons.length && reasons.every(kind => HELD_REASONS.includes(kind)), `${at}.reasons must list fixed FREEZE_HELD reasons, each once`);
+  const prs = isObject(value) ? value.prs : undefined;
+  check(errors, (prs !== undefined) === Boolean(reasons?.includes('open_prs')), `${at}.prs must list the open PRs exactly when open_prs is a reason`);
+  if (prs !== undefined) check(errors, Array.isArray(prs) && prs.length > 0 && prs.length <= HELD_PRS_LIMIT && prs.every(number => isInt(number, 1)) && new Set(prs).size === prs.length, `${at}.prs must be 1 to ${HELD_PRS_LIMIT} distinct PR numbers`);
 }
 
 // A finding with a code this Toolkit does not know (unknownFinding): the shape every finding has, with
@@ -995,7 +1011,8 @@ function foldAttention(current, options) {
 }
 
 // foldAttention without the bound: the next list, or `current` itself when nothing changes.
-function foldList(current, { source, seen = [], complete, now, hold = [], finished = [] }) {
+// `dropHeldReasons`: min_toolkit is below FREEZE_REASONS_READERS_SINCE, so no FREEZE_HELD keeps its reasons.
+function foldList(current, { source, seen = [], complete, now, hold = [], finished = [], dropHeldReasons = false }) {
   const list = Array.isArray(current) ? current.map(entry => ({ ...entry })) : [];
   const byId = new Map(list.map(entry => [entry.id, entry]));
   const seenIds = new Set();
@@ -1059,8 +1076,15 @@ function foldList(current, { source, seen = [], complete, now, hold = [], finish
     const issue = ISSUELESS_CODES.has(finding.code) ? null : finding.issue;
     if (!ISSUELESS_CODES.has(finding.code) && !isInt(issue, 1)) continue;
     add(finding.code, issue, HEAD_BOUND_CODES.has(finding.code) && isSha(finding.head) ? finding.head : null, typeof finding.since === 'string' ? finding.since : null,
-      [...PAGE_CODES, 'ARCHIVE_COMMENT_UNTRUSTED', 'ARCHIVE_SECTION_UNSAFE', 'PASS_STOPPED', 'SETUP_TASK_FILED'].includes(finding.code) ? finding.diagnostics : null,
+      [...PAGE_CODES, 'ARCHIVE_COMMENT_UNTRUSTED', 'ARCHIVE_SECTION_UNSAFE', 'PASS_STOPPED', 'SETUP_TASK_FILED', 'FREEZE_HELD'].includes(finding.code) ? finding.diagnostics : null,
       KIND_CODES.has(finding.code) ? finding.kind : null, FACT_TIME_CODES.has(finding.code) && typeof finding.fact_at === 'string' ? finding.fact_at : null);
+  }
+  // Held reasons stay only while every copy the binding allows reads them: below the gate they go from
+  // every FREEZE_HELD, open, answered or resolved, or those copies refuse the parent document.
+  for (const entry of dropHeldReasons ? list : []) {
+    if (entry.code !== 'FREEZE_HELD' || entry.diagnostics === undefined) continue;
+    delete entry.diagnostics;
+    changed = true;
   }
   // After this run's reports, so a fresh event reopens as itself, not as a missed promise.
   if (expireAcknowledged(list, now)) changed = true;
@@ -1435,6 +1459,7 @@ function findingText(entry) {
   if (entry.code === 'SETUP_TASK_FILED' && entry.diagnostics?.waits) {
     return `SETUP_TASK_FILED #${entry.issue}: Controller: governance setup filed this task, and ${entry.diagnostics.waits} waits on it: put it first in the queue (priority P0), then confirm it`;
   }
+  if (entry.code === 'FREEZE_HELD' && entry.diagnostics) return `FREEZE_HELD #${entry.issue}: ${freezer().heldText(entry.diagnostics)}`;
   const next = FINDING_CODES[entry.code]?.next_action || (unknownFinding(entry) ? `Controller: ${NEWER_TOOLKIT} to read its next step` : '');
   return `${entry.code}${refText(entry)}${entry.head ? ` at ${shortSha(entry.head)}` : ''}: ${entry.issue ? next.replace('issue-<n>', `issue-${entry.issue}`) : next}`;
 }
@@ -8977,6 +9002,11 @@ class Reconciler {
     const f = freezer();
     const readersReady = Boolean(this.frozenReadersSince && this.binding.min_toolkit && !versionNewer(this.frozenReadersSince, this.binding.min_toolkit));
     if (only || !this.refreshFacts || !readersReady) return;
+    // FREEZE_HELD stores its reasons (fixed kinds, never text) only once every copy may read them.
+    const readers = require('./programme-readers.cjs');
+    const reasonsReady = readers.readersReady(this.binding, readers.FREEZE_REASONS_READERS_SINCE);
+    const held = (issue, detail, reasons, prs = []) => findings.push({ code: 'FREEZE_HELD', issue, detail,
+      ...(reasonsReady ? { diagnostics: { reasons, ...(reasons.includes('open_prs') ? { prs: prs.slice(0, f.HELD_PRS_LIMIT) } : {}) } } : {}) });
     const { STORY } = require('./closing-comments.cjs');
     const { entriesFromComments, writerComments } = require('./decision-history.cjs');
     let planned = 0;
@@ -8991,8 +9021,9 @@ class Reconciler {
       const written = writerComments(comments);
       const story = written.filter(comment => Date.parse(comment.created_at) >= closedAt && String(comment.body || '').includes(STORY)).at(-1)?.body ?? null;
       const tracked = doc.pr?.number && ['OPEN', 'DRAFT'].includes(observed.prs.get(outcome.issue)?.state) ? [doc.pr.number] : [];
+      const openPrs = [...new Set([...(observed.references.get(outcome.issue) || []), ...tracked])].sort((a, b) => a - b);
       const reasons = f.freezeReasons({ readersReady, closed: true, completed: String(issue.state_reason || '').toLowerCase() === 'completed', closedAt: issue.closed_at, now: this.now(),
-        lifecycle: doc.lifecycle, openPrsRead: observed.prGraph?.openComplete !== false, openPrs: [...new Set([...(observed.references.get(outcome.issue) || []), ...tracked])],
+        lifecycle: doc.lifecycle, openPrsRead: observed.prGraph?.openComplete !== false, openPrs,
         liveGate: LIVE_GATE_STATES.includes(doc.gate?.state), closeDue: findings.some(entry => entry.code === 'CLOSE_DUE' && entry.issue === outcome.issue),
         owedUat: OWED_UAT_STATES.includes(doc.uat?.state),
         pending: effects.some(effect => effect.target?.issue === outcome.issue && effect.kind !== 'detach') || (doc.pending_effects || []).some(effect => effect.state !== 'DONE'),
@@ -9002,10 +9033,10 @@ class Reconciler {
         story, rowsLeft: doc.private?.rows ? rowsReader().rowsLeft(doc.private.rows).map(item => item.id) : [] });
       // The one-pass window while an unlink is planned or held back raises nothing for it.
       const unlinking = effects.some(effect => effect.kind === 'detach' && effect.target?.issue === outcome.issue) || this.heldDetaches?.has(outcome.issue);
-      const held = reasons.filter(reason => !f.OWN_FINDING.includes(reason.kind) && !(unlinking && reason.kind === 'under_parent'));
+      const named = reasons.filter(reason => !f.OWN_FINDING.includes(reason.kind) && !(unlinking && reason.kind === 'under_parent'));
       const day = Number.isFinite(closedAt) && Date.parse(this.now()) - closedAt >= f.FREEZE_AFTER_HOURS * 3600000;
       if (reasons.length) {
-        if (day && held.length) findings.push({ code: 'FREEZE_HELD', issue: outcome.issue, detail: held.map(reason => reason.text).join('; ') });
+        if (day && named.length) held(outcome.issue, named.map(reason => reason.text).join('; '), named.map(reason => reason.kind), openPrs);
         continue;
       }
       if (planned >= FREEZE_PER_PASS) continue;
@@ -9023,7 +9054,7 @@ class Reconciler {
         record: { prs: (doc.prs || []).map(pr => ({ ...pr, verdict: verdictLine(pr.number) })), planInShort: f.PLAN_IN_SHORT.exec(storyText)?.[1] || null, decisions,
           uat: doc.uat?.state ? `UAT: ${doc.uat.state}${isSha(doc.uat.at_head) ? ` at ${shortSha(doc.uat.at_head)}` : ''}` : null, story: storyText } });
       if (rendered.refused) {
-        if (day) findings.push({ code: 'FREEZE_HELD', issue: outcome.issue, detail: rendered.refused });
+        if (day) held(outcome.issue, rendered.refused, [rendered.reason]);
         continue;
       }
       effects.push({ kind: 'freeze_page', target: { issue: outcome.issue, digest: sha256(issue.body), sha: f.markOf(rendered.body).sha }, body: rendered.body });
@@ -10322,7 +10353,9 @@ class Reconciler {
     const finished = openFindings(parent.attention).filter(entry => finishedWork(entry.code, entry.issue)).map(entry => entry.id);
     const handoverUnjudged = (parent.attention || []).filter(entry => entry.code === 'HANDOVER_STALE' && !taskClosed(entry.issue)
       && (!this.handoverSeen?.has(entry.issue) || this.handoverCandidates?.has(entry.issue) || this.handoverOutOfStep?.has(entry.issue))).map(entry => entry.id);
+    const readers = require('./programme-readers.cjs');
     if (!override) folds.push({ source: 'reconcile', complete: !only, seen: seen(), finished,
+      dropHeldReasons: !readers.readersReady(this.binding, readers.FREEZE_REASONS_READERS_SINCE),
       hold: [...this.oneTimeHolds(parent.attention, projected), ...incompletePrHolds,
         ...refreshHolds, ...unreadOpenPrHolds, ...adoptionHolds, ...stoppedHolds, ...sweepStuckHolds, ...layoutHolds, ...unread, ...handoverUnjudged, ...(this.closeDueHolds || []), ...(this.openPrHolds || []), ...(this.mergeWaitHolds || []), ...(this.reviewDueHolds || []), ...(observed.prGraph?.holdWithoutTask || []),
         ...(parent.attention || []).filter(entry=>entry.code==='CLOSING_COMMENT_MISSING' && !observed.closing?.checked.has(`${entry.kind}:${entry.issue}`)).map(entry=>entry.id)] });

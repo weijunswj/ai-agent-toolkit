@@ -8,6 +8,11 @@
 // it bumps to.
 const NEW_READERS_SINCE = '3.229.0';
 
+// The first release whose readers accept a FREEZE_HELD finding's stored reasons (programme-state.cjs
+// validateAttention, programme-freeze.cjs HELD_REASONS). The sweep stores them only once the binding's
+// min_toolkit is at or above it; the merge that ships them keeps it equal to the version it bumps to.
+const FREEZE_REASONS_READERS_SINCE = '3.266.1';
+
 // True when every Toolkit copy the binding lets run here reads what `since` added: the binding's
 // min_toolkit is at or above it.
 function readersReady(binding, since = NEW_READERS_SINCE) {
@@ -15,4 +20,4 @@ function readersReady(binding, since = NEW_READERS_SINCE) {
   return Boolean(since && typeof binding?.min_toolkit === 'string' && /^\d+\.\d+\.\d+$/.test(binding.min_toolkit) && compareVersions(binding.min_toolkit, since) >= 0);
 }
 
-module.exports = Object.freeze({ NEW_READERS_SINCE, readersReady });
+module.exports = Object.freeze({ NEW_READERS_SINCE, FREEZE_REASONS_READERS_SINCE, readersReady });

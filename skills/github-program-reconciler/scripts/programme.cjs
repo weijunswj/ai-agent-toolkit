@@ -1319,7 +1319,9 @@ const commands = {
       ...(entry.kind ? { kind: entry.kind } : {}),
       // A close-due finding names its gate's host session, from the parent's private part only.
       ...(entry.code === 'CLOSE_DUE' ? { host: closeDue[entry.id]?.host ?? null, session: closeDue[entry.id]?.session ?? null } : {}),
-      first_seen: entry.first_seen, changed_at: entry.changed_at, next_action: state.FINDING_CODES[entry.code]?.next_action ?? state.findingText(entry),
+      first_seen: entry.first_seen, changed_at: entry.changed_at,
+      // A FREEZE_HELD with stored reasons names them; without, its fixed next action stands.
+      next_action: entry.code === 'FREEZE_HELD' && entry.diagnostics ? require('./programme-freeze.cjs').heldText(entry.diagnostics) : state.FINDING_CODES[entry.code]?.next_action ?? state.findingText(entry),
       ...(entry.due ? { due: entry.due, overdue: state.ackOverdue(entry, Date.parse(nowText(deps))) } : {}),
       ...(entry.due && parentDoc.private?.attention_notes?.[entry.id] ? { promised: parentDoc.private.attention_notes[entry.id] } : {}),
       ...(entry.diagnostics ? { diagnostics: entry.diagnostics } : {}) }));
@@ -1874,6 +1876,9 @@ function formatBodyDiagnostics(d) {
   if (!d) return [];
   if (d.cause) return [`  ${d.cause}: stopped at ${d.phase.replace(/_/g, ' ')} (${d.done} of ${d.total} done); started ${d.started_at}. Run refresh again.`];
   if (d.reason) return [`  Archive comment: ${d.reason.replace(/_/g, ' ')}.`];
+  // Only body-size data is printed as such: other diagnostics (FREEZE_HELD reasons, already in the
+  // finding's text, or SETUP_TASK_FILED waits) add no line here, never a failed list.
+  if (!Array.isArray(d.largest_sections)) return [];
   const labels = { CURRENT: 'Generated CURRENT', STATE: 'Generated status or graph', CONTEXT: 'Generated agent context', TRACE: 'Generated DECISIONS or AGENT CONTEXT block', NAV: 'Generated navigation' };
   return [`  UTF-16 units: projected ${d.projected_total}; threshold ${d.threshold}; reduce by ${d.required_reduction}.`,
     ...d.largest_sections.map(part => `  ${part.kind === 'hand_written' ? `Hand-written section ${part.section}` : labels[part.kind]}: ${part.size}`),
