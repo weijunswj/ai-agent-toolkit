@@ -20,15 +20,20 @@ const CHECK_FAILED_REASON = 'Toolkit could not check this commit or pull request
 const PUSH_CHECK_FAILED_REASON = 'Toolkit could not check this push or pull request for credentials (the check could not load), so it refused it. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.';
 const UNREADABLE_REASON = 'Toolkit could not read this tool call, so it could not check it for a push or a commit that must not go out; retry it. If this repeats, run `setup toolkit` to repair the Toolkit plugin.';
 
+// What a shell may remove from inside a word, as SPELLING_MARKS in toolkit-shell-call.cjs, written out
+// here so these screens still work when that module cannot load: g"it", gi\t and $'git' run git.
+const SPELLING_MARKS = /["'`\\$\u2018-\u201e]/g;
+const screen = (pattern, command) => pattern.test(command) || pattern.test(String(command).replace(SPELLING_MARKS, ''));
+
 // A deliberately broad screen, independent of the guard module: `git ... commit` or `gh pr create|edit|merge`,
-// also behind PowerShell's stop-parsing word (`gh --% pr create`).
+// also behind PowerShell's stop-parsing word (`gh --% pr create`), in any letter case (Git and GIT run git on Windows).
 function mayCarryAttribution(command) {
-  return /\bgit\b[\s\S]*\bcommit\b/.test(command) || /\bgh\s+(?:--%\s+)*pr\s+(?:create|edit|merge)\b/.test(command);
+  return screen(/\bgit\b[\s\S]*\bcommit\b/i, command) || screen(/\bgh\s+(?:--%\s+)*pr\s+(?:create|edit|merge)\b/i, command);
 }
 
 // The same broad screen for a push (`git ... push`), so a guard that cannot load refuses it as on Codex.
 function mayPush(command) {
-  return /\bgit\b[\s\S]*\bpush\b/.test(command);
+  return screen(/\bgit\b[\s\S]*\bpush\b/i, command);
 }
 
 // The command text as the guard reads it (toolkit-shell-call.cjs), or the raw tool input when there
