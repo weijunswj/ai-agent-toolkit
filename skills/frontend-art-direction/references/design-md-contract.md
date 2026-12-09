@@ -106,13 +106,17 @@ Use it alongside local implementation sources:
 
 Existing app tokens, CSS, theme config, and component code remain the implementation source of truth unless the user explicitly asks to convert or reconcile them. If `DESIGN.md` conflicts with shipped code or local docs, report the conflict and make the smallest change consistent with the requested task.
 
-## When To Propose Or Create One
+## When To Write One
 
-If no design contract exists, propose a `DESIGN.md` only when it would clearly reduce design drift, help multiple agents or contributors preserve a visual identity, or make repeated UI changes safer.
+When material design work builds or redesigns an app with no `DESIGN.md` or `design.md`, write one at the app's root. A tiny, well-specified fix writes none.
 
-Create one only when it is useful and within the user's requested scope. Derive it from inspected local sources rather than inventing a full brand system from scratch. Keep it stack-neutral unless the target app's source of truth is already stack-specific.
+First make the discovery pass in `existing-design-sources.md`, then ask the user once whether they have a brand voice, design or site to follow. Skip the ask when the request already names one, and carry on with the sources found when the user has none.
 
-Do not overwrite an existing `DESIGN.md` without explicit current-turn approval that names the file and operation.
+Write it from the sources found, the user's reference and the generator's picks for anything they leave open, following the precedence in `existing-design-sources.md`. Record shipped code tokens as they are; never change them to match the new file. Derive it from inspected sources rather than inventing a full brand system, keep it stack-neutral unless the app's source of truth is already stack-specific, and name the sources it used in the file.
+
+Never overwrite or rewrite an existing `DESIGN.md` or `design.md` this way: it is read as a source. Changing one needs explicit current-turn approval that names the file and operation.
+
+Tell the user after: the report's `Design sources used:` line names the sources, and one `DESIGN.md: written (<sources>)` line names the new file.
 
 ## Safe Authoring Boundaries
 

@@ -174,8 +174,11 @@ _APP_SHELL_PATTERN = {
 # A request for a design system names what it is for after it ("give me a design system for a web map
 # dashboard"): that part is read, not the request. Only request words may stand before it; any other word
 # is what the query names ("admin dashboard design system for a SaaS product", "blog about design systems").
+# "I" or "we" with a making verb and plural "design systems" is a tagline, not a request ("we build design
+# systems for SaaS dashboards"); "we create a design system for our dashboard" is still a request.
 _REQUEST_WRAPPER = re.compile(
-    r"^(?:(?:please|can|could|would|you|i|we|need|want|like|to|give|get|me|us|create|make|build|generate"
+    r"^(?!(?:i|we)\s+(?:(?:build|create|make|write|draft|generate)\s+)?design[ -]systems\b)"
+    r"(?:(?:please|can|could|would|you|i|we|need|want|like|to|give|get|me|us|create|make|build|generate"
     r"|write|draft|suggest|propose|a|an|the|my|our|new)[\s,]+)*"
     r"design[ -]systems?\s+for\s+(?:(?:an?|the|my|our)\s+)?", re.I)
 # A business word and a making or selling word before a dashboard name the business ("agency building SaaS
@@ -356,10 +359,12 @@ def _phrase_names_a_tool(words, query, whole=True):
         return other_tool_words - inside > 0 and (staff or who == "staff")
     # A dashboard heading the whole main phrase is an application whoever it is for ("web map dashboard");
     # one read from inside a longer phrase still needs a tool word ("SaaS dashboard blog posts"), and a
-    # business making or selling them names the business ("agency building SaaS dashboards").
+    # business making or selling them names the business ("agency building SaaS dashboards"), only before a
+    # plural dashboard or an article: "school building energy dashboard" is a dashboard for a building.
     if head == "dashboard" and whole:
         return not any(
-            words[index + 1] in _BUSINESS_VERBS
+            (words[-1] == "dashboards" or words[index + 2] in ("a", "an", "the"))
+            and words[index + 1] in _BUSINESS_VERBS
             and (_is_listed_noun(words[index], _SITE_NOUNS + _OBJECT_SITE_NOUNS)
                  or words[index] in ("seller", "sellers", "freelancer", "freelancers"))
             for index in range(len(words) - 2))
