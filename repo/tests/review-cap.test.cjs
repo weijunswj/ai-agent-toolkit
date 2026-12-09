@@ -77,6 +77,33 @@ const ROWS = [
   { row: 21, comments: [{ counts: [1, 0], findings: [F('L1')] }, { counts: [1, 0], findings: [F('L1')] }], find: /lists 1 Low: a fix is owed before it lands/, board: 'fix', round: 1 },
   { row: 22, ownerTest: true, comments: [{}], find: /an owner-test pull request needs its own Agent UAT: PASSED/, board: 'ready', boardReady: false },
   { row: 23, comments: [{ k: 1 }, { counts: [1, 0], findings: [F('L1')] }], tasks: n => ({ 1: page([row(n + 1, 'L1')]), 2: page([row(n, 'L1')]) }), find: 'ready', board: 'ready' },
+  // M3, Lows as rows (#1030 S3, INT-TK421-1643, -1644 pick 2A): a round-1 Low marked then=row lands once
+  // it is a row, then=text once its row is ticked (the controller fixed the body or wording), and then=fix,
+  // an unmarked Low (a verdict written before the mark) or any Medium still owes the builder's fix. Rows
+  // 24, 25, 27, 28, 33 and 35 read `fix` on main.
+  { row: 24, comments: [{ counts: [1, 0], findings: [F('L1', 'real', ' then=row')] }], tasks: () => ({ 1: page([]) }), find: /round-1 PASS lists L1 with no row on #\d+: the controller adds a `\*\*PR \d+ G2 <id> \(\.\.\.\)\*\*` DONE WHEN row for each \(Lows as rows: no fix round\)/, board: 'rows', unrowed: ['L1'] },
+  { row: 25, comments: [{ counts: [2, 0], findings: [F('L1', 'real', ' then=row'), F('L2', 'rare-untested', ' then=row')] }], tasks: n => ({ 1: page([row(n, 'L1'), row(n, 'L2', 'x')]) }), find: 'ready', board: 'ready', round: 1 },
+  { row: 26, comments: [{ counts: [2, 0], findings: [F('L1', 'real', ' then=row'), F('L2', 'real', ' then=fix')] }], tasks: n => ({ 1: page([row(n, 'L1')]) }), find: /lists 2 Lows: a fix is owed before it lands \(L2\)/, board: 'fix' },
+  { row: 27, comments: [{ counts: [1, 0], findings: [F('L1', 'real', ' then=text')] }], tasks: n => ({ 1: page([row(n, 'L1')]) }), find: /round-1 PASS lists L1 with its row not ticked on #\d+: the controller fixes the pull request body or wording and ticks the row/, board: 'rows', unrowed: ['L1'], unticked: ['L1'] },
+  { row: 28, comments: [{ counts: [1, 0], findings: [F('L1', 'real', ' then=text')] }], tasks: n => ({ 1: page([row(n, 'L1', 'x')]) }), find: 'ready', board: 'ready' },
+  { row: 29, comments: [{ counts: [1, 1], findings: [F('L1', 'real', ' then=row'), F('M1')] }], tasks: n => ({ 1: page([row(n, 'L1 and M1')]) }), find: /lists 1 Low and 1 open Medium: a fix is owed before it lands \(M1\)/, board: 'fix' },
+  { row: 30, comments: [{ counts: [2, 0], findings: [F('L1', 'real', ' then=row'), F('L2')] }], tasks: n => ({ 1: page([row(n, 'L1 and L2')]) }), find: /lists 2 Lows: a fix is owed before it lands \(L2\)/, board: 'fix' },
+  { row: 31, comments: [{ k: 1 }, { counts: [1, 0], findings: [F('L1', 'real', ' then=fix')] }], tasks: n => ({ 1: page([row(n, 'L1')]) }), find: 'ready', board: 'ready', round: 2 },
+  { row: 32, comments: [{ k: 1 }, { counts: [1, 0], findings: [F('L1', 'real', ' then=text')] }], tasks: n => ({ 1: page([row(n, 'L1')]) }), find: /round-2 PASS lists L1 with its row not ticked/, board: 'rows', unrowed: ['L1'], unticked: ['L1'] },
+  { row: 33, comments: [{ counts: [1, 0], findings: [F('L1', 'real', ' then=row')] }], tasks: () => ({ 1: null }), find: /round-1 PASS lists findings and the page of #\d+ could not be read/, board: 'rows', boardSkip: true },
+  { row: 34, noTask: true, comments: [{ counts: [1, 0], findings: [F('L1', 'real', ' then=row')] }], find: /cannot land: it names no task/, board: 'invalid' },
+  { row: 35, comments: [{ counts: [2, 0], findings: [F('L1', 'real', ' then=row'), F('L2', 'real', ' then=text')] }], tasks: n => ({ 1: page([row(n, 'L1, L2', 'x')]) }), find: 'ready', board: 'ready' },
+  { row: 36, comments: [{ counts: [0, 1], findings: [F('M1', 'real', ' then=row')] }], tasks: n => ({ 1: page([row(n, 'M1')]) }), find: /cannot land: Finding M1 is a Medium, so it takes no `then=`/, board: 'invalid' },
+  // A fix round answers only the fix it owed: a round-1 verdict's then=row and then=text Lows still need
+  // their rows (text ones ticked) whichever later round lands the pull request. Rows 37, 39 and 40 read
+  // ready on the first build of S3; then=fix Lows and Mediums of an earlier round are fixed, not carried.
+  ...[[37, [], /round-2 PASS lists L1, L2 with no row on #\d+ \(L1, L2 from an earlier round's verdict\): the controller adds a `\*\*PR \d+ G2 <id> \(\.\.\.\)\*\*` DONE WHEN row for each/, 'rows', ['L1', 'L2'], []],
+    [38, [['L1'], ['L2', 'x']], 'ready', 'ready'],
+    [39, [['L1'], ['L2']], /round-2 PASS lists L2 with its row not ticked on #\d+ \(L2 from an earlier round's verdict\): the controller fixes the pull request body or wording and ticks the row of L2/, 'rows', ['L2'], ['L2']],
+  ].map(([n, rows, find, board, unrowed, unticked]) => ({ row: n, round: 2, comments: [{ k: 1, result: 'FAIL', counts: [3, 1], findings: [F('L1', 'real', ' then=row'), F('L2', 'real', ' then=text'), F('L3', 'real', ' then=fix'), F('M1')] }, {}],
+    tasks: pr => ({ 1: page(rows.map(([ids, tick]) => row(pr, ids, tick))) }), find, board, unrowed, unticked })),
+  { row: 40, comments: [{ k: 1, result: 'FAIL', counts: [2, 0], findings: [F('L1', 'real', ' then=row'), F('L2', 'real', ' then=fix')] }, { counts: [1, 0], findings: [F('L4', 'real', ' then=row')] }], tasks: n => ({ 1: page([row(n, 'L4')]) }), find: /round-2 PASS lists L1 with no row on #\d+ \(L1 from an earlier round's verdict\)/, board: 'rows', unrowed: ['L1'], round: 2 },
+  { row: 41, comments: [{ k: 1, result: 'FAIL', counts: [1, 1], findings: [F('L1', 'real', ' then=fix'), F('M1')] }, {}], find: 'ready', board: 'ready', round: 2 },
 ];
 
 const prOf = spec => 100 + spec.row;
@@ -155,9 +182,10 @@ test('M1 landing table through the sweep\'s boarding read: the same answer as fi
     const wantReady = spec.board === 'ready' && spec.boardReady !== false;
     if (isReady !== wantReady) wrong.push(`row ${spec.row} (#${n}): ready ${isReady}, expected ${wantReady}`);
     if (spec.board === null) { if (entry) wrong.push(`row ${spec.row}: a verdict at a moved head`); continue; }
-    if (spec.row === 17) continue; // the page read here succeeds; the refused read is its own test
+    if (spec.row === 17 || spec.boardSkip) continue; // the page read here succeeds; the refused read is its own test
     if (entry?.state !== spec.board) wrong.push(`row ${spec.row} (#${n}): state ${entry?.state}, expected ${spec.board}`);
     if (spec.unrowed && JSON.stringify(entry?.unrowed) !== JSON.stringify(spec.unrowed)) wrong.push(`row ${spec.row}: unrowed ${JSON.stringify(entry?.unrowed)}`);
+    if (JSON.stringify(entry?.unticked || []) !== JSON.stringify(spec.unticked || [])) wrong.push(`row ${spec.row}: unticked ${JSON.stringify(entry?.unticked)}`);
     if (spec.round && entry?.round !== spec.round) wrong.push(`row ${spec.row}: round ${entry?.round}, expected ${spec.round}`);
   }
   assert.deepEqual(wrong, []);
@@ -165,7 +193,7 @@ test('M1 landing table through the sweep\'s boarding read: the same answer as fi
 
 test('M1 row 17: a task-page read that fails leaves a round-2 PASS with findings unread, never ready, and the rest decided', () => {
   const { verdict, ready } = runBoard({ refuseTasks: true });
-  for (const row of [5, 6, 7, 12, 17, 23]) {
+  for (const row of [5, 6, 7, 12, 17, 23, 24, 25, 27, 28, 31, 32, 33, 35, 37, 38, 39, 40]) {
     assert.equal(verdict(100 + row).state, 'unread', `row ${row}`);
     assert.equal(ready.has(100 + row), false, `row ${row}`);
   }
@@ -203,7 +231,18 @@ test('the findings block reader: exact shapes only', () => {
   assert.deepEqual(ok(['Rows: 3, 4 (part)', 'Mediums: 1', 'Lows: 1', F('M1'), F('L2', 'rare-tested', ' fix=evidence/g2/fix.patch')]).findings.map(entry => [entry.id, entry.kind, entry.fix]),
     [['M1', 'real', null], ['L2', 'rare-tested', 'evidence/g2/fix.patch']]);
   assert.equal(ok(['Lows: 1', 'Mediums: 0', F('L1', 'rare-tested', ' fix=https://github.com/acme/app/pull/1#issuecomment-1')]).ok, true);
+  // M3 rows 9 and 14: then= on a Low only, once, one of row, fix or text, after any fix=.
+  assert.deepEqual(ok(['Lows: 3', 'Mediums: 1', F('L1', 'real', ' then=row'), F('L2', 'rare-tested', ' fix=evidence/g2/fix.patch then=fix'), F('L3', 'real', ' then=text'), F('M1')]).findings.map(entry => [entry.id, entry.then]),
+    [['L1', 'row'], ['L2', 'fix'], ['L3', 'text'], ['M1', null]]);
+  assert.equal(ok(['Lows: 1', 'Mediums: 0', F('L1')]).findings[0].then, null, 'an unmarked Low still reads (a verdict written before the mark)');
   const refused = [
+    [['Lows: 0', 'Mediums: 1', F('M1', 'real', ' then=fix')], /Finding M1 is a Medium, so it takes no `then=`/],
+    [['Lows: 1', 'Mediums: 0', F('L1', 'real', ' then=other')], /Finding line does not read/],
+    [['Lows: 1', 'Mediums: 0', F('L1', 'real', ' then=Row')], /Finding line does not read/],
+    [['Lows: 1', 'Mediums: 0', F('L1', 'real', ' then=row then=fix')], /Finding line does not read/],
+    [['Lows: 1', 'Mediums: 0', F('L1', 'real', ' then=')], /Finding line does not read/],
+    [['Lows: 1', 'Mediums: 0', F('L1', 'real', ' then = row')], /Finding line does not read/],
+    [['Lows: 1', 'Mediums: 0', F('L1', 'rare-tested', ' then=row fix=evidence/a')], /Finding line does not read/],
     [['Mediums: 0'], /no `Lows:` line/],
     [['Lows: 0'], /no `Mediums:` line/],
     [['Lows: 0', 'Lows: 0', 'Mediums: 0'], /two `Lows:` lines/],
@@ -248,6 +287,9 @@ test('the findings block reader refuses hostile Finding and count lines (hostile
       { id: 'nbsp', text: [...good.slice(0, 3), F('L1').replace(' kind', `${String.fromCodePoint(0xa0)}kind`)].join('\n') },
       { id: 'overlong', text: [...good.slice(0, 3), `${F('L1')}${' '.repeat(500)}`].join('\n') },
       { id: 'cyrillic-lows', text: ['Route: x', `L${String.fromCodePoint(0x043e)}ws: 0`, 'Mediums: 0'].join('\n') },
+      { id: 'zero-width-in-then', text: [...good.slice(0, 3), F('L1', 'real', ` then=r${String.fromCodePoint(0x200b)}ow`)].join('\n') },
+      { id: 'cyrillic-then', text: [...good.slice(0, 3), F('L1', 'real', ` then=r${String.fromCodePoint(0x043e)}w`)].join('\n') },
+      { id: 'then-free-text', text: [...good.slice(0, 3), F('L1', 'real', ' then=row, later')].join('\n') },
     ]);
   hostile.expectDefaultDeny(assert, accepts, shapes, { allow: ['crlf'] });
   const large = hostile.timing(text => readBlock(text.split('\n')), size => ['Route: x', 'Lows: 1', 'Mediums: 0', F('L1'), ...Array.from({ length: Math.ceil(size / 20) }, () => 'Rows: 1, 2, 3')].join('\n'));
@@ -266,8 +308,8 @@ test('rounds: writers\' verdicts in the order first written, the same first line
 
 test('row tags: only a top-level DONE WHEN checkbox item with this pull request\'s tag counts', () => {
   const { rowTags } = reviewCap();
-  assert.deepEqual([...rowTags(HOSTILE_PAGE(120), 120)], []);
-  assert.deepEqual([...rowTags(page([row(7, 'L1, L2 and M3'), row(7, 'L4', 'x'), '- [ ] **PR 7 G2d M5:** delta, no kind', '* [X] **PR 7 G2 L6 (nit):** star bullet']), 7)].sort(), ['L1', 'L2', 'L4', 'L6', 'M3', 'M5']);
-  assert.deepEqual([...rowTags(page([row(7, 'L1')]).replace(/\n/g, '\r\n'), 7)], ['L1'], 'CRLF pages read alike');
-  assert.deepEqual([...rowTags(`## DONE WHEN\n\n<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS v2 toolkit=1.0.0 sha256=000000000000 -->\n${row(7, 'L1')}\n<!-- AI-AGENT-TOOLKIT:programme-state:END ROWS -->\n`, 7)], [], 'not inside a generated block');
+  assert.deepEqual([...rowTags(HOSTILE_PAGE(120), 120).keys()], []);
+  assert.deepEqual([...rowTags(page([row(7, 'L1, L2 and M3'), row(7, 'L4', 'x'), '- [ ] **PR 7 G2d M5:** delta, no kind', '* [X] **PR 7 G2 L6 (nit):** star bullet']), 7).keys()].sort(), ['L1', 'L2', 'L4', 'L6', 'M3', 'M5']);
+  assert.deepEqual([...rowTags(page([row(7, 'L1')]).replace(/\n/g, '\r\n'), 7).keys()], ['L1'], 'CRLF pages read alike');
+  assert.deepEqual([...rowTags(`## DONE WHEN\n\n<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS v2 toolkit=1.0.0 sha256=000000000000 -->\n${row(7, 'L1')}\n<!-- AI-AGENT-TOOLKIT:programme-state:END ROWS -->\n`, 7).keys()], [], 'not inside a generated block');
 });

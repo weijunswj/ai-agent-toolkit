@@ -512,7 +512,7 @@ test('M2: a published verdict carries valid count lines and a findings block, or
   const g1 = transcript(dir, { brief: G1 });
   const stamp2 = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
   const verdict = (result = 'PASS') => `Toolkit-G2: ${result} ${HEAD} tier=NORMAL\n${stamp2}`;
-  const F = (id, rest = 'kind=real family=board-text') => `Finding: ${id} ${rest}`;
+  const F = (id, rest = 'kind=real family=board-text then=row') => `Finding: ${id} ${rest}`;
   const post = (session, body) => route.preToolUse({ transcript_path: session, cwd: dir, tool_name: 'mcp__github__add_issue_comment', tool_input: { body } }, { environment: {}, registry });
   const shellPost = (session, body) => route.preToolUse({ transcript_path: session, cwd: dir, tool_name: 'Bash', tool_input: { command: `gh pr comment 5 --body "$(cat <<'EOF'\n${body}\nEOF\n)"` } }, { environment: {}, registry });
   const refused = /a Toolkit-G2 verdict's header .* carries `Lows: <n>` and `Mediums: <n>` lines and one `Finding: <L\|M><1-99> kind=/;
@@ -520,6 +520,12 @@ test('M2: a published verdict carries valid count lines and a findings block, or
     ['1 counts 0 and 0', verdict(), ['Lows: 0', 'Mediums: 0'], null],
     ['2 no count lines', verdict(), [], /no `Lows:` and `Mediums:` lines/],
     ['3 Lows 1 with one valid Finding', verdict(), ['Lows: 1', 'Mediums: 0', F('L1')], null],
+    // #1030 S3 M3 row 15 (owner pick 2A): every Low says then=row, fix or text; a Medium takes none.
+    ['3a each then= mark', verdict(), ['Lows: 3', 'Mediums: 1', F('L1'), F('L2', 'kind=real family=x then=fix'), F('L3', 'kind=real family=x then=text'), F('M1', 'kind=real family=x')], null],
+    ['3b a Low with no then=', verdict(), ['Lows: 2', 'Mediums: 0', F('L1'), F('L2', 'kind=real family=x')], /L2 is a Low with no `then=`/],
+    ['3c a FAIL Low with no then=', verdict('FAIL'), ['Lows: 1', 'Mediums: 0', F('L1', 'kind=real family=x')], /L1 is a Low with no `then=`/],
+    ['3d a Medium with then=', verdict(), ['Lows: 0', 'Mediums: 1', F('M1', 'kind=real family=x then=row')], /M1 is a Medium, so it takes no `then=`/],
+    ['3e then= other', verdict(), ['Lows: 1', 'Mediums: 0', F('L1', 'kind=real family=x then=later')], /a Finding line does not read/],
     ['4a Lows 1 with no Finding line', verdict(), ['Lows: 1', 'Mediums: 0'], /have no Finding lines/],
     ['4b Lows 1 with two Finding lines', verdict(), ['Lows: 1', 'Mediums: 0', F('L1'), F('L2')], /differ/],
     ['5a unknown kind', verdict(), ['Lows: 1', 'Mediums: 0', F('L1', 'kind=minor family=x')], /a Finding line does not read/],
@@ -529,8 +535,8 @@ test('M2: a published verdict carries valid count lines and a findings block, or
     ['5e family with a space', verdict(), ['Lows: 1', 'Mediums: 0', F('L1', 'kind=real family=board text')], /a Finding line does not read/],
     ['6a rare-tested with no fix=', verdict(), ['Lows: 1', 'Mediums: 0', F('L1', 'kind=rare-tested family=x')], /rare-tested with no `fix=`/],
     ['6b real with a fix=', verdict(), ['Lows: 1', 'Mediums: 0', F('L1', 'kind=real family=x fix=evidence/g1/fix.md')], /takes no `fix=`/],
-    ['7 Finding M1 while Mediums 0', verdict(), ['Lows: 0', 'Mediums: 0', F('M1')], /differ/],
-    ['8 FAIL with valid counts and block', verdict('FAIL'), ['Lows: 0', 'Mediums: 1', F('M1')], null],
+    ['7 Finding M1 while Mediums 0', verdict(), ['Lows: 0', 'Mediums: 0', F('M1', 'kind=real family=board-text')], /differ/],
+    ['8 FAIL with valid counts and block', verdict('FAIL'), ['Lows: 0', 'Mediums: 1', F('M1', 'kind=real family=board-text')], null],
   ];
   for (const [name, head, lines, want] of rows) {
     const body = [head, ...lines, '', 'Report: evidence/g2/REPORT.md'].join('\n');
@@ -539,7 +545,7 @@ test('M2: a published verdict carries valid count lines and a findings block, or
     }
   }
   // A rare-tested finding with its fix= passes.
-  assert.equal(post(g2, [verdict(), 'Lows: 1', 'Mediums: 0', F('L1', 'kind=rare-tested family=x fix=evidence/g1-1/fix.md')].join('\n')), null);
+  assert.equal(post(g2, [verdict(), 'Lows: 1', 'Mediums: 0', F('L1', 'kind=rare-tested family=x fix=evidence/g1-1/fix.md then=fix')].join('\n')), null);
   // Count lines after the first blank line are not the header: refused.
   assert.match(post(g2, [verdict(), '', 'Lows: 0', 'Mediums: 0'].join('\n')) || '', /no `Lows:` and `Mediums:` lines/);
   // A shell body ends at its quote: lines past it are the command's, not the verdict's.

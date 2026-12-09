@@ -1,6 +1,7 @@
 'use strict';
 
-// The review round cap, read one way for every reader (gate rules, Round cap). The merge train finder
+// The review round cap and Lows as rows, read one way for every reader (gate rules, G2 review and Round
+// cap). The merge train finder
 // (`find`), the sweep's boarding read (programme-state.cjs boardingOf, so LAND_DUE and TRAIN_BOARD_DUE),
 // the board's Fix due cell, FIX_DUE and the controller's turn-end owed check all call landingReview, so
 // none of them can say a pull request lands while another says it owes a fix.
@@ -9,20 +10,26 @@
 // and the sweep in every round, so four round-2 PASSes landed alone by hand on 6 Dec 2026, and the
 // controller was pushed toward fix rounds the round cap forbids; and two gaps let findings land with no
 // record at all (a PASS with no count lines read as clean, and a PASS with Lows stopped counting once
-// main was merged into its pull request).
+// main was merged into its pull request). Lows as rows (#1030 S3): every round-1 Low owed a builder fix
+// round, so five Low-only fix rounds (PRs 1883, 1884, 1890, 1893 and 1894) were pulled back by hand on
+// 8 Dec 2026 (INT-TK421-1643); now only a Medium or a Low the reviewer marks `then=fix` does.
 //
 // A G2 verdict comment (g2-verdict.cjs) carries, in its header (the lines after the first up to the first
 // blank line; the second is the route stamp), in any order:
 //
 //   Lows: <n>
 //   Mediums: <n>
-//   Finding: <L|M><1-99> kind=<real|rare-tested|rare-untested> family=<a-z, 0-9 and -, 1 to 40> [fix=<https URL or store path>]
+//   Finding: <L|M><1-99> kind=<real|rare-tested|rare-untested> family=<a-z, 0-9 and -, 1 to 40> [fix=<https URL or store path>] [then=<row|fix|text>]
 //
 // exactly one Lows and one Mediums line, one Finding line per counted finding (its id starts L for a Low,
-// M for a Medium), ids unique, and `fix=` on a rare-tested finding only (where the tested fix is). The
-// reader is default-deny: a header line holding anything but printable ASCII, a count or Finding line of
-// any other shape, a second count line or a block that does not match the counts makes the block invalid.
-// A FAIL carries the same lines.
+// M for a Medium), ids unique, `fix=` on a rare-tested finding only (where the tested fix is), and
+// `then=` on a Low only, saying what happens to it before merge (INT-TK421-1643): `row` a row on its task,
+// built with its next slice; `fix` a real defect in new code, the builder's fix; `text` a pull request body
+// or wording Low, the controller's fix, recorded as a ticked row. The review post check
+// (toolkit-gate-route.cjs) refuses a verdict with an unmarked Low; this reader still reads one (a verdict
+// written before the mark) and holds it as a fix owed. The reader is default-deny: a header line holding
+// anything but printable ASCII, a count or Finding line of any other shape, a second count line or a block
+// that does not match the counts makes the block invalid. A FAIL carries the same lines.
 //
 // The round is the verdict's place among the pull request's verdict comments from accounts that can write
 // here, in the order they were first written, with comments of the same first line counted once (a verdict
@@ -30,17 +37,23 @@
 // clean main merges):
 //   - no Lows and Mediums lines: `invalid` (never read as clean);
 //   - Lows and Mediums 0: `ready`;
-//   - round 1 with Lows or Mediums above 0: `fix`, the builder's fix round (a round-1 verdict with counts
-//     and no Finding lines at all still reads as `fix`, so FIX_DUE holds for verdicts written before the
-//     block existed);
-//   - round 2 or later: each finding must be a row on a task the pull request names (its Closes, Fixes,
-//     Resolves, Completes or Refs lines, programme-rows.cjs namedTasks): a checkbox list item at the top
-//     level of the DONE WHEN section (not in code, quotes, comments, generated blocks or nested lists),
-//     ticked or not, whose text starts `**PR <n> G2 <id>` or `**PR <n> G2d <id>` (several ids joined by
-//     `, ` or ` and `), then ` (` or `:**`. With every finding rowed it is `ready`; with some not, `rows`:
-//     the controller adds them, never a builder fix round. No block, a block that does not match, an id an
-//     earlier verdict's block on the same pull request already used, or a pull request that names no task
-//     is `invalid`; a task page that could not be read is `unread`, never ready.
+//   - round 1 with a Medium, a `then=fix` Low or an unmarked Low: `fix`, the builder's fix round, with
+//     `owed` naming those findings (a round-1 verdict with counts and no Finding lines at all still reads as
+//     `fix`, so FIX_DUE holds for verdicts written before the block existed);
+//   - round 1 whose findings are all `then=row` or `then=text` Lows (Lows as rows), and round 2 or later
+//     whatever the marks (the round cap): each finding must be a row on a task the pull request names (its
+//     Closes, Fixes, Resolves, Completes or Refs lines, programme-rows.cjs namedTasks): a checkbox list item
+//     at the top level of the DONE WHEN section (not in code, quotes, comments, generated blocks or nested
+//     lists), ticked or not (ticked for a `then=text` Low), whose text starts `**PR <n> G2 <id>` or
+//     `**PR <n> G2d <id>` (several ids joined by `, ` or ` and `), then ` (` or `:**`. With every finding
+//     rowed it is `ready`; with some not, `rows`: the controller adds the rows (and fixes the body or
+//     wording of a `then=text` Low before ticking its row), never a builder fix round. `unrowed` names every
+//     finding still holding the landing, `unticked` those whose row is there but not ticked, `wording` the
+//     `then=text` ones. A fix round answers only the fix it owed, so from round 2 the `then=row` and
+//     `then=text` Lows of every earlier round's verdict (`carried`) need the same rows, text ones ticked,
+//     even under a PASS that lists no findings of its own. No block, a block that does not match, an id an earlier verdict's block on the same
+//     pull request already used, or a pull request that names no task is `invalid`; a task page that could
+//     not be read is `unread`, never ready.
 // A row stands for the fix to come: a rare finding with no tested fix counts as handled for landing once it
 // is a row (INT-TK421-1602), and the row still blocks closing its task until it is fixed or the owner parks it.
 //
@@ -55,16 +68,16 @@ const layout = require('./programme-page-layout.cjs');
 const ID = '[LM][1-9][0-9]?';
 const COUNT = /^(Lows|Mediums): (0|[1-9][0-9]{0,2})[ \t]*$/;
 const COUNT_LIKE = /^[ \t]*(?:lows|mediums)\b/i;
-const FINDING = /^Finding: ([LM][1-9][0-9]?) kind=(real|rare-tested|rare-untested) family=([a-z0-9-]{1,40})(?: fix=(https:\/\/[!-~]{1,300}|[A-Za-z0-9_][A-Za-z0-9._/-]{0,299}))?[ \t]*$/;
+const FINDING = /^Finding: ([LM][1-9][0-9]?) kind=(real|rare-tested|rare-untested) family=([a-z0-9-]{1,40})(?: fix=(https:\/\/[!-~]{1,300}|[A-Za-z0-9_][A-Za-z0-9._/-]{0,299}))?(?: then=(row|fix|text))?[ \t]*$/;
 const FINDING_LIKE = /^[ \t]*finding\b/i;
 const PRINTABLE = /^[\x20-\x7e\t]*$/;
 const LINE_MAX = 400;
 const ROW_TAG = new RegExp(`^\\*\\*PR ([1-9][0-9]{0,8}) G2d? (${ID}(?:(?:, | and )${ID})*)(?: \\(|:\\*\\*)`);
-const CHECKBOX = /^ {0,3}[-*+][ \t]+\[[ xX]\][ \t]+(.*)$/;
+const CHECKBOX = /^ {0,3}[-*+][ \t]+\[([ xX])\][ \t]+(.*)$/;
 const HEADING = /^ {0,3}#{1,6}[ \t]+(.*?)[ \t#]*$/;
 
 // What a verdict's header lines (g2-verdict.cjs headerLines) carry: { ok, lows, mediums, findings:
-// [{ id, kind, family, fix }], blockless, problem }. `blockless` is true when the counts read and are not
+// [{ id, kind, family, fix, then }], blockless, problem } (`then` row, fix, text or null). `blockless` is true when the counts read and are not
 // both 0 but no Finding line is there (the shape before the block existed). `ok` is false with `problem`
 // naming why for anything else that does not read.
 function readBlock(lines) {
@@ -85,12 +98,13 @@ function readBlock(lines) {
     if (FINDING_LIKE.test(line)) {
       const found = FINDING.exec(line);
       if (!found) return fail(`a Finding line does not read: \`${line.slice(0, 80)}\` (${FINDING_FORMAT})`);
-      const [, id, kind, family, fix = null] = found;
+      const [, id, kind, family, fix = null, then = null] = found;
       if (kind === 'rare-tested' && !fix) return fail(`Finding ${id} is rare-tested with no \`fix=\` naming where the tested fix is`);
       if (kind !== 'rare-tested' && fix) return fail(`Finding ${id} is ${kind}, so it takes no \`fix=\` (only a rare-tested finding names its tested fix)`);
       if (fix && !fix.startsWith('https://') && fix.split('/').includes('..')) return fail(`Finding ${id}'s fix= path climbs out with ..`);
+      if (then && id[0] === 'M') return fail(`Finding ${id} is a Medium, so it takes no \`then=\` (only a Low is marked row, fix or text; a Medium owes a fix in round 1)`);
       if (out.findings.some(entry => entry.id === id)) return fail(`Finding ${id} is listed twice`);
-      out.findings.push({ id, kind, family, fix });
+      out.findings.push({ id, kind, family, fix, then });
     }
   }
   if (out.lows === null || out.mediums === null) return fail(`it has no ${out.lows === null && out.mediums === null ? '`Lows:` and `Mediums:` lines' : out.lows === null ? '`Lows:` line' : '`Mediums:` line'}`);
@@ -101,7 +115,15 @@ function readBlock(lines) {
   return { ...out, ok: true };
 }
 
-const FINDING_FORMAT = 'one `Finding: <L|M><1-99> kind=<real|rare-tested|rare-untested> family=<a-z0-9-> [fix=<where>]` line per finding';
+const FINDING_FORMAT = 'one `Finding: <L|M><1-99> kind=<real|rare-tested|rare-untested> family=<a-z0-9-> [fix=<where>] [then=<row|fix|text>]` line per finding (`then=` on every Low, never on a Medium)';
+
+// The findings of a read block that owe the builder's fix in round 1: every Medium, and every Low marked
+// `then=fix` or not marked at all.
+const fixOwed = block => block.findings.filter(entry => entry.id[0] === 'M' || entry.then !== 'row' && entry.then !== 'text').map(entry => entry.id);
+
+// True when the verdict's findings land as rows rather than a fix round: from round 2 always (the round
+// cap), in round 1 when no finding owes a fix (Lows as rows). Only a block with Finding lines rows.
+const rowsDecide = (block, round) => block.ok && !block.blockless && block.findings.length > 0 && (round >= 2 || !fixOwed(block).length);
 
 // The verdict comments of writers, oldest first by when each was first written: [{ line, header, at }].
 function verdictComments(comments) {
@@ -128,20 +150,31 @@ function roundOf(comments, line) {
   return at < 0 ? lines.length + 1 : at + 1;
 }
 
-// The finding ids that verdicts of earlier rounds than `line` listed in their header (each Finding line
-// that reads, whatever the rest of that block).
-function earlierIds(comments, line) {
+// The Finding lines (FINDING matches) that verdicts of earlier rounds than `line` listed in their header
+// (each Finding line that reads, whatever the rest of that block).
+function earlierFindings(comments, line) {
   const lines = roundLines(comments);
   const at = lines.indexOf(line);
   const earlier = new Set(at < 0 ? lines : lines.slice(0, at));
-  return new Set(verdictComments(comments).filter(entry => earlier.has(entry.line))
-    .flatMap(entry => entry.header.map(text => FINDING.exec(String(text))).filter(Boolean).map(found => found[1])));
+  return verdictComments(comments).filter(entry => earlier.has(entry.line))
+    .flatMap(entry => entry.header.map(text => FINDING.exec(String(text))).filter(Boolean));
 }
 
-// The finding ids a task page rows for pull request `pr`: the DONE WHEN section's top-level checkbox items
-// whose text starts with that pull request's tag.
+// The ids of the `then=row` and `then=text` Lows earlier rounds listed, each mapped to its mark (`text`
+// wins when two copies differ). A fix round answers only the fix it owed, so these still need their rows,
+// text ones ticked, whichever round lands the pull request; `then=fix` Lows and Mediums were fixed.
+function carriedLows(comments, line) {
+  const out = new Map();
+  for (const [, id, , , , then] of earlierFindings(comments, line)) {
+    if (id[0] === 'L' && (then === 'row' || then === 'text') && out.get(id) !== 'text') out.set(id, then);
+  }
+  return out;
+}
+
+// The finding ids a task page rows for pull request `pr`, each mapped to whether a row of it is ticked: the
+// DONE WHEN section's top-level checkbox items whose text starts with that pull request's tag.
 function rowTags(page, pr) {
-  const ids = new Set();
+  const ids = new Map();
   const body = layout.withoutBlocks(String(page ?? '').replace(/\r\n?/g, '\n'));
   let inDoneWhen = false;
   for (const line of layout.markdownLines(body).lines) {
@@ -150,58 +183,80 @@ function rowTags(page, pr) {
     if (heading) { inDoneWhen = heading[1].trim().toUpperCase() === 'DONE WHEN'; continue; }
     if (!inDoneWhen) continue;
     const item = CHECKBOX.exec(line.text);
-    const tag = item && ROW_TAG.exec(item[1]);
+    const tag = item && ROW_TAG.exec(item[2]);
     if (!tag || Number(tag[1]) !== pr) continue;
-    for (const id of tag[2].split(/, | and /)) ids.add(id);
+    for (const id of tag[2].split(/, | and /)) ids.set(id, ids.get(id) === true || item[1] !== ' ');
   }
   return ids;
 }
 
-// The task numbers a round-2-or-later verdict with findings needs read to judge it (rows on them), or [].
+// The task numbers a verdict whose findings land as rows needs read to judge it (rows on them), or [].
 function tasksToRead({ comments, verdict, body, repository = null }) {
   if (!verdict) return [];
   const block = readBlock(verdict.header);
-  if (!block.ok || block.blockless || !block.findings.length || roundOf(comments, verdict.line) < 2) return [];
+  const carried = block.ok && !block.blockless && carriedLows(comments, verdict.line).size > 0;
+  if (!carried && !rowsDecide(block, roundOf(comments, verdict.line))) return [];
   return namedTasks(body, { repository });
 }
 
 // The landing state of `verdict` (g2-verdict.cjs verdictFor's answer for the verdict that stands) on pull
-// request `number`: { state, round, lows, mediums, findings, unrowed, tasks, reason }, state one of ready,
-// fix, rows, invalid or unread (see the header). `issueBody(n)` gives a named task page's text, or null when
-// it could not be read; it is called only for a round-2-or-later verdict with findings.
+// request `number`: { state, round, lows, mediums, findings, owed, unrowed, unticked, tasks, reason }, state
+// one of ready, fix, rows, invalid or unread (see the header). `issueBody(n)` gives a named task page's text,
+// or null when it could not be read; it is called only for a verdict whose findings land as rows.
 function landingReview({ comments, verdict, number, body, repository = null, issueBody = () => null }) {
   const round = roundOf(comments, verdict.line);
   const block = readBlock(verdict.header);
-  const base = { round, lows: block.lows, mediums: block.mediums, findings: block.findings.map(entry => entry.id), unrowed: [], tasks: [] };
+  const carriedMarks = carriedLows(comments, verdict.line);
+  const carried = [...carriedMarks.keys()];
+  const base = { round, lows: block.lows, mediums: block.mediums, findings: block.findings.map(entry => entry.id), carried, owed: [], unrowed: [], unticked: [], wording: [], tasks: [] };
   const invalid = reason => ({ ...base, state: 'invalid', reason });
   if (!block.ok) return invalid(block.problem);
-  if (block.lows + block.mediums === 0) return { ...base, state: 'ready', reason: null };
-  if (round < 2) return { ...base, state: 'fix', reason: null };
+  if (block.lows + block.mediums === 0 && !carried.length) return { ...base, state: 'ready', reason: null };
+  if (round < 2 && !rowsDecide(block, round)) return { ...base, owed: fixOwed(block), state: 'fix', reason: null };
   if (block.blockless) return invalid(`a round-${round} verdict with findings needs ${FINDING_FORMAT}`);
-  const reused = earlierIds(comments, verdict.line);
+  const reused = new Set(earlierFindings(comments, verdict.line).map(found => found[1]));
   const again = base.findings.filter(id => reused.has(id));
   if (again.length) return invalid(`${again.join(', ')} ${again.length === 1 ? 'was' : 'were'} already used by an earlier verdict on this pull request: a new finding takes a new id (an open one from an earlier round keeps its row and is not listed again)`);
   const tasks = namedTasks(body, { repository });
   if (!tasks.length) return invalid(`it names no task (Closes, Fixes, Resolves, Completes or Refs #<n>) to row its findings on`);
-  const rowed = new Set();
+  const rowed = new Map();
   const unread = [];
   for (const task of tasks) {
     const page = issueBody(task);
     if (typeof page !== 'string') { unread.push(task); continue; }
-    for (const id of rowTags(page, number)) rowed.add(id);
+    for (const [id, ticked] of rowTags(page, number)) rowed.set(id, rowed.get(id) === true || ticked);
   }
-  const unrowed = base.findings.filter(id => !rowed.has(id));
+  // A `then=text` Low lands only with its row ticked: the controller fixed the body or wording first.
+  const text = new Set([...block.findings.filter(entry => entry.then === 'text').map(entry => entry.id), ...carried.filter(id => carriedMarks.get(id) === 'text')]);
+  const unrowed = [...base.findings, ...carried].filter(id => !rowed.has(id) || (text.has(id) && rowed.get(id) !== true));
+  const unticked = unrowed.filter(id => rowed.has(id));
+  const wording = unrowed.filter(id => text.has(id));
   if (!unrowed.length) return { ...base, tasks, state: 'ready', reason: null };
-  if (unread.length) return { ...base, tasks, unrowed, state: 'unread', reason: `the page of ${unread.map(task => `#${task}`).join(', ')} could not be read, so whether ${unrowed.join(', ')} ${unrowed.length === 1 ? 'has a row' : 'have rows'} is not known` };
-  return { ...base, tasks, unrowed, state: 'rows', reason: `${unrowed.join(', ')} ${unrowed.length === 1 ? 'has' : 'have'} no row on ${tasks.map(task => `#${task}`).join(' or ')}` };
+  if (unread.length) return { ...base, tasks, unrowed, unticked, wording, state: 'unread', reason: `the page of ${unread.map(task => `#${task}`).join(', ')} could not be read, so whether ${unrowed.join(', ')} ${unrowed.length === 1 ? 'has its row' : 'have their rows'} is not known` };
+  return { ...base, tasks, unrowed, unticked, wording, state: 'rows', reason: rowsText({ unrowed, unticked, tasks, carried }) };
+}
+
+// What a `rows` review still lacks, in words: the findings with no row, and those whose row is not ticked,
+// naming the ones an earlier round's verdict listed.
+function rowsText({ unrowed, unticked, tasks, carried = [] }) {
+  const on = tasks.map(task => `#${task}`).join(' or ');
+  const missing = unrowed.filter(id => !unticked.includes(id));
+  const earlier = unrowed.filter(id => carried.includes(id));
+  return [missing.length ? `${missing.join(', ')} with no row on ${on}` : null, unticked.length ? `${unticked.join(', ')} with ${unticked.length === 1 ? 'its row' : 'their rows'} not ticked on ${on}` : null].filter(Boolean).join(' and ')
+    + (earlier.length ? ` (${earlier.join(', ')} from an earlier round's verdict)` : '');
 }
 
 // The text a refused or held verdict gets: why the pull request does not land yet, and the next step.
 function skipText(review, { number, head, verdict = 'PASS' }) {
   const at = String(head || '').slice(0, 12);
   const counted = [[review.lows, 'Low'], [review.mediums, 'open Medium']].filter(([count]) => count > 0).map(([count, word]) => `${count} ${word}${count === 1 ? '' : 's'}`).join(' and ');
-  if (review.state === 'fix') return `its ${verdict} for ${at} lists ${counted}: a fix is owed before it lands`;
-  if (review.state === 'rows') return `its round-${review.round} ${verdict} lists ${review.unrowed.join(', ')} with no row on ${review.tasks.map(task => `#${task}`).join(' or ')}: the controller adds a \`**PR ${number} G2 <id> (...)**\` DONE WHEN row for each (round cap: no fix round)`;
+  if (review.state === 'fix') return `its ${verdict} for ${at} lists ${counted}: a fix is owed before it lands${review.owed?.length ? ` (${review.owed.join(', ')})` : ''}`;
+  if (review.state === 'rows') {
+    const unticked = review.unticked || [];
+    const steps = [review.unrowed.some(id => !unticked.includes(id)) ? `adds a \`**PR ${number} G2 <id> (...)**\` DONE WHEN row for each` : null,
+      (review.wording || []).length ? `fixes the pull request body or wording and ticks the row of ${review.wording.join(', ')}` : null].filter(Boolean);
+    return `its round-${review.round} ${verdict} lists ${rowsText(review)}: the controller ${steps.join(', then ')} (${review.round < 2 ? 'Lows as rows' : 'round cap'}: no fix round)`;
+  }
   if (review.state === 'unread') return `its round-${review.round} ${verdict} lists findings and ${review.reason}: run it again`;
   return `its ${verdict} for ${at} cannot land: ${review.reason}; the reviewer posts the verdict again with valid count lines and ${FINDING_FORMAT}`;
 }

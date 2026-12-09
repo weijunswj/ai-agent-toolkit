@@ -1,5 +1,24 @@
 # Toolkit Changelog
 
+## 3.268.0
+
+### Added
+
+- **Generated files no longer eject a merge train member:** when a member's only conflicts are in files Toolkit generates, `toolkit-merge-train.cjs build` boards it with those files rebuilt on the combined tree instead of ejecting it: the Source-of-Truth Contract marker lines in `README.md` (rewritten by the README sync), `repo/docs/published-surface-audit-baseline.json` (rewritten by the audit) and `repo/contracts/agent-rules/playbook-history.json` (each list keeps the train's hashes, then the member's new ones). The list is fixed in the new `repo/scripts/toolkit-merge-train-regen.cjs`. A conflict in any other file still ejects, with the same reason as before; when every conflict was in such a file but the rebuild failed, the reason adds why.
+- **The rebuild is checked like any boarding:** the boarding merge carries a `Train-Regenerated:` trailer, the manifest records the files under the member's `regenerated` (eject keeps it), and the train body lists them under "Rebuilt files:". `verify` replays each recorded rebuild in a scratch tree and accepts it only when it rebuilds the same files to the same tree; the fresh build behind landing equivalence rebuilds the same way. A rebuilt file counts as shared in `overlap` only for a change outside what its generator writes.
+
+### Older copies must update
+
+- **Copies before this release refuse a train whose member boarded with rebuilt files:** their `verify` and `land` read that boarding merge as a hand-resolved conflict and do not read the manifest's `regenerated` list.
+- **Governed repositories raise min_toolkit to this release:** a G2 verdict's `then=row`, `then=fix` or `then=text` mark on a `Finding:` line, which older copies refuse, so their landing reads hold such a pull request as a verdict that cannot land.
+
+### Changed
+
+- **Review Lows become task rows by default:** every Low on a G2 verdict's `Finding:` line now ends `then=row`, `then=fix` or `then=text`. In review round 1 only a Medium or a `then=fix` Low (a real defect in new code) sends the pull request back to its builder; a `then=row` Low lands once it is a row on the task, built with its next slice, and a `then=text` Low (pull request body or wording) lands once the controller has fixed it and ticked its row. Those row and text Lows hold the merge until rowed (text rows ticked) in whichever round the pull request lands, also after a fix round. From round 2 the round cap still rows every finding, and a `then=text` Low's row must be ticked too.
+- **One reader decides it everywhere:** the merge train finder, the landing sweep, the board's Rows due cell, FIX_DUE and the turn-end owed check all read the marks the same way, and name each Low still missing its row or its tick.
+- **The review hook checks the marks:** a verdict with an unmarked Low, or a Medium with a mark, is refused at the post. A verdict written before the marks still reads, and its unmarked Lows still owe a fix.
+- **Rules:** the gate rules, the controller's gates page, the delivery contract's Follow-ups and the Projects controller skill say the same.
+
 ## 3.267.1
 
 ### Changed

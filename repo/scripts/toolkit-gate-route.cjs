@@ -61,9 +61,12 @@
 // `Mediums: <n>` and one `Finding:` line per finding in its header (the lines up to the first blank
 // one), at any round, so the landing read can tell a fix round from rows. The failure it prevents: a
 // verdict with no count lines, or findings only in prose, read as clean and boarded a train (PR 1817's
-// PASS, 5 Dec 2026). The same reader the landing uses (readBlock) decides; in a shell command a quote
-// ends the body, so the header is read up to the first quote. Accepted gap, as for the stamp: a body
-// the hook cannot read can carry any header, and the landing read refuses it there.
+// PASS, 5 Dec 2026). Every Low's Finding line also says `then=row|fix|text` (#1030 S3, owner pick 2A,
+// INT-TK421-1644): the landing reads an unmarked Low as a fix owed, so a forgotten mark would send a Low
+// back to the builder that the reviewer meant as a row. The same reader the landing uses (readBlock)
+// decides; in a shell command a quote ends the body, so the header is read up to the first quote.
+// Accepted gap, as for the stamp: a body the hook cannot read can carry any header, and the landing read
+// refuses it there.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -561,8 +564,10 @@ function blockProblem(text, shell) {
   }
   const reviewCap = require(path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts', 'review-cap.cjs'));
   const block = reviewCap.readBlock(header);
-  if (block.ok && !block.blockless) return null;
-  const why = block.ok ? `its counts (Lows ${block.lows}, Mediums ${block.mediums}) have no Finding lines` : block.problem;
+  const unmarked = block.ok ? block.findings.filter(entry => entry.id[0] === 'L' && !entry.then).map(entry => entry.id) : [];
+  if (block.ok && !block.blockless && !unmarked.length) return null;
+  const why = !block.ok ? block.problem : block.blockless ? `its counts (Lows ${block.lows}, Mediums ${block.mediums}) have no Finding lines`
+    : `${unmarked.join(', ')} ${unmarked.length === 1 ? 'is a Low' : 'are Lows'} with no \`then=\` (row: a row on its task; fix: a real defect in new code, fixed before merge; text: a pull request body or wording fix the controller makes)`;
   return `a Toolkit-G2 verdict's header (the lines before the first blank one) carries \`Lows: <n>\` and \`Mediums: <n>\` lines and ${reviewCap.FINDING_FORMAT}, so the landing read can tell a fix round from rows. This one does not: ${why}.`;
 }
 
