@@ -6,7 +6,8 @@
 // builds its manifest from it, and attention builds its ready-pull-request findings from it. It is also
 // the home of the open-PR cap and land before launch (INT-TK421-1643: ready PRs land before new builds,
 // and at 8 open task PRs new builds wait): openPrLoad counts the open task work and buildRefusal says
-// why a new G1 build waits, for `programme.cjs assign` and `reopen`. Pure: it reads only what it is
+// why a new G1 build waits, for `programme.cjs assign` and `reopen`; loadReport gives the same answer as
+// the load line `toolkit-merge-train.cjs load` and `find` print. Pure: it reads only what it is
 // given, and it never reads GitHub.
 //
 // The rule, by main's state:
@@ -153,7 +154,7 @@ function openPrLoad({ open = [], builds = [], repository, isBot }) {
 // is no longer running. The message names the count, what counts, what is left out and what to land, that
 // step when a build is counted, and that fix rounds, G0 and G2 still start.
 function buildRefusal({ load, ready = [], skipped = [], interruptStep = null, cap = OPEN_PR_CAP }) {
-  const over = load.count >= cap;
+  const over = atCap(load, cap);
   if (!ready.length && !over) return null;
   const list = numbers => numbers.map(number => `#${number}`).join(', ');
   const counted = [load.prs.length ? `PRs ${list(load.prs)}` : 'no PRs', ...(load.builds.length ? [`builds with no PR yet on ${list(load.builds)}`] : [])].join('; ');
@@ -168,4 +169,27 @@ function buildRefusal({ load, ready = [], skipped = [], interruptStep = null, ca
   return { code: 'OPEN_PR_CAP', message: `G1 build not assigned: ${work.charAt(0).toLowerCase()}${work.slice(1)}, at the cap, so new builds wait until it drops below ${cap}. Land or close open PRs first (\`node repo/scripts/toolkit-merge-train.cjs find\` names the ready ones).${clear} ${rest}` };
 }
 
-module.exports = { ROUTES, TRAIN_CAP, OPEN_PR_CAP, AUTOMATION_BRANCHES, buildRefusal, failedBoarding, landingRoute, openPrLoad, stackTip, waitsForOwner };
+// Whether the open task work is at the cap: buildRefusal and loadReport both ask here, so the refusal at
+// assign and the load line can never disagree.
+function atCap(load, cap = OPEN_PR_CAP) { return load.count >= cap; }
+
+// The load line and the ready steps the merge train's `load` and `find` print and the controller check's
+// `landing` row shows, from the same read assign makes (openPrLoad, the ready PRs, the skipped tasks):
+// { count, cap, prs, builds, skipped, ready, wait, line, steps }. `wait` is true exactly when buildRefusal
+// would refuse a new build. Each ready PR gets its `find --pr` step, as the refusal names it.
+function loadReport({ load, ready = [], skipped = [], cap = OPEN_PR_CAP }) {
+  const list = numbers => numbers.map(number => `#${number}`).join(', ');
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const over = atCap(load, cap);
+  const wait = Boolean(ready.length) || over;
+  const why = [...(ready.length ? [`${plural(ready.length, 'ready PR')} ${ready.length === 1 ? 'waits' : 'wait'} to land first`] : []),
+    ...(over ? [`at the cap, until it drops below ${cap}`] : [])].join('; ');
+  const counted = [`${plural(load.prs.length, 'PR')}${load.prs.length ? ` ${list(load.prs)}` : ''}`,
+    `${plural(load.builds.length, 'build')} with no PR yet${load.builds.length ? ` on ${list(load.builds)}` : ''}`].join(', ');
+  const left = skipped.length ? `; not counted: G1 gates left live on finished tasks ${list(skipped)}` : '';
+  const line = `Open task work: ${load.count} of ${cap} (${counted}${left}); ${wait ? `new builds wait (${why})` : 'new builds may start'}`;
+  const steps = ready.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} is ready to land: node repo/scripts/toolkit-merge-train.cjs find --pr ${entry.number}`);
+  return { count: load.count, cap, prs: [...load.prs], builds: [...load.builds], skipped: [...skipped], ready: ready.map(entry => ({ number: entry.number, head: entry.head || null })), wait, line, steps };
+}
+
+module.exports = { ROUTES, TRAIN_CAP, OPEN_PR_CAP, AUTOMATION_BRANCHES, atCap, buildRefusal, failedBoarding, landingRoute, loadReport, openPrLoad, stackTip, waitsForOwner };
