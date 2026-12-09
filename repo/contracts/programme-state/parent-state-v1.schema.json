@@ -128,7 +128,7 @@
           "first_seen": { "type": "string", "minLength": 1 },
           "changed_at": { "type": "string", "minLength": 1 },
           "due": { "type": "string", "minLength": 1, "description": "When an acknowledgement's promised next step is due; past it the finding is new again and waiting on the owner." },
-          "diagnostics": { "anyOf": [{ "$ref": "#/$defs/newerDiagnostics" }, { "$ref": "#/$defs/bodySizeDiagnostics" }, { "$ref": "#/$defs/passStoppedDiagnostics" }, { "$ref": "#/$defs/archiveTrustDiagnostics" }, { "$ref": "#/$defs/archiveSectionDiagnostics" }, { "$ref": "#/$defs/setupTaskDiagnostics" }] }
+          "diagnostics": { "anyOf": [{ "$ref": "#/$defs/newerDiagnostics" }, { "$ref": "#/$defs/bodySizeDiagnostics" }, { "$ref": "#/$defs/passStoppedDiagnostics" }, { "$ref": "#/$defs/archiveTrustDiagnostics" }, { "$ref": "#/$defs/archiveSectionDiagnostics" }, { "$ref": "#/$defs/setupTaskDiagnostics" }, { "$ref": "#/$defs/freezeHeldDiagnostics" }] }
         },
         "allOf": [{"if":{"properties":{"code":{"const":"CLOSING_COMMENT_MISSING"}}},"then":{"required":["kind"],"properties":{"kind":{"enum":["pr","issue"]}}},"else":{"if":{"properties":{"code":{"const":"CLOSE_DUE"}}},"then":{"required":["kind"]},"else":{"if":{"properties":{"code":{"const":"PR_UNOWNED"}}},"then":{"properties":{"kind":{"const":"store"}}},"else":{"if":{"properties":{"code":{"const":"WAIT_AGED"}}},"then":{"required":["kind"],"properties":{"kind":{"type":"string","pattern":"^[1-9][0-9]{0,3}d$"}}},"else":{"if":{"properties":{"code":{"$ref":"#/$defs/knownFindingCode"}}},"then":{"not":{"required":["kind"]}}}}}}}],
         "if": { "properties": { "code": { "enum": ["BODY_TOO_LARGE", "BODY_NEAR_LIMIT", "BODY_OVER_BUDGET"] } } },
@@ -145,7 +145,11 @@
               "else": {
                 "if": { "properties": { "code": { "const": "SETUP_TASK_FILED" } } },
                 "then": { "properties": { "diagnostics": { "$ref": "#/$defs/setupTaskDiagnostics" } } },
-                "else": { "if": { "properties": { "code": { "$ref": "#/$defs/knownFindingCode" } } }, "then": { "not": { "required": ["diagnostics"] } } }
+                "else": {
+                  "if": { "properties": { "code": { "const": "FREEZE_HELD" } } },
+                  "then": { "properties": { "diagnostics": { "$ref": "#/$defs/freezeHeldDiagnostics" } } },
+                  "else": { "if": { "properties": { "code": { "$ref": "#/$defs/knownFindingCode" } } }, "then": { "not": { "required": ["diagnostics"] } } }
+                }
               }
             }
           }
@@ -182,6 +186,17 @@
       "description": "The setting that waits on a task governance setup filed, read from the task's own marker line: one setting key, never page text.",
       "type": "object", "additionalProperties": false, "required": ["waits"],
       "properties": { "waits": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,59}$" } }
+    },
+    "freezeHeldDiagnostics": {
+      "description": "Why a closed task's page is not frozen: fixed reason kinds, each once, and the open PR numbers exactly when open_prs is one of them; never page text.",
+      "type": "object", "additionalProperties": false, "required": ["reasons"],
+      "properties": {
+        "reasons": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["readers", "open", "lifecycle", "open_prs", "live_gate", "owed_uat", "under_parent", "no_plan", "notes_in_copy", "secret_shaped", "block_unreadable", "unknown_block", "too_long"] } },
+        "prs": { "type": "array", "minItems": 1, "maxItems": 20, "uniqueItems": true, "items": { "type": "integer", "minimum": 1 } }
+      },
+      "if": { "properties": { "reasons": { "contains": { "const": "open_prs" } } } },
+      "then": { "required": ["prs"] },
+      "else": { "not": { "required": ["prs"] } }
     },
     "archiveSectionDiagnostics": {
       "description": "Why the notes under the one `## Archive` line stayed on the page: a fixed reason, never note text.",

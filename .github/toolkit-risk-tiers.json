@@ -30,7 +30,6 @@
     "skills/toolkit-setup/**",
     "skills/toolkit-env/**",
     "skills/n8n-environment-setup/templates/**",
-    "skills/n8n-workflow-transport/templates/helper-scripts/**",
     "repo/scripts/**",
     "skills/*/scripts/**",
     "skills/**/scripts/install*",

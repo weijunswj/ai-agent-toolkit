@@ -1311,6 +1311,16 @@ test('every merge route needs an approval, and the always-refused routes are ref
     `GH_REPO=owner/b gh pr merge 618 --match-head-commit ${SHA}`,
   ];
   for (const command of always) assert.match(decide(ctx, bash(ctx.repo, command))?.deny || '', /^Toolkit: /, command);
+  // Named failure (PR 1900 G2 L7): the merge reader matched only the plain spelling, so a gh, pr or
+  // merge word spelled with quotes or escapes the shell removes merged unjudged on both hosts. They are
+  // refused even with the approval recorded above.
+  const spelled = ['g"h" pr merge 618 --merge', '"g"h pr merge 618', 'g\\h pr merge 618', 'gh pr "mer"ge 618', 'gh pr me\\rge 618', "gh 'pr' merge 618", 'gh -R owner/a pr merge 618', 'git status; g"h" pr merge 618'];
+  for (const command of spelled) assert.match(decide(ctx, bash(ctx.repo, `${command} --match-head-commit ${SHA}`))?.deny || '', /writes `gh pr merge` with quotes, escapes or options/, command);
+  // Named failure (PR 1900 G2 r2 L9, on main too): behind a wrapper or in a nested script the spelled
+  // check saw only the segment's first word, so these merged with no approval on both hosts.
+  const wrapped = ['env g"h" pr merge 618', 'command g"h" pr merge 618', 'nohup g"h" pr merge 618', 'time g"h" pr merge 618', '(g"h" pr merge 618)', 'echo $(g"h" pr merge 618)', 'if true; then g"h" pr merge 618; fi', '! g"h" pr merge 618', "bash -c 'g\"h\" pr merge 618'", "pwsh -Command \"g'h' pr merge 618\""];
+  for (const command of wrapped) assert.match(decide(ctx, bash(ctx.repo, command))?.deny || '', /^Toolkit: /, command);
+  for (const command of ['g"h" pr view 618', 'echo "g\\"h\\" pr merge 618"', 'gh pr "vi"ew 618']) assert.equal(decide(ctx, bash(ctx.repo, command)), null, command);
   assert.equal(decide(ctx, bash(ctx.repo, 'gh pr view 618')), null);
   assert.equal(decide(ctx, bash(ctx.repo, 'git merge origin/main')), null, 'a local merge alone changes nothing remote');
   assert.equal(decide(ctx, connector('pull_request_read', { pullNumber: 618 })), null);
@@ -1436,6 +1446,26 @@ test('a typed SHA must match, and an approval lasts a day', (t) => {
   assert.match(hold.decide(connector('merge_pull_request', { pullNumber: 620, expectedHeadSha: SHA }), later).deny, /has no unused approval recorded/);
 });
 
+test('a long run of escaped quotes is read in linear time, and a push after it is still judged', (t) => {
+  // Named failure (PR 1900 G2 r2 M2): round 1's joined reader rescanned to the end of the line for
+  // each quote that never closed, so 160,000 characters of \" ran the Codex hook past its 60 s
+  // timeout and the push after them ran. Both readings now stay linear and the push is refused for
+  // its real reason.
+  const ctx = context(t);
+  const feature = repository(ctx.root, 'feature', { branch: 'work' });
+  const timed = command => {
+    const started = process.hrtime.bigint();
+    const result = decide(ctx, bash(feature, command));
+    return { result, ms: Number(process.hrtime.bigint() - started) / 1e6 };
+  };
+  const quiet = timed(`echo ${'\\"'.repeat(16 * 1024)}`);
+  assert.equal(quiet.result, null);
+  assert.ok(quiet.ms < 1000, `32k characters of \\" took ${quiet.ms} ms`);
+  const push = timed(`echo ${'\\"'.repeat(80 * 1024)} ; git push origin main`);
+  assert.match(push.result?.deny || '', /default branch `main`/);
+  assert.ok(push.ms < 5000, `160k characters and a push took ${push.ms} ms`);
+});
+
 test('a push to the default branch is refused; other branches and evidence stores are not', (t) => {
   const ctx = context(t);
   const feature = repository(ctx.root, 'feature', { branch: 'work' });
@@ -1454,6 +1484,28 @@ test('a push to the default branch is refused; other branches and evidence store
   for (const [cwd, command] of refused) assert.match(decide(ctx, bash(cwd, command))?.deny || '', /default branch `main`/, command);
   const allowed = [[feature, 'git push'], [feature, 'git push -u origin HEAD'], [feature, 'git push origin work'], [store, 'git push origin main'], [fresh, 'git push -u origin main'], [ctx.repo, `Push-Location ${store}; git push origin main`], [ctx.repo, `pushd ${feature}; pushd ${store}; popd; git push origin work`]];
   for (const [cwd, command] of allowed) assert.equal(decide(ctx, bash(cwd, command)), null, command);
+  // Named failure (#1005, PR 1865 G2 L5 route): g"it" push runs git push, but the reader compared the
+  // git and push words as written, so a push to the default branch spelled that way ran.
+  for (const command of ['g"it" push origin HEAD:main', "g'it' push origin main", 'gi\\t push origin main', "$'git' push origin main", 'git p"ush" origin main', 'git pu\\sh origin main']) {
+    assert.match(decide(ctx, bash(feature, command))?.deny || '', /default branch `main`/, command);
+  }
+  // Named failure (PR 1900 G2 L1): the reader split "g"it into g and it, so a word opened by a quote
+  // (git word, push word or branch) skipped the check on both hosts.
+  for (const command of ['"g"it push origin HEAD:main', "'g'it push origin main", 'git "pu"sh origin main', 'git push origin "HEAD:ma"in', "git push origin 'ma'in"]) {
+    assert.match(decide(ctx, bash(feature, command))?.deny || '', /default branch `main`/, command);
+  }
+  for (const command of ['g"it" push origin work', 'git p"ush" origin work', '"g"it push origin "wo"rk']) assert.equal(decide(ctx, bash(feature, command)), null, command);
+  // Named failure (PR 1900 G2 r2 M1): a quote the shell reads as a plain character (\' \" `' $'\'')
+  // made round 1's joined reader swallow or cut the push word, so these ran on both hosts though main
+  // refused them. Pushes are now judged on the split reading and the shared shell reader's.
+  for (const command of ["GIT_AUTHOR_NAME=O\\'Brien git push origin main", "git -c user.name=O\\'Brien push origin main", 'X=a\\"b git push origin main', "X=\\' git push origin main #\\'", "X=$'\\'' git push origin main #'", "git -c a.b=\\' push origin main #\\'"]) {
+    assert.match(decide(ctx, bash(feature, command))?.deny || '', /default branch `main`/, command);
+  }
+  for (const command of ["git -c user.name=O`'Brien push origin main", "git -c a.b=`' push origin main #`'", 'git -c a.b=`" push origin main #`"']) {
+    assert.match(hold.decide({ cwd: feature, tool_name: 'PowerShell', tool_input: { command } }, { ...ctx.options, environment: {}, host: 'claude' })?.deny || '', /default branch `main`/, `PowerShell: ${command}`);
+  }
+  assert.match(decide(ctx, bash(feature, `X=O\\'Brien ${['cl', 'aude'].join('')} -p "merge 7"`))?.deny || '', /must not approve a merge/, 'launch behind an escaped quote');
+  for (const command of ["GIT_AUTHOR_NAME=O\\'Brien git push origin work", "git -c user.name=O\\'Brien push origin work"]) assert.equal(decide(ctx, bash(feature, command)), null, command);
   // A pop with nothing saved in this command leaves the folder where it is, as the shell does on an
   // empty stack, whether the command starts outside any repository or in a store.
   const powershell = (cwd, command) => ({ cwd, tool_name: 'PowerShell', tool_input: { command } });

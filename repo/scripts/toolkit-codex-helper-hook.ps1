@@ -32,10 +32,14 @@ try {
   # non-zero exit shows Codex's hook failure notice.
   $toolName = $null; $command = ''
   try {
-    $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
+    # Codex sends UTF-8; [Console]::In would decode it with the console code page.
+    $request = (New-Object System.IO.StreamReader ([Console]::OpenStandardInput()), ([System.Text.UTF8Encoding]::new($false))).ReadToEnd() | ConvertFrom-Json
     $toolName = [string]$request.tool_name
     if ($null -ne $request.tool_input) { $command = [string]$request.tool_input.command + ' ' + [string]$request.tool_input.cmd }
   } catch { $toolName = $null }
+  # Also read the command without what a shell may remove from inside a word (SPELLING_MARKS in
+  # toolkit-shell-call.cjs): g"it", gi\t and $'git' run git.
+  $command = $command + "`n" + ($command -replace '["''`\\$\u2018-\u201e]', '')
   $guardedShell = $command -match '(?s)\bgit\b.*\b(?:commit|push)\b' -or $command -match '(?s)\bgh\b.*\bpr\b.*\b(?:create|new|edit|merge)\b' -or $command -match '(?s)\bgh\b.*\bissue\b.*\bclose\b' -or $command -match '(?s)\bgh\b.*\b(?:merge|sync|alias|api)\b' -or $command -match 'merge-approvals|user-state|TOOLKIT_HOST_SESSION|toolkit-(?:merge-hold|governance-hook|codex-helper-hook)' -or $command -match '\b(?:claude|codex)\b'
   # The shell tool names Codex may report (toolkit-shell-call.cjs holds the same list).
   $shellTool = $toolName -cmatch '^(?:Bash|PowerShell|Monitor|exec_command|shell|local_shell)$'

@@ -22,7 +22,6 @@ const syncScriptPath = path.join(repoRoot, 'repo', 'scripts', 'sync-agent-instru
 const n8nDerivativePaths = [
   'skills/n8n-safety-router/n8n-safety-rules.md',
   'skills/n8n-environment-setup/references/n8n-safety-rules.md',
-  'skills/n8n-workflow-transport/references/n8n-safety-rules.md',
 ];
 const retiredTopologyPattern = new RegExp([
   'development\\.ai-coding-agent-rules',
@@ -184,8 +183,6 @@ test('existing n8n skills declare n8n-safety-router dependency in entrypoints', 
   for (const relPath of [
     'skills/n8n-environment-setup/SKILL.md',
     'skills/n8n-environment-setup/README.md',
-    'skills/n8n-workflow-transport/SKILL.md',
-    'skills/n8n-workflow-transport/README.md',
   ]) {
     const text = readText(relPath);
     assert.match(text, /\bn8n-safety-router\b/, relPath);
@@ -197,7 +194,6 @@ test('cross-skill n8n-safety-router references identify the narrow direct-canoni
   const canonical = readText(canonicalPath).trimEnd();
   for (const relPath of [
     'skills/n8n-environment-setup/references/n8n-safety-rules.md',
-    'skills/n8n-workflow-transport/references/n8n-safety-rules.md',
   ]) {
     const text = readText(relPath);
     assert.match(text, /Direct canonical source: `repo\/contracts\/agent-rules\/n8n-safety-rules\.md`/, relPath);
@@ -211,7 +207,7 @@ test('cross-skill n8n-safety-router references identify the narrow direct-canoni
   }
 });
 
-test('retained synchronizer checks and repairs exactly three n8n safety derivatives', () => {
+test('retained synchronizer checks and repairs exactly two n8n safety derivatives', () => {
   const workspace = copyToolkitWorkspace();
   try {
     const fresh = runShimSync(workspace, ['--check']);
