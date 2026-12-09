@@ -1,6 +1,6 @@
 'use strict';
 
-// Isolated app-server/CLI fixture. Orphans keep inherited pipes open for at most 10 seconds;
+// Isolated app-server/CLI fixture. Orphan keepers hold inherited pipes open for at most 10 seconds;
 // stop-fakes.cjs stops only logged processes that have not already recorded their exit.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -21,7 +21,6 @@ function isolatedEnv(home, bin) {
 }
 
 if (require.main === module) {
-  const { spawn } = require('node:child_process');
   const home = process.env.CODEX_HOME;
   const fixtureHome = process.env.FAKE_CONFIG_HOME || home;
   const spec = JSON.parse(fs.readFileSync(path.join(fixtureHome, 'fake-config.json'), 'utf8'));
@@ -51,16 +50,15 @@ if (require.main === module) {
         result = {};
       }
       const answer = { id: request.id, ...(error ? { error: { message: error } } : spec.mode === 'no-result' && !initialize ? {} : { result }) };
-      process.stdout.write(JSON.stringify(answer) + '\n', () => {
-        if (!initialize && spec.mode === 'answer-orphan') {
-          const keeper = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 10000)'], {
-            detached: true, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true,
-          });
-          log(`keeper ${keeper.pid}`);
-          keeper.unref();
-          process.exit(0);
-        }
-      });
+      if (!initialize && spec.mode === 'answer-orphan') {
+        // The keeper answers once this fake has exited (orphan-keeper.cjs). orphanDelayMs holds the
+        // fake that long first, as a loaded runner can. Loaded here: npmShim copies this file alone,
+        // and its cases never use this mode.
+        log(`keeper ${require(path.join(__dirname, 'orphan-keeper.cjs')).spawnKeeper({ answer: JSON.stringify(answer) })}`);
+        setTimeout(() => process.exit(0), spec.orphanDelayMs || 0);
+        return;
+      }
+      process.stdout.write(JSON.stringify(answer) + '\n');
     });
   }
 }
