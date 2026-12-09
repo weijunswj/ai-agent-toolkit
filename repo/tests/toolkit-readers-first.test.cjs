@@ -249,7 +249,7 @@ test('validate fails a pull request that adds what older copies cannot read with
     { id: 'C4 added schema file', name: 'example-v1', why: /the new programme schema example-v1/,
       change: () => write(`${SCHEMAS}/example-v1.schema.json`, `${JSON.stringify({ type: 'object', additionalProperties: false, properties: { schema: { const: 'toolkit.example.v1' } } }, null, 2)}\n`) },
     { id: 'C5 added stored value (array)', name: 'example_kind', why: /the stored value example_kind \(EFFECT_KINDS in programme-state\.cjs/,
-      change: () => edit(STATE, "'post_closing_backstop', 'freeze_page'];", "'post_closing_backstop', 'freeze_page', 'example_kind'];") },
+      change: () => edit(STATE, "'freeze_page', 'reopen_child'];", "'freeze_page', 'reopen_child', 'example_kind'];") },
     { id: 'C5 added stored value (frozen)', name: 'example-host', why: /the stored value example-host \(GATE_SESSION_HOSTS in programme-state\.cjs/,
       change: () => edit(STATE, "'codex-app', 'codex-exec']);", "'codex-app', 'codex-exec', 'example-host']);") },
     { id: 'C5 added sweep stop reason (list over two lines)', name: 'an example stop', why: /the stored value an example stop \(SWEEP_STOP_REASONS in programme-state\.cjs/,
