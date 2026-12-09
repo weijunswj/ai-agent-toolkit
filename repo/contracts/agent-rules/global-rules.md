@@ -89,6 +89,7 @@ All development aims at these; repository rules may add, never relax:
 - **Slim:** no dead code or unneeded compatibility (Change-local hygiene); no scraps.
 - **Never silently wrong:** fail loudly and heal missed steps.
 - **Generic, platform first:** shared rules and tools name no project, issue, record or harness unless needed; state outcomes and safety floors, not steps; use host defaults, and custom guards only for real risks, each naming the failure it prevents.
+- **OOP by default:** stateful or effectful code lives in owner objects behind interfaces, with dependencies passed in; plug-ins (hosts, stores, transports) are adapters, never branches in shared code (OOP design playbook).
 - **One source of truth:** every rule or fact has one home; edit the source and regenerate, never a copy or summary.
 - **Lean always-on text:** always-loaded instructions stay short; detail lives in files read at the step that needs it.
 - **Automate first:** enforce clear-cut rules in code (hooks, scripts, CI), else in writing, memory last; controllers still decide judgement calls; checks prove results, not self-grading.

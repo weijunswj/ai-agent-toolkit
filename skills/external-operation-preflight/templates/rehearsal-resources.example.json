@@ -1,0 +1,84 @@
+{
+  "schema": "toolkit.rehearsal-resources.v1",
+  "app_env_names": [
+    "APP_MODE",
+    "REQUEST_TIMEOUT_SECONDS",
+    "AI_MODEL",
+    "AI_MAX_TOKENS",
+    "FEATURE_EXPORTS",
+    "DATABASE_URL",
+    "STORAGE_BUCKET",
+    "STORAGE_ACCESS_KEY_ID",
+    "STORAGE_SECRET_ACCESS_KEY",
+    "SESSION_SECRET",
+    "AI_API_KEY"
+  ],
+  "settings_env_names": [
+    "APP_MODE",
+    "REQUEST_TIMEOUT_SECONDS",
+    "AI_MODEL",
+    "AI_MAX_TOKENS",
+    "FEATURE_EXPORTS"
+  ],
+  "resources": [
+    {
+      "id": "rehearsal-app",
+      "kind": "app",
+      "name": "app-rehearsal-{run}",
+      "live_name": "app",
+      "creator": "rehearsal script, each run",
+      "per_run": true,
+      "delete_step": "delete the rehearsal app and its temporary host, then read its absence back from the provider",
+      "secret_source": "generated_per_run",
+      "env_names": [
+        "SESSION_SECRET"
+      ]
+    },
+    {
+      "id": "rehearsal-database",
+      "kind": "database",
+      "name": "app-db-rehearsal-{run}",
+      "live_name": "app-db",
+      "creator": "rehearsal script, each run: a schema-only branch of live plus the migration ledger rows",
+      "per_run": true,
+      "delete_step": "delete the branch, then read its absence back from the provider",
+      "secret_source": "generated_per_run",
+      "env_names": [
+        "DATABASE_URL"
+      ]
+    },
+    {
+      "id": "rehearsal-bucket",
+      "kind": "bucket",
+      "name": "app-files-rehearsal",
+      "live_name": "app-files",
+      "creator": "owner, once, on live's storage provider",
+      "per_run": false,
+      "delete_step": "empty after every run; delete with its token when rehearsals are retired",
+      "secret_source": "credential_store:REHEARSAL_STORAGE_SECRET_ACCESS_KEY",
+      "env_names": [
+        "STORAGE_BUCKET",
+        "STORAGE_ACCESS_KEY_ID",
+        "STORAGE_SECRET_ACCESS_KEY"
+      ]
+    },
+    {
+      "id": "rehearsal-ai-key",
+      "kind": "api_key",
+      "name": "app-ai-rehearsal",
+      "live_name": "app-ai",
+      "creator": "owner, once: a capped, low-limit test key",
+      "per_run": false,
+      "delete_step": "revoke at the provider when rehearsals are retired",
+      "secret_source": "credential_store:REHEARSAL_AI_API_KEY",
+      "env_names": [
+        "AI_API_KEY"
+      ]
+    }
+  ],
+  "cleanup": {
+    "buckets": [
+      "app-files-rehearsal"
+    ]
+  }
+}
