@@ -108,7 +108,7 @@
     ]
   },
   "startup_text": {
-    "why": "Stops the fixed text every session loads (the global rules block, the governed rules and each skill's name and description) from growing unseen. Grow it by moving or deleting a whole rule, never by rewording it shorter.",
+    "why": "Stops the fixed text every session loads (the global rules block, the governed rules and each skill's name and description) from growing unseen. Make room by moving or deleting a whole rule; never reword one shorter.",
     "max_bytes": 35867,
     "files": [
       "repo/contracts/agent-rules/global-rules.md",

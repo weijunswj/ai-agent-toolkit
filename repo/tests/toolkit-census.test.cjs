@@ -200,6 +200,28 @@ test('only tightens: a rise or a new entry needs a decision record new since the
   assert.deepEqual(run(big, before, { ...base, contract: null }).notes, [`no ${CONTRACT} at the base, so the only-tightens check starts once it lands`]);
 });
 
+test('only tightens: a raised allowlist count, a new known_large entry, a skills-glob change and a new registry source each need a decision', () => {
+  // A raised allowlist count: the file now copies two ids where the base allowed one.
+  const one = { ...BASE_FILES, 'repo/tests/r.test.cjs': "'route-model-1.5'\n" };
+  const two = { ...BASE_FILES, 'repo/tests/r.test.cjs': "'route-model-1.5'\n'review-model-2.0'\n" };
+  const allowOne = contractData({ copied_model_ids: { allowlist: [{ path: 'repo/tests/r.test.cjs', count: 1, decision: 'INT-TK421-1' }] } });
+  const allowTwo = contractData({ copied_model_ids: { allowlist: [{ path: 'repo/tests/r.test.cjs', count: 2, decision: 'INT-TK421-1' }] } });
+  assert.deepEqual(run(two, allowTwo, baseOf(one, allowOne)).errors, ['only tightens: copied model id allowlist repo/tests/r.test.cjs rose from 1 to 2 since the base; it needs a decision record it did not have there']);
+  // A new known_large entry: a file grew past the limit and was listed instead of split.
+  const big = { ...BASE_FILES, 'repo/scripts/big.cjs': 'x\n'.repeat(8) };
+  const listed = contractData({ file_size: { known_large: [{ path: 'repo/scripts/big.cjs', max_lines: 8 }] } });
+  assert.deepEqual(run(big, listed, baseOf(BASE_FILES, contractData())).errors, ['only tightens: known_large repo/scripts/big.cjs is new since the base; it needs a decision record']);
+  const base = baseOf(BASE_FILES, contractData());
+  // A changed skills glob stops counting the skills the base counted.
+  const glob = contractData({ startup_text: { skills: 'skills/none/SKILL.md' } });
+  assert.deepEqual(run(BASE_FILES, glob, base).errors, ['only tightens: startup_text stopped counting skills skills/*/SKILL.md; it needs a decision record']);
+  // A new registry source turns its ids into registry ids, so it changes what is counted.
+  const other = 'repo/contracts/other.json';
+  const sourced = { ...BASE_FILES, [other]: JSON.stringify({ routes: [{ helper: { model: 'other-model-3.0' } }] }) };
+  const added = contractData({ copied_model_ids: { sources: [REGISTRY, other] } });
+  assert.deepEqual(run(sourced, added, baseOf(sourced, contractData())).errors, [`only tightens: copied_model_ids source ${other} is new since the base, which changes what is counted; it needs a decision record`]);
+});
+
 test('the contract reader refuses a malformed contract with one plain reason', () => {
   assert.match(RatchetContract.parse('{').errors[0], /is not JSON/);
   assert.match(RatchetContract.parse(JSON.stringify({ ...contractData(), schema: 'x' })).errors[0], /schema must be toolkit-census-ratchets\/v1/);
