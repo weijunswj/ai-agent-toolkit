@@ -185,7 +185,7 @@ test('M4 rows 3 and 4 on a closed task: CLOSED_ROWS_UNTICKED names a limit that 
 test('M1 rows 8 and 9: a parked finding is handled for landing as a row is', () => {
   const comment = (body, minute) => ({ body, author_association: 'OWNER', created_at: new Date(Date.parse('2026-12-06T09:00:00Z') + minute * 60000).toISOString() });
   const head = 'd'.repeat(40);
-  const stamp = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
+  const stamp = 'Route: UNVERIFIED'; // landing reads the counts, not the stamp
   const round1 = comment(`Toolkit-G2: FAIL ${'e'.repeat(40)} tier=RISKY\n${stamp}\nLows: 0\nMediums: 1\nFinding: M1 kind=real family=landing-shape\n\nRound 1.`, 1);
   const round2 = comment(`Toolkit-G2: PASS ${head} tier=RISKY\n${stamp}\nLows: 1\nMediums: 0\nFinding: L4 kind=rare-untested family=landing-shape then=row\n\nRound 2.`, 2);
   const review = page => reviewCap.landingReview({ comments: [round1, round2], verdict: { line: round2.body.split('\n')[0], header: round2.body.split('\n').slice(1, 5) }, number: 22, body: 'Refs #10', issueBody: () => page });
