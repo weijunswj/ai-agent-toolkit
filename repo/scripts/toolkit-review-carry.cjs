@@ -17,7 +17,8 @@
 //   generated-sync   only files a sync script writes (PROJECTED_OUTPUTS of the two syncs): whole
 //                    projected files, or managed blocks with the hand-written rest unchanged, and
 //                    only where the Validate workflow runs both syncs' `--check` (the Toolkit
-//                    repository), which proves the generated text matches its sources.
+//                    repository) and the sync code is this Toolkit's own, which proves the generated
+//                    text matches its sources.
 //
 // The finder still asks for green required checks, one `Bump:` line, an accepted `UAT:` line and no
 // footer or other personal data in the title or body (attribution rules on). A RISKY member keeps
@@ -26,6 +27,8 @@
 // Wording-only docs: a pull request whose every file is a LIGHT `.md` file may take one G2 at high
 // instead of the reviewer pin's effort (wordingOnly); the finder accepts that stamp only then.
 
+const fs = require('node:fs');
+const path = require('node:path');
 const { findBlocks } = require('./toolkit-managed-block.cjs');
 const riskTier = require('./toolkit-risk-tier.cjs');
 const shards = require('./ci-test-shards.cjs');
@@ -41,6 +44,13 @@ const { WORDING_EFFORT } = require('./toolkit-gate-route.cjs');
 // Where CI proves the generated text: the Validate workflow running each sync's `--check`.
 const SYNC_WORKFLOW = '.github/workflows/validate.yml';
 const SYNC_SCRIPTS = Object.freeze(['repo/scripts/sync-repo-doc-contract.cjs', 'repo/scripts/sync-agent-instruction-shims.cjs']);
+// The code that decides which files the syncs write and check. OUTPUTS is this Toolkit's list, so CI at a
+// commit proves it only when this code there is this Toolkit's own: a sync there that stopped writing a
+// listed file would let a hand edit of it pass every check.
+const SYNC_CODE = Object.freeze([...SYNC_SCRIPTS, 'repo/scripts/toolkit-managed-block.cjs']);
+const plainText = text => String(text).replace(/^﻿/, '').replace(/\r\n/g, '\n');
+let ownSyncCode = null;
+const ownSync = file => (ownSyncCode ??= new Map(SYNC_CODE.map(name => [name, plainText(fs.readFileSync(path.join(__dirname, '..', '..', name), 'utf8'))]))).get(file);
 
 
 // Whether a fixed body's UAT state keeps the reviewer's: the same state, or OWNER_TEST_NEEDED, the
@@ -102,12 +112,15 @@ function outsideBlocks(text, names) {
 }
 
 // Why CI at a commit does not prove the generated text, or null: each sync script and the Validate
-// workflow line that runs its `--check` must be there.
+// workflow line that runs its `--check` must be there, and the sync code must be this Toolkit's own (line
+// endings and a byte-order mark aside).
 function syncCheckProblem(read, ref) {
   const workflow = read(ref, SYNC_WORKFLOW);
   const lines = workflow === null ? [] : String(workflow).split(/\r?\n/).map(line => line.trim());
   const missing = SYNC_SCRIPTS.filter(script => read(ref, script) === null || !lines.includes(`node ${script} --check`));
-  return missing.length ? `CI here does not run ${missing.map(script => `${script} --check`).join(' and ')}, so nothing proves the generated text` : null;
+  if (missing.length) return `CI here does not run ${missing.map(script => `${script} --check`).join(' and ')}, so nothing proves the generated text`;
+  const changed = SYNC_CODE.filter(file => { const text = read(ref, file); return text === null || plainText(text) !== ownSync(file); });
+  return changed.length ? `the sync code here is not this Toolkit's own (${changed.join(', ')}), so its checks may not cover the files this Toolkit lists as generated` : null;
 }
 
 // Why a pull request is not a generated-sync change the finder can carry, or null.

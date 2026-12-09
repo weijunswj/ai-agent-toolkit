@@ -138,8 +138,9 @@ const blocksMeet = (a, b) => a.some(x => b.some(y => x.start <= y.end && y.start
 // moves a synced block's version stamp asks for a delta review of one marker line): each such file is a
 // sync output (toolkit-review-carry.cjs OUTPUTS) both sides modified, its hand-written rest (its managed blocks each one placeholder line; a
 // whole projected file has none) is exactly both sides' changes merged as git would (mergeLines), the
-// PR head's Validate workflow runs both syncs' `--check` (so the generated text is proved against its
-// sources there), and every other file passes the two checks above.
+// PR head's Validate workflow runs both syncs' `--check` and its sync code is this Toolkit's own (so the
+// generated text of every listed file is proved against its sources there; syncCheckProblem), and every
+// other file passes the two checks above.
 // Gives true or false, or 'unknown' when a read fails or GitHub cuts a list short or leaves a patch out.
 // mergeHeld counts 'unknown' as held, since a reminder the controller checks beats a merge the owner never
 // hears of; a reader that would act on a carried verdict must read 'unknown' as not carried. GitHub reads

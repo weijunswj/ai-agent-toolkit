@@ -298,7 +298,7 @@ class LeftoverScan {
       const read = readInside(root, `${folder}/${HELPER_MANIFEST}`);
       if (!read?.text) continue;
       let kind = null;
-      try { const manifest = JSON.parse(read.text.replace(/^﻿/, '')); kind = manifest && !Array.isArray(manifest) ? manifest.kind : null; } catch { kind = null; }
+      try { const manifest = JSON.parse(read.text.replace(/^\uFEFF/, '')); kind = manifest && !Array.isArray(manifest) ? manifest.kind : null; } catch { kind = null; }
       if (kind === HELPER_KIND) result.retired.push({ folder, kind: 'n8n-helpers', proof: "Toolkit's helper-set manifest" });
     }
   }
