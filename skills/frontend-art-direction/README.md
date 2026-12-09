@@ -14,13 +14,13 @@ The skill is instruction-first. It also includes a local-only design-system gene
 4. Reviews finished UI for visual polish, accessibility, responsiveness, performance, privacy, security, and safety.
 5. Keeps risky surfaces such as auth, forms, dashboards, file uploads, analytics, AI controls, and automation controls under stricter review.
 6. Uses bundled local CSV data to generate design-system recommendations for design creation or revision when helpful.
-7. Reads a repository's existing design sources (written specs, code tokens, component libraries, and any `DESIGN.md` / `design.md`) before frontend visual changes, names them in the report, and offers a `DESIGN.md` only when none exists.
+7. Reads a repository's existing design sources (written specs, code tokens, component libraries, and any `DESIGN.md` / `design.md`) before frontend visual changes, names them in the report, and writes a `DESIGN.md` from them when the app has none, never overwriting one.
 
 ## Existing design sources and DESIGN.md
 
 Before frontend visual changes, agents make one bounded pass for the repository's existing design sources with [references/existing-design-sources.md](references/existing-design-sources.md), follow its precedence, report code-versus-doc conflicts instead of silently fixing them, and name the sources in a `Design sources used:` line. A `DESIGN.md` or `design.md` is read as one of those sources, with [references/design-md-contract.md](references/design-md-contract.md).
 
-Agents never propose a new `DESIGN.md` when any design source exists. When none exists, they may offer one once, at the end of material design work, and write it only after the user says yes.
+When material design work builds or redesigns an app with no `DESIGN.md` or `design.md`, agents ask the user once for a brand voice, design or site to follow, write `DESIGN.md` from the sources found, that reference and the generator's picks, and say so in the report. They never overwrite or rewrite an existing one this way.
 
 This compatibility path is documentation-only by default. Do not run `npx @google/design.md`, install `@google/design.md`, add package scripts, fetch remote assets, call external validators, or use upstream executable tooling unless the user explicitly approves that exact action and the target repo policy allows it.
 
@@ -93,5 +93,5 @@ See [INSTALL.md](INSTALL.md) for platform-specific paths.
 | Analytics and tracking | Prefer privacy-preserving defaults and explicit consent. |
 | Dark patterns | Ban fake urgency, deceptive opt-ins, hidden fees, and confusing unsubscribe flows. |
 | n8n and automation UI | Treat workflow triggers, credentials, executions, and destructive actions as high-risk controls. |
-| Design sources | Read the repository's existing design sources before visual changes; offer a `DESIGN.md` only when none exists, and write it only on the user's yes; never overwrite one or run upstream tooling without explicit approval. |
+| Design sources | Read the repository's existing design sources before visual changes; write a `DESIGN.md` only when the app has none, after one ask for a reference, and report it; never overwrite one or run upstream tooling without explicit approval. |
 | Local generator | May be used proactively for design creation or revision only from the trusted installed skill path; require explicit approval for unverified paths or writes and keep any writes inside the documented output folder. |
