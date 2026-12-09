@@ -167,10 +167,19 @@ _APP_SHELL_PATTERN = {
     "Primary CTA Placement": "Toolbar action buttons (no marketing hero or trial CTA)",
     "Color Strategy": "High-contrast neutral surfaces, crisp 1px borders, semantic status badges",
     "Conversion Optimization": (
-        "Internal application workflow: optimise for scan speed, keyboard navigation "
+        "Application workflow: optimise for scan speed, keyboard navigation "
         "and data density rather than marketing conversion."
     ),
 }
+# A request for a design system names what it is for after it ("give me a design system for a web map
+# dashboard"): that part is read, not the request.
+_REQUEST_WRAPPER = re.compile(r"^.*?\bdesign[ -]systems?\s+for\s+(?:(?:an?|the|my|our)\s+)?", re.I)
+# People nouns: after a singular public word they name people ("family members", "client users"), so the
+# word names the public instead of describing a role.
+_PEOPLE_NOUNS = (
+    "members", "users", "relatives", "groups", "riders", "carers", "clubs", "volunteers", "owners", "households",
+)
+_PLACE_WORDS = ("of", "at", "in", "on", "from")
 
 
 def _matched_phrases(text, markers):
@@ -235,9 +244,10 @@ def _audience(query, phrase_words):
     audience is the phrase after the first "for" that is not a purpose ("for managing ..."), up to a word
     that ends it. "and" and "or" split it into groups of people, and each group is read by its last listed
     person word ("customer support staff" are staff); once a group names someone, an -ing word or "of",
-    "at", "in", "on" or "from" starts what they do or where they are ("agents handling customer calls").
-    A singular public word that describes the role names no one ("patient scheduling staff",
-    "customer-facing engineers"), and a group that only describes a role shares the people of another
+    "at", "in", "on" or "from" outside a hyphenated word ("staff check-in and guests") starts what they do
+    or where they are ("agents handling customer calls"). A singular public word that describes the role
+    names no one ("patient scheduling staff", "customer-facing engineers"), unless a people noun follows it
+    ("family members"), and a group that only describes a role shares the people of another
     ("customer support and billing staff"). A word inside a hyphenated word never ends the phrase
     ("door-to-door customers"). When the phrase names no listed person, the word right before the head
     decides ("Driver App for Dispatch"). Any public group makes it public ("booking app for guests and
@@ -248,13 +258,14 @@ def _audience(query, phrase_words):
         if len(parts) > 1:
             joined.update(range(len(words) + 1, len(words) + len(parts)))
         words.extend(parts)
-    spoken = []
+    spoken, spoken_joined = [], []
     for index, word in enumerate(words):
         if word == "for" and index + 1 < len(words) and not words[index + 1].endswith("ing"):
             for later in range(index + 1, len(words)):
                 if words[later] in _AUDIENCE_ENDS and later not in joined:
                     break
                 spoken.append(words[later])
+                spoken_joined.append(later in joined)
             break
     listed = _STAFF_AUDIENCE + _PUBLIC_AUDIENCE
     groups, group, named = [], [], False
@@ -263,13 +274,14 @@ def _audience(query, phrase_words):
             groups.append((group, named))
             group, named = [], False
             continue
-        if named and (word.endswith("ing") or word in ("of", "at", "in", "on", "from")):
+        # A place word inside a hyphenated word ("check-in", "log-in") is part of that word.
+        if named and (word.endswith("ing") or (word in _PLACE_WORDS and not spoken_joined[position])):
             break
         group.append(word)
         # A singular public word with more of its group after it describes the role ("patient scheduling
-        # staff"), so it names no one yet.
+        # staff"), so it names no one yet; before a people noun it names them ("family members").
         describes = (word in _PUBLIC_AUDIENCE and not word.endswith("s") and word not in ("children", "everyone", "public")
-                     and position + 1 < len(spoken) and spoken[position + 1] not in ("and", "or"))
+                     and position + 1 < len(spoken) and spoken[position + 1] not in ("and", "or") + _PEOPLE_NOUNS)
         named = named or (word in listed and not describes)
     groups.append((group, named))
     if any(said for _, said in groups):
@@ -283,8 +295,9 @@ def _audience(query, phrase_words):
     return None, spoken
 
 
-def _phrase_names_a_tool(words, query):
-    """True when the main phrase's head (its last word) names an internal tool."""
+def _phrase_names_a_tool(words, query, whole=True):
+    """True when the main phrase's head (its last word) names an internal tool. `whole` is False when the
+    words are only the part of the main phrase before a tool noun."""
     head = _singular(words[-1])
     if head in _SYSTEM_HEAD_WORDS:
         return True
@@ -331,6 +344,10 @@ def _phrase_names_a_tool(words, query):
         named = [_singular(word) for word in spoken] if who != "staff" else []
         inside = sum(word in _INTERNAL_TOOL_WORDS and word != "console" for word in named)
         return other_tool_words - inside > 0 and (staff or who == "staff")
+    # A dashboard heading the whole main phrase is an application whoever it is for ("web map dashboard");
+    # one read from inside a longer phrase still needs a tool word ("SaaS dashboard blog posts").
+    if head == "dashboard" and whole:
+        return True
     if head in _TOOL_HEAD_WORDS:
         return other_tool_words > 0 or (tool_words > 0 and staff)
     return False
@@ -338,8 +355,10 @@ def _phrase_names_a_tool(words, query):
 
 def _query_wants_app_shell(query):
     """True when the query names an internal tool and does not ask for a landing page."""
+    # A landing ask anywhere wins, also before the request words ("landing page design system for a ...").
     if _matches_phrase(query, _LANDING_QUERY_MARKERS):
         return False
+    query = _REQUEST_WRAPPER.sub("", query or "", count=1)
     if _matches_phrase(query, _ALWAYS_INTERNAL_TOOL_PHRASES):
         return True
     words = _main_phrase_words(query)
@@ -358,7 +377,7 @@ def _query_wants_app_shell(query):
         if _is_listed_noun(words[end], _SITE_NOUNS) and not (end < len(words) - 1 and words[-1] in _RECORD_NOUNS):
             return False
         anchor = _singular(words[end - 1])
-        if anchor in _TOOL_HEAD_WORDS and _phrase_names_a_tool(words[:end], query):
+        if anchor in _TOOL_HEAD_WORDS and _phrase_names_a_tool(words[:end], query, whole=False):
             return True
         # A console, operations or dispatch with a second tool word before it ends a tool phrase too
         # ("admin console sidebar navigation").
