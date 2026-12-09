@@ -143,7 +143,8 @@
 // no time meaning none running), re-runs verify, requires main to be inside the train (else main moved:
 // rebuild), every member's pull request open at its boarded head, the train pull request at --head with
 // every required check the merged binding lists GREEN there (required-checks.cjs, the reader every
-// merge path shares; --live's "checks", "workflow_runs" and "statuses" for that SHA), and an owner OK
+// merge path shares, each check passing only from its own workflow file at the commit the merged
+// binding was read from; --live's "checks", "workflow_runs" and "statuses" for that SHA), and an owner OK
 // for every RISKY member. It re-reads each member's live body: a UAT line the auto-merge check calls
 // missing or invalid refuses, and so does a manifest line weaker than the live one (the manifest says
 // NOT_REQUIRED or PASSED while the body says OWNER_TEST_NEEDED), so a stale or hand-built manifest
@@ -180,6 +181,7 @@ const governance = require('./toolkit-governance-state.cjs');
 const autoMerge = require('./toolkit-auto-merge-eligible.cjs');
 const finder = require('./toolkit-merge-train-finder.cjs');
 const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
+const protection = require('./toolkit-governance-protection.cjs');
 const closure = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const residue = require('./workspace-residue-report.cjs');
 const regen = require('./toolkit-merge-train-regen.cjs');
@@ -1402,9 +1404,12 @@ function trainChecksProblem(cwd, manifest, head, options) {
   if (!required.length) return 'the merged binding lists no required check, so nothing shows the train passes CI: set the required checks (refresh governance), then land';
   const checks = commitChecks(manifest, head, options);
   if (!checks.contexts) return `the train pull request's checks at ${head.slice(0, 12)} could not be read: ${unreadChecks(checks)}, then land`;
-  const read = requiredChecks.evaluate({ head, rollupOid: head, contexts: checks.contexts, required });
+  // Each required check passes only from its own workflow file on the default branch (required-checks.cjs).
+  const producers = protection.mergedProducers(cwd, required, options.registryOptions || {});
+  const read = requiredChecks.evaluate({ head, rollupOid: head, contexts: checks.contexts, required, producers });
   if (read.state === 'GREEN') return null;
-  const parts = [['failed', read.failing], ['still running', read.pending], ['with no GitHub Actions run', read.missing], ['unreadable', read.unknown]]
+  if (read.reason === 'PRODUCERS_UNREADABLE') return `the default branch's workflow files could not be read here (git at the commit the merged binding was read from), so no required check reads green at ${head.slice(0, 12)}: run refresh governance, then land`;
+  const parts = [['failed', read.failing], ['still running', read.pending], ['with no GitHub Actions run from its own workflow file', read.missing], ['unreadable', read.unknown]]
     .filter(([, names]) => names.length).map(([word, names]) => `${names.join(', ')} ${word}`);
   return `the train pull request's required checks are not green at ${head.slice(0, 12)} (${parts.join('; ')}): land once they are green`;
 }

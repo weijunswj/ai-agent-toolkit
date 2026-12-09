@@ -37,8 +37,9 @@
 //     outputs only. A carried pull request's title and body must pass the personal-data guard, and a
 //     G2 stamp at the wording effort counts only when every changed file is a LIGHT `.md` file;
 //   - every required check the merged binding lists reads passed at that head (required-checks.cjs:
-//     only GitHub Actions can pass it, every workflow and event that runs it must pass on its newest
-//     run, and another app or a commit status can only fail or hold it); a binding that lists none
+//     only a GitHub Actions run from its own workflow file on the default branch can pass it, every
+//     workflow and event that runs it must pass on its newest run, and another app or a commit status
+//     can only fail or hold it); a binding that lists none
 //     boards nothing, as train `land` refuses it;
 //   - its body has exactly one `Bump:` line and a `UAT:` line the auto-merge check accepts;
 //   - with `UAT: OWNER_TEST_NEEDED`, its body also has its own one visible `Agent UAT: PASSED (<evidence>)`
@@ -100,6 +101,7 @@ const carry = require('./toolkit-review-carry.cjs');
 const { mergeTrainMembers, mainCheckMayStart } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const { dependencyUpdate } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
+const protection = require('./toolkit-governance-protection.cjs');
 const { failedBoarding, landingRoute, stackTip } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
 const reviewCap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
@@ -242,10 +244,11 @@ function liveChecks(facts, sha) {
   return requiredChecks.fromRest({ checkRuns: pick('checks', 'main_checks'), workflowRuns: pick('workflow_runs', 'main_workflow_runs'), statuses: pick('statuses', 'main_statuses') });
 }
 
-// The required checks that do not read passed at a head (required-checks.cjs), by name.
-function missingChecks(contexts, required) {
+// The required checks that do not read passed at a head (required-checks.cjs), by name. `producers` is
+// each name's own workflow file on the default branch (protection mergedProducers); without it none passes.
+function missingChecks(contexts, required, producers) {
   if (!required.length) return [];
-  return [...requiredChecks.checkResults(contexts, required)].filter(([, check]) => check.result !== 'passed').map(([name]) => name);
+  return [...requiredChecks.checkResults(contexts, required, producers)].filter(([, check]) => check.result !== 'passed').map(([name]) => name);
 }
 
 // Whether main's CI is still running: a required check (every check when none is required) with a
@@ -294,7 +297,7 @@ function routeProblem(verdict, body, tier, registry, { scripted = false, wording
 }
 
 // Why the pull request cannot board, or a manifest member.
-function judge(pull, facts, { required, branch, held, tiers, registry }) {
+function judge(pull, facts, { required, producers, branch, held, tiers, registry }) {
   const head = pull.head && pull.head.sha;
   if (pull.draft) return { skip: 'a draft' };
   // A dependency update lands only by its own workflow (Dependabot patch and minor, where the programme
@@ -311,7 +314,8 @@ function judge(pull, facts, { required, branch, held, tiers, registry }) {
   if (cap) return { skip: cap };
   // With no required check listed, nothing shows the pull request passes CI (train land refuses alike).
   if (!required.length) return { skip: 'the merged binding lists no required check, so nothing shows it passes CI: set the required checks (refresh governance)' };
-  const missing = missingChecks(facts.checks(head), required);
+  if (!(producers instanceof Map)) return { skip: 'the default branch\'s workflow files could not be read here (git at the commit the merged binding was read from), so no required check reads passed: run refresh governance, then find again' };
+  const missing = missingChecks(facts.checks(head), required, producers);
   if (missing.length) return { skip: `required checks not green: ${missing.join(', ')}` };
   const body = String(pull.body || '');
   const bumps = [...body.matchAll(BUMP)];
@@ -518,6 +522,8 @@ function find(cwd, options, maxMembers) {
   if (!repository) throw new Error('this folder has no github.com repository');
   const binding = governance.mergedBinding(cwd, options.registryOptions || {});
   const required = binding ? [...binding.required_checks] : [];
+  // Each required check passes only from its own workflow file on the default branch (required-checks.cjs).
+  const producers = required.length ? protection.mergedProducers(cwd, required, options.registryOptions || {}) : null;
   const facts = options.live ? new LiveFacts(options.live, repository) : new GitHubFacts(repository);
   const branch = facts.defaultBranch();
   const pulls = facts.pulls().slice().sort((a, b) => a.number - b.number);
@@ -539,7 +545,7 @@ function find(cwd, options, maxMembers) {
   for (const pull of pulls) {
     if (named && !named.has(pull.number)) continue; // only the named pull requests are judged
     if (mergeTrainMembers(pull.body)) { if (named) skipped.push(`#${pull.number}: a train pull request, not a member`); continue; }
-    const judged = judge(pull, facts, { required, branch, held, tiers, registry });
+    const judged = judge(pull, facts, { required, producers, branch, held, tiers, registry });
     const outcome = judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged;
     if (outcome.member) ready.push(outcome.member);
     else skipped.push(`#${pull.number}: ${outcome.skip}`);
