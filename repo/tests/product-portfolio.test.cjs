@@ -17,7 +17,6 @@ const expectedProducts = [
   'managed-app-foundation-review',
   'n8n-environment-setup',
   'n8n-safety-router',
-  'n8n-workflow-transport',
   'release-readiness-audit',
   'repository-agent-rules',
   'secure-ci-cd',
@@ -38,6 +37,7 @@ const predecessorIds = [
   'n8n-local-setup',
   'n8n-workflow-helper-scripts',
   'n8n-workflow-templates',
+  'n8n-workflow-transport',
   'project-completion-audit',
   'secure-cicd-installer',
   'ui-ux-secure-frontend-design',
@@ -60,6 +60,9 @@ test('active skills preserve the approved 15-product portfolio plus the V3 contr
   assert.deepEqual(currentProducts(), [...expectedProducts, 'controller-bootstrap'].sort());
   assert.equal(fs.existsSync(path.join(root, 'skills', 'n8n-workflow-templates')), false);
   assert.equal(fs.existsSync(path.join(root, 'skills', 'context-preserving-ai-publisher')), false);
+  assert.equal(fs.existsSync(path.join(root, 'skills', 'n8n-workflow-transport')), false);
+  assert.equal(fs.existsSync(path.join(root, 'repo', 'tests', 'fixtures', 'n8n-workflows')), false);
+  assert.equal(fs.existsSync(path.join(root, 'repo', 'tests', 'fixtures', 'n8n-cli')), false);
 });
 
 test('active public routing and install surfaces contain no predecessor resolution', () => {
@@ -92,14 +95,18 @@ test('migration ledger records the complete atomic portfolio transition', () => 
   const portfolioTransitions = ledger.transitions.slice(1);
   const predecessors = portfolioTransitions.flatMap((entry) => entry.predecessor_ids).sort();
 
-  assert.equal(portfolioTransitions.length, 12);
+  assert.equal(portfolioTransitions.length, 13);
   assert.deepEqual(predecessors, predecessorIds);
   assert.equal(portfolioTransitions.filter((entry) => entry.disposition === 'merge').length, 1);
   assert.equal(portfolioTransitions.filter((entry) => entry.disposition === 'rename').length, 10);
-  assert.equal(portfolioTransitions.filter((entry) => entry.disposition === 'remove').length, 1);
+  assert.equal(portfolioTransitions.filter((entry) => entry.disposition === 'remove').length, 2);
   assert.equal(
     portfolioTransitions.find((entry) => entry.transition_id === 'n8n-workflow-templates-removal').content_disposition,
     'fixture-only'
+  );
+  assert.equal(
+    portfolioTransitions.find((entry) => entry.transition_id === 'n8n-workflow-transport-removal').content_disposition,
+    'deleted'
   );
 });
 

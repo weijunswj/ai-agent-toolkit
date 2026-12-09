@@ -143,39 +143,70 @@ const PLAN_IN_SHORT = /^Plan in short:[ \t]*(\S.*)$/m;
 // liveGate, closeDue, owedUat, pending, story, rowsLeft }. OWN_FINDING kinds are reported by a finding
 // of their own (or pass by themselves); the rest are what FREEZE_HELD names a day after the close.
 const OWN_FINDING = Object.freeze(['young', 'prs_unread', 'close_due', 'pending', 'no_story', 'rows_left']);
+// What a FREEZE_HELD finding stores as its reasons (#1808 S6): the freezeReasons kinds it can name and
+// the renderFrozen refusal codes. Fixed words only, so no page text reaches the stored finding; the
+// reader says each in words (HELD_TEXT). Older copies refuse any of them, so the sweep stores them only
+// once the binding's min_toolkit reads them (programme-readers.cjs FREEZE_REASONS_READERS_SINCE).
+const HELD_REASONS = Object.freeze(['readers', 'open', 'lifecycle', 'open_prs', 'live_gate', 'owed_uat', 'under_parent', 'no_plan',
+  'notes_in_copy', 'secret_shaped', 'block_unreadable', 'unknown_block', 'too_long']);
+// The most open PR numbers a FREEZE_HELD stores for `open_prs`.
+const HELD_PRS_LIMIT = 20;
+const HELD_TEXT = Object.freeze({
+  readers: () => 'not every Toolkit that may run here reads frozen pages yet (min_toolkit in the binding)',
+  open: () => 'the issue is open',
+  lifecycle: () => 'its lifecycle is not DONE or RETIRED',
+  open_prs: prs => `open PR ${prs.map(n => `#${n}`).join(', ')} still names or tracks it`,
+  live_gate: () => 'a gate is still live on it',
+  owed_uat: () => 'a UAT is still owed',
+  under_parent: () => 'it is still a sub-issue of its parent, which it leaves before it freezes (open work under it waits first)',
+  no_plan: () => 'its closing story has no `Plan in short:` paragraph',
+  notes_in_copy: () => 'its notes are only in a saved page copy: put them back on the page first',
+  secret_shaped: () => 'the page holds a secret-shaped value',
+  block_unreadable: () => 'a generated block on the page cannot be read',
+  unknown_block: () => 'the page holds a generated block this freeze does not know',
+  too_long: () => `the frozen page would be ${FROZEN_LIMIT} characters or more`,
+});
+
+// A FREEZE_HELD finding's stored reasons in words, from its diagnostics { reasons, prs? }.
+function heldText(diagnostics) {
+  const sentences = diagnostics.reasons.map(kind => HELD_TEXT[kind](diagnostics.prs || []));
+  return `held because ${sentences.join('; ')}; clear that and the next pass freezes it`;
+}
+
 function freezeReasons(facts) {
   const reasons = [];
-  const add = (kind, text) => reasons.push({ kind, text });
-  if (!facts.readersReady) add('readers', 'not every Toolkit that may run here reads frozen pages yet (min_toolkit in the binding)');
-  if (!facts.closed) { add('open', 'the issue is open'); return reasons; }
+  const add = (kind, text = HELD_TEXT[kind]()) => reasons.push({ kind, text });
+  if (!facts.readersReady) add('readers');
+  if (!facts.closed) { add('open'); return reasons; }
   const age = Date.parse(facts.now) - Date.parse(facts.closedAt || '');
   if (!Number.isFinite(age) || age < FREEZE_AFTER_HOURS * 3600000) add('young', `it closed under ${FREEZE_AFTER_HOURS} hours ago`);
   if (!['DONE', 'RETIRED'].includes(facts.lifecycle)) add('lifecycle', `its lifecycle is ${facts.lifecycle || 'unknown'}, not DONE or RETIRED`);
   if (!facts.openPrsRead) add('prs_unread', 'the open PR list was not read whole');
-  else if (facts.openPrs.length) add('open_prs', `open PR ${facts.openPrs.map(n => `#${n}`).join(', ')} still names or tracks it`);
-  if (facts.liveGate) add('live_gate', 'a gate is still live on it');
+  else if (facts.openPrs.length) add('open_prs', HELD_TEXT.open_prs(facts.openPrs));
+  if (facts.liveGate) add('live_gate');
   if (facts.closeDue) add('close_due', 'a gate session is still to be closed (CLOSE_DUE)');
-  if (facts.owedUat) add('owed_uat', 'a UAT is still owed');
+  if (facts.owedUat) add('owed_uat');
   if (facts.pending) add('pending', 'an effect on it is still pending');
   // Where finished tasks are unlinked, a task still under its parent freezes only once unlinked: a frozen
   // task is never planned again, so one frozen first would keep its sub-issue place for good.
-  if (facts.underParent) add('under_parent', 'it is still a sub-issue of its parent, which it leaves before it freezes (open work under it waits first)');
+  if (facts.underParent) add('under_parent');
   if (!facts.story) add('no_story', 'it has no closing story after the close');
-  else if (facts.completed && !PLAN_IN_SHORT.test(facts.story)) add('no_plan', 'its closing story has no `Plan in short:` paragraph');
+  else if (facts.completed && !PLAN_IN_SHORT.test(facts.story)) add('no_plan');
   if (facts.completed && facts.rowsLeft.length) add('rows_left', `row${facts.rowsLeft.length === 1 ? '' : 's'} ${facts.rowsLeft.join(', ')} not done or dropped`);
   return reasons;
 }
 
 // The frozen page for a task, from its page as drawn now (`page`, with its blocks), or a reason it
-// cannot be frozen: { body } or { refused }. PATH and the rows table become plain text in place, the
+// cannot be frozen: { body } or { refused, reason }, `reason` its fixed code (HELD_REASONS). PATH and the rows table become plain text in place, the
 // other generated blocks go, every hand-written byte stays, and RECORD and the mark are added at the end.
 // `record` holds { prs: [{ number, state, merge_sha, verdict }], planInShort, decisions: [{ date, record,
 // summary, url }], uat, story }, `chain` the PATH issue numbers, `secret` the caller's secret screen.
 function renderFrozen({ task, chain, page, record, secret = () => false }) {
   const { findStateBlock, BLOCK_SOURCE } = require('./programme-state.cjs');
   let text = tidy(page);
-  if (/^Archived notes: \[page copy\]\(/m.test(text)) return { refused: 'its notes are only in a saved page copy: put them back on the page first' };
-  if (secret(text)) return { refused: 'the page holds a secret-shaped value' };
+  const refuse = (reason, refused = HELD_TEXT[reason]()) => ({ refused, reason });
+  if (/^Archived notes: \[page copy\]\(/m.test(text)) return refuse('notes_in_copy');
+  if (secret(text)) return refuse('secret_shaped');
   const replace = (name, by) => {
     const { block, error } = findStateBlock(text, name);
     if (error) throw Object.assign(new Error(error), { code: 'MANAGED_BLOCK_BROKEN' });
@@ -186,8 +217,8 @@ function renderFrozen({ task, chain, page, record, secret = () => false }) {
     replace('NAV', () => `# PATH\n\n${chain.map(n => `#${n}`).join(' > ')}`);
     replace('ROWS', block => block.body.replace(/\n+$/, ''));
     for (const name of ['STATE', 'TRACE']) replace(name, () => '');
-  } catch (error) { return { refused: `a generated block cannot be read (${error.message})` }; }
-  if (new RegExp(`AI-AGENT-TOOLKIT:${BLOCK_SOURCE}:`).test(text)) return { refused: 'the page holds a generated block this freeze does not know' };
+  } catch (error) { return refuse('block_unreadable', `a generated block cannot be read (${error.message})`); }
+  if (new RegExp(`AI-AGENT-TOOLKIT:${BLOCK_SOURCE}:`).test(text)) return refuse('unknown_block');
   const cell = value => String(value ?? '-').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
   const quote = String(record.story || '').replace(/\n+$/, '').split('\n').map(line => (line ? `> ${line}` : '>')).join('\n');
   const parts = ['# RECORD', '', '## PRS', '', '| PR | State | Merge commit | Newest G2 verdict |', '|---|---|---|---|',
@@ -197,8 +228,8 @@ function renderFrozen({ task, chain, page, record, secret = () => false }) {
     '', '## UAT', '', record.uat || 'No UAT recorded.', '', '## CLOSING STORY', '', quote || '>', ''];
   const above = `${text.replace(/\n{3,}/g, '\n\n').replace(/\n+$/, '')}\n\n${parts.join('\n')}`;
   const body = `${above}${markLine(task, above)}\n`;
-  if (body.length >= FROZEN_LIMIT) return { refused: `the frozen page would be ${body.length} characters, at or over ${FROZEN_LIMIT}` };
+  if (body.length >= FROZEN_LIMIT) return refuse('too_long', `the frozen page would be ${body.length} characters, at or over ${FROZEN_LIMIT}`);
   return { body };
 }
 
-module.exports = Object.freeze({ MARK, RECORD_HEADING, FROZEN_READERS_SINCE, FREEZE_AFTER_HOURS, FROZEN_LIMIT, PLAN_IN_SHORT, OWN_FINDING, markLine, markOf, thawText, rowsFromTable, rowsFromPage, freezeReasons, renderFrozen });
+module.exports = Object.freeze({ MARK, RECORD_HEADING, FROZEN_READERS_SINCE, FREEZE_AFTER_HOURS, FROZEN_LIMIT, PLAN_IN_SHORT, OWN_FINDING, HELD_REASONS, HELD_PRS_LIMIT, markLine, markOf, thawText, rowsFromTable, rowsFromPage, freezeReasons, heldText, renderFrozen });

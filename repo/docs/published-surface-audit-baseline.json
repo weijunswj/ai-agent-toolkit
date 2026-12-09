@@ -12,7 +12,6 @@
     "skills/managed-app-foundation-review",
     "skills/n8n-environment-setup",
     "skills/n8n-safety-router",
-    "skills/n8n-workflow-transport",
     "skills/release-readiness-audit",
     "skills/repository-agent-rules",
     "skills/secure-ci-cd",
@@ -23,13 +22,13 @@
     "skills/toolkit-setup",
     "skills/windows-local-dev-services"
   ],
-  "skill_count": 21,
+  "skill_count": 20,
   "pack_manifests": [],
   "project_tree_present": false,
   "native_plugins": {
     "codex": {
       "name": "ai-agent-toolkit",
-      "version": "3.268.0",
+      "version": "3.269.1",
       "required_files": [
         {
           "path": ".codex-plugin/plugin.json",
@@ -51,7 +50,7 @@
     },
     "claude": {
       "name": "ai-agent-toolkit",
-      "version": "3.268.0",
+      "version": "3.269.1",
       "required_files": [
         {
           "path": ".claude-plugin/plugin.json",
