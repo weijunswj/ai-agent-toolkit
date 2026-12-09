@@ -40,6 +40,18 @@ function insideRepository(cwd) {
     }
   } catch { return true; }
 }
+// A plain git read (toolkit-plain-git-read.cjs) in one of Codex's shell tools, its command one string,
+// still runs when a check failed to load, so the agent can look at what is wrong; when that reader
+// cannot load either, the hold stays. No working check refuses such a read.
+const PLAIN_READ_TOOLS = new Set(['Bash', 'exec_command', 'shell', 'local_shell']);
+function plainRead(input) {
+  try {
+    const args = input && PLAIN_READ_TOOLS.has(input.tool_name) ? input.tool_input : null;
+    if (!args || typeof args !== 'object') return false;
+    const commands = ['command', 'cmd'].filter(field => args[field] !== undefined && args[field] !== null);
+    return commands.length === 1 && require('./toolkit-plain-git-read.cjs').plainGitRead(args[commands[0]]);
+  } catch { return false; }
+}
 function promptEvent(input) {
   return input?.hook_event_name === 'UserPromptSubmit' || (typeof input?.prompt === 'string' && !input?.tool_name);
 }
@@ -54,7 +66,7 @@ async function decide(input, environment = process.env, { transport } = {}) {
   const shared = { deadline, transport, evidenceResponses: new Map(), scopeProofs: new Map(), host: 'codex' };
   let governanceDenial;
   try { governanceDenial = new (gate().ToolGate)().decide(input || {}); } catch {
-    governanceDenial = insideRepository(input?.cwd) ? { deny: `Toolkit: the governance check failed, so nothing runs in this repository until it works again. ${NEVER_OWNER}` } : null;
+    governanceDenial = insideRepository(input?.cwd) && !plainRead(input) ? { deny: `Toolkit: the governance check failed, so nothing runs in this repository until it works again. ${NEVER_OWNER}` } : null;
   }
   if (governanceDenial) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: governanceDenial.deny } };
   // Merges: the merge hold, a tripwire that waits for the user's own "merge N" (toolkit-merge-hold.cjs), in every folder.
@@ -92,9 +104,19 @@ const CODEX_GATE_NO_HELPERS = 'Toolkit: Codex gate runs start no helpers yet; do
 function mergeDecision(input, options = {}) {
   try { return require('./toolkit-merge-hold.cjs').decide(input || {}, { host: 'codex', ...options }); } catch {
     let mayMerge = true;
-    try { mayMerge = require('./toolkit-merge-hold.cjs').mayMerge(input || {}); } catch { mayMerge = /merge|push/i.test(JSON.stringify(input || {})); }
+    try { mayMerge = require('./toolkit-merge-hold.cjs').mayMerge(input || {}); } catch { mayMerge = mentionsMergeOrPush(input); }
     return mayMerge ? { deny: 'Toolkit: the merge check failed, so this merge or push is refused. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.' } : null;
   }
+}
+
+// The screen when the merge hold cannot load: the call's text names merge or push, as written or
+// without what a shell removes from inside a word (SPELLING_MARKS in toolkit-shell-call.cjs, written
+// out here because that module may be what failed): `git pu"sh"` runs git push.
+const SPELLING_MARKS = /["'`\\$\u2018-\u201e]/g;
+function mentionsMergeOrPush(input) {
+  let text;
+  try { text = JSON.stringify(input || {}); } catch { return true; }
+  return /merge|push/i.test(text) || /merge|push/i.test(text.replace(SPELLING_MARKS, ''));
 }
 
 // The UserPromptSubmit decision: { block: reason } or { context } or {}.
@@ -153,7 +175,9 @@ async function main() {
     if (output.context) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: output.context } }) + '\n');
     return;
   }
-  const output = await decide(input, process.env);
+  let output;
+  // A check that failed while deciding holds the call, except a plain git read.
+  try { output = await decide(input, process.env); } catch { return plainRead(input) ? undefined : deny(HELD); }
   if (output?.hookSpecificOutput?.permissionDecision === 'deny') return deny(output.hookSpecificOutput.permissionDecisionReason);
   // Codex accepts no bare permissionDecision:allow (it records an unsupported-output
   // hook failure and continues). An admitted request is exit 0 with empty output.
