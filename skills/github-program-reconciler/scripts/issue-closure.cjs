@@ -170,6 +170,7 @@ const OWN_TIME = 'Toolkit\'s check ran out of its own time for this call';
 const ownTime = text => Object.assign(new Error(`${OWN_TIME} ${text}.`), { ownTime: true });
 const allowed = extra => ({ status: 'allowed', ...extra });
 const unknown = reason => ({ status: 'unknown', reason });
+
 class IssueClosureGuard {
   // `uatState`, when given, reads a PR body's UAT verdict (NOT_REQUIRED, OWNER_TEST_NEEDED, PASSED or
   // invalid); with it, closing words are also refused for a task that a merged PR still waiting on
@@ -181,9 +182,9 @@ class IssueClosureGuard {
   // `readFloorMs`: the time one GitHub read needs; with less than this left of the deadline no read
   // starts, and the reason says Toolkit ran out of its own time, not GitHub. GitHub's owner and
   // repository names are case-insensitive, so the lower-cased name reads the same repository.
-  constructor({ transport, repository, maxRequests = 500, maxPages = 50, deadlineMs = 30000, deadline, now = () => performance.now(), uatState = null, trainBump = null, readFloorMs = 0 }) {
+  constructor({ transport, repository, maxRequests = 500, maxPages = 50, deadlineMs = 30000, deadline, now = () => performance.now(), uatState = null, trainBump = null, readFloorMs = 0, rows = null }) {
     if (!REPOSITORY.test(repository)) throw new Error('Invalid repository.');
-    Object.assign(this, { transport, repository: repository.toLowerCase(), maxRequests, maxPages, deadlineMs, deadline, now, uatState, trainBump, readFloorMs });
+    Object.assign(this, { transport, repository: repository.toLowerCase(), maxRequests, maxPages, deadlineMs, deadline, now, uatState, trainBump, readFloorMs, rows });
   }
 
   // Merged PRs in the same repository that reference the task and still say UAT: OWNER_TEST_NEEDED.
@@ -431,6 +432,8 @@ class IssueClosureGuard {
           const owed = issue.state === 'open' ? owedUat(issue.body) : null;
           result = owed ? { status: 'refused', reason: `Issue ${target.repository}#${target.number} records UAT ${owed}: the owner's test is still owed. Keep it open and use Refs until the controller records UAT PASSED.` }
             : this.assertClosable(target.number, target.repository, budget, { resolved: issue });
+          // A task that keeps rows this PR does not settle stays open: the PR says Refs (INT-TK421-1673).
+          if (result.status === 'allowed' && issue.state === 'open') result = this.rowsLeft(target, issue, texts) || result;
           // Only a target the native tree allows is checked for merged owner-test PRs, so a proven
           // refusal is never turned into an unknown by a later read.
           if (result.status === 'allowed' && issue.state === 'open') {
@@ -450,6 +453,23 @@ class IssueClosureGuard {
       if (incomplete) return incomplete;
       return allowed({ references });
     } catch { return unknown('PR text could not be inspected. Provide explicit title and body text or files.'); }
+  }
+  // A refusal for a closing word on `target` (issue as read) while its page keeps rows that none of the
+  // PR's `texts` settles whole, an unknown for a page whose rows cannot be read, else null. No GitHub read.
+  // The readers come in as `rows` (programme-rows.cjs closureRows): every caller that runs a closing check
+  // passes them (toolkit-issue-closure.cjs guardFor for the hooks and the CI job, the merge hold), and
+  // requiring them here would close a require loop back through programme-state.cjs. A guard built only
+  // to walk issue trees (programme-state.cjs) needs none.
+  rowsLeft(target, issue, texts) {
+    if (!this.rows) return null;
+    const page = this.rows.open(issue.body);
+    if (page.unreadable) return unknown(`Issue ${target.repository}#${target.number}: ${page.unreadable}, so Toolkit cannot tell whether rows are left. Use Refs, or put the ROWS block back as the sweep draws it.`);
+    if (!page.ids.length) return null;
+    const settled = target.repository === this.repository ? this.rows.settled(texts, this.repository, target.number) : new Set();
+    const left = page.ids.filter(id => !settled.has(id));
+    if (!left.length) return null;
+    const ref = target.repository === this.repository ? `#${target.number}` : `${target.repository}#${target.number}`;
+    return { status: 'refused', reason: `Issue ${target.repository}#${target.number} keeps unticked DONE WHEN row${left.length === 1 ? '' : 's'} ${left.join(', ')} that this PR's Rows line does not settle, so merging it would close the task with work left. Use Refs ${ref} instead of a closing word, or list in a Rows line the rows this PR finishes.` };
   }
   pullRequest(number, budget) {
     if (!Number.isSafeInteger(number) || number < 1) throw new Error('Missing or invalid PR number.');

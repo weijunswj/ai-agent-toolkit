@@ -10,7 +10,7 @@
 //   node repo/scripts/toolkit-controller-settings.cjs show   --here|--file <settings.json> [--json]
 //   node repo/scripts/toolkit-controller-settings.cjs render --here|--file <settings.json> [--json]
 //   node repo/scripts/toolkit-controller-settings.cjs set    --here|--file <settings.json> --owner-said "<the owner's words>"
-//          [--repository <owner/name>] [--live-lanes <1-9>] [--stack-profile <id> [--app <name>]]
+//          [--repository <owner/name>] [--live-lanes <1-9>|uncapped] [--stack-profile <id> [--app <name>]]
 //          [--device <name> | --device none] [--folder <path> | --folder none] [--json]
 //
 // The stack profile follows the app the controller runs in (profileFor): one saved for that app wins,
@@ -50,6 +50,11 @@ const REGISTRY_REL = 'repo/contracts/controller-kernel/stack-registry-v3.json';
 const PLACES = Object.freeze(['remote_control', 'cloud', 'any']);
 const GATES = Object.freeze(['G0', 'G1', 'G2']);
 const MAX_LANES = 9;
+// The one word for no live-lane cap (INT-TK421-1673): the owner wants no lane cap, only builds waiting while
+// more than 8 pull requests are open (landing-route.cjs OPEN_PR_CAP), and a count stopped at MAX_LANES made
+// the lane-hop checks fire above it. Every reader takes it as "no cap", never as a number.
+const UNCAPPED = 'uncapped';
+const lanesValue = value => value === UNCAPPED || (Number.isInteger(value) && value >= 1 && value <= MAX_LANES);
 const MAX_CHANGES = 20;
 const MAX_BYTES = 64 * 1024;
 const KEYS = Object.freeze(['schema', 'repository', 'stack_profiles', 'stack_profile', 'live_lanes', 'placement', 'said', 'changes', 'guidance']);
@@ -159,7 +164,7 @@ function readSettings(bytes, profiles) {
   if (value.stack_profiles !== undefined && (!plainObject(value.stack_profiles) || !Object.keys(value.stack_profiles).length
     || !Object.entries(value.stack_profiles).every(([app, profile]) => APP.test(app) && knownProfile(profile)))) bad('a stack profile the stack registry does not have, or for an app Toolkit cannot name');
   if (value.guidance !== undefined && (typeof value.guidance !== 'string' || !GUIDANCE.test(value.guidance))) bad('unreadable guidance text');
-  if (!Number.isInteger(value.live_lanes) || value.live_lanes < 1 || value.live_lanes > MAX_LANES) bad(`a live lanes count outside 1 to ${MAX_LANES}`);
+  if (!lanesValue(value.live_lanes)) bad(`a live lanes count outside 1 to ${MAX_LANES}, and not ${UNCAPPED}`);
   // Placement holds the device and folder a Remote Control gate opens on; the retired choice (default,
   // gates) still reads from an older file and is never used.
   const placement = value.placement === undefined ? {} : value.placement;
@@ -205,7 +210,8 @@ function stated({ settings = null, app, root } = {}) {
   const profileText = source === 'saved' ? `stack profile ${profile} (saved for ${appLabel(app)})`
     : source === 'app' ? `stack profile ${profile} (from ${appLabel(app)})` : `no stack profile yet for ${appLabel(app)}`;
   // `text` holds the values; `ask` the one step left where this app has no profile, else null.
-  return { live_lanes: lanes, stack_profile: profile, source, text: `${lanes} live lane${lanes === 1 ? '' : 's'} (${lanesFrom}), ${profileText}`, ask: source ? null : askProfile(app) };
+  const lanesText = lanes === UNCAPPED ? 'no live-lane cap' : `${lanes} live lane${lanes === 1 ? '' : 's'}`;
+  return { live_lanes: lanes, stack_profile: profile, source, text: `${lanesText} (${lanesFrom}), ${profileText}`, ask: source ? null : askProfile(app) };
 }
 
 // The lines rendered from the settings: the project instructions' lines and the GATE ROUTE memory line.
@@ -249,7 +255,7 @@ function localFile(repositoryId, registryOptions = {}) {
 // Toolkit's default settings: { live_lanes, guidance }.
 function defaultSettings(root = path.resolve(__dirname, '..', '..')) {
   const value = JSON.parse(fs.readFileSync(path.join(root, DEFAULT_REL), 'utf8'));
-  if (value.schema !== DEFAULT_SCHEMA || !Number.isInteger(value.live_lanes) || value.live_lanes < 1 || value.live_lanes > MAX_LANES || !GUIDANCE.test(String(value.guidance || ''))) {
+  if (value.schema !== DEFAULT_SCHEMA || !lanesValue(value.live_lanes) || !GUIDANCE.test(String(value.guidance || ''))) {
     throw new SettingsError('SETTINGS_INVALID', 'Toolkit\'s default controller settings file is not readable.');
   }
   return { live_lanes: value.live_lanes, guidance: value.guidance };
@@ -291,7 +297,7 @@ function localSettings({ repositoryId, repository, registryOptions = {}, storeTe
 }
 
 // The live lanes this computer's settings give `repository`, for a local check that must never write:
-// the count, or null when there is no readable file yet. Never throws.
+// the count, UNCAPPED for no cap, or null when there is no readable file yet. Never throws.
 function liveLanes({ repositoryId, repository, registryOptions = {} }) {
   try {
     const value = readSettings(fs.readFileSync(localFile(repositoryId, registryOptions)), null);
@@ -418,8 +424,8 @@ function parseArgs(argv) {
       if (!APP.test(text)) throw new SettingsError('SETTINGS_ARGUMENTS', '--app is the app\'s name in lowercase letters, digits and hyphens, such as claude-code or codex.');
       options.changes.app = text;
     } else if (flag === '--live-lanes') {
-      if (!/^[1-9]$/.test(text)) throw new SettingsError('SETTINGS_ARGUMENTS', `--live-lanes is a whole number from 1 to ${MAX_LANES}.`);
-      options.changes.live_lanes = Number(text);
+      if (!/^[1-9]$/.test(text) && text !== UNCAPPED) throw new SettingsError('SETTINGS_ARGUMENTS', `--live-lanes is a whole number from 1 to ${MAX_LANES}, or ${UNCAPPED} for no cap.`);
+      options.changes.live_lanes = text === UNCAPPED ? UNCAPPED : Number(text);
     } else if (flag === '--placement') throw new SettingsError('SETTINGS_ARGUMENTS', '--placement is retired: where gates run is not a setting, they prefer Remote Control, then cloud (the owner\'s rule). --device and --folder still name where a Remote Control gate opens.');
     else if (flag === '--device') options.changes.device = text === 'none' ? null : text;
     else if (flag === '--folder') options.changes.folder = text === 'none' ? null : text;
@@ -441,7 +447,7 @@ function hereUnread(state) {
   if (state.state === 'UNAVAILABLE') return 'Toolkit could not read this repository\'s governance here because GitHub could not be checked: the next controller takeover once it can be checked makes them';
   return 'Toolkit could not read this repository\'s governance here because its programme file on the default branch is not valid: the next controller takeover after it is fixed makes them';
 }
-const USAGE = 'Usage: toolkit-controller-settings.cjs show|render|set --here|--file <settings.json> [set: --owner-said "<words>" and --repository, --live-lanes, --stack-profile [--app], --device or --folder] [--json]';
+const USAGE = 'Usage: toolkit-controller-settings.cjs show|render|set --here|--file <settings.json> [set: --owner-said "<words>" and --repository, --live-lanes <1-9|uncapped>, --stack-profile [--app], --device or --folder] [--json]';
 
 function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = process.stderr, environment = process.env, now, cwd = process.cwd(), registryOptions = {} } = {}) {
   let options;
@@ -487,5 +493,5 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
   }
 }
 
-module.exports = Object.freeze({ APP_PROFILES, ControllerSettings, DEFAULT_REL, defaultSettings, gatePin, liveLanes, localFile, localSettings, profileFor, readSettings, refusedSession, renderLines, replaceFile, stated, storePath, main });
+module.exports = Object.freeze({ APP_PROFILES, UNCAPPED, ControllerSettings, DEFAULT_REL, defaultSettings, gatePin, liveLanes, localFile, localSettings, profileFor, readSettings, refusedSession, renderLines, replaceFile, stated, storePath, main });
 if (require.main === module) process.exitCode = main();

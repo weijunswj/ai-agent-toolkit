@@ -282,6 +282,12 @@ test('show --queue lists the tasks their lanes hold and flags a lane-hop against
   assert.match(next, /^Lane-hop: every lane holds a task \(2 of 2\), so starting #4 now would leave a task with open rows\. Go back to a held task, or record its prerequisite block\.$/m);
   assert.match(show(1), /^Lane-hop: 2 tasks are held for 1 lanes, so a new task started while a lane's task still had open rows\. Finish a held task before starting another\.$/m);
   assert.doesNotMatch(show(3), /Lane-hop/, 'a free lane may start a new task');
+  // INT-TK421-1673: with no lane cap nothing is a lane-hop, and the line says so. Red on cac1ca1: the
+  // settings refused uncapped, so the queue read the old 1-lane file and flagged a hop.
+  assert.deepEqual(show('uncapped', true).lanes, { held: [2, 3], live: 'uncapped', hop: null });
+  const uncapped = show('uncapped');
+  assert.match(uncapped, /^Held by their lanes \(open rows, no prerequisite block\): #2, #3; live lanes: no cap, so nothing is a lane-hop\.$/m);
+  assert.doesNotMatch(uncapped, /Lane-hop/);
   assert.match(show(null), /^Held by their lanes \(open rows, no prerequisite block\): #2, #3; live lanes: unknown on this computer, so lane-hops were not checked\.$/m);
 });
 

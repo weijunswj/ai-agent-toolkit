@@ -591,7 +591,8 @@ function deadlineTransport(state, budgetMs) {
 // allows (the attention cache's `lanes`, programme-state.cjs lanesInUse), the next task in the pick order
 // (freeLanePick; a task whose own pull request is the one waiting, or that the sweep already names to start
 // stacked, is left out) is named to start in a free lane, with the controller's chores as its own to-do. With every lane in use, the sweep's stacked-wait findings read "start it when a lane
-// frees" (`full`). Lanes or settings that cannot be read are a note while it matters, never a guess.
+// frees" (`full`). Lanes or settings that cannot be read are a note while it matters, never a guess. With no
+// lane cap (the settings say `uncapped`, INT-TK421-1673) every lane is free, so the next pick is named.
 function freeLanes({ root, repository, cache, landing, deps }) {
   const out = { items: [], notes: [], full: null };
   const stacked = new Set((cache?.net || []).filter(entry => entry.code === 'MERGE_WAIT_IDLE' && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue));
@@ -599,7 +600,8 @@ function freeLanes({ root, repository, cache, landing, deps }) {
   if (!waits.length && !stacked.size) return out;
   let live = null;
   try { live = (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))(); } catch { live = null; }
-  if (!Number.isInteger(live)) {
+  const uncapped = live === 'uncapped';
+  if (!Number.isInteger(live) && !uncapped) {
     out.notes.push(`this computer has no readable controller settings for ${repository}, so free lanes while a merge waits for the owner were not checked (a controller takeover makes them, moving the evidence store's copy, else from Toolkit's default)`);
     return out;
   }
@@ -607,7 +609,7 @@ function freeLanes({ root, repository, cache, landing, deps }) {
     out.notes.push(`the attention cache for ${repository} does not hold the lanes in use (${cache?.lanes_unknown || 'NOT_RECORDED'}), so free lanes while a merge waits for the owner were not checked`);
     return out;
   }
-  const free = live - cache.lanes.in_use;
+  const free = uncapped ? Infinity : live - cache.lanes.in_use;
   out.full = free <= 0 ? `every lane is in use (${cache.lanes.in_use} of ${live})` : null;
   const pick = cache.lanes.picks.find(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr))?.issue;
   if (free <= 0 || !waits.length || !pick) return out;
@@ -618,7 +620,7 @@ function freeLanes({ root, repository, cache, landing, deps }) {
   const more = chores.count > chores.items.length ? `, and ${chores.count - chores.items.length} more` : '';
   const todo = chores.items.length ? `; the controller's to-do now, never a lane's: ${chores.items.map(entry => `#${entry.issue} ${CONTROLLER_CHORES[entry.kind]}`).join(', ')}${more}` : '';
   out.items.push({ key: `freelane:${pick}:${waits.join(',')}`, section: 'freelane', daily: true,
-    text: `${free} of ${live} lanes free (${cache.lanes.in_use} in use) while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start #${pick}, the next task in the pick order (held, then paused work first, then the queue; a controller chore is never the pick), in a free lane${todo}` });
+    text: `${uncapped ? 'no lane cap' : `${free} of ${live} lanes free`} (${cache.lanes.in_use} in use) while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start #${pick}, the next task in the pick order (held, then paused work first, then the queue; a controller chore is never the pick), in a free lane${todo}` });
   return out;
 }
 
@@ -629,6 +631,7 @@ function freeLanes({ root, repository, cache, landing, deps }) {
 // in a held lane; more held tasks than lanes means a lane already did. The task is read off the brief's
 // Assignment line (`issue #<n>` or `#<n>`, else the number after the gate in an id like `g1-<n>-...`); a
 // launch whose task it cannot read is left out. Unknown live lanes or held tasks are a note, never a guess.
+// With no lane cap (`uncapped`, INT-TK421-1673) nothing is a lane-hop, and nothing is noted.
 function laneHops({ root, repository, cache, transcript, deps }) {
   const out = { items: [], notes: [] };
   const taskOf = assignment => {
@@ -641,6 +644,7 @@ function laneHops({ root, repository, cache, transcript, deps }) {
   if (!launches.length && !held?.length) return out;
   let live = null;
   try { live = (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))(); } catch { live = null; }
+  if (live === 'uncapped') return out;
   if (!Number.isInteger(live) || held === null) {
     if (launches.length) out.notes.push(`${held === null ? `the attention cache for ${repository} does not list the tasks their lanes hold (${cache?.lanes ? 'an older Toolkit wrote it' : cache?.lanes_unknown || 'NOT_RECORDED'})` : `this computer has no readable controller settings for ${repository}`}, so this turn's gate launches were not checked for lane-hops`);
     return out;
@@ -657,7 +661,8 @@ function laneHops({ root, repository, cache, transcript, deps }) {
   return out;
 }
 
-// This computer's live lanes for the repository at `root`, or null with no readable settings file.
+// This computer's live lanes for the repository at `root` ('uncapped' for no cap), or null with no readable
+// settings file.
 function liveLanesHere(root, repository, deps) {
   const registryOptions = deps.home ? { userHome: deps.home, testOnly: true } : {};
   const repositoryId = deps.repositoryId || require('./toolkit-governance-state.cjs').governanceState(root, registryOptions).repository_id;

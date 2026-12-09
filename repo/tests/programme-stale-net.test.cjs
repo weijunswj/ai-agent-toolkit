@@ -26,13 +26,14 @@ const unticked = '## DONE WHEN\n- [ ] the first row\n- [ ] the second row\n';
 
 // A programme with the given tasks under #421. Each task: { issue, title?, body?, state?, createdAt?, doc? }
 // where `doc` changes the task's state document after it is made.
-function fixture(tasks) {
+function fixture(tasks, { minToolkit = null } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   const catalogue = tasks.map((task, i) => ({ issue: task.issue, class: 'COMMITTED', parent: 421, order: i + 1 }));
   const binding = state.validateBinding({
     schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
     store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
+    ...(minToolkit ? { min_toolkit: minToolkit } : {}),
   });
   github.addIssue(421, { body: '## CURRENT\n' });
   for (const task of tasks) github.addIssue(task.issue, { parent: 421, title: task.title, body: task.body || '', state: task.state || 'open', createdAt: task.createdAt || null });
@@ -310,6 +311,123 @@ test('N-13: CLOSED_ROWS_UNTICKED for a task closed as completed with a DONE WHEN
   fx.pass();
   assert.equal(fx.open('CLOSED_ROWS_UNTICKED', 70), null, 'resolved once every row is ticked');
   assert.ok(fx.open('CLOSED_ROWS_UNTICKED', 71), 'the other task stays raised');
+  // A binding below the readers gate (no min_toolkit here) reopens nothing: older copies could not read
+  // the reopen's intent on the parent.
+  assert.equal(fx.github.issues.get(71).state, 'closed', 'below the readers gate the task stays closed');
+});
+
+// INT-TK421-1673: #1585 closed on PR 1915's `Closes` with a DONE WHEN row unticked, and only a finding
+// said so. Once the binding's min_toolkit reaches the readers gate, the sweep reopens a task closed as
+// completed with unticked rows, with one comment naming them (a task with rows set names its rows left);
+// a task closed as not planned, one with every row ticked, and the comment of a reopen already made are
+// left alone; a second close as completed reopens it again with one new comment. At most
+// CHILD_REOPEN_PER_PASS tasks reopen in a pass. Red on cac1ca1: every task stayed closed.
+test('N-14: the sweep reopens a task closed as completed with unticked rows, with one comment naming them', () => {
+  const done = doc => Object.assign(doc, { lifecycle: 'DONE', closed_by_sweep: true });
+  const page = '## DONE WHEN\n- [x] the first row\n- [ ] the second row @someone\n- [ ] the third row\n### ROWS\n- [ ] P1 a polish row\n';
+  const withRows = doc => Object.assign(done(doc), { private: { ...doc.private, rows: { record: '9001', set_at: '2026-12-01T00:00:00.000Z', taken: null,
+    items: [{ id: 1, slice: 'S1', text: 'the first row' }, { id: 2, slice: 'S2', text: 'the second row' }] } } });
+  const fx = fixture([
+    { issue: 80, state: 'closed', body: page, doc: done },
+    { issue: 81, state: 'closed', body: unticked, doc: doc => Object.assign(doc, { lifecycle: 'RETIRED', closed_by_sweep: true }) },
+    { issue: 82, state: 'closed', body: ticked, doc: done },
+    { issue: 83, state: 'closed', body: '', doc: withRows },
+  ], { minToolkit: require('../../skills/github-program-reconciler/scripts/programme-readers.cjs').CHILD_REOPEN_READERS_SINCE });
+  for (const n of [80, 82, 83]) fx.github.issues.get(n).state_reason = 'completed';
+  fx.github.issues.get(81).state_reason = 'not_planned';
+  const closedAt = fx.github.issues.get(80).closed_at;
+  fx.pass();
+  const reopens = n => fx.github.commentsOf(n).filter(comment => comment.body.startsWith('<!-- toolkit-child-reopen:'));
+  assert.equal(fx.github.issues.get(80).state, 'open', 'reopened');
+  assert.equal(fx.github.issues.get(83).state, 'open', 'a task with rows set is reopened too');
+  for (const n of [81, 82]) assert.equal(fx.github.issues.get(n).state, 'closed', `#${n} stays closed`);
+  assert.equal(reopens(80).length, 1);
+  // The polish row under ROWS is not listed: it has no id a Rows line can settle, so it reopens nothing (N-15).
+  assert.equal(reopens(80)[0].body, [`<!-- toolkit-child-reopen:80:${closedAt} -->`,
+    'Reopened by the programme sweep: this task closed as completed with rows still unticked.', '',
+    '- DONE WHEN row 2: the second row (at)someone', '- DONE WHEN row 3: the third row', '',
+    'Tick each row its merged pull requests delivered, or tick a row that moved with where it went (moved to #n); close the task as not planned only if the rest is dropped. Until every row is done, pull requests for it say `Refs #80`, not `Closes`.'].join('\n'));
+  // A task with rows set lists its rows left as the pass works them out from GitHub (none delivered here).
+  assert.match(reopens(83)[0].body, /\n- Row 1 \(S1\): the first row\n- Row 2 \(S2\): the second row\n\nSettle each row with a Rows line/);
+  // The next pass leaves the open task alone: no second comment.
+  fx.pass();
+  assert.equal(reopens(80).length, 1, 'one comment per close');
+  // Closed as completed again with the rows still open: reopened again, with one new comment.
+  Object.assign(fx.github.issues.get(80), { state: 'closed', state_reason: 'completed', closed_at: fx.github.tick() });
+  fx.github.tick();
+  fx.pass();
+  assert.equal(fx.github.issues.get(80).state, 'open');
+  assert.equal(reopens(80).length, 2);
+  // A pass stopped after its notice and before the reopen: the next one reopens with no second notice.
+  const again = fx.github.tick();
+  Object.assign(fx.github.issues.get(80), { state: 'closed', state_reason: 'completed', closed_at: again });
+  fx.github.addComment(80, { body: `<!-- toolkit-child-reopen:80:${again} -->\nReopened by the programme sweep: (notice posted before a stop)` });
+  fx.pass();
+  assert.equal(fx.github.issues.get(80).state, 'open');
+  assert.equal(reopens(80).length, 3, 'the notice already posted for this close is not posted again');
+});
+
+test('N-14b: at most CHILD_REOPEN_PER_PASS tasks reopen in one pass; the rest reopen in the next', () => {
+  const done = doc => Object.assign(doc, { lifecycle: 'DONE', closed_by_sweep: true });
+  const issues = Array.from({ length: state.CHILD_REOPEN_PER_PASS + 1 }, (_, i) => 90 + i);
+  const fx = fixture(issues.map(issue => ({ issue, state: 'closed', body: unticked, doc: done })), { minToolkit: require('../../skills/github-program-reconciler/scripts/programme-readers.cjs').CHILD_REOPEN_READERS_SINCE });
+  for (const n of issues) fx.github.issues.get(n).state_reason = 'completed';
+  fx.pass();
+  assert.equal(issues.filter(n => fx.github.issues.get(n).state === 'open').length, state.CHILD_REOPEN_PER_PASS);
+  fx.pass();
+  assert.equal(issues.filter(n => fx.github.issues.get(n).state === 'open').length, issues.length);
+});
+
+// PR 1935 G2 M1: the closing check and the reopen read the same rows. A task's last slice says `Closes #n`
+// with `Rows: k`; the closing check lets it through, GitHub closes the task on the merge with row k still
+// unticked (rows on a task without rows set are ticked by hand after the merge), and the sweep must not
+// reopen it: a row a merged PR's Rows line settles whole is settled for the reopen too. A row a merged PR
+// settled only `(part)`, or took back `(undo)`, still reopens the task. Checkbox rows under a ROWS heading
+// (polish rows) are outside both: the closing check does not count them and they reopen nothing (the
+// CLOSED_ROWS_UNTICKED finding still names them). Red on dcca663: #84 reopened.
+test('N-15: a task closed by its last-row PR stays closed; the closing check agrees with the reopen', () => {
+  const { IssueClosureGuard } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
+  const { closureRows } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
+  const done = doc => Object.assign(doc, { lifecycle: 'DONE', closed_by_sweep: true });
+  const page = '## WHY\n\nText.\n\n## DONE WHEN\n- [x] the first row\n- [ ] the second row\n';
+  const polish = '## DONE WHEN\n- [x] the first row\n- [x] the second row\n### ROWS\n- [ ] P1 a polish row\n';
+  const fx = fixture([
+    { issue: 84, body: page, doc: done }, { issue: 85, body: page, doc: done }, { issue: 86, body: page, doc: done }, { issue: 87, body: polish, doc: done }, { issue: 88, body: page, doc: done },
+  ], { minToolkit: require('../../skills/github-program-reconciler/scripts/programme-readers.cjs').CHILD_REOPEN_READERS_SINCE });
+  const lastSlice = number => `The last slice.\n\nUAT: NOT_REQUIRED (internal)\n\nBump: patch\n\nRows: 2\n\nCloses #${number}\n`;
+  // The closing check on each PR's own texts, while the task is still open, as the hooks and the CI job run it.
+  const check = (number, body) => new IssueClosureGuard({ repository: 'acme/app', rows: closureRows, transport: fx.github }).checkTexts(['Slice', body], undefined, { sources: ['title', 'body'] });
+  assert.equal(check(84, lastSlice(84)).status, 'allowed', 'the last-row PR passes the closing check');
+  assert.equal(check(85, lastSlice(85).replace('Rows: 2', 'Rows: 2 (part)')).status, 'refused', 'a part of the last row does not');
+  assert.equal(check(87, 'Polish.\n\nRows: none\n\nCloses #87\n').status, 'allowed', 'rows under a ROWS heading are outside the closing check');
+  // Each merges and GitHub closes its task as completed with row 2 (or the polish row) still unticked.
+  fx.github.addPr(500, { head: 'a'.repeat(40), merged: true, state: 'MERGED', body: lastSlice(84) });
+  fx.github.addPr(501, { head: 'b'.repeat(40), merged: true, state: 'MERGED', body: lastSlice(85).replace('Rows: 2', 'Rows: 2 (part)').replace('Closes', 'Refs') });
+  fx.github.addPr(502, { head: 'c'.repeat(40), merged: true, state: 'MERGED', body: lastSlice(86).replace('Closes', 'Refs') });
+  fx.github.addPr(503, { head: 'd'.repeat(40), merged: true, state: 'MERGED', body: `Undo.\n\nRows: 2 (undo)\n\nRefs #86\n` });
+  fx.github.addPr(504, { head: 'e'.repeat(40), merged: true, state: 'MERGED', body: 'Polish.\n\nRows: none\n\nCloses #87\n' });
+  // #88: its PR's body names row 1, the row's place before a row was added above it; a record comment
+  // naming the PR gives its rows as the page numbers them now, and the reopen reads the record.
+  fx.github.addPr(505, { head: 'f'.repeat(40), merged: true, state: 'MERGED', body: lastSlice(88).replace('Rows: 2', 'Rows: 1') });
+  fx.github.addComment(88, { body: 'Task 88 rows\n---\nINT-TK421-9: PR #505 built the row now at 2; a row was added above it.\n\nRows: 2' });
+  for (const [issue, prs] of [[84, [500]], [85, [501]], [86, [502, 503]], [87, [504]], [88, [505]]]) {
+    fx.github.issuePrLinks.set(issue, { timeline: prs });
+    Object.assign(fx.github.issues.get(issue), { state: 'closed', state_reason: 'completed', closed_at: fx.github.tick() });
+  }
+  fx.github.tick();
+  fx.pass();
+  const reopens = n => fx.github.commentsOf(n).filter(comment => comment.body.startsWith('<!-- toolkit-child-reopen:'));
+  assert.equal(fx.github.issues.get(84).state, 'closed', 'the task its last-row PR finished stays closed');
+  assert.equal(reopens(84).length, 0);
+  assert.ok(fx.open('CLOSED_ROWS_UNTICKED', 84), 'the finding still asks for the row to be ticked');
+  assert.equal(fx.github.issues.get(85).state, 'open', 'a row settled only in part reopens the task');
+  assert.match(reopens(85)[0].body, /\n- DONE WHEN row 2: the second row\n/);
+  assert.equal(fx.github.issues.get(86).state, 'open', 'a row a later merged PR took back reopens the task');
+  assert.equal(fx.github.issues.get(87).state, 'closed', 'polish rows under a ROWS heading reopen nothing');
+  assert.equal(reopens(87).length, 0);
+  assert.ok(fx.open('CLOSED_ROWS_UNTICKED', 87), 'the finding still names the polish row');
+  assert.equal(fx.github.issues.get(88).state, 'closed', 'a record naming the PR settles the row its body numbered before the move');
+  assert.equal(reopens(88).length, 0);
 });
 
 test('N-7: BODY_OVER_BUDGET only at 5 per cent over the budget', () => {

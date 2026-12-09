@@ -2197,6 +2197,35 @@ test('O-48c a gate launched for a new task while every lane holds a task is a la
   assert.match(JSON.stringify(older.output), /does not list the tasks their lanes hold \(an older Toolkit wrote it\), so this turn's gate launches were not checked for lane-hops/);
 });
 
+// INT-TK421-1673: there is no lane cap. With the settings saying `uncapped`, any number of held tasks and a
+// launch on a new task are no lane-hop, with no note either; a merge waiting for the owner still names the
+// next pick for a free lane, as every lane is free. Red on cac1ca1: the settings could not say uncapped
+// (the set was refused), so the checks read 9 at most and flagged 12 held tasks.
+test('O-48e with no lane cap the lane-hop and lanes-in-use checks stay quiet, and a merge waiting for the owner still names the next pick', t => {
+  const settings = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-controller-settings.cjs'));
+  const quiet = { write: () => true };
+  const held = [3, 5, 8, 11, 13, 17, 19, 23, 29, 31, 37, 41];
+  const fx = fixture(t).controller();
+  fx.launch(7, { brief: 'Assignment: g1-7-build (issue #7, toolkit-test-fixture/owed)' });
+  fx.writeTranscript().desktop();
+  fx.deps.repositoryId = 'repo-id-owed';
+  const made = settings.localSettings({ repositoryId: 'repo-id-owed', repository: fx.repository, registryOptions: { userHome: fx.home, testOnly: true } });
+  assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', 'uncapped', '--owner-said', 'its supposed to be uncapped'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
+  const lanesCache = () => cache.writeCache(fx.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [], net: [],
+    lanes: { in_use: 12, picks: [{ issue: 6, pr: 60 }, { issue: 9, pr: null }], chores: { items: [], count: 0 }, held } }, { home: fx.home, now: () => iso(NOW) });
+  lanesCache();
+  const quietRun = fx.run();
+  assert.doesNotMatch(JSON.stringify(quietRun.output), /Lane-hops|lane-hop|held for|controller settings/, 'no item and no note');
+  // A ready RISKY pull request waits only for the owner's merge card: a free lane is named.
+  fx.github.mainContexts = GREEN_RUN;
+  fx.github.addPr(60, { head: 'c'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), files: ['repo/scripts/a.cjs'] });
+  fx.github.addComment(60, { body: `Toolkit-G2: PASS ${'c'.repeat(40)} tier=RISKY\n${VERDICT_ROUTE}\nLows: 0\nMediums: 0`, association: 'OWNER' });
+  const free = fx.run();
+  assert.equal(free.outcome, 'BLOCK', JSON.stringify(free));
+  assert.match(free.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- no lane cap \(12 in use\) while PR #60 waits only for the owner's merge card: start #9, the next task in the pick order/);
+  assert.doesNotMatch(free.output.reason, /Lane-hops|every lane is in use/);
+});
+
 // G2 M1 on PR 1823 (round 1): the held list the sweep writes keeps a task whose only blocker is its own PR's
 // review, so a G1 started for a new task while both lanes hold one is still a lane-hop. Red on 2145b07: the
 // own-PR task left the held list and the launch went unflagged.
