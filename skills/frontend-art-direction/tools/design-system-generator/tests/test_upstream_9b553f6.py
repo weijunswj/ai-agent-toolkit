@@ -110,6 +110,48 @@ class Upstream9b553f6Tests(unittest.TestCase):
             "online course on design systems for admin panels", "agency that builds design systems for SaaS dashboards",
         ), internal=False)
 
+    def test_a_first_person_tagline_is_no_request(self):
+        # "I" or "we" with a making verb and plural "design systems" describe a business, not a request
+        # (G2 PR 1919 L3: these lost main's reading and got the app shell).
+        self.assert_reading((
+            "we build design systems for SaaS dashboards", "we create design systems for dashboards",
+            "I build design systems for SaaS dashboards", "I create design systems for analytics dashboards",
+            "we write design systems for dashboards", "we design systems for dashboards",
+        ), internal=False)
+        # A request in the first person, after a comma, or with a bare making verb is still dropped.
+        self.assert_reading((
+            "we need a design system for our analytics dashboard",
+            "we create a design system for our analytics dashboard",
+            "I make a design system for my analytics dashboard",
+            "please, give me a design system for a web map dashboard",
+            "make a design system for an analytics dashboard",
+        ), internal=True)
+
+    def test_a_site_word_before_a_making_noun_is_no_business(self):
+        # A making word names a business only before a plural dashboard or an article; otherwise the words
+        # name what a single dashboard covers (G2 PR 1919 L4: these lost the app shell the dashboard rule gives).
+        self.assert_reading((
+            "school building energy dashboard", "museum building climate dashboard", "brand building dashboard",
+            "community building dashboard", "service offering dashboard", "course creating dashboard",
+        ), internal=True)
+        # A business making one dashboard, named with an article, still keeps its own pattern.
+        self.assert_reading((
+            "agency building a SaaS dashboard", "Etsy shop selling a Notion dashboard",
+        ), internal=False)
+
+    def test_a_business_making_dashboard_templates_keeps_its_own_pattern(self):
+        # The plural is read before trailing design words are dropped, so "dashboard templates" counts as
+        # plural (G2 PR 1930 M1: these got the app shell main did not give them).
+        self.assert_reading((
+            "agency selling dashboard templates", "marketplace selling dashboard templates",
+            "Etsy shop selling Notion dashboard templates", "creator shop selling Notion dashboard designs",
+            "store selling dashboard mockups", "agency building SaaS dashboard templates",
+        ), internal=False)
+        # A shop selling one template is still a shop: selling names the business whatever the number.
+        self.assert_reading(("Etsy shop selling Notion dashboard template",), internal=False)
+        # A single dashboard with a design word after it is still a dashboard for the building.
+        self.assert_reading(("school building energy dashboard UI",), internal=True)
+
     def test_a_business_making_dashboards_keeps_its_own_pattern(self):
         # A business word and a making or selling word before the dashboard name the business (G2 PR 1919 L2);
         # an -ing word that says what the dashboard covers does not.
