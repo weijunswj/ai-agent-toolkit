@@ -49,8 +49,10 @@ test('each block stays inside its own budget', () => {
   // then to 21,900 when the owner added fixing problems upstream, at the shared source, to the root-cause principle,
   // then to 22,014 (owner OK, 23 November, for opening a given link yourself), inside the accuracy principle with no new line,
   // then to 22,200 (owner record INT-TK421-1633, 8 December: one raise of about 250 bytes) for the one
-  // "OOP by default" principle line; the full design policy lives in the OOP design playbook.
-  assert.ok(crlfBytes(GLOBAL) <= 22200, `global block ${crlfBytes(GLOBAL)} bytes`);
+  // "OOP by default" principle line; the full design policy lives in the OOP design playbook,
+  // then to 22,350 (owner record INT-TK421-1684, 9 December) for the one line on running long waits in
+  // the background where the host supports it (INT-TK421-1683).
+  assert.ok(crlfBytes(GLOBAL) <= 22350, `global block ${crlfBytes(GLOBAL)} bytes`);
   // The governed cap rose to 4,850 for the Governance Principles section (owner, 14 November).
   assert.ok(crlfBytes(GOVERNED) <= 4850, `governed rules ${crlfBytes(GOVERNED)} bytes`);
   assert.ok(crlfBytes(ROOT_AGENTS) <= 15000, `root AGENTS.md ${crlfBytes(ROOT_AGENTS)} bytes`);
