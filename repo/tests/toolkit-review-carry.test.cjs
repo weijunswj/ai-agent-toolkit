@@ -194,7 +194,7 @@ test('the sync outputs the carry trusts are exactly the files the two syncs writ
   assert.deepEqual([...carry.OUTPUTS.keys()].sort(), [
     'README.md',
     'skills/n8n-environment-setup/references/n8n-safety-rules.md',
-    'skills/n8n-safety-router/n8n-safety-rules.md', 'skills/n8n-workflow-transport/references/n8n-safety-rules.md',
+    'skills/n8n-safety-router/n8n-safety-rules.md',
   ]);
   assert.deepEqual(carry.OUTPUTS.get('README.md'), ['SOURCE-OF-TRUTH-CONTRACT']);
 });

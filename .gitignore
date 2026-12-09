@@ -15,8 +15,6 @@
 /_agent-toolkit-backups/
 .agent-toolkit-backups/
 /n8n-workflows/
-.to-sanitise/
-.sanitised/
 .n8n-workflow-backups/
 _dist/
 dist/

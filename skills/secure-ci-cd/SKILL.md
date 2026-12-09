@@ -53,13 +53,11 @@ Commits, pushes to a non-default branch and opening or updating its pull request
 - Keep status tracking under `docs/ci-cd/` or another repo-documented docs folder, copy-ready and machine-readable when requested.
 - Treat `.env*`, private keys, deployment tokens, and credential files as denied writes.
 - Observability must stay privacy-safe: daily PASS/WARN/FAIL summaries, event allowlists, AI attempt ledger metadata, failure taxonomy, and output-shape diagnostics are allowed; raw prompts, uploads, model responses, customer content, secrets, auth headers, cookies, private connector data, provider calls, notification tests, production mutations, and auto-remediation require explicit approval or are forbidden as applicable.
-- Keep n8n workflow-file transport routed to `n8n-workflow-transport` instead of duplicating its preparation steps here.
 - Keep [`templates/cicd/secure-cicd-prompt.md`](templates/cicd/secure-cicd-prompt.md) loaded as the full guide; this SKILL.md is only the trigger surface, mandatory router, and high-priority safety summary.
 
 ## Related Routing
 
-- Use `n8n-workflow-transport` for installing, copying, adapting, or validating n8n workflow-file transport helpers.
-- For mixed Secure CI/CD and n8n helper/template requests, keep this skill focused on CI/CD safety and validation, then use the dedicated n8n skill for the n8n-specific procedure.
+- For mixed Secure CI/CD and n8n workflow requests, keep this skill focused on CI/CD safety and validation, then use `n8n-safety-router` for the n8n-specific procedure.
 
 ## Personal-Data Guard
 

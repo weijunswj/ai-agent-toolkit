@@ -34,8 +34,7 @@ const globalPath = 'repo/contracts/agent-rules/global-rules.md';
 const n8nRulesPath = 'repo/contracts/agent-rules/n8n-safety-rules.md';
 const n8nDerivativePaths = Object.freeze([
   'skills/n8n-safety-router/n8n-safety-rules.md',
-  'skills/n8n-environment-setup/references/n8n-safety-rules.md',
-  'skills/n8n-workflow-transport/references/n8n-safety-rules.md'
+  'skills/n8n-environment-setup/references/n8n-safety-rules.md'
 ]);
 // Root files that must stay free of Toolkit copies. Antigravity reads AGENTS.md itself.
 const ROOT_AGENTS = 'AGENTS.md';
