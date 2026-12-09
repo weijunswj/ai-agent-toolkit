@@ -54,8 +54,10 @@ function assertNoEcho(result, ...values) {
   for (const value of values) assert.ok(!out.includes(value), 'the result must not echo the value');
 }
 
-function scratch(name, value) {
+// Each file goes in its own temp folder, removed when the test that made it ends.
+function scratch(t, name, value) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rehearsal-checks-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, name);
   fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
   return file;
@@ -293,14 +295,14 @@ test('map: the shape is closed and fails closed', async (t) => {
   }
 });
 
-test('map: CLI exit codes and no echo of unreadable input', () => {
+test('map: CLI exit codes and no echo of unreadable input', (t) => {
   assert.equal(cli(mapCheckerPath, [mapExamplePath]).status, 0);
   const bad = mapExample();
   bad.cleanup.buckets.push('app-files');
-  const failed = cli(mapCheckerPath, [scratch('map.json', bad)]);
+  const failed = cli(mapCheckerPath, [scratch(t, 'map.json', bad)]);
   assert.equal(failed.status, 2);
   assert.equal(JSON.parse(failed.stdout).verdict, 'FAIL');
-  const broken = cli(mapCheckerPath, [scratch('map.json', `{"secret_source": "${PLAIN_SECRET}"`)]);
+  const broken = cli(mapCheckerPath, [scratch(t, 'map.json', `{"secret_source": "${PLAIN_SECRET}"`)]);
   assert.equal(broken.status, 1);
   assert.ok(!broken.stderr.includes(PLAIN_SECRET) && !broken.stdout.includes(PLAIN_SECRET));
   assert.equal(cli(mapCheckerPath, []).status, 1);
@@ -416,16 +418,16 @@ test('settings: the shapes are closed and fail closed', async (t) => {
   }
 });
 
-test('settings: CLI exit codes', () => {
-  const namesFile = scratch('names.json', exampleNames());
+test('settings: CLI exit codes', (t) => {
+  const namesFile = scratch(t, 'names.json', exampleNames());
   assert.equal(cli(settingsCheckerPath, [settingsExamplePath, '--names', namesFile]).status, 0);
   const extra = exampleNames();
   extra.names.push('DEBUG_MODE');
-  assert.equal(cli(settingsCheckerPath, [settingsExamplePath, '--names', scratch('names.json', extra)]).status, 2);
+  assert.equal(cli(settingsCheckerPath, [settingsExamplePath, '--names', scratch(t, 'names.json', extra)]).status, 2);
   assert.equal(cli(settingsCheckerPath, [settingsExamplePath]).status, 1);
   assert.equal(cli(settingsCheckerPath, ['--names', namesFile]).status, 1);
   assert.equal(cli(settingsCheckerPath, [settingsExamplePath, '--names', namesFile, '--names', namesFile]).status, 1);
-  const broken = cli(settingsCheckerPath, [settingsExamplePath, '--names', scratch('names.json', `["${PLAIN_SECRET}"`)]);
+  const broken = cli(settingsCheckerPath, [settingsExamplePath, '--names', scratch(t, 'names.json', `["${PLAIN_SECRET}"`)]);
   assert.equal(broken.status, 1);
   assert.ok(!broken.stderr.includes(PLAIN_SECRET));
 });
