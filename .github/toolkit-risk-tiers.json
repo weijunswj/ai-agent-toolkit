@@ -53,6 +53,7 @@
     ".github/plain-text-baseline.json",
     "repo/contracts/topology-scope-policy.json",
     "repo/contracts/harness-fence.json",
+    "repo/contracts/census-ratchets.json",
     "repo/contracts/claude-model-ladder.json",
     "repo/contracts/cloud-jobs.json",
     "repo/contracts/skill-product-migration-ledger.json",
