@@ -257,7 +257,7 @@ const MAX_APPROVALS = 100;
 const MAX_PROMPT_CHARS = 8000;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 
-const { STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, shellCommands, shellOf, shellPath, shellReadings, withoutSpellingMarks } = require('./toolkit-shell-call.cjs');
+const { STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, mentions, shellCommands, shellOf, shellPath, shellReadings, withoutSpellingMarks } = require('./toolkit-shell-call.cjs');
 // A connector's merge or auto-merge tool, whatever its server is called (a claude.ai connector's
 // server name is a UUID): the tool name ends in one of these after a _ or -.
 const AUTO_MERGE_NAME = 'enable[_-]?(?:pr[_-]?|pull[_-]?request[_-]?)?auto[_-]?merge';
@@ -2696,11 +2696,13 @@ function mayMerge(input) {
   // A prompt-delivering call that mentions merging is held when the planted-approval check fails.
   if (PROMPT_TOOLS.has(tool)) { try { return /merge/i.test(JSON.stringify(input.tool_input || input.toolInput || {})); } catch { return true; } }
   if (!SHELL_TOOLS.test(tool)) return false;
-  // The whole raw input: this runs when the merge check failed, possibly while reading it.
+  // The whole raw input: this runs when the merge check failed, possibly while reading it. Each word
+  // is also looked for without what a shell removes from inside a word (mentions), so `g"it" push`
+  // and `gh pr me\rge` count as the merge check would read them.
   const args = input.tool_input || input.toolInput || {};
   let text;
   try { text = JSON.stringify(args); } catch { text = String(args); }
-  if (/\bgh\b[\s\S]*\b(?:merge|sync|alias|api)\b/i.test(text) || /\bgit\b[\s\S]*\bpush\b/i.test(text) || stateWords(text) || stateWords(unescaped(text)) || HOOK_FEED.test(text) || /\b(?:claude|codex)\b/i.test(text)) return true;
+  if (mentions(/\bgh\b[\s\S]*\b(?:merge|sync|alias|api)\b/i, text) || mentions(/\bgit\b[\s\S]*\bpush\b/i, text) || stateWords(text) || stateWords(unescaped(text)) || mentions(HOOK_FEED, text) || mentions(/\b(?:claude|codex)\b/i, text)) return true;
   // A command in Toolkit's own folder is guarded too (ToolkitFolders); a folder that cannot be read
   // here is not, as before.
   try { return new ToolkitFolders().holds(ShellCall.from(input).folder); } catch { return false; }
