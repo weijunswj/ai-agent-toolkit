@@ -48,8 +48,10 @@
 //   claim --issue <n> --lane [--takeover]
 //   assign --issue <n> --role G0|G1|G2 --assignment <id> [--supersede --reason <text>] [--for-pr <n>]
 //   reopen --issue <n> --reason <text> [--assignment <new id> [--role G0|G1|G2] [--for-pr <n>]]
-//                                                      a new G1 build waits while a ready PR waits to land or
-//                                                      open task work is at the cap of 8 (landing-route.cjs);
+//                                                      every start needs a free lane under this computer's lane
+//                                                      cap first; a new G1 build then waits while a ready PR
+//                                                      waits to land or open task work is at the cap of 8
+//                                                      (landing-route.cjs);
 //                                                      --for-pr names the open PR a G1 fix round works on
 //   interrupt --issue <n> --reason <text>
 //   update --issue <n> --patch <file>
@@ -567,12 +569,45 @@ function refuseUnstartedAgentUat(context, parentDoc, role) {
   throw new ProgrammeError('AGENT_UAT_UNSTARTED', `${role} not assigned: the agent UAT of ${named} has not started. Controller: start it now in its own lane, in parallel with the gate lane, and record its start (update --issue <n> --patch with private.agent_uat state STARTED, at_head <the full head> and where it runs), then assign again; or dispose --finding ${waiting.map(entry => entry.id).join(' / ')} --reason <why>. A started agent UAT never blocks.`);
 }
 
-// Ready PRs land before new builds, and at the open-PR cap new builds wait (INT-TK421-1643,
-// landing-route.cjs buildRefusal): a new G1 build (assign, or reopening an accepted gate into a G1) is
-// refused while a ready pull request waits to land (LAND_FIRST) or while the open task work is at the cap
-// (OPEN_PR_CAP), naming the count and what to land. Nothing is written, and there is no override. Never
-// held: a G0 or G2, a fix round, main merge or CI fix on the task's open pull request (`--for-pr <n>`,
-// checked live by BuildCapReader fixRoundPr), and a successor that supersedes a G1 still being built
+// The one start check for a gate (INT-TK421-1673: one feature, two layers). Layer 1, the lane cap, holds
+// every start (G0, G1 and G2) and always comes first: the start must not take the lanes in use
+// (programme-state.cjs lanesInUse, which counts a task's builder and reviewer as one lane) past this
+// computer's live lanes (toolkit-controller-settings.cjs liveLanes). A start that adds no lane (a reviewer
+// beside its builder, a successor, a repeated order) passes; so does every start with no lane cap
+// (`uncapped`) or no settings file here, as the turn-end checks treat them. Layer 2, the PR cap, runs only
+// once layer 1 passes and holds G1 builds (refuseNewBuild); its exceptions (fix rounds with --for-pr,
+// successors of a live G1) never get around layer 1, and it never frees or adds a lane. One refusal
+// names the layer that stopped the start. `next` turns the task's document into the one the start would
+// write, so the count is the real one; nothing is written here.
+function refuseStart(context, parentDoc, { issue, role, forPr = null, successor = false, next }, deps) {
+  const lanes = laneCapRefusal(context, parentDoc, { issue, role, next }, deps);
+  if (lanes) throw new ProgrammeError(lanes.code, lanes.message);
+  refuseNewBuild(context, parentDoc, { issue, role, forPr, successor }, deps);
+}
+
+function laneCapRefusal(context, parentDoc, { issue, role, next }, deps) {
+  if (!context.settingsHome) return null;
+  const live = require('../../../repo/scripts/toolkit-controller-settings.cjs').liveLanes({ ...context.settingsHome, repository: context.repository });
+  if (!Number.isSafeInteger(live)) return null;
+  const snapshot = context.store.readSnapshot();
+  const docs = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
+  let after;
+  // A start its own write would refuse is left to that write, which names the real reason.
+  try { after = next(docs.get(issue) || null); } catch (error) { if (error.code) return null; throw error; }
+  if (!after) return null;
+  const count = map => state.lanesInUse(parentDoc, map, new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, map));
+  const before = count(docs);
+  const total = count(new Map(docs).set(issue, after));
+  if (total <= before || total <= live) return null;
+  return { code: 'LANE_CAP', message: `${role} not assigned: the lane cap comes first, and every lane is in use (${before} of ${live}; G0, G1 and G2 sessions count together, a builder and its reviewer on one task as one lane). The open-PR cap never frees a lane, and fix rounds and successors still need one. Finish or close a gate first, or the owner raises the lane cap (toolkit-controller-settings.cjs set --here --live-lanes <n or uncapped>). Nothing was written.` };
+}
+
+// Layer 2 of the start check. Ready PRs land before new builds, and at the open-PR cap new builds wait
+// (INT-TK421-1643, landing-route.cjs buildRefusal): a new G1 build (assign, or reopening an accepted gate
+// into a G1) is refused while a ready pull request waits to land (LAND_FIRST) or while the open task work is
+// at the cap (OPEN_PR_CAP), naming the count and what to land. Nothing is written, and there is no
+// override. Never held by this layer (the lane cap still holds them): a G0 or G2, a fix round, main merge
+// or CI fix on the task's open pull request (`--for-pr <n>`, checked live by BuildCapReader fixRoundPr), and a successor that supersedes a G1 still being built
 // (SUCCESSOR_STATES: ASSIGNED or ACTIVE, a lost builder session) on the same open task, since it replaces a
 // build already counted. A G1 that returned (SUBMITTED) or waits on the owner (WAITING_OWNER) is no build
 // to replace: a new G1 over it is held like any other, or goes as a fix round with --for-pr. A read that
@@ -580,7 +615,7 @@ function refuseUnstartedAgentUat(context, parentDoc, role) {
 const SUCCESSOR_STATES = Object.freeze(['ASSIGNED', 'ACTIVE']);
 function refuseNewBuild(context, parentDoc, { issue, role, forPr = null, successor = false }, deps) {
   if (role !== 'G1') {
-    if (forPr !== null) throw usage(`--for-pr goes with a G1 fix round; a ${role} always starts without it.`);
+    if (forPr !== null) throw usage(`--for-pr goes with a G1 fix round; a ${role} starts without it.`);
     return;
   }
   if (successor && forPr === null) return;
@@ -672,7 +707,7 @@ function queueOf(context, deps = {}) {
   const queue = state.explainQueue(parentDoc, children, facts);
   const held = state.heldTasks(parentDoc, children, facts);
   const live = context.settingsHome ? require('../../../repo/scripts/toolkit-controller-settings.cjs').liveLanes({ ...context.settingsHome, repository: context.repository }) : null;
-  const lanes = { held, live: Number.isSafeInteger(live) ? live : null };
+  const lanes = { held, live: Number.isSafeInteger(live) || live === 'uncapped' ? live : null };
   return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue, lanes: { ...lanes, hop: laneHop(lanes, queue.next) },
     ...(read.unread ? { verdicts_unread: read.unread } : {}) };
 }
@@ -680,9 +715,10 @@ function queueOf(context, deps = {}) {
 // The lane-hop flag (INT-TK421-1603, -1604): a lane stays on its task until every row is done, so a new
 // task starts only while fewer tasks are held than there are live lanes. More held tasks than lanes means
 // a lane already left a task with open rows (`over`); as many means the next pick, if it is not a held
-// task, would (`next`). Null when nothing hops or the live lanes are unknown.
+// task, would (`next`). Null when nothing hops, the live lanes are unknown, or there is no lane cap
+// (`uncapped`, INT-TK421-1673).
 function laneHop({ held, live }, next) {
-  if (live === null) return null;
+  if (live === null || live === 'uncapped') return null;
   if (held.length > live) return { kind: 'over', held: held.length, live };
   if (held.length >= live && next !== null && next !== undefined && !held.includes(next)) return { kind: 'next', held: held.length, live, next };
   return null;
@@ -702,7 +738,7 @@ function formatQueue(result) {
 function laneLines(lanes) {
   if (!lanes) return [];
   const named = lanes.held.length ? lanes.held.map(number => `#${number}`).join(', ') : 'none';
-  const lines = [`Held by their lanes (open rows, no prerequisite block): ${named}; live lanes: ${lanes.live === null ? 'unknown on this computer, so lane-hops were not checked' : lanes.live}.`];
+  const lines = [`Held by their lanes (open rows, no prerequisite block): ${named}; live lanes: ${lanes.live === null ? 'unknown on this computer, so lane-hops were not checked' : lanes.live === 'uncapped' ? 'no cap, so nothing is a lane-hop' : lanes.live}.`];
   if (lanes.hop?.kind === 'over') lines.push(`Lane-hop: ${lanes.hop.held} tasks are held for ${lanes.hop.live} lanes, so a new task started while a lane's task still had open rows. Finish a held task before starting another.`);
   if (lanes.hop?.kind === 'next') lines.push(`Lane-hop: every lane holds a task (${lanes.hop.held} of ${lanes.hop.live}), so starting #${lanes.hop.next} now would leave a task with open rows. Go back to a held task, or record its prerequisite block.`);
   return lines;
@@ -1694,7 +1730,8 @@ const commands = {
     if (current?.gate?.assignment?.id !== args.assignment) {
       refuseUnstartedAgentUat(context, parentDoc, args.role);
       const successor = Boolean(args.supersede) && current?.gate?.role === 'G1' && SUCCESSOR_STATES.includes(current.gate.state) && !state.isFinished(outcome, current);
-      refuseNewBuild(context, parentDoc, { issue: args.issue, role: args.role, forPr: args['for-pr'] ?? null, successor }, deps);
+      refuseStart(context, parentDoc, { issue: args.issue, role: args.role, forPr: args['for-pr'] ?? null, successor,
+        next: doc => state.assignGate(doc || state.newChild({ repository: context.repository, outcome }), { assignment: args.assignment, role: args.role, supersede: Boolean(args.supersede), reason: args.reason || null, now: nowText(deps) }) }, deps);
     }
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
@@ -1719,7 +1756,8 @@ const commands = {
     const gate = context.store.read('child', args.issue).doc?.gate;
     if (gate?.state === 'RETIRED') {
       refuseUnstartedAgentUat(context, parentDoc, args.role || gate.role);
-      refuseNewBuild(context, parentDoc, { issue: args.issue, role: args.role || gate.role, forPr: args['for-pr'] ?? null }, deps);
+      refuseStart(context, parentDoc, { issue: args.issue, role: args.role || gate.role, forPr: args['for-pr'] ?? null,
+        next: doc => doc && state.reopenGate(doc, { reason: args.reason, assignment: args.assignment || null, role: args.role || null, now: nowText(deps) }) }, deps);
     }
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];

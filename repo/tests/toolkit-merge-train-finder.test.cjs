@@ -112,6 +112,24 @@ test('find writes the manifest of ready pull requests, oldest first, that build 
   assert.deepEqual(train.checkManifest(manifest).members.length, 2, 'build accepts it');
 });
 
+// PR 1935 G2 M2: find copies a member's Rows lines, one `Rows #<task>:` line for each task it links, so
+// the train body carries them (a bare `Rows:` line takes the one task the member links).
+test('find copies each member\'s Rows lines for the tasks it links, which build takes as they are', t => {
+  const f = fixture(t);
+  const body = (rows, links) => `Change.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\n${rows}\n\n${links}`;
+  const live = facts(f, [
+    ready(4, { pull: { body: body('Rows: 2, 3 (part)', 'Closes #40') } }),
+    ready(5, { pull: { body: body('Rows #41: none\nRows #42: 1', 'Refs #41\nRefs #42') } }),
+    ready(6, { pull: { body: body('Rows: 1', 'Closes #43\n\nThis also fixes #99 in passing.') } }),
+  ]);
+  const { result, out } = find(f, live);
+  assert.equal(result.written, true, JSON.stringify(result));
+  const manifest = JSON.parse(fs.readFileSync(out, 'utf8'));
+  assert.deepEqual(manifest.members.map(member => [member.pr, member.rows]), [[4, ['Rows #40: 2, 3 (part)']], [5, ['Rows #41: none', 'Rows #42: 1']], [6, undefined]],
+    'a bare Rows line beside a second named task claims nothing, as the closing check reads it');
+  assert.equal(train.checkManifest(manifest).members.length, 3, 'build accepts it');
+});
+
 // Trains 1775 and 1765 (4 Dec 2026) wrote "Agent UAT: PASSED" for #1767 and #1748, whose own bodies (the
 // fixture, read from GitHub) have no Agent UAT line. find boards an owner-test pull request only with its
 // own visible `Agent UAT: PASSED (<evidence>)` line, read as the pull request body check reads it, and
