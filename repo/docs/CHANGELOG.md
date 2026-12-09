@@ -1,5 +1,32 @@
 # Toolkit Changelog
 
+## 3.274.0
+
+### Changed
+
+- **The design skill writes DESIGN.md for a new app:** when material design work builds or redesigns an app with no `DESIGN.md` or `design.md`, `frontend-art-direction` makes its discovery pass, asks the user once for a brand voice, design or site to follow, then writes `DESIGN.md` from the sources found, that reference and the generator's picks, and reports it with a `DESIGN.md: written (<sources>)` line. It never overwrites or rewrites an existing one, and keeps shipped code tokens as they are. This replaces the old offer that waited for the user's yes.
+
+### Fixed
+
+- **Design-system generator taglines:** "we build design systems for SaaS dashboards" and similar `I` or `we` taglines are no longer read as a request for a design system, so they keep their own pattern; "we create a design system for our analytics dashboard" is still a request.
+- **Design-system generator compound nouns:** a site word before `building`, `offering` or `creating` used as a noun ("school building energy dashboard", "service offering dashboard") no longer reads as a business making dashboards, so it gets the app layout; a business is read only with a plural dashboard (also "dashboard templates"), the word `selling`, or an article ("agency building a SaaS dashboard", "agency selling dashboard templates").
+
+## 3.273.0
+
+### Added
+
+- **Rehearse before redeploy:** `external-operation-preflight` has a new page, `references/rehearsal.md`, for a rehearsal app built each release from a names-only resource map. It covers the release steps, the schema-only database branch and its migration ledger trap, a kept rehearsal bucket on live's provider with a bucket-scoped token, the four check profiles (seed, verify, reopen, live-readonly) with metadata-only results, and what the owner's standing OK may cover.
+- **Rehearsal map checker:** `scripts/rehearsal-map-check.cjs` fails a map with a value in a secret field, a resource with no delete step, a rehearsal name equal to a live name, an app env name nothing in the map supplies, or cleanup naming a bucket that is not a rehearsal bucket. Names must be bare (no address, path, prefixed id or trailing mark), so one resource never passes as two names. On PASS it prints the map hash and what the standing OK covers.
+- **Settings names checker:** `scripts/settings-names-check.cjs` compares an app's env key names with the release settings file by name only; missing or extra names fail. A number under a secret-shaped name counts as a secret. Neither checker reads a value from the app or prints one, and a name is printed only when it is upper-case snake case.
+- **OOP by default principle:** the global Development Principles carry one new line: stateful or effectful code lives in owner objects behind interfaces, with dependencies passed in, and plug-ins (hosts, stores, transports) are adapters, never branches in shared code. It points to the OOP design playbook, which holds the full policy.
+
+### Changed
+
+- **Before-the-action read-backs run first:** the skill's step 6 and the release UAT step 8 now run every `before the action:` read-back before the change and stop if one fails, then do the other read-backs after it.
+- **Design policy has one home:** the gate rules' design policy is now a pointer to the OOP design playbook that keeps the review duty (check the actual state and effect owners and their dependency contracts, not class counts). The playbook says both rules point to it.
+- **Harness fence move limit stated plainly:** the fence sees only the moves git pairs as a rename, so a copy (the original kept or trimmed), a merge into an existing file, or a move with about half the file rewritten or added is not seen as a move. The fence header, the playbook and this note say so. A file that held harness code at the base and is deleted now gets a note asking the reviewer to check where its code went; a copy whose original stays gets none.
+- **Harness fence move advice:** a move into a skipped or unread path fails while the file held harness code at the base, even when the same change takes that code out. The error and the closing line now say to take the harness code out in an earlier change, then move the file.
+
 ## 3.272.0
 
 ### Added

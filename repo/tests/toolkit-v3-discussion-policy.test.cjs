@@ -199,13 +199,21 @@ test('the contract keeps the three-role workflow current and leaves dated histor
 // No chat rotates because it compacted (owner, 8 Dec 2026): not gate chats, controllers, non-gate workers
 // or the Projects scheduled home threads. Milestone, age and run-out-of-context rebuilds stay.
 const REPO = path.join(__dirname, '..', '..');
-// "fresh chats" and "new sessions" count as well as the singular. "Restart" counts only with the chat it
-// restarts: "a resume after a restart and a compaction keep the session id" is not a rotation.
-const ROTATE = /\brotat|\brenew|\brebuild|RESET DUE|\bsuccessor|\b(?:fresh|new) (?:thread|chat|session|conversation)s?\b|new home|\bhand(?:s|ed|ing)? (?:it )?(?:off|over)\b|\brestart(?:s|ed|ing)? (?:the |a |its |this |that )?(?:chat|thread|session|conversation|controller|worker)s?\b/i;
+// "fresh chats" and "new sessions" count as well as the singular. "Restart" counts only as a verb with the
+// chat it restarts, as its object ("restart the chat") or its subject ("a controller restarts"): the noun
+// ("a session restart keeps ...") and "it restarts" (a bridge, a host) are not rotations.
+const ROTATE = /\brotat|\brenew|\brebuild|RESET DUE|\bsuccessor|\b(?:fresh|new) (?:thread|chat|session|conversation)s?\b|new home|\bhand(?:s|ed|ing)? (?:it )?(?:off|over)\b|\brestart(?:s|ed|ing)? (?:the |a |its |this |that )?(?:chat|thread|session|conversation|controller|worker)s?\b|\b(?:chat|thread|session|conversation|controller|worker)s? restart(?:s|ed)\b|\b(?:chat|thread|session|conversation|controller|worker)s restart\b/i;
 // Bare "compact" stays out: "compact JSON" beside "a new chat" is not a compaction. The verb counts after
 // a subject or modal word ("before it would compact"), and so do a nearly full window and its wordings.
-const COMPACTED = /\bcompact(?:ed|ion|s|ing)\b|\b(?:to|would|will|may|might|can|could|must|should|it|they|chats?|threads?|sessions?|host|context) compact\b|\bauto-?compact|\bcompress(?:ed|es|ion)\b|\bsummari[sz](?:ed|es)\b|\d+\s?(?:%|percent) of the (?:context )?window|context use|\b(?:nearly|almost|close to|mostly) full\b/i;
+// "Out of context" stays out: a home thread that ran out of context is rebuilt as failure recovery.
+const COMPACTED = /\bcompact(?:ed|ion|s|ing)\b|\b(?:to|would|will|may|might|can|could|must|should|it|they|chats?|threads?|sessions?|host|context) compact\b|\bauto-?compact|\bcompress(?:ed|es|ion)\b|\bsummari[sz](?:ed|es)\b|\d+\s?(?:%|percent) (?:of the (?:context )?window|full\b)|context use|\b(?:nearly|almost|close to|mostly) full\b|\blow on context\b|\bcontext (?:is |gets |runs |running |ran |was )?low\b|\b(?:nears?|nearing|approach(?:es|ing)?|hits?|reach(?:es)?) (?:the |its )?context limit\b/i;
 const ALLOWED = [/A Toolkit release or compaction never rotates a chat\./, /A compaction alone never rotates a thread: it carries on with its summary\./];
+// A sentence that points back at the compaction named just before it ("The second one rotates it.").
+// "The next one" stays out: the cost-control rule hands off to "the next one" thread after a milestone.
+// "Then" and its kin count only as the sentence's first words: "approve in a fresh chat then" is not one.
+// A sentence that names its own trigger ("Then, at a milestone, it hands off") points back at nothing.
+const BACK_REFERENCE = /\bthe (?:second|third|fourth|later|following) (?:one|time)\b|^\W*(?:then|after that|after it|when it does|once it does|if it does|when that happens|at that point)\b/i;
+const OWN_TRIGGER = /\b(?:milestones?|merges?|releases?|review rounds?|day old|out of context|resum(?:e|es|ed|ing))\b/i;
 // A list item, heading, table row, quote or code fence starts a new unit; any other non-blank line
 // continues the unit above it, so a rule wrapped over two lines is read whole.
 const UNIT_START = /^\s*(?:[-*+]\s|\d+[.)]\s|#|\||>|```)/;
@@ -224,7 +232,8 @@ const walkFiles = (rel, ends, files, skip = () => false) => {
 // Rules and contracts are read a whole unit at a time. Other docs are read a sentence at a time: their long
 // paragraphs mix topics ("session marks still rotate on resume" beside "clear and compaction keep the run").
 // The changelog is left out: it records what changed, the rotations this guard removed included. Text a
-// hook or script prints is read a line at a time.
+// hook or script prints is read a statement at a time. Text built at run time (from variables or files
+// the guard does not read) stays out of reach of a word check.
 function ruleFiles() {
   const files = ['AGENTS.md', 'repo/CONTROLLER.md', 'repo/docs/TOOLKIT-DELIVERY.md', 'repo/docs/HOST-CONTRACT.md'];
   for (const root of ['skills', 'repo/contracts', 'repo/controller', 'repo/docs/agent-playbooks']) walkFiles(root, ['.md'], files, child => child === 'repo/contracts/third-party');
@@ -232,9 +241,12 @@ function ruleFiles() {
 }
 function docFiles() {
   const rules = new Set(ruleFiles());
-  return walkFiles('repo/docs', ['.md'], ['README.md'], child => child === 'repo/docs/CHANGELOG.md' || child === 'repo/docs/changelog.d').filter(file => !rules.has(file));
+  return walkFiles('repo/docs', ['.md'], ['README.md', 'repo/ARCHITECTURE.md'], child => child === 'repo/docs/CHANGELOG.md' || child === 'repo/docs/changelog.d').filter(file => !rules.has(file));
 }
-const codeFiles = () => ['repo/scripts', 'skills'].flatMap(root => walkFiles(root, ['.cjs', '.js', '.mjs', '.ps1', '.sh'], []));
+// Scripts, and the JSON and YAML a host or script reads (a Codex agent prompt in skills/*/agents/openai.yaml,
+// contract data), a statement at a time.
+const CODE_ENDS = ['.cjs', '.js', '.mjs', '.ps1', '.sh', '.py', '.cmd', '.json', '.yaml', '.yml'];
+const codeFiles = () => ['repo/scripts', 'skills', 'repo/contracts'].flatMap(root => walkFiles(root, CODE_ENDS, [], child => child === 'repo/contracts/third-party'));
 const scanned = { rules: ruleFiles(), docs: docFiles(), code: codeFiles() };
 
 function units(text) {
@@ -246,18 +258,84 @@ function units(text) {
   });
   return found.filter(Boolean);
 }
+// Script text is read a line at a time, and also joined where a message spans lines: in JavaScript, the
+// string and template parts of one expression ('Start a new chat ' + 'after this compaction.', an array of
+// message parts, a template over several lines), found by acorn's tokenizer so regular expressions,
+// comments and code never join; elsewhere, a shell, Python, PowerShell or cmd line continuation, a leading
+// +, or a run of lines that are each one whole string literal. Each joined unit is at most three adjacent
+// parts (a template counts a part per line), so a long array of file names never becomes one unit.
+const acorn = require('acorn');
+const JOINS_STRINGS = new Set(['+/-', ',', '[', ']', '(', ')', '`']);
+const JOINED_PARTS = 3;
+// Chains of string parts that belong to one expression: [{ line, text }, ...] with two or more parts.
+function stringChains(text, file) {
+  const chains = [];
+  let chain = [];
+  let depth = 0;
+  const flush = () => { if (chain.length > 1) chains.push(chain); chain = []; };
+  const tokens = acorn.tokenizer(text, { ecmaVersion: 'latest', sourceType: file.endsWith('.mjs') ? 'module' : 'script', allowHashBang: true, allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true, locations: true });
+  for (const token of tokens) {
+    const label = token.type.label;
+    if (label === 'string' || label === 'template' || label === 'invalidTemplate') {
+      String(token.value ?? '').split('\n').forEach((part, index) => chain.push({ line: token.loc.start.line + index, text: part }));
+    } else if (label === '${') depth += 1;
+    else if (depth > 0) { if (label === '{') depth += 1; else if (label === '}') depth -= 1; }
+    else if (!(JOINS_STRINGS.has(label) && (label !== '+/-' || token.value === '+'))) flush();
+  }
+  flush();
+  return chains;
+}
+const STRING_LINE = /^(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")\s*[,+]?$/;
+function continuedChains(lines, file) {
+  const continuation = file.endsWith('.ps1') ? /[+`]$/ : file.endsWith('.cmd') ? /[+^]$/ : /[+\\]$/;
+  const chains = [];
+  lines.forEach((line, index) => {
+    const previous = index > 0 ? lines[index - 1].trim() : '';
+    const last = chains[chains.length - 1];
+    if (!(index > 0 && (continuation.test(previous) || /^\s*\+/.test(line) || (STRING_LINE.test(previous) && STRING_LINE.test(line.trim()))))) return;
+    if (last && last[last.length - 1].line === index) last.push({ line: index + 1, text: line.trim() });
+    else chains.push([{ line: index, text: previous }, { line: index + 1, text: line.trim() }]);
+  });
+  return chains;
+}
+// Each line, and each window of up to three adjacent parts of a chain.
+function statements(text, file) {
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const single = lines.map((line, index) => ({ line: index + 1, end: index + 1, text: line }));
+  const chains = /\.[cm]?js$/.test(file) ? stringChains(text, file) : continuedChains(lines, file);
+  const joined = [];
+  for (const chain of chains) {
+    const size = Math.min(JOINED_PARTS, chain.length);
+    for (let first = 0; first + size <= chain.length; first += 1) {
+      const parts = chain.slice(first, first + size);
+      joined.push({ line: parts[0].line, end: parts[parts.length - 1].line, text: parts.map(part => part.text).join(' ').replace(/\s+/g, ' ') });
+    }
+  }
+  return { single, joined };
+}
+// A window spans a few lines; one that spans more means the reader joined code or comments.
+const JOINED_LINES_LIMIT = 12;
 const rotates = text => {
   if (!ROTATE.test(text) || !COMPACTED.test(text)) return false;
   return !ALLOWED.some(allowed => allowed.test(text)) || COMPACTED.test(ALLOWED.reduce((rest, allowed) => rest.replace(allowed, ''), text));
 };
+// A rotation in the sentence after a compaction, pointing back at it, an allowed sentence included.
+const rotatesAfter = text => text.split(SENTENCE_END).some((sentence, index, all) => index > 0 && COMPACTED.test(all[index - 1]) && ROTATE.test(sentence) && BACK_REFERENCE.test(sentence) && !OWN_TRIGGER.test(sentence));
+const flags = unit => rotates(unit.text) || rotatesAfter(unit.text);
 
 // The guard over every scanned file, or over `only` (the files a mutation row edits).
 function compactionRotations(read, only = null) {
   const found = [];
   const pick = files => (only ? files.filter(file => only.includes(file)) : files);
-  for (const file of pick(scanned.rules)) for (const unit of units(read(file))) if (rotates(unit.text)) found.push(`${file}:${unit.line}`);
-  for (const file of pick(scanned.docs)) for (const unit of units(read(file))) if (unit.text.split(SENTENCE_END).some(rotates)) found.push(`${file}:${unit.line}`);
-  for (const file of pick(scanned.code)) read(file).replace(/\r\n/g, '\n').split('\n').forEach((line, index) => { if (rotates(line)) found.push(`${file}:${index + 1}`); });
+  for (const file of pick(scanned.rules)) for (const unit of units(read(file))) if (flags(unit)) found.push(`${file}:${unit.line}`);
+  for (const file of pick(scanned.docs)) for (const unit of units(read(file))) if (unit.text.split(SENTENCE_END).some(rotates) || rotatesAfter(unit.text)) found.push(`${file}:${unit.line}`);
+  for (const file of pick(scanned.code)) {
+    const { single, joined } = statements(read(file), file);
+    // One finding per place: a window is skipped where a flagged line or an earlier flagged window lies.
+    const hit = single.filter(flags).map(unit => ({ line: unit.line, end: unit.line }));
+    for (const run of joined) if (!hit.some(other => other.line <= run.end && run.line <= other.end) && flags(run)) hit.push(run);
+    hit.forEach(unit => found.push(`${file}:${unit.line}`));
+  }
   return found;
 }
 
@@ -318,7 +396,26 @@ test('the compaction-rotation guard catches each trigger coming back', () => {
     ['skills/agent-cost-control/SKILL.md', '- Rotate a long-lived worker\n  after its second compaction.'],
     ['repo/docs/TOOLKIT-LOCAL-BRIDGE.md', 'Clear keeps the run. Rotate a worker once its context was compacted.'],
     ['README.md', '- A controller renews its chat at its second compaction.'],
-    ['repo/scripts/toolkit-keep-this.cjs', "console.log('Start a new chat after this compaction.');"]
+    ['repo/scripts/toolkit-keep-this.cjs', "console.log('Start a new chat after this compaction.');"],
+    // Restart as the subject's verb, other full-window wordings, a back-reference after a compaction.
+    ['repo/CONTROLLER.md', '- A controller restarts after its second compaction.'],
+    ['skills/agent-cost-control/SKILL.md', '- When the context window is 90% full, rotate the worker.'],
+    ['skills/agent-cost-control/SKILL.md', '- Rotate a worker that runs low on context.'],
+    ['skills/agent-cost-control/SKILL.md', '- Rotate a worker as it nears the context limit.'],
+    ['skills/agent-cost-control/SKILL.md', '- A compaction alone never rotates a thread: it carries on with its summary. The second one rotates it.'],
+    ['repo/docs/TOOLKIT-LOCAL-BRIDGE.md', 'A worker may compact once. Then it hands off to a new thread.'],
+    // Strings split over source lines, and files outside the Markdown and script set.
+    ['repo/scripts/toolkit-keep-this.cjs', "console.log('Start a new chat ' +\n  'after this compaction.');"],
+    ['repo/scripts/toolkit-keep-this.cjs', "const lines = [\n  'Start a new chat',\n  'after this compaction.'\n].join(' ');"],
+    ['repo/scripts/toolkit-keep-this.cjs', 'const note = `Start a new chat\n  after this compaction.`;'],
+    ['repo/scripts/toolkit-codex-session-start.ps1', "Write-Output ('Start a new chat ' + `\n  'after this compaction.')"],
+    ['skills/agent-cost-control/agents/openai.yaml', '  default_prompt: "Rotate the thread after its second compaction."'],
+    ['repo/contracts/hooks/hook-scope.json', '  "why_note": "Start a new chat after a compaction."'],
+    ['skills/frontend-art-direction/tools/design-system-generator/scripts/core.py', "print('Start a new chat after this compaction.')"],
+    ['skills/n8n-environment-setup/templates/.n8n-local/_n8n-local.cmd', 'echo Start a new chat after this compaction.'],
+    ['repo/ARCHITECTURE.md', 'A controller renews its chat at its second compaction.'],
+    // "windows" as well as "window".
+    ['skills/agent-cost-control/SKILL.md', '- Rotate workers past about 40% of the context windows they use.']
   ]) {
     const found = compactionRotations(name => name === file ? `${readRule(name)}\n${line}\n` : readRule(name), [file]);
     assert.equal(found.length, 1, `caught: ${line}`);
@@ -330,7 +427,30 @@ test('the compaction-rotation guard catches each trigger coming back', () => {
     ['repo/CONTROLLER.md', '- After a compaction, re-read the handover file before acting.'],
     ['repo/CONTROLLER.md', '- A resume after a restart and a compaction keep the session id.'],
     ['repo/docs/TOOLKIT-LOCAL-BRIDGE.md', 'Starting or resuming a session rotates its mark. Clear and compaction keep the run.'],
-    ['repo/scripts/toolkit-keep-this.cjs', "const note = 'Compact JSON keeps the new chat list short.';"]]) {
+    ['repo/scripts/toolkit-keep-this.cjs', "const note = 'Compact JSON keeps the new chat list short.';"],
+    // A home thread that ran out of context is rebuilt (failure recovery); a hand-off to "the next one"
+    // after a milestone; a restart that keeps its chat; separate statements stay separate.
+    ['repo/contracts/claude-projects/web-controller-projects/reference/periodic-runs.md', '- A home thread that ran out of context is rebuilt this turn.'],
+    ['skills/agent-cost-control/SKILL.md', '- A compaction alone never rotates a thread: it carries on with its summary. At a milestone the next one starts a fresh thread.'],
+    ['repo/CONTROLLER.md', '- After a restart, the chat keeps its compaction summary.'],
+    ['repo/scripts/toolkit-keep-this.cjs', "const a = 'Start a new chat';\nconst b = 'after this compaction';"],
+    // A backtick in a regular expression opens no template, so code and comments after it stay apart;
+    // JSON fields on their own lines stay apart.
+    ['repo/scripts/toolkit-keep-this.cjs', "const fence = /`{3}/;\n// Rebuild the allow list from the config on every run.\nconst limit = 1;\n// Claude Code may compact the transcript later; the owed list is read from disk, not from it."],
+    ['repo/contracts/hooks/hook-scope.json', '  "mark_note": "Starting or resuming a session rotates its mark.",\n  "clear_note": "Clear and compaction keep the run."'],
+    // "Restart" as a noun or of something other than the chat; a lead-in sentence with its own trigger.
+    ['repo/CONTROLLER.md', '- A session restart keeps the compaction summary.'],
+    ['repo/CONTROLLER.md', '- A resume after a session restart and a compaction keep the session id.'],
+    ['repo/docs/TOOLKIT-LOCAL-BRIDGE.md', 'If the bridge fails, it restarts and the chat keeps its compaction summary.'],
+    ['repo/docs/TOOLKIT-LOCAL-BRIDGE.md', 'Clear and compaction keep the run. Each time a session resumes, its mark rotates.'],
+    ['skills/agent-cost-control/SKILL.md', '- A compaction alone never rotates a thread: it carries on with its summary. Then, at a milestone, it hands off to a new thread.']]) {
     assert.deepEqual(compactionRotations(name => name === file ? `${readRule(name)}\n${line}\n` : readRule(name), [file]), [], line);
   }
+});
+
+// A joined run is one message: a run that grows past a few lines means the reader joined code or comments.
+test('the compaction-rotation guard joins only short runs of script text', () => {
+  const long = [];
+  for (const file of scanned.code) for (const run of statements(readRule(file), file).joined) if (run.end - run.line + 1 > JOINED_LINES_LIMIT) long.push(`${file}:${run.line}-${run.end}`);
+  assert.deepEqual(long, []);
 });

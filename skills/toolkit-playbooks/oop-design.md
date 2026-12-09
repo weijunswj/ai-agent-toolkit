@@ -1,6 +1,6 @@
 # OOP Design
 
-Use this playbook when writing or changing code in any repository, and when planning, validating or reviewing a code change. It holds the full design policy.
+Use this playbook when writing or changing code in any repository, and when planning, validating or reviewing a code change. It holds the full design policy. The global rules' OOP principle and the gate rules' design policy point here.
 
 ## Why
 
@@ -37,7 +37,8 @@ OOP by default.
 In Toolkit, a CI check (`repo/scripts/check-harness-fence.cjs`, with its list in `repo/contracts/harness-fence.json`) keeps harness code out of generic files.
 
 - **What fails:** a generic file that names a harness in code: in a name, string, template or regular expression, or on a code line of a PowerShell, shell or Python script. The output names the file, line and term. Comments and model ids do not count; a line inside a multi-line string (a here-string, heredoc or triple-quoted string) is text, so a `#` there is not a comment.
-- **Moves:** a generic file that held harness code at the base fails when it moves to a test, third-party or other skipped path, or to a file the check does not read. Moved to an adapter path, it passes with a note, and the reviewer checks it holds only that harness's code.
+- **Moves:** a generic file that held harness code at the base fails when it moves to a test, third-party or other skipped path, or to a file the check does not read. Moved to an adapter path, it passes with a note, and the reviewer checks it holds only that harness's code. To move such a file into a skipped path, take its harness code out in an earlier change; the move fails in the same change.
+- **What moves it cannot see:** it sees only the moves git pairs as a rename. A copy (the original kept or trimmed), a merge into an existing file, or a move with about half the file rewritten or added is not seen as a move. A deleted file that held harness code gets a note, and the reviewer checks where its code went; a copy whose original stays gets none.
 - **What is not generic:** a harness's adapter (a file whose path names that harness, or a hook entry the hook scope file lists under one harness only), tests and third-party code.
 - **The fix:** move the code into that harness's adapter, behind the host interface; when no adapter exists yet, add one.
 - **The allowlist:** files that held harness code when the fence landed, each with its exact count, its reason and the issue that clears it. A count only goes down: when a change moves harness code out, it lowers the count to the number the check gives, and removes the entry at zero. A split or rename moves an allowance with `from`, never grows it.

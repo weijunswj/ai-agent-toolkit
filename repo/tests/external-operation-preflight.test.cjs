@@ -1943,3 +1943,18 @@ test('transport attempts: the skill links the report and its reference names eve
     assert.ok(reference.includes('`' + code + '`'), 'operation-report.md should explain ' + code);
   }
 });
+
+test('read-back order: the steps run every before-the-action read-back before acting, and stop if one fails', () => {
+  const step = (text, lead) => text.split('\n').find((line) => line.startsWith(lead)) || '';
+  const skill = fs.readFileSync(path.join(skillRoot, 'SKILL.md'), 'utf8');
+  const change = step(skill, '6. ');
+  const before = change.indexOf('`before the action:`');
+  assert.ok(before >= 0, 'SKILL.md step 6 should name the before-the-action read-backs');
+  assert.ok(before < change.indexOf('**After it,**'), 'SKILL.md step 6 should run them before the change');
+  assert.match(change, /stop if one fails/, 'SKILL.md step 6 should stop on a failed before read-back');
+  const release = fs.readFileSync(path.join(skillRoot, 'references', 'release-uat.md'), 'utf8');
+  const live = step(release, '8. ');
+  const first = live.indexOf('`before the action:`');
+  assert.ok(first >= 0 && first < live.indexOf('Then go live'), 'release-uat.md step 8 should run them before going live');
+  assert.match(live, /stop if one fails/, 'release-uat.md step 8 should stop on a failed before read-back');
+});

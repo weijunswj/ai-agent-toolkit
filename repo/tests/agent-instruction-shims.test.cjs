@@ -196,6 +196,7 @@ test('global rules hold the generic floor: precedence, entry routing, safety gat
     /\*\*Repository not ENABLED\*\*[^\n]*Do not edit its instruction files unless the user explicitly turns on Toolkit's GitHub governance[^\n]*never merge unless the user says so/,
     /\*\*Substantial software project with no repository yet:\*\*[^\n]*recommend them once; if the user declines, carry on as an ordinary task/,
     /\*\*Building:\*\* the design policy[^\n]*are in the gate rules/,
+    /- \*\*OOP by default:\*\* [^\n]*never branches in shared code \(OOP design playbook\)\./,
     /\*\*Controller role:\*\* inactive unless the user explicitly appoints this session controller/,
     /is an executor even if an appointment is visible/,
     /read and bind `repo\/CONTROLLER\.md` from `weijunswj\/ai-agent-toolkit` `main`, never remembered governance/,
@@ -367,7 +368,8 @@ test('gate rules hold the gate mechanics every gate session reads on demand', ()
     // Lane worktrees and branches once outlived their merge.
     /unless it needs its own worktree, then uses `\.tmp\/worktrees\/<lane>-<gate>-<sha>` at the admitted commit and records HEAD; the controller removes it after merge\./,
     /Never rely on chat or host memory/,
-    /Refactors keep public behaviour, approvals, independent readback, concurrency controls and recovery semantics/,
+    // The design policy lives in the OOP design playbook; the gate rules point there and keep the review duty.
+    /\*\*Design policy:\*\* follow the OOP design playbook \(`toolkit-playbooks`, `oop-design\.md`\)/,
     /check the actual state and effect owners and their dependency contracts, not class counts/,
     /`deployment\/<environment>`[^\n]*never `deploy\/`, `release-deploy\/`, bare `prod\/` or `staging\/`/,
     /A branch name grants no deployment, merge or live authority/,
