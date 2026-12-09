@@ -349,5 +349,49 @@ function rowsTableBody(rows, { states = storedStates(rows), repository = '', tas
   return [...lines, '', `${done} of ${counted}${plan} · ${link}`].join('\n');
 }
 
-module.exports = Object.freeze({ parseRowsLine, rowsLines, namedTasks, prClaims, recordClaim, recordSettles, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
+// The rows a task page still holds open, for the closing check (issue-closure.cjs rowsLeft) (INT-TK421-1673: a `Closes` merge closed a
+// task with a DONE WHEN row unticked). { ids } in page order, or { unreadable } with why. A page with a
+// drawn ROWS block (a task with rows set) is read from its table: a row counts as settled only when its
+// mark is done or moved, or its text is struck through (dropped); any other line that does not read as the
+// table the sweep draws makes the block unreadable. Any other page counts its DONE WHEN checkbox rows
+// (programme-child-rows.cjs doneWhenChecks), whose place is the id a Rows line names. Pure; the readers
+// load only for a page that holds rows.
+const ROWS_BEGIN = /^<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS /m;
+// The ROWS table marks of a settled row (MARKS): done and moved.
+const SETTLED_MARKS = new Set(['\u2705', '\u27a1\ufe0f']);
+function openPageRows(body) {
+  const text = String(body || '').replace(/\r\n?/g, '\n');
+  if (ROWS_BEGIN.test(text)) {
+    const { findStateBlock } = require('./programme-state.cjs');
+    const { block, error } = findStateBlock(text, 'ROWS');
+    if (error || !block) return { unreadable: `its ROWS block cannot be read (${error || 'no end marker'})` };
+    const ids = [];
+    for (const line of block.body.split('\n')) {
+      if (!line.trim() || line === '| Row | What | PRs |' || line === '|---|---|---|' || /^\d+ of \d+\b/.test(line)) continue;
+      const cells = line.replace(/^\|/, '').replace(/\|[ \t]*$/, '').split(/(?<!\\)\|/).map(cell => cell.trim());
+      const row = cells.length === 3 && line.startsWith('|') ? /^(\S+) ([1-9][0-9]?)$/u.exec(cells[0]) : null;
+      if (!row) return { unreadable: 'its ROWS table has a line that does not read as a row' };
+      if (!SETTLED_MARKS.has(row[1]) && !/^~~[\s\S]*~~$/.test(cells[1])) ids.push(Number(row[2]));
+    }
+    return { ids };
+  }
+  if (!/^#{1,6} +DONE WHEN\b/im.test(text)) return { ids: [] };
+  const checks = require('./programme-child-rows.cjs').doneWhenChecks(text);
+  return { ids: checks.map((check, index) => (check.ticked ? null : index + 1)).filter(Boolean) };
+}
+
+// The row ids the PR's texts settle whole for task `number` in this repository: every readable Rows line
+// a text gives it (prClaims), items with no `(part)` or `(undo)`.
+function settledRows(texts, repository, number) {
+  const ids = new Set();
+  for (const text of texts) {
+    const claim = prClaims(text, { repository }).claims.get(number);
+    for (const item of claim?.items || []) if (item.kind === 'done') ids.add(item.id);
+  }
+  return ids;
+}
+// The closing check's row readers, passed into IssueClosureGuard as `rows`.
+const closureRows = Object.freeze({ open: openPageRows, settled: settledRows });
+
+module.exports = Object.freeze({ closureRows, parseRowsLine, rowsLines, namedTasks, prClaims, recordClaim, recordSettles, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
   ROWS_MAX, rowsProblems, rowsChangeProblems, doneWhenList, withoutDoneWhenList, storedStates, rowsCount, rowsLeft, rowsTableBody });

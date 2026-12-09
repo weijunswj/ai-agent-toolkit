@@ -2219,7 +2219,7 @@ test('O-48e with no lane cap the lane-hop and lanes-in-use checks stay quiet, an
   // A ready RISKY pull request waits only for the owner's merge card: a free lane is named.
   fx.github.mainContexts = GREEN_RUN;
   fx.github.addPr(60, { head: 'c'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), files: ['repo/scripts/a.cjs'] });
-  fx.github.addComment(60, { body: `Toolkit-G2: PASS ${'c'.repeat(40)} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
+  fx.github.addComment(60, { body: `Toolkit-G2: PASS ${'c'.repeat(40)} tier=RISKY\n${VERDICT_ROUTE}\nLows: 0\nMediums: 0`, association: 'OWNER' });
   const free = fx.run();
   assert.equal(free.outcome, 'BLOCK', JSON.stringify(free));
   assert.match(free.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- no lane cap \(12 in use\) while PR #60 waits only for the owner's merge card: start #9, the next task in the pick order/);

@@ -171,48 +171,6 @@ const ownTime = text => Object.assign(new Error(`${OWN_TIME} ${text}.`), { ownTi
 const allowed = extra => ({ status: 'allowed', ...extra });
 const unknown = reason => ({ status: 'unknown', reason });
 
-// The rows a task page still holds open, for the closing check (INT-TK421-1673: a `Closes` merge closed a
-// task with a DONE WHEN row unticked). { ids } in page order, or { unreadable } with why. A page with a
-// drawn ROWS block (a task with rows set) is read from its table: a row counts as settled only when its
-// mark is done or moved, or its text is struck through (dropped); any other line that does not read as the
-// table the sweep draws makes the block unreadable. Any other page counts its DONE WHEN checkbox rows
-// (programme-child-rows.cjs doneWhenChecks), whose place is the id a Rows line names. Pure; the readers
-// load only for a page that holds rows.
-const ROWS_BEGIN = /^<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS /m;
-// The ROWS table marks of a settled row (programme-rows.cjs MARKS): done and moved.
-const SETTLED_MARKS = new Set(['\u2705', '\u27a1\ufe0f']);
-function openPageRows(body) {
-  const text = String(body || '').replace(/\r\n?/g, '\n');
-  if (ROWS_BEGIN.test(text)) {
-    const { findStateBlock } = require('./programme-state.cjs');
-    const { block, error } = findStateBlock(text, 'ROWS');
-    if (error || !block) return { unreadable: `its ROWS block cannot be read (${error || 'no end marker'})` };
-    const ids = [];
-    for (const line of block.body.split('\n')) {
-      if (!line.trim() || line === '| Row | What | PRs |' || line === '|---|---|---|' || /^\d+ of \d+\b/.test(line)) continue;
-      const cells = line.replace(/^\|/, '').replace(/\|[ \t]*$/, '').split(/(?<!\\)\|/).map(cell => cell.trim());
-      const row = cells.length === 3 && line.startsWith('|') ? /^(\S+) ([1-9][0-9]?)$/u.exec(cells[0]) : null;
-      if (!row) return { unreadable: 'its ROWS table has a line that does not read as a row' };
-      if (!SETTLED_MARKS.has(row[1]) && !/^~~[\s\S]*~~$/.test(cells[1])) ids.push(Number(row[2]));
-    }
-    return { ids };
-  }
-  if (!/^#{1,6} +DONE WHEN\b/im.test(text)) return { ids: [] };
-  const checks = require('./programme-child-rows.cjs').doneWhenChecks(text);
-  return { ids: checks.map((check, index) => (check.ticked ? null : index + 1)).filter(Boolean) };
-}
-
-// The row ids the PR's texts settle whole for task `number` in this repository: every readable Rows line
-// a text gives it (programme-rows.cjs prClaims), items with no `(part)` or `(undo)`.
-function settledRows(texts, repository, number) {
-  const { prClaims } = require('./programme-rows.cjs');
-  const ids = new Set();
-  for (const text of texts) {
-    const claim = prClaims(text, { repository }).claims.get(number);
-    for (const item of claim?.items || []) if (item.kind === 'done') ids.add(item.id);
-  }
-  return ids;
-}
 class IssueClosureGuard {
   // `uatState`, when given, reads a PR body's UAT verdict (NOT_REQUIRED, OWNER_TEST_NEEDED, PASSED or
   // invalid); with it, closing words are also refused for a task that a merged PR still waiting on
@@ -224,9 +182,9 @@ class IssueClosureGuard {
   // `readFloorMs`: the time one GitHub read needs; with less than this left of the deadline no read
   // starts, and the reason says Toolkit ran out of its own time, not GitHub. GitHub's owner and
   // repository names are case-insensitive, so the lower-cased name reads the same repository.
-  constructor({ transport, repository, maxRequests = 500, maxPages = 50, deadlineMs = 30000, deadline, now = () => performance.now(), uatState = null, trainBump = null, readFloorMs = 0 }) {
+  constructor({ transport, repository, maxRequests = 500, maxPages = 50, deadlineMs = 30000, deadline, now = () => performance.now(), uatState = null, trainBump = null, readFloorMs = 0, rows = null }) {
     if (!REPOSITORY.test(repository)) throw new Error('Invalid repository.');
-    Object.assign(this, { transport, repository: repository.toLowerCase(), maxRequests, maxPages, deadlineMs, deadline, now, uatState, trainBump, readFloorMs });
+    Object.assign(this, { transport, repository: repository.toLowerCase(), maxRequests, maxPages, deadlineMs, deadline, now, uatState, trainBump, readFloorMs, rows });
   }
 
   // Merged PRs in the same repository that reference the task and still say UAT: OWNER_TEST_NEEDED.
@@ -498,11 +456,16 @@ class IssueClosureGuard {
   }
   // A refusal for a closing word on `target` (issue as read) while its page keeps rows that none of the
   // PR's `texts` settles whole, an unknown for a page whose rows cannot be read, else null. No GitHub read.
+  // The readers come in as `rows` (programme-rows.cjs closureRows): every caller that runs a closing check
+  // passes them (toolkit-issue-closure.cjs guardFor for the hooks and the CI job, the merge hold), and
+  // requiring them here would close a require loop back through programme-state.cjs. A guard built only
+  // to walk issue trees (programme-state.cjs) needs none.
   rowsLeft(target, issue, texts) {
-    const page = openPageRows(issue.body);
+    if (!this.rows) return null;
+    const page = this.rows.open(issue.body);
     if (page.unreadable) return unknown(`Issue ${target.repository}#${target.number}: ${page.unreadable}, so Toolkit cannot tell whether rows are left. Use Refs, or put the ROWS block back as the sweep draws it.`);
     if (!page.ids.length) return null;
-    const settled = target.repository === this.repository ? settledRows(texts, this.repository, target.number) : new Set();
+    const settled = target.repository === this.repository ? this.rows.settled(texts, this.repository, target.number) : new Set();
     const left = page.ids.filter(id => !settled.has(id));
     if (!left.length) return null;
     const ref = target.repository === this.repository ? `#${target.number}` : `${target.repository}#${target.number}`;
@@ -544,4 +507,4 @@ class IssueClosureGuard {
     } catch (error) { return unknown(error?.ownTime ? `${error.message} Retry the same command.` : `PR metadata or commits could not be read completely. ${error.message} Retry with a current explicit PR and head.`); }
   }
 }
-module.exports = { closingReferences, openPageRows, owedUat, ownerTestRecord, mergeTrainRows, mergeTrainMembers, mainCheckMayStart, patchChanges, trainCarried, TRAIN_MERGE_WINDOW_MS, IssueClosureGuard };
+module.exports = { closingReferences, owedUat, ownerTestRecord, mergeTrainRows, mergeTrainMembers, mainCheckMayStart, patchChanges, trainCarried, TRAIN_MERGE_WINDOW_MS, IssueClosureGuard };

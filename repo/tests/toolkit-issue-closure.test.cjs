@@ -647,7 +647,7 @@ test('closing words are refused for a task that keeps unticked rows the PR does 
   const rowsSet = { record: '9001', items: [{ id: 1, slice: 'S1', text: 'the first row' }, { id: 2, slice: 'S2', text: 'the second row' }, { id: 3, slice: 'S3', text: 'the third row' }],
     facts: { states: { 1: { state: 'done' }, 3: { state: 'moved', to: 9 } } } };
   const drawn = `## DONE WHEN\n\n${state.renderBlock(rows.rowsTableBody(rowsSet, { repository: repo, task: 2 }), '3.270.2', state.ROWS_BLOCK_NAME)}\n`;
-  const check = (body, text, sources = ['body']) => new IssueClosureGuard({ repository: repo, transport: { request(method, apiPath) {
+  const check = (body, text, sources = ['body']) => new IssueClosureGuard({ repository: repo, rows: rows.closureRows, transport: { request(method, apiPath) {
     const known = { [`repos/${repo}/issues/2`]: { number: 2, state: 'open', body, sub_issues_summary: { total: 0 } }, [`repos/${repo}/issues/2/sub_issues?per_page=100&page=1`]: [] };
     if (!(apiPath in known)) assert.fail(apiPath);
     return { status: 200, json: known[apiPath] };
