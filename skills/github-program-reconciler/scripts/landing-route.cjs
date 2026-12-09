@@ -49,7 +49,10 @@ const { WRITERS } = require('./g2-verdict.cjs');
 const ROUTES = Object.freeze(['NONE', 'LAND_ALONE', 'TRAIN_NEW', 'JOIN', 'STACK_ONTO', 'WAIT_FOR']);
 // A train's cap: `toolkit-merge-train.cjs build` refuses a seventh member.
 const TRAIN_CAP = 6;
-// The open-PR cap: at this much open task work a new G1 build waits (openPrLoad, buildRefusal). It holds
+// The open-PR cap: at this much open task work a new G1 build waits (openPrLoad, buildRefusal). It counts
+// G1 and G2 work (an open task PR keeps its slot from build through review and fix rounds until it lands,
+// plus each build with no PR yet); G0 is outside it. It is the second layer of the gate start check, after
+// the lane cap (programme.cjs refuseStart), and never frees or adds a lane. It holds
 // in every repository with Toolkit's GitHub governance on (`programme.cjs assign` and `reopen` run only
 // there), always at 8, with no per-repository setting and no override: land pull requests to go on.
 const OPEN_PR_CAP = 8;
@@ -151,7 +154,7 @@ function openPrLoad({ open = [], builds = [], repository, isBot }) {
 // tasks whose G1 gate is still live though the task is finished, which count as nothing; `interruptStep`
 // the runnable interrupt command the caller builds (programmeCommand), which clears a counted build that
 // is no longer running. The message names the count, what counts, what is left out and what to land, that
-// step when a build is counted, and that fix rounds, G0 and G2 still start.
+// step when a build is counted, and that fix rounds, G2 and G0 need no room under it (the lane cap still holds them).
 function buildRefusal({ load, ready = [], skipped = [], interruptStep = null, cap = OPEN_PR_CAP }) {
   const over = load.count >= cap;
   if (!ready.length && !over) return null;
@@ -160,7 +163,7 @@ function buildRefusal({ load, ready = [], skipped = [], interruptStep = null, ca
   const left = skipped.length ? `; not counted: G1 gates left live on finished tasks ${list(skipped)}` : '';
   const work = `Open task work is ${load.count} of ${cap} (${counted}${left})`;
   const clear = load.builds.length && interruptStep ? ` A counted build that is no longer running is cleared with \`${interruptStep}\`.` : '';
-  const rest = 'A fix round, main merge or CI fix on an open PR starts with --for-pr <n>; G0 and G2 always start. Nothing was written.';
+  const rest = 'A fix round, main merge or CI fix on an open PR starts with --for-pr <n>; a G2 reviews work its PR already counts, and G0 is outside this cap, though every start still needs a free lane. Nothing was written.';
   if (ready.length) {
     const land = ready.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} (\`node repo/scripts/toolkit-merge-train.cjs find --pr ${entry.number}\`)`).join(', ');
     return { code: 'LAND_FIRST', message: `G1 build not assigned: ready PRs land before new builds, and ${list(ready.map(entry => entry.number))} ${ready.length === 1 ? 'waits' : 'wait'} to land: ${land}. ${work}${over ? ', at the cap, so new builds also wait for that to drop' : ''}. ${rest}` };

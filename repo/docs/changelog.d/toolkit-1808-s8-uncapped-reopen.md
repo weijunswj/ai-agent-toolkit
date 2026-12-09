@@ -5,6 +5,7 @@
 
 ### Changed
 
+- **Gate starts check the lane cap first:** `programme.cjs assign` and `reopen` run one start check with two layers. First the lane cap: a G0, G1 or G2 start that would take the lanes in use past this computer's live lanes is refused (`LANE_CAP`); a task's builder and reviewer share one lane, and with no lane cap or no settings file nothing is held. Then the open-PR cap, unchanged: it counts G1 and G2 work (an open task pull request keeps its slot through review and fix rounds, plus builds with no pull request yet) with G0 outside, and its fix-round and successor exceptions never get around the lane cap.
 - **Closing words wait for the last row:** the issue closure check (the hook, the merge hold and the `issue-closure` CI job) refuses `Closes #n` and the other closing words while task n keeps an unticked DONE WHEN row that the pull request's own `Rows:` line does not settle, and asks for `Refs #n` instead.
 
 ### Older copies must update
