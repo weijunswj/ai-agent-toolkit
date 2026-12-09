@@ -961,10 +961,10 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Design policy:**",
-      "rule_sha": "2466fd5661c6",
+      "rule_sha": "115681b7d7ad",
       "instruction_only": {
         "basis": "judgement",
-        "why": "Whether behaviour has a cohesive owner object and honest effect order is a design review judgement."
+        "why": "A pointer to the OOP design playbook; whether behaviour has a cohesive owner object and honest effect order is a design review judgement. The playbook's generic-code-names-no-harness part is enforced by the harness fence CI check (check-harness-fence.cjs)."
       }
     },
     {
