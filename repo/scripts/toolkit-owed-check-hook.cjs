@@ -55,10 +55,10 @@
 //   each accepted controller write, so recording a merge with its UAT owed stops that same turn end.
 // - governance rows not read: the parts a governance table on this computer could not read, which it
 //   showed from Toolkit's own records (toolkit-governance-parts.cjs unreadOf), until a read takes them
-//   off; in a controller's session only (unreadRows).
+//   off; in a controller's session only (toolkit-owed-check-governance.cjs unreadRows).
 // - the programme file behind this Toolkit: the merged programme file's min_toolkit below the release
 //   this check runs from, or a value a newer release derives missing, once per release; in a
-//   controller's session only (programmeBehind).
+//   controller's session only (toolkit-owed-check-governance.cjs programmeBehind).
 // - ready work nobody is on (row 10), in a Claude desktop controller chat only: FIX_DUE, an open PR whose
 //   newest verdict at its head is a FAIL or a PASS the round cap reads as a fix owed (round 1 with Lows or
 //   open Mediums) while its builder session
@@ -1063,7 +1063,10 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
       notes.push(...freed.notes);
     }
   }
-  if (transcript && transcript.controller) items.push(...unreadRows(repository, deps), ...programmeBehind(root, deps));
+  if (transcript && transcript.controller) {
+    const governance = require('./toolkit-owed-check-governance.cjs');
+    items.push(...governance.unreadRows(repository, deps), ...governance.programmeBehind(root, deps));
+  }
   let archived = new Set();
   let movedOn = new Set();
   const side = self ? finishedSideSessions(self, env, deps) : null;
@@ -1137,49 +1140,6 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   return { items, notes, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), full: lanes.full, live: landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set(), waiting: waitingStarts };
 }
 
-// The governance rows not read (INT-TK421-1527): one entry naming them, a new stop whenever the set
-// changes and again daily while it stays. Local read only; none saved or unreadable lists nothing.
-function unreadRows(repository, deps) {
-  const found = require('./toolkit-governance-parts.cjs').unreadOf(deps.home ? { userHome: deps.home, testOnly: true } : {}, repository);
-  if (!found) return [];
-  const names = found.unread.map(item => require('./toolkit-governance-table.cjs').NAME[item.key] || item.key);
-  const whys = [...new Set(found.unread.map(item => item.why))].join('; ');
-  return [{ key: `unread:${found.unread.map(item => item.key).join(',')}`, section: 'unread', daily: true,
-    text: `${names.join(', ')} on ${repository}: ${whys}${found.since ? ` (since ${found.since.slice(0, 16)}Z)` : ''}` }];
-}
-
-// The programme file behind this Toolkit (INT-TK421-1531): the merged programme file, from this
-// computer's cache of it, compared with the release this check runs from, with setup's own rule
-// (toolkit-governance-summary.cjs programmeUpdate) moving min_toolkit up to this release, a patch release
-// included, and adding what a newer release derives from an answer already given (Dependabot following
-// the auto-merge answer). It lists one entry naming what the update changes; the controller opens the
-// pull request with `toolkit-governance.cjs programme-update`, which applies the same rule. An auto-merge
-// answer never given is the owner's: its own entry says to ask once, and the update never holds it.
-// Nothing is stored: an entry goes once the merged file holds it, and a later release lists it again. No
-// programme file, governance off or anything unreadable lists nothing, and a file with no min_toolkit gets
-// no update entry (setup decides whether its pinned copies can read the key). Local files only.
-// The failure this prevents: a governed repository's programme file stays at an old min_toolkit for good,
-// since nothing but the owner typing toolkit governance ever offered the update.
-function programmeBehind(root, deps) {
-  try {
-    const read = (deps.mergedBindingRead || require('./toolkit-governance-state.cjs').mergedBindingRead)(root, deps.home ? { userHome: deps.home, testOnly: true } : {});
-    const binding = read?.binding;
-    if (!binding || binding.governance !== 'enabled') return [];
-    const items = [];
-    // An owner choice is never derived: an auto-merge answer never given is asked once, in this chat.
-    if (!['after-gates', 'off'].includes(binding.task_prs?.auto_merge)) {
-      items.push({ key: 'behind:choice:auto-merge', section: 'behind', daily: false, text: 'the merged programme file holds no auto-merge answer: ask the owner once, on or off' });
-    }
-    if (!Object.hasOwn(binding, 'min_toolkit')) return items;
-    const running = deps.runningVersion || require('./toolkit-version.cjs').TOOLKIT_VERSION;
-    const update = require('./toolkit-governance-summary.cjs').programmeUpdate({ binding, running });
-    if (!update) return items;
-    const words = require('./toolkit-governance-proposal.cjs').updateWords(update);
-    return [{ key: `behind:${update.min_toolkit?.to || ''}:${update.dependency_updates ? JSON.stringify(update.dependency_updates) : ''}`, section: 'behind', daily: false,
-      text: `the merged programme file is behind Toolkit ${running}: the update ${words}` }, ...items];
-  } catch { return []; }
-}
-
 // ---- owner steps -----------------------------------------------------------------------------------
 
 // The owner steps that can run now, from the cache's list (programme-owner-steps.cjs): a decision, an OK
@@ -1249,7 +1209,7 @@ const SECTIONS = Object.freeze({
   owner: { title: 'Steps waiting on the owner that can run now', step: command => `Name each one to the owner in your closing message, in one plain line in your own words with what it needs. ${UAT_EVIDENCE} From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (${command('update --issue <n> --patch <file>')}, or ${command('return')} for a gate's return), file any follow-up and act on it.` },
   ownerack: { title: 'Acknowledged findings whose next step is the owner\'s', step: () => `Put each in this turn's Needs you list once, as the owner's step in plain words, only if the owner can do it now; if it still waits on something else, ack it again with your own next step instead (that replaces the owner's step and keeps the due time). ${UAT_EVIDENCE}` },
   findings: { title: 'Findings due', step: command => `Answer each as the parent's holder: fix it, or run ${command('ack --finding <id> --next "<step>"')} or ${command('dispose --finding <id> --reason "<why>"')} (${command('attention')} lists them).` },
-  behind: { title: 'Programme file behind this Toolkit', step: () => `For what Toolkit sets, open the update pull request now, unasked: ${require('./toolkit-governance-state.cjs').governanceCommand('programme-update')} prepares it (an update already open is named instead, or brought up to this release first when an older Toolkit made it); with task auto-merge on, one that only raises min_toolkit lands once its checks pass (programme-update brings one behind main up to date first and says so; it is not ready until its checks pass at the new head), only after the eligibility check it names, run alone for that exact head, exits 0, with one notice to the owner after, and any other goes to the owner's merge card. For an answer never given, ask the owner once, in plain words, and pass their answer to ${require('./toolkit-governance-state.cjs').governanceCommand('setup')}.` },
+  behind: { title: 'Programme file behind this Toolkit', step: () => `For what Toolkit sets, open the update pull request now, unasked: ${require('./toolkit-governance-state.cjs').governanceCommand('programme-update')} prepares it (an update already open is named instead, or brought up to date first when an older Toolkit made it with less); with task auto-merge on, one that only raises min_toolkit lands once its checks pass (programme-update brings one behind main up to date first and says so; it is not ready until its checks pass at the new head), only after the eligibility check it names, run alone for that exact head, exits 0, with one notice to the owner after, and any other goes to the owner's merge card. For an answer never given, ask the owner once, in plain words, and pass their answer to ${require('./toolkit-governance-state.cjs').governanceCommand('setup')}.` },
   unread: { title: 'Governance rows Toolkit could not read', step: () => `Their table rows show what Toolkit's own records hold, not a live read. Find out why and fix it yourself (the GitHub sign-in with gh auth status, the network, the app's settings file), then run ${require('./toolkit-governance-state.cjs').governanceCommand('setup')} to read them again; ask the owner only for a step that is truly theirs, as a plain ask.` },
   close: { title: 'Gate sessions due to close', step: command => `Run ${command('attention')} for each session, archive it with the app's archive_session tool (never this session), then run ${command(`gate-session ${CLOSED}`)}. ${RETRY} give the owner that chat's name and its link (the app's get_session tool gives its \`link\`) with a plain ask to archive it themselves, run ${command('ack --finding <id> --next "owner archives it by hand: the app refused archive_session"')}, and once it is archived run the gate-session line above.` },
   side: { title: 'Finished side sessions, not archived', step: () => `Archive each with the app's archive_session tool once its report is stored; one whose work goes on stays open, with no message about it. ${RETRY} this check lists it once for the owner.` },

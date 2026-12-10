@@ -17,6 +17,9 @@ const SESSION = 'session-card-1';
 const SLUG = 'toolkit-test-fixture/card';
 
 const RUNNING = require(path.join(scripts, 'toolkit-version.cjs')).readToolkitVersion();
+// The release an update raises min_toolkit to: the newest release this copy's CHANGELOG says older copies
+// must update to (toolkit-readers-first.cjs neededRelease), at or below RUNNING.
+const NEEDED = require(path.join(scripts, 'toolkit-readers-first.cjs')).neededRelease(RUNNING);
 // `minToolkit` defaults to none for the full summary (an older programme file) and to the running
 // release where every part is in place; `commitFiles` makes the merged commit a real one holding them.
 function fixture(t, { quiet = false, taskPrs = null, dependencyUpdates = null, minToolkit = quiet ? RUNNING : null, requiredChecks = ['validate'], commitFiles = null } = {}) {
@@ -76,4 +79,4 @@ async function run(ctx, argv, { interactive = false, answers = [] } = {}) {
   return { code, out, err };
 }
 
-module.exports = { SESSION, SLUG, RUNNING, fixture, QUIET, NO_APP, run };
+module.exports = { SESSION, SLUG, RUNNING, NEEDED, fixture, QUIET, NO_APP, run };

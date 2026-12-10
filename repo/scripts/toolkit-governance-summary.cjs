@@ -113,13 +113,19 @@ function mergedOwnChecks(root, commit, { runGit = require('./toolkit-governance-
 
 // What one programme file pull request would change, or null when it is in step: { min_toolkit:
 // { from, to } | null, required_checks (the whole new list), added, branchUnread }. min_toolkit moves
-// up to the running release whenever it is behind (one target for this summary, the turn-end check and
-// programme-update; a patch release counts); the repository's own checks all stay, in
-// their order, and the missing ones follow sorted. `branchChecks` null means the default branch's
-// protection could not be read, so only Toolkit's own checks can be added. `keyReadable` is false where
-// the file has no min_toolkit and the repository's pinned sweep copies might not know the key
-// (toolkit-governance-cleanup.cjs): adding it there would stop the programme board, so it waits.
-function programmeUpdate({ binding, running, branchChecks = null, ownChecks = [], keyReadable = true }) {
+// up to the newest release older copies must update to (toolkit-readers-first.cjs neededRelease: the
+// newest release at or below the running one whose CHANGELOG entry says so), never down and never past
+// the running release; one target for this summary, the turn-end check, programme-update and first
+// setup (owner decisions INT-TK421-1542, 1549). A release without that section opens no update. The
+// repository's own checks all stay, in their order, and the missing ones follow sorted. `branchChecks`
+// null means the default branch's protection could not be read, so only Toolkit's own checks can be
+// added. `keyReadable` is false where the file has no min_toolkit and the repository's pinned sweep
+// copies might not know the key (toolkit-governance-cleanup.cjs): adding it there would stop the
+// programme board, so it waits. `needed` is the target the caller already read (tests pass a fixture
+// CHANGELOG's); one that is not a release at or below `running` gives `running`, the rule before the
+// section existed. The failure this prevents: every governed repository got one programme file pull
+// request per Toolkit release, patches included, though min_toolkit only has to move for readers first.
+function programmeUpdate({ binding, running, branchChecks = null, ownChecks = [], keyReadable = true, needed }) {
   if (!binding || binding.governance !== 'enabled') return null;
   const dependencyUpdates = dependencyBehind(binding);
   const { compareVersions } = require('./toolkit-version.cjs');
@@ -127,7 +133,9 @@ function programmeUpdate({ binding, running, branchChecks = null, ownChecks = []
   const current = at(binding.min_toolkit) ? binding.min_toolkit : null;
   let minToolkit = null;
   try {
-    if (at(running) && (current || keyReadable) && (!current || compareVersions(current, running) < 0)) minToolkit = { from: current, to: running };
+    const wanted = needed === undefined && at(running) ? require('./toolkit-readers-first.cjs').neededRelease(running) : needed;
+    const target = at(wanted) && compareVersions(wanted, running) <= 0 ? wanted : running;
+    if (at(running) && (current || keyReadable) && (!current || compareVersions(current, target) < 0)) minToolkit = { from: current, to: target };
   } catch { minToolkit = null; }
   const kept = Array.isArray(binding.required_checks) ? binding.required_checks : [];
   const added = [...new Set([...(branchChecks || []), ...(ownChecks || [])])].filter(check => typeof check === 'string' && check && !kept.includes(check)).sort();
