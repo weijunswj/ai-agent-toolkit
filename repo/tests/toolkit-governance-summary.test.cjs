@@ -1490,22 +1490,25 @@ test('allow auto-merge waiting for this working tree\'s required checks to merge
   assert.doesNotMatch(yes.out, /Waiting for you|by hand/, 'nothing here is the owner\'s');
 });
 
-// PR 1889 G2 round 2 L5: a private repository on GitHub Free with Dependabot auto-merge in its
-// programme file. GitHub Free does not enforce default-branch protection there, so dependency
-// auto-merge can never be set up. Red before: the security check read it as S7 drift, the summary
-// saved SECURITY_AUTO_MERGE, and every session start said the settings had drifted and that refresh
-// governance "shows who it waits on", while the summary said it is not available. Now S7 is not on the
-// plan: no drift saved, no session note, and the summary still names it as not available.
-test('on GitHub Free (private), dependency auto-merge is not on the plan: no drift saved and no session note every session', async t => {
-  const parts = require(path.join(scripts, 'toolkit-governance-parts.cjs'));
-  const conformance = require(path.join(scripts, 'toolkit-governance-conformance.cjs'));
-  const free = sqagAutoMergeGitHub(t, { ci: CI });
+// A private repository on GitHub Free: no rulesets, no branch protection, the paid security features off.
+const onGitHubFree = free => {
   const read = free.ctx.cli.securityReader;
   const notPublic = { visibility: 'private', secret_scanning: 'not-on-plan', push_protection: 'not-on-plan', code_scanning: 'not-on-plan', private_reporting: 'not-on-plan' };
   free.ctx.cli = { ...free.ctx.cli,
     rulesetReader: () => ({ ok: false, reason: 'plan-has-no-rulesets' }),
     protectionReader: () => ({ ok: false, reason: 'plan-has-no-protection' }),
     securityReader: slug => ({ ...read(slug), ...notPublic }) };
+  return free;
+};
+
+// PR 1889 G2 round 2 L5: GitHub Free does not enforce default-branch protection on a private repository,
+// so Dependabot auto-merge can never be set up there. Red before: S7 read it as drift, SECURITY_AUTO_MERGE
+// was saved and every session start said the settings had drifted. Now S7 is not on the plan: no drift
+// saved, no session note, and the summary still names it as not available.
+test('on GitHub Free (private), dependency auto-merge is not on the plan: no drift saved and no session note every session', async t => {
+  const parts = require(path.join(scripts, 'toolkit-governance-parts.cjs'));
+  const conformance = require(path.join(scripts, 'toolkit-governance-conformance.cjs'));
+  const free = onGitHubFree(sqagAutoMergeGitHub(t, { ci: CI }));
   const shown = await run(free.ctx, ['setup']);
   assert.equal(shown.code, 0, shown.err || shown.out);
   assert.ok(shown.out.includes('Not available on GitHub Free: dependency auto-merge, which needs default-branch protection'), shown.out);
@@ -1522,24 +1525,16 @@ test('on GitHub Free (private), dependency auto-merge is not on the plan: no dri
   assert.match(info.message, /GitHub Free does not enforce default-branch protection on a private repository/);
 });
 
-// PR 1966 G2 round 1 L1: the same GitHub Free repository with Toolkit's auto-merge workflow missing or an
-// older copy. S7 stays drift for the workflow line alone, and the summary still says dependency
-// auto-merge is not available there. Red before: only the workflow drift was shown, as S7 then had no
-// protection line to name GitHub Free from.
+// PR 1966 G2 round 1 L1: the same repository with Toolkit's auto-merge workflow missing or an older copy still
+// names dependency auto-merge as not available. Red before: S7 had no protection line to name GitHub Free from.
 test('on GitHub Free (private), dependency auto-merge is named as not available even while its workflow is missing or older', async t => {
   const security = require(path.join(scripts, 'toolkit-governance-security.cjs'));
   for (const [name, change] of [
     ['missing', file => fs.rmSync(file)],
     ['an older copy', file => fs.writeFileSync(file, `${fs.readFileSync(file, 'utf8')}# an older Toolkit copy\n`)],
   ]) {
-    const free = sqagAutoMergeGitHub(t, { ci: CI });
+    const free = onGitHubFree(sqagAutoMergeGitHub(t, { ci: CI }));
     change(path.join(free.ctx.repo, ...security.WORKFLOW_REL.split('/')));
-    const read = free.ctx.cli.securityReader;
-    const notPublic = { visibility: 'private', secret_scanning: 'not-on-plan', push_protection: 'not-on-plan', code_scanning: 'not-on-plan', private_reporting: 'not-on-plan' };
-    free.ctx.cli = { ...free.ctx.cli,
-      rulesetReader: () => ({ ok: false, reason: 'plan-has-no-rulesets' }),
-      protectionReader: () => ({ ok: false, reason: 'plan-has-no-protection' }),
-      securityReader: slug => ({ ...read(slug), ...notPublic }) };
     const shown = await run(free.ctx, ['setup']);
     assert.equal(shown.code, 0, shown.err || shown.out);
     assert.ok(shown.out.includes(`${security.WORKFLOW_REL} ${name === 'missing' ? 'is missing' : 'is an older Toolkit copy'}`), `${name}: the workflow drift is still shown\n${shown.out}`);
