@@ -264,6 +264,7 @@ const recordOn = (fx, id, text) => fx.github.addComment(30, { body: `Task 30 row
 test('red-first (#1808 S2 G2 M1): a record naming a merged PR with its rows now replaces the ids its body gave', () => {
   const fx = fixture({ page: pageOf([[true, 'Row A'], [false, 'Row B, built by PR 60'], [false, 'Row C']]) });
   fx.pr(60, '2');
+  fx.github.clock = Date.UTC(2026, 11, 3); // records below are made after PR 60 merged
   assert.equal(detailOf(fx.pass()), 'merged PR #60 settled row 2 still unticked on the page');
   fx.github.issues.get(30).body = pageOf([[true, 'Row A'], [true, 'Row B, built by PR 60'], [false, 'Row C']]);
   fx.pass();
@@ -282,6 +283,7 @@ test('red-first (#1808 S2 G2 M1): a record naming a merged PR with its rows now 
 test('#1808 S2 G2 M1: the newest record naming the PR wins, and a row it names that the page shows unticked raises', () => {
   const fx = fixture({ page: pageOf([[false, 'Row A'], [true, 'Row B']]) });
   fx.pr(60, '2');
+  fx.github.clock = Date.UTC(2026, 11, 3); // records below are made after PR 60 merged
   fx.pass();
   assert.deepEqual(unticked(fx), []);
   recordOn(fx, 201, 'PR #60 built row A, not row B.\n\nRows: 1');
@@ -323,4 +325,31 @@ test('red-first (#1808 S2 G2 L1): a dispose answers the merges it saw; a PR that
   fx.github.clock = Date.UTC(2026, 11, 5);
   assert.match(detailOf(fx.pass()), /merged PR #61 names this task with no rows line/);
   assert.deepEqual(unticked(fx).map(item => item.state), ['new'], 'PR #61 needs its own answer');
+});
+
+// PR 1888 G2 L3: a record counted for every PR it mentioned, whenever it was written, so a plan written
+// before the merge, or a record naming two PRs, could stand in for a PR's rows. A record now stands in for
+// a merged PR only when it names that PR alone and was made at or after its merge; otherwise the PR's own
+// body decides. Red on 2f3576b: L3-1 and L3-2 raised nothing.
+test('PR 1888 G2 L3: a record stands in for a merged PR only when it names that PR alone and was made after its merge', () => {
+  const at = text => Date.parse(text);
+  const run = (records, prs = [[60, null, '2026-12-02T01:00:00Z']]) => {
+    const fx = fixture({ page: pageOf([[true, 'Row A'], [false, 'Row B']]) });
+    for (const [number, rows, mergedAt] of prs) fx.pr(number, rows, { mergedAt, ...(rows === null ? { body: 'Refs #30' } : {}) });
+    for (const [id, text, when] of records) { fx.github.clock = at(when); recordOn(fx, id, text); }
+    fx.github.clock = at('2026-12-03T00:00:00Z');
+    return detailOf(fx.pass());
+  };
+  assert.equal(run([[300, 'PR #60 will build row B.\n\nRows: 2 (part)', '2026-12-02T00:00:00Z']]), 'merged PR #60 names this task with no rows line',
+    'L3-1: a record made before the merge (a plan) does not stand in for the line');
+  assert.equal(run([[301, 'PR #60 and PR #61 built row B.\n\nRows: 2 (part)', '2026-12-02T02:00:00Z']], [[60, null, '2026-12-02T01:00:00Z'], [61, null, '2026-12-02T01:00:00Z']]),
+    'merged PR #61, #60 names this task with no rows line', 'L3-2: a record naming two PRs speaks for neither');
+  assert.equal(run([[302, 'PR #60 started row B.\n\nRows: 2 (part)', '2026-12-02T01:00:00Z']]), null, 'L3-3 control: a record naming the PR alone, made at its merge, stands in');
+  assert.equal(run([[303, 'PR #60 built row B.\n\nRows: 2', '2026-12-02T02:00:00Z'], [304, 'PR #60 only started row B.\n\nRows: 2 (part)', '2026-12-02T03:00:00Z']]), null,
+    'L3-4 control: of two qualifying records the newest wins');
+  assert.equal(run([[305, 'PR #60 only started row B.\n\nRows: 2 (part)', '2026-12-02T02:00:00Z'], [306, 'PR #60 built row B.\n\nRows: 2', '2026-12-02T03:00:00Z']]),
+    'merged PR #60 settled row 2 still unticked on the page', 'L3-4 control: the newest qualifying record wins the other way too');
+  // A record naming two PRs, made after a PR whose own body has a line: the body decides.
+  assert.equal(run([[307, 'PR #60 and PR #61: none of this.\n\nRows: none', '2026-12-02T02:00:00Z']], [[60, '2', '2026-12-02T01:00:00Z']]),
+    'merged PR #60 settled row 2 still unticked on the page', 'the body line decides when no record names the PR alone');
 });

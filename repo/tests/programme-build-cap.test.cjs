@@ -20,6 +20,7 @@ const { OPEN_PR_CAP } = require('../../skills/github-program-reconciler/scripts/
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture: trainFixture } = require('./support/merge-train-fixture.cjs');
+const { laneSettingsHome } = require('./support/lane-settings.cjs');
 
 const REPOSITORY = 'acme/app';
 const TASK = 424;
@@ -62,7 +63,7 @@ function fixture({ uatOwed = false, lanePrefix = null } = {}) {
   fx.parent = () => store.read('parent', 421).doc;
   fx.child = n => store.read('child', n).doc;
   // The programme CLI's deps; the merge train's load takes the same ones (programmeDeps).
-  fx.deps = () => ({ transport, binding, originUrl: 'https://github.com/acme/app.git', ...(fx.lanesHome ? { settingsHome: fx.lanesHome } : {}), repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
+  fx.deps = () => ({ transport, binding, originUrl: 'https://github.com/acme/app.git', settingsHome: fx.lanesHome, repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
     attentionDir: fx.attentionDir, environment: {}, localAppData: tmp(), now: () => new Date(github.clock).toISOString(), orderClock: () => github.clock, stdout: { write: text => { fx.output += text; } }, stderr: { write: () => {} } });
   // `toolkit-merge-train.cjs load --json` on the same GitHub and store.
   fx.load = () => train.run(['load', '--json'], tmp(), { programmeDeps: fx.deps() });
@@ -83,14 +84,11 @@ function fixture({ uatOwed = false, lanePrefix = null } = {}) {
     github.addComment(number, { body: `Toolkit-G2: PASS ${sha(number)} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
   };
   fx.setGate = (issue, gate, extra = {}) => store.mutate('child', issue, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE', ...extra, gate: { ...doc.gate, ...gate } }) });
-  // This computer's lane cap (toolkit-controller-settings.cjs): a count, or 'uncapped'.
-  fx.lanes = live => {
-    const settings = require('../scripts/toolkit-controller-settings.cjs');
-    fx.lanesHome = fx.lanesHome || { repositoryId: 'build-cap-lanes', registryOptions: { testOnly: true, stateDirectory: tmp() } };
-    const made = settings.localSettings({ ...fx.lanesHome, repository: REPOSITORY });
-    const quiet = { write: () => true };
-    assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', String(live), '--owner-said', 'lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
-  };
+  // This computer's lane cap (toolkit-controller-settings.cjs): a count, or 'uncapped'. The PR-cap tests
+  // run with no lane cap; the lane-cap tests set theirs.
+  const lanesDir = tmp();
+  fx.lanes = live => { fx.lanesHome = laneSettingsHome({ repository: REPOSITORY, directory: lanesDir, live, repositoryId: 'build-cap-lanes' }); };
+  fx.lanes('uncapped');
   fx.refuses = (run, code, what) => {
     assert.equal(run.error?.code, code, `${what}: ${run.error?.message || 'assigned'}`);
   };
@@ -358,6 +356,35 @@ test('lane cap, layer 1: past this computer\'s live lanes every role is refused;
   fx.lanes('uncapped');
   for (const issue of [TASK, ...BUILDS.slice(1)]) assert.equal(fx.assign('G0', `g0-${issue}`, { issue }).error, null, `no cap: #${issue} gets a lane`);
   for (const issue of [OTHER, TASK, ...BUILDS]) assert.equal(fx.child(issue).gate.state, 'ASSIGNED', `#${issue}`);
+});
+
+// PR 1935 G2 L3: with no readable settings file the lane cap is Toolkit's default of 1 lane, never no cap:
+// none made yet, a file that cannot be read, or no place for one (the cloud sweep running a holder order,
+// a repository Toolkit cannot identify). Red on 2f3576b: each shape below assigned the start.
+test('PR 1935 G2 L3: with no readable settings file the lane cap is the default of 1 lane', () => {
+  const settings = require('../scripts/toolkit-controller-settings.cjs');
+  assert.equal(settings.defaultSettings().live_lanes, 1);
+  const shapes = [
+    ['no settings file made yet', fx => { fx.lanesHome = { repositoryId: 'build-cap-none', registryOptions: { testOnly: true, stateDirectory: tmp() } }; }],
+    ['a settings file that cannot be read', fx => { fs.writeFileSync(settings.localFile(fx.lanesHome.repositoryId, fx.lanesHome.registryOptions), '{"schema": "toolkit.controller-settings.v1", "live_lanes": '); }],
+    ['a settings file naming another repository', fx => { fx.lanesHome = laneSettingsHome({ repository: 'acme/other', directory: tmp(), live: 'uncapped', repositoryId: 'build-cap-other' }); }],
+    ['no place for a settings file (cloud holder orders)', fx => { fx.lanesHome = null; }],
+  ];
+  for (const [what, shape] of shapes) {
+    const fx = fixture();
+    shape(fx);
+    const before = snapshotOf(fx);
+    // #423 landed with rows left: its lane holds it, so the one default lane is in use before any start.
+    for (const role of ['G0', 'G1', 'G2']) {
+      const run = fx.assign(role, `${role.toLowerCase()}-${what.length}`);
+      fx.refuses(run, 'LANE_CAP', `${what}: ${role}`);
+      assert.match(run.error.message, /every lane is in use \(1 of 1;/, what);
+    }
+    assert.equal(snapshotOf(fx), before, `${what}: nothing written`);
+  }
+  // Control: the owner's own word for no cap still holds nothing.
+  const open = fixture();
+  assert.equal(open.assign('G0', 'g0-open').error, null, 'uncapped');
 });
 
 // When the caps disagree the lane cap wins: a full lane cap refuses a G1 build with PR-cap room, and a fix
