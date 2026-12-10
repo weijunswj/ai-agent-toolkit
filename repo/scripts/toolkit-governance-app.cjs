@@ -17,8 +17,9 @@ const { resolvePathExecutable } = require('./claude-process-launch.cjs');
 // The App's one permission list, with its display names and levels. Every workflow narrows its own
 // token to a part of it (a test holds the workflows to it), and the cloud jobs contract names only
 // which of these each token takes. Actions (read) lets a token read the workflow runs at a head, which
-// the required-check readers need on a private repository (required-checks.cjs); an App made before it
-// was listed has it only once the owner accepts it on GitHub, so no workflow token asks for it yet.
+// the required-check readers need on a private repository (required-checks.cjs); the sweep's governed
+// token asks for it, so an App made before it was listed signs in there only once the owner accepts it
+// on the App's installation.
 const APP = Object.freeze({
   variable: 'TOOLKIT_GOVERNANCE_APP_CLIENT_ID',
   secret: 'TOOLKIT_GOVERNANCE_APP_PRIVATE_KEY',
