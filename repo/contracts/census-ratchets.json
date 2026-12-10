@@ -302,7 +302,7 @@
       },
       {
         "path": "repo/tests/toolkit-owed-check-hook.test.cjs",
-        "count": 28
+        "count": 27
       },
       {
         "path": "repo/tests/toolkit-owner-lines.test.cjs",
