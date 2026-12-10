@@ -3500,6 +3500,11 @@ test('native plugin manifests and hooks are valid and policy-light', () => {
   // The governance hook in two entries: state-changing tools (held if the hook cannot start) and the rest.
   for (const index of [2, 3]) assert.match(claudeHooks.hooks.PreToolUse[index].hooks[0].command, /toolkit-governance-hook\.cjs" --event PreToolUse$/);
   assert.deepEqual([claudeHooks.hooks.PreToolUse[2].hooks[0].onFailure, claudeHooks.hooks.PreToolUse[3].hooks[0].onFailure], ['block', undefined]);
+  // A merge reads GitHub one call after another inside the hook's own deadline, so the host stops the
+  // hook only well after it, leaving room for its start and answer; the prompt hook keeps its 10 s.
+  const governanceHook = require('../scripts/toolkit-governance-hook.cjs');
+  for (const index of [2, 3]) assert.ok(governanceHook.PRE_TOOL_DEADLINE_MS <= claudeHooks.hooks.PreToolUse[index].hooks[0].timeout * 1000 - 5000);
+  assert.ok(governanceHook.OTHER_EVENT_DEADLINE_MS <= claudeHooks.hooks.UserPromptSubmit[0].hooks[0].timeout * 1000 - 2500);
   assert.match(claudeHooks.hooks.UserPromptSubmit[0].hooks[0].command, /toolkit-governance-hook\.cjs" --event UserPromptSubmit$/);
   assert.equal(codexHooks.hooks.SessionEnd, undefined);
   assert.equal(claudeHooks.hooks.SessionEnd, undefined);
