@@ -26,6 +26,9 @@ const SESSION = 'session-card-1';
 const SLUG = 'toolkit-test-fixture/card';
 
 const RUNNING = require(path.join(scripts, 'toolkit-version.cjs')).readToolkitVersion();
+// The release an update raises min_toolkit to: the newest release this copy's CHANGELOG says older copies
+// must update to (toolkit-readers-first.cjs neededRelease), at or below RUNNING.
+const NEEDED = require(path.join(scripts, 'toolkit-readers-first.cjs')).neededRelease(RUNNING);
 // `minToolkit` defaults to none for the full summary (an older programme file) and to the running
 // release where every part is in place; `commitFiles` makes the merged commit a real one holding them.
 function fixture(t, { quiet = false, taskPrs = null, dependencyUpdates = null, minToolkit = quiet ? RUNNING : null, requiredChecks = ['validate'], commitFiles = null } = {}) {
@@ -121,7 +124,7 @@ test('a governed repository shows its steps left, Toolkit permissions first with
   assert.equal(lines[0], '**Governance: on, not ready: 4 steps left.**', 'an older programme file, the App and permissions, and the copies cleanup are all waiting for the owner');
   assert.equal(lines[1], 'Waiting for you: Programme file, Permissions, GitHub App and Toolkit instruction copies.', 'one short line says what waits');
   // The third step: that older programme file is offered its update, asked as the last question.
-  assert.ok(lines.includes(`- **Programme file:** It is behind this Toolkit: one pull request sets min_toolkit to ${RUNNING}, so governance waits while a setup part is missing (the default branch's required checks could not be read, so only Toolkit's own are added). Answer question 1 below.`));
+  assert.ok(lines.includes(`- **Programme file:** It is behind this Toolkit: one pull request sets min_toolkit to ${NEEDED}, so governance waits while a setup part is missing (the default branch's required checks could not be read, so only Toolkit's own are added). Answer question 1 below.`));
   assert.equal(lines.at(lines.findIndex(line => line.startsWith('Agents:')) - 2), '   - **B. No:** nothing is written, and Toolkit asks again next time.', 'the question is the last thing before the Agents line');
   const permissions = lines.findIndex(line => line.startsWith('- **Permissions (Claude Code, this computer):**'));
   const app = lines.findIndex(line => line.startsWith('- **GitHub App:**'));
@@ -223,7 +226,7 @@ const PLAIN_TEXT = 'name: plain-text\non: [pull_request]\njobs:\n  plain-text:\n
 const RULESET_CHECK = 'Quote Basis click budget';
 const protectedBy = (...contexts) => () => ({ ok: true, default_branch: 'main', repository: {}, rules: [{ type: 'required_status_checks', parameters: { required_status_checks: contexts.map(context => ({ context, integration_id: 15368 })) } }], classic: null, toolkit_ruleset: null });
 
-test('an older programme file gets one update pull request on the owner\'s yes: min_toolkit to this release, the ruleset\'s check and Toolkit\'s own; a no writes nothing', async t => {
+test('an older programme file gets one update pull request on the owner\'s yes: min_toolkit to the release older copies must update to, the ruleset\'s check and Toolkit\'s own; a no writes nothing', async t => {
   const ctx = fixture(t, { quiet: true, minToolkit: '3.137.0', requiredChecks: [], commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT } });
   const published = [];
   const writes = [];
@@ -232,7 +235,7 @@ test('an older programme file gets one update pull request on the owner\'s yes: 
     publishProgrammeUpdate: (...args) => { published.push(args); return { number: 31, url: `https://github.com/${SLUG}/pull/31`, head: 'b'.repeat(40) }; },
     publishSwitch: (...args) => { writes.push(args); throw new Error('not this one'); },
   } };
-  const words = `sets min_toolkit to ${RUNNING} (now 3.137.0), so governance waits while a setup part is missing, and adds "${RULESET_CHECK}" and "plain-text" to the required checks`;
+  const words = `sets min_toolkit to ${NEEDED} (now 3.137.0), so governance waits while a setup part is missing, and adds "${RULESET_CHECK}" and "plain-text" to the required checks`;
   const shown = await run(ctx, ['setup']);
   assert.equal(shown.code, 0, shown.err);
   assert.equal(shown.out.split('\n')[0], '**Governance: on, not ready: 1 step left.**');
@@ -256,8 +259,8 @@ test('an older programme file gets one update pull request on the owner\'s yes: 
   assert.equal(repository, SLUG);
   assert.equal(mergedText, fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8'), 'built from the exact merged text');
   const before = JSON.parse(mergedText), after = JSON.parse(text);
-  assert.deepEqual(after, { ...before, min_toolkit: RUNNING, required_checks: [RULESET_CHECK, 'plain-text'] }, 'only min_toolkit and required_checks change');
-  assert.deepEqual(text.split('\n').filter(line => !mergedText.split('\n').includes(line)), [`  "required_checks": ["${RULESET_CHECK}", "plain-text"],`, `  "min_toolkit": "${RUNNING}"`], 'the diff shows only those two lines');
+  assert.deepEqual(after, { ...before, min_toolkit: NEEDED, required_checks: [RULESET_CHECK, 'plain-text'] }, 'only min_toolkit and required_checks change');
+  assert.deepEqual(text.split('\n').filter(line => !mergedText.split('\n').includes(line)), [`  "required_checks": ["${RULESET_CHECK}", "plain-text"],`, `  "min_toolkit": "${NEEDED}"`], 'the diff shows only those two lines');
   assert.deepEqual(update.added, [RULESET_CHECK, 'plain-text']);
   assert.ok(yes.out.split('\n').includes(`Prepared https://github.com/${SLUG}/pull/31: it ${words}, and changes nothing else. It applies only after you merge it.`), yes.out);
 });
@@ -356,9 +359,10 @@ test('an update already open is the step to merge, never a second question; a fi
 
 // Owner finding, 3 December (SQAG, min_toolkit 3.208.0): refresh governance offered no update, since
 // the summary moved min_toolkit only below the setup hold release. One target everywhere: the summary,
-// the turn-end check and programme-update all move it up to the running release whenever it is behind,
+// the turn-end check and programme-update all move it up to the newest release older copies must update to
+// (the running release while no release carries that CHANGELOG section) whenever it is behind,
 // as a counted step. Above the hold already, the words do not claim the update starts the hold.
-test('a programme file at or above the hold but behind this release gets the update as a counted step', async t => {
+test('a programme file at or above the hold but behind the release older copies must update to gets the update as a counted step', async t => {
   const { compareVersions } = require(path.join(scripts, 'toolkit-version.cjs'));
   assert.ok(compareVersions('3.208.0', RUNNING) < 0 && compareVersions('3.208.0', require(path.join(scripts, 'toolkit-governance-ready.cjs')).HOLD_FROM) > 0);
   const ctx = fixture(t, { quiet: true, minToolkit: '3.208.0' });
@@ -366,15 +370,15 @@ test('a programme file at or above the hold but behind this release gets the upd
   const shown = await run(ctx, ['setup']);
   assert.equal(shown.code, 0, shown.err);
   assert.equal(shown.out.split('\n')[0], '**Governance: on, not ready: 1 step left.**', shown.out);
-  assert.ok(shown.out.split('\n').includes(`- **Programme file:** It is behind this Toolkit: one pull request sets min_toolkit to ${RUNNING} (now 3.208.0). Answer question 1 below.`), shown.out);
+  assert.ok(shown.out.split('\n').includes(`- **Programme file:** It is behind this Toolkit: one pull request sets min_toolkit to ${NEEDED} (now 3.208.0). Answer question 1 below.`), shown.out);
   assert.match(shown.out, /^1\. \*\*Question: Bring the programme file up to date\?\*\*$/m);
 });
 
 // The controller's step when its turn-end check says the programme file is behind (toolkit-owed-check-hook.cjs
 // programmeBehind): programme-update prepares the update with no question, since it holds only what
-// Toolkit derives, moving min_toolkit up to this release wherever it is below it (the one rule the setup
-// summary and the turn-end check share too); an open one is named, a file in step and an unanswered auto-merge
-// write nothing. Red on the base: the command does not exist (usage, exit 2).
+// Toolkit derives, moving min_toolkit up to the newest release older copies must update to wherever it is
+// below it (the one rule the setup summary and the turn-end check share too); an open one is named, a
+// file in step and an unanswered auto-merge write nothing. Red on the base: the command does not exist (usage, exit 2).
 // What programme-update says about how a programme file update that only raises min_toolkit lands.
 const RAISE_LANDS = 'It only raises min_toolkit, so with task auto-merge on it lands once its checks pass, with one notice to the owner after and no merge card; with it off, the owner merges it with the merge card.';
 
@@ -396,15 +400,15 @@ test('programme-update prepares the derived programme file update with no questi
   assert.deepEqual(JSON.parse(text), { ...JSON.parse(mergedText), dependency_updates: { auto_merge: 'patch-minor', github_actions: 'owner' } }, 'only Dependabot\'s values are added');
   assert.equal(made.out.trim(), `Prepared https://github.com/${SLUG}/pull/41: it sets Dependabot auto-merge on, as your auto-merge answer covers Dependabot too, and changes nothing else. The owner merges it with the merge card.`);
   assert.doesNotMatch(made.out, /Question:|Answer question/, 'no question');
-  // A min_toolkit at or past the setup hold but below this release: moved up to this release.
+  // A min_toolkit at or past the setup hold but below the needed release: moved up to it.
   const old = fixture(t, { quiet: true, minToolkit: '3.208.0' });
   const moved = [];
   old.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: transport(moved) };
   const raised = await run(old, ['programme-update']);
   assert.equal(raised.code, 0, raised.err);
   assert.equal(moved.length, 1, raised.out);
-  assert.deepEqual(JSON.parse(moved[0][2]), { ...JSON.parse(moved[0][1]), min_toolkit: RUNNING });
-  assert.match(raised.out, new RegExp(`^Prepared .*: it sets min_toolkit to ${RUNNING.replaceAll('.', '[.]')} [(]now 3[.]208[.]0[)]`, 'm'));
+  assert.deepEqual(JSON.parse(moved[0][2]), { ...JSON.parse(moved[0][1]), min_toolkit: NEEDED });
+  assert.match(raised.out, new RegExp(`^Prepared .*: it sets min_toolkit to ${NEEDED.replaceAll('.', '[.]')} [(]now 3[.]208[.]0[)]`, 'm'));
   // Row 29 (owner pick A): a raise alone lands under task auto-merge, by the merge hold's own rule.
   assert.ok(raised.out.trim().endsWith(`and changes nothing else. ${RAISE_LANDS}`), raised.out);
   // Already open: named, nothing more.
@@ -415,8 +419,11 @@ test('programme-update prepares the derived programme file update with no questi
   assert.equal(waiting.code, 0, waiting.err);
   assert.match(waiting.out, /^A programme file update is already open: https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/40\. Nothing else was prepared/m);
   assert.match(waiting.out, /Nothing else was prepared\. With task auto-merge on, an update that only raises min_toolkit lands once its checks pass, with one notice to the owner after; any other goes to the owner's merge card\.$/m);
-  // In step, and an auto-merge never answered (the owner's choice): nothing written.
-  for (const options of [{ taskPrs: { auto_merge: 'after-gates' }, dependencyUpdates: { auto_merge: 'patch-minor', github_actions: 'owner' } }, { taskPrs: null }]) {
+  // In step, at the newest release older copies must update to with plain releases since (#1546 row 32:
+  // red on the base, which raised it to the running release), and an auto-merge never answered (the
+  // owner's choice): nothing written.
+  const inStep = { taskPrs: { auto_merge: 'after-gates' }, dependencyUpdates: { auto_merge: 'patch-minor', github_actions: 'owner' } };
+  for (const options of [inStep, { ...inStep, minToolkit: NEEDED }, { taskPrs: null }]) {
     const ctx = fixture(t, { quiet: true, ...options });
     ctx.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: transport(none) };
     const result = await run(ctx, ['programme-update']);
@@ -440,7 +447,7 @@ test('programme-update prepares the derived programme file update with no questi
 // which set min_toolkit to an older release, so after its merge the file would still be behind. An open
 // update that sets less than this Toolkit is raised in place, by programme-update and by the owner's
 // yes alike; one that holds it all is still named. Red on the base: named as done, nothing raised.
-test('an open update an older Toolkit made is raised in place to this release, never named as done', async t => {
+test('an open update an older Toolkit made is raised in place to the release older copies must update to, never named as done', async t => {
   const OLDER = '3.230.0';
   const { compareVersions } = require(path.join(scripts, 'toolkit-version.cjs'));
   assert.ok(compareVersions('3.208.0', OLDER) < 0 && compareVersions(OLDER, RUNNING) < 0);
@@ -464,17 +471,22 @@ test('an open update an older Toolkit made is raised in place to this release, n
   assert.equal(repository, SLUG);
   assert.equal(which, open, 'the open update is the one raised');
   assert.equal(mergedText, fileOf(ctx), 'built from the exact merged text');
-  assert.deepEqual(JSON.parse(text), { ...JSON.parse(mergedText), min_toolkit: RUNNING });
-  assert.deepEqual(update.min_toolkit, { from: '3.208.0', to: RUNNING });
+  assert.deepEqual(JSON.parse(text), { ...JSON.parse(mergedText), min_toolkit: NEEDED });
+  assert.deepEqual(update.min_toolkit, { from: '3.208.0', to: NEEDED });
   assert.deepEqual(JSON.parse(made.out), { result: 'raised', url: open.url });
   const plain = await run(ctx, ['programme-update']);
-  assert.equal(plain.out.trim(), `Brought the open update ${open.url} up to this Toolkit: it sets min_toolkit to ${RUNNING} (now 3.208.0), and changes nothing else. ${RAISE_LANDS}`);
+  assert.equal(plain.out.trim(), `Brought the open update ${open.url} up to this Toolkit: it sets min_toolkit to ${NEEDED} (now 3.208.0), and changes nothing else. ${RAISE_LANDS}`);
   // An open update that already sets this release is still named, and nothing is written.
   const current = fixture(t, { quiet: true, minToolkit: '3.208.0' });
   const none = [];
   current.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: transport(openWith(current, RUNNING), none) };
   const named = await run(current, ['programme-update']);
   assert.match(named.out, /^A programme file update is already open: https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/40\. Nothing else was prepared/m);
+  // One at the newest release older copies must update to is not behind either: named, never raised to
+  // the running release (#1546 row 32, matrix R10; red on the base while a plain release came after it).
+  const flagged = fixture(t, { quiet: true, minToolkit: '3.208.0' });
+  flagged.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: transport(openWith(flagged, NEEDED), none) };
+  assert.match((await run(flagged, ['programme-update'])).out, /^A programme file update is already open: https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/40\. Nothing else was prepared/m);
   // An open update whose file cannot be read is named, as before.
   const unread = fixture(t, { quiet: true, minToolkit: '3.208.0' });
   unread.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: transport({ ...openWith(unread, OLDER), text: null }, none) };
@@ -494,15 +506,15 @@ test('an open update an older Toolkit made is raised in place to this release, n
   const asked = [];
   owner.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: transport(openWith(owner, OLDER), asked) };
   const shown = await run(owner, ['setup']);
-  assert.ok(shown.out.split('\n').includes(`- **Programme file:** It is behind this Toolkit: one pull request sets min_toolkit to ${RUNNING} (now 3.208.0). Answer question 1 below.`), shown.out);
+  assert.ok(shown.out.split('\n').includes(`- **Programme file:** It is behind this Toolkit: one pull request sets min_toolkit to ${NEEDED} (now 3.208.0). Answer question 1 below.`), shown.out);
   assert.doesNotMatch(shown.out, /An update waits in/);
   const yes = await reply(owner, '1A');
   assert.equal(yes.code, 0, yes.err);
   assert.equal(asked.length, 1, yes.out);
-  assert.ok(yes.out.split('\n').includes(`Brought the open update https://github.com/${SLUG}/pull/40 up to this Toolkit: it sets min_toolkit to ${RUNNING} (now 3.208.0), and changes nothing else. It applies only after you merge it.`), yes.out);
+  assert.ok(yes.out.split('\n').includes(`Brought the open update https://github.com/${SLUG}/pull/40 up to this Toolkit: it sets min_toolkit to ${NEEDED} (now 3.208.0), and changes nothing else. It applies only after you merge it.`), yes.out);
 });
 
-test('the update keeps the repository\'s own checks, moves min_toolkit up to the running release whenever it is behind, and keeps the file\'s own layout', () => {
+test('the update keeps the repository\'s own checks, moves min_toolkit up to the needed release (the running one with no flagged release) whenever it is behind, and keeps the file\'s own layout', () => {
   const binding = { schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'enabled', required_checks: ['own-z', 'own-a'], min_toolkit: '3.137.0' };
   const update = summary.programmeUpdate({ binding, running: '3.202.0', branchChecks: ['own-a', 'branch'], ownChecks: ['plain-text'] });
   assert.deepEqual(update, { min_toolkit: { from: '3.137.0', to: '3.202.0' }, required_checks: ['own-z', 'own-a', 'branch', 'plain-text'], added: ['branch', 'plain-text'], branchUnread: false });
@@ -522,6 +534,53 @@ test('the update keeps the repository\'s own checks, moves min_toolkit up to the
   assert.deepEqual(summary.branchRequiredChecks({ ok: false, reason: 'plan-has-no-protection' }), []);
   assert.equal(summary.branchRequiredChecks({ ok: false, reason: 'forbidden' }), null);
   assert.equal(summary.branchRequiredChecks(null), null);
+});
+
+// #1546 row 32 (owner decisions INT-TK421-1542, 1549; G0 plan g0-1546-mintoolkit matrix R1 to R12):
+// min_toolkit moves only up to the newest release whose CHANGELOG entry says older copies must update,
+// never past the running release and never down; a release without that section opens no update. F is
+// the flagged release, the two after it are plain. Red on the base: every row behind the running
+// release moved to it (R2, R12 and R7 wanted the running release).
+test('the update raises min_toolkit only to the newest release older copies must update to (R1 to R12)', () => {
+  const readers = require(path.join(scripts, 'toolkit-readers-first.cjs'));
+  const entry = (version, flagged) => `## ${version}\n\n### Fixed\n\n- **Fix ${version}:** words.\n${flagged ? '\n### Older copies must update\n\n- **Governed repositories raise min_toolkit to this release:** it adds the finding code `X_CODE`.\n' : ''}\n`;
+  const CHANGELOG = `# Changelog\n\n${entry('3.250.2', false)}${entry('3.250.1', false)}${entry('3.250.0', true)}${entry('3.249.0', false)}`;
+  const PLAIN = `# Changelog\n\n${entry('3.250.2', false)}${entry('3.250.1', false)}`;
+  const binding = { schema: 'toolkit.programme-binding.v2', governance: 'enabled', required_checks: ['validate'], task_prs: { auto_merge: 'off' }, dependency_updates: { auto_merge: 'off', github_actions: 'owner' } };
+  const raise = (minToolkit, running, { changelogText = CHANGELOG, keyReadable = true, branchChecks = null } = {}) => summary.programmeUpdate({
+    binding: { ...binding, ...(minToolkit === undefined ? {} : { min_toolkit: minToolkit }) }, running, branchChecks, ownChecks: [], keyReadable,
+    needed: readers.neededRelease(running, { changelogText }),
+  });
+  const ROWS = [
+    // [row, min_toolkit, running, options, expected min_toolkit change (null: no update at all)]
+    ['R1 below the flagged release', '3.249.0', '3.250.2', {}, { from: '3.249.0', to: '3.250.0' }],
+    ['R2 at the flagged release, plain releases since', '3.250.0', '3.250.2', {}, null],
+    ['R2 between the flagged and the running release', '3.250.1', '3.250.2', {}, null],
+    ['R3 at the running release', '3.250.2', '3.250.2', {}, null],
+    ['R4 above the running release', '3.251.0', '3.250.2', {}, null],
+    ['R5 no release flagged: the running release, as before', '3.249.0', '3.250.2', { changelogText: PLAIN }, { from: '3.249.0', to: '3.250.2' }],
+    ['R6 the CHANGELOG cannot be read: the running release, as before', '3.249.0', '3.250.2', { changelogText: null }, { from: '3.249.0', to: '3.250.2' }],
+    ['R7 no min_toolkit, the key readable: set to the flagged release', undefined, '3.250.2', {}, { from: null, to: '3.250.0' }],
+    ['R8 no min_toolkit, the key not readable: nothing', undefined, '3.250.2', { keyReadable: false }, null],
+    ['R12 at the flagged release, run from it', '3.250.0', '3.250.0', {}, null],
+    ['R12 at the flagged release, one plain release on', '3.250.0', '3.250.1', {}, null],
+    ['R12 a flagged release newer than the running one is never the target', '3.248.0', '3.249.0', {}, { from: '3.248.0', to: '3.249.0' }],
+  ];
+  for (const [row, minToolkit, running, options, expected] of ROWS) {
+    const update = raise(minToolkit, running, options);
+    assert.deepEqual(expected === null ? update : update?.min_toolkit, expected, row);
+  }
+  // R11: in step on min_toolkit, behind on a required check: the update holds the check alone.
+  assert.deepEqual(raise('3.250.0', '3.250.2', { branchChecks: ['validate', 'build'] }), { min_toolkit: null, required_checks: ['validate', 'build'], added: ['build'], branchUnread: false }, 'R11');
+  // A target the caller read that is not a release at or below the running one gives the running release.
+  for (const needed of ['3.251.0', 'not-a-version', null]) {
+    assert.deepEqual(summary.programmeUpdate({ binding: { ...binding, min_toolkit: '3.249.0' }, running: '3.250.2', needed })?.min_toolkit, { from: '3.249.0', to: '3.250.2' }, String(needed));
+  }
+  // Read from this copy's own CHANGELOG when no target is given: a file at the newest flagged release is in
+  // step, one below it moves to it (never to the running release while a plain release came after it).
+  const realNeeded = readers.neededRelease(RUNNING);
+  assert.equal(summary.programmeUpdate({ binding: { ...binding, min_toolkit: realNeeded }, running: RUNNING }), null, `at ${realNeeded} under ${RUNNING}`);
+  assert.deepEqual(summary.programmeUpdate({ binding: { ...binding, min_toolkit: '3.208.0' }, running: RUNNING })?.min_toolkit, { from: '3.208.0', to: realNeeded });
 });
 
 // Owner UAT of the settings table on this repository: a row with some parts on said NOT SET UP. Some
