@@ -137,7 +137,7 @@ const NOTICES = Object.freeze({
   unreleased: 'Programme Sweep lease not released: this pass could not free the sweep lease, so the next sweep waits until it runs out (at most twenty minutes) and reports this pass as stopped. Three in a row turn the hourly gate red; if it repeats, check what else writes to the evidence store.',
   unsaved: 'Programme Sweep held: this pass saved nothing, so the board was not refreshed and footer cleaning is skipped; the next run retries.',
 });
-const SIGN_IN_FAILURE = `Programme Sweep failed: the governance GitHub App could not sign in. Check ${CLIENT_ID_VARIABLE} and ${PRIVATE_KEY_SECRET}: the App may not be installed on this repository or its evidence store, or the key was revoked.`;
+const SIGN_IN_FAILURE = `Programme Sweep failed: the governance GitHub App could not sign in. Check ${CLIENT_ID_VARIABLE} and ${PRIVATE_KEY_SECRET}: the App may not be installed on this repository or its evidence store, the key was revoked, or the App's installation has not accepted every permission the sweep asks for, such as Actions read-only (accept it on the installation's page on GitHub).`;
 const GENERAL_FAILURE = 'Programme Sweep failed. Open this workflow run, and have an agent run the governance check (toolkit-governance.cjs check), for the cause.';
 const SUMMARY_FAILURE = 'Programme Sweep could not write its metrics summary.';
 const ORDERS_REFUSED = 'Holder orders refused: the evidence store\'s orders/refused folder holds each refused order with its code. Send the controller a corrected order under a new order_id.';

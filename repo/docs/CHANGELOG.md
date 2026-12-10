@@ -1,5 +1,33 @@
 # Toolkit Changelog
 
+## 3.285.0
+
+### Fixed
+
+- **Task page comments:** the DONE WHEN rows reader and the known-limits reader now read HTML comments the same way, through one shared scanner checked against GitHub's own render. A checkbox shown after an inline comment's end (a comment opened after a row's text, a paragraph or a byte order mark) now counts as an unticked row, and the rows a comment opened again after `-->` hides are no longer counted. After such a comment, a fenced block stays hidden as a whole, and the rows and limits the page shows once the hiding ends still count.
+- **Known-limits reasons:** an entry holding `<!--` or `-->`, in code or as an arrow, now names the mark it holds instead of saying it holds an HTML comment.
+- **Hostile input tests:** the shared hostile cases now include free-text line breaks and invisible marks, so readers that ask for them run them, and a selection with no case fails instead of passing empty.
+- **Spelled git and gh words are read as the shell runs them:** the attribution, credential, force-push, default-branch push and merge checks now read `$'\x67it'` and other `$'...'` escapes, a line continuation inside a word, a path's last part such as `/usr/bin/gi\t`, and bash brace expansion such as `{git,push}`, `git com{mit,}`, `{{gh,pr},merge}` or `gi{t..t}` as the git or gh command they run, so a commit with an AI trailer, a credential push or a pull request, or a push to the default branch spelled that way is refused like the plain spelling. The screens that run when a check cannot load read the same spellings. Brace expansion shares one budget per command, linear in its length: a command whose brace expansions spend it, such as thousands of empty `{,}` groups after a push, is refused with that reason where it names git or gh or may merge or push, instead of running past a hook's time limit.
+- **Every merge the shell runs must be the one approved:** with one pull request approved, a plain merge of it in a comment or argument no longer lets a spelled merge of another pull request, or one with an extra option such as `--admin`, run beside it; the merge check now compares every `gh pr merge` the shell runs with the merges it judged. A line continuation inside a merge is read joined, as bash runs it, so a number split across two lines needs the approval of the joined number.
+- **Wrapped merges say what wraps them:** a plain `gh pr merge` run through `bash -c`, `Start-Process` or another wrapper is refused with a message naming that wrapper, instead of one about quotes or escapes it does not have.
+- **A quoted gh path is judged:** `"C:/Program Files/GitHub CLI/gh.exe" pr merge N` is now read by the merge check as the merge it runs.
+
+### Changed
+
+- **The programme sweep's governed repository token asks for Actions read-only:** the sweep's required-check reads need the workflow runs at a head, which a private repository's token reads only with that permission. The workflow template, the Toolkit repository's own copy and the cloud jobs contract (`repo/contracts/cloud-jobs.json`) now ask for it, and the governance check's token line lists it. The evidence store token is unchanged. An App made before Toolkit listed Actions read-only signs in to the sweep only once the owner adds it on the App's settings and accepts it on the installation; until then the sweep fails with its sign-in message, which now names that step.
+
+## 3.284.0
+
+### Added
+
+- **The turn-end owed check names a moved head with no review running:** at a controller's turn end, the live landing read lists each open task pull request whose head moved past its last G2 PASS by more than a clean main merge or a version-only bump, judged by the same carry rule `toolkit-merge-train.cjs find` uses, while no review of that head is assigned or started. It is named whether or not the builder recorded a ready return, with its task where the cache knows the builder, and a head the read cannot follow in full is named too. A G2 the controller started for that pull request after the PASS, or an open G2 record naming it or its task, quiets it; a ready line for the same pull request and head names it once.
+
+### Changed
+
+- **A blocker that names its own task or the parent is the lane's own wait:** a readable `task #<n>:` blocker naming the task itself, or the programme's parent (a wait for a build slot, a lane or a controller handover), never holds a task as BLOCKED, never holds back its queue place or a free-lane pick, and is never a prerequisite. The board shows the task as LANE HELD with a `Lane wait:` reason, the sweep raises UNBLOCKED when only such waits remain, and writing a new one is refused with a message to put that wait in `next_action` instead; one already stored may stay or be removed.
+- **Blocked tasks are checked first at turn end:** `programme.cjs status --turn-end` re-checks every blocker against live state and lists the tasks the board shows as BLOCKED before any other, saying when a blocker is only the lane's own wait.
+- **A blocker no check can read is called out at once:** the owed check names a BLOCKED_RECHECK finding at the turn end that raises it, not four hours later, so a stale free-text blocker is proved or cleared by hand straight away.
+
 ## 3.283.1
 
 ### Fixed
