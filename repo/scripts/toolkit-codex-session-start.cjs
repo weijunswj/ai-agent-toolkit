@@ -79,6 +79,27 @@ function sessionLines(input, dependencies) {
   } catch (error) { return [unavailableLine(input, error)].filter(Boolean); }
 }
 
+// The whole session-start output Codex is given, in characters: its default limit on one hook message is
+// roughly 2,500 tokens, past which it keeps only a preview, so about 2,000 tokens of plain text stay whole.
+const CODEX_TEXT_LIMIT = 8000;
+
+// The "kept through compaction" block (toolkit-keep-this.cjs) for a session start that follows a
+// compaction (source `compact`), in the room `printed` bytes leave, or ''. Codex's side: its own session
+// id finds a gate record the controller wrote with that id (`gate-session --host codex-exec
+// --host-session <the run's session id>`; a Codex app gate has no readable session id), and the
+// controller part goes to a chat no Toolkit launcher started (Codex names no other starter). Any failure
+// adds nothing.
+function keptThroughCompaction(input, dependencies, printed) {
+  if (!input || input.source !== 'compact') return '';
+  try {
+    const environment = dependencies.environment || process.env;
+    const { LAUNCHER_MARKERS } = require('./toolkit-governed-repo.cjs');
+    const keep = dependencies.keepThis || require('./toolkit-keep-this.cjs').KeepThis.local();
+    return keep.text({ cwd: input.cwd, hostSession: typeof input.session_id === 'string' ? input.session_id : null, limit: CODEX_TEXT_LIMIT - printed,
+      ownerStarted: () => !LAUNCHER_MARKERS.some(name => String(environment[name] || '').trim()) });
+  } catch { return ''; }
+}
+
 // The daily slow-CI line (toolkit-slow-ci.cjs), given once per new result, or null. Codex shows no
 // hook message at turn end, so session start is the one place a Codex chat gets it. Never in a
 // session a Toolkit launcher started.
@@ -99,6 +120,8 @@ function unavailableLine(input, error) {
 
 function main(argv = process.argv.slice(2), dependencies = {}) {
   // SessionStart is the only canonical Codex hook event.
+  // The bytes printed to stdout so far, which share Codex's limit with the lines below.
+  let printed = 0;
   try {
     if (JSON.stringify(argv) !== JSON.stringify(HOOK_ARGS)) throw new Error('unexpected hook arguments');
     const pluginRoot = path.resolve(__dirname, '..', '..');
@@ -110,15 +133,20 @@ function main(argv = process.argv.slice(2), dependencies = {}) {
     const result = captured.result;
     if (!result || result.status !== 0) throw new Error('bridge returned a non-zero status');
     replayBridgeOutput(captured.writes);
+    printed = captured.writes.filter(write => write.stream === 'stdout').reduce((sum, write) => sum + write.bytes.length, 0);
   } catch {
     console.log(WARNING);
+    printed = Buffer.byteLength(`${WARNING}\n`, 'utf8');
   }
   let input = {};
   try { input = dependencies.input || (dependencies.readInput ? dependencies.readInput() : {}); } catch { input = {}; }
-  for (const line of sessionLines(input, dependencies)) console.log(line);
+  const lines = sessionLines(input, dependencies);
+  // After a compaction, in every chat, the facts this computer's records keep for it, in the room left.
+  const kept = keptThroughCompaction(input, dependencies, printed + lines.reduce((sum, line) => sum + Buffer.byteLength(`${line}\n`, 'utf8'), 0) + 1);
+  for (const line of [...lines, kept].filter(Boolean)) console.log(line);
   return 0;
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2), { readInput: readHookInput });
 
-module.exports = { HOOK_ARGS, MAX_CAPTURE_BYTES, WARNING, main };
+module.exports = { CODEX_TEXT_LIMIT, HOOK_ARGS, MAX_CAPTURE_BYTES, WARNING, main };

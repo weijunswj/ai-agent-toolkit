@@ -191,6 +191,12 @@ const MATRIX = [
     expect: { checks: { S7: 'drift' }, details: { S7: ['the repository does not allow auto-merge', 'the binding names no required checks, so auto-merge could merge untested code'] }, fixes: { allow_auto_merge: false } } },
   { id: 'M20 merged patch-minor, protection drift', read: { binding: merged(PATCH_MINOR) }, protection: { status: 'drift', reason: null }, workflow: true,
     expect: { checks: { S7: 'drift' } } },
+  // PR 1889 G2 round 2 L5: GitHub Free does not enforce protection on a private repository, so auto-merge
+  // is not on the plan there, never drift (red before: drift with both protection lines).
+  { id: 'M20b private on GitHub Free, merged patch-minor: auto-merge not on the plan', read: { ...PRIVATE, allow_auto_merge: false, binding: merged(PATCH_MINOR) }, protection: { status: 'not-enforceable', reason: 'plan-has-no-protection' }, workflow: true,
+    expect: { checks: { S7: 'not-on-plan' }, details: { S7: [security.AUTO_MERGE_NOT_ON_PLAN] }, fixes: { allow_auto_merge: false } } },
+  { id: 'M20c the same with the workflow missing: only the workflow line is drift', read: { ...PRIVATE, allow_auto_merge: false, binding: merged(PATCH_MINOR) }, protection: { status: 'not-enforceable', reason: 'plan-has-no-protection' },
+    expect: { checks: { S7: 'drift' }, details: { S7: [`${security.WORKFLOW_REL} is missing`] }, files: { workflow: true } } },
   { id: 'M21 merged patch-minor, everything in place', read: { binding: merged(PATCH_MINOR) }, protection: CONFORMANT, workflow: true,
     expect: { checks: { S7: 'ok' }, fixes: { allow_auto_merge: false }, files: { workflow: false } } },
   { id: 'M22 merged binding: GitHub Actions default to the owner', read: { binding: merged(PATCH_MINOR) },

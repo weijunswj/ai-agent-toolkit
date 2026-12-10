@@ -2,7 +2,7 @@
 
 // A task's status in one read (`programme.cjs status`), for the controller to answer the owner from:
 // per task, its board status and what it waits on, its DONE WHEN rows ticked out of all (rows moved
-// to another task counted apart), the next step, the latest owner record and the newest close-out or
+// to another task counted apart) and the accepted known limits that do not hold, the next step, the latest owner record and the newest close-out or
 // progress comment, each with its link. It reads the stored state, each task's page and comments, and
 // the parent's comments once per run, and writes nothing: no state, no GitHub, no journal.
 // TaskStatusReader owns those reads; the line formats are pure functions below it.
@@ -175,6 +175,8 @@ class TaskStatusReader {
       waiting: outcome && doc ? state.waitingCell(outcome, doc, facts) : null,
       gate_from_state_only: Boolean(doc && !state.gateSessionRecorded(doc)),
       progress: doc?.private?.rows ? taskProgress(this.rows, '', doc.private.rows) : page ? taskProgress(this.rows, page.body) : null,
+      // The accepted known limits that do not hold, each an open row the count above does not show.
+      limits: page ? this.rows.openLimits(page.body, { issue, repository: binding.repository, comments }).map(({ line, problem }) => ({ line, problem })) : [],
       next: doc?.next_action || null,
       owner_record: record ? { record: record.record, date: record.date, summary: record.summary, url: record.url, on: record.issue } : null,
       latest: latest ? { date: String(latest.created_at || '').slice(0, 10), line: firstLine(latest.body), url: latest.html_url || `https://github.com/${binding.repository}/issues/${issue}#issuecomment-${latest.id}` } : null,
@@ -205,7 +207,8 @@ function formatStatus(result) {
     if (!task.catalogued) lines.push('- Not in the programme catalogue.');
     if (!task.stored) lines.push('- No stored state.');
     if (task.status) lines.push(`- ${task.status} · Waiting on: ${task.waiting}${task.gate_from_state_only ? ' (gate read from its state alone: no session entry)' : ''}`);
-    lines.push(`- ${progressLine(task.progress)}`);
+    const limits = task.limits || [];
+    lines.push(`- ${progressLine(task.progress)}${limits.length ? `; ${limits.length} accepted known limit${limits.length === 1 ? '' : 's'} not holding (${limits.map(entry => `line ${entry.line}: ${entry.problem}`).join('; ')})` : ''}`);
     lines.push(`- Next: ${task.next || 'none recorded'}`);
     const record = task.owner_record;
     lines.push(`- Owner record: ${record ? `${record.record} ${record.date}${record.on === task.issue ? '' : ` on #${record.on}`}: ${record.summary} ${record.url}` : 'none'}`);
