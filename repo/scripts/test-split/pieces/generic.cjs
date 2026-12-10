@@ -14,7 +14,11 @@
 //   characters within one part); the last part names files, so it is more than `*`.
 // - command: the per-unit command as an argv list (never a shell string, never a shell program), run
 //   from the repository root with no shell. `{file}` stands for the unit's repo-relative path and is
-//   the only placeholder; nothing else is substituted.
+//   the only placeholder; nothing else is substituted. The shell check refuses a command whose
+//   program is a known shell or env by name. It guards against mistakes, not against the
+//   repository: the declaration is the repository's own reviewed file, so a wrapper in front of a
+//   shell (`timeout 60 bash -c ...`, `nice sh -c ...`) or an interpreter one-liner (`python -c`,
+//   `node -e`) is not refused.
 // - count: exactly one rule. `junit`: a repo-relative .xml path holding `{file}` once, where the
 //   command writes a JUnit XML report; a report already there before the unit runs is never counted,
 //   and the report is removed once read. `regex`: a pattern with the named groups tests and failures,

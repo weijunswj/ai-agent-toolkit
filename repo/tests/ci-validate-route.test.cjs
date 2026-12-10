@@ -111,9 +111,9 @@ test('an edit reuses the newest earlier run that tested exactly this code', asyn
 test('every way an earlier run differs from this code runs in full', async () => {
   const cases = [
     ['a failed shard', (r) => { r.jobs.find((job) => job.name === 'tests-windows (windows-2)').conclusion = 'failure'; }, /tests-windows \(windows-2\) finished as failure/],
-    ['a cancelled Windows pack group', (r) => { r.jobs.find((job) => job.name === 'hook-pack-windows (fault+governance)').conclusion = 'cancelled'; }, /hook-pack-windows \(fault\+governance\) finished as cancelled/],
+    ['a cancelled Windows pack group', (r) => { r.jobs.find((job) => job.name === 'hook-pack-windows (env-edit+fault+gate-chat+merge-auto+merge-launch)').conclusion = 'cancelled'; }, /hook-pack-windows \(env-edit\+fault\+gate-chat\+merge-auto\+merge-launch\) finished as cancelled/],
     ['a skipped clock-ahead run (an earlier light run)', (r) => { r.jobs.find((job) => job.name === 'tests-clock-ahead').conclusion = 'skipped'; }, /tests-clock-ahead finished as skipped/],
-    ['a job still running', (r) => { Object.assign(r.jobs.find((job) => job.name === 'hook-pack (ubuntu-latest)'), { status: 'in_progress', conclusion: null }); }, /hook-pack \(ubuntu-latest\) finished as in_progress/],
+    ['a job still running', (r) => { Object.assign(r.jobs.find((job) => job.name === `hook-pack (${shards.HOOK_PACK_LINUX_GROUPS[0]})`), { status: 'in_progress', conclusion: null }); }, /hook-pack \([a-z+-]+\) finished as in_progress/],
     ['a missing shard job', (r) => { r.jobs = r.jobs.filter((job) => job.name !== 'tests-linux (linux-1)'); }, /no tests-linux \(linux-1\) job/],
     ['a duplicate job name with one failure', (r) => { r.jobs.push({ name: 'tests-linux (linux-1)', status: 'completed', conclusion: 'failure' }); }, /tests-linux \(linux-1\) finished as failure/],
     ['shards that tested different commits', (r) => { r.artifacts = [...fullRun(1, { tested: OTHER }).artifacts.slice(0, 1), ...r.artifacts.slice(1)]; }, /no summaries of one same tested commit/],
@@ -331,7 +331,7 @@ test('the check run names the route expects are the ones validate.yml produces',
   assert.deepEqual(Object.keys(names), shards.TEST_JOBS);
   for (const system of shards.SYSTEMS) assert.match(workflow, new RegExp(`shard: \\[${shards.shardIds(MANIFEST, system).join(', ')}\\]`));
   assert.ok(workflow.includes(`families: [${shards.HOOK_PACK_WINDOWS_GROUPS.join(', ')}]`));
-  assert.match(workflow, /os: \[ubuntu-latest\]/);
+  assert.ok(workflow.includes(`families: [${shards.HOOK_PACK_LINUX_GROUPS.join(', ')}]`));
   assert.match(workflow, /name: test-summary-\$\{\{ matrix\.shard \}\}-attempt-\$\{\{ github\.run_attempt \}\}-\$\{\{ github\.sha \}\}/);
   // Both summary checks require the commit the legs step chose.
   assert.match(workflow, /legs_tested: \$\{\{ steps\.legs\.outputs\.tested \}\}/);
