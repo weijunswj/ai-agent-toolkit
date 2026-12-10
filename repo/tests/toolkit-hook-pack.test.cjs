@@ -132,7 +132,13 @@ test('a stall-module row gives each hook the timeout its host gives it, so a hoo
   await pack.main(['run', '--rows', 'U4.push-check-stalls.push'], out, { start });
   const attribution = timeouts.filter(([command]) => /toolkit-(?:claude-attribution|codex-helper)-hook\.(?:cjs|ps1)/.test(command));
   assert.equal(attribution.length, 2, `one attribution hook call per host: ${JSON.stringify(timeouts)}`);
-  for (const [command, timeout] of attribution) assert.equal(timeout, 60000, command);
+  // Each gets the timeout its own hooks.json entry names (the Codex helper hook's 120 s, #1585).
+  const named = { claude: 'toolkit-claude-attribution-hook', codex: 'toolkit-codex-helper-hook' };
+  for (const [command, timeout] of attribution) {
+    const host = /toolkit-codex-helper-hook/.test(command) ? 'codex' : 'claude';
+    const entry = hooksOf(host).hooks.PreToolUse.flatMap(row => row.hooks).find(hook => hook.command.includes(named[host]));
+    assert.equal(timeout, entry.timeout * 1000, command);
+  }
 });
 
 test('the runner applies the known-bad age check with the clock it is given, after the options', async () => {

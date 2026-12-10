@@ -141,7 +141,7 @@ function exportHostSession(input, environment, gate) {
 
 // The hook's stdout for one event. Never throws.
 function respond(event, input, options = {}) {
-  options = { ...options, deadline: options.deadline ?? require('node:perf_hooks').performance.now() + 7500 };
+  options = { ...options, deadline: options.deadline ?? require('node:perf_hooks').performance.now() + eventDeadlineMs(event) };
 
   // Cloud sessions run the merge hold as local ones do (local Toolkit is the base). Differences: a
   // Claude Projects thread's task auto-merge switch is read at merge time from the host's session
@@ -539,10 +539,15 @@ function failed(event, input, gate, error, options = {}) {
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `Toolkit: the governance check failed, so nothing runs in this repository until it works again. ${NEVER_OWNER}` } };
 }
 
-// The hosts stop this hook 10 s after starting its process. As a command, its one deadline counts from
-// that start (performance.now() is time since the process started), so a computer slow to load the
-// scripts leaves less time for GitHub reads, never an answer the host has already stopped.
-const PROCESS_DEADLINE_MS = 7500;
+// Each call's one deadline. A merge reads GitHub one call after another (the pull request, its commits,
+// each closing issue with its sub-issues and timeline, and the trains that reference it), about 1 s per
+// read even with GitHub healthy, so PreToolUse gets 90 s: room for about 80 reads, a train with several
+// closing issues included. The hosts stop PreToolUse 120 s after starting its process (hooks.json), so
+// the hook answers before that. Only a call that reads GitHub uses the time; any other call returns at
+// once. The other events read no GitHub for a merge and keep 7.5 s under their 10 s host timeout.
+const PRE_TOOL_DEADLINE_MS = 90000;
+const OTHER_EVENT_DEADLINE_MS = 7500;
+const eventDeadlineMs = event => event === 'PreToolUse' ? PRE_TOOL_DEADLINE_MS : OTHER_EVENT_DEADLINE_MS;
 
 function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'utf8'), options = {}) {
   const index = argv.indexOf('--event');
@@ -550,11 +555,15 @@ function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'ut
   let input = {};
   try { input = readInput(stdin()); } catch { input = {}; }
   // An unknown event name is a broken install: hold as a prompt would be held.
-  const output = EVENTS.includes(event) ? respond(event, input, options) : failed('UserPromptSubmit', input, null);
+  // As a command, the deadline counts from the process start (performance.now() is time since the
+  // process started), so a computer slow to load the scripts leaves less time for GitHub reads, never
+  // an answer the host has already stopped.
+  const deadline = options.processStart ? { deadline: eventDeadlineMs(event) } : {};
+  const output = EVENTS.includes(event) ? respond(event, input, { ...options, ...deadline }) : failed('UserPromptSubmit', input, null);
   process.stdout.write(`${JSON.stringify(output)}\n`);
   return 0;
 }
 
-if (require.main === module) process.exitCode = main(undefined, undefined, { deadline: PROCESS_DEADLINE_MS });
+if (require.main === module) process.exitCode = main(undefined, undefined, { processStart: true });
 
-module.exports = Object.freeze({ EVENTS, ASKING_LINE, CLOUD_LINE, NEVER_OWNER, STATE_CHANGING_TOOLS, TREE_MOVING, exportHostSession, hostAllow, respond, main });
+module.exports = Object.freeze({ EVENTS, PRE_TOOL_DEADLINE_MS, OTHER_EVENT_DEADLINE_MS, eventDeadlineMs, ASKING_LINE, CLOUD_LINE, NEVER_OWNER, STATE_CHANGING_TOOLS, TREE_MOVING, exportHostSession, hostAllow, respond, main });
