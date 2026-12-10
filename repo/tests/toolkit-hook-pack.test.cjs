@@ -122,8 +122,16 @@ test('check-issues reads the corpus\'s named issues for a repository and fails o
 });
 
 test('a stall-module row gives each hook the timeout its host gives it, so a hook that times its own check can answer', async () => {
-  assert.equal(pack.hookTimeoutMs({ timeout: 60 }), 60000);
-  assert.equal(pack.hookTimeoutMs({}), 60000, 'a hook that names no timeout gets the hosts\' 60 seconds');
+  assert.equal(pack.hookTimeoutMs('claude', 'PreToolUse', { timeout: 60 }), 60000);
+  assert.equal(pack.hookTimeoutMs('claude', 'UserPromptSubmit', { timeout: 10 }), 10000, 'a named timeout wins');
+  // #1585 (PR 1954 G2 L4): a hook that names no timeout gets its host's documented default, 600 s,
+  // which Claude Code lowers to 30 s on a prompt and Codex to 1 s at a session end.
+  for (const host of ['claude', 'codex']) assert.equal(pack.hookTimeoutMs(host, 'PreToolUse', {}), 600000, host);
+  assert.equal(pack.hookTimeoutMs('claude', 'UserPromptSubmit', {}), 30000);
+  assert.equal(pack.hookTimeoutMs('codex', 'UserPromptSubmit', {}), 600000);
+  assert.equal(pack.hookTimeoutMs('codex', 'SessionEnd', {}), 1000);
+  // A host repo/tests/hook-pack/host-timeouts.json does not list never gets a made-up wait.
+  assert.throws(() => pack.hookTimeoutMs('other-host', 'PreToolUse', {}), /gives no default timeout for other-host PreToolUse/);
   // The real stall row through the runner, with a process starter that records each hook's timeout
   // and answers at once: a stall cap put back anywhere in the runner shows as a shorter timeout here.
   const timeouts = [];
@@ -139,6 +147,14 @@ test('a stall-module row gives each hook the timeout its host gives it, so a hoo
     const entry = hooksOf(host).hooks.PreToolUse.flatMap(row => row.hooks).find(hook => hook.command.includes(named[host]));
     assert.equal(timeout, entry.timeout * 1000, command);
   }
+  // Through the runner, the entries that name none: Codex's prompt hook and Claude Code's agent hook
+  // get 600 s; Claude Code's prompt hook keeps the 10 s it names.
+  timeouts.length = 0;
+  await pack.main(['run', '--rows', 'CMD.toolkit-governance-check-is-not-a-command,D4.claude-explore-outside-gate-run'], out, { start });
+  const of = pattern => timeouts.filter(([command]) => pattern.test(command)).map(([, timeout]) => timeout);
+  assert.deepEqual(of(/toolkit-codex-helper-hook/), [600000]);
+  assert.deepEqual(of(/toolkit-claude-agent-hook/), [600000]);
+  assert.deepEqual(of(/toolkit-governance-hook\.cjs"? --event UserPromptSubmit/), [10000]);
 });
 
 test('the runner applies the known-bad age check with the clock it is given, after the options', async () => {
@@ -186,7 +202,8 @@ test('closure fixtures are bounded native-state cases and cover both hosts', () 
     'CLOSURE.unreadable-spellings-codex-tools'];
   // A stale name must not linger to cover a future row.
   for (const id of CODEX_ONLY) assert.ok(rows.some(row => row.id === id && row.hosts.join() === 'codex'), id);
-  // The slow-read rows time the Claude Code governance hook's own deadline under its 10 s timeout.
+  // The slow-read rows run the Claude Code governance hook with slow GitHub reads (its own-time
+  // refusal is unit-tested through main() in toolkit-merge-hold-allow.test.cjs).
   assert.ok(rows.filter(row => !row.fixture?.closure_cloud && !['CLOSURE.codex-shell-broken-helper', 'CLOSURE.slow-read', 'CLOSURE.slow-read-slow-start', ...CODEX_ONLY].includes(row.id) && row.payload.tool_name !== 'Monitor').every(row => row.hosts.includes('claude') && row.hosts.includes('codex')));
 });
 
@@ -374,6 +391,10 @@ test('an expectation that changes, a removed row or a row lowered to known-bad n
   const bad = row({ id: 'B1', hosts: ['claude', 'codex'], status: 'known-bad', lane: 'x', added: '2026-10-30' });
   assert.deepEqual(pack.expectationChanges([bad], [row({ id: 'B1', hosts: ['claude', 'codex'] })]), []);
   assert.deepEqual(pack.expectationChanges([bad], [{ ...bad, known_bad_on: ['codex'] }]), []);
+  // A row moved unchanged to another corpus file (#1585: the launch rows left merge.json to balance
+  // the Windows jobs) proves what it proved; a moved row that also changes still needs its reason.
+  assert.deepEqual(pack.expectationChanges([{ ...bad, family: 'merge' }], [{ ...bad, family: 'merge-launch' }]), []);
+  assert.deepEqual(pack.expectationChanges([{ ...bad, family: 'merge' }], [{ ...bad, family: 'merge-launch', hosts: ['claude'] }]).map(change => change.change), ['hosts changed']);
   // Any other change can stop a row proving what it proved, so each one needs a reason.
   const neutered = [
     { hosts: ['claude'] },

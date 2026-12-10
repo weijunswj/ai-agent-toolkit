@@ -26,7 +26,7 @@ const REQUIRED_JOBS = Object.freeze(['gate', 'issue-closure']);
 const LEG_SETS = Object.freeze({ validate: REQUIRED_JOBS, gate: TEST_JOBS });
 const JOB_ORDER = Object.freeze(['route', ...TEST_JOBS, 'issue-closure', 'gate', 'validate']);
 // The Windows hook-pack groups: each matrix member runs the families joined by +.
-const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+issue-closure', 'closure-matrix', 'closure-shell', 'env-edit+fault+gate-chat', 'governance', 'merge', 'merge-sequence+push']);
+const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+issue-closure', 'closure-matrix', 'closure-shell', 'env-edit+fault+gate-chat+merge-launch', 'governance+merge-auto', 'merge', 'merge-sequence+push']);
 
 // Every test unit the pieces find, repo-relative with forward slashes, sorted. A unit two pieces
 // claim stops every runner mode.
@@ -177,7 +177,7 @@ const CLOCK_AHEAD_JOB = [
 ].join('\n');
 
 // The Linux hook-pack groups, joined by + as on Windows.
-const HOOK_PACK_LINUX_GROUPS = Object.freeze(['attribution+closure-matrix+env-edit+governance+merge+push', 'closure-shell+fault+gate-chat+issue-closure+merge-sequence']);
+const HOOK_PACK_LINUX_GROUPS = Object.freeze(['attribution+closure-matrix+env-edit+governance+merge+merge-auto+merge-launch+push', 'closure-shell+fault+gate-chat+issue-closure+merge-sequence']);
 
 // Each system splits the hook pack into groups of families balanced by measured time (the pack's
 // scoreboard gives each family's seconds), each group in its own job: not one job per family, since

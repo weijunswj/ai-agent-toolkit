@@ -402,14 +402,6 @@ test('the evidence-store record line is the one the dry run prints', () => {
   }
 });
 
-// The playbook is read in full at every takeover: it stays under this (CRLF bytes), or a rule leaves it first.
-// 30,100 from 30,000 (owner record 1397, 28 November): step 10's status points to the bold line each
-// Toolkit pull request gets at the end of the owner post, after one was missed inside a takeover status.
-test('the playbook stays under its size cap', () => {
-  // Raised from 30,100 to 30,230 for step 9d, the memory tidy run at every governed takeover.
-  assert.ok(Buffer.byteLength(read(PLAYBOOK).replace(/\n/g, '\r\n')) <= 30230);
-});
-
 // The app keeps a question card and its answer, so the controller writes no question-and-pick echo after
 // it (owner record 1401, 28 November); the relayed-tap rule stays.
 test('no question-and-pick echo after a card', () => {

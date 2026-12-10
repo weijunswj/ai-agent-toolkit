@@ -111,7 +111,7 @@ test('an edit reuses the newest earlier run that tested exactly this code', asyn
 test('every way an earlier run differs from this code runs in full', async () => {
   const cases = [
     ['a failed shard', (r) => { r.jobs.find((job) => job.name === 'tests-windows (windows-2)').conclusion = 'failure'; }, /tests-windows \(windows-2\) finished as failure/],
-    ['a cancelled Windows pack group', (r) => { r.jobs.find((job) => job.name === 'hook-pack-windows (env-edit+fault+gate-chat)').conclusion = 'cancelled'; }, /hook-pack-windows \(env-edit\+fault\+gate-chat\) finished as cancelled/],
+    ['a cancelled Windows pack group', (r) => { r.jobs.find((job) => job.name === 'hook-pack-windows (env-edit+fault+gate-chat+merge-launch)').conclusion = 'cancelled'; }, /hook-pack-windows \(env-edit\+fault\+gate-chat\+merge-launch\) finished as cancelled/],
     ['a skipped clock-ahead run (an earlier light run)', (r) => { r.jobs.find((job) => job.name === 'tests-clock-ahead').conclusion = 'skipped'; }, /tests-clock-ahead finished as skipped/],
     ['a job still running', (r) => { Object.assign(r.jobs.find((job) => job.name === `hook-pack (${shards.HOOK_PACK_LINUX_GROUPS[0]})`), { status: 'in_progress', conclusion: null }); }, /hook-pack \([a-z+-]+\) finished as in_progress/],
     ['a missing shard job', (r) => { r.jobs = r.jobs.filter((job) => job.name !== 'tests-linux (linux-1)'); }, /no tests-linux \(linux-1\) job/],

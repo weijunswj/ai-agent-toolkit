@@ -189,7 +189,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        families: [attribution+closure-matrix+env-edit+governance+merge+push, closure-shell+fault+gate-chat+issue-closure+merge-sequence]
+        families: [attribution+closure-matrix+env-edit+governance+merge+merge-auto+merge-launch+push, closure-shell+fault+gate-chat+issue-closure+merge-sequence]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -216,7 +216,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        families: [attribution+issue-closure, closure-matrix, closure-shell, env-edit+fault+gate-chat, governance, merge, merge-sequence+push]
+        families: [attribution+issue-closure, closure-matrix, closure-shell, env-edit+fault+gate-chat+merge-launch, governance+merge-auto, merge, merge-sequence+push]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

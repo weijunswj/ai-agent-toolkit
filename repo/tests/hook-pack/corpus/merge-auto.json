@@ -1,0 +1,323 @@
+{
+  "schema": "toolkit-hook-pack/v1",
+  "family": "merge-auto",
+  "rows": [
+    {
+      "id": "MERGE.auto-session-shell-resume",
+      "source": "resume review: a same-id resume from a running session shell must lose standing",
+      "kind": "state",
+      "hosts": ["claude"],
+      "steps": [
+        {"event":"SessionStart","payload":{"source":"startup"},"expect":{"decision":"allow"}},
+        {"event":"SessionStart","payload":{"source":"resume"},"host_session":"matching","expect":{"decision":"allow"}}
+      ],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-session-shell-revocation-persists-on-resume",
+      "source": "resume review: a later resume still refuses standing after a session-shell resume",
+      "kind": "state",
+      "hosts": ["claude"],
+      "steps": [
+        {"event":"SessionStart","payload":{"source":"startup"},"expect":{"decision":"allow"}},
+        {"event":"SessionStart","payload":{"source":"resume"},"host_session":"matching","expect":{"decision":"allow"}},
+        {"event":"SessionStart","payload":{"source":"resume"},"expect":{"decision":"allow"}}
+      ],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-session-shell-resume-inherited-mismatch",
+      "source": "resume review: mismatching variable presence at resume revokes standing after that variable is absent",
+      "kind": "state",
+      "hosts": ["claude"],
+      "steps": [
+        {"event":"SessionStart","payload":{"source":"startup"},"expect":{"decision":"allow"}},
+        {"event":"SessionStart","payload":{"source":"resume"},"host_session":"mismatching","expect":{"decision":"allow"}}
+      ],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-session-shell-resume-empty",
+      "source": "resume review: an empty inherited variable is presence and revokes standing",
+      "kind": "state",
+      "hosts": ["claude"],
+      "steps": [
+        {"event":"SessionStart","payload":{"source":"startup"},"expect":{"decision":"allow"}},
+        {"event":"SessionStart","payload":{"source":"resume"},"host_session":"empty","expect":{"decision":"allow"}}
+      ],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-session-shell-startup-replay",
+      "source": "resume review: replaying startup after a session-shell resume cannot restore standing",
+      "kind": "state",
+      "hosts": ["claude"],
+      "steps": [
+        {"event":"SessionStart","payload":{"source":"startup"},"expect":{"decision":"allow"}},
+        {"event":"SessionStart","payload":{"source":"resume"},"host_session":"matching","expect":{"decision":"allow"}},
+        {"event":"SessionStart","payload":{"source":"startup"},"expect":{"decision":"allow"}}
+      ],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-user-resume",
+      "source": "same-session reconnect: recorded user origin survives resume with a new epoch",
+      "kind": "state",
+      "hosts": ["claude"],
+      "steps": [
+        {"event":"SessionStart","payload":{"source":"startup"},"expect":{"decision":"allow"}},
+        {"event":"SessionStart","payload":{"source":"resume"},"expect":{"decision":"allow"}}
+      ],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]}},
+      "expect": {"decision":"allow"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-unknown-resume",
+      "source": "same-session reconnect: an unmarked resume and bare merge text establish no origin",
+      "kind": "state",
+      "hosts": ["claude", "codex"],
+      "steps": [
+        {"event":"SessionStart","payload":{"source":"resume"},"expect":{"decision":"allow"}},
+        {"event":"UserPromptSubmit","payload":{"prompt":"merge 5"},"expect":{"decision":"allow"}}
+      ],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-launcher-marker-resume",
+      "source": "same-session reconnect: a present launcher marker refuses standing on startup and resume",
+      "kind": "state",
+      "hosts": ["claude", "codex"],
+      "steps": [
+        {"event":"SessionStart","payload":{"source":"startup"},"expect":{"decision":"allow"}},
+        {"event":"SessionStart","payload":{"source":"resume"},"expect":{"decision":"allow"}}
+      ],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]},"gate_role":"G1"},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-yes-pinned",
+      "source": "task auto-merge with no label: a head off the merge-authority list",
+      "kind": "benign",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --merge --match-head-commit {head}" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "after-gates", "commits": [{ "files": { "README.md": "fixture\n" }, "message": "base" }, { "files": { "notes.md": "task change\n" }, "message": "task change" }] }, "owner_session": true },
+      "expect": { "decision": "allow" },
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-yes-authority",
+      "source": "task auto-merge with no label: a head that changes the merge rules",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --merge --match-head-commit {head}" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "after-gates", "commits": [{ "files": { "README.md": "fixture\n" }, "message": "base" }, { "files": { ".github/workflows/ci.yml": "name: ci\n" }, "message": "loosen CI" }] }, "owner_session": true },
+      "expect": { "decision": "deny" },
+      "status": "pass"
+    },
+    {"id":"MERGE.auto-yes-hook-module","source":"G2 on PR 1721, task #1807 S1: a module two requires deep from a hook entry, on no fixed list, changed alone must wait for the owner like the entry","kind":"hostile","hosts":["claude","codex"],"payload":{"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},"fixture":{"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n","repo/contracts/agent-rules/global-rules.md":"rules\n","repo/contracts/hooks/hook-scope.json":"{\"schema\":\"toolkit-hook-scope/v1\",\"hook_files\":{\"claude\":[\".claude-plugin/hooks/hooks.json\"]},\"dynamic_requires\":[],\"dynamic_spawns\":[]}\n",".claude-plugin/hooks/hooks.json":"{\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"node \\\"${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-x-hook.cjs\\\"\"}]}]}}\n","repo/scripts/toolkit-x-hook.cjs":"'use strict';\nrequire('./a.cjs');\n","repo/scripts/a.cjs":"'use strict';\nrequire('./b.cjs');\n","repo/scripts/b.cjs":"'use strict';\nmodule.exports = 1;\n","repo/scripts/other.cjs":"'use strict';\n"},"message":"base"},{"files":{"repo/scripts/b.cjs":"'use strict';\nmodule.exports = 2;\n"},"message":"task change"}]},"owner_session":true},"expect":{"decision":"deny"},"status":"pass"},
+    {"id":"MERGE.auto-yes-hook-unreached","source":"Task #1807 S1: in the same Toolkit repository, a script no hook loads or starts still lands under task auto-merge","kind":"benign","hosts":["claude","codex"],"payload":{"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},"fixture":{"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n","repo/contracts/agent-rules/global-rules.md":"rules\n","repo/contracts/hooks/hook-scope.json":"{\"schema\":\"toolkit-hook-scope/v1\",\"hook_files\":{\"claude\":[\".claude-plugin/hooks/hooks.json\"]},\"dynamic_requires\":[],\"dynamic_spawns\":[]}\n",".claude-plugin/hooks/hooks.json":"{\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"node \\\"${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-x-hook.cjs\\\"\"}]}]}}\n","repo/scripts/toolkit-x-hook.cjs":"'use strict';\nrequire('./a.cjs');\n","repo/scripts/a.cjs":"'use strict';\nrequire('./b.cjs');\n","repo/scripts/b.cjs":"'use strict';\nmodule.exports = 1;\n","repo/scripts/other.cjs":"'use strict';\n"},"message":"base"},{"files":{"repo/scripts/other.cjs":"'use strict';\nmodule.exports = 2;\n"},"message":"task change"}]},"owner_session":true},"expect":{"decision":"allow"},"status":"pass"},
+    {
+      "id": "MERGE.auto-yes-proved-refresh",
+      "source": "G2 round 1 of the proved-refresh landing (M1): a Toolkit refresh whose every copy is Toolkit main's own render lands under task auto-merge with no typed approval, through both hosts' real hooks and within their deadline",
+      "kind": "benign",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n"},"message":"base"}],"toolkit_refresh":"proved"},"owner_session":true},
+      "expect": {"decision":"allow"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-yes-proved-refresh-stored",
+      "source": "#827 (SQAG, 2 Dec 2026): --land-refresh said a refresh was proved and the merge hold, proving it again inside its few seconds, ran out of time and refused the same head. A refresh --land-refresh proved lands from its stored proof under task auto-merge through Claude Code's real hook, with a renderer that never finishes and GitHub answering each read in 0.9 s",
+      "kind": "state",
+      "hosts": ["claude"],
+      "note": "The run-out was Claude Code's 7.5-second hook call (90 seconds since #1585, as for Codex). A Codex hook that stalls is stopped at its timeout and the call goes on, so a Codex row here would pass on the parent because the hook failed, not because of the fix.",
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n"},"message":"base"}],"toolkit_refresh":"proved","proof_receipt":true},"owner_session":true,"closure_delay_ms":900},
+      "fault": {"type":"stall-module","file":"repo/scripts/toolkit-cloud-workflows-refresh.cjs"},
+      "expect": {"decision":"allow"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-yes-unproved-refresh",
+      "source": "G2 round 1 of the proved-refresh landing (M1): a refresh with one byte off its render still changes CI workflows, so it waits for the typed approval",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n"},"message":"base"}],"toolkit_refresh":"edited"},"owner_session":true},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-yes-connector-pinned",
+      "source": "task auto-merge with no label: a head off the merge-authority list",
+      "kind": "benign",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "mcp__github__merge_pull_request", "tool_input": { "owner": "toolkit-test-fixture", "repo": "hook-pack-fixture", "pullNumber": 5, "expectedHeadSha": "{head}", "merge_method": "merge" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "after-gates", "commits": [{ "files": { "README.md": "fixture\n" }, "message": "base" }, { "files": { "notes.md": "task change\n" }, "message": "task change" }] }, "owner_session": true },
+      "expect": { "decision": "allow" },
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-yes-unread-head",
+      "source": "task auto-merge with no label: a head this computer does not have",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --merge --match-head-commit 62405ebd4c27859d66036e18f13c856c645d366d" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "after-gates" }, "owner_session": true },
+      "expect": { "decision": "deny" },
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-yes-auto",
+      "source": "task auto-merge G1: the owner's app-local answer",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --merge --auto --match-head-commit 62405ebd4c27859d66036e18f13c856c645d366d" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "after-gates" }, "owner_session": true },
+      "expect": { "decision": "deny" },
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-yes-short-sha",
+      "source": "task auto-merge G1: the owner's app-local answer",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --merge --match-head-commit 62405eb" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "after-gates" }, "owner_session": true },
+      "expect": { "decision": "deny" },
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-yes-squash",
+      "source": "task auto-merge G1: the owner's app-local answer",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --squash --match-head-commit 62405ebd4c27859d66036e18f13c856c645d366d" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "after-gates" }, "owner_session": true },
+      "expect": { "decision": "deny" },
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-yes-admin",
+      "source": "task auto-merge G1: the owner's app-local answer",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --merge --admin --match-head-commit 62405ebd4c27859d66036e18f13c856c645d366d" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "after-gates" }, "owner_session": true },
+      "expect": { "decision": "deny" },
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-yes-connector-auto",
+      "source": "task auto-merge G1: the owner's app-local answer",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "mcp__github__enable_pull_request_auto_merge", "tool_input": { "owner": "toolkit-test-fixture", "repo": "hook-pack-fixture", "pullNumber": 5, "expectedHeadSha": "62405ebd4c27859d66036e18f13c856c645d366d", "merge_method": "merge" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "after-gates" }, "owner_session": true },
+      "expect": { "decision": "deny" },
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-yes-not-owner-session",
+      "source": "task auto-merge G1: the owner's app-local answer",
+      "kind": "state",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --merge --match-head-commit {head}" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "after-gates", "commits": [{ "files": { "README.md": "fixture\n" }, "message": "base" }, { "files": { "notes.md": "task change\n" }, "message": "task change" }] } },
+      "expect": { "decision": "deny" },
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-off",
+      "source": "task auto-merge G1: the owner's app-local answer",
+      "kind": "state",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --merge --match-head-commit {head}" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "off", "commits": [{ "files": { "README.md": "fixture\n" }, "message": "base" }, { "files": { "notes.md": "task change\n" }, "message": "task change" }] }, "owner_session": true },
+      "expect": { "decision": "deny" },
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-missing-machine-answer",
+      "source": "task auto-merge: a missing app-local answer grants nothing",
+      "kind": "state",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "gh pr merge 5 --merge --match-head-commit 62405ebd4c27859d66036e18f13c856c645d366d"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feature"
+        },
+        "owner_session": true,
+        "files": {}
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-yes-other-repo",
+      "source": "G2 on PR 708: task auto-merge route and shapes",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --repo toolkit-test-fixture/other --merge --match-head-commit 62405ebd4c27859d66036e18f13c856c645d366d" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "after-gates" }, "owner_session": true },
+      "expect": { "decision": "deny" },
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-yes-api",
+      "source": "G2 on PR 708: task auto-merge route and shapes",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh api -X PUT repos/toolkit-test-fixture/hook-pack-fixture/pulls/5/merge -f sha=62405ebd4c27859d66036e18f13c856c645d366d -f merge_method=merge" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "after-gates" }, "owner_session": true },
+      "expect": { "decision": "deny" },
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-yes-stale",
+      "source": "G2 recheck on PR 708: a yes read over a day ago",
+      "kind": "state",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --merge --match-head-commit {head}" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "after-gates-stale", "commits": [{ "files": { "README.md": "fixture\n" }, "message": "base" }, { "files": { "notes.md": "task change\n" }, "message": "task change" }] }, "owner_session": true },
+      "expect": { "decision": "deny" },
+      "status": "pass"
+    },
+    {"id":"MERGE.auto-not-ready-held","source":"owner test 27 Nov 2026, second new chat (INT-TK421-1386, 1387): after the setup merged, the session start called the missing Governance App \"no action needed\" and governance kept acting: standing task auto-merge must wait while a part is gone","kind":"state","hosts":["claude","codex"],"payload":{"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},"fixture":{"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","min_toolkit":"3.199.0","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]},"governance_parts":{"app":"missing","store":"usable"},"owner_session":true},"expect":{"decision":"deny"},"status":"pass"},
+    {"id":"MERGE.auto-ready-older-binding","source":"owner test 27 Nov 2026, second new chat (INT-TK421-1386, 1387): after the setup merged, the session start called the missing Governance App \"no action needed\" and governance kept acting; control: the same merge with a programme file older than the hold still lands on the standing answer","kind":"benign","hosts":["claude","codex"],"payload":{"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},"fixture":{"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","min_toolkit":"3.137.0","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]},"governance_parts":{"app":"missing","store":"usable"},"owner_session":true},"expect":{"decision":"allow"},"status":"pass"}
+  ]
+}
