@@ -60,7 +60,7 @@
       "reviewed_through_sha": "e052565b23a83402a4653a86af27c4f9632dd8b1",
       "reviewed_at": "2026-12-08",
       "disposition": "NO_ACTION",
-      "owning_tracker": "#473"
+      "owning_tracker": "#1321"
     },
     {
       "target_key": "source-lock:repo/source-watch/provenance/youdede-infrastructure-change-readiness",
