@@ -759,7 +759,8 @@ test('V1-V8 READY_FOR_G2 and PLAN_READY returns are read, and recorded only once
     const result = fx.turnEnd('exec-a', returnBlock(id, { verdict: 'READY_FOR_G2' }), withMin(min));
     assert.equal(result.error, 'RETURN_BLOCK_INVALID', id);
     assert.ok(!recorded().some(entry => entry.startsWith(`${id}:`)), `${id} is not recorded`);
-    assert.match(checkpoint.readErrors(hash, { sessionsDir: fx.sessionsDir, now: fx.now }).recent.at(-1).message, new RegExp(`requests READY_FOR_G2, which Toolkit copies before ${gate.replace(/\./g, '\\.')} cannot read`), id);
+    const message = checkpoint.readErrors(hash, { sessionsDir: fx.sessionsDir, now: fx.now }).recent.at(-1).message;
+    assert.ok(message.includes(`requests READY_FOR_G2, which Toolkit copies before ${gate} cannot read`), `${id}: ${message}`);
   }
   // V5: a request older copies read is recorded below the gate, as before.
   fx.turnEnd('exec-a', returnBlock('v5', { verdict: 'ACCEPT' }), withMin(below));
