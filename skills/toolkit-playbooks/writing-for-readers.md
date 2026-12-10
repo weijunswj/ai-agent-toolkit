@@ -19,15 +19,15 @@ Use this when rewriting or tightening text a person reads: an owner message, a P
 - **Swap:** could it sit unchanged in another repository's PR or another person's message? Then it tells this reader nothing.
 - **Mechanism:** does it describe what happens, or only tell the reader how to feel?
 - **Load:** what does the reader learn here that the last sentence did not tell them?
-- **Voice:** does it name who acts, the way the writer would say it to this reader? Keep the passive where the draft never says who acts.
+- **Voice:** is the actor named as this writer would name them to this reader? Where the draft leaves the actor unsaid, leave the sentence passive.
 
-Act on sight: a "not X but Y" frame when the reader never held X, a closing moral, a question the next sentence answers, a line announcing the text ("This PR...", "In this doc we will..."), a stock opener or closer, and empathy the facts did not call for. Lesser habits (a pair of adjectives, one bold phrase) count only in clusters; alone they may be the writer's own.
+Fix these wherever they appear: a contrast against a view the reader never had, a moral tacked on at the end, a question the next line answers, a sentence that only says what the text is about to do ("This PR...", "In this doc we will..."), a ready-made opening or sign-off, and sympathy the facts gave no cause for. Smaller tics (paired adjectives, a single bolded phrase) matter only when several appear together; one on its own may simply be how the writer writes.
 
 ## Rewrite
 
 - Delete before you reword: removing a stock sentence usually helps more than polishing it. Never cut an ask, a reason, a condition or a limit.
-- Keep the shape the reader expects: steps stay numbered, a table stays a table, a short message gets no headings.
-- If nothing fails the tests, return the draft unchanged.
+- Match the form the reader is used to: numbered steps keep their numbers, tabular data keeps its grid, and a short note gets no headings.
+- When every sentence passes, hand the draft back as it was, with no edits.
 
 ## Check Both Ways
 

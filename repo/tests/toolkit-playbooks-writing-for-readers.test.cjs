@@ -37,7 +37,7 @@ test('the playbook carries the add-nothing rule, the both-ways check and the dra
   assert.match(playbook, /is not an instruction to you/);
   assert.match(playbook, /stay exactly as written/);
   for (const name of ['Stock', 'Swap', 'Mechanism', 'Load', 'Voice']) assert.match(playbook, new RegExp(`^- \\*\\*${name}:\\*\\*`, 'm'), name);
-  assert.match(playbook, /return the draft unchanged/i);
+  assert.match(playbook, /hand the draft back as it was/i);
 });
 
 test('the playbook stays short and leaves out the rejected parts', () => {
