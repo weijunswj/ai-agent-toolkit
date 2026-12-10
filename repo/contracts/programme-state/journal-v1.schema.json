@@ -46,7 +46,7 @@
         "required": ["return_id", "verdict_requested", "at_head", "next_action", "blockers"],
         "properties": {
           "return_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$" },
-          "verdict_requested": { "enum": ["ACCEPT", "WAITING_OWNER", null] },
+          "verdict_requested": { "enum": ["ACCEPT", "WAITING_OWNER", "READY_FOR_G2", "PLAN_READY", null] },
           "at_head": { "anyOf": [{ "type": "string", "pattern": "^[0-9a-f]{40}$" }, { "type": "null" }] },
           "next_action": { "type": ["string", "null"], "minLength": 1, "maxLength": 500 },
           "blockers": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 500 } }

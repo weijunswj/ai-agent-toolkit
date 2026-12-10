@@ -1,5 +1,38 @@
 # Toolkit Changelog
 
+## 3.282.2
+
+### Fixed
+
+- **Python unittest piece:** when a unit's run also holds another module's doctests, the message now names each doctest by its full dotted name (`doctest pkg.lib.triple`), read from the `Doctest:` line unittest prints on every Python version, instead of cutting a package module's name short (`pkg`). Other modules' tests are named `module <name>`. Which units get no result is unchanged.
+
+## 3.282.1
+
+### Fixed
+
+- **Hook pack session-end timeout:** a Claude Code session-end hook that names no timeout now gets 1.5 seconds in the hook test pack, the budget Claude Code gives all its session-end hooks together; it got 600 seconds, so a slow one could pass the pack while the app stopped it. The pack's table of host default timeouts now holds milliseconds, so it can hold 1.5 seconds.
+
+### Changed
+
+- The writing-for-readers playbook says in its own words that smaller tics count only in groups, so it no longer echoes a six-word run of the upstream Humanize Writing text it was adapted from.
+
+## 3.282.0
+
+### Added
+
+- **The turn-end owed check names a ready review or build that has not started:** in the Claude desktop app, a G1 the controller started whose newest working turn (or a reply carrying the block) ends with a `toolkit-return` block requesting READY_FOR_G2 (or ACCEPT) at a full head is listed under "Ready for the next gate" with its pull request, task and head, saying whether its review is parked with no go-ahead (naming that session) or has not started; a G0 requesting PLAN_READY (or ACCEPT) is listed the same way for its build. The block is read default-deny from the session's own transcript, and the task from its brief's `Assignment:` line. The return counts from the first turn that carried it, so a repeated block does not make it ready again, and the next gate is matched to the builder's pull request, so parallel builders on one task each keep their own line. The line clears once that next gate starts or gets its go-ahead after the return, once `return --consume` names the return, or once the session is archived. Before, such a turn showed only as a session result not acted on, so parked reviews sat for hours; a ready turn is now never listed as both, and anything the check cannot read stays a session result as before.
+- **Gate returns may request READY_FOR_G2 or PLAN_READY:** the checkpoint journal and its schema now accept both values beside ACCEPT and WAITING_OWNER. The checkpoint hook records such a return only once the repository's `min_toolkit` is at or above the release that reads them; below it the return is not recorded and its error says to report it for the controller's `return --record`.
+
+### Changed
+
+- **The attention cache keeps the actionable and newest findings:** when more open findings exist than the cache holds, it keeps work-queue findings first, then new ones, then acknowledgements past their due time, then other acknowledgements, and freeze holds last, the newest first within each; before, it kept the oldest. The owed check's note about findings missing from the cache says so.
+- **A readers gate waits for the merge bump:** before the merge bump, a readers gate a branch adds or changes needs only the "Older copies must update" section, whatever release it names; `bump-version.cjs --next` sets it, and the bumped head must name exactly the release the branch becomes.
+- **The bump commit that moves a readers gate stays version-only:** a bump commit whose only other change is a readers gate line moved to the new release (or back, on an eject's revert) still reads as version-only, so the review carry and the issue-closure train check accept it.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release before gates return the new requests:** the checkpoint journal adds the requested verdicts `READY_FOR_G2` and `PLAN_READY`, which older copies refuse, behind the readers gate `RETURN_VERDICTS_READERS_SINCE`.
+
 ## 3.281.0
 
 ### Added

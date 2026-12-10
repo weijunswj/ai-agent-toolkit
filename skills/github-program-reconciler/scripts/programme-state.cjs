@@ -101,7 +101,7 @@ const ROTATION_PASSES = 12;
 const BOARD_REDRAW_MS = 60 * 60 * 1000;
 const VERDICTS = ['ACCEPT', 'REOPEN', 'WAITING_OWNER'];
 const RETURN_MODES = ['native', 'toolkit_assisted'];
-const REQUESTED_VERDICTS = ['ACCEPT', 'WAITING_OWNER'];
+const REQUESTED_VERDICTS = ['ACCEPT', 'WAITING_OWNER', 'READY_FOR_G2', 'PLAN_READY'];
 const ASSIGNMENT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/;
 const RETURN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const SESSION_HASH = /^[0-9a-f]{16}$/;
@@ -1430,6 +1430,18 @@ function openFindings(attention) {
     .sort((a, b) => Date.parse(b.changed_at) - Date.parse(a.changed_at) || a.id.localeCompare(b.id));
 }
 
+// The open net findings the attention cache keeps (#1808 row 1, INT-TK421-1631 Q1 A): at most `limit`,
+// chosen most actionable first and newest first within a rank: work-queue findings, new ones,
+// acknowledged ones past their due time, acknowledged ones in date, then FREEZE_HELD, which clears by
+// itself, last. The kept ones stay oldest first, the order the cache's readers had.
+function cacheNet(attention, now, limit) {
+  const time = Date.parse(now);
+  const rank = entry => (WORK_QUEUE_CODES.has(entry.code) ? 0 : entry.code === 'FREEZE_HELD' ? 4 : entry.state === 'new' ? 1 : ackOverdue(entry, time) ? 2 : 3);
+  const newest = openFindings(attention).filter(entry => NET_CODES.has(entry.code));
+  const kept = new Set(newest.map((entry, order) => ({ entry, order, rank: rank(entry) })).sort((a, b) => a.rank - b.rank || a.order - b.order).slice(0, limit).map(item => item.entry));
+  return newest.filter(entry => kept.has(entry)).reverse();
+}
+
 // Why marked notes stayed on the page, in the owner's words. The keys are the reader's closed list.
 const NOTE_REASON_TEXT = Object.freeze({
   two_markers: 'there is more than one `## Archive` line',
@@ -2008,7 +2020,7 @@ function validateJournal(doc) {
     check(errors, isObject(entry) && RETURN_ID.test(String(entry.return_id)), `returns[${index}].return_id must be a return id`);
     check(errors, !ids.has(entry?.return_id), `returns[${index}].return_id is repeated`);
     ids.add(entry?.return_id);
-    check(errors, optional(entry?.verdict_requested, value => REQUESTED_VERDICTS.includes(value)), `returns[${index}].verdict_requested must be ACCEPT, WAITING_OWNER or null`);
+    check(errors, optional(entry?.verdict_requested, value => REQUESTED_VERDICTS.includes(value)), `returns[${index}].verdict_requested must be ACCEPT, WAITING_OWNER, READY_FOR_G2, PLAN_READY or null`);
     check(errors, optional(entry?.at_head, isSha), `returns[${index}].at_head must be a full 40-character SHA or null`);
     check(errors, isOptionalText(entry?.next_action), `returns[${index}].next_action must be text of at most ${JOURNAL_TEXT_LIMIT} characters or null`);
     check(errors, Array.isArray(entry?.blockers) && entry.blockers.every(value => isText(value) && value.length <= JOURNAL_TEXT_LIMIT), `returns[${index}].blockers must be a list of text`);
@@ -12370,7 +12382,7 @@ module.exports = Object.freeze({
   graphRow, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
-  RELEASE_UPDATES, runReleaseUpdates, SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,
+  RELEASE_UPDATES, runReleaseUpdates, SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, cacheNet, findingText, attentionDigest, bodySizeDiagnostics,
   RefreshBudget, REFRESH_BUDGET_MS, PASS_BUDGETS, PAGE_RESERVE_MS, END_RESERVE_MS, AGAIN_RESERVE_MS, validatePassDiagnostics,
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
