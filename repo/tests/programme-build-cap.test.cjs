@@ -62,7 +62,7 @@ function fixture({ uatOwed = false, lanePrefix = null } = {}) {
   fx.parent = () => store.read('parent', 421).doc;
   fx.child = n => store.read('child', n).doc;
   // The programme CLI's deps; the merge train's load takes the same ones (programmeDeps).
-  fx.deps = () => ({ transport, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
+  fx.deps = () => ({ transport, binding, originUrl: 'https://github.com/acme/app.git', ...(fx.lanesHome ? { settingsHome: fx.lanesHome } : {}), repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
     attentionDir: fx.attentionDir, environment: {}, localAppData: tmp(), now: () => new Date(github.clock).toISOString(), orderClock: () => github.clock, stdout: { write: text => { fx.output += text; } }, stderr: { write: () => {} } });
   // `toolkit-merge-train.cjs load --json` on the same GitHub and store.
   fx.load = () => train.run(['load', '--json'], tmp(), { programmeDeps: fx.deps() });
@@ -83,6 +83,14 @@ function fixture({ uatOwed = false, lanePrefix = null } = {}) {
     github.addComment(number, { body: `Toolkit-G2: PASS ${sha(number)} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
   };
   fx.setGate = (issue, gate, extra = {}) => store.mutate('child', issue, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE', ...extra, gate: { ...doc.gate, ...gate } }) });
+  // This computer's lane cap (toolkit-controller-settings.cjs): a count, or 'uncapped'.
+  fx.lanes = live => {
+    const settings = require('../scripts/toolkit-controller-settings.cjs');
+    fx.lanesHome = fx.lanesHome || { repositoryId: 'build-cap-lanes', registryOptions: { testOnly: true, stateDirectory: tmp() } };
+    const made = settings.localSettings({ ...fx.lanesHome, repository: REPOSITORY });
+    const quiet = { write: () => true };
+    assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', String(live), '--owner-said', 'lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
+  };
   fx.refuses = (run, code, what) => {
     assert.equal(run.error?.code, code, `${what}: ${run.error?.message || 'assigned'}`);
   };
@@ -118,7 +126,7 @@ test('M1 rows 4, 5: at or over the cap a new G1 build is refused, naming the cou
     const run = fx.assign('G1', 'g1-a1');
     fx.refuses(run, 'OPEN_PR_CAP', `${count} open`);
     assert.match(run.error.message, new RegExp(`open task work is ${count} of ${OPEN_PR_CAP} \\(PRs #101, `));
-    assert.match(run.error.message, /--for-pr <n>; G0 and G2 always start\. Nothing was written\./);
+    assert.match(run.error.message, /--for-pr <n>; a G2 reviews work its PR already counts, and G0 is outside this cap, though every start still needs a free lane\. Nothing was written\./);
     assert.equal(snapshotOf(fx), before, 'nothing written');
   }
 });
@@ -328,6 +336,51 @@ test('a holder order carries for-pr: its fix round runs over the cap, and a new 
   assert.equal(build.error?.code, 'ORDER_INVALID', 'a for-pr that is not a whole number is refused whole');
   const refused = dryRun([{ command: 'assign', issue: TASK, role: 'G1', assignment: 'g1-new' }]);
   assert.equal(refused.result.ops[0].code, 'OPEN_PR_CAP', JSON.stringify(refused.result || refused.error?.message));
+});
+
+// One start check, two layers (INT-TK421-1673). Layer 1, the lane cap, holds every gate start (G0, G1 and
+// G2) first; with no lane cap every unblocked task gets a lane. Red on 5f82415: assign read no lane cap, so
+// the third task's starts below were all assigned.
+test('lane cap, layer 1: past this computer\'s live lanes every role is refused; with no cap every unblocked task gets a lane', () => {
+  const fx = fixture();
+  fx.lanes(3); // #423 landed with rows left: its lane holds it, so one lane is in use before any start
+  for (const issue of [OTHER, BUILDS[0]]) assert.equal(fx.assign('G0', `g0-${issue}`, { issue }).error, null, `#${issue} takes a lane`);
+  const before = snapshotOf(fx);
+  for (const role of ['G0', 'G1', 'G2']) {
+    const run = fx.assign(role, `${role.toLowerCase()}-third`);
+    fx.refuses(run, 'LANE_CAP', `${role} on a third task with 3 lanes`);
+    assert.match(run.error.message, new RegExp(`^${role} not assigned: the lane cap comes first, and every lane is in use \\(3 of 3; G0, G1 and G2 sessions count together`));
+    assert.match(run.error.message, /--live-lanes <n or uncapped>\)\. Nothing was written\.$/);
+  }
+  assert.equal(snapshotOf(fx), before, 'nothing written');
+  // A repeated order adds no lane and is not refused.
+  assert.equal(fx.assign('G0', `g0-${OTHER}`, { issue: OTHER }).error, null, 'a repeated order');
+  fx.lanes('uncapped');
+  for (const issue of [TASK, ...BUILDS.slice(1)]) assert.equal(fx.assign('G0', `g0-${issue}`, { issue }).error, null, `no cap: #${issue} gets a lane`);
+  for (const issue of [OTHER, TASK, ...BUILDS]) assert.equal(fx.child(issue).gate.state, 'ASSIGNED', `#${issue}`);
+});
+
+// When the caps disagree the lane cap wins: a full lane cap refuses a G1 build with PR-cap room, and a fix
+// round or successor that the PR cap lets through; a free lane with the PR cap full is the PR cap's refusal.
+// A start that adds no lane (the successor of a live G1 on its own task) passes a full lane cap.
+test('the caps disagree: the lane cap always comes first, and the PR cap never gets around it', () => {
+  const full = fixture();
+  full.lanes(2);
+  assert.equal(full.assign('G0', 'g0-other', { issue: OTHER }).error, null);
+  full.refuses(full.assign('G1', 'g1-a1'), 'LANE_CAP', 'lane cap full, PR cap empty');
+  full.github.addPr(150, { head: sha(150), contexts: GREEN, branch: 'task/424', body: `Refs #${TASK}` });
+  full.refuses(full.assign('G1', 'g1-fix', { extra: ['--for-pr', '150'] }), 'LANE_CAP', 'a fix round still needs a lane');
+  const pr = fixture();
+  pr.lanes(5);
+  pr.openPrs(OPEN_PR_CAP);
+  pr.refuses(pr.assign('G1', 'g1-a1'), 'OPEN_PR_CAP', 'a free lane, the PR cap full');
+  assert.equal(pr.assign('G0', 'g0-a1').error, null, 'G0 is outside the PR cap');
+  const own = fixture();
+  own.lanes(2);
+  own.setGate(TASK, { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-lost', role: 'G1' } });
+  const next = own.assign('G1', 'g1-next', { extra: ['--supersede', '--reason', 'session lost'] });
+  assert.equal(next.error, null, `a successor on its own task adds no lane: ${next.error?.message}`);
+  own.refuses(own.assign('G0', 'g0-other', { issue: OTHER }), 'LANE_CAP', 'another task with both lanes in use');
 });
 
 // The merge train's `load` and `find` (INT-TK421-1643, G0 plan slice S2): the open-PR cap's load and

@@ -39,6 +39,7 @@
 //     "members": [ { "pr": 12, "head": "<40-hex SHA the review passed>", "g2": "<report link>",
 //                    "tier": "LIGHT|NORMAL|RISKY", "bump": "patch|minor|major|none",
 //                    "uat": "UAT: NOT_REQUIRED (...)", "links": ["Closes #34"],
+//                    "rows": ["Rows #34: 2, 3 (part)"]   (optional: the member's Rows lines for the tasks it links, which find copies),
 //                    "agent_uat": "Agent UAT: PASSED (<evidence>)"   (an OWNER_TEST_NEEDED member's own line, which find copies from its body),
 //                    "owner_ok": "<link to the owner's merge OK, typed or a merge card tap; RISKY members only>",
 //                    "pack_changes": ["<row id>: <why>", ...]   (optional: the member's own "Pack changes" lines),
@@ -195,6 +196,7 @@ const protection = require('./toolkit-governance-protection.cjs');
 const closure = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const residue = require('./workspace-residue-report.cjs');
 const regen = require('./toolkit-merge-train-regen.cjs');
+const { parseRowsLine } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
 
 const SHA = /^[0-9a-f]{40}$/;
 const LEVELS = Object.freeze(['patch', 'minor', 'major']);
@@ -289,6 +291,16 @@ function checkManifest(value) {
     }
     if (member.links !== undefined && (!Array.isArray(member.links) || !member.links.every(line => typeof line === 'string' && LINK_LINE.test(line.trim())))) {
       throw new TrainError(`${where}: "links" lines must each be "Closes #n", "Fixes #n", "Resolves #n" or "Refs #n"`);
+    }
+    if (member.rows !== undefined) {
+      const linked = new Set((member.links || []).map(line => Number(/#(\d+)/.exec(line)[1])));
+      const tasks = new Set();
+      const readable = line => {
+        const parsed = typeof line === 'string' && !/[\r\n]/.test(line) ? parseRowsLine(line.trim()) : null;
+        if (!parsed || parsed.task === null || !linked.has(parsed.task) || tasks.has(parsed.task)) return false;
+        return tasks.add(parsed.task);
+      };
+      if (!Array.isArray(member.rows) || !member.rows.every(readable)) throw new TrainError(`${where}: "rows" must be the member's own Rows lines, one "Rows #<task>: ..." line for each task it links`);
     }
     if (member.pack_changes !== undefined && (!Array.isArray(member.pack_changes) || !member.pack_changes.every(line => typeof line === 'string' && line.trim() && !line.includes('\n')))) {
       throw new TrainError(`${where}: "pack_changes" must be the member's own "Pack changes" lines, one string each`);
@@ -1278,9 +1290,28 @@ function ejectedRows(manifest) {
 const NO_AGENT_UAT = pr => `#${pr} owes an owner test, but the manifest records no Agent UAT: PASSED line for it, so the train cannot say its agent UAT passed: rebuild the manifest from find once the pull request body has its own Agent UAT: PASSED (<evidence>) line`;
 const ownerTest = member => /^UAT: OWNER_TEST_NEEDED\b/.test(member.uat.trim());
 
+// One `Rows #<task>:` line for each task the members' Rows lines name (PR 1935 G2 M2), in task order with
+// its rows in row order: a row any member settles whole is whole, else `(part)`; `none` only where no member
+// names a row. A task where one member takes a row back `(undo)` that another builds gets no line, so a
+// closing word on it is refused and those members land on their own.
+function trainRowsLines(members) {
+  const tasks = new Map();
+  for (const member of members) for (const line of member.rows || []) {
+    const parsed = parseRowsLine(line.trim());
+    const items = tasks.get(parsed.task) || new Map();
+    for (const item of parsed.items) items.set(item.id, [...(items.get(item.id) || []), item.kind]);
+    tasks.set(parsed.task, items);
+  }
+  return [...tasks].sort((a, b) => a[0] - b[0]).flatMap(([task, items]) => {
+    const ids = [...items].sort((a, b) => a[0] - b[0]);
+    if (ids.some(([, kinds]) => kinds.includes('undo') && kinds.some(kind => kind !== 'undo'))) return [];
+    return [`Rows #${task}: ${ids.length ? ids.map(([id, kinds]) => (kinds.includes('done') ? `${id}` : `${id} (${kinds[0]})`)).join(', ') : 'none'}`];
+  });
+}
+
 // A carried pull request counts in the body like a member: its
-// table row, bump level, tier, link lines, UAT and Agent UAT lines and pack changes, since GitHub marks
-// it merged with the train.
+// table row, bump level, tier, link lines, Rows lines, UAT and Agent UAT lines and pack changes, since
+// GitHub marks it merged with the train.
 function body(manifest) {
   const members = landing(manifest);
   const carried = manifest.carried || [];
@@ -1331,6 +1362,8 @@ function body(manifest) {
         ? `Refs ${line.replace(/^\S+ /, '')} (${note}; closed by #${member.pr}'s own closing line when the train lands)`
         : `${line} (${note})`));
     }),
+    // The members' Rows lines, so the closing check reads the train's Closes lines as it reads each member's.
+    ...trainRowsLines(members).flatMap((line, index) => (index ? [line] : ['', line])),
   ];
   // Members that left after boarding have their own Ejected: line above; this table is for those that never boarded.
   const ejected = ejectedRows({ ejected: (manifest.ejected || []).filter(row => !(row && row.merge)) });

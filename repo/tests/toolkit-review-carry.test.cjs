@@ -253,7 +253,7 @@ test('a generated-sync change needs the sync code at the merge base and the head
     // Only the head's sync code differs (the managed-block helper here).
     sync(2, ['README.md'], { [`${BASE}:README.md`]: readme('old'), 'HEAD:README.md': readme('new'), 'HEAD:repo/scripts/toolkit-managed-block.cjs': `${OWN['repo/scripts/toolkit-managed-block.cjs']}// changed\n` }),
     // Line endings and a byte-order mark aside, the same code: boards.
-    sync(3, ['README.md'], { [`${BASE}:README.md`]: readme('old'), 'HEAD:README.md': readme('new'), [`HEAD:${SHIMS}`]: `﻿${OWN[SHIMS].replace(/\n/g, '\r\n')}` }),
+    sync(3, ['README.md'], { [`${BASE}:README.md`]: readme('old'), 'HEAD:README.md': readme('new'), [`HEAD:${SHIMS}`]: `\uFEFF${OWN[SHIMS].replace(/\n/g, '\r\n')}` }),
   ]);
   assert.deepEqual(ready, ['#3'], skipped);
   assert.match(skipped, /#1: .*the sync code here is not this Toolkit's own \(repo\/scripts\/sync-agent-instruction-shims\.cjs\)/);

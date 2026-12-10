@@ -346,6 +346,47 @@ test('body lists every member with one Bump line, the strictest UAT line and eve
   assert.deepEqual(mergeTrainMembers(text), [1, 2], 'the body is recognised as a merge train carrying its members');
 });
 
+// PR 1935 G2 M2: the closing check reads the train PR's own texts, so a train carrying a task's last-row
+// member (its own body: `Closes #2` with `Rows: 2`) once wrote the Closes line without the Rows line and
+// was refused (the issue-closure CI job and the merge hold) while the member alone passed. The train now
+// carries each member's Rows lines, one `Rows #<task>:` line per task, so both read the same. Red on
+// dcca663: no Rows line, the train refused.
+test('a train carrying a task\'s last-row member carries its Rows line, so the closing check reads the train as the member', t => {
+  const f = fixture(t);
+  const { IssueClosureGuard } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
+  const { closureRows } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
+  const page = '## WHY\n\nText.\n\n## DONE WHEN\n\n- [x] the first row\n- [ ] the second row\n- [ ] the third row\n';
+  const issues = { 2: page, 9: '' };
+  const guard = () => new IssueClosureGuard({ repository: 'example-owner/example-repo', rows: closureRows, transport: { request(method, apiPath) {
+    const match = /^repos\/example-owner\/example-repo\/issues\/(\d+)(\/sub_issues\?per_page=100&page=1)?$/.exec(apiPath);
+    if (!match || !(match[1] in issues)) return { status: 404, json: { message: 'Not Found' } };
+    return { status: 200, json: match[2] ? [] : { number: Number(match[1]), state: 'open', body: issues[match[1]], sub_issues_summary: { total: 0 } } };
+  } } });
+  const check = (title, body) => guard().checkTexts([title, body], undefined, { sources: ['title', 'body'] });
+  assert.equal(check('Last slice', 'Last slice.\n\nUAT: NOT_REQUIRED (internal)\n\nBump: patch\n\nRows: 2, 3\n\nCloses #2\n').status, 'allowed', 'the member alone');
+  const members = [f.member(50, '5'.repeat(40), { links: ['Closes #2'], rows: ['Rows #2: 3'] }), f.member(51, '6'.repeat(40), { links: ['Refs #9', 'Refs #2'], rows: ['Rows #2: 2', 'Rows #9: none'] })];
+  const text = train.body(train.checkManifest({ members }));
+  assert.match(text, /^Rows #2: 2, 3$/m, 'one Rows line per task, every member\'s rows for it in row order');
+  assert.match(text, /^Rows #9: none$/m);
+  assert.equal(text.match(/^Rows /gm).length, 2);
+  assert.equal(check('Merge train: #50, #51', text).status, 'allowed', 'the train carrying it');
+  // A row no member settles still refuses the train, as it refuses a member.
+  const short = train.body(train.checkManifest({ members: [members[0]] }));
+  assert.match(check('Merge train: #50', short).reason, /keeps unticked DONE WHEN row 2 that this PR's Rows line does not settle/);
+  // A member's part keeps a row open; another member's whole row settles it.
+  const parts = train.body(train.checkManifest({ members: [f.member(52, '7'.repeat(40), { links: ['Closes #2'], rows: ['Rows #2: 2 (part), 3'] }), f.member(53, '8'.repeat(40), { links: ['Refs #2'], rows: ['Rows #2: 2'] })] }));
+  assert.match(parts, /^Rows #2: 2, 3$/m);
+  // A row one member builds and a later one takes back cannot be told apart in one line: the train writes
+  // nothing for that task, so a closing word on it is refused and the members land on their own.
+  const undo = train.body(train.checkManifest({ members: [f.member(54, '9'.repeat(40), { links: ['Closes #2'], rows: ['Rows #2: 2, 3'] }), f.member(55, 'a'.repeat(40), { links: ['Refs #2'], rows: ['Rows #2: 2 (undo)'] })] }));
+  assert.doesNotMatch(undo, /^Rows #2:/m);
+  assert.equal(check('Merge train: #54, #55', undo).status, 'refused');
+  // The manifest takes only readable `Rows #<task>:` lines for a task the member links.
+  for (const rows of [['Rows: 2'], ['Rows #3: 2'], ['Rows #2: two'], ['Rows #2: 2\nRows #2: 3'], 'Rows #2: 2', ['Rows #2: 2', 'Rows #2: 3']]) {
+    assert.throws(() => train.checkManifest({ members: [f.member(56, 'b'.repeat(40), { links: ['Closes #2'], rows })] }), /"rows"/, JSON.stringify(rows));
+  }
+});
+
 // The closure guard, the sweep, the finder and the programme's train review all read members with the
 // shared reader; a PR listed only under "### Ejected" never boarded and is never read as a member.
 test('the shared train reader reads only the member table, never the "### Ejected" rows the body writes', t => {

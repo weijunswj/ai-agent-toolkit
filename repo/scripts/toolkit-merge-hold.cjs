@@ -247,7 +247,7 @@ const mergeScope = require('./toolkit-auto-merge-eligible.cjs');
 const projectsCloud = require('./toolkit-projects-cloud.cjs');
 const bindingCache = require('./toolkit-governance-binding.cjs');
 const { validateRemoteIdentity, repositoryIdForCanonicalRemote } = require('./toolkit-repository-identity.cjs');
-const { GitHubTransport, IssueClosureGuard } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const { GitHubTransport, IssueClosureGuard, closureRows } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
 
 const APPROVALS_BASENAME = 'merge-approvals.v1.json';
@@ -1838,6 +1838,10 @@ function judge(merge, approvals, standing = null, evidence = null) {
   return { approval };
 }
 
+// PowerShell's special escapes, which stand for another character (`t a tab, `u{20} a space).
+const PS_SPECIAL_ESCAPE = /`(?:[0abefnrtv]|u\{[0-9A-Fa-f]{1,6}\})/;
+const PS_SPECIAL_ESCAPES = new RegExp(PS_SPECIAL_ESCAPE.source, 'g');
+
 // A refusal for a shell command that could make an approval without the user, or merges outside
 // what an approval can allow; '' when there is none.
 function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
@@ -1854,11 +1858,20 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   const shared = sharedCommands(text, shell);
   if (shared === null && /\b(?:push|merge)\b/i.test(text)) return refuse('Toolkit\'s shell reader cannot read this command (shells nested too deeply), and it may push or merge, so it is refused. Split it into plain commands.');
   const sharedParts = (shared || []).filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
-  const parts = [...segments(text), ...sharedParts];
+  // The shared reader reads a PowerShell special escape as its letter (merge`t618 as "merget618"),
+  // so outside a POSIX shell the launch rule also reads each as an escaped space: one argument,
+  // "merge 618", as the new session reads it.
+  const special = shell !== 'posix' && PS_SPECIAL_ESCAPE.test(text) ? sharedCommands(text.replace(PS_SPECIAL_ESCAPES, '` '), shell) : null;
+  const specialParts = (special || []).filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
+  const parts = [...segments(text), ...sharedParts, ...specialParts];
   for (const words of parts) {
     let index = 0;
     while (index < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]) || /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start)$/i.test(words[index]) || (words[index].startsWith('-') && index > 0))) index += 1;
-    if (words.slice(0, index + 1).some(word => HOST_WORD.test(path.basename(word))) && launchMergeWording(text)) {
+    // Upkeep wording is judged per argument too: the new session reads one argument, so upkeep the
+    // whole line completes across arguments (`-C git merge" 618"`, the session reads "merge 618") is
+    // not upkeep there. Only the shared reader's words are read this way, as the shell parts them.
+    if (words.slice(0, index + 1).some(word => HOST_WORD.test(path.basename(word)))
+      && (launchMergeWording(text) || ((sharedParts.includes(words) || specialParts.includes(words)) && words.some(word => launchMergeWording(word))))) {
       return refuse('a session an agent starts must not approve a merge, so starting another coding-agent session with a command that mentions merging is refused. Ask the user.');
     }
   }
@@ -2585,6 +2598,7 @@ function decide(input, { registryOptions = {}, now, environment = process.env, h
     } catch (error) { return refuse(error.unmatched ? 'this merge sits inside an assignment, script block or wrapper Toolkit does not read, or a quoted mention sits beside it, so its merge text stays generated or unresolved and it was refused. The approval is kept. Run the merge as its own command.' : error.code === 'MERGE_TEXT_UNRESOLVED' ? 'merge-message content is generated or unresolved. Provide literal text, or write the body file in a separate command before retrying.' : 'the merge-message file could not be read. Provide a readable body file or literal heredoc.'); }
     try {
       const guard = closureGuard || new IssueClosureGuard({ repository: merge.repository, deadlineMs, deadline, maxRequests, readFloorMs: READ_FLOOR_MS,
+        rows: closureRows,
         transport: transport || new GitHubTransport({ ghPath: resolveExecutable('gh', { cwd: cwd || process.cwd(), environment }), timeoutMs }) });
       const result = guard.checkPullRequest(merge.pr, { head: merge.sha, mergeTexts });
       if (result.status !== 'allowed') return refuse(result.reason);

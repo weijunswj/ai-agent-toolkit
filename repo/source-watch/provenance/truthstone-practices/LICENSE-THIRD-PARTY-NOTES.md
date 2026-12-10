@@ -17,4 +17,4 @@ Not used, and never to be adopted without a new vet:
 - The `proportional-planning` and `scope-discipline` skills, which repeat Toolkit's risk tiers, G0 sizing and scope rules.
 - The sibling `truthstone` and `truthstone-claude` plugins (hooks and shell scripts), manifests, icons and display metadata.
 
-Source watch follows `plugins/truthstone-practices` only (`watch_path`); any notice gets a manual review against this vet before the pin moves.
+Source watch follows `plugins/truthstone-practices` (`watch_path`) and the repository root `LICENSE` (`watch_also`), so a licence change at the root also raises a notice; any notice gets a manual review against this vet before the pin moves.
