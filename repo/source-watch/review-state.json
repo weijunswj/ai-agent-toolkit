@@ -30,6 +30,17 @@
       "owning_tracker": "#473"
     },
     {
+      "target_key": "source-lock:repo/source-watch/provenance/traction-humanize-writing",
+      "target_kind": "source_lock",
+      "repository": "Traction-AI-Labs/skills",
+      "ref": "main",
+      "source_lock_path": "repo/source-watch/provenance/traction-humanize-writing/SOURCE-LOCK.json",
+      "reviewed_through_sha": "a74d98b04a9b15610c07a2550ea90c94a68f0b7c",
+      "reviewed_at": "2026-12-10",
+      "disposition": "NO_ACTION",
+      "owning_tracker": "#1336"
+    },
+    {
       "target_key": "source-lock:repo/source-watch/provenance/truthstone-practices",
       "target_kind": "source_lock",
       "repository": "tohin003/Truthstone",

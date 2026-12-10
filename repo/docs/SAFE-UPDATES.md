@@ -104,6 +104,17 @@ For `tohin003/Truthstone`, source watch follows `plugins/truthstone-practices` a
 
 The Truthstone source stays re-authored playbook text only. Future reviews must not adopt its remote checks MCP calls, its sibling hook or script plugins, or safe-shell's ask-before-every-irreversible-step rule without a separate approved source update.
 
+For `Traction-AI-Labs/skills`, source watch follows `plugins/humanize-writing` and the root `LICENSE` and `NOTICE.md` only, and the allowlist is:
+
+- `plugins/humanize-writing/skills/humanize-writing/SKILL.md`
+- `plugins/humanize-writing/skills/humanize-writing/references/patterns.md`
+- `plugins/humanize-writing/LICENSE`
+- `plugins/humanize-writing/skills/humanize-writing/LICENSE`
+- `LICENSE`
+- `NOTICE.md`
+
+The Humanize Writing source stays re-authored playbook text only. Future reviews must not adopt its genre table, AI-detector or writing-sample guidance, word list or worked examples, or the Go Deeper plugin in the same repository, without a separate approved source update.
+
 ## AI Review
 
 Optional AI review is advisory only. It can help summarize a diff, but it cannot approve or apply changes.
