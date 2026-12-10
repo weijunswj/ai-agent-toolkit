@@ -176,7 +176,7 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'gate_chats'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'gate_chats', 'train_bump_files'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.gate_chats !== undefined && fixture.gate_chats !== 'unreadable' && (!Array.isArray(fixture.gate_chats) || !fixture.repo
     || fixture.gate_chats.some(entry => !entry || typeof entry !== 'object' || typeof entry.chat !== 'string' || !['G0', 'G1', 'G2'].includes(entry.gate)
       || (entry.state !== undefined && !['open', 'done', 'lost'].includes(entry.state)) || [entry.head, entry.branch, entry.plan].filter(value => value !== undefined).length > 1
@@ -226,6 +226,9 @@ function fixtureErrors(fixture) {
   if (fixture.start_delay_ms !== undefined && (!Number.isInteger(fixture.start_delay_ms) || fixture.start_delay_ms < 1 || fixture.start_delay_ms > 5000)) errors.push('start_delay_ms must be bounded');
   if (fixture.closure_transport !== undefined && !['missing', 'signed-out'].includes(fixture.closure_transport)) errors.push('closure_transport must name an isolated failure');
   if (fixture.issue_closure !== undefined && (!['open-child', 'closed-child', 'nested-open', 'unavailable', 'target-pr', 'missing-gone', 'retained-title', 'train-members', 'train-ejected', 'train-sibling', 'train-sibling-row', 'owner-test-recorded', 'owner-test-unrecorded', 'owner-test-outsider', 'owner-test-edited', 'rows-left', 'rows-table-split-strike', 'rows-table-summary-pipe', 'rows-table-settled', 'merging-train-two-closes'].includes(fixture.issue_closure) || !fixture.repo)) errors.push('fixture.issue_closure needs a repository and a supported native child state');
+  if (fixture.train_bump_files !== undefined && (!/^train-/.test(String(fixture.issue_closure)) || !Array.isArray(fixture.train_bump_files) || !fixture.train_bump_files.length
+    || fixture.train_bump_files.some(entry => !entry || typeof entry.filename !== 'string' || entry.status !== 'modified' || typeof entry.patch !== 'string'
+      || Object.keys(entry).some(key => !['filename', 'status', 'patch'].includes(key))))) errors.push('fixture.train_bump_files needs a train issue_closure and entries { filename, status: modified, patch }: the other files the train\'s bump commit changes');
   if (fixture.slow_proposal !== undefined && (fixture.slow_proposal !== true || fixture.repo?.governance !== 'undecided')) errors.push('fixture.slow_proposal needs an undecided repository');
   if (fixture.evidence_merge !== undefined) {
     const spec = fixture.evidence_merge;
@@ -860,7 +863,7 @@ class Fixture {
         '| \u2705 1 | **S1** the first row |  |', row2, '', '1 of 1 \u00b7 rows set', '<!-- AI-AGENT-TOOLKIT:programme-state:END ROWS -->', ''].join('\n');
       result[`repos/${repository}/issues/1/timeline?per_page=100&page=1`] = [];
     }
-    if (/^train-/.test(spec.issue_closure)) Object.assign(result, this.#mergedTrainFixture(repository, spec.issue_closure.replace(/^train-/, '')));
+    if (/^train-/.test(spec.issue_closure)) Object.assign(result, this.#mergedTrainFixture(repository, spec.issue_closure.replace(/^train-/, ''), spec.train_bump_files || []));
     if (/^owner-test-/.test(spec.issue_closure)) Object.assign(result, this.#ownerTestFixture(repository, spec.issue_closure.replace(/^owner-test-/, '')));
     return result;
   }
@@ -908,7 +911,9 @@ class Fixture {
   // never held, and with `sibling-row` the table also lists that branch's head as row #23, a pull
   // request GitHub does not show merged. With `ejected` the train is `members` and its `### Ejected`
   // table lists #24, which never boarded, references issue 1 too and owes nothing by its own UAT line.
-  #mergedTrainFixture(repository, kind) {
+  // `bumpFiles` (fixture.train_bump_files) are other files the bump commit changes, such as a readers
+  // gate moved to the new release, as `bump-version.cjs --next` does on a branch that set one.
+  #mergedTrainFixture(repository, kind, bumpFiles) {
     const sibling = !['members', 'ejected'].includes(kind);
     const sha = digit => digit.repeat(40);
     const [main, head21, head22, other, board21, board22, bump, landed, head24] = ['1', '2', '3', '4', '5', '6', '7', '8', '9'].map(sha);
@@ -936,7 +941,7 @@ class Fixture {
       [`repos/${repository}/commits/${board21}`]: { sha: board21, files: added('member-21') },
       [`repos/${repository}/commits/${board22}`]: { sha: board22, files: added('member-22') },
       [`repos/${repository}/commits/${bump}`]: { sha: bump, files: [{ filename: 'repo/contracts/toolkit-local-bridge/version.json', status: 'modified',
-        patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "3.1.0",\n+  "version": "3.1.1",\n   "name": "x"' }] },
+        patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "3.1.0",\n+  "version": "3.1.1",\n   "name": "x"' }, ...bumpFiles] },
       // As GitHub answers: the train's branch holds every head it merged, and main holds only itself.
       [`repos/${repository}/compare/${head21}...${bump}?per_page=1`]: { status: 'ahead' },
       [`repos/${repository}/compare/${other}...${main}?per_page=1`]: { status: 'diverged' },
