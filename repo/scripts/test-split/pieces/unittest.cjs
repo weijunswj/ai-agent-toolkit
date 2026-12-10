@@ -101,32 +101,44 @@ function readUnittestOutput(text) {
   return { tests, passed: Math.max(0, tests - counts.failed - counts.skipped), failed: counts.failed, skipped: counts.skipped, skippedTests };
 }
 
-// The modules other than `module` that a run's verbose result headers name, sorted. A test's id is
+// A doctest's description line, right after its header: `Doctest: <full dotted name>`, then the
+// result on the same line once the test ends.
+const DOCTEST_DESCRIPTION = /^Doctest: ([A-Za-z_][A-Za-z0-9_.]*)(?: \.\.\. |$)/;
+
+// What a run's verbose result headers name besides `module`'s own tests, sorted: `module <name>` for
+// another module's tests, `doctest <full dotted name>` for another module's doctests. A test's id is
 // module.Class.name (Python 3.11 and later) or module.Class (before); the module part may be dotted.
-// An id of one part is a module itself: a module fixture's error (`setUpModule (test_m)`) or a
-// doctest of a module-level function (`double (test_m)`); a doctest in a top-level module's own
-// docstring is `test_m ()`. unittest's stand-in for the unit's own module skipped at import
-// (`unittest.loader.ModuleSkipped`, named after the module) is the unit's own. One unit's run naming
-// another module's tests (a package load_tests that ignores its pattern, a TestCase class imported
-// from another module, or another module's doctests added by load_tests) would count those tests
-// again in every unit that reaches them.
+// An id of one part is a module itself: a module fixture's error (`setUpModule (test_m)`).
+// unittest's stand-in for the unit's own module skipped at import (`unittest.loader.ModuleSkipped`,
+// named after the module) is the unit's own. A doctest's header is its full name split at the last
+// dot (`triple (pkg.lib)`, `lib (pkg)`, and `test_m ()` for a top-level module's own docstring), the
+// same shape as a class's tests before Python 3.11; on every Python version its description line
+// follows with the full name, which tells the two apart. The module cannot be split from a doctest's
+// name (`pkg.lib.Klass.method`), so the doctest is named whole; `module` is a top-level name, so the
+// unit's own doctests are `module` and the names below it. One unit's run naming another module's
+// tests (a package load_tests that ignores its pattern, a TestCase class imported from another
+// module, or another module's doctests added by load_tests) would count those tests again in every
+// unit that reaches them.
 function otherModules(text, module) {
   const found = new Set();
-  for (const line of String(text).replace(/\r\n/g, '\n').split('\n')) {
+  const lines = String(text).replace(/\r\n/g, '\n').split('\n');
+  lines.forEach((line, index) => {
     const moduleDoctest = MODULE_DOCTEST_HEAD.exec(line);
-    if (moduleDoctest) {
-      if (moduleDoctest[1] !== module) found.add(moduleDoctest[1]);
-      continue;
+    const head = moduleDoctest ? null : RESULT_HEAD.exec(line);
+    if (!moduleDoctest && !head) return;
+    const description = DOCTEST_DESCRIPTION.exec(lines[index + 1] || '');
+    const doctestName = moduleDoctest ? moduleDoctest[1] : `${head[2]}.${head[1]}`;
+    if (moduleDoctest || (description && description[1] === doctestName)) {
+      if (doctestName !== module && !doctestName.startsWith(`${module}.`)) found.add(`doctest ${doctestName}`);
+      return;
     }
-    const head = RESULT_HEAD.exec(line);
-    if (!head) continue;
     const parts = head[2].split('.');
     const withName = parts[parts.length - 1] === head[1];
     const owner = parts.length === 1 ? parts[0] : parts.slice(0, withName ? -2 : -1).join('.');
     const suite = parts[parts.length - (withName ? 2 : 1)];
-    if (owner === 'unittest.loader' && suite === 'ModuleSkipped' && head[1] === module) continue;
-    if (owner !== module) found.add(owner || head[2]);
-  }
+    if (owner === 'unittest.loader' && suite === 'ModuleSkipped' && head[1] === module) return;
+    if (owner !== module) found.add(`module ${owner || head[2]}`);
+  });
   return [...found].sort();
 }
 

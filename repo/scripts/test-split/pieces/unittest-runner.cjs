@@ -66,7 +66,7 @@ function runUnit(unit, { python, env, root }) {
       const module = path.posix.basename(unit, '.py');
       const others = otherModules(errText, module);
       if (others.length) {
-        process.stderr.write(`${unit}: its run also ran tests of module ${others.join(', ')}, not only ${module}, so it has no result. Tests of another module would be counted again in every unit that reaches them: a package load_tests that ignores its pattern argument, a TestCase class imported from another module, or a load_tests that adds another module's doctests. Make load_tests use its pattern and add only this module's doctests, and import no TestCase class.\n`);
+        process.stderr.write(`${unit}: its run also ran tests outside module ${module} (${others.join(', ')}), so it has no result. Tests of another module would be counted again in every unit that reaches them: a package load_tests that ignores its pattern argument, a TestCase class imported from another module, or a load_tests that adds another module's doctests. Make load_tests use its pattern and add only this module's doctests, and import no TestCase class.\n`);
         resolve({ ok: false, lines: [] });
         return;
       }
