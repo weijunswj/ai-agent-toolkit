@@ -121,6 +121,27 @@ test('R39b: with no rows stored, a merged, green PR raises READY_TO_CLOSE only o
   assert.doesNotMatch(ready.detail, /unchecked DONE WHEN/);
 });
 
+// #1467 row 16 (INT-TK421-1583): an accepted known limit the owner approved does not hold a task open, and
+// one with no owner record counts as an open row. Red on main: READY_TO_CLOSE was raised with the limit
+// that names no record, since nothing read the section.
+test('R39c: READY_TO_CLOSE waits for each accepted known limit to name the owner\'s record; an approved one never holds it', () => {
+  const fx = fixture();
+  const { doc, sha: blob } = fx.store.read('child', 30);
+  fx.store.write('child', 30, { ...doc, candidate: { ...doc.candidate, branch: 'feature' } }, { sha: blob, previous: doc });
+  fx.pr(60, '1', { branch: 'feature', contexts: [green('validate')] });
+  fx.verdict(60, '1');
+  const ticked = PAGE.replace('- [ ] One', '- [x] One');
+  const limits = entry => `${ticked}\n## ACCEPTED KNOWN LIMITS\n\n${entry}\n`;
+  fx.github.issues.get(30).body = limits('- **PR 60 G2 L2 (rare):** a rare shape. Doc: repo/docs/FEATURE.md#known-limits');
+  const held = fx.reconciler().run();
+  assert.equal(held.findings.some(entry => entry.code === 'READY_TO_CLOSE' && entry.issue === 30), false, 'a limit with no owner record is an open row');
+  assert.equal(held.findings.some(entry => entry.code === 'CHILD_STATE_CONFLICT' && entry.issue === 30 && /no accepted completion/.test(entry.detail)), false, 'a merged slice with a row open is no conflict');
+  const comment = fx.github.addComment(30, { body: 'INT-TK421-103 OWNER-DECISION: park PR 60 G2 L2 as an accepted known limit' });
+  fx.github.issues.get(30).body = limits(`- **PR 60 G2 L2 (rare):** a rare shape. Approved: INT-TK421-103 (https://github.com/acme/app/issues/30#issuecomment-${comment}). Doc: repo/docs/FEATURE.md#known-limits`);
+  const ready = fx.reconciler().run().findings.find(entry => entry.code === 'READY_TO_CLOSE' && entry.issue === 30);
+  assert.ok(ready, 'only an approved limit is open: ready to close');
+});
+
 test('CLOSED_ROWS_UNTICKED reads a closed task with rows by its rows, not its page\'s checkboxes', () => {
   const fx = fixture();
   fx.setRows();
