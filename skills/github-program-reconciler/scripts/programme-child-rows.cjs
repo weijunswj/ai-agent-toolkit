@@ -31,10 +31,13 @@ function polishRows(body) {
   return { rows: 0, under: 'no ROWS or DONE WHEN heading' };
 }
 
-// The unchecked DONE WHEN rows of a page, nested ones too.
+// The unchecked DONE WHEN rows of a page, nested ones too, and a row shown after a comment on its line
+// (text on the page, never a ticked box).
 function uncheckedRows(body) {
   const doneWhen = sectionOf(body, DONE_WHEN);
-  return doneWhen ? (doneWhen.text.match(/^[ \t]*[-*+] \[ \] /gm) || []).length : 0;
+  if (!doneWhen) return 0;
+  const shown = doneWhen.text.split('\n').filter(line => /^[ \t]*[-*+] \[[ xX]\] /.test(shownAfterComment(line))).length;
+  return (doneWhen.text.match(/^[ \t]*[-*+] \[ \] /gm) || []).length + shown;
 }
 
 // What a reader takes of a task page to see a merged PR whose rows stay unticked. A default-deny
@@ -43,7 +46,8 @@ function uncheckedRows(body) {
 //   - a row is `- [ ] ` or `- [x] ` (`*` or `+` for `-`, X in either case) with 0 to 3 spaces before
 //     it, under an ATX heading whose text starts `DONE WHEN` or `ROWS`, up to the next heading of the
 //     same or a higher level; fenced code (``` or ~~~, to its closing fence or the end) and an HTML
-//     comment block (a line starting `<!--`, to the line holding `-->`) hold no rows or headings;
+//     comment block (a line starting `<!--`, to the line holding `-->`) hold no rows or headings, but a row
+//     the page shows after the comment's end on that line counts as an unticked row (it shows as text);
 //   - a merged PR is a row of the one STATE block the sweep draws (one BEGIN STATE line, then one END
 //     STATE line) whose status cell starts MERGED and whose Merged SHA cell links a full commit.
 // Only a row in that subset counts as ticked, and only such a STATE row as merged: a tab or deeper
@@ -59,11 +63,28 @@ const MERGED_ROW = /^\|.*\|#(\d+)\|MERGED(?: · [^|]*)?\|\[[0-9a-f]{7,40}\]\(htt
 // A generated block's BEGIN or END line (toolkit-managed-block.cjs markers).
 const MANAGED = /^<!-- AI-AGENT-TOOLKIT:[^\s:]+:(BEGIN|END) /;
 
+// The text a line that opens with a comment shows after the comment's end, or '': GitHub shows it as
+// text, never as a checkbox. Only the text outside every comment on the line is kept, and a comment
+// left open runs to the line's end.
+function shownAfterComment(line) {
+  if (!/^ {0,3}<!--/.test(line)) return '';
+  let shown = '', at = 0;
+  for (;;) {
+    const open = line.indexOf('<!--', at);
+    if (open < 0) return (shown + line.slice(at)).trim();
+    shown += line.slice(at, open);
+    const end = line.indexOf('-->', open + 4);
+    if (end < 0) return shown.trim();
+    at = end + 3;
+  }
+}
+
 // The one line walk both readers below share, so the rows the backfill converts are exactly the rows
 // the count then counts. `top(line, index)` sees each line outside fenced code and comment blocks;
-// `row(line, index, { doneWhen, generated })` sees each such line that is neither a heading, a fence
-// nor a comment, while it stands under a DONE WHEN or ROWS heading. `generated` is true between a
-// generated block's BEGIN and END lines.
+// `row(line, index, { doneWhen, generated, shown })` sees each such line that is neither a heading, a
+// fence nor a comment, while it stands under a DONE WHEN or ROWS heading, and a comment line there that
+// shows text after its end, with `shown` set to that text. `generated` is true between a generated
+// block's BEGIN and END lines.
 function walkRows(lines, { top = () => {}, row = () => {} }) {
   let fence = null, comment = false, section = 0, doneWhen = false, generated = 0;
   lines.forEach((line, index) => {
@@ -82,6 +103,8 @@ function walkRows(lines, { top = () => {}, row = () => {} }) {
       const managed = MANAGED.exec(line);
       if (managed) generated = Math.max(0, generated + (managed[1] === 'BEGIN' ? 1 : -1));
       comment = !line.slice(line.indexOf('<!--') + 4).includes('-->');
+      const shown = section && !comment ? shownAfterComment(line) : '';
+      if (shown) row(line, index, { doneWhen, generated: generated > 0, shown });
       return;
     }
     const heading = ROWS_HEADING.exec(line);
@@ -104,7 +127,9 @@ function rowTicks(body) {
       if (STATE_BEGIN.test(line)) begins.push(index);
       if (STATE_END.test(line)) ends.push(index);
     },
-    row(line, index, { doneWhen }) {
+    row(line, index, { doneWhen, shown }) {
+      // A row shown after a comment is text on the page, never a box: it counts as unticked.
+      if (shown) { if (CHECKBOX.test(shown)) { unticked += 1; if (doneWhen) doneTotal += 1; } return; }
       const row = CHECKBOX.exec(line);
       if (row && row[1] === ' ') unticked += 1;
       else if (row) ticked += 1;
@@ -121,9 +146,9 @@ function rowTicks(body) {
 function doneWhenChecks(body) {
   const rows = [];
   walkRows(String(body || '').replace(/\r\n/g, '\n').split('\n'), {
-    row(line, index, { doneWhen }) {
-      const row = doneWhen ? CHECKBOX.exec(line) : null;
-      if (row) rows.push({ ticked: row[1] !== ' ', text: line.slice(row[0].length).trim() });
+    row(line, index, { doneWhen, shown }) {
+      const row = doneWhen ? CHECKBOX.exec(shown || line) : null;
+      if (row) rows.push({ ticked: !shown && row[1] !== ' ', text: (shown || line).slice(row[0].length).trim() });
     },
   });
   return rows;
@@ -159,7 +184,9 @@ function doneWhenRows(body) {
       const found = generated ? null : ROWS_HEADING.exec(line);
       if (found && /^DONE WHEN\b/i.test(found[2])) heading = true;
     },
-    row(line, index, { doneWhen, generated }) {
+    row(line, index, { doneWhen, generated, shown }) {
+      // A comment line is never converted, and like any comment it ends the list (below).
+      if (shown) return;
       // A heading, fence or comment between two lines ends the list the walk was in.
       if (index !== last + 1) { previous = 'blank'; listIndent = null; outOfScope = false; }
       last = index;
@@ -205,7 +232,9 @@ function doneWhenRows(body) {
 //   - an entry is a list item at the top of that section (`-`, `*`, `+`, `1.` or `1)` with 0 to 3 spaces
 //     before it, a `[ ]` or `[x]` box after it read past), with the lines straight under it up to a blank
 //     line, the next item or a heading; a paragraph that reads like an entry (a `**PR <n> G2` tag, an
-//     `Approved:` or a `Doc:`) is an entry too; other text in the section (an opening sentence) is no entry;
+//     `Approved:` or a `Doc:`) is an entry too, with no nested list; a line or nested item that opens with a
+//     `**PR <n> G2` tag starts an entry of its own; a comment line with text the page shows after its `-->`
+//     is an entry; other text in the section (an opening sentence) is no entry;
 //   - an entry holds exactly one `Approved: <record ID> (<link to that record's comment on this task>)`,
 //     the record ID as decision records write it (`INT-TK421-1636`), and exactly one
 //     `Doc: <repository path>.md#<anchor>`, the feature doc line where the limit is written down;
@@ -214,6 +243,7 @@ function doneWhenRows(body) {
 const LIMITS_TITLE = 'ACCEPTED KNOWN LIMITS';
 const LIMIT_ITEM = /^ {0,3}(?:[-*+]|[0-9]{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?(.*)$/;
 const ENTRY_SHAPED = /\*\*PR [1-9][0-9]{0,8} G2|\bApproved:|\bDoc:/;
+const TAG_START = /^\*\*PR [1-9][0-9]{0,8} G2/;
 const APPROVED = /(?:^|[ \t(])Approved: ([A-Z][A-Z0-9]{0,19}(?:-[A-Z0-9]{1,20}){0,3}-[1-9][0-9]{0,6}) \(https:\/\/github\.com\/([A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100})\/issues\/([1-9][0-9]{0,8})#issuecomment-([1-9][0-9]{0,19})\)/g;
 const APPROVED_WORD = /\bApproved:/g;
 const DOC = /(?:^|[ \t(])Doc: `?((?!\/)(?![^\s`#]*\.\.)[A-Za-z0-9_.][A-Za-z0-9_./-]{0,199}\.md)#([a-z0-9][a-z0-9-]{0,99})`?(?=$|[ \t.,;)])/g;
@@ -238,7 +268,13 @@ function knownLimits(body) {
     if (comment) { if (line.includes('-->')) comment = false; return; }
     const open = FENCE_OPEN.exec(line);
     if (open) { close(); fence = open[1]; return; }
-    if (/^ {0,3}<!--/.test(line)) { close(); comment = !line.slice(line.indexOf('<!--') + 4).includes('-->'); return; }
+    if (/^ {0,3}<!--/.test(line)) {
+      close();
+      comment = !line.slice(line.indexOf('<!--') + 4).includes('-->');
+      // Text the page shows after the comment's end is an entry; it holds `<!--`, so it never holds (read).
+      if (section && shownAfterComment(line)) entry = { line: index + 1, indent: 0, text: line.trim(), paragraph: true };
+      return;
+    }
     const heading = ROWS_HEADING.exec(line);
     if (heading) {
       close();
@@ -248,13 +284,16 @@ function knownLimits(body) {
     }
     if (!section) return;
     if (/^[ \t]*$/.test(line)) { close(); return; }
-    // A list item indented past the entry's own marker is part of that entry (a nested list).
+    // A list item indented past a list entry's own marker is part of that entry (a nested list), unless it
+    // opens with a finding tag; a paragraph entry has no nested list.
     const item = LIMIT_ITEM.exec(line);
     const indent = /^ */.exec(line)[0].length;
-    if (item && !(entry && indent > entry.indent)) { close(); entry = { line: index + 1, indent, text: item[1].trim() }; return; }
+    if (item && (!entry || entry.paragraph || indent <= entry.indent || TAG_START.test(item[1].trim()))) { close(); entry = { line: index + 1, indent, text: item[1].trim() }; return; }
+    // A line that opens with a finding tag starts its own entry, so it never takes the approval above it.
+    if (entry && !item && TAG_START.test(line.trim())) { close(); entry = { line: index + 1, indent, text: line.trim(), paragraph: true }; return; }
     if (entry) entry.text += ` ${line.trim()}`;
     // A paragraph that reads like an entry is one, so an unapproved limit is never skipped.
-    else if (ENTRY_SHAPED.test(line)) entry = { line: index + 1, indent, text: line.trim() };
+    else if (ENTRY_SHAPED.test(line)) entry = { line: index + 1, indent, text: line.trim(), paragraph: true };
   });
   close();
   return entries.map(read);
@@ -313,4 +352,9 @@ function limitsNote(open) {
   return `; ${open.length} accepted known limit${open.length === 1 ? '' : 's'} not holding (line ${open.map(entry => entry.line).join(', ')}: ${open[0].problem})`;
 }
 
-module.exports = Object.freeze({ POLISH_CAP, DONE_WHEN, LIMITS_TITLE, sectionOf, polishRows, uncheckedRows, rowTicks, doneWhenChecks, doneWhenRows, knownLimits, openLimits, limitsNote });
+// Each open limit with its line and why, for a finding or a status line of its own.
+function limitsText(open) {
+  return `${open.length} accepted known limit${open.length === 1 ? '' : 's'} not holding: ${open.map(entry => `line ${entry.line}: ${entry.problem}`).join('; ')}`;
+}
+
+module.exports = Object.freeze({ POLISH_CAP, DONE_WHEN, LIMITS_TITLE, sectionOf, polishRows, uncheckedRows, rowTicks, doneWhenChecks, doneWhenRows, knownLimits, openLimits, limitsNote, limitsText });

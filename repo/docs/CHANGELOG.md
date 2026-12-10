@@ -1,14 +1,25 @@
 # Toolkit Changelog
 
-## 3.280.0
+## 3.279.4
 
-### Added
+### Fixed
 
-- **Every chat keeps a summary through a compaction, in Claude Code and Codex:** the session start that follows a compaction now adds the "Kept through compaction" block in Codex too, after its own lines and within 8,000 characters. A Codex gate chat gets its own job back when the controller recorded its gate session with Codex's session id, and a Codex chat no Toolkit launcher started gets the controller's lists (lanes in use without the live-lanes figure). A chat these records hold nothing for (a plain folder, governance off, no records, a chat another chat started, a Claude Code cloud session) now gets one line saying so, instead of nothing, so it never reads its compaction summary as whole.
+- **Hook pack timeouts:** a hook entry that names no timeout now gets its host's documented default in the hook test pack: 600 seconds on Claude Code and Codex, 30 seconds for a Claude Code prompt hook and 1 second for a Codex session-end hook (it was 60 seconds everywhere).
+- **Hook deadline tests:** new tests run the Claude Code governance hook as its command does and check that its deadline counts from the process start: 90 seconds for a tool call (with one second left, a merge is refused with "ran out of its own time" and reads nothing from GitHub) and 7.5 seconds for a prompt.
+- **Windows hook pack jobs:** rows of the merge family moved, unchanged, into two new families that run in lighter Windows jobs: its 94 launch rows into `merge-launch` (with the env-edit group) and its 30 auto-merge rows into `merge-auto` (with attribution and issue-closure), so the merge job is no longer close to its 420-second budget. The pack's expectation check no longer counts a row moved unchanged to another file as changed.
+- **Changelog wording:** the 3.279.1 entry now lists the GitHub writes whose closing words are checked as examples, adding writing `gh api` calls and GitHub connector writes.
+- **Accepted known limits are never held silently:** an entry under ACCEPTED KNOWN LIMITS that does not hold (a mistyped record ID, no owner record, no doc line) is now named in a `LIMIT_NOT_HOLDING` finding on its open task, with its line and why, and `programme.cjs status` shows it beside the row count. Before, the task just never read ready to close and nothing said why.
+- **The limits reader keeps entries apart:** a paragraph entry no longer takes the bullet or tagged line under it, and a line or nested item that opens with a `**PR <n> G2` tag starts its own entry, so an unapproved finding never borrows the approval above it.
+- **Text after a comment is read:** text a page shows after a comment's `-->` on the same line is read by both readers. In the limits section it is an entry that never holds; under DONE WHEN or ROWS a checkbox written there counts as an unticked row, since the page shows it as text, never as a box.
+- **Reconciler docs:** the skill now says a limit alone never reopens a closed task; only rows left do.
 
-### Removed
+### Changed
 
-- **The compaction-rotation wording test:** the test that kept the removed "rotate a chat because it compacted" rules from coming back is deleted with the task that removed them. The rules stay removed.
+- **Fewer Toolkit-set byte caps on loaded text:** the n8n adapter's 700-byte cap, the takeover playbook's 30,230-byte cap and the Claude Projects instruction block's 6,200-byte cap are gone. The block cap was its own cap on the text every project loads, separate from the Projects skill budget, with no host cutoff behind it. The Codex combined limit, the gate rules cap and the Projects skill budget stay.
+
+### Older copies must update
+
+- **Governed repositories keep min_toolkit at the readers-first release or later:** this adds the finding code `LIMIT_NOT_HOLDING`, which copies from the readers-first release on read as a code they do not know; the sweep raises it only once the binding's `min_toolkit` reaches that release.
 
 ## 3.279.3
 
@@ -33,7 +44,7 @@
 
 ### Fixed
 
-- **Merge check time:** the merge check now has 90 seconds for its GitHub reads on Claude Code and Codex (was 7.5 seconds on Claude Code and 50 on Codex), and both apps stop the hook at 120 seconds (Codex's edit and connector hook named no time limit before, so it had the app's default). With GitHub answering each read in about a second, a merge train that closes several issues no longer stops itself with "Toolkit's check ran out of its own time" before it can merge. Calls that read nothing from GitHub still answer at once; GitHub writes whose closing words are checked (`gh issue close`, or `gh pr create` or `gh pr edit` with closing words) read GitHub too and can now wait up to 90 seconds. On Claude Code, prompts keep their 10-second limit.
+- **Merge check time:** the merge check now has 90 seconds for its GitHub reads on Claude Code and Codex (was 7.5 seconds on Claude Code and 50 on Codex), and both apps stop the hook at 120 seconds (Codex's edit and connector hook named no time limit before, so it had the app's default). With GitHub answering each read in about a second, a merge train that closes several issues no longer stops itself with "Toolkit's check ran out of its own time" before it can merge. Calls that read nothing from GitHub still answer at once; GitHub writes whose closing words are checked (such as `gh issue close`, `gh pr create` or `gh pr edit` with closing words, writing `gh api` calls and GitHub connector writes) read GitHub too and can now wait up to 90 seconds. On Claude Code, prompts keep their 10-second limit.
 - **Merge hold:** PowerShell's special escapes such as `` `t `` are now read as PowerShell reads them in every shell, so a session started through PowerShell from Claude Code's Bash tool (``pwsh -Command 'codex exec -C git merge`t618'``) and a Codex launch with two escapes, one glued before merge (``codex exec please`tmerge`t618``), are refused instead of handing the new session `merge 618`.
 
 ## 3.279.0
