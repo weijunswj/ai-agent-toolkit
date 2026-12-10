@@ -130,14 +130,54 @@ function mergeDecision(input, options = {}) {
   }
 }
 
-// The screen when the merge hold cannot load: the call's text names merge or push, as written or
-// without what a shell removes from inside a word (SPELLING_MARKS in toolkit-shell-call.cjs, written
-// out here because that module may be what failed): `git pu"sh"` runs git push.
+// The screen when the merge hold cannot load: the call's text names merge or push, as written or as
+// the shell may spell its words (spellingReadings in toolkit-shell-call.cjs, written out here because
+// that module may be what failed): `git pu"sh"`, `git pus$'\x68'` and `git pu{sh,}` run git push.
 const SPELLING_MARKS = /["'`\\$\u2018-\u201e]/g;
+const LINE_CONTINUATION = /[\\`](?:\r?\n|(?:\\r)?\\n)/g;
+const CHARACTER_ESCAPE = /\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3}))/g;
+const BRACE_SEQUENCE = /^(?:(-?\d{1,9})\.\.(-?\d{1,9})|([A-Za-z])\.\.([A-Za-z]))(?:\.\.(-?\d{1,9}))?$/;
+function braceSequence(inner) {
+  const found = BRACE_SEQUENCE.exec(inner);
+  if (!found) return null;
+  const letters = found[3] !== undefined;
+  const from = letters ? found[3].charCodeAt(0) : Number(found[1]);
+  const to = letters ? found[4].charCodeAt(0) : Number(found[2]);
+  const step = (Math.abs(Number(found[5] || 1)) || 1) * (from <= to ? 1 : -1);
+  const width = !letters && (/^-?0\d/.test(found[1]) || /^-?0\d/.test(found[2])) ? Math.max(found[1].length, found[2].length) : 0;
+  const items = [];
+  for (let value = from; (step > 0 ? value <= to : value >= to) && items.length < 64; value += step) {
+    items.push(letters ? String.fromCharCode(value) : value < 0 ? `-${String(-value).padStart(width - 1, '0')}` : String(value).padStart(width, '0'));
+  }
+  return items;
+}
+function braceReading(text, joiner) {
+  const out = []; const open = [];
+  for (const char of String(text)) {
+    if (char === '{') { open.push({ at: out.length, commas: [] }); out.push(char); }
+    else if (char === ',' && open.length) { open[open.length - 1].commas.push(out.length); out.push(char); }
+    else if (char === '}' && open.length) {
+      const group = open.pop();
+      if (group.commas.length) { out[group.at] = ''; for (const at of group.commas) out[at] = joiner; continue; }
+      const items = out.length - group.at <= 32 ? braceSequence(out.slice(group.at + 1).join('')) : null;
+      if (items) { out.length = group.at; out.push(items.join(joiner)); } else out.push(char);
+    } else out.push(char);
+  }
+  return out.join('');
+}
+function spellingReadings(text) {
+  const spelled = String(text).replace(LINE_CONTINUATION, '').replace(CHARACTER_ESCAPE, (match, hex, short, long, octal) => {
+    const code = octal === undefined ? parseInt(hex ?? short ?? long, 16) : parseInt(octal, 8);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : '';
+  }).replace(SPELLING_MARKS, '');
+  const readings = [String(text).replace(SPELLING_MARKS, ''), spelled];
+  if (spelled.includes('{')) readings.push(braceReading(spelled, ' '), braceReading(spelled, ''));
+  return readings;
+}
 function mentionsMergeOrPush(input) {
   let text;
   try { text = JSON.stringify(input || {}); } catch { return true; }
-  return /merge|push/i.test(text) || /merge|push/i.test(text.replace(SPELLING_MARKS, ''));
+  return /merge|push/i.test(text) || spellingReadings(text).some((reading) => /merge|push/i.test(reading));
 }
 
 // The UserPromptSubmit decision: { block: reason } or { context } or {}.

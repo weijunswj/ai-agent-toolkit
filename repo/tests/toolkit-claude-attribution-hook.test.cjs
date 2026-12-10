@@ -90,6 +90,14 @@ test('A23: the fallback screen is broader than the guard, never narrower', () =>
   const { withoutSpellingMarks } = require('../scripts/toolkit-shell-call.cjs');
   const characters = [...Array.from({ length: 95 }, (_, index) => 32 + index), ...Array.from({ length: 7 }, (_, index) => 0x2018 + index)].map(point => String.fromCodePoint(point));
   for (const mark of characters) assert.equal(mayPush(`g${mark}it push`), withoutSpellingMarks(`g${mark}it`) === 'git', `U+${mark.codePointAt(0).toString(16)}`);
+  // Named failure (#1005, PR 1900 G2 L3, L4 and L5): the healthy guard now reads these as git or gh,
+  // so the fallback screens must too.
+  for (const word of ["$'\\x67it'", "$'\\147it'", '/usr/bin/gi\\t', 'gi\\\nt']) {
+    assert.ok(mayPush(`${word} push origin feature`), word);
+    assert.ok(mayCarryAttribution(`${word} commit -m x`), word);
+  }
+  for (const command of ['{git,push} origin feature', 'git pu{sh,} origin', "git pus$'\\x68' origin"]) assert.ok(mayPush(command), command);
+  for (const command of ["$'\\x67h' pr create --title x", 'g\\h pr create --title x', '{git,commit} -m x']) assert.ok(mayCarryAttribution(command), command);
   assert.match(PUSH_CHECK_FAILED_REASON, /^Toolkit could not check this push or pull request for credentials \(the check could not load\), so it refused it\./);
 });
 

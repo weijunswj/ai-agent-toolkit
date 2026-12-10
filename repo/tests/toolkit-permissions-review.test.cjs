@@ -124,7 +124,7 @@ test('hostile inputs: the --drop reader refuses every shape; the path reader nev
   assert.deepEqual(review.readDrop('D1-3').ids, ['D1', 'D2', 'D3']);
   assert.equal(review.readDrop(`D1-D${review.MAX_DROP}`).ids.length, review.MAX_DROP);
   // A look-alike letter is a real letter: the path is read as written and simply does not exist.
-  hostile.expectDefaultDeny(assert, text => review.readPaths(`Bash(cat /work/gone${text})`, { platform: 'linux', home: '/h' }).length > 0, hostile.cases(['line-breaks', 'continued-lines', 'invisible']), { allow: ['cyrillic-look-alike'] });
+  hostile.expectDefaultDeny(assert, text => review.readPaths(`Bash(cat /work/gone${text})`, { platform: 'linux', home: '/h' }).length > 0, hostile.cases(['line-breaks', 'continued-lines', 'invisible']), { allow: ['cyrillic-look-alike', 'cyrillic-look-alike-in-text'] });
   hostile.expectDefaultDeny(assert, text => review.readPaths(`Bash(${text})`, { platform: 'linux', home: '/h' }).length > 0, hostile.cases(hostile.FAMILIES));
 });
 

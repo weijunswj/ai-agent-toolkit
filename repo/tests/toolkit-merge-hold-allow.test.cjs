@@ -175,3 +175,18 @@ test('as a command, the PreToolUse deadline counts from the process start', () =
   assert.ok(reads.length >= 1 && /pulls\/5$/.test(reads[0]), JSON.stringify(reads));
   assert.doesNotMatch(early.permissionDecisionReason || '', /ran out of its own time/);
 });
+
+// PR 1967 G2 M3: braced words that spend the shell reader's brace budget refuse, with that reason, a
+// command that may merge or push, as written or spelled (pu{s,}h), in the merge hold and through the
+// Claude Code hook, and leave any other command alone. Red before: the reader had no brace limit, so
+// no refusal gave this reason.
+test('a command whose brace expansions spend the reader budget is refused where it may merge or push', () => {
+  const ctx = setup();
+  const decide = command => hold.decide(ctx.call(command), { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed });
+  const pad = ` ${'{,}'.repeat(13)}`.repeat(10000);
+  const started = Date.now();
+  for (const command of [`git push origin main${pad}`, `git pu{s,}h origin main${pad}`, `gh pr merge 5${pad}`]) assert.match(decide(command)?.deny || '', /brace expansions/, command.slice(0, 30));
+  assert.equal(decide(`echo hello${pad}`), null, 'braces with no merge or push');
+  assert.match(ctx.hook(ctx.call(`git push origin main${pad}`)).deny || '', /brace expansions/);
+  assert.ok(Date.now() - started < 10000, `took ${Date.now() - started} ms`);
+});

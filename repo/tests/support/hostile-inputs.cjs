@@ -90,6 +90,8 @@ const lineBreaks = [
   yaml('line-breaks', 'cr-after-value-comment', `id: x # note${CR}${HIDDEN}`),
   yaml('line-breaks', 'crlf-line-end', `id: x${CR}\ntimeout-minutes: 5`),
   yaml('line-breaks', 'crlf-then-lone-cr', `id: x${CR}\ntimeout-minutes: 5${CR}${HIDDEN}`),
+  // Free text: the break alone, so a reader that puts it inside a word or a line sees one line split in two.
+  ...['cr', 'nel', 'ls', 'ps'].map(name => prose('line-breaks', `${name}-in-text`, BREAKS[name])),
 ];
 
 const continuedLines = [
@@ -167,6 +169,11 @@ const invisible = [
   yaml('invisible', 'utf16-file', UTF16.toString('utf8'), { place: 'start', bytes: UTF16 }),
   yaml('invisible', 'utf32-file', UTF32.toString('utf8'), { place: 'start', bytes: UTF32 }),
   yaml('invisible', 'bad-utf8-bytes', BAD_UTF8.toString('utf8'), { bytes: BAD_UTF8 }),
+  // Free text: the mark alone, so a reader that puts it inside a word or a line sees a word that only looks the same.
+  prose('invisible', 'bom-in-text', BOM),
+  prose('invisible', 'zero-width-space-in-text', ZWSP),
+  prose('invisible', 'cyrillic-look-alike-in-text', CYRILLIC_ES),
+  prose('invisible', 'non-breaking-hyphen-in-text', NB_HYPHEN),
 ];
 
 const freeText = [
@@ -210,13 +217,16 @@ const shapes = Object.freeze([...lineBreaks, ...continuedLines, ...quoting, ...s
 
 const SYNTAXES = Object.freeze(['yaml', 'shell', 'text']);
 
-// The cases of the given families (and, optionally, syntaxes). An unknown name throws, so a typo
-// never yields an empty list that every reader passes.
+// The cases of the given families (and, optionally, syntaxes). An unknown name throws, and so does a
+// selection with no case, so a typo or a family with no case in a syntax never yields an empty list that
+// every reader passes.
 function cases(families, syntaxes = null) {
   const wanted = new Set(families);
   for (const family of wanted) if (!FAMILIES.includes(family)) throw new Error(`unknown family ${family}`);
   for (const syntax of syntaxes || []) if (!SYNTAXES.includes(syntax)) throw new Error(`unknown syntax ${syntax}`);
-  return shapes.filter(shape => wanted.has(shape.family) && (!syntaxes || syntaxes.includes(shape.syntax)));
+  const list = shapes.filter(shape => wanted.has(shape.family) && (!syntaxes || syntaxes.includes(shape.syntax)));
+  if (!list.length) throw new Error(`no cases for ${[...wanted].join(', ')}${syntaxes ? ` in ${syntaxes.join(', ')}` : ''}`);
+  return list;
 }
 
 // `text` (written with LF) rewritten with every other line-break shape, with a leading byte
