@@ -21,10 +21,11 @@ test('contract: the programme sweep row has two narrow tokens and no personal to
   assert.deepEqual(source.never_granted, ['administration', 'secrets', 'workflows', 'account']);
   const row = source.jobs.find(job => job.id === 'programme-sweep');
   assert.deepEqual(row.tokens, [
-    { name: 'governed', repository: 'governed_repository', takes: ['contents', 'issues', 'pull_requests', 'checks', 'statuses'], read_only: ['contents'] },
+    { name: 'governed', repository: 'governed_repository', takes: ['contents', 'issues', 'pull_requests', 'checks', 'statuses', 'actions'], read_only: ['contents'] },
     { name: 'store', repository: 'evidence_store', takes: ['contents', 'issues', 'pull_requests'] },
   ]);
-  assert.deepEqual(jobs().tokenPermissions(row.tokens[0]), { contents: 'read', issues: 'write', pull_requests: 'write', checks: 'read', statuses: 'read' });
+  assert.deepEqual(jobs().tokenPermissions(row.tokens[0]), { contents: 'read', issues: 'write', pull_requests: 'write', checks: 'read', statuses: 'read', actions: 'read' });
+  // Actions (read): the check readers need the workflow runs at a head on a private repository.
   // Issues and pull requests write let the footer cleaning edit the owner's posts in the store.
   assert.deepEqual(jobs().tokenPermissions(row.tokens[1]), { contents: 'write', issues: 'write', pull_requests: 'write' });
   assert.doesNotMatch(JSON.stringify(source), /TOOLKIT_GOVERNANCE_TOKEN|secret_name/);
@@ -50,7 +51,7 @@ test('guide: the lines the check prints use the App\'s own names, levels and var
   const guide = jobs().buildCloudJobsGuide({ root: ROOT });
   const lines = jobs().guideLines(guide);
   assert.equal(lines[0], 'Cloud jobs: one governance GitHub App, variable TOOLKIT_GOVERNANCE_APP_CLIENT_ID and secret TOOLKIT_GOVERNANCE_APP_PRIVATE_KEY');
-  assert.ok(lines.includes('  Governed repository token: Contents read-only, Issues read and write, Pull requests read and write, Checks read-only, Commit statuses read-only'), lines.join('\n'));
+  assert.ok(lines.includes('  Governed repository token: Contents read-only, Issues read and write, Pull requests read and write, Checks read-only, Commit statuses read-only, Actions read-only'), lines.join('\n'));
   assert.ok(lines.includes('  Evidence store token: Contents read and write, Issues read and write, Pull requests read and write'), lines.join('\n'));
   assert.ok(lines.includes('Never grant: administration, secrets, workflows, account.'));
   // The same words as the setup script shows the owner, from the same helper.

@@ -52,6 +52,10 @@ test('contract: mint permissions match the row', () => {
   const wanted = repository => cloudJobs().tokenPermissions(row.tokens.find(token => token.repository === repository));
   assert.deepEqual(minted('Mint the governed repository token'), wanted('governed_repository'));
   assert.deepEqual(minted('Mint the evidence store token'), wanted('evidence_store'));
+  // The check readers need the workflow runs at a head, which a private repository's token reads only
+  // with Actions (read); the store token never reads checks, so it does not ask for it.
+  assert.match(step('Mint the governed repository token'), /^\s+permission-actions: read\r?$/m);
+  assert.doesNotMatch(step('Mint the evidence store token'), /permission-actions/);
   assert.match(step('Mint the evidence store token'), /owner: \$\{\{ github\.repository_owner \}\}\r?\n\s+repositories: \$\{\{ steps\.binding\.outputs\.store \}\}/);
   assert.doesNotMatch(step('Mint the governed repository token'), /owner:|repositories:/, 'the governed token is for this repository alone');
 });
@@ -201,7 +205,9 @@ for (const [label, env, refresh] of [
   const result = runAction('run', { env: { ...minted, ...env }, refresh });
   assert.equal(result.code, 1);
   assert.deepEqual(result.failures, [action().SIGN_IN_FAILURE]);
-  assert.match(result.failures[0], /TOOLKIT_GOVERNANCE_APP_CLIENT_ID and TOOLKIT_GOVERNANCE_APP_PRIVATE_KEY: the App may not be installed on this repository or its evidence store, or the key was revoked/);
+  assert.match(result.failures[0], /TOOLKIT_GOVERNANCE_APP_CLIENT_ID and TOOLKIT_GOVERNANCE_APP_PRIVATE_KEY: the App may not be installed on this repository or its evidence store, the key was revoked/);
+  // A mint asking for a permission the installation has not accepted fails too; the message names it.
+  assert.match(result.failures[0], /or the App's installation has not accepted every permission the sweep asks for, such as Actions read-only/);
   assert.ok(!result.failures[0].includes(fakeToken) && !result.failures[0].includes(storeToken));
 });
 

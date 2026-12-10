@@ -155,7 +155,7 @@ test('a read-back or memory line Toolkit cannot read refuses the whole plan, wit
   };
   // A look-alike letter in a task's name is a name, as --check-memory reads it; one inside the stop mark
   // fails the entry pattern, so it refuses rather than hiding the mark.
-  hostile.expectDefaultDeny(assert, plans, hostile.cases(['line-breaks', 'invisible']), { allow: ['cyrillic-look-alike', 'non-breaking-hyphen'] });
+  hostile.expectDefaultDeny(assert, plans, hostile.cases(['line-breaks', 'invisible']), { allow: ['cyrillic-look-alike', 'non-breaking-hyphen', 'cyrillic-look-alike-in-text', 'non-breaking-hyphen-in-text'] });
   assert.throws(() => planner.plan(readBack([good]), { memory: '- SCHEDULED TASKS: Old sweep | trig_old | 0 9 * * * | fresh | stopped by \u043ewner 2026-11-01\n' }), error => error.message === 'TASK_MEMORY');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-task-upgrade-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

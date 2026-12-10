@@ -54,6 +54,14 @@ const EXPECTED_POINTS = Object.freeze({
   'bad-utf8-bytes': [0xfffd],
   'guillemet-quote': [0xab, 0xbb],
   'fullwidth-quote-marker': [0xff1e],
+  'cr-in-text': [0x0d],
+  'nel-in-text': [0x85],
+  'ls-in-text': [0x2028],
+  'ps-in-text': [0x2029],
+  'bom-in-text': [0xfeff],
+  'zero-width-space-in-text': [0x200b],
+  'cyrillic-look-alike-in-text': [0x0441],
+  'non-breaking-hyphen-in-text': [0x2011],
 });
 
 test('H-01: every family has cases, ids are unique, and each case holds exactly the code points it names', () => {
@@ -224,4 +232,17 @@ test('H-05: expectDefaultDeny reports accepted cases and stale or unknown except
   assert.throws(() => hostile.expectDefaultDeny(assert, () => false, list, { allow: ['crlf-line-end'] }), /now refuses/);
   assert.throws(() => hostile.expectDefaultDeny(assert, () => false, list, { allow: ['no-such-case'] }), /not cases/);
   assert.throws(() => hostile.expectDefaultDeny(assert, () => true, []), /no hostile inputs/);
+});
+
+// Hostile limits cases empty (#1467): free-text readers ask for the line-break and invisible families in
+// 'text', which held only YAML cases, so their hostile tests ran no case of either. Red on 4d4f3f9: both
+// lists were empty, and cases() returned an empty selection without a word.
+test('H-06: line-break and invisible shapes exist as free text, and an empty selection throws', () => {
+  for (const family of ['line-breaks', 'invisible']) {
+    const list = hostile.cases([family], ['text']);
+    assert.ok(list.length >= 4, `${family} has free-text cases`);
+    for (const shape of list) assert.ok(shape.points.length > 0, `${shape.id} holds the character it names`);
+  }
+  assert.deepEqual(hostile.cases(['line-breaks'], ['text']).map(shape => shape.points[0]).sort((a, b) => a - b), [0x0d, 0x85, 0x2028, 0x2029]);
+  assert.throws(() => hostile.cases(['check-names'], ['text']), /no cases/);
 });
