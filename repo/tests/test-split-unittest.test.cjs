@@ -381,8 +381,9 @@ test('the unittest reader names the modules a run\'s results name besides the un
   assert.deepEqual(otherModules('lib (pkg)\nDoctest: pkg.lib ... ok', 'test_m'), ['doctest pkg.lib']);
   assert.deepEqual(otherModules('method (pkg.lib.Klass)\nDoctest: pkg.lib.Klass.method ... FAIL', 'test_m'), ['doctest pkg.lib.Klass.method']);
   assert.deepEqual(otherModules("triple (pkg.lib)\nDoctest: pkg.lib.triple ... skipped 'later'", 'test_m'), ['doctest pkg.lib.triple']);
-  // The unit's own doctests, a class method's included, stay its own.
+  // The unit's own doctests, a class method's and a nested class method's included, stay its own.
   assert.deepEqual(otherModules('method (test_m.K)\nDoctest: test_m.K.method ... ok', 'test_m'), []);
+  assert.deepEqual(otherModules('x (test_m.Outer.Inner)\nDoctest: test_m.Outer.Inner.x ... ok', 'test_m'), []);
   // A description line that does not repeat the header's name is a test's own docstring, not a
   // doctest's: the header is read as a test of a class (Python before 3.11).
   assert.deepEqual(otherModules('test_a (pkg.mod.C)\nDoctest: elsewhere.thing ... ok', 'test_m'), ['module pkg.mod']);
@@ -422,7 +423,7 @@ test('a unittest unit keeps its own doctests and module fixture errors, and refu
     'lib.py': 'def triple(x):\n    """\n    >>> triple(1)\n    3\n    """\n    return x * 3\n',
     'modlib.py': '"""\n>>> 1 + 1\n2\n"""\n',
     'test_modlib.py': 'import doctest\nimport unittest\n\nimport modlib\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite(modlib))\n    return tests\n',
-    'test_own.py': '"""\n>>> 2 + 2\n4\n"""\nimport doctest\nimport unittest\n\n\ndef double(x):\n    """\n    >>> double(2)\n    4\n    """\n    return x * 2\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite())\n    return tests\n',
+    'test_own.py': '"""\n>>> 2 + 2\n4\n"""\nimport doctest\nimport unittest\n\n\ndef double(x):\n    """\n    >>> double(2)\n    4\n    """\n    return x * 2\n\n\nclass Outer:\n    class Inner:\n        def x(self):\n            """\n            >>> Outer.Inner().x()\n            1\n            """\n            return 1\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite())\n    return tests\n',
     'test_setup.py': 'import unittest\n\n\ndef setUpModule():\n    raise RuntimeError("module fixture failed")\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n',
     'test_lib.py': 'import doctest\nimport unittest\n\nimport lib\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite(lib))\n    return tests\n',
   });
@@ -436,7 +437,7 @@ test('a unittest unit keeps its own doctests and module fixture errors, and refu
   };
   const own = runOne('test_own.py');
   assert.equal(own.run.status, 0, own.run.stderr);
-  assert.equal(own.record.counts.tests, 3, 'the test, the function doctest and the module docstring doctest');
+  assert.equal(own.record.counts.tests, 4, 'the test, the function doctest, the nested class method doctest and the module docstring doctest');
   assert.equal(own.record.counts.failed, 0);
   const setup = runOne('test_setup.py');
   assert.equal(setup.run.status, 1, setup.run.stderr);
