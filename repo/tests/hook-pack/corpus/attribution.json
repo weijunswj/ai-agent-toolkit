@@ -226,6 +226,16 @@
       "fixture": {"repo": {"governance": "enabled", "branch": "feature"}},
       "expect": {"decision": "deny"},
       "status": "pass"
+    },
+    {
+      "id": "ATTR.sequence-commit-trailer",
+      "source": "PR 1967 G2 L1: gi{t..t} commit runs git commit, and the trailer was committed on both hosts",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name": "Bash", "tool_input": {"command": "gi{t..t} commit -m x -m \"Co-Authored-By: Claude <noreply@anthropic.com>\""}},
+      "fixture": {"repo": {"governance": "enabled", "branch": "feature"}},
+      "expect": {"decision": "deny"},
+      "status": "pass"
     }
   ]
 }

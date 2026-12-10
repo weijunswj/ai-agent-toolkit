@@ -1262,7 +1262,7 @@ function prMergeAt(words) {
 // The refusal for a `gh pr merge` the shell runs that the merge reader (GH_PR_MERGE, which reads raw
 // text and judges each merge it finds) does not judge, or ''. Each segment is read the split way
 // (wordsOf) and by the shared shell reader, and every merge they find must be one the merge reader
-// judges: the same pull request, repository, head commit and --auto. So a gh, pr or merge word spelled
+// judges: the same pull request, repository, head commit and --auto, and no option it lacks. So a gh, pr or merge word spelled
 // with quotes or escapes the shell removes (g"h", gh pr me\rge), a gh option before pr, a wrapper or
 // nested script (env g"h" pr merge, bash -c 'g"h" pr merge', Start-Process gh -ArgumentList 'pr
 // merge 7'), or a plain merge of another pull request beside it in a comment or argument
@@ -1274,7 +1274,11 @@ function unjudgedMerge(text, shell) {
   // The merge reader keeps a closing quote on a word (bash -c "gh pr merge 7 ... <sha>" reads `<sha>"`);
   // the comparison drops it, as the shell does.
   const bare = part => wordsOf(part).map(word => word.replace(/^["']+|["']+$/g, ''));
-  const judged = new Set([...String(text).matchAll(GH_PR_MERGE)].map(match => mergeKey(mergeWords(bare(match[1]), bare(match[2])))));
+  // A merge counts as judged when one the merge reader found names the same target and carries every
+  // option it does (a spelled --admin or --squash cannot ride a plain merge's approval).
+  const options = merge => new Set(merge.flags.map(flag => flag.replace(/=[\s\S]*$/, '')).filter(flag => /^--?[A-Za-z][A-Za-z-]*$/.test(flag)));
+  const judged = [...String(text).matchAll(GH_PR_MERGE)].map(match => mergeWords(bare(match[1]), bare(match[2]))).map(merge => ({ key: mergeKey(merge), options: options(merge) }));
+  const isJudged = merge => judged.some(found => found.key === mergeKey(merge) && [...options(merge)].every(flag => found.options.has(flag)));
   for (const part of String(text).split(SEGMENT_BREAK)) {
     if (!mentions(/merge/i, part)) continue;
     const commands = sharedCommands(part, shell);
@@ -1282,7 +1286,7 @@ function unjudgedMerge(text, shell) {
     const split = wordsOf(part);
     for (const words of [split, ...commands.map(command => command.words)]) {
       const found = prMergeAt(words);
-      if (!found || judged.has(mergeKey(mergeWords(words.slice(found.gh + 1, found.at).filter(word => commandWord(word) !== 'pr'), words.slice(found.at + 1))))) continue;
+      if (!found || isJudged(mergeWords(words.slice(found.gh + 1, found.at).filter(word => commandWord(word) !== 'pr'), words.slice(found.at + 1)))) continue;
       // A merge at the front of the segment, as split or as the shell reads it ("g"h pr merge), is
       // spelled; any other runs behind the program the shell reads first.
       const outer = shellCommands(part, { powershell: shell === 'powershell' })[0]?.words || split;
@@ -2542,14 +2546,22 @@ function decide(input, { registryOptions = {}, now, environment = process.env, h
     const refusal = shellReadings(shellOf(input, host)).flatMap(shell => [...new Set(shell === 'powershell' ? [text] : [text, tight])].map(reading => shellRefusal(joined ? `${reading}\n${joined}` : reading, cwd, registryOptions, shell))).find(Boolean);
     if (refusal) return refusal;
     if (isCheckCommand(text, cwd)) return { deny: checkText(input, cwd, { environment, registryOptions, now, host, continuation }) };
+    // The merges are read from every reading the refusal check reads: joined at a line continuation
+    // too outside PowerShell (gh pr merge 5\<line end>6 runs gh pr merge 56), and from the joined argument list.
+    // A merge more than one reading finds counts once.
     merges = shellMerges(text, cwd, environment || {});
-    if (joined) {
-      const key = merge => JSON.stringify([merge.repository, merge.pr, merge.sha, merge.auto, merge.explicit]);
-      const left = new Map();
-      for (const merge of merges) left.set(key(merge), (left.get(key(merge)) || 0) + 1);
-      for (const merge of shellMerges(joined, cwd, environment || {})) {
-        const count = left.get(key(merge)) || 0;
-        if (count > 0) left.set(key(merge), count - 1); else merges.push(merge);
+    const others = [shellReadings(shellOf(input, host)).some(shell => shell !== 'powershell') && tight !== text ? tight : '', joined].filter(Boolean);
+    if (others.length) {
+      const key = merge => JSON.stringify([merge.repository, merge.pr, merge.sha, merge.auto, merge.explicit, merge.flags]);
+      const counted = new Map();
+      for (const merge of merges) counted.set(key(merge), (counted.get(key(merge)) || 0) + 1);
+      for (const reading of others) {
+        const left = new Map(counted);
+        for (const merge of shellMerges(reading, cwd, environment || {})) {
+          const count = left.get(key(merge)) || 0;
+          if (count > 0) left.set(key(merge), count - 1);
+          else { merges.push(merge); counted.set(key(merge), (counted.get(key(merge)) || 0) + 1); }
+        }
       }
     }
     if (merges.some(merge => !merge.explicit) && MOVES_TARGET.test(joined ? `${text}\n${joined}` : text)) {

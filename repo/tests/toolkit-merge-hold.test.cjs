@@ -1403,10 +1403,10 @@ test('every merge route needs an approval, and the always-refused routes are ref
   const ps = command => hold.decide({ cwd: ctx.repo, tool_name: 'PowerShell', tool_input: { command } }, { ...ctx.options, environment: {}, host: 'claude' })?.deny || '';
   assert.match(ps("Start-Process gh -ArgumentList 'pr merge 618 --merge'"), /runs `gh pr merge` through `Start-Process`/);
   assert.match(decide(ctx, bash(ctx.repo, "bash -c 'g\"h\" pr merge 619'"))?.deny || '', /through `bash`/);
-  // The L5 spellings of the gh word (#1005, PR 1900 G2 L5) are spelled merges too. (A line continuation
-  // inside the word, g\<newline>h, is already judged: the hold reads the continuation joined as well.)
-  for (const command of ["$'\\x67h' pr merge 618", '/usr/bin/g\\h pr merge 618', '{gh,pr} merge 618']) {
-    assert.match(decide(ctx, bash(ctx.repo, `${command} --match-head-commit ${SHA}`))?.deny || '', /^Toolkit: /, command);
+  // The L5 spellings of the gh word (#1005, PR 1900 G2 L5) are spelled merges too; and (PR 1967 G2 M2, L1) braces read as bash, a continuation joined as bash runs it
+  // (618\<newline>9 is #6189, g\<newline>h is gh) and an option the comment's plain merge lacks cannot ride its approval.
+  for (const command of ["$'\\x67h' pr merge 618", '/usr/bin/g\\h pr merge 618', '{gh,pr} merge 618', 'g{h..h} pr merge 618', '{{gh,pr},merge} 618', 'g\\\nh pr merge 619', 'gh pr merge 618\\\n9', 'gh pr merge 618 -R owner/a\\\nb', `g"h" pr merge 618 --admin --match-head-commit ${SHA} # gh pr merge 618`]) {
+    assert.match(decide(ctx, bash(ctx.repo, `${command} --match-head-commit ${SHA}`))?.deny || '', /^Toolkit[: ]/, command);
   }
   for (const command of ['g"h" pr view 618', 'echo "g\\"h\\" pr merge 618"', 'gh pr "vi"ew 618']) assert.equal(decide(ctx, bash(ctx.repo, command)), null, command);
   assert.equal(decide(ctx, bash(ctx.repo, 'gh pr view 618')), null);

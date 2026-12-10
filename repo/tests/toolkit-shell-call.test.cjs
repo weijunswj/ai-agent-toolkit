@@ -138,8 +138,8 @@ test('unreadable shapes with a git word spelled with quotes, escapes or PowerShe
 test('the hooks copy the spelling readings exactly', () => {
   const fs = require('node:fs');
   const source = file => fs.readFileSync(path.join(__dirname, '..', 'scripts', file), 'utf8').replace(/\r\n/g, '\n');
-  const copied = file => ['SPELLING_MARKS', 'LINE_CONTINUATION', 'CHARACTER_ESCAPE', 'BRACE_ALTERNATIVES'].map(name => source(file).match(new RegExp(`^const ${name} = .*$`, 'm'))?.[0])
-    .concat(source(file).match(/^function spellingReadings\(text\) \{\n[\s\S]*?\n\}$/m)?.[0]);
+  const copied = file => ['SPELLING_MARKS', 'LINE_CONTINUATION', 'CHARACTER_ESCAPE', 'BRACE_SEQUENCE'].map(name => source(file).match(new RegExp(`^const ${name} = .*$`, 'm'))?.[0])
+    .concat(['braceSequence\\(inner\\)', 'braceReading\\(text, joiner\\)', 'spellingReadings\\(text\\)'].map(signature => source(file).match(new RegExp(`^function ${signature} \\{\\n[\\s\\S]*?\\n\\}$`, 'm'))?.[0]));
   assert.ok(copied('toolkit-shell-call.cjs').every(Boolean));
   for (const hook of ['toolkit-governance-hook.cjs', 'toolkit-codex-helper-hook.cjs', 'toolkit-claude-attribution-hook.cjs']) assert.deepEqual(copied(hook), copied('toolkit-shell-call.cjs'), hook);
 });
@@ -164,9 +164,35 @@ test('git and gh words are read as the shell runs them: escapes, continuations, 
   for (const [word, read] of [['pu\\sh', 'push'], ["pus$\\x68", 'push'], ['p\\165sh', 'push'], ['s\\ubmodule', 'submodule'], ['commit', 'commit']]) assert.equal(closureReader.commandWord(word), read, word);
   for (const text of ["$'\\x67it' push", 'gi\\\nt push', 'git pu{sh,} origin', '{git,push} origin', 'gi\\\\\\nt push']) assert.ok(closureReader.mentions(/\bgit\b[\s\S]*\bpush\b/, text), text);
   // The unreadable-call screen reads them too.
-  for (const command of ["$'\\x67it' push origin feature", 'gi\\\nt push origin feature', 'git pu{sh,} origin']) {
+  for (const command of ["$'\\x67it' push origin feature", 'gi\\\nt push origin feature', 'git pu{sh,} origin', 'gi{t..t} push origin feature', '{{gh,pr},merge} 7']) {
     assert.ok(ShellCall.from({ tool_name: 'Bash', tool_input: { command: { a: command } } }).refusal(), command);
   }
+});
+
+test('brace sequences and nested groups are read as bash expands them (PR 1967 G2 L1)', () => {
+  // Named failure: only the comma form was read, and a nested group inside out, so g{h..h},
+  // gi{t..t} and {{gh,pr},merge} ran git and gh unread.
+  const words = text => closureReader.shellCommands(text).map(command => command.words);
+  assert.deepEqual(words('{{gh,pr},merge} 7'), [['gh', 'pr', 'merge', '7']]);
+  assert.deepEqual(words('g{h..h} pr mer{g..g}e 7'), [['gh', 'pr', 'merge', '7']]);
+  assert.deepEqual(words('echo {a..c} {3..1} {01..03} {1..9..4} x{a{b,c}}'), [['echo', 'a', 'b', 'c', '3', '2', '1', '01', '02', '03', '1', '5', '9', 'x{ab}', 'x{ac}']]);
+  assert.deepEqual(words('echo {a..} {1..z} {..}'), [['echo', '{a..}', '{1..z}', '{..}']]);
+  assert.deepEqual(closureReader.scriptCommands('{g..g}it push origin main', {}).map(command => command.words), [['git', 'push', 'origin', 'main']]);
+  for (const text of ['gi{t..t} push', 'git pu{s..s}h', '{{git,x},push}']) assert.ok(closureReader.mentions(/\bgit\b[\s\S]*\bpush\b/, text), text);
+  assert.ok(closureReader.mentions(/\bgh\b[\s\S]*\bpr\b[\s\S]*\bmerge\b/, '{{gh,pr},merge} 7'));
+});
+
+test('an unclosed brace with many commas is read in linear time (PR 1967 G2 M1)', () => {
+  // Named failure: the brace pattern backtracked over every comma after an unclosed {, so a long
+  // comment held a push past the Codex hook's timeout and Codex ran it.
+  const tail = ` # {${','.repeat(200000)}`;
+  const word = `{${','.repeat(200000)}`;
+  const started = Date.now();
+  closureReader.spellingReadings(`git push origin main${tail}`);
+  closureReader.shellCommands(`git push origin main ${word}`);
+  closureReader.scriptCommands(`${word} x`, {});
+  ShellCall.from({ tool_name: 'Bash', tool_input: { command: { a: `git push origin main${tail}` } } }).refusal();
+  assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
 });
 
 test('AT20: the launcher and reader screens use the same wide gh patterns', () => {
