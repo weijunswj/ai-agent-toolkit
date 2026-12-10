@@ -7794,7 +7794,7 @@
     },
     {
       "id": "GOV.owed-check-nothing-owed-silent",
-      "source": "turn-end owed check: a controller turn that leaves findings due, finished sessions or gate records owed is stopped once with the steps; everything else passes",
+      "source": "turn-end owed check: a controller turn that leaves findings due, finished sessions or gate records owed is stopped once with the steps; everything else passes, a programme file at the newest release older copies must update to included while plain releases came after it (#1546 row 32, owner decisions INT-TK421-1542 and 1549: before, it was behind every plain release)",
       "hosts": [
         "claude"
       ],
@@ -7806,7 +7806,9 @@
       "fixture": {
         "repo": {
           "governance": "enabled",
-          "name": "owed"
+          "name": "owed",
+          "task_auto_merge": "off",
+          "min_toolkit": "flagged"
         },
         "transcript": [
           {

@@ -434,8 +434,9 @@ test('MIN_TOOLKIT is no newer than this Toolkit, and Toolkit\'s own binding asks
 });
 
 // The programme file update Toolkit opens on this repository (toolkit-governance-summary.cjs, as the
-// governance command and the owed-check hook build it) raises min_toolkit to the running release; the
-// binding it writes still passes the floor check above.
+// governance command and the owed-check hook build it) raises min_toolkit to the newest release older
+// copies must update to (toolkit-readers-first.cjs neededRelease); the binding it writes still passes
+// the floor check above.
 test('a programme file update of Toolkit\'s own binding still passes the floor check', () => {
   const summary = require('../scripts/toolkit-governance-summary.cjs');
   const text = fs.readFileSync(path.join(OWN_ROOT, '.github', 'toolkit-programme.json'), 'utf8');
@@ -445,7 +446,7 @@ test('a programme file update of Toolkit\'s own binding still passes the floor c
   const older = { ...binding, min_toolkit: cleanup.MIN_TOOLKIT };
   const update = summary.programmeUpdate({ binding: older, running });
   assert.ok(update?.min_toolkit, 'an update from the cleanup floor raises min_toolkit');
-  assert.equal(update.min_toolkit.to, running);
+  assert.equal(update.min_toolkit.to, require('../scripts/toolkit-readers-first.cjs').neededRelease(running));
   const updated = JSON.parse(summary.programmeUpdateText(JSON.stringify(older, null, 2), older, update));
   assertOwnFloor(updated.min_toolkit, 'after the programme file update');
 });

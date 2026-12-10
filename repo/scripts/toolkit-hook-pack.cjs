@@ -37,6 +37,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
+const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue } = require('./toolkit-hook-pack-known-bad.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const CORPUS_REL = 'repo/tests/hook-pack/corpus';
@@ -65,23 +66,24 @@ const HOOK_SESSION_ID = 'hook-pack';
 const HOST_SESSIONS = Object.freeze(['matching', 'mismatching', 'empty']);
 const ROW_KEYS = new Set(['id', 'source', 'kind', 'hosts', 'event', 'payload', 'fixture', 'fault', 'expect', 'expect_by_host', 'status', 'known_bad_on', 'lane', 'added', 'issue', 'note', 'steps', 'host_session', 'postcondition', 'fixture_may_write']);
 const ID = /^[A-Z][A-Za-z0-9._-]*$/;
-// The plugin content the hooks can reach: both host manifests, the scripts and contracts, and the
-// skill scripts the hook modules load.
-const PLUGIN_PATHS = Object.freeze(['.claude-plugin', '.codex-plugin', 'repo/scripts', 'repo/contracts', 'skills', 'package.json']);
+// The plugin content the hooks can reach: both host manifests, the scripts and contracts, the skill scripts
+// the hook modules load, and the CHANGELOG every installed copy ships (the turn-end check's neededRelease).
+const PLUGIN_PATHS = Object.freeze(['.claude-plugin', '.codex-plugin', 'repo/scripts', 'repo/contracts', 'repo/docs/CHANGELOG.md', 'skills', 'package.json']);
 const HOOKS_JSON = Object.freeze({ claude: '.claude-plugin/hooks/hooks.json', codex: '.codex-plugin/hooks/hooks.json' });
 const ROOT_VARIABLE = Object.freeze({ claude: '${CLAUDE_PLUGIN_ROOT}', codex: '${PLUGIN_ROOT}' });
 // Each hook keeps its own timeout, as the hosts do, on a stall-module row too: a hook that runs a
 // module as its own timed process (the push check) answers within its own timeout, so a shorter wait
 // would stop it before it decides. A command hook that names none gets the time its host documents
-// for that event (repo/tests/hook-pack/host-timeouts.json); a host the file does not list fails.
+// for that event, and no hook gets more than its host allows a plugin hook on that event, such as a
+// session end (repo/tests/hook-pack/host-timeouts.json); a host the file does not list fails.
 let hostTimeouts = null;
 function hookTimeoutMs(host, event, hook) {
-  if (hook.timeout) return hook.timeout * 1000;
   hostTimeouts ??= JSON.parse(fs.readFileSync(path.join(ROOT, 'repo', 'tests', 'hook-pack', 'host-timeouts.json'), 'utf8')).hosts;
   const known = Object.hasOwn(hostTimeouts, host) ? hostTimeouts[host] : null;
-  const ms = known && (Object.hasOwn(known.lowered_ms, event) ? known.lowered_ms[event] : known.default_ms);
+  const ms = hook.timeout ? hook.timeout * 1000 : known && (Object.hasOwn(known.lowered_ms, event) ? known.lowered_ms[event] : known.default_ms);
   if (!Number.isInteger(ms) || ms < 1) throw new Error(`repo/tests/hook-pack/host-timeouts.json gives no default timeout for ${host} ${event}.`);
-  return ms;
+  const cap = known && Object.hasOwn(known.capped_ms, event) ? known.capped_ms[event] : Infinity;
+  return Math.min(ms, cap);
 }
 // The pack runs in its own CI job; a few rows at a time keeps each hook near its real speed.
 const DEFAULT_CONCURRENCY = Math.max(1, Math.min(6, Math.floor(os.availableParallelism() / 2)));
@@ -259,7 +261,7 @@ function fixtureErrors(fixture) {
       if (repo.nested_worktrees !== undefined && (!Array.isArray(repo.nested_worktrees) || repo.nested_worktrees.some(tree => !tree || !/^[a-z0-9-]+$/.test(tree.branch || '')
         || (tree.commits !== undefined && (!Array.isArray(tree.commits) || tree.commits.some(commit => !commit || typeof commit.files !== 'object')))))) errors.push('fixture.repo.nested_worktrees lists { branch, commits } objects');
       if (repo.task_auto_merge !== undefined && (repo.governance !== 'enabled' || !TASK_AUTO_MERGE.includes(repo.task_auto_merge))) errors.push(`fixture.repo.task_auto_merge needs governance enabled and is one of ${TASK_AUTO_MERGE.join(', ')}`);
-      if (repo.min_toolkit !== undefined && (repo.governance !== 'enabled' || typeof repo.min_toolkit !== 'string' || !/^\d+\.\d+\.\d+$/.test(repo.min_toolkit))) errors.push('fixture.repo.min_toolkit needs governance enabled and is a MAJOR.MINOR.PATCH version');
+      if (repo.min_toolkit !== undefined && (repo.governance !== 'enabled' || typeof repo.min_toolkit !== 'string' || !(/^\d+\.\d+\.\d+$/.test(repo.min_toolkit) || repo.min_toolkit === 'flagged'))) errors.push('fixture.repo.min_toolkit needs governance enabled and is a MAJOR.MINOR.PATCH version or flagged');
       if (repo.legacy_answer !== undefined && !['yes', 'no', 'damaged'].includes(repo.legacy_answer)) errors.push('legacy_answer must be yes, no or damaged');
       if (repo.binding_status !== undefined && repo.binding_status !== 'unavailable') errors.push('binding_status must be unavailable');
       if (!GOVERNANCE.includes(repo.governance)) errors.push(`fixture.repo.governance must be one of ${GOVERNANCE.join(', ')}`);
@@ -288,48 +290,6 @@ function loadCorpus({ root = ROOT, readFiles } = {}) {
   const seen = new Set();
   for (const row of rows) { if (seen.has(row.id)) errors.push(`row id ${row.id} is used twice`); seen.add(row.id); }
   return { errors, rows };
-}
-
-// Known-bad rows are owed fixes, not a resting place: one older than KNOWN_BAD_DAYS fails the run
-// unless it names the issue that tracks its fix. Checked by the runner against today's date, never
-// inside row validation, so a test clock never trips it.
-const KNOWN_BAD_DAYS = 30;
-function agedKnownBad(rows, now = Date.now()) {
-  return rows.filter(row => row.status === 'known-bad' && row.issue === undefined && /^\d{4}-\d{2}-\d{2}$/.test(row.added || '')
-    && now - Date.parse(`${row.added}T00:00:00Z`) > KNOWN_BAD_DAYS * 86400000)
-    .map(row => `row ${row.id} has been known-bad since ${row.added} (over ${KNOWN_BAD_DAYS} days; lane: ${row.lane}): fix it, or name the issue that tracks it in "issue"`);
-}
-
-// A named issue keeps a known-bad row past its 30 days only while it is open: once it is closed (the
-// fix landed, or the task was folded or dropped) the row is fixed, or names the issue that tracks it
-// now. One problem per such row, and per row whose issue is a pull request or cannot be read; each
-// issue is read once. `readIssue(number)` returns { state, pullRequest } or throws.
-function closedIssueRows(rows, readIssue) {
-  const answers = new Map();
-  const problems = [];
-  for (const row of rows) {
-    if (row.status !== 'known-bad' || row.issue === undefined) continue;
-    if (!answers.has(row.issue)) {
-      let answer;
-      try { answer = readIssue(row.issue) || {}; } catch (error) { answer = { error: error.message }; }
-      answers.set(row.issue, answer);
-    }
-    const answer = answers.get(row.issue);
-    if (answer.error) problems.push(`row ${row.id} names issue ${row.issue}, which could not be read (${answer.error})`);
-    else if (answer.pullRequest) problems.push(`row ${row.id} names ${row.issue}, which is a pull request, not an issue: name the issue that tracks the row`);
-    else if (answer.state === 'closed') problems.push(`row ${row.id} names issue ${row.issue}, which is closed: fix the row, or name the open issue that tracks it now`);
-    else if (answer.state !== 'open') problems.push(`row ${row.id} names issue ${row.issue}, which could not be read (state ${answer.state})`);
-  }
-  return problems;
-}
-
-// Reads an issue of `repository` through gh (GH_TOKEN in CI): { state, pullRequest }, or throws.
-function githubIssue(number, repository) {
-  const { GitHubTransport } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-  const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
-  const response = new GitHubTransport({ ghPath: resolveExecutable('gh', { cwd: ROOT }), timeoutMs: 30000 }).request('GET', `repos/${repository}/issues/${number}`);
-  if (response.status !== 200) throw new Error(`GitHub answered ${response.status}`);
-  return { state: response.json?.state, pullRequest: Boolean(response.json?.pull_request) };
 }
 
 function checkIssues(options, out = process.stdout, readIssue = githubIssue) {
@@ -559,7 +519,9 @@ function git(cwd, args, options = {}) {
 }
 
 class Fixture {
-  constructor(dir, spec = {}) {
+  #pluginRoot; // the plugin copy the row's hooks run from, for a fixture value read from it
+  constructor(dir, spec = {}, { pluginRoot = null } = {}) {
+    this.#pluginRoot = pluginRoot;
     this.dir = dir;
     this.home = path.join(dir, 'home');
     this.work = path.join(dir, 'work');
@@ -1137,10 +1099,13 @@ cp.spawnSync = function(file, args, options) {
 
   // A fresh enabled binding carrying the repository's switch (task_prs) and min_toolkit as the fixture
   // gives them, in this fixture's home. legacy-on and v1 also plant the per-app On answers older Toolkit
-  // versions saved: they grant nothing.
-  #enabledBinding(slug, { task_auto_merge: answer, min_toolkit: minToolkit }, support) {
+  // versions saved: they grant nothing. min_toolkit `flagged` is the plugin copy's newest release older copies
+  // must update to; with a switch beside it, the binding holds the Dependabot members that answer derives.
+  #enabledBinding(slug, { task_auto_merge: answer, min_toolkit: givenMinToolkit }, support) {
     const v1 = answer === 'v1';
     const switchValue = answer === 'off' ? 'off' : ['after-gates', 'after-gates-stale'].includes(answer) ? 'after-gates' : null;
+    const minToolkit = givenMinToolkit === 'flagged' ? this.#flaggedRelease() : givenMinToolkit;
+    const dependencies = givenMinToolkit && switchValue ? require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-state.cjs')).autoMergeChanges(switchValue === 'after-gates').dependency_updates : null;
     const text = `${JSON.stringify(v1 ? {
       schema: 'toolkit.programme-binding.v1', repository: slug, parent_issue: 1, record_prefix: 'INT-FX', writer_prefix: 'FX',
       store: { kind: 'github', repository: 'toolkit-test-fixture/store', branch: 'main', path: 'state/' },
@@ -1151,6 +1116,7 @@ cp.spawnSync = function(file, args, options) {
       store: { kind: 'github', repository: 'toolkit-test-fixture/store', branch: 'main', path: 'state/' },
       required_checks: ['validate'],
       ...(switchValue ? { task_prs: { auto_merge: switchValue } } : {}),
+      ...(dependencies ? { dependency_updates: dependencies } : {}),
       ...(minToolkit ? { min_toolkit: minToolkit } : {}),
     }, null, 2)}
 `;
@@ -1161,6 +1127,14 @@ cp.spawnSync = function(file, args, options) {
     }
     // A stale read is one over a day old, as when this computer has not reached GitHub since.
     support.recordMerged(this.work, { home: this.home, text, now: this.#now(answer === 'after-gates-stale' ? 25 * 60 * 60 * 1000 : 0) });
+  }
+
+  // The plugin copy's newest release older copies must update to (its CHANGELOG); none fails the row.
+  #flaggedRelease() {
+    const changelog = path.join(this.#pluginRoot || ROOT, 'repo', 'docs', 'CHANGELOG.md');
+    const release = fs.existsSync(changelog) ? require(path.join(ROOT, 'repo', 'scripts', 'toolkit-readers-first.cjs')).readersFirstRelease(fs.readFileSync(changelog, 'utf8')) : null;
+    if (!release) throw new Error('fixture.repo.min_toolkit flagged: the plugin copy\'s CHANGELOG names no release older copies must update to');
+    return release;
   }
 
   // The session-start mark of a session the user opened (not resumed, not launched by another).
@@ -1273,7 +1247,7 @@ function stopTree(child) {
 // { decision, reason, problems[] }. The fixture's home is put back as it was built before each host,
 // so what one host's hooks record there never reaches the other's.
 async function runRow(row, hosts, { roots, scratch, start }) {
-  const fixture = new Fixture(fs.mkdtempSync(path.join(scratch, `${row.id}-`)), row.fixture);
+  const fixture = new Fixture(fs.mkdtempSync(path.join(scratch, `${row.id}-`)), row.fixture, { pluginRoot: roots.base });
   const pristine = path.join(fixture.dir, 'home-as-built');
   fs.cpSync(fixture.home, pristine, { recursive: true });
   const results = [];

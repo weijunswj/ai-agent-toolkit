@@ -1,5 +1,29 @@
 # Toolkit Changelog
 
+## 3.283.1
+
+### Fixed
+
+- **Hook pack session-end caps:** the hook test pack now waits no longer for a plugin's session-end hook than the app lets it run, even when the hook names a longer timeout: 1.5 seconds for a Claude Code SessionEnd hook (a plugin hook's own timeout does not raise that budget) and 3 seconds for a Codex SessionEnd or Interrupt hook. Before, the pack gave the named timeout in full, so a slow session-end hook could pass the pack and still be stopped in the app. Toolkit has no such hook today, so no current pack row's wait changes.
+
+## 3.283.0
+
+### Changed
+
+- **Fewer programme file updates:** governed repositories raise `min_toolkit` only to the newest release whose changelog says older copies must update, never to every release. The controller's turn-end check, `refresh governance`, `programme-update` and first setup all use that one rule, so a release without the section opens no programme file pull request, and a value is never lowered.
+- **Programme file behind entry names its release:** the turn-end entry says which release the update raises `min_toolkit` to and, when that is older than the running copy, that it is the newest release older copies must update to.
+- **Hook test pack reads the shipped changelog:** the pack's plugin copy now holds the CHANGELOG, as installed copies do, and a governed fixture can set `min_toolkit` to `flagged`, the newest release that copy says older copies must update to.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** from this release on, `min_toolkit` moves only to a release flagged like this one; copies older than it would keep raising it on every release.
+
+## 3.282.2
+
+### Fixed
+
+- **Python unittest piece:** when a unit's run also holds another module's doctests, the message now names each doctest by its full dotted name (`doctest pkg.lib.triple`), read from the `Doctest:` line unittest prints on every Python version, instead of cutting a package module's name short (`pkg`). Other modules' tests are named `module <name>`. Which units get no result is unchanged.
+
 ## 3.282.1
 
 ### Fixed

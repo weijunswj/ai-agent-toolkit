@@ -354,29 +354,44 @@ test('a unittest run refuses to move the test clock before it makes a run folder
 
 test('the unittest reader names the modules a run\'s results name besides the unit\'s own', () => {
   assert.deepEqual(otherModules(MIXED, 'test_skip'), []);
-  assert.deepEqual(otherModules(MIXED, 'test_other'), ['test_skip']);
+  assert.deepEqual(otherModules(MIXED, 'test_other'), ['module test_skip']);
   // Python before 3.11 names the class, not the test; a package module keeps its dotted name.
   const old = ["test_a (test_x.T) ... ok", "test_s (sub.test_y.S) ... ok", "test_t (sub.Shared.test_t) ... ok", '', 'Ran 3 tests in 0.000s', '', 'OK'].join('\n');
-  assert.deepEqual(otherModules(old, 'test_x'), ['sub', 'sub.test_y']);
+  assert.deepEqual(otherModules(old, 'test_x'), ['module sub', 'module sub.test_y']);
   // unittest's stand-in for the unit's own module skipped at import is the unit's own; another
   // module's is not.
   const skipped = (id) => [`test_m (${id}) ... skipped 'not here'`, '', 'Ran 1 test in 0.000s', '', 'OK (skipped=1)'].join('\n');
   assert.deepEqual(otherModules(skipped('unittest.loader.ModuleSkipped.test_m'), 'test_m'), []);
   assert.deepEqual(otherModules(skipped('unittest.loader.ModuleSkipped'), 'test_m'), [], 'Python before 3.11');
-  assert.deepEqual(otherModules(skipped('unittest.loader.ModuleSkipped.test_m'), 'test_other'), ['unittest.loader']);
+  assert.deepEqual(otherModules(skipped('unittest.loader.ModuleSkipped.test_m'), 'test_other'), ['module unittest.loader']);
   // A one-part id is a module itself: a module fixture's error, or a doctest of a module-level
   // function (its description follows on the next line).
   assert.deepEqual(otherModules('setUpModule (test_m) ... ERROR', 'test_m'), []);
   assert.deepEqual(otherModules('tearDownModule (test_m) ... ERROR', 'test_m'), []);
   assert.deepEqual(otherModules('double (test_m)\nDoctest: test_m.double ... ok', 'test_m'), []);
-  assert.deepEqual(otherModules('triple (lib)\nDoctest: lib.triple ... ok', 'test_m'), ['lib']);
-  assert.deepEqual(otherModules('setUpModule (test_other) ... ERROR', 'test_m'), ['test_other']);
+  assert.deepEqual(otherModules('triple (lib)\nDoctest: lib.triple ... ok', 'test_m'), ['doctest lib.triple']);
+  assert.deepEqual(otherModules('setUpModule (test_other) ... ERROR', 'test_m'), ['module test_other']);
   // A doctest in a top-level module's own docstring prints its header with empty brackets.
   assert.deepEqual(otherModules('test_m ()\nDoctest: test_m ... ok', 'test_m'), []);
-  assert.deepEqual(otherModules('modlib ()\nDoctest: modlib ... ok', 'test_m'), ['modlib']);
+  assert.deepEqual(otherModules('modlib ()\nDoctest: modlib ... ok', 'test_m'), ['doctest modlib']);
+  // A doctest's header splits its name at the last dot, so a dotted module's doctests look like a
+  // class's tests (`triple (pkg.lib)`, `lib (pkg)`); the description line after it gives the full name
+  // on every Python version, and the doctest is named by it.
+  assert.deepEqual(otherModules('triple (pkg.lib)\nDoctest: pkg.lib.triple ... ok', 'test_m'), ['doctest pkg.lib.triple']);
+  assert.deepEqual(otherModules('lib (pkg)\nDoctest: pkg.lib ... ok', 'test_m'), ['doctest pkg.lib']);
+  assert.deepEqual(otherModules('method (pkg.lib.Klass)\nDoctest: pkg.lib.Klass.method ... FAIL', 'test_m'), ['doctest pkg.lib.Klass.method']);
+  assert.deepEqual(otherModules("triple (pkg.lib)\nDoctest: pkg.lib.triple ... skipped 'later'", 'test_m'), ['doctest pkg.lib.triple']);
+  // The unit's own doctests, a class method's and a nested class method's included, stay its own.
+  assert.deepEqual(otherModules('method (test_m.K)\nDoctest: test_m.K.method ... ok', 'test_m'), []);
+  assert.deepEqual(otherModules('x (test_m.Outer.Inner)\nDoctest: test_m.Outer.Inner.x ... ok', 'test_m'), []);
+  // A description line that does not repeat the header's name is a test's own docstring, not a
+  // doctest's: the header is read as a test of a class (Python before 3.11).
+  assert.deepEqual(otherModules('test_a (pkg.mod.C)\nDoctest: elsewhere.thing ... ok', 'test_m'), ['module pkg.mod']);
+  assert.deepEqual(otherModules('test_a (test_m.C)\nDoctest: other.C.test_a ... ok', 'test_m'), []);
+  assert.deepEqual(otherModules('test_a (pkg.mod.C)\nDoctest: pkg.mod.C.test_a, said its docstring ... ok', 'test_m'), ['module pkg.mod']);
 });
 
-const otherModuleMessage = (unit, others, module) => `${unit}: its run also ran tests of module ${others}, not only ${module}, so it has no result. Tests of another module would be counted again in every unit that reaches them: a package load_tests that ignores its pattern argument, a TestCase class imported from another module, or a load_tests that adds another module's doctests. Make load_tests use its pattern and add only this module's doctests, and import no TestCase class.\n`;
+const otherModuleMessage = (unit, others, module) => `${unit}: its run also ran tests outside module ${module} (${others}), so it has no result. Tests of another module would be counted again in every unit that reaches them: a package load_tests that ignores its pattern argument, a TestCase class imported from another module, or a load_tests that adds another module's doctests. Make load_tests use its pattern and add only this module's doctests, and import no TestCase class.\n`;
 
 // A package's load_tests that ignores its pattern adds its tests to every unit's run; each unit would
 // count them again. The runner gives such a unit no result, naming the module and the fix.
@@ -395,7 +410,7 @@ test('a unittest unit whose run also holds another module\'s tests has no result
   assert.equal(run.status, 1, run.stderr);
   for (const unit of units) {
     const module = path.posix.basename(unit, '.py');
-    assert.ok(run.stderr.includes(otherModuleMessage(unit, 'sub', module)), run.stderr);
+    assert.ok(run.stderr.includes(otherModuleMessage(unit, 'module sub', module)), run.stderr);
   }
   assert.equal(fs.existsSync(results) ? fs.readFileSync(results, 'utf8') : '', '', 'no unit has a result');
 });
@@ -408,7 +423,7 @@ test('a unittest unit keeps its own doctests and module fixture errors, and refu
     'lib.py': 'def triple(x):\n    """\n    >>> triple(1)\n    3\n    """\n    return x * 3\n',
     'modlib.py': '"""\n>>> 1 + 1\n2\n"""\n',
     'test_modlib.py': 'import doctest\nimport unittest\n\nimport modlib\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite(modlib))\n    return tests\n',
-    'test_own.py': '"""\n>>> 2 + 2\n4\n"""\nimport doctest\nimport unittest\n\n\ndef double(x):\n    """\n    >>> double(2)\n    4\n    """\n    return x * 2\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite())\n    return tests\n',
+    'test_own.py': '"""\n>>> 2 + 2\n4\n"""\nimport doctest\nimport unittest\n\n\ndef double(x):\n    """\n    >>> double(2)\n    4\n    """\n    return x * 2\n\n\nclass Outer:\n    class Inner:\n        def x(self):\n            """\n            >>> Outer.Inner().x()\n            1\n            """\n            return 1\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite())\n    return tests\n',
     'test_setup.py': 'import unittest\n\n\ndef setUpModule():\n    raise RuntimeError("module fixture failed")\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n',
     'test_lib.py': 'import doctest\nimport unittest\n\nimport lib\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite(lib))\n    return tests\n',
   });
@@ -422,20 +437,38 @@ test('a unittest unit keeps its own doctests and module fixture errors, and refu
   };
   const own = runOne('test_own.py');
   assert.equal(own.run.status, 0, own.run.stderr);
-  assert.equal(own.record.counts.tests, 3, 'the test, the function doctest and the module docstring doctest');
+  assert.equal(own.record.counts.tests, 4, 'the test, the function doctest, the nested class method doctest and the module docstring doctest');
   assert.equal(own.record.counts.failed, 0);
   const setup = runOne('test_setup.py');
   assert.equal(setup.run.status, 1, setup.run.stderr);
-  assert.doesNotMatch(setup.run.stderr, /also ran tests of module/);
+  assert.doesNotMatch(setup.run.stderr, /also ran tests outside/);
   assert.ok(setup.record && setup.record.counts.failed >= 1, `the fixture error is counted as a failure: ${setup.run.stderr}`);
   const library = runOne('test_lib.py');
   assert.equal(library.run.status, 1, library.run.stderr);
-  assert.ok(library.run.stderr.includes(otherModuleMessage(unitPath('test_lib.py'), 'lib', 'test_lib')), library.run.stderr);
+  assert.ok(library.run.stderr.includes(otherModuleMessage(unitPath('test_lib.py'), 'doctest lib.triple', 'test_lib')), library.run.stderr);
   assert.equal(library.record, undefined, 'no result');
   const moduleDoc = runOne('test_modlib.py');
   assert.equal(moduleDoc.run.status, 1, moduleDoc.run.stderr);
-  assert.ok(moduleDoc.run.stderr.includes(otherModuleMessage(unitPath('test_modlib.py'), 'modlib', 'test_modlib')), moduleDoc.run.stderr);
+  assert.ok(moduleDoc.run.stderr.includes(otherModuleMessage(unitPath('test_modlib.py'), 'doctest modlib', 'test_modlib')), moduleDoc.run.stderr);
   assert.equal(moduleDoc.record, undefined, 'no result');
+});
+
+// A package module's doctests print headers split at the last dot (`triple (dotpkg.lib)`,
+// `lib (dotpkg)`), the same shape as a class's tests; the runner names each by its full dotted name.
+test('a unittest unit that runs a package module\'s doctests names each by its full dotted name', (t) => {
+  const root = fixture(t, {
+    'dotpkg/__init__.py': '',
+    'dotpkg/lib.py': '"""\n>>> 1 + 1\n2\n"""\n\n\ndef triple(x):\n    """\n    >>> triple(1)\n    3\n    """\n    return x * 3\n\n\nclass Klass:\n    def method(self):\n        """\n        >>> Klass().method()\n        5\n        """\n        return 5\n',
+    'test_dot.py': 'import doctest\nimport unittest\n\nimport dotpkg.lib\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite(dotpkg.lib))\n    return tests\n',
+  });
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-unittest-dotted-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const results = path.join(work, 'results.jsonl');
+  const unit = unitPath('test_dot.py');
+  const run = spawnSync(process.execPath, [RUNNER, '--results', results, '--jobs', '1', '--python', defaultPython(), unit], { cwd: root, encoding: 'utf8' });
+  assert.equal(run.status, 1, run.stderr);
+  assert.ok(run.stderr.includes(otherModuleMessage(unit, 'doctest dotpkg.lib, doctest dotpkg.lib.Klass.method, doctest dotpkg.lib.triple', 'test_dot')), run.stderr);
+  assert.equal(fs.existsSync(results) ? fs.readFileSync(results, 'utf8') : '', '', 'no result');
 });
 
 // Units of two pieces in one named-file run: one run folder, each piece's runner on its own units,
