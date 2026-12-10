@@ -1,0 +1,78 @@
+# Temporary proof for task 466 (Actions read on the governance App): copy to
+# .github/workflows/toolkit-466-actions-read-proof.yml and the two scripts to .github/proof-466/ on the
+# PR branch in ONE commit, push, read the run, then remove all three in the next commit. It runs only on
+# a push to that branch that touches this file. No token is minted unless the read-only installation
+# check passes first. It prints permissions, statuses and counts, never a key
+# or token.
+name: Actions read proof (task 466, scratch)
+
+on:
+  push:
+    branches: [toolkit/466-sweep-actions-read]
+    paths: ['.github/workflows/toolkit-466-actions-read-proof.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Read the installation's granted permissions (read-only)
+        id: install
+        env:
+          CLIENT_ID: ${{ vars.TOOLKIT_GOVERNANCE_APP_CLIENT_ID }}
+          PRIVATE_KEY: ${{ secrets.TOOLKIT_GOVERNANCE_APP_PRIVATE_KEY }}
+        run: node .github/proof-466/installation.cjs weijunswj/ai-agent-toolkit weijunswj/scratch-466-actions-read
+
+      - name: Mint the scratch token with Actions read (as the sweep's governed token)
+        id: with_actions
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.TOOLKIT_GOVERNANCE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TOOLKIT_GOVERNANCE_APP_PRIVATE_KEY }}
+          owner: weijunswj
+          repositories: scratch-466-actions-read
+          permission-issues: write
+          permission-pull-requests: write
+          permission-contents: read
+          permission-checks: read
+          permission-statuses: read
+          permission-actions: read
+
+      - name: Read the scratch head's checks with Actions read
+        env:
+          GH_TOKEN: ${{ steps.with_actions.outputs.token }}
+        run: node .github/proof-466/read.cjs . weijunswj/scratch-466-actions-read a4aa9283bfd130fd9af97ed8a0526aa1a4e6999b ci .github/workflows/ci.yml GREEN
+
+      - name: Mint the scratch token without Actions read (the old token)
+        id: without_actions
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.TOOLKIT_GOVERNANCE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TOOLKIT_GOVERNANCE_APP_PRIVATE_KEY }}
+          owner: weijunswj
+          repositories: scratch-466-actions-read
+          permission-issues: write
+          permission-pull-requests: write
+          permission-contents: read
+          permission-checks: read
+          permission-statuses: read
+
+      - name: Read the scratch head's checks without Actions read (stops, naming the permission)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ steps.without_actions.outputs.token }}
+        run: node .github/proof-466/read.cjs . weijunswj/scratch-466-actions-read a4aa9283bfd130fd9af97ed8a0526aa1a4e6999b ci .github/workflows/ci.yml CHECKS_NEED_ACTIONS_READ
