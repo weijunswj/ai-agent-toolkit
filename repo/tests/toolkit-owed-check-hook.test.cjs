@@ -20,7 +20,8 @@ const support = require('./toolkit-governed-fixture-support.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const { LAUNCHER_MARKERS } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governed-repo.cjs'));
 
-const { SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished } = require('./support/owed-check-fixture.cjs');
+const { SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished, SIDE_CLI, SIDE_ENDED, turnRows, writeSide, PUSH, SAVE, GREEN_RUN,
+  READY_HEAD, READY_ENDED, builderCli, returnText, readyTurn, builderDoc, sectionOf } = require('./support/owed-check-fixture.cjs');
 
 test('O-1 a controller turn with a finding new for 4 hours is stopped once, with the steps', t => {
   const fx = fixture(t).controller().writeTranscript().net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]).desktop();
@@ -736,7 +737,6 @@ function routeSaysGate(text) {
 // #1430 row 5 (INT-TK421-1443): a ready pull request left waiting against the landing rule is named at
 // the same turn end, from a live read, not when the attention cache next refreshes. Red on the parent
 // (67b33a5): the check read only the cache, so a ready pull request with main free was named nowhere.
-const GREEN_RUN = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: iso(NOW - HOUR), databaseId: 1, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false }];
 function ready(fx, number, head) {
   fx.github.addPr(number, { head, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR) });
   fx.github.addComment(number, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
@@ -1223,27 +1223,6 @@ test('O-46 RESULT_UNREAD clears on a message, an archive or a record naming it, 
 // that did no work (an acknowledgement, "Parked", a held session's READY, a background-task wake that
 // wrote and sent nothing) as a result not acted on. The turn is now read from the side session's own
 // transcript, found through its desktop file's CLI session id. Shapes are the 2-3 Dec ones, without text.
-const SIDE_CLI = '00000000-0000-4000-8000-0000000000c1';
-const SIDE_ENDED = NOW - 2 * HOUR;
-// One side transcript turn: what started it, then its tool calls ({ name, input }) and a closing text.
-// A "wake" is the app's own "Linked sessions now" note: a plain user row holding only a system reminder.
-function turnRows({ from = 'message', calls = [], cli = SIDE_CLI, endedAt = SIDE_ENDED, tag = 'side' } = {}) {
-  const at = ms => ({ sessionId: cli, timestamp: iso(ms) });
-  const start = endedAt - 10 * 60 * 1000;
-  const opener = {
-    message: { type: 'user', isMeta: true, origin: { kind: 'peer', from: SELF, name: 'Controller' }, message: { role: 'user', content: 'x' } },
-    task: { type: 'user', origin: { kind: 'task-notification', producer: 'p', runId: 'r' }, message: { role: 'user', content: 'x' } },
-    brief: { type: 'user', message: { role: 'user', content: 'x' } },
-    wake: { type: 'user', message: { role: 'user', content: '<system-reminder>\nLinked sessions now\n</system-reminder>' } },
-  }[from];
-  const rows = [{ ...opener, ...at(start) }];
-  calls.forEach((call, index) => {
-    rows.push({ type: 'assistant', ...at(start + (index + 1) * 1000), message: { role: 'assistant', content: [{ type: 'tool_use', id: `${tag}_${index}`, ...call }] } });
-    rows.push({ type: 'user', ...at(start + (index + 1) * 1000 + 500), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `${tag}_${index}`, content: 'ok' }] } });
-  });
-  rows.push({ type: 'assistant', ...at(endedAt - 1000), message: { role: 'assistant', content: [{ type: 'text', text: 'x' }] } });
-  return rows;
-}
 // A turn after an earlier working turn (a push an hour before), which the controller acted on unless
 // `sideResult` is told it did not (`covered: false`).
 function sideRows({ cli = SIDE_CLI, endedAt = SIDE_ENDED, ...turn } = {}) {
@@ -1253,18 +1232,10 @@ function sideRows({ cli = SIDE_CLI, endedAt = SIDE_ENDED, ...turn } = {}) {
     { type: 'assistant', ...at(start - 59 * 60 * 1000), message: { role: 'assistant', content: [{ type: 'tool_use', id: 'old', name: 'Bash', input: { command: 'git push' } }] } },
     ...turnRows({ cli, endedAt, ...turn })];
 }
-const writeSide = (fx, rows, { cli = SIDE_CLI, folder = 'other-worktree' } = {}) => {
-  const dir = folder === null ? fx.chat : path.join(fx.dir, 'projects', folder);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, `${cli}.jsonl`), typeof rows === 'string' ? rows : rows.map(row => JSON.stringify(row)).join('\n') + '\n');
-  return fx;
-};
 // The controller's message to the session 2.5 hours ago acted on everything the session did before it.
 const sideResult = (t, { rows = null, child = {}, then = fx => fx, folder, covered = true } = {}) => resultUnread(t, { child: { cliSessionId: SIDE_CLI, ...child },
   then: fx => { if (rows !== null) writeSide(fx, rows, { folder }); if (covered) fx.send({ to: CHILD(100) }, { hoursAgo: 2.5 }); return then(fx); } });
 const listsResult = result => Boolean(result.output && /Session results not acted on \(1\)/.test(result.output.reason || ''));
-const PUSH = { name: 'Bash', input: { command: 'git push origin toolkit/x' } };
-const SAVE = { name: 'Bash', input: { command: 'node repo/scripts/toolkit-store.cjs save --store s --path p --message m' } };
 const READ_CI = { name: 'Bash', input: { command: 'gh pr checks 9' } };
 const SEND = { name: 'SendMessage', input: { to: 'controller', message: 'verdict' } };
 
@@ -2741,23 +2712,7 @@ test('red-first (#1467 R2, row 49): a task freed by its own pull request merging
 // gate in a toolkit-return block is listed under "Ready for the next gate", saying whether that gate is
 // parked or not started, and never also as a generic session result. On 7-8 Dec 2026 six builders returned
 // READY_FOR_G2 beside six reviews parked with no go-ahead, and each showed only as a generic result.
-const READY_HEAD = 'c'.repeat(40);
-const READY_ENDED = NOW - 2 * HOUR;
 const HOLD = 'FIRST TURN: reply only READY, then stop. The controller sends the go-ahead.';
-const builderCli = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-function returnText({ id = 'g1-r1', verdict = 'READY_FOR_G2', head = READY_HEAD, lines = [] } = {}) {
-  const body = [`return_id: ${id}`, `verdict_requested: ${verdict}`, ...(head === null ? [] : [`at_head: ${head}`]), 'next_action: review it', 'blockers: none', ...lines];
-  return ['Ready for review.', '', '```toolkit-return', ...body, '```'].join('\n');
-}
-// A builder's working turn (a push and a store save) whose last reply is `text`.
-function readyTurn({ n, text, endedAt = READY_ENDED, calls = [PUSH, SAVE] }) {
-  const rows = turnRows({ from: 'message', calls, cli: builderCli(n), endedAt, tag: `b${n}_${endedAt}` });
-  rows.at(-1).message.content[0].text = text;
-  return rows;
-}
-// The builder's desktop file: its own open PR (20 + n unless given), idle since its turn ended.
-const builderDoc = (n, { pr = 20 + n, ...extra } = {}) => ({ sessionId: CHILD(n), isArchived: false, completedTurns: 2, cliSessionId: builderCli(n),
-  prs: pr ? [{ prNumber: pr, state: 'OPEN', repo: 'toolkit-test-fixture/owed', own: true }] : [], lastTurnEdgeAt: READY_ENDED, latestUserFrameAt: READY_ENDED - HOUR, createdAt: NOW - 6 * HOUR, ...extra });
 // The next gate's launch for a task and pull request (the builder for task 10 + n has PR 20 + n): held at
 // its first turn unless told otherwise; `pr: null` names no pull request, `assignment` and `extra` brief
 // lines override.
@@ -2775,11 +2730,6 @@ function readyCase(t, { builders, then = fx => fx }) {
   }
   return fx.run();
 }
-const sectionOf = (result, title) => {
-  const reason = result.output?.reason || '';
-  const start = reason.indexOf(`${title} (`);
-  return start < 0 ? '' : reason.slice(start).split('\n\n')[0];
-};
 const readyOf = result => sectionOf(result, 'Ready for the next gate');
 const resultsOf = result => sectionOf(result, 'Session results not acted on');
 const one = (t, options) => readyCase(t, { builders: [{ n: 1, issue: 11, ...options.builder }], then: options.then });
@@ -2936,78 +2886,4 @@ test('R7 (#1808 row 8): hidden and look-alike characters in the block never read
   // Allowed: a trailing no-break space is white space the block reader trims from every value (as the
   // checkpoint hook reads it), so the value read is exactly READY_FOR_G2.
   hostile.expectDefaultDeny(assert, text => readyOf(one(t, { builder: { text } })) !== '', look, { allow: ['nbsp-verdict'] });
-});
-
-// #1808 row 38 (INT-TK421-1703): a moved head with no review running is owed. On 10 Dec 2026 PR 1977 sat
-// about 30 minutes after a Lows fix round moved its head past its G2 PASS: the builder's report carried no
-// return block (so no ready line), and `toolkit-merge-train.cjs find` already said it needed a delta review.
-// The moved head is judged by the finder's own rule (g2-verdict.cjs movedPast with the carry reader); here
-// GitHub's compare and commit reads answer as they did for a fix commit and for a version-only bump.
-const PASSED_AT = 'd'.repeat(40);
-const MOVED_TO = 'e'.repeat(40);
-const MOVED_TITLE = 'Pull requests whose head moved past their G2 PASS, with no review running (read live from GitHub)';
-const movedOf = result => sectionOf(result, MOVED_TITLE);
-const FIX_FILES = [{ filename: 'repo/scripts/toolkit-owed-check-hook.cjs', status: 'modified', patch: '@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;' }];
-const BUMP_FILES = [{ filename: 'repo/contracts/toolkit-local-bridge/version.json', status: 'modified', patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "3.282.0",\n+  "version": "3.282.1",\n   "schema": 1' }];
-// One controller chat with PR #21 (task #11) passed at PASSED_AT 6 hours ago and now at MOVED_TO by one
-// commit changing `files`; `then(fx)` adds launches or records before the transcript is written.
-function movedCase(t, { files = FIX_FILES, then = fx => fx, builders = [], unread = false } = {}) {
-  const fx = fixture(t).controller();
-  then(fx).writeTranscript().desktop();
-  fx.builders = builders;
-  fx.net([]);
-  fx.github.mainContexts = GREEN_RUN;
-  fx.github.addPr(21, { head: MOVED_TO, contexts: GREEN_RUN, createdAt: iso(NOW - 8 * HOUR), body: 'Refs #11' });
-  fx.github.addComment(21, { body: `Toolkit-G2: PASS ${PASSED_AT} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 3\nMediums: 0`, association: 'OWNER', createdAt: iso(NOW - 6 * HOUR) });
-  fx.github.intercept(call => {
-    if (call.method !== 'GET') return undefined;
-    if (call.path.endsWith(`/compare/${PASSED_AT}...${MOVED_TO}`)) return unread ? { status: 502, json: {} } : { status: 200, json: { status: 'ahead', total_commits: 1, commits: [{ sha: MOVED_TO, parents: [{ sha: PASSED_AT }] }] } };
-    if (call.path.endsWith(`/commits/${MOVED_TO}`)) return { status: 200, json: { sha: MOVED_TO, files } };
-    return undefined;
-  });
-  return fx.run();
-}
-
-test('red-first (#1808 row 38): a fix-round head with no return and no review is named at turn end; a delta review assigned or started quiets it', t => {
-  const named = movedCase(t);
-  assert.equal(named.outcome, 'BLOCK', JSON.stringify(named));
-  const section = movedOf(named);
-  assert.ok(section.startsWith(`${MOVED_TITLE} (1):\n- PR #21 moved from its G2 PASS at ddddddd to eeeeeee (more than a clean main merge or a version-only bump), and no review of that head is assigned or running\n`), section);
-  assert.match(section, /Each needs a delta review \(`node repo\/scripts\/toolkit-merge-train\.cjs find --pr <n>` says so\): assign it this turn \(node "[^"]*programme\.cjs" assign --issue <task> --role G2 --assignment g2d-<task>-pr<n>, its id naming pr<n>\) and start it/);
-  // The task from the cache's builders, when it records one.
-  assert.match(movedOf(movedCase(t, { builders: [{ issue: 11, pr: 21, builder: 'f'.repeat(32) }] })), /- PR #21 \(#11\) moved from its G2 PASS/);
-  // A delta review this chat launched after the PASS (parked or not), or assigned on this computer after it: quiet.
-  assert.equal(movedOf(movedCase(t, { then: fx => fx.launch(61, { gate: 'G2', hoursAgo: 1, brief: 'Assignment: g2d-11-pr21' }) })), '', 'started');
-  assert.equal(movedOf(movedCase(t, { then: fx => fx.held(62, { gate: 'G2', hoursAgo: 1, brief: 'FIRST TURN: reply only READY, then stop. The controller sends the go-ahead.\nAssignment: g2d-11-pr21' }) })), '', 'parked');
-  assert.equal(movedOf(movedCase(t, { then: fx => fx.record(null, 'g2d-11-pr21', { issue: 11 }) })), '', 'assigned here (its id names pr21)');
-  assert.equal(movedOf(movedCase(t, { builders: [{ issue: 11, pr: 21, builder: 'f'.repeat(32) }], then: fx => fx.record(null, 'g2d-11-r2', { issue: 11 }) })), '', 'assigned here on its task');
-  // Not a review of this head: the reviewer that wrote the PASS (launched before it), one since archived, a
-  // closed assignment, a G1, or a G2 for another pull request.
-  for (const [why, then] of [
-    ['the review that wrote the PASS', fx => fx.launch(63, { gate: 'G2', hoursAgo: 7, brief: 'Assignment: g2-11-pr21' })],
-    ['an archived review', fx => fx.launch(64, { gate: 'G2', hoursAgo: 2, brief: 'Assignment: g2d-11-pr21' }).archive(64, { hoursAgo: 1 })],
-    ['a closed assignment', fx => fx.record(null, 'g2d-11-pr21', { issue: 11, closed: true })],
-    ['a fix-round builder', fx => fx.launch(65, { gate: 'G1', hoursAgo: 2, brief: 'Assignment: g1-11-pr21' })],
-    ['another pull request\'s review', fx => fx.launch(66, { gate: 'G2', hoursAgo: 1, brief: 'Assignment: g2-12-pr22' })],
-  ]) assert.match(movedOf(movedCase(t, { then })), /- PR #21 moved from its G2 PASS at ddddddd to eeeeeee/, why);
-});
-
-test('#1808 row 38: a head moved only by a version-only bump is carried, never named; one the read cannot follow is named', t => {
-  assert.equal(movedOf(movedCase(t, { files: BUMP_FILES })), '', 'a version-only bump: the PASS still stands, as `find` reads it');
-  assert.match(movedOf(movedCase(t, { unread: true })), /- PR #21 moved from its G2 PASS at ddddddd to eeeeeee \(the commits since could not be read in full\)/);
-});
-
-test('#1808 row 38: a ready line for the same pull request and head names it once, as ready', t => {
-  const fx = fixture(t).controller();
-  fx.launch(1, { gate: 'G1', hoursAgo: 5, brief: 'Assignment: g1-11-a1' }).writeTranscript().net([]);
-  fx.desktop({}, [builderDoc(1)]);
-  writeSide(fx, readyTurn({ n: 1, text: returnText({ head: MOVED_TO }) }), { cli: builderCli(1) });
-  fx.github.mainContexts = GREEN_RUN;
-  fx.github.addPr(21, { head: MOVED_TO, contexts: GREEN_RUN, createdAt: iso(NOW - 8 * HOUR), body: 'Refs #11' });
-  fx.github.addComment(21, { body: `Toolkit-G2: PASS ${PASSED_AT} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 3\nMediums: 0`, association: 'OWNER', createdAt: iso(NOW - 6 * HOUR) });
-  fx.github.intercept(call => (call.method === 'GET' && call.path.endsWith(`/compare/${PASSED_AT}...${MOVED_TO}`) ? { status: 200, json: { status: 'ahead', total_commits: 1, commits: [{ sha: MOVED_TO, parents: [{ sha: PASSED_AT }] }] } }
-    : call.method === 'GET' && call.path.endsWith(`/commits/${MOVED_TO}`) ? { status: 200, json: { sha: MOVED_TO, files: FIX_FILES } } : undefined));
-  const run = fx.run();
-  assert.match(readyOf(run), /- PR #21 \(#11\) is ready for review at eeeeeee; its review has not started/);
-  assert.equal(movedOf(run), '', 'not named twice');
 });

@@ -987,10 +987,9 @@ class Fixture {
   // What the live landing read (programme-state.cjs landingDue) finds: `ready` is one open pull request,
   // #2, with a G2 PASS for its head and green checks while main's checks are done (so it should merge
   // alone now); `ready_held` is the same; `fail` has a FAIL there; `pass_mediums` a round-1 PASS listing
-  // `Lows: 0`, `Mediums: 1` and its Finding line (a fix owed, so not ready to land); `moved` has its PASS
-  // at the head before, and one commit since that changes the pull request's own file (a fix round, so a
-  // delta review is owed); `moved_bumped` the same with that commit changing only the version file (a
-  // version-only bump, which the review carries); `unreadable` answers nothing, so the open list read fails.
+  // `Lows: 0`, `Mediums: 1` and its Finding line (a fix owed, so not ready to land); `moved` has its PASS at
+  // the head before and one commit since changing the PR's own file (a delta review owed); `moved_bumped` that
+  // commit changing only the version file (carried); `unreadable` answers nothing, so the open list read fails.
   #landingFixture(spec) {
     if (!LANDINGS.includes(spec.landing) || spec.landing === 'unreadable') return {};
     // Every verdict carries its count lines and findings block (review-cap.cjs reads a count-less one as invalid).
@@ -999,9 +998,8 @@ class Fixture {
     const head = 'a'.repeat(40);
     const moved = ['moved', 'moved_bumped'].includes(spec.landing);
     const reviewed = moved ? 'b'.repeat(40) : head;
-    const since = spec.landing === 'moved_bumped'
-      ? [{ filename: 'repo/contracts/toolkit-local-bridge/version.json', status: 'modified', patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "3.1.0",\n+  "version": "3.1.1",\n   "name": "x"' }]
-      : [{ filename: 'src/change.js', status: 'modified', patch: '@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;' }];
+    const since = [spec.landing === 'moved_bumped' ? { filename: 'repo/contracts/toolkit-local-bridge/version.json', status: 'modified', patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "3.1.0",\n+  "version": "3.1.1",\n   "name": "x"' }
+      : { filename: 'src/change.js', status: 'modified', patch: '@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;' }];
     // A GitHub Actions run of validate.yml, as the strict check reader needs it: run id, app and the
     // workflow file and event that made it.
     const green = [{ __typename: 'CheckRun', databaseId: 1, name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: this.#now(3600000).toISOString(),
@@ -1023,10 +1021,8 @@ class Fixture {
           commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: green } } } }] } },
       } } },
       // The finder's carry read (programme-owner-steps.cjs carryReader): one commit since the reviewed head.
-      ...(moved ? {
-        [`repos/${repository}/compare/${reviewed}...${head}`]: { status: 'ahead', total_commits: 1, commits: [{ sha: head, parents: [{ sha: reviewed }] }] },
-        [`repos/${repository}/commits/${head}`]: { sha: head, files: since },
-      } : {}),
+      ...(moved ? { [`repos/${repository}/compare/${reviewed}...${head}`]: { status: 'ahead', total_commits: 1, commits: [{ sha: head, parents: [{ sha: reviewed }] }] },
+        [`repos/${repository}/commits/${head}`]: { sha: head, files: since } } : {}),
     };
   }
 

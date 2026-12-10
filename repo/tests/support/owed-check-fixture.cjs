@@ -1,7 +1,7 @@
 'use strict';
 
-// The turn-end owed check's test fixture (repo/tests/toolkit-owed-check-hook.test.cjs):
-// a temp home, governed checkout, transcript, desktop session files and attention cache per test, and
+// The turn-end owed check's test fixture (repo/tests/toolkit-owed-check-hook.test.cjs and
+// toolkit-owed-check-moved.test.cjs): a temp home, governed checkout, transcript, desktop session files and attention cache per test, and
 // the hook run against them.
 
 const assert = require('node:assert/strict');
@@ -115,4 +115,66 @@ function fixture(t, { governed = true } = {}) {
 const finished = (extra = {}) => ({ isArchived: false, prs: [{ prNumber: 5, state: 'MERGED' }], postTurnSummary: { status_category: 'completed', needs_action: '' },
   postTurnSummaryFor: 'u1', lastAssistantUuid: 'u1', lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 2 * HOUR, ...extra });
 
-module.exports = { SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished };
+// Side session transcripts (#1467 S1): a turn's rows, written where the owed check finds a side session's own
+// transcript, and the tool calls a working turn makes.
+const SIDE_CLI = '00000000-0000-4000-8000-0000000000c1';
+const SIDE_ENDED = NOW - 2 * HOUR;
+// One side transcript turn: what started it, then its tool calls ({ name, input }) and a closing text.
+// A "wake" is the app's own "Linked sessions now" note: a plain user row holding only a system reminder.
+function turnRows({ from = 'message', calls = [], cli = SIDE_CLI, endedAt = SIDE_ENDED, tag = 'side' } = {}) {
+  const at = ms => ({ sessionId: cli, timestamp: iso(ms) });
+  const start = endedAt - 10 * 60 * 1000;
+  const opener = {
+    message: { type: 'user', isMeta: true, origin: { kind: 'peer', from: SELF, name: 'Controller' }, message: { role: 'user', content: 'x' } },
+    task: { type: 'user', origin: { kind: 'task-notification', producer: 'p', runId: 'r' }, message: { role: 'user', content: 'x' } },
+    brief: { type: 'user', message: { role: 'user', content: 'x' } },
+    wake: { type: 'user', message: { role: 'user', content: '<system-reminder>\nLinked sessions now\n</system-reminder>' } },
+  }[from];
+  const rows = [{ ...opener, ...at(start) }];
+  calls.forEach((call, index) => {
+    rows.push({ type: 'assistant', ...at(start + (index + 1) * 1000), message: { role: 'assistant', content: [{ type: 'tool_use', id: `${tag}_${index}`, ...call }] } });
+    rows.push({ type: 'user', ...at(start + (index + 1) * 1000 + 500), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `${tag}_${index}`, content: 'ok' }] } });
+  });
+  rows.push({ type: 'assistant', ...at(endedAt - 1000), message: { role: 'assistant', content: [{ type: 'text', text: 'x' }] } });
+  return rows;
+}
+const writeSide = (fx, rows, { cli = SIDE_CLI, folder = 'other-worktree' } = {}) => {
+  const dir = folder === null ? fx.chat : path.join(fx.dir, 'projects', folder);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${cli}.jsonl`), typeof rows === 'string' ? rows : rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  return fx;
+};
+const PUSH = { name: 'Bash', input: { command: 'git push origin toolkit/x' } };
+const SAVE = { name: 'Bash', input: { command: 'node repo/scripts/toolkit-store.cjs save --store s --path p --message m' } };
+
+// A green required run on a pull request or main, as the strict check reader needs it.
+const GREEN_RUN = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: iso(NOW - HOUR), databaseId: 1, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false }];
+
+// The ready line (#1808 row 8): a builder's head, when its turn ended, its CLI session id, its return block,
+// its working turn and its desktop file.
+const READY_HEAD = 'c'.repeat(40);
+const READY_ENDED = NOW - 2 * HOUR;
+const builderCli = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+function returnText({ id = 'g1-r1', verdict = 'READY_FOR_G2', head = READY_HEAD, lines = [] } = {}) {
+  const body = [`return_id: ${id}`, `verdict_requested: ${verdict}`, ...(head === null ? [] : [`at_head: ${head}`]), 'next_action: review it', 'blockers: none', ...lines];
+  return ['Ready for review.', '', '```toolkit-return', ...body, '```'].join('\n');
+}
+// A builder's working turn (a push and a store save) whose last reply is `text`.
+function readyTurn({ n, text, endedAt = READY_ENDED, calls = [PUSH, SAVE] }) {
+  const rows = turnRows({ from: 'message', calls, cli: builderCli(n), endedAt, tag: `b${n}_${endedAt}` });
+  rows.at(-1).message.content[0].text = text;
+  return rows;
+}
+// The builder's desktop file: its own open PR (20 + n unless given), idle since its turn ended.
+const builderDoc = (n, { pr = 20 + n, ...extra } = {}) => ({ sessionId: CHILD(n), isArchived: false, completedTurns: 2, cliSessionId: builderCli(n),
+  prs: pr ? [{ prNumber: pr, state: 'OPEN', repo: 'toolkit-test-fixture/owed', own: true }] : [], lastTurnEdgeAt: READY_ENDED, latestUserFrameAt: READY_ENDED - HOUR, createdAt: NOW - 6 * HOUR, ...extra });
+
+// One titled section of the owed check's stop reason, or '' when it lists none.
+const sectionOf = (result, title) => {
+  const reason = result.output?.reason || '';
+  const start = reason.indexOf(`${title} (`);
+  return start < 0 ? '' : reason.slice(start).split('\n\n')[0];
+};
+
+
+module.exports = { SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished, SIDE_CLI, SIDE_ENDED, turnRows, writeSide, PUSH, SAVE, GREEN_RUN, READY_HEAD, READY_ENDED, builderCli, returnText, readyTurn, builderDoc, sectionOf };
