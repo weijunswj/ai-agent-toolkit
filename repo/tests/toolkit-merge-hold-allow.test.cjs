@@ -155,3 +155,23 @@ test('with GitHub slow, calls that are not merges read nothing and answer at onc
   ctx.hook(ctx.call(exact(5, ctx.head)), { closureGuard: undefined, transport });
   assert.ok(reads.length >= 1 && /pulls\/5$/.test(reads[0]), JSON.stringify(reads));
 });
+
+// #1585 (PR 1954 G2 L3): run as a command, the hook counts its deadline from its process start
+// (performance.now() is the time since then), so a call that starts late, or reads GitHub slowly,
+// gets Toolkit's own-time refusal before the host's 120 s stop. hook-clock.cjs moves the clock.
+test('as a command, the PreToolUse deadline counts from the process start', () => {
+  const ctx = setup();
+  const { runMain } = require('./support/hook-clock.cjs');
+  const transport = { request: () => { throw new Error('no read starts with no time left'); } };
+  const call = ctx.call(exact(5, ctx.head));
+  const options = { registryOptions: ctx.registryOptions, environment: {}, transport };
+  // 1 s left of the 90 s: no GitHub read starts, and the reason says Toolkit's time ran out.
+  const late = runMain(hook, 'PreToolUse', call, options, hook.PRE_TOOL_DEADLINE_MS - 1000).hookSpecificOutput;
+  assert.equal(late.permissionDecision, 'deny');
+  assert.match(late.permissionDecisionReason, /ran out of its own time/);
+  // Early in the process the same call reads GitHub (the slow-start row's late start leaves time).
+  const reads = [];
+  const early = runMain(hook, 'PreToolUse', call, { ...options, transport: { request(method, endpoint) { reads.push(endpoint); return { status: 404 }; } } }, 1000).hookSpecificOutput;
+  assert.ok(reads.length >= 1 && /pulls\/5$/.test(reads[0]), JSON.stringify(reads));
+  assert.doesNotMatch(early.permissionDecisionReason || '', /ran out of its own time/);
+});

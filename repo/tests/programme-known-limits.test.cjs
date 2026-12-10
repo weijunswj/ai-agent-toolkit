@@ -168,7 +168,7 @@ function fixture(tasks, { minToolkit = null } = {}) {
     const doc = state.newChild({ repository: REPO, outcome: catalogue[i] });
     store.write('child', task.issue, task.doc ? task.doc(doc) : doc, { sha: null, previous: null });
   });
-  const fx = { github, store };
+  const fx = { github, store, binding };
   fx.parent = () => store.read('parent', 421).doc;
   fx.pass = () => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository: REPO }), mutator: new state.GitHubMutator({ transport: github, repository: REPO }),
     binding, writer: state.refreshWriter(fx.parent()), toolkitVersion: '3.9.0', refreshFacts: true, now: () => new Date(github.clock).toISOString() }).run({ apply: true });
@@ -288,4 +288,104 @@ test('PR 1941 G2 M1 through the sweep: an unapproved limit written as a numbered
   fx.pass();
   for (const n of [30, 31, 32, 33]) assert.equal(fx.open('OWNER_OK_CLOSE', n), null, `#${n} is not ready to close`);
   assert.deepEqual(fx.store.read('child', 33).doc.private.done_when, { ticked: 2, total: 3 }, 'the numbered limit is one more open row');
+});
+
+// PR 1941 G2 L5 (#1467): a paragraph entry has no nested list, and a line that opens with a finding tag
+// starts its own entry, so an unapproved finding never takes the approval of the entry above it. Red on
+// 2f3576b: the tagged line and the 1 to 3 space bullet joined the approved entry above them.
+test('PR 1941 G2 L5: a line or item that opens with a finding tag is its own entry; a paragraph entry has no nested list', () => {
+  const approved = limit().slice(2);
+  const unapproved = '**PR 22 G2 L5 (rare):** a second shape, no owner answer yet.';
+  const comments = [ownerRecord()];
+  const cases = [
+    ['a tagged line straight under an approved paragraph', `${approved}\n${unapproved}`],
+    ['a tagged line straight under an approved bullet', `${limit()}\n  ${unapproved}`],
+    ['a tagged bullet nested under an approved bullet', `${limit()}\n  - ${unapproved}`],
+    ...[1, 2, 3].map(n => [`a bullet indented ${n} space(s) after an approved paragraph`, `${approved}\n${' '.repeat(n)}- ${unapproved}`]),
+  ];
+  for (const [name, text] of cases) {
+    assert.equal(rows.knownLimits(pageWith(text)).length, 2, `${name}: two entries`);
+    const open = rows.openLimits(pageWith(text), { issue: 10, repository: REPO, comments });
+    assert.equal(open.length, 1, `${name}: the unapproved one holds the close`);
+    assert.match(open[0].text, /^\*\*PR 22 G2 L5/, name);
+  }
+  // Controls: an approved bullet keeps an untagged nested note and its wrapped lines, and still holds.
+  const wrapped = `- **PR 22 G2 L4 (rare, no tested fix):** a rare shape no repository code has.\n  Approved: INT-TK421-7 (${link(10, 900)}).\n  Doc: repo/docs/FEATURE.md#known-limits\n  - a note under it`;
+  assert.equal(rows.knownLimits(pageWith(wrapped)).length, 1, 'wrapped lines and an untagged note stay in their entry');
+  assert.deepEqual(rows.openLimits(pageWith(wrapped), { issue: 10, repository: REPO, comments }), []);
+});
+
+// PR 1941 G2 L6 (#1467): GitHub shows the text after a comment's `-->` on the same line, so both readers
+// read it. Red on 2f3576b: the limits reader and the DONE WHEN rows reader skipped the whole line.
+test('PR 1941 G2 L6: text after a comment on the same line is an entry that never holds', () => {
+  const text = '<!-- note --> **PR 5 G2 L1 (rare):** not approved';
+  const entries = rows.knownLimits(pageWith(text));
+  assert.equal(entries.length, 1, 'read as an entry');
+  assert.match(entries[0].problem || '', /HTML comment/);
+  assert.equal(rows.openLimits(pageWith(limit(), text), { issue: 10, repository: REPO, comments: [ownerRecord()] }).length, 1, 'it holds the close');
+  // A comment line with nothing after it is still no entry, and a comment that runs on stays hidden.
+  assert.equal(rows.knownLimits(pageWith(limit(), '<!-- reviewed 9 Dec -->')).length, 1);
+  assert.equal(rows.knownLimits(pageWith(limit(), '<!-- a note\n**PR 5 G2 L1:** inside the comment\n-->')).length, 1);
+});
+
+test('PR 1941 G2 L6: a checkbox row shown after a comment on the same line counts as an unticked row', () => {
+  const page = '# TASK\n\n## DONE WHEN\n\n- [x] the first row\n<!-- moved --> - [ ] a row behind a comment\n<!-- x --> - [x] a tick behind a comment\n<!-- only a note -->\n';
+  assert.deepEqual(rows.rowTicks(page).done_when, { ticked: 1, total: 3 }, 'a box behind a comment never counts as ticked');
+  assert.deepEqual([rows.rowTicks(page).ticked, rows.rowTicks(page).unticked], [1, 2]);
+  assert.equal(rows.uncheckedRows(page), 2);
+  assert.deepEqual(rows.doneWhenChecks(page).map(row => row.ticked), [true, false, false]);
+  // The backfill never rewrites a line that starts with a comment.
+  const plain = '# TASK\n\n## DONE WHEN\n\n- a plain row\n<!-- x --> - a plain row behind a comment\n';
+  const backfill = rows.doneWhenRows(plain);
+  assert.deepEqual(backfill.plain.map(row => row.from), ['- a plain row']);
+  assert.match(backfill.body, /^<!-- x --> - a plain row behind a comment$/m);
+});
+
+// PR 1941 G2 L1 (#1467): a limit that does not hold is named in a finding of its own, LIMIT_NOT_HOLDING,
+// on an open task whose comments the pass read, so a task it holds is never held silently. Red on
+// 2f3576b: no finding named it; READY_TO_CLOSE and OWNER_OK_CLOSE were just not raised.
+test('PR 1941 G2 L1: LIMIT_NOT_HOLDING names each limit that does not hold on an open task, and resolves once it holds', () => {
+  const since = require(path.join(SCRIPTS, 'programme-readers.cjs')).NEW_READERS_SINCE;
+  const fx = fixture([80, 81, 82].map(issue => ({ issue, doc: ownerOkDoc })), { minToolkit: since });
+  const comment = fx.github.addComment(80, { body: 'INT-TK421-103 OWNER-DECISION: park the rare shape as an accepted known limit', association: 'OWNER' });
+  const mistyped = limit({ issue: 80, comment, id: 'INT-TK421-130' });
+  fx.github.issues.get(80).body = pageWith(mistyped);
+  fx.github.issues.get(81).body = pageWith(fx.record(81));
+  fx.github.issues.get(82).body = pageWith('- **PR 22 G2 L4 (rare):** a shape. Doc: repo/docs/FEATURE.md#known-limits', fx.record(82));
+  for (const [n, pr] of [[80, 50], [81, 51], [82, 52]]) {
+    fx.github.addPr(pr, { head: HEAD, merged: true, state: 'MERGED', body: `Refs #${n}` });
+    fx.store.mutate('child', n, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, pr: { ...doc.pr, number: pr } }) });
+  }
+  const report = fx.pass();
+  const detail = n => report.findings.find(entry => entry.code === 'LIMIT_NOT_HOLDING' && entry.issue === n)?.detail || '';
+  assert.match(detail(80), /^1 accepted known limit not holding: line \d+: the comment it links is not the owner record INT-TK421-130/);
+  assert.match(detail(82), /^1 accepted known limit not holding: line \d+: it names no owner record/);
+  assert.ok(fx.open('LIMIT_NOT_HOLDING', 80) && fx.open('LIMIT_NOT_HOLDING', 82), 'recorded');
+  assert.equal(fx.open('LIMIT_NOT_HOLDING', 81), null, 'an approved limit raises nothing');
+  assert.equal(fx.open('OWNER_OK_CLOSE', 80), null, 'still not ready to close');
+  assert.ok(state.NET_CODES.has('LIMIT_NOT_HOLDING'), 'in the stale-work net');
+  fx.github.issues.get(80).body = pageWith(limit({ issue: 80, comment, id: 'INT-TK421-103' }));
+  fx.github.tick();
+  fx.pass();
+  assert.equal(fx.open('LIMIT_NOT_HOLDING', 80), null, 'resolved once the record ID is right');
+  assert.ok(fx.open('OWNER_OK_CLOSE', 80), 'and the task reads ready for the owner\'s OK');
+  // Readers first: with no min_toolkit that reads the code, the sweep writes no such finding.
+  const old = fixture([{ issue: 83, doc: ownerOkDoc }]);
+  old.github.issues.get(83).body = pageWith('- **PR 22 G2 L4 (rare):** a shape. Doc: repo/docs/FEATURE.md#known-limits');
+  assert.equal(old.pass().findings.some(entry => entry.code === 'LIMIT_NOT_HOLDING'), false);
+});
+
+test('PR 1941 G2 L1: status names the limits that do not hold beside the row count', () => {
+  const fx = fixture([{ issue: 84 }]);
+  const comment = fx.github.addComment(84, { body: 'INT-TK421-103 OWNER-DECISION: park the rare shape as an accepted known limit', association: 'OWNER' });
+  fx.github.issues.get(84).body = pageWith(limit({ issue: 84, comment, id: 'INT-TK421-130' }));
+  fx.pass();
+  const status = require(path.join(SCRIPTS, 'programme-status.cjs'));
+  const reader = new status.TaskStatusReader({ state, store: fx.store, reader: new state.ProgrammeGraphReader({ transport: fx.github, repository: REPO }),
+    history: require(path.join(SCRIPTS, 'decision-history.cjs')), rows, isBot: require(path.join(SCRIPTS, 'decision-trace-audit.cjs')).isBot,
+    binding: { ...fx.binding, parent_issue: 421, record_prefix: 'INT-TK421-' }, now: () => new Date(fx.github.clock).toISOString() });
+  const result = reader.read({ issues: [84] });
+  assert.match(status.formatStatus(result), /^- Rows: 2\/2 ticked; 1 accepted known limit not holding \(line \d+: the comment it links is not the owner record INT-TK421-130/m);
+  fx.github.issues.get(84).body = pageWith(limit({ issue: 84, comment, id: 'INT-TK421-103' }));
+  assert.match(status.formatStatus(reader.read({ issues: [84] })), /^- Rows: 2\/2 ticked$/m, 'nothing added once it holds');
 });
