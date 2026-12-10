@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { isDeepStrictEqual } = require('node:util');
+const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { VERSION_REL_PATH, SEMVER } = require('./toolkit-version.cjs');
 const { MANIFEST_REL_PATHS } = require('./bump-version.cjs');
 const { LEVELS, CHANGELOG_REL_PATH, FRAGMENT_DIR_REL_PATH, PROJECTS_SKILL_REL_PATH,
@@ -215,7 +216,21 @@ class PrRebumpOperation {
     return this.g(cwd, ['rev-parse', 'HEAD']);
   }
   versionFromFile(cwd) { return JSON.parse(fs.readFileSync(path.join(cwd, VERSION_REL_PATH), 'utf8')).version; }
+  // The scratch clone --apply makes is removed on every outcome but held, which keeps it for
+  // inspection and names it in `scratch`. A clone that cannot be removed (after retrying a held
+  // file) is named in `scratch_left` and leaves the result as it was.
   process(pr) {
+    const run = {};
+    const result = this.attempt(pr, run);
+    if (!run.scratch || result.status === 'held') return result;
+    try {
+      removeHeld(run.scratch, { what: 'the re-bump scratch clone' });
+      return result;
+    } catch {
+      return { ...result, scratch_left: run.scratch };
+    }
+  }
+  attempt(pr, run) {
     let scratch;
     let snapshot;
     try {
@@ -227,7 +242,7 @@ class PrRebumpOperation {
       if (this.apply) {
         const temp = path.join(this.workspace, '.tmp');
         fs.mkdirSync(temp, { recursive: true });
-        scratch = fs.mkdtempSync(path.join(temp, 'rebump-'));
+        scratch = run.scratch = fs.mkdtempSync(path.join(temp, 'rebump-'));
         this.g(this.workspace, ['clone', '--no-checkout', '--no-hardlinks', '--', this.origin, scratch]);
         cwd = scratch;
       }
