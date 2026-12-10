@@ -546,7 +546,9 @@ test('an open programme file update is read with its file and raised in place on
     [/^GET repos\/toolkit-test-fixture\/switch$/, { default_branch: 'main' }],
     [/^GET repos\/toolkit-test-fixture\/switch\/git\/ref\/heads\/main$/, { object: { sha: base } }],
     [new RegExp(`^GET repos/toolkit-test-fixture/switch/git/ref/heads/${ref}$`), { object: { sha: branchAt } }],
-    [/^GET repos\/toolkit-test-fixture\/switch\/pulls\?state=open&per_page=100$/, [{ number: 5, url: `https://github.com/${SLUG}/pull/5`, ref, repo: SLUG, sha: head }]],
+    [/^GET repos\/toolkit-test-fixture\/switch\/pulls\?state=open&per_page=100$/, [{ number: 5, url: `https://github.com/${SLUG}/pull/5`, ref, repo: SLUG, sha: head, base: 'main' }]],
+    [new RegExp(`^GET repos/toolkit-test-fixture/switch/compare/main\\.\\.\\.${head}$`), { behind_by: 2 }],
+    [/^PUT repos\/toolkit-test-fixture\/switch\/pulls\/5\/update-branch$/, { message: 'Updating pull request branch.' }],
     [new RegExp(`^GET repos/toolkit-test-fixture/switch/contents/\\.github/toolkit-programme\\.json\\?ref=${head}$`), file(older)],
     [/^GET repos\/toolkit-test-fixture\/switch\/contents\/\.github\/toolkit-programme\.json\?ref=/, file(current)],
     [/^PUT repos\/toolkit-test-fixture\/switch\/contents\/\.github\/toolkit-programme\.json$/, { commit: { sha: 'd'.repeat(40) } }],
@@ -555,10 +557,16 @@ test('an open programme file update is read with its file and raised in place on
   const wrote = calls => calls.some(call => call.input !== undefined && /contents\/|pulls\/5$/.test(call.args[1] || ''));
   const gh = fakeGh(routes());
   const open = new GitHubProposalTransport({ run: gh.runner }).openProgrammeUpdate(SLUG);
-  assert.deepEqual(open, { number: 5, url: `https://github.com/${SLUG}/pull/5`, ref, head, text: older }, 'the open update comes with its own file');
+  // With its base branch and how far behind it the update is, so one behind is brought up to date first.
+  assert.deepEqual(open, { number: 5, url: `https://github.com/${SLUG}/pull/5`, ref, head, text: older, base: 'main', behind: 2 }, 'the open update comes with its own file');
   assert.equal(wrote(gh.calls), false, 'reading writes nothing');
+  // GitHub's own update for that pull request, pinned to the head read, and nothing else.
+  const updating = fakeGh(routes());
+  assert.equal(new GitHubProposalTransport({ run: updating.runner }).updateProgrammeUpdate(SLUG, open), true);
+  assert.deepEqual(updating.calls.filter(call => call.input !== undefined).map(call => [call.args[1], call.input]), [[`repos/${SLUG}/pulls/5/update-branch`, { expected_head_sha: head }]]);
+  assert.throws(() => new GitHubProposalTransport({ run: updating.runner }).updateProgrammeUpdate(SLUG, { ...open, ref: 'feature/other' }), { code: 'PROPOSAL_BRANCH_CHANGED' });
   const result = new GitHubProposalTransport({ run: gh.runner }).raiseProgrammeUpdate(SLUG, open, merged, text, update);
-  assert.deepEqual(result, { number: 5, url: `https://github.com/${SLUG}/pull/5`, head: 'd'.repeat(40) });
+  assert.deepEqual(result, { number: 5, url: `https://github.com/${SLUG}/pull/5`, head: 'd'.repeat(40), base: 'main' });
   const put = gh.calls.find(call => call.args.includes('PUT'));
   assert.equal(Buffer.from(put.input.content, 'base64').toString('utf8'), text);
   assert.equal(put.input.branch, ref, 'on the open update\'s own branch, never a new one');

@@ -1771,14 +1771,14 @@ function cardOffer(merge, input, { environment, registryOptions, now, host, cont
   return `Toolkit's merge card is how the user approves this merge, so ask no merge question of your own. After the merge summary, call ${CARD_TOOL} once with exactly this input, adding no answers field, and retry this merge only after Toolkit says the tap was recorded: ${JSON.stringify(mergeCard(merge.repository, merge.pr, merge.sha.toLowerCase()))}`;
 }
 
-// The answer to a merge Claude Code's auto mode refused before it ran (toolkit-refused-landing.cjs
+// The answer to a merge the host's auto mode refused before it ran (toolkit-refused-landing.cjs
 // noted it from the PermissionDenied event, whose own output reaches the agent only as "you may retry"),
 // given when the agent retries that same call: the merge card first, where this session could record
 // the tap, then the one merge shape this hold lets through by itself, then the typed line. It only
 // refuses, so it can never let a merge through; the tap still counts only as cardAnswered reads it.
 // The failure this prevents (10 Dec 2026): a merge refused by auto mode left the owner to type the
 // merge line, as no Toolkit text followed the refusal.
-function refusedMergeAnswer(input, { environment = process.env, registryOptions = {}, now, host = 'claude', continuation = null } = {}) {
+function refusedMergeAnswer(input, { environment = process.env, registryOptions = {}, now, host, continuation = null } = {}) {
   const call = ShellCall.from(input);
   if (!call.isShell || typeof call.text !== 'string') return null;
   const merge = shellMerges(call.text, call.folder, environment || {})[0];
@@ -1786,7 +1786,7 @@ function refusedMergeAnswer(input, { environment = process.env, registryOptions 
   const offer = cardOffer(merge, input, { environment: environment || {}, registryOptions, now, host, continuation });
   const exact = Number.isInteger(merge.pr) && typeof merge.sha === 'string' && /^[0-9a-f]{40}$/i.test(merge.sha)
     ? ` The merge this hold lets through by itself is exactly gh pr merge ${merge.pr} --merge --match-head-commit ${merge.sha.toLowerCase()}, run alone in the repository's own folder.` : '';
-  return { deny: `Toolkit: Claude Code's auto mode refused this merge before it ran, and it would refuse the same call again, so it is refused here instead.${offer ? ` ${offer}` : ''}${exact} If the user would rather type: ${ASK_TEXT}` };
+  return { deny: `Toolkit: auto mode refused this merge before it ran, and it would refuse the same call again, so it is refused here instead.${offer ? ` ${offer}` : ''}${exact} If the user would rather type: ${ASK_TEXT}` };
 }
 
 // A refusal that ends with the typed-line request, with the card offer put first: an agent that

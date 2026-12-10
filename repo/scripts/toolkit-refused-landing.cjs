@@ -109,15 +109,15 @@ function landAnswer(kind, command, { userHome } = {}) {
     try { exact = commands.landRefresh(root); } catch { exact = commands.landRefresh('<this repository\'s folder>'); }
   }
   const what = kind === 'land' ? 'merge train land check' : 'refresh land check';
-  return { deny: `Toolkit: Claude Code's auto mode refused this ${what} before it ran, and it would refuse the same call again: the owner's allow line holds only the installed Toolkit copy's command, run alone with no pipe or redirection. Run exactly this instead, as its own call: ${exact} Then follow the merge step it prints; a merge auto mode refuses after that gets Toolkit's merge card.` };
+  return { deny: `Toolkit: auto mode refused this ${what} before it ran, and it would refuse the same call again: the owner's allow line holds only the installed Toolkit copy's command, run alone with no pipe or redirection. Run exactly this instead, as its own call: ${exact} Then follow the merge step it prints; a merge auto mode refuses after that gets Toolkit's merge card.` };
 }
 
 // The PreToolUse answer for a call auto mode refused earlier in this session, or null. `mergeHold` is
-// toolkit-merge-hold.cjs (its card is the merge's answer).
-function refusedAnswer(input, { registryOptions = {}, now, environment = process.env, continuation = null, mergeHold } = {}) {
+// toolkit-merge-hold.cjs (its card is the merge's answer); `host` is the calling hook's host, for that card.
+function refusedAnswer(input, { registryOptions = {}, now, environment = process.env, continuation = null, mergeHold, host } = {}) {
   const found = new RefusedLandings({ registryOptions, now }).take(input);
   if (!found) return null;
-  if (found.kind === 'merge') return (mergeHold || require('./toolkit-merge-hold.cjs')).refusedMergeAnswer(input, { environment, registryOptions, now, host: 'claude', continuation });
+  if (found.kind === 'merge') return (mergeHold || require('./toolkit-merge-hold.cjs')).refusedMergeAnswer(input, { environment, registryOptions, now, host, continuation });
   return landAnswer(found.kind, found.command, registryOptions.testOnly === true && registryOptions.userHome ? { userHome: registryOptions.userHome } : {});
 }
 

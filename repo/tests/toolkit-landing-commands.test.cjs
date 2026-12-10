@@ -116,6 +116,6 @@ test('a retried refused land gets its exact allowed command; a retried refused m
   new refused.RefusedLandings({ registryOptions, now }).note(merge);
   const calls = [];
   const mergeHold = { refusedMergeAnswer: (input, options) => { calls.push([input, options.host]); return { deny: 'card' }; } };
-  assert.deepEqual(refused.refusedAnswer(merge, { registryOptions, now, mergeHold }), { deny: 'card' });
+  assert.deepEqual(refused.refusedAnswer(merge, { registryOptions, now, mergeHold, host: 'claude' }), { deny: 'card' });
   assert.deepEqual(calls, [[merge, 'claude']]);
 });

@@ -328,7 +328,7 @@ function permissionDenied(input, options) {
 function refusedLanding(input, options) {
   try {
     return require('./toolkit-refused-landing.cjs').refusedAnswer(input, { registryOptions: options.registryOptions || {}, now: options.now, environment: options.environment || process.env,
-      continuation: continuationOf(options), mergeHold: options.mergeHold });
+      continuation: continuationOf(options), mergeHold: options.mergeHold, host: 'claude' });
   } catch { return null; }
 }
 
