@@ -1,0 +1,3 @@
+### Changed
+
+- **The programme sweep's governed repository token asks for Actions read-only:** the sweep's required-check reads need the workflow runs at a head, which a private repository's token reads only with that permission. The workflow template, the Toolkit repository's own copy and the cloud jobs contract (`repo/contracts/cloud-jobs.json`) now ask for it, and the governance check's token line lists it. The evidence store token is unchanged. An App made before Toolkit listed Actions read-only signs in to the sweep only once the owner adds it on the App's settings and accepts it on the installation; until then the sweep fails with its sign-in message, which now names that step.
