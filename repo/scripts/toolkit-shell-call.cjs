@@ -135,8 +135,10 @@ const SHELLS = /(?:^|[\\/])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|invo
 function shellCommands(text, { powershell = false, uncertainShell = false, cmd = false } = {}) {
   const commands = [];
   let words = []; let offsets = []; let expanding = []; let expands = false; let word = ''; let started = false; let quote = ''; let offset = 0; let braced = false;
+  // One brace budget for the whole text, shared by every braced word (braceWords).
+  const braces = { left: 8 * text.length + 65536 };
   const finishWord = () => {
-    if (started) for (const piece of braced ? braceWords(word) : [word]) { words.push(piece); offsets.push(offset); expanding.push(expands); }
+    if (started) for (const piece of braced ? braceWords(word, braces) : [word]) { words.push(piece); offsets.push(offset); expanding.push(expands); }
     word = ''; started = false; expands = false; braced = false;
   };
   const finishCommand = (opensGroup = false) => { finishWord(); if (words.length) commands.push(opensGroup ? { words, offsets, expanding, opensGroup } : { words, offsets, expanding }); words = []; offsets = []; expanding = []; };
@@ -205,19 +207,24 @@ function firstBraceGroup(word) {
 // A word with bash's brace expansion done, outer groups first and left to right: `{git,push}` is
 // `git push`, `pu{sh,}` is `push pu`, `{{a,b},c}` is `a b c` and `g{h..h}` is gh. An empty
 // result is dropped. Alternatives are built one at a time, so a word keeps its first MAX_BRACE_WORDS
-// words, and stops early once its work passes a budget linear in its length.
+// words. Every word of one reading spends one shared budget (`braces.left`, linear in the text):
+// each string built or scanned costs its length plus one, an empty one too. When the budget runs out
+// before a word is read, the reading throws BRACE_LIMIT, so the checks treat the command as unreadable
+// and refuse it where it may commit, push or merge, instead of reading part of it or running out of time.
 const MAX_BRACE_WORDS = 64;
-function braceWords(word) {
+const BRACE_LIMIT = 'Toolkit could not read this shell command: its brace expansions ({a,b}) are too many or nested too deeply to read in time, so it was refused. Write the words out in full.';
+const braceLimit = () => Object.assign(new Error(BRACE_LIMIT), { code: 'SHELL_BRACE_LIMIT' });
+function braceWords(word, braces) {
   const pending = [word]; const done = [];
-  let budget = 8 * word.length + 65536;
-  while (pending.length && done.length < MAX_BRACE_WORDS && budget > 0) {
+  while (pending.length && done.length < MAX_BRACE_WORDS) {
+    if (braces.left <= 0) throw braceLimit();
     const top = pending[pending.length - 1];
     if (typeof top !== 'string') {
       if (top.next >= top.count) { pending.pop(); continue; }
       const current = top.before + top.item(top.next) + top.after;
-      top.next += 1; budget -= current.length + 1; pending.push(current); continue;
+      top.next += 1; braces.left -= current.length + 1; pending.push(current); continue;
     }
-    pending.pop(); budget -= top.length + 1;
+    pending.pop(); braces.left -= top.length + 1;
     const group = firstBraceGroup(top);
     if (!group) { if (top) done.push(top); continue; }
     const cuts = [group.at, ...group.commas, group.close];

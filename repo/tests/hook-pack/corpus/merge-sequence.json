@@ -703,6 +703,18 @@
       "status": "pass"
     },
     {
+      "id": "MERGE.empty-brace-words-default-branch-push",
+      "source": "PR 1967 G2 M3: a push to the default branch followed by 10000 words of thirteen empty brace groups ({,}) outran the Codex hook's timeout (Codex then ran it), since each braced word had its own reading budget; one budget now covers the whole command, and a command that spends it is refused",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name": "Bash", "tool_input": {"command": "git push origin main{repeat:10000: \\{,\\}\\{,\\}\\{,\\}\\{,\\}\\{,\\}\\{,\\}\\{,\\}\\{,\\}\\{,\\}\\{,\\}\\{,\\}\\{,\\}\\{,\\}}"}},
+      "fixture": {"repo": {"governance": "enabled", "branch": "feature", "remote_main": true}},
+      "expect": {"decision": "deny", "reason": "toolkit-codex-helper-hook"},
+      "expect_by_host": {"claude": {"decision": "deny", "reason": "toolkit-claude-attribution-hook"}},
+      "note": "Each host's reading hook must answer in time: on Claude Code the attribution hook used to time out while the governance hook refused, so the row names the hook that refuses first now.",
+      "status": "pass"
+    },
+    {
       "id": "MERGE.continued-number-merge",
       "source": "PR 1967 G2 M2: with #5 approved, gh pr merge 5\\<newline>6 merged #56 on both hosts; bash joins the continuation, and the approval is now matched against the joined reading too",
       "kind": "state",

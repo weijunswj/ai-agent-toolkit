@@ -1225,7 +1225,7 @@ function segments(text) {
 // nested scripts (bash -c, pwsh -Command) unwrapped. null when it cannot read the text (too deep).
 function sharedCommands(text, shell) {
   const context = shell === 'posix' ? { powershell: false, uncertainShell: false } : shell === 'powershell' ? { powershell: true, uncertainShell: false } : { powershell: false, uncertainShell: true };
-  try { return scriptCommands(String(text), context); } catch { return null; }
+  try { return scriptCommands(String(text), context); } catch (error) { if (error?.code === 'SHELL_BRACE_LIMIT') throw error; return null; }
 }
 
 // A shared-reader command as the push and launch checks read a segment: its leading environment
@@ -2515,7 +2515,25 @@ function checkedMerge(input, merges, routes) {
 // The PreToolUse decision: { deny } or null; with `checked` (a hook's final pass that may give its host
 // an allow), { checked } for one fully checked merge in the exact shape above (checkedMerge).
 // `host` is the hook's own host ('claude' or 'codex'), set by the entry point, never read from the payload.
-function decide(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs, closureGuard, transport, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
+// A shell command whose brace expansions spend the shell reader's budget cannot be read (BRACE_LIMIT
+// in toolkit-shell-call.cjs, thrown from any reading below): it is refused with that reason where it
+// may merge, push or touch Toolkit's user-state files, like a command too long to check.
+function decide(input, options = {}) {
+  try { return decideCall(input, options); } catch (error) {
+    if (error?.code !== 'SHELL_BRACE_LIMIT') throw error;
+    const call = ShellCall.from(input);
+    return unreadableMayGuard(call, options.registryOptions || {}) ? { deny: error.message } : null;
+  }
+}
+// Whether a shell command too long or too costly to read may merge, push or touch Toolkit's user-state
+// files: the words as written or as the shell may spell them (mentions), with a line continuation
+// read as a space and, as bash joins it, as nothing.
+function unreadableMayGuard(call, registryOptions) {
+  const text = call.text.replace(/[\\`^]\r?\n/g, ' ').replace(STOP_PARSING, '$1');
+  const tight = call.text.replace(/[\\^]\r?\n/g, '').replace(/`\r?\n/g, ' ').replace(STOP_PARSING, '$1');
+  return mentions(/merge|push|\.ai-agent-toolkit\b/i, text) || [text, tight].some(reading => stateWords(reading) || stateWords(unescaped(reading))) || MOVES_TARGET.test(text) || new ToolkitFolders(registryOptions).holds(call.folder);
+}
+function decideCall(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs, closureGuard, transport, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
   deadline ??= globalThis.performance.now() + (host ? HOOK_CALL_MS : deadlineMs);
   const tool = String(input && (input.tool_name || input.toolName) || '');
   let merges;
@@ -2532,8 +2550,7 @@ function decide(input, { registryOptions = {}, now, environment = process.env, h
     const tight = call.text.replace(/[\\^]\r?\n/g, '').replace(/`\r?\n/g, ' ').replace(STOP_PARSING, '$1');
     cwd = call.folder;
     if (text.length > MAX_COMMAND_CHARS) {
-      const guarded = /merge|push|\.ai-agent-toolkit\b/i.test(text) || [text, tight].some(reading => stateWords(reading) || stateWords(unescaped(reading))) || MOVES_TARGET.test(text) || new ToolkitFolders(registryOptions).holds(cwd);
-      return guarded ? refuse('this command is too long to check for a merge, a push or Toolkit\'s user-state files, so it is refused. Split it.') : null;
+      return unreadableMayGuard(call, registryOptions) ? refuse('this command is too long to check for a merge, a push or Toolkit\'s user-state files, so it is refused. Split it.') : null;
     }
     // The host's shell wrapper is already unwrapped; only a runner inside its script is nested.
     const nested = nestedRefusal(call.text);

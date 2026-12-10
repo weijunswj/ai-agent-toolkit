@@ -172,6 +172,18 @@ test('ordinary commits, PRs and other commands pass, even when they mention Clau
   assert.deepEqual(attributionDecision({ tool_input: {} }), {});
 });
 
+// Named failure (PR 1967 G2 M3): braced words of empty groups after a push took minutes to read, so
+// the hook ran out of time and Codex ran the push; spending the shared brace budget now refuses it,
+// with the reason, where the command names git or gh.
+test('a command whose brace expansions spend the reader budget is refused where it names git or gh', () => {
+  const pad = ` ${'{,}'.repeat(13)}`.repeat(10000);
+  const reason = command => attributionDecision({ tool_name: 'Bash', cwd: os.tmpdir(), tool_input: { command } }).hookSpecificOutput?.permissionDecisionReason || '';
+  const started = Date.now();
+  for (const command of [`git push origin feature${pad}`, `g{i,}t commit -m x${pad}`, `gh pr create${pad}`]) assert.match(reason(command), /brace expansions/, command.slice(0, 30));
+  assert.equal(reason(`echo hello${pad}`), '');
+  assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
+});
+
 // PowerShell's stop-parsing word `--%` hands the rest of the line to gh as it is, so gh still runs
 // `pr create`. Unquoted, it is dropped before the attribution, push and credential checks read the
 // command; quoted, it is an ordinary argument that gh refuses, so the command stays data.

@@ -775,7 +775,8 @@ function checkInOwnProcess(targets, { budgetMs = PUSH_BUDGET_MS, spawn = spawnSy
 function outgoingRefusal(command, cwd, { budgetMs = PUSH_BUDGET_MS, folderConfirmed = true, shell = null, check, spawn } = {}) {
   let targets;
   // An unknown shell gives the targets of every reading (shellReadings); each is checked once.
-  try { targets = shellReadings(shell).flatMap((reading) => outgoingChanges(command, cwd, 0, [], folderConfirmed, reading, startQuoting(shell))); } catch { return ''; }
+  // A brace limit refuses the whole call (attributionDecision); other read failures leave the targets unread.
+  try { targets = shellReadings(shell).flatMap((reading) => outgoingChanges(command, cwd, 0, [], folderConfirmed, reading, startQuoting(shell))); } catch (error) { if (error?.code === 'SHELL_BRACE_LIMIT') throw error; return ''; }
   const seen = new Set();
   targets = targets.filter((target) => { const key = JSON.stringify(target); if (seen.has(key)) return false; seen.add(key); return true; });
   if (!targets.length) return '';
@@ -799,7 +800,17 @@ function pushCheckChild() {
 // `sessionFolderOnly` is for a host whose top-level `cwd` is the chat's folder, which may not be where
 // the command runs (Codex): for a call that names no folder of its own, the push check then finds the
 // folder itself or refuses (toolkit-push-check.cjs).
+// A command whose brace expansions spend the shell reader's budget cannot be read (BRACE_LIMIT in
+// toolkit-shell-call.cjs): it is refused with that reason where it names git or gh, as written or as
+// the shell may spell it (mentions), since every check here judges a git or gh command.
 function attributionDecision(input, options = {}) {
+  try { return readDecision(input, options); } catch (error) {
+    if (error?.code !== 'SHELL_BRACE_LIMIT') throw error;
+    if (!mentions(/\b(?:git|gh)\b/i, ShellCall.from(input, { shell: true }).text)) return {};
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: error.message } };
+  }
+}
+function readDecision(input, options) {
   const call = ShellCall.from(input, { shell: true });
   const command = call.text;
   const folderConfirmed = !(options.sessionFolderOnly && !call.folders.length);

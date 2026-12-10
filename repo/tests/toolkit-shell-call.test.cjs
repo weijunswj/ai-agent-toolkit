@@ -153,10 +153,11 @@ test('git and gh words are read as the shell runs them: escapes, continuations, 
   assert.deepEqual(words('echo "{a,b}" ${x,y} stash@{0,1} {a} {}'), [['echo', '{a,b}', '${x,y}', 'stash@{0,1}', '{a}', '{}']]);
   assert.deepEqual(words('{git,push} x', { powershell: true }), [['{git,push}', 'x']]);
   assert.deepEqual(words('{git,push} x', { cmd: true }), [['{git,push}', 'x']]);
-  // A word that would expand without end keeps its first words, quickly.
+  // A word that would expand without end keeps its first words, quickly; one whose words are all
+  // empty cannot be read within the brace budget, so its reading is refused (PR 1967 G2 M3).
   const started = Date.now();
   assert.ok(words(`${'{a,b}'.repeat(40)} x`)[0].length <= 65);
-  assert.deepEqual(words(`${'{,}'.repeat(40)} x`)[0].slice(-1), ['x']);
+  assert.throws(() => words(`${'{,}'.repeat(40)} x`), { code: 'SHELL_BRACE_LIMIT' });
   assert.ok(Date.now() - started < 1000);
   for (const word of ["$\\x67it", "$\\147it", "$\\U00000067it", '/usr/bin/gi\\t', 'g\\it', 'C:\\tools\\git.exe']) assert.equal(closureReader.runsProgram(word, 'git'), true, word);
   for (const word of ['g\\h', '$gh', "$\\x67h", '/usr/bin/g\\h']) assert.equal(closureReader.runsProgram(word, 'gh'), true, word);
@@ -193,6 +194,24 @@ test('an unclosed brace with many commas is read in linear time (PR 1967 G2 M1)'
   closureReader.scriptCommands(`${word} x`, {});
   ShellCall.from({ tool_name: 'Bash', tool_input: { command: { a: `git push origin main${tail}` } } }).refusal();
   assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+});
+
+test('many short braced words share one brace budget, and spending it refuses the command (PR 1967 G2 M3)', () => {
+  // Named failure: each braced word had its own budget of about 65,000 steps and an empty result did
+  // not count toward its 64-word cap, so `git push origin main` and 26,000 words of thirteen empty
+  // groups ({,}) took minutes to read and Codex ran the push past its hook's timeout.
+  const text = `git push origin main${` ${'{,}'.repeat(13)}`.repeat(26000)}`;
+  assert.ok(text.length < 1024 * 1024);
+  for (const read of [() => closureReader.shellCommands(text), () => closureReader.scriptCommands(text, {})]) {
+    const started = Date.now();
+    assert.throws(read, { code: 'SHELL_BRACE_LIMIT', message: /brace expansions/ });
+    assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+  }
+  // A command with ordinary brace words is read in full, the budget shared by them all.
+  const ordinary = `mkdir -p ${Array.from({ length: 200 }, (_, at) => `d${at}/{a,b,c}/{x,y}`).join(' ')} && git pu{sh,} origin feature`;
+  const commands = closureReader.shellCommands(ordinary);
+  assert.equal(commands[0].words.length, 2 + 200 * 6);
+  assert.deepEqual(commands[1].words, ['git', 'push', 'pu', 'origin', 'feature']);
 });
 
 test('AT20: the launcher and reader screens use the same wide gh patterns', () => {
