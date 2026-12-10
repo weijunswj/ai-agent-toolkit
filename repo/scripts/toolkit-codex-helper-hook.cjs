@@ -77,7 +77,10 @@ function promptEvent(input) {
 // Native hook names: `spawn_agent` (V1 `multi_agent` and the default namespace), the `Agent`
 // alias, and the flattened V2 `multi_agent_v2` name `<namespace>spawn_agent` for any host-valid
 // namespace, hyphenated ones included (`collaborationspawn_agent`, `multi-agentspawn_agent`).
-const CODEX_DEADLINE_MS = 50000;
+// One deadline per call, shared by the merge hold's and closure guard's GitHub reads: a merge with
+// several closing issues reads GitHub one call after another at about 1 s each. Codex stops this hook
+// at its 120 s timeout (hooks.json), so the hook answers first; a call that reads no GitHub returns at once.
+const CODEX_DEADLINE_MS = 90000;
 async function decide(input, environment = process.env, { transport } = {}) {
   const deadline = require('node:perf_hooks').performance.now() + CODEX_DEADLINE_MS;
   // scopeProofs: one merge scope (a refresh's copy proof included) per call, shared by both passes.
