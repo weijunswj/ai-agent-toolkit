@@ -60,7 +60,7 @@ test('T2 removing any safety clause fails the contract', () => {
   }
 });
 
-test('T3 Controller points to the ordered journey, keeps the routes sentence and unchanged cap', () => {
+test('T3 Controller points to the ordered journey, keeps the routes sentence', () => {
   const text = read('repo/CONTROLLER.md');
   const takeover = text.split('## Takeover\n')[1].split('## Instructions and returns')[0];
   for (const part of ['you are taking over as controller for <repo>', 'capability check',
@@ -78,8 +78,7 @@ test('T3 Controller points to the ordered journey, keeps the routes sentence and
   const links = [...text.matchAll(/\]\((docs\/agent-playbooks\/controller-takeover.md(?:#capability-routes)?)\)/g)];
   assert.equal(links.length, 2);
   for (const [, link] of links) assert.ok(fs.existsSync(path.join(ROOT, 'repo', link.split('#')[0])));
-  assert.ok(Buffer.byteLength(text.replace(/\n/g, '\r\n')) <= 17453);
-  assert.match(read('repo/tests/instruction-budget.test.cjs'), /crlfBytes\(read\('repo\/CONTROLLER\.md'\)\) <= 9500/);
+  // No byte cap on CONTROLLER.md: Toolkit sets none of its own on controller text (INT-TK421-1686).
 });
 
 function surfaceClaimContract(text) {

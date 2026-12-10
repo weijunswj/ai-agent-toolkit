@@ -7,7 +7,7 @@ Use this for `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.agents/rules`, managed mar
 - `repo/contracts/agent-rules/global-rules.md`: generic rules for every session, installed by setup into each harness's user-level file (`repo/scripts/toolkit-global-rules.cjs`). Keep it short; it loads everywhere.
 - `repo/contracts/agent-rules/toolkit-governed-rules.md`: the Toolkit-governed rules. The installed Toolkit delivers them at session start in every ENABLED repository, this one included, and no template or repository copy of them exists. This repository's root `AGENTS.md` holds only its own hand-written rules: the sync check refuses a Toolkit block in it and any file under `.agents/rules/`.
 - No `CLAUDE.md` or `GEMINI.md` shim and no Antigravity bootstrap exist, here or in any repository Toolkit sets up: Claude Code (2.1.277 or later), Codex and Antigravity read `AGENTS.md` themselves. A `CLAUDE.md` an older setup wrote in another repository stays as it is.
-- Byte budgets: the global block and root `AGENTS.md` together stay under Codex's 32 KiB project-doc limit with CRLF line endings, and the governed rules have their own cap (`repo/tests/instruction-budget.test.cjs`).
+- Byte budgets: a typical user section, the global block and root `AGENTS.md` together stay under Codex's raised 64 KiB project-doc limit with CRLF line endings (`repo/tests/instruction-budget.test.cjs`). Toolkit sets no byte cap of its own on each file.
 
 Edit the source, run `node repo/scripts/sync-agent-instruction-shims.cjs --write` (it writes the n8n safety derivatives), then the check.
 

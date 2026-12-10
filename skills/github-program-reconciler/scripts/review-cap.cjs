@@ -56,6 +56,9 @@
 //     not be read is `unread`, never ready.
 // A row stands for the fix to come: a rare finding with no tested fix counts as handled for landing once it
 // is a row (INT-TK421-1602), and the row still blocks closing its task until it is fixed or the owner parks it.
+// A parked finding is an entry of the page's ACCEPTED KNOWN LIMITS section with the same tag
+// (programme-child-rows.cjs knownLimits): it counts as rowed, never as ticked. One whose approval does not
+// hold blocks closing its task as an open row does, so it lands as an unticked row would.
 //
 // Accepted gap: a task whose rows are set (programme.cjs rows, a ROWS block) keeps no hand-written DONE WHEN
 // list, so a finding row has to be written in the words under it; one written as a table row is not read.
@@ -64,6 +67,7 @@
 const g2 = require('./g2-verdict.cjs');
 const { namedTasks } = require('./programme-rows.cjs');
 const layout = require('./programme-page-layout.cjs');
+const { knownLimits } = require('./programme-child-rows.cjs');
 
 const ID = '[LM][1-9][0-9]?';
 const COUNT = /^(Lows|Mediums): (0|[1-9][0-9]{0,2})[ \t]*$/;
@@ -172,7 +176,8 @@ function carriedLows(comments, line) {
 }
 
 // The finding ids a task page rows for pull request `pr`, each mapped to whether a row of it is ticked: the
-// DONE WHEN section's top-level checkbox items whose text starts with that pull request's tag.
+// DONE WHEN section's top-level checkbox items whose text starts with that pull request's tag, and the
+// ACCEPTED KNOWN LIMITS entries with that tag (never ticked).
 function rowTags(page, pr) {
   const ids = new Map();
   const body = layout.withoutBlocks(String(page ?? '').replace(/\r\n?/g, '\n'));
@@ -186,6 +191,10 @@ function rowTags(page, pr) {
     const tag = item && ROW_TAG.exec(item[2]);
     if (!tag || Number(tag[1]) !== pr) continue;
     for (const id of tag[2].split(/, | and /)) ids.set(id, ids.get(id) === true || item[1] !== ' ');
+  }
+  for (const limit of knownLimits(body)) {
+    if (limit.tag?.pr !== pr) continue;
+    for (const id of limit.tag.ids) if (!ids.has(id)) ids.set(id, false);
   }
   return ids;
 }
