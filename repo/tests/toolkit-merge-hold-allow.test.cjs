@@ -135,3 +135,23 @@ test('the host-allow shape reader is default-deny', () => {
   for (const merge of [null, undefined, {}, { deny: 'x' }, { checked: null }, { checked: { why: 'x' } }, { checked: { command: exact(5, sha) } }]) assert.equal(hook.hostAllow(good, merge), null, JSON.stringify(merge));
   for (const input of [null, {}, { tool_name: 'Bash' }, { tool_name: 'Bash', tool_input: [exact(5, sha)] }, { tool_name: 'exec_command', tool_input: { command: exact(5, sha) } }, { tool_name: 'bash', tool_input: { command: exact(5, sha) } }]) assert.equal(hook.hostAllow(input, checked(exact(5, sha))), null, JSON.stringify(input));
 });
+
+// #1585: the hook's 90-second deadline is room for a merge's GitHub reads, never a wait. With each
+// GitHub read taking 1 s, calls that are not merges read nothing and answer at once.
+test('with GitHub slow, calls that are not merges read nothing and answer at once', () => {
+  const ctx = setup();
+  const reads = [];
+  const transport = { request(method, endpoint) { reads.push(endpoint); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000); return { status: 404 }; } };
+  assert.equal(hook.eventDeadlineMs('PreToolUse'), hook.PRE_TOOL_DEADLINE_MS);
+  assert.ok(hook.PRE_TOOL_DEADLINE_MS >= 60000, 'room for a train with several closing issues at 1 s per read');
+  for (const event of ['UserPromptSubmit', 'PostToolUse', 'SessionStart', 'Stop']) assert.equal(hook.eventDeadlineMs(event), hook.OTHER_EVENT_DEADLINE_MS);
+  const started = globalThis.performance.now();
+  for (const command of ['git status', 'gh pr view 5 --json title', 'node repo/scripts/run-tests.cjs --changed', 'gh pr merge --help']) {
+    ctx.hook(ctx.call(command), { closureGuard: undefined, transport });
+  }
+  assert.deepEqual(reads, []);
+  assert.ok(globalThis.performance.now() - started < 5000, `${Math.round(globalThis.performance.now() - started)} ms`);
+  // The merge itself spends reads on the same slow transport (its pull request first).
+  ctx.hook(ctx.call(exact(5, ctx.head)), { closureGuard: undefined, transport });
+  assert.ok(reads.length >= 1 && /pulls\/5$/.test(reads[0]), JSON.stringify(reads));
+});
