@@ -90,7 +90,14 @@ async function latestCommitOnRef({ repo, ref, label, userAgent }, env = process.
 // The newest commit reachable from `ref` that touched `path`. A path with no history on the
 // ref (never there, or a typo) fails the run. A moved or deleted folder keeps its history, so
 // its removal commit comes back as the newest change and raises a notice.
-async function latestCommitForPath({ repo, ref, path, label, userAgent }, env = process.env) {
+async function latestCommitForPath(query, env = process.env) {
+  const sha = await latestCommitForPathIfAny(query, env);
+  if (sha === null) throw new Error(`GitHub API response for ${query.label} returned no commits for ${query.path}`);
+  return sha;
+}
+
+// The same read, but null when `path` has no history on `ref` (it did not exist there yet).
+async function latestCommitForPathIfAny({ repo, ref, path, label, userAgent }, env = process.env) {
   const url = repoUrl(env, repo, 'commits');
   url.searchParams.set('sha', ref);
   url.searchParams.set('path', path);
@@ -99,9 +106,7 @@ async function latestCommitForPath({ repo, ref, path, label, userAgent }, env = 
   if (!Array.isArray(response)) {
     throw new Error(`GitHub API response for ${label} path history was not an array`);
   }
-  if (response.length === 0) {
-    throw new Error(`GitHub API response for ${label} returned no commits for ${path}`);
-  }
+  if (response.length === 0) return null;
   const sha = response[0] && response[0].sha;
   if (typeof sha !== 'string' || !fullCommitShaPattern.test(sha)) {
     throw new Error(`GitHub API response for ${label} did not include a full commit SHA`);
@@ -111,5 +116,6 @@ async function latestCommitForPath({ repo, ref, path, label, userAgent }, env = 
 
 module.exports = {
   latestCommitForPath,
+  latestCommitForPathIfAny,
   latestCommitOnRef
 };
