@@ -87,8 +87,8 @@ const CODEX_TEXT_LIMIT = 8000;
 // compaction (source `compact`), in the room `printed` bytes leave, or ''. Codex's side: its own session
 // id finds a gate record the controller wrote with that id (`gate-session --host codex-exec
 // --host-session <the run's session id>`; a Codex app gate has no readable session id), and the
-// controller part goes to a chat no Toolkit launcher started (Codex names no other starter). Any failure
-// adds nothing.
+// controller part goes only to a chat the owner started: no Toolkit launcher marked it and the prompt it
+// opened with declares no gate (openingGate). Any failure adds nothing.
 function keptThroughCompaction(input, dependencies, printed) {
   if (!input || input.source !== 'compact') return '';
   try {
@@ -96,8 +96,34 @@ function keptThroughCompaction(input, dependencies, printed) {
     const { LAUNCHER_MARKERS } = require('./toolkit-governed-repo.cjs');
     const keep = dependencies.keepThis || require('./toolkit-keep-this.cjs').KeepThis.local();
     return keep.text({ cwd: input.cwd, hostSession: typeof input.session_id === 'string' ? input.session_id : null, limit: CODEX_TEXT_LIMIT - printed,
-      ownerStarted: () => !LAUNCHER_MARKERS.some(name => String(environment[name] || '').trim()) });
+      ownerStarted: () => !LAUNCHER_MARKERS.some(name => String(environment[name] || '').trim()) && openingGate(input.transcript_path) === null });
   } catch { return ''; }
+}
+
+// The gate (G0, G1, G2 or DESIGN_CHALLENGE) the prompt a Codex chat opened with declares, or null. The
+// failure it prevents: a Codex gate chat no one marked or recorded got the controller's lanes, owner steps
+// and held landings after a compaction, since Codex gate launches set no launcher variable and a Codex app
+// chat cannot read its own session id. Every gate brief opens with its Gate and Route lines, read as the
+// gate route check reads a brief (toolkit-gate-brief.cjs: a Gate line naming no gate, or one with no
+// Route line, declares nothing). Read from the hook input's transcript_path, Codex's session log: each
+// user message before the chat's first reply, tool call or reasoning, within the log's head
+// (toolkit-transcript-head.cjs); the host's own developer and context messages declare nothing. A log that
+// is missing, unreadable or holds no such message gives null, so the chat keeps the lists as before.
+function openingGate(file) {
+  if (typeof file !== 'string' || !file) return null;
+  const { briefFields, declaredGate } = require('./toolkit-gate-brief.cjs');
+  // 'end' for the item that ends the opening, the declared gate for a user message that declares one, else null.
+  const read = entry => {
+    const item = entry.type === 'response_item' && entry.payload && typeof entry.payload === 'object' ? entry.payload : null;
+    if (!item) return null;
+    if (item.type !== 'message' || item.role === 'assistant') return 'end';
+    if (item.role !== 'user' || !Array.isArray(item.content)) return null;
+    const text = item.content.filter(part => part && part.type === 'input_text' && typeof part.text === 'string').map(part => part.text).join('\n');
+    return declaredGate(briefFields(text.split(/\r?\n/)));
+  };
+  const found = require('./toolkit-transcript-head.cjs').firstEntry(file, entry => read(entry) !== null);
+  const gate = found ? read(found) : null;
+  return gate === 'end' ? null : gate;
 }
 
 // The daily slow-CI line (toolkit-slow-ci.cjs), given once per new result, or null. Codex shows no

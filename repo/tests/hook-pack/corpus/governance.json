@@ -9535,6 +9535,39 @@
       "status": "pass"
     },
     {
+      "id": "GOV.keep-this-compact-gate-codex-brief",
+      "source": "PR 1961 G2 L3: a Codex gate chat no one marked or recorded (Codex gate launches set no launcher variable and a Codex app chat cannot read its own session id) got the controller's lanes, owner steps and held landings after a compaction; the gate its opening prompt declares makes it a gate chat",
+      "kind": "state",
+      "hosts": ["codex"],
+      "event": "SessionStart",
+      "payload": {"source":"compact","session_id":"codex-fixture-unrecorded"},
+      "fixture": {"repo":{"governance":"enabled"},"attention_owner_steps":[{"issue":1701,"kind":"decision"}],"transcript":[
+        {"type":"session_meta","payload":{"id":"codex-fixture-unrecorded","cwd":"fixture"}},
+        {"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"<permissions instructions>fixture</permissions instructions>"}]}},
+        {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n  <cwd>fixture</cwd>\n</environment_context>"}]}},
+        {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Gate: G1\nRoute: owner-codex BUILDER gpt-6.1-sol/high\nAssignment: g1-1698-x\n\nBuild the slice."}]}},
+        {"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Reading the task first."}]}}
+      ]},
+      "expect": {"decision":"allow","context_contains":["Kept through compaction (Toolkit): this computer's records hold nothing for this chat"],"context_excludes":["Waiting on the owner","records as of"]},
+      "status": "pass"
+    },
+    {
+      "id": "GOV.keep-this-compact-codex-owner-prompt",
+      "source": "PR 1961 G2 L3 control: a Codex chat the owner opened with an ordinary prompt keeps the controller's lists after a compaction; only a Gate line with its Route line before the chat's first reply makes a gate chat",
+      "kind": "state",
+      "hosts": ["codex"],
+      "event": "SessionStart",
+      "payload": {"source":"compact","session_id":"codex-fixture-owner"},
+      "fixture": {"repo":{"governance":"enabled"},"attention_owner_steps":[{"issue":1701,"kind":"decision"}],"transcript":[
+        {"type":"session_meta","payload":{"id":"codex-fixture-owner","cwd":"fixture"}},
+        {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Gate: please check what is left\nWhat is waiting on me?"}]}},
+        {"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Reading the lanes."}]}},
+        {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Gate: G1\nRoute: owner-codex BUILDER gpt-6.1-sol/high\nThe brief I pasted for later."}]}}
+      ]},
+      "expect": {"decision":"allow","context_contains":["Kept through compaction (Toolkit, from this computer's records as of ","- Waiting on the owner: #1701 decision."]},
+      "status": "pass"
+    },
+    {
       "id": "GOV.keep-this-compact-disabled",
       "source": "task 1698 row 25: every chat keeps a summary; a repository with GitHub governance off has no records for the chat, and one line says so after a compaction",
       "kind": "benign",

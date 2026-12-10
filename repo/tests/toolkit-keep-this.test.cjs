@@ -322,7 +322,7 @@ test('T9 free text in a record never reaches the block', () => {
 // Codex's session start, in process (task 1698 row 25): the same block after its plain-text lines, with
 // Codex's own session id finding the gate record and a chat no Toolkit launcher started taking the
 // controller part. Red on 5246fee: Codex printed no block at all.
-function codexStart(fx, source, { env = {}, governance = GOV, cwd = fx.repo, session = 'codex-thread-1', bridgeText = '' } = {}) {
+function codexStart(fx, source, { env = {}, governance = GOV, cwd = fx.repo, session = 'codex-thread-1', bridgeText = '', transcript = undefined } = {}) {
   const launcher = require('../scripts/toolkit-codex-session-start.cjs');
   const { KeepThis } = require('../scripts/toolkit-keep-this.cjs');
   const printed = [];
@@ -331,7 +331,7 @@ function codexStart(fx, source, { env = {}, governance = GOV, cwd = fx.repo, ses
   try {
     assert.equal(launcher.main(launcher.HOOK_ARGS, {
       bridge: { run: () => { if (bridgeText) process.stdout.write(`${bridgeText}\n`); return { status: 0 }; } },
-      input: { cwd, session_id: session, hook_event_name: 'SessionStart', source },
+      input: { cwd, session_id: session, hook_event_name: 'SessionStart', source, ...(transcript === undefined ? {} : { transcript_path: transcript }) },
       gate: { ...realGate, startSession() {}, sessionLine: () => governance },
       catchUp: { catchUp: () => null },
       slowCi: { note: () => null },
@@ -396,6 +396,65 @@ test('T11b Codex: a long bridge report and the block\'s own newline count agains
   assert.equal(codexStart(fx, 'compact', { cwd: plain, governance: fits, bridgeText: bridge }), `${fits}\n${NOTHING}`, 'exactly 8,000 bytes: the line is kept');
   const over = `${fits}g`;
   assert.equal(codexStart(fx, 'compact', { cwd: plain, governance: over, bridgeText: bridge }), over, 'one byte over: the line is left out');
+});
+
+// A Codex session log (rollout) as the hook input's transcript_path names it: the session line, the host's
+// developer and context messages, then `opening` (the prompt the chat was started with), the first reply,
+// and `later` user messages after it. Shapes follow toolkit-usage-report.test.cjs's Codex log.
+function codexLog(opening, { later = [], file = path.join(tmp('keep-this-codex-log-'), 'rollout.jsonl'), padding = 0 } = {}) {
+  const message = (role, text) => ({ type: 'response_item', payload: { type: 'message', role, content: [{ type: role === 'assistant' ? 'output_text' : 'input_text', text }] } });
+  const lines = [
+    { type: 'session_meta', payload: { id: 'codex-thread-1', cwd: 'fixture', originator: 'codex_desktop' } },
+    message('developer', '<permissions instructions>fixture</permissions instructions>'),
+    message('user', `# AGENTS.md instructions for fixture\n\n<INSTRUCTIONS>\n${'r'.repeat(padding)}\n</INSTRUCTIONS>`),
+    message('user', '<environment_context>\n  <cwd>fixture</cwd>\n</environment_context>'),
+    ...(opening === null ? [] : [{ type: 'event_msg', payload: { type: 'user_message', message: opening } }, message('user', opening)]),
+    { type: 'turn_context', payload: { model: 'fixture-model' } },
+    { type: 'response_item', payload: { type: 'reasoning', summary: [] } },
+    message('assistant', 'Reading the task first.'),
+    ...later.flatMap(text => [message('user', text), message('assistant', 'Noted.')]),
+  ];
+  fs.writeFileSync(file, `${lines.map(line => JSON.stringify({ timestamp: '2026-12-10T11:00:00.000Z', ...line })).join('\n')}\n`);
+  return file;
+}
+
+// A Codex gate chat its controller never recorded (a Codex app gate has no readable session id) is still a
+// gate chat: the prompt it opened with declares the gate, as every gate brief does (PR 1961 G2 L3). Red on
+// 4d4f3f9: such a chat got the controller's lanes, owner steps and held landings after a compaction.
+test('T11c Codex: a chat whose opening prompt declares a gate gets no controller lists, with no marker or record', () => {
+  const fx = fixture({ cache: CONTROLLER_CACHE });
+  const brief = 'Gate: G1\nRoute: owner-codex BUILDER gpt-6.1-sol/high\nAssignment: g1-1698-x\n\nBuild the slice.';
+  const lists = text => text.includes('\n- Waiting on the owner: #1701 decision,') && text.includes('\n- Lanes: 3 in use;');
+  // The gate chat: the one line, no lists; a long context message before the brief is read past too.
+  assert.equal(codexStart(fx, 'compact', { transcript: codexLog(brief) }), `${GOV}\n${NOTHING}`);
+  assert.equal(codexStart(fx, 'compact', { transcript: codexLog(`  - **Gate:** G2\n**Route:** owner-codex REVIEWER gpt-6.1-sol/xhigh\nReview PR 1.`, { padding: 300 * 1024 }) }), `${GOV}\n${NOTHING}`);
+  // A gate chat its controller did record still gets its job from the record.
+  const recorded = fixture({ cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash('codex-gate-2') }] },
+    gates: [{ issue: 1698, assignment: 'g1-1698-x', host: 'codex-exec', session: 'codex-gate-2' }] });
+  const job = codexStart(recorded, 'compact', { session: 'codex-gate-2', transcript: codexLog(brief) });
+  assert.ok(job.includes('\n- This chat: G1 on #1698 (assignment g1-1698-x), PR #1860, handover '), job);
+  assert.ok(!lists(job), job);
+  // The owner's own chats keep the lists: an opening prompt that declares no gate (no Gate line, a Gate line
+  // naming no gate, a Gate line with no Route line, Gate: none), a brief pasted after the chat's first reply,
+  // a brief past the head the reader reads, and a log that is missing, empty, not JSON or not given.
+  const owner = [
+    codexLog('What is left on the programme?'),
+    codexLog('Gate: please check\nRoute: owner-codex BUILDER gpt-6.1-sol/high'),
+    codexLog('Gate: G1\nBuild the slice.'),
+    codexLog('Gate: none\nRoute: owner-codex BUILDER gpt-6.1-sol/high'),
+    codexLog('Status?', { later: [brief] }),
+    codexLog(null, { later: [brief] }),
+    codexLog(brief, { padding: 2 * 1024 * 1024 }),
+    path.join(tmp('keep-this-codex-none-'), 'missing.jsonl'),
+    (() => { const file = path.join(tmp('keep-this-codex-empty-'), 'empty.jsonl'); fs.writeFileSync(file, ''); return file; })(),
+    (() => { const file = path.join(tmp('keep-this-codex-bad-'), 'bad.jsonl'); fs.writeFileSync(file, `not json\n{"type":"response_item","payload":null}\n${brief}\n`); return file; })(),
+    '', 42, undefined,
+  ];
+  for (const [index, transcript] of owner.entries()) assert.ok(lists(codexStart(fx, 'compact', { transcript })), `owner chat ${index} keeps the lists`);
+  // Hostile text as the opening prompt never throws and never hides the lists.
+  for (const shape of hostile.cases(['free-text', 'invisible', 'line-breaks'])) {
+    assert.ok(lists(codexStart(fx, 'compact', { transcript: codexLog(shape.text) })), `hostile ${shape.id}`);
+  }
 });
 
 test('T12 a cloud session after a compaction is told nothing was kept for it', () => {
