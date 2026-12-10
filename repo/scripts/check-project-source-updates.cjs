@@ -97,15 +97,14 @@ function activeThirdPartyLocks(lockFiles) {
 // it: for watch_path and each watch_also path, the newest commit touching that path on the branch
 // differs from the newest one touching it at the comparison commit, so branch commits outside
 // those paths raise no notice. `latest` is a commit that already holds every changed path's newest
-// commit, so a reviewed-through cursor set to it clears all of them on the next run.
+// commit, so a reviewed-through cursor set to it clears all of them on the next run. The branch tip
+// is read once, first, and every path is read at that commit, so a push during the run can neither
+// be named without its changes listed nor split the paths across two states of the branch.
 async function upstreamChangeForLock(lock, { watchPath, watchAlso }, comparisonCommit, env) {
   const label = `${lock.source_repo}@${lock.source_ref}`;
   const same = (a, b) => a.toLowerCase() === String(b || '').toLowerCase();
-  const branchTip = () => latestCommitOnRef({ repo: lock.source_repo, ref: lock.source_ref, label }, env);
-  if (!watchPath) {
-    const latest = await branchTip();
-    return same(latest, comparisonCommit) ? null : { latest, changedPaths: [] };
-  }
+  const tip = await latestCommitOnRef({ repo: lock.source_repo, ref: lock.source_ref, label }, env);
+  if (!watchPath) return same(tip, comparisonCommit) ? null : { latest: tip, changedPaths: [] };
   const query = (watched, ref) => ({ repo: lock.source_repo, path: watched, label: `${label}:${watched}`, ref });
   const pathAt = (watched, ref) => latestCommitForPath(query(watched, ref), env);
   // Whether `commit` already shows `changed.path` at its newest commit. A path with no history
@@ -113,7 +112,7 @@ async function upstreamChangeForLock(lock, { watchPath, watchAlso }, comparisonC
   const holds = async (commit, changed) => same(changed.latest, await latestCommitForPathIfAny(query(changed.path, commit), env));
   const changedPaths = [];
   for (const watched of [watchPath, ...watchAlso]) {
-    const latest = await pathAt(watched, lock.source_ref);
+    const latest = await pathAt(watched, tip);
     if (same(latest, comparisonCommit)) continue;
     const atComparison = await pathAt(watched, comparisonCommit);
     if (!same(latest, atComparison)) changedPaths.push({ path: watched, latest });
@@ -125,7 +124,7 @@ async function upstreamChangeForLock(lock, { watchPath, watchAlso }, comparisonC
   let newest = changedPaths[0];
   for (const next of changedPaths.slice(1)) {
     if (await holds(newest.latest, next)) continue;
-    if (!(await holds(next.latest, newest))) return { latest: await branchTip(), changedPaths };
+    if (!(await holds(next.latest, newest))) return { latest: tip, changedPaths };
     newest = next;
   }
   return { latest: newest.latest, changedPaths };
