@@ -11,4 +11,4 @@
 
 ### Older copies must update
 
-- **Governed repositories raise min_toolkit to this release:** it adds the finding code `LIMIT_NOT_HOLDING`, written only once the binding's min_toolkit reaches the readers-first release.
+- **Governed repositories keep min_toolkit at the readers-first release or later:** this adds the finding code `LIMIT_NOT_HOLDING`, which copies from the readers-first release on read as a code they do not know; the sweep raises it only once the binding's `min_toolkit` reaches that release.
