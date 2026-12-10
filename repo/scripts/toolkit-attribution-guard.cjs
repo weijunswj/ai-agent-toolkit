@@ -39,7 +39,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { STORE_PUSH_MESSAGE, SHELLS, ShellCall, absoluteShellPath, githubSlug, assignVariable, assignmentOf, folderWord, mentions, plainGitLine, shellCommands, shellOf, shellPath, shellReadings, withoutSpellingMarks } = require('./toolkit-shell-call.cjs');
+const { STORE_PUSH_MESSAGE, SHELLS, ShellCall, absoluteShellPath, githubSlug, assignVariable, assignmentOf, folderWord, commandWord, mentions, plainGitLine, runsProgram, shellCommands, shellOf, shellPath, shellReadings, spellingReadings } = require('./toolkit-shell-call.cjs');
 
 const MESSAGE = 'Remove the AI attribution trailers, session links and generated footers, then retry.';
 const ATTRIBUTION_PATTERNS = Object.freeze([
@@ -57,8 +57,14 @@ const FILE_LIMIT = `This shell command exceeds the attribution check's ${MAX_FIL
 const FILE_OPTIONS = /(?:^|\s)(?:-F(?:=|\s+)?|--file(?:=|\s+)|--body-file(?:=|\s+))("[^"]+"|'[^']+'|[^\s"']+)/g;
 
 // One word scan, without retrying the remainder of a line for every occurrence of git.
-// Raw text deliberately includes wrappers, substitutions, here-documents and here-strings.
+// Raw text deliberately includes wrappers, substitutions, here-documents and here-strings, and is
+// also read as the shell spells its words (spellingReadings: gi\t commit, g\h pr create). A quoted
+// '--%' stays an argument that gh refuses, so those readings do not take it for the stop-parsing word.
+const QUOTED_STOP_PARSING = /(["'])--%\1/g;
 function commitOrPr(text) {
+  return rawCommitOrPr(text) || spellingReadings(text.replace(QUOTED_STOP_PARSING, '$1-$1')).some(rawCommitOrPr);
+}
+function rawCommitOrPr(text) {
   let git = false;
   for (const [word] of text.matchAll(/\bgit\b|\bcommit\b|[\n;&|]/g)) {
     if (word === 'git') git = true;
@@ -145,11 +151,12 @@ function locationTarget(words) {
 
 // Find the relevant subcommand after git's global options. Each -C is relative to the previous
 // folder, while gh always uses the base folder. Option values cannot be mistaken for subcommands.
+// The program and subcommand words are read as the shell runs them (runsProgram, commandWord).
 function messageCommand({ words, offsets }, root) {
-  const start = words.findIndex((word) => /(?:^|[\\/])(?:git|gh)(?:\.exe)?$/i.test(word));
+  const start = words.findIndex((word) => runsProgram(word, 'git') || runsProgram(word, 'gh'));
   if (start === -1) return null;
-  if (/(?:^|[\\/])gh(?:\.exe)?$/i.test(words[start])) {
-    return words[start + 1] === 'pr' && ['create', 'edit', 'merge'].includes(words[start + 2])
+  if (runsProgram(words[start], 'gh')) {
+    return commandWord(words[start + 1] ?? '') === 'pr' && ['create', 'edit', 'merge'].includes(commandWord(words[start + 2] ?? ''))
       ? { base: root, git: false, words: words.slice(start + 3), offsets: offsets.slice(start + 3) } : null;
   }
   let base = root;
@@ -166,7 +173,7 @@ function messageCommand({ words, offsets }, root) {
     } else if (word.startsWith('-C') && word.length > 2) {
       if (++directories > MAX_DIRECTORY_OPTIONS) return { refusal: DIRECTORY_LIMIT };
       base = shellPath(base, word.slice(2));
-    } else if (!word.startsWith('-')) return word === 'commit' ? { base, git: true, words: words.slice(index + 1), offsets: offsets.slice(index + 1) } : null;
+    } else if (!word.startsWith('-')) return commandWord(word) === 'commit' ? { base, git: true, words: words.slice(index + 1), offsets: offsets.slice(index + 1) } : null;
     // Other global options, including --option=value and attached -c values, occupy one word.
   }
   return null;
@@ -273,10 +280,11 @@ const PUSH_VALUE_LETTERS = 'o';
 const PUSH_VALUE_OPTIONS = new Set(['--repo', '--receive-pack', '--exec', '--push-option']);
 
 // The program word git: a path to git, or git spelled with marks a shell removes that the shell reader
-// keeps (g\it, $'git', PowerShell's other quote marks in a bash reading; it has already removed ASCII
-// quotes, as in g"it"). gitCommand reads the subcommand without them too (pu\sh), since no git
-// subcommand holds one. Other words keep them: an accepted gap (hook design playbook).
-const gitWord = (word) => /(?:^|[\\/])git(?:\.exe)?$/i.test(word) || /^git(?:\.exe)?$/i.test(withoutSpellingMarks(word));
+// keeps (g\it, $'git', $'\x67it', /usr/bin/gi\t, PowerShell's other quote marks in a bash reading; it
+// has already removed ASCII quotes, joined line continuations and expanded braces, as in g"it" and
+// {git,push}). gitCommand reads the subcommand the same way (pu\sh), since no git subcommand holds a
+// mark (commandWord). Other words keep them: an accepted gap (hook design playbook).
+const gitWord = (word) => runsProgram(word, 'git');
 
 // git's global options and its subcommand, with the folder the command runs in. `absolute` says
 // whether a -C or --work-tree folder that stands on its own set that folder.
@@ -306,7 +314,7 @@ function gitCommand({ words }, root) {
       const value = word === '--work-tree' ? words[++index] : word.slice(12);
       if (value) { base = shellPath(base, value); absolute ||= absoluteShellPath(value); }
     } else if (GIT_VALUE_OPTIONS.has(word)) index += 1;
-    else if (!word.startsWith('-')) return { base, absolute, sub: withoutSpellingMarks(word), args: words.slice(index + 1), ...(gitDir ? { gitDir: shellPath(base, gitDir) } : {}) };
+    else if (!word.startsWith('-')) return { base, absolute, sub: commandWord(word), args: words.slice(index + 1), ...(gitDir ? { gitDir: shellPath(base, gitDir) } : {}) };
   }
   return { base, absolute, sub: null, args: [] };
 }
@@ -534,8 +542,8 @@ function ghOption(words, long, short) {
 // `gh pr create` with its base branch (--base or -B) and the branch it proposes (--head or -H,
 // `owner:branch` read as `branch`), or null. `detail` adds the repository it names (--repo or -R).
 function pullRequestCreate({ words }, root, detail = false) {
-  const start = words.findIndex((word) => /(?:^|[\\/])gh(?:\.exe)?$/i.test(word));
-  if (start === -1 || words[start + 1] !== 'pr' || words[start + 2] !== 'create') return null;
+  const start = words.findIndex((word) => runsProgram(word, 'gh'));
+  if (start === -1 || commandWord(words[start + 1] ?? '') !== 'pr' || commandWord(words[start + 2] ?? '') !== 'create') return null;
   const rest = words.slice(start + 3);
   if (rest.includes('--dry-run')) return null;
   const head = ghOption(rest, '--head', '-H').replace(/^[^:]*:/, '');

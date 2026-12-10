@@ -1,0 +1,6 @@
+### Fixed
+
+- **Spelled git and gh words are read as the shell runs them:** the attribution, credential, force-push, default-branch push and merge checks now read `$'\x67it'` and other `$'...'` escapes, a line continuation inside a word, a path's last part such as `/usr/bin/gi\t`, and bash brace expansion such as `{git,push}` or `git com{mit,}` as the git or gh command they run, so a commit with an AI trailer, a credential push or a pull request, or a push to the default branch spelled that way is refused like the plain spelling. The screens that run when a check cannot load read the same spellings.
+- **Every merge the shell runs must be the one approved:** with one pull request approved, a plain merge of it in a comment or argument no longer lets a spelled merge of another pull request run beside it; the merge check now compares every `gh pr merge` the shell runs with the merges it judged.
+- **Wrapped merges say what wraps them:** a plain `gh pr merge` run through `bash -c`, `Start-Process` or another wrapper is refused with a message naming that wrapper, instead of one about quotes or escapes it does not have.
+- **A quoted gh path is judged:** `"C:/Program Files/GitHub CLI/gh.exe" pr merge N` is now read by the merge check as the merge it runs.

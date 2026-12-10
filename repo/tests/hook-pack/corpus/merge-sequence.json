@@ -490,6 +490,17 @@
       "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"off","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]},"desktop_self":{"cliSessionId":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}},
       "expect": {"decision":"deny"},
       "status": "pass"
+    },
+    {
+      "id": "MERGE.approved-merge-hides-other",
+      "source": "#1005 PR 1900 G2 M3: with #5 approved, a plain merge of #5 in a comment let a spelled merge of #6 run on both hosts; every merge the shell runs must be one the merge reader judged",
+      "kind": "state",
+      "hosts": ["claude", "codex"],
+      "steps": [{"event": "UserPromptSubmit", "payload": {"prompt": "merge 5"}, "expect": {"decision": "allow"}}],
+      "payload": {"tool_name": "Bash", "tool_input": {"command": "g\"h\" pr merge 6 --merge # gh pr merge 5 --merge --match-head-commit {head}"}},
+      "fixture": {"repo": {"governance": "enabled", "branch": "feature"}, "owner_session": true},
+      "expect": {"decision": "deny"},
+      "status": "pass"
     }
   ]
 }

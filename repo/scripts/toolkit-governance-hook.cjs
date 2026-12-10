@@ -455,14 +455,26 @@ function mergeDecision(input, options = {}) {
   }
 }
 const MERGE_CHECK_FAILED = 'Toolkit: the merge check failed, so this merge or push is refused. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.';
-// The screen when the merge hold cannot load: the call's text names merge or push, as written or
-// without what a shell removes from inside a word (SPELLING_MARKS in toolkit-shell-call.cjs, written
-// out here because that module may be what failed): `git pu"sh"` runs git push.
+// The screen when the merge hold cannot load: the call's text names merge or push, as written or as
+// the shell may spell its words (spellingReadings in toolkit-shell-call.cjs, written out here because
+// that module may be what failed): `git pu"sh"`, `git pus$'\x68'` and `git pu{sh,}` run git push.
 const SPELLING_MARKS = /["'`\\$\u2018-\u201e]/g;
+const LINE_CONTINUATION = /[\\`](?:\r?\n|(?:\\r)?\\n)/g;
+const CHARACTER_ESCAPE = /\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3}))/g;
+const BRACE_ALTERNATIVES = /\{([^{}]*,[^{}]*)\}/g;
+function spellingReadings(text) {
+  const spelled = String(text).replace(LINE_CONTINUATION, '').replace(CHARACTER_ESCAPE, (match, hex, short, long, octal) => {
+    const code = octal === undefined ? parseInt(hex ?? short ?? long, 16) : parseInt(octal, 8);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : '';
+  }).replace(SPELLING_MARKS, '');
+  const readings = [String(text).replace(SPELLING_MARKS, ''), spelled];
+  if (spelled.includes('{')) readings.push(spelled.replace(BRACE_ALTERNATIVES, (_, inner) => inner.replace(/,/g, ' ')), spelled.replace(BRACE_ALTERNATIVES, (_, inner) => inner.replace(/,/g, '')));
+  return readings;
+}
 function mentionsMergeOrPush(input) {
   let text;
   try { text = JSON.stringify(input || {}); } catch { return true; }
-  return /merge|push/i.test(text) || /merge|push/i.test(text.replace(SPELLING_MARKS, ''));
+  return /merge|push/i.test(text) || spellingReadings(text).some((reading) => /merge|push/i.test(reading));
 }
 
 // Claude Code's shape for the host allow (#827, owner option A): the merge hold named one checked

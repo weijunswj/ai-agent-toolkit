@@ -603,6 +603,39 @@ test('push check: a git word spelled with quotes, escapes or PowerShell quote ma
   }
 });
 
+// Named failures (#1005, PR 1900 G2 L3, L4 and L5): the attribution check found only a plain git or gh
+// word, so `gi\t commit` carrying a trailer ran; the pull request check found only a plain gh word, so
+// `g\h pr create` and `$'gh' pr create` skipped the credential check; and `$'\x67it'`, a line
+// continuation inside the word, `/usr/bin/gi\t` and `{git,push}` hid a push from it. The shapes are read
+// without running git; one push and one pull request per family run the real check.
+test('the attribution and credential checks read git and gh words as the shell runs them', (t) => {
+  const dir = messageFiles(t);
+  for (const word of ['gi\\t', "$'\\x67it'", "$'\\147it'", '/usr/bin/gi\\t', 'gi\\\nt']) {
+    assert.equal(attributionRefusal(`${word} commit -m "Fix" -m "${trailer}"`, dir), MESSAGE, word);
+    assert.equal(attributionRefusal(`${word} commit -F sub/msg.txt`, dir), MESSAGE, `${word} -F`);
+  }
+  assert.equal(attributionRefusal(`bash -c 'gi\\t commit -m "${trailer}"'`, dir), MESSAGE, 'nested');
+  assert.equal(attributionRefusal(`{git,commit} -m "Fix" -m "${trailer}"`, dir), MESSAGE);
+  assert.equal(attributionRefusal('git com{mit,} -F sub/msg.txt', dir), MESSAGE);
+  for (const word of ['g\\h', "$'gh'", "$'\\x67h'", '/usr/bin/g\\h']) {
+    assert.equal(attributionRefusal(`${word} pr create --title x --body "${trailer}"`, dir), MESSAGE, word);
+    assert.equal(attributionRefusal(`${word} pr edit 5 --body-file body.md`, dir), MESSAGE, `${word} body file`);
+  }
+  // Controls: the same spellings without attribution pass.
+  for (const command of ['gi\\t commit -m "Fix"', "$'\\x67h' pr create --title x --body y", 'g\\h pr edit 5 --body-file sub/body.md']) assert.equal(attributionRefusal(command, dir), '', command);
+  const shapes = [["$'\\x67it' push origin feature", 'push'], ["$'\\147it' push origin feature", 'push'], ['gi\\\nt push origin feature', 'push'],
+    ['/usr/bin/gi\\t push origin feature', 'push'], ['{git,push} origin feature', 'push'], ["git pus$'\\x68' origin feature", 'push'],
+    ['g\\h pr create --base main', 'pr'], ["$'gh' pr create --base main", 'pr'], ["$'\\x67h' pr create --base main", 'pr'], ['/usr/bin/g\\h pr create --base main', 'pr']];
+  for (const [command, kind] of shapes) {
+    const found = outgoingChanges(command, dir);
+    assert.equal(found.length, 1, command);
+    assert.equal(Boolean(found[0].pullRequest), kind === 'pr', command);
+  }
+  for (const command of ['"{git,push}" origin feature', 'git pu{ll,} origin', 'gi\\t status', "$'\\x67h' pr view 5"]) assert.deepEqual(outgoingChanges(command, dir), [], command);
+  const repo = pushFixtures().repos['settings-secret'];
+  for (const command of ["$'\\x67it' push origin feature", 'g\\h pr create --base main']) assert.match(outgoingRefusal(command, repo, quiet()), /GitHub token/, command);
+});
+
 test('push check: every command form finds the folder, remote and branch it sends', () => {
   const { dir, repos } = pushFixtures();
   const repo = repos['settings-secret'];

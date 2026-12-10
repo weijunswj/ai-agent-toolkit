@@ -37,9 +37,16 @@ try {
     $toolName = [string]$request.tool_name
     if ($null -ne $request.tool_input) { $command = [string]$request.tool_input.command + ' ' + [string]$request.tool_input.cmd }
   } catch { $toolName = $null }
-  # Also read the command without what a shell may remove from inside a word (SPELLING_MARKS in
-  # toolkit-shell-call.cjs): g"it", gi\t and $'git' run git.
-  $command = $command + "`n" + ($command -replace '["''`\\$\u2018-\u201e]', '')
+  # Also read the command as the shell may spell its words (spellingReadings in toolkit-shell-call.cjs):
+  # g"it", gi\t, $'git', $'\x67it', a line continuation inside a word and {git,push} run git.
+  $marks = '["''`\\$\u2018-\u201e]'
+  $spelled = [regex]::Replace(($command -replace '[\\`](?:\r?\n|(?:\\r)?\\n)', ''), '\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3}))', {
+    param($found)
+    $code = if ($found.Groups[4].Success) { [Convert]::ToInt64($found.Groups[4].Value, 8) } else { [Convert]::ToInt64($found.Groups[1].Value + $found.Groups[2].Value + $found.Groups[3].Value, 16) }
+    if ($code -le 0x10FFFF -and ($code -lt 0xD800 -or $code -gt 0xDFFF)) { [char]::ConvertFromUtf32([int]$code) } else { '' }
+  }) -replace $marks, ''
+  $braces = '\{([^{}]*,[^{}]*)\}'
+  $command = $command + "`n" + ($command -replace $marks, '') + "`n" + $spelled + "`n" + [regex]::Replace($spelled, $braces, { param($found) $found.Groups[1].Value -replace ',', ' ' }) + "`n" + [regex]::Replace($spelled, $braces, { param($found) $found.Groups[1].Value -replace ',', '' })
   $guardedShell = $command -match '(?s)\bgit\b.*\b(?:commit|push)\b' -or $command -match '(?s)\bgh\b.*\bpr\b.*\b(?:create|new|edit|merge)\b' -or $command -match '(?s)\bgh\b.*\bissue\b.*\bclose\b' -or $command -match '(?s)\bgh\b.*\b(?:merge|sync|alias|api)\b' -or $command -match 'merge-approvals|user-state|TOOLKIT_HOST_SESSION|toolkit-(?:merge-hold|governance-hook|codex-helper-hook)' -or $command -match '\b(?:claude|codex)\b'
   # The shell tool names Codex may report (toolkit-shell-call.cjs holds the same list).
   $shellTool = $toolName -cmatch '^(?:Bash|PowerShell|Monitor|exec_command|shell|local_shell)$'

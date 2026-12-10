@@ -42,8 +42,46 @@ const GUARDED = [/\bgit\b[\s\S]*\b(?:commit|push)\b/i, /\bgh\b[\s\S]*\bpr\b[\s\S
 // command reader matches a program word without them.
 const SPELLING_MARKS = /["'`\\$\u2018-\u201e]/g;
 const withoutSpellingMarks = (text) => String(text).replace(SPELLING_MARKS, '');
+// A shell also joins a line continuation (a backslash, or PowerShell's backtick, before a line end:
+// gi\<line end>t), and bash's $'...' quoting turns a character escape into its character ($'\x67it',
+// $'\147it' and $'\U00000067it' are git, as is the four-digit \u form). Brace expansion gives each alternative as its
+// own word ({git,push} is `git push`) and an empty one as nothing (pu{sh,} is push). This reading has
+// the continuations joined and the escapes decoded, wherever they stand, then the marks dropped. A
+// continuation also counts as JSON writes it (a backslash or backtick before `\n`), since the hooks'
+// failure screens read the call as JSON. The hooks keep their own copy of these lines and of
+// spellingReadings, since this module may be what failed; a test keeps them the same.
+const LINE_CONTINUATION = /[\\`](?:\r?\n|(?:\\r)?\\n)/g;
+const CHARACTER_ESCAPE = /\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3}))/g;
+const BRACE_ALTERNATIVES = /\{([^{}]*,[^{}]*)\}/g;
+// The readings a raw-text screen tests besides the text itself: without the marks, as the shell
+// spells it, and that with each brace group's alternatives as words and as nothing.
+function spellingReadings(text) {
+  const spelled = String(text).replace(LINE_CONTINUATION, '').replace(CHARACTER_ESCAPE, (match, hex, short, long, octal) => {
+    const code = octal === undefined ? parseInt(hex ?? short ?? long, 16) : parseInt(octal, 8);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : '';
+  }).replace(SPELLING_MARKS, '');
+  const readings = [String(text).replace(SPELLING_MARKS, ''), spelled];
+  if (spelled.includes('{')) readings.push(spelled.replace(BRACE_ALTERNATIVES, (_, inner) => inner.replace(/,/g, ' ')), spelled.replace(BRACE_ALTERNATIVES, (_, inner) => inner.replace(/,/g, '')));
+  return readings;
+}
+const shellSpelling = (text) => spellingReadings(text)[1];
 // Whether raw text may hold a word a screen looks for, as written or as the shell would join it.
-const mentions = (pattern, text) => pattern.test(text) || pattern.test(withoutSpellingMarks(text));
+const mentions = (pattern, text) => pattern.test(text) || spellingReadings(text).some((reading) => pattern.test(reading));
+// A command or subcommand word as the shell runs it: without the marks (pu\sh, "pu"sh) when that
+// leaves letters and dashes, else with escapes decoded too (pus$'\x68'). The first reading wins when
+// both are words, since an escape of hex letters alone never decodes to an ASCII letter.
+function commandWord(word) {
+  const plain = withoutSpellingMarks(word);
+  return /^[A-Za-z][A-Za-z-]*$/.test(plain) ? plain : shellSpelling(word);
+}
+// Whether a command word runs `program` (git or gh): the program or a path to it, as written, without
+// the marks, or as the shell spells it (g"it", gi\t, $'\x67it', /usr/bin/gi\t).
+const PROGRAM_WORDS = { git: /(?:^|[\\/])git(?:\.exe)?$/i, gh: /(?:^|[\\/])gh(?:\.exe)?$/i };
+function runsProgram(word, program) {
+  const pattern = PROGRAM_WORDS[program];
+  const text = String(word ?? '');
+  return pattern.test(text) || pattern.test(withoutSpellingMarks(text)) || pattern.test(shellSpelling(text));
+}
 
 // A shell program at the start of an argument list, and the option that hands it a script.
 const POSIX_SHELL = /^(?:bash|sh|zsh|dash|ksh)$/;
@@ -63,8 +101,11 @@ const SHELLS = /(?:^|[\\/])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|invo
 // is the group's value, which this reader does not see.
 function shellCommands(text, { powershell = false, uncertainShell = false, cmd = false } = {}) {
   const commands = [];
-  let words = []; let offsets = []; let expanding = []; let expands = false; let word = ''; let started = false; let quote = ''; let offset = 0;
-  const finishWord = () => { if (started) { words.push(word); offsets.push(offset); expanding.push(expands); } word = ''; started = false; expands = false; };
+  let words = []; let offsets = []; let expanding = []; let expands = false; let word = ''; let started = false; let quote = ''; let offset = 0; let braced = false;
+  const finishWord = () => {
+    if (started) for (const piece of braced ? braceWords(word) : [word]) { words.push(piece); offsets.push(offset); expanding.push(expands); }
+    word = ''; started = false; expands = false; braced = false;
+  };
   const finishCommand = (opensGroup = false) => { finishWord(); if (words.length) commands.push(opensGroup ? { words, offsets, expanding, opensGroup } : { words, offsets, expanding }); words = []; offsets = []; expanding = []; };
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
@@ -99,10 +140,34 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
       finishCommand(char === '(');
       if ((char === '|' || char === '&') && next === char) index += 1;
     } else if (/\s/.test(char)) finishWord();
-    else { word += char; started = true; }
+    else {
+      // An unquoted `{` (not `${` or PowerShell's `@{`) may open a brace expansion, outside PowerShell and cmd.
+      // The text's previous character, not the word's: reading a growing word's last character copies it.
+      if (char === '{' && !powershell && !cmd && text[index - 1] !== '$' && text[index - 1] !== '@') braced = true;
+      word += char; started = true;
+    }
   }
   finishCommand();
   return commands;
+}
+
+// A word with bash's brace expansion done: each `{a,b}` group gives one word per alternative, left to
+// right (`{git,push}` is `git push`, `pu{sh,}` is `push pu`), an empty result is dropped, and a word
+// that would give more than MAX_BRACE_WORDS words, or take more than MAX_BRACE_STEPS steps, keeps the
+// first ones. A nested group is read from the inside out, which can repeat a word; the checks only
+// read more that way.
+const MAX_BRACE_WORDS = 64;
+const MAX_BRACE_STEPS = 1024;
+function braceWords(word) {
+  const pending = [word]; const done = [];
+  for (let steps = 0; pending.length && done.length < MAX_BRACE_WORDS && steps < MAX_BRACE_STEPS; steps += 1) {
+    const current = pending.shift();
+    const group = /\{([^{}]*,[^{}]*)\}/.exec(current);
+    if (!group) { if (current) done.push(current); continue; }
+    const before = current.slice(0, group.index); const after = current.slice(group.index + group[0].length);
+    pending.unshift(...group[1].split(',').map((alternative) => `${before}${alternative}${after}`));
+  }
+  return done.length ? done : [word];
 }
 
 // The shared safe subset for a push checked without interpreting shell syntax: exactly one git
@@ -288,7 +353,7 @@ function screenText(value) {
   };
   walk(value, 0);
   if (cut) { try { parts.push(JSON.stringify(value).replace(/\\[nrt]/g, ' ')); } catch { /* the parts read so far */ } }
-  return parts.join('\n').replace(/[\\`^]\r?\n/g, ' ');
+  return parts.join('\n');
 }
 
 function stringList(value) {
@@ -347,10 +412,12 @@ class ShellCall {
   get unreadable() { return this.#unreadable; }
 
   // The refusal for an unreadable call whose raw input (every key and string in it) could commit,
-  // push, close an issue or touch a pull request, or ''.
+  // push, close an issue or touch a pull request, or ''. A line continuation is read as a space and,
+  // as bash joins one inside a word (gi\<line end>t), as nothing (mentions).
   refusal() {
     if (!this.#unreadable) return '';
-    return GUARDED.some(pattern => mentions(pattern, this.#raw)) ? UNREADABLE : '';
+    const spaced = this.#raw.replace(/[\\`^]\r?\n/g, ' ');
+    return GUARDED.some(pattern => mentions(pattern, spaced) || mentions(pattern, this.#raw)) ? UNREADABLE : '';
   }
 }
 
@@ -561,6 +628,12 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
         if (end < 0) { emit(source.slice(i)); break; }
         if (source[i - 1] !== '$' && runsGh(prefix, source.slice(i + 1, end), i, end)) nested.push({ text: source.slice(i + 1, end), hidden: true });
         emit(source.slice(i, end + 1)); i = end; continue;
+      }
+      // Outside PowerShell a `{` opens a group only as a word of its own, so `{git,push} origin main`
+      // at a command's start is one brace expansion word (shellCommands expands it), not a block.
+      if (!powershell && !prefix && !keyword) {
+        const end = balanced(i, '{', '}');
+        if (end > 0 && /^[^\s;&|]*,[^\s;&|]*$/.test(source.slice(i + 1, end))) { emit(source.slice(i, end + 1)); i = end; continue; }
       }
       if (!prefix || keyword || blocks.at(-1) === 'switch') {
         blocks.push(/^switch\b/i.test(prefix) ? 'switch' : 'block'); emit(';'); boundary(); continue;
@@ -1040,4 +1113,4 @@ function githubSlug(url) {
   return match ? match[1].toLowerCase() : null;
 }
 
-module.exports = Object.freeze({ GUARDED_SCREEN: GUARDED, mentions, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, shellCommands, shellOf, shellPath, shellReadings });
+module.exports = Object.freeze({ GUARDED_SCREEN: GUARDED, commandWord, mentions, runsProgram, spellingReadings, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, shellCommands, shellOf, shellPath, shellReadings });

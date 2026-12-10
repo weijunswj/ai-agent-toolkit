@@ -20,10 +20,23 @@ const CHECK_FAILED_REASON = 'Toolkit could not check this commit or pull request
 const PUSH_CHECK_FAILED_REASON = 'Toolkit could not check this push or pull request for credentials (the check could not load), so it refused it. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.';
 const UNREADABLE_REASON = 'Toolkit could not read this tool call, so it could not check it for a push or a commit that must not go out; retry it. If this repeats, run `setup toolkit` to repair the Toolkit plugin.';
 
-// What a shell may remove from inside a word, as SPELLING_MARKS in toolkit-shell-call.cjs, written out
-// here so these screens still work when that module cannot load: g"it", gi\t and $'git' run git.
+// The text as the shell may spell its words, as spellingReadings in toolkit-shell-call.cjs, written out
+// here so these screens still work when that module cannot load: g"it", gi\t, $'git', $'\x67it', a
+// line continuation inside a word and {git,push} run git.
 const SPELLING_MARKS = /["'`\\$\u2018-\u201e]/g;
-const screen = (pattern, command) => pattern.test(command) || pattern.test(String(command).replace(SPELLING_MARKS, ''));
+const LINE_CONTINUATION = /[\\`](?:\r?\n|(?:\\r)?\\n)/g;
+const CHARACTER_ESCAPE = /\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3}))/g;
+const BRACE_ALTERNATIVES = /\{([^{}]*,[^{}]*)\}/g;
+function spellingReadings(text) {
+  const spelled = String(text).replace(LINE_CONTINUATION, '').replace(CHARACTER_ESCAPE, (match, hex, short, long, octal) => {
+    const code = octal === undefined ? parseInt(hex ?? short ?? long, 16) : parseInt(octal, 8);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : '';
+  }).replace(SPELLING_MARKS, '');
+  const readings = [String(text).replace(SPELLING_MARKS, ''), spelled];
+  if (spelled.includes('{')) readings.push(spelled.replace(BRACE_ALTERNATIVES, (_, inner) => inner.replace(/,/g, ' ')), spelled.replace(BRACE_ALTERNATIVES, (_, inner) => inner.replace(/,/g, '')));
+  return readings;
+}
+const screen = (pattern, command) => pattern.test(command) || spellingReadings(command).some((reading) => pattern.test(reading));
 
 // A deliberately broad screen, independent of the guard module: `git ... commit` or `gh pr create|edit|merge`,
 // also behind PowerShell's stop-parsing word (`gh --% pr create`), in any letter case (Git and GIT run git on Windows).

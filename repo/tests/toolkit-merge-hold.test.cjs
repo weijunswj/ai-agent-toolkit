@@ -1390,6 +1390,24 @@ test('every merge route needs an approval, and the always-refused routes are ref
   // check saw only the segment's first word, so these merged with no approval on both hosts.
   const wrapped = ['env g"h" pr merge 618', 'command g"h" pr merge 618', 'nohup g"h" pr merge 618', 'time g"h" pr merge 618', '(g"h" pr merge 618)', 'echo $(g"h" pr merge 618)', 'if true; then g"h" pr merge 618; fi', '! g"h" pr merge 618', "bash -c 'g\"h\" pr merge 618'", "pwsh -Command \"g'h' pr merge 618\""];
   for (const command of wrapped) assert.match(decide(ctx, bash(ctx.repo, command))?.deny || '', /^Toolkit: /, command);
+  // Named failure (#1005, PR 1900 G2 M3, on main too): the spelled check skipped any segment the plain
+  // merge reader matched, so with #618 approved, a plain merge of #618 in a comment or argument let the
+  // shell merge #619. Every merge the shell runs must now be one the merge reader judged.
+  for (const command of [`bash -c 'g"h" pr merge 619 --merge' # gh pr merge 618 --match-head-commit ${SHA}`, `env g"h" pr merge 619 --merge # gh pr merge 618 --match-head-commit ${SHA}`,
+    `(g"h" pr merge 619 --merge) # gh pr merge 618 --match-head-commit ${SHA}`, `g"h" pr merge 619 --merge --match-head-commit ${SHA} # gh pr merge 618 --match-head-commit ${SHA}`,
+    `g"h" pr merge 618 --merge # gh pr merge 618 --match-head-commit ${SHA}`]) {
+    assert.match(decide(ctx, bash(ctx.repo, command))?.deny || '', /^Toolkit: this command (?:writes|runs) `gh pr merge`/, command);
+  }
+  // Named failure (#1005, PR 1900 G2 L11): a wrapped plain merge was refused for "quotes, escapes or
+  // options" it does not have; the refusal now names the wrapper.
+  const ps = command => hold.decide({ cwd: ctx.repo, tool_name: 'PowerShell', tool_input: { command } }, { ...ctx.options, environment: {}, host: 'claude' })?.deny || '';
+  assert.match(ps("Start-Process gh -ArgumentList 'pr merge 618 --merge'"), /runs `gh pr merge` through `Start-Process`/);
+  assert.match(decide(ctx, bash(ctx.repo, "bash -c 'g\"h\" pr merge 619'"))?.deny || '', /through `bash`/);
+  // The L5 spellings of the gh word (#1005, PR 1900 G2 L5) are spelled merges too. (A line continuation
+  // inside the word, g\<newline>h, is already judged: the hold reads the continuation joined as well.)
+  for (const command of ["$'\\x67h' pr merge 618", '/usr/bin/g\\h pr merge 618', '{gh,pr} merge 618']) {
+    assert.match(decide(ctx, bash(ctx.repo, `${command} --match-head-commit ${SHA}`))?.deny || '', /^Toolkit: /, command);
+  }
   for (const command of ['g"h" pr view 618', 'echo "g\\"h\\" pr merge 618"', 'gh pr "vi"ew 618']) assert.equal(decide(ctx, bash(ctx.repo, command)), null, command);
   assert.equal(decide(ctx, bash(ctx.repo, 'gh pr view 618')), null);
   assert.equal(decide(ctx, bash(ctx.repo, 'git merge origin/main')), null, 'a local merge alone changes nothing remote');
@@ -1564,6 +1582,12 @@ test('a push to the default branch is refused; other branches and evidence store
   for (const command of ['"g"it push origin HEAD:main', "'g'it push origin main", 'git "pu"sh origin main', 'git push origin "HEAD:ma"in', "git push origin 'ma'in"]) {
     assert.match(decide(ctx, bash(feature, command))?.deny || '', /default branch `main`/, command);
   }
+  // Named failure (#1005, PR 1900 G2 L5 route): bash runs these as git push, but the reader read the
+  // git or push word as written, so a push to main spelled this way ran.
+  for (const command of ["$'\\x67it' push origin main", "$'\\147it' push origin main", '/usr/bin/gi\\t push origin main', '{git,push} origin main', "git pus$'\\x68' origin main", 'gi\\\nt push origin main']) {
+    assert.match(decide(ctx, bash(feature, command))?.deny || '', /default branch `main`/, command);
+  }
+  for (const command of ["$'\\x67it' push origin work", '{git,push} origin work']) assert.equal(decide(ctx, bash(feature, command)), null, command);
   for (const command of ['g"it" push origin work', 'git p"ush" origin work', '"g"it push origin "wo"rk']) assert.equal(decide(ctx, bash(feature, command)), null, command);
   // Named failure (PR 1900 G2 r2 M1): a quote the shell reads as a plain character (\' \" `' $'\'')
   // made round 1's joined reader swallow or cut the push word, so these ran on both hosts though main
@@ -1868,9 +1892,20 @@ test('a merge hold that fails reads spelled merge and push words on its failure 
   for (const command of ['git pu"sh" origin main', "git pu''sh origin main", 'gh pr mer\\ge 7 --merge']) {
     assert.match(claudeHook.respond('PreToolUse', bash(away, command), unloaded).hookSpecificOutput?.permissionDecisionReason || '', /merge check failed/, command);
   }
-  // Both hooks keep their own copy of the shell reader's marks, since that module may be what failed.
-  const marksLine = file => fs.readFileSync(path.join(__dirname, '..', 'scripts', file), 'utf8').match(/^const SPELLING_MARKS = .*$/m)?.[0];
-  for (const hook of ['toolkit-governance-hook.cjs', 'toolkit-codex-helper-hook.cjs']) assert.equal(marksLine(hook), marksLine('toolkit-shell-call.cjs'), hook);
+  // Named failure (#1005, PR 1900 G2 L5): the healthy reader now reads these as a push or merge, so
+  // both failure screens do too (screens are never narrower than the reader).
+  for (const command of ["git pus$'\\x68' origin main", 'git pu\\\nsh origin main', 'git pu{sh,} origin main', "gh pr mer$'\\x67'e 7 --merge"]) {
+    assert.equal(hold.mayMerge(bash(ctx.root, command)), true, command);
+    assert.match(claudeHook.respond('PreToolUse', bash(away, command), unloaded).hookSpecificOutput?.permissionDecisionReason || '', /merge check failed/, command);
+  }
+  for (const command of ["$'\\x67it' push origin main", '{git,push} origin main', 'gi\\\nt push origin main']) assert.equal(hold.mayMerge(bash(ctx.root, command)), true, command);
+  // The hooks keep their own copy of the shell reader's spelling readings, since that module may be
+  // what failed: the same lines, character for character.
+  const source = file => fs.readFileSync(path.join(__dirname, '..', 'scripts', file), 'utf8').replace(/\r\n/g, '\n');
+  const copied = file => ['SPELLING_MARKS', 'LINE_CONTINUATION', 'CHARACTER_ESCAPE', 'BRACE_ALTERNATIVES'].map(name => source(file).match(new RegExp(`^const ${name} = .*$`, 'm'))?.[0])
+    .concat(source(file).match(/^function spellingReadings\(text\) \{\n[\s\S]*?\n\}$/m)?.[0]);
+  assert.ok(copied('toolkit-shell-call.cjs').every(Boolean));
+  for (const hook of ['toolkit-governance-hook.cjs', 'toolkit-codex-helper-hook.cjs', 'toolkit-claude-attribution-hook.cjs']) assert.deepEqual(copied(hook), copied('toolkit-shell-call.cjs'), hook);
   // Controls: a plain read is no merge on either screen.
   assert.equal(hold.mayMerge(bash(ctx.root, 'git status')), false);
   assert.notEqual(claudeHook.respond('PreToolUse', bash(away, 'git status'), unloaded).hookSpecificOutput?.permissionDecision, 'deny');

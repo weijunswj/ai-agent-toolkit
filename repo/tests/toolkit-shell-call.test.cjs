@@ -131,6 +131,33 @@ test('unreadable shapes with a git word spelled with quotes, escapes or PowerShe
   assert.equal(ShellCall.from({ tool_name: 'Bash', tool_input: { command: { a: 'g"it" status' } } }).refusal(), '');
 });
 
+// Named failure (#1005, PR 1900 G2 L5): bash runs $'\x67it', gi<line continuation>t, /usr/bin/gi\t and
+// {git,push} as git, but the reader and its screens read them as other words, so a push hid in them.
+test('git and gh words are read as the shell runs them: escapes, continuations, paths and braces', () => {
+  const words = (text, options) => closureReader.shellCommands(text, options).map(command => command.words);
+  assert.deepEqual(words('{git,push} origin feature'), [['git', 'push', 'origin', 'feature']]);
+  assert.deepEqual(words('git pu{sh,} origin'), [['git', 'push', 'pu', 'origin']]);
+  assert.deepEqual(words('gi\\\nt push'), [['git', 'push']]);
+  // Quoted braces, ${...}, PowerShell's @{...}, a group with no comma, and any PowerShell reading stay as written.
+  assert.deepEqual(words('echo "{a,b}" ${x,y} stash@{0,1} {a} {}'), [['echo', '{a,b}', '${x,y}', 'stash@{0,1}', '{a}', '{}']]);
+  assert.deepEqual(words('{git,push} x', { powershell: true }), [['{git,push}', 'x']]);
+  assert.deepEqual(words('{git,push} x', { cmd: true }), [['{git,push}', 'x']]);
+  // A word that would expand without end keeps its first words, quickly.
+  const started = Date.now();
+  assert.ok(words(`${'{a,b}'.repeat(40)} x`)[0].length <= 65);
+  assert.deepEqual(words(`${'{,}'.repeat(40)} x`)[0].slice(-1), ['x']);
+  assert.ok(Date.now() - started < 1000);
+  for (const word of ["$\\x67it", "$\\147it", "$\\U00000067it", '/usr/bin/gi\\t', 'g\\it', 'C:\\tools\\git.exe']) assert.equal(closureReader.runsProgram(word, 'git'), true, word);
+  for (const word of ['g\\h', '$gh', "$\\x67h", '/usr/bin/g\\h']) assert.equal(closureReader.runsProgram(word, 'gh'), true, word);
+  for (const word of ['digit', 'gitk', '$\\U99999999', 'legit']) assert.equal(closureReader.runsProgram(word, 'git'), false, word);
+  for (const [word, read] of [['pu\\sh', 'push'], ["pus$\\x68", 'push'], ['p\\165sh', 'push'], ['s\\ubmodule', 'submodule'], ['commit', 'commit']]) assert.equal(closureReader.commandWord(word), read, word);
+  for (const text of ["$'\\x67it' push", 'gi\\\nt push', 'git pu{sh,} origin', '{git,push} origin', 'gi\\\\\\nt push']) assert.ok(closureReader.mentions(/\bgit\b[\s\S]*\bpush\b/, text), text);
+  // The unreadable-call screen reads them too.
+  for (const command of ["$'\\x67it' push origin feature", 'gi\\\nt push origin feature', 'git pu{sh,} origin']) {
+    assert.ok(ShellCall.from({ tool_name: 'Bash', tool_input: { command: { a: command } } }).refusal(), command);
+  }
+});
+
 test('AT20: the launcher and reader screens use the same wide gh patterns', () => {
   // Named failure: the broken launcher and unreadable reader missed global repo flags and pr new.
   const launcher = require('node:fs').readFileSync(path.join(__dirname, '../scripts/toolkit-codex-helper-hook.ps1'), 'utf8');
