@@ -57,6 +57,13 @@
 // stop with RUNS_REFUSED (code RUNS_REFUSED_CODE), which names the permission. GitHub answers a spent
 // rate limit with 403 too, so a 403 or 404 counts as that refusal only when it is not a rate limit
 // (runsReadFailure); a rate-limited read stops as the failed read it is, never naming the permission.
+// GitHub may also hide the runs without refusing them: its REST list documents only 200 and 304, and
+// `workflowRun` is nullable, with no documented error for a field an App may not read. So GitHub Actions
+// check runs with not one workflow run beside them (runsHidden: an empty REST runs list, or every
+// GraphQL `workflowRun` null) stop the same way, never read as "no runs": a token reads all of a head's
+// workflow runs or none. One unplaced run beside a placed one, or a REST runs list that places none of
+// them, reads unknown, as before; a head whose only Actions check runs were made outside any workflow
+// run at it (by a workflow at another commit, through the Checks API) holds on that stop too, never passes.
 //
 // evaluate() turns those into one state: RED (a failed check), PENDING (a pending or missing check),
 // UNKNOWN (an unknown check; or the read is not at the exact head, is cut short, lists no required
@@ -71,7 +78,7 @@ const STATUS_PENDING = new Set(['PENDING', 'EXPECTED']);
 
 const RUNS_PERMISSION = 'Actions (read)';
 const RUNS_REFUSED_CODE = 'CHECKS_NEED_ACTIONS_READ';
-const RUNS_REFUSED = `GitHub refused the workflow runs at the head, which say which workflow made each check run; the token needs the ${RUNS_PERMISSION} permission. No check reads as passed or done without them.`;
+const RUNS_REFUSED = `GitHub refused the workflow runs at the head, or gave none beside its GitHub Actions check runs; they say which workflow made each check run, and the token needs the ${RUNS_PERMISSION} permission. No check reads as passed or done without them.`;
 const RATE_LIMIT = /rate limit/i;
 
 // How a failed REST read of the workflow runs reads, from the answer GitHub gave ({ status, message,
@@ -89,8 +96,27 @@ function runsReadFailure(answer) {
 // The error a failed workflow-runs read stops with: the permission stop (RUNS_REFUSED) when the answer
 // kept on `error.answer` is a refusal, else the error itself.
 function runsReadError(error) {
-  if (runsReadFailure(error?.answer) !== 'refused') return error;
-  return Object.assign(new Error(RUNS_REFUSED), { code: RUNS_REFUSED_CODE });
+  return runsReadFailure(error?.answer) === 'refused' ? runsRefusedError() : error;
+}
+
+const runsRefusedError = () => Object.assign(new Error(RUNS_REFUSED), { code: RUNS_REFUSED_CODE });
+
+// Whether an answer hid the workflow runs (see the header): GitHub Actions check runs are there and not
+// one of them carries the workflow run that made it. GraphQL's WorkflowRun.event is never null, so a run
+// with neither a workflow file nor an event came with no workflow run. A REST read passes the workflow
+// runs it was given (`workflowRuns`): only an empty list hid them; a list whose runs place none of the
+// check runs is another fault, which reads unknown.
+function runsHidden(contexts, workflowRuns = null) {
+  if (Array.isArray(workflowRuns) && workflowRuns.length) return false;
+  const actions = contexts.filter(context => !isStatus(context) && context.app === ACTIONS_APP);
+  return actions.length > 0 && actions.every(context => !text(context.workflow) && !text(context.event));
+}
+
+// The contexts as read, or the permission stop when the answer hid the workflow runs (runsHidden). Every
+// reader of GitHub's answers passes its contexts through this before judging them.
+function stopIfRunsHidden(contexts, workflowRuns = null) {
+  if (runsHidden(contexts, workflowRuns)) throw runsRefusedError();
+  return contexts;
 }
 
 // Whether a GraphQL answer's errors refuse a check run's workflow run (`checkSuite.workflowRun`).
@@ -140,8 +166,8 @@ function fromRest({ checkRuns = [], workflowRuns = [], statuses = [] } = {}) {
 // One commit's contexts read through the caller's REST GET, `get(endpoint)` (parsed JSON; it throws when
 // GitHub cannot be read, keeping GitHub's answer on `error.answer`): up to ten pages of 100 of its check
 // runs and of the workflow runs at it, and its combined status. { contexts, complete }: `complete` is
-// false when a list runs past ten pages or its total cannot be read. A refused workflow-runs read throws
-// the permission stop (runsReadError); any other failure throws as `get` threw.
+// false when a list runs past ten pages or its total cannot be read. A refused workflow-runs read, or one
+// that hid the runs (runsHidden), throws the permission stop; any other failure throws as `get` threw.
 function readRest(get, repository, sha) {
   const pages = (endpoint, key) => {
     const items = [];
@@ -160,7 +186,7 @@ function readRest(get, repository, sha) {
   try { runs = pages(`repos/${repository}/actions/runs?head_sha=${sha}`, 'workflow_runs'); } catch (error) { throw runsReadError(error); }
   const status = get(`repos/${repository}/commits/${sha}/status`) || {};
   const statuses = Array.isArray(status.statuses) ? status.statuses : [];
-  return { contexts: fromRest({ checkRuns: checks.items, workflowRuns: runs.items, statuses }),
+  return { contexts: stopIfRunsHidden(fromRest({ checkRuns: checks.items, workflowRuns: runs.items, statuses }), runs.items),
     complete: checks.complete && runs.complete && Number(status.total_count || 0) === statuses.length };
 }
 
@@ -253,4 +279,4 @@ function evaluate({ head, rollupOid, contexts = [], complete = true, required = 
 }
 
 module.exports = Object.freeze({ ACTIONS_APP, ROLLUP_CHECK_RUN, RUNS_PERMISSION, RUNS_REFUSED, RUNS_REFUSED_CODE, checkResult, checkResults, contextName, evaluate, fromRest, fromRollup, readRest,
-  runsReadError, runsReadFailure, runsRefused });
+  runsHidden, runsReadError, runsReadFailure, runsRefused, stopIfRunsHidden });
