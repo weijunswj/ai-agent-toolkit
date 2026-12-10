@@ -1464,7 +1464,8 @@ test('a REST merge path after a quoted value with a newline, ; & or | is still h
   assert.match(decide(ctx, words).deny, /has no unused approval recorded/, 'a Codex word list is joined');
   const long = bash(ctx.repo, `echo ${'x'.repeat(hold.MAX_COMMAND_CHARS)} && gh pr merge 618`);
   assert.match(decide(ctx, long).deny, /too long to check/, 'merge after the first megabyte');
-  assert.equal(decide(ctx, bash(ctx.repo, `echo ${'x'.repeat(1024 * 1024)}`)), null, 'a long command with no merge or push');  typed(ctx, 'merge 618');
+  assert.equal(decide(ctx, bash(ctx.repo, `echo ${'x'.repeat(1024 * 1024)}`)), null, 'a long command with no merge or push');
+  typed(ctx, 'merge 618');
   assert.equal(decide(ctx, bash(ctx.repo, held[0])), null, 'with an approval, the sha= field is read across the command');
   for (const command of [`gh api -X PUT repos/owner/a/pulls/618/merge -f merge_method=squash # sha=${SHA}`, `gh api -X PUT repos/owner/a/pulls/618/merge && echo sha=${SHA}`]) {
     typed(ctx, 'merge 618');
