@@ -97,9 +97,12 @@ class TaskStatusReader {
   }
 
   // The controller's turn-end read (INT-TK421-1425): every started task that lists blockers
-  // (state.blockerRecheckDue), each entry checked live (met, unmet, dead, unreadable or unknown), with `toolkit x.y.z` checked against
+  // (state.blockerRecheckDue), each entry checked live (met, unmet, dead, lane, unreadable or unknown), with `toolkit x.y.z` checked against
   // `installedVersion`, the copy the app loads for a new chat ('' when it cannot be read: unknown); then
-  // the open findings it must answer. Read-only, like read().
+  // the open findings it must answer. Every NOW · BLOCKED task comes first, before any paused or held one
+  // (INT-TK421-1675: blocked work is looked at first and cleared every time), then the rest in board order.
+  // A blocker naming the task itself or the parent reads `lane`: the lane's own wait, cleared like a met
+  // one. Read-only, like read().
   turnEnd({ installedVersion = '' } = {}) {
     const { state, store, binding } = this;
     const { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
@@ -112,7 +115,9 @@ class TaskStatusReader {
     const board = this.boardFacts(parentDoc, docs);
     const blocked = state.graphOrder(parentDoc, docs, new Map(), board)
       .filter(outcome => state.blockerRecheckDue(outcome, docs.get(outcome.issue)))
-      .map(outcome => ({ issue: outcome.issue, status: state.statusCell(outcome, docs.get(outcome.issue), board), ...recheck(docs.get(outcome.issue).blockers, facts, compareVersions) }));
+      .map(outcome => ({ issue: outcome.issue, status: state.statusCell(outcome, docs.get(outcome.issue), board),
+        ...recheck(docs.get(outcome.issue).blockers, facts, compareVersions, { issue: outcome.issue, parent: binding.parent_issue }) }))
+      .sort((a, b) => Number(b.status === state.NOW_BLOCKED) - Number(a.status === state.NOW_BLOCKED));
     const findings = state.openFindings(parentDoc.attention || []).filter(entry => TURN_END_CODES.includes(entry.code))
       .map(entry => ({ code: entry.code, issue: entry.issue, state: entry.state }));
     return { parent: binding.parent_issue, revision: parentDoc.revision, installed: installedVersion || null, blocked, findings };
@@ -189,7 +194,8 @@ function formatTurnEnd(result) {
   const lines = [`Turn-end check of #${result.parent} (state revision ${result.revision}); installed Toolkit: ${result.installed || 'unknown'}.`];
   if (!result.blocked.length) lines.push('No started task lists a blocker.');
   for (const task of result.blocked) {
-    const verdict = task.unblocked ? 'UNBLOCKED: remove its blockers and resume it in its own lane when it waited only on its own pull request, else in the next free lane' : task.dead ? 'a pull request it waits on was closed unmerged: rewrite that blocker'
+    const lane = task.entries.some(entry => entry.result === 'lane');
+    const verdict = task.unblocked ? `UNBLOCKED: remove its blockers${lane ? ' (a blocker naming the task itself or the parent is its lane\'s own wait: put that wait in next_action)' : ''} and resume it in its own lane when it waited only on its own pull request${lane ? ' or its own lane' : ''}, else in the next free lane` : task.dead ? 'a pull request it waits on was closed unmerged: rewrite that blocker'
       : task.unreadable ? 'recheck its free-text blocker by hand' : 'still blocked';
     lines.push('', `#${task.issue} ${task.status}: ${verdict}`);
     for (const entry of task.entries) lines.push(`- ${entry.result}: ${entry.text}`);
