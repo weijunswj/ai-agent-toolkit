@@ -1522,6 +1522,32 @@ test('on GitHub Free (private), dependency auto-merge is not on the plan: no dri
   assert.match(info.message, /GitHub Free does not enforce default-branch protection on a private repository/);
 });
 
+// PR 1966 G2 round 1 L1: the same GitHub Free repository with Toolkit's auto-merge workflow missing or an
+// older copy. S7 stays drift for the workflow line alone, and the summary still says dependency
+// auto-merge is not available there. Red before: only the workflow drift was shown, as S7 then had no
+// protection line to name GitHub Free from.
+test('on GitHub Free (private), dependency auto-merge is named as not available even while its workflow is missing or older', async t => {
+  const security = require(path.join(scripts, 'toolkit-governance-security.cjs'));
+  for (const [name, change] of [
+    ['missing', file => fs.rmSync(file)],
+    ['an older copy', file => fs.writeFileSync(file, `${fs.readFileSync(file, 'utf8')}# an older Toolkit copy\n`)],
+  ]) {
+    const free = sqagAutoMergeGitHub(t, { ci: CI });
+    change(path.join(free.ctx.repo, ...security.WORKFLOW_REL.split('/')));
+    const read = free.ctx.cli.securityReader;
+    const notPublic = { visibility: 'private', secret_scanning: 'not-on-plan', push_protection: 'not-on-plan', code_scanning: 'not-on-plan', private_reporting: 'not-on-plan' };
+    free.ctx.cli = { ...free.ctx.cli,
+      rulesetReader: () => ({ ok: false, reason: 'plan-has-no-rulesets' }),
+      protectionReader: () => ({ ok: false, reason: 'plan-has-no-protection' }),
+      securityReader: slug => ({ ...read(slug), ...notPublic }) };
+    const shown = await run(free.ctx, ['setup']);
+    assert.equal(shown.code, 0, shown.err || shown.out);
+    assert.ok(shown.out.includes(`${security.WORKFLOW_REL} ${name === 'missing' ? 'is missing' : 'is an older Toolkit copy'}`), `${name}: the workflow drift is still shown\n${shown.out}`);
+    assert.ok(shown.out.includes('Not available on GitHub Free: dependency auto-merge, which needs default-branch protection'), `${name}\n${shown.out}`);
+    assert.equal(shown.out.split('dependency auto-merge, which needs default-branch protection').length - 1, 1, `${name}: said once`);
+  }
+});
+
 // G2 round 1 (g2-1546-s4) M1, kept as a test: the session-start note the same summary read saves
 // promises the owner a yes only where that summary asks the settings question. Red before (b12c3cd):
 // in the held SQAG shape the note told the agent to promise a yes, and the summary refused it.

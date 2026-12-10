@@ -391,9 +391,12 @@ function settingsRows(reads) {
     const protectionWaits = waitsOnProtection.filter(detail => !inYes.includes(detail));
     // Red before (G2 round 1, g2-1546-s4 L1): "Waiting for you: ... until default-branch protection is in
     // place" on GitHub Free, with protection unread, and with protection on but the checks not merged.
+    // On GitHub Free, S7 drift is said as not available whatever its lines, so a workflow line alone (the
+    // file missing or an older copy) keeps it (PR 1966 G2 round 1 L1: only the workflow drift showed).
+    if (protectionCause === 'free' && s7?.status === 'drift') secure.free.push(FREE_AUTO_MERGE);
     if (protectionWaits.length) {
       const then = protectionWaits.includes(noAutoMerge) ? ', then Toolkit turns on allow auto-merge' : '';
-      if (protectionCause === 'free') secure.free.push(FREE_AUTO_MERGE);
+      if (protectionCause === 'free') { /* named above */ }
       else if (protectionCause === 'unread') secure.unread.push({ name: 'dependency auto-merge, which waits on default-branch protection', why: null });
       else if (protectionCause === 'on') secure.held.push(`dependency auto-merge waits until the required checks in this working tree's programme file are merged${then}`);
       else if (protectionForController && protectionWaits.includes(unprotected)) secure.held.push(`dependency auto-merge: ${unprotected}; it waits until your controller's workflow fix above has landed${then}`);

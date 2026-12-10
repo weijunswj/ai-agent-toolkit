@@ -131,7 +131,9 @@ function securityLeft(checks, { fileDetails, waitsOnProtection, protectionHeld, 
   const steps = [], waits = [];
   let free = false, unmerged = false;
   for (const [id, check] of Object.entries(checks || {})) {
-    if (id === 'S7' && check.status === 'drift' && protectionFree && ownLines(check).some(detail => protectionLine(id, detail))) free = true;
+    // On GitHub Free any S7 drift means dependency auto-merge is not available, a workflow line alone
+    // included (PR 1966 G2 round 1 L1, the summary's same family).
+    if (id === 'S7' && check.status === 'drift' && protectionFree) free = true;
     if (id === 'S7' && check.status === 'drift' && protectionOn && !waitsOnProtection && ownLines(check).length === 1 && ownLines(check)[0] === security.PROTECTION_WAITS[0]) unmerged = true;
     if (id === 'S7' && waitsOnProtection && !protectionFree && check.status === 'drift' && onlyProtection(check)) waits.push(wait);
     else if (check.status === 'drift' || (check.status === 'unverified' && check.by_hand === true)) steps.push(...stepsOf(id, check));
