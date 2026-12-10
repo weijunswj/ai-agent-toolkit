@@ -1,5 +1,28 @@
 # Toolkit Changelog
 
+## 3.286.0
+
+### Fixed
+
+- **The opening outline lists a session context the gate route reader does not take:** a `<session-context>` opening tag with an added attribute, in any order (such as `untrusted="true"`), made the reader read the context as text while the outline reported it as fine. The outline now asks the reader's own context rule and lists `context-not-found`; the release smoke's cloud G2 row names it.
+
+### Added
+
+- **The design skill checks its own pages in a browser:** after building or changing pages, `frontend-art-direction` screenshots each changed page at desktop and mobile width in the host's own browser or screenshot tool, compares it with `DESIGN.md` (or the design sources found) and any confirmed mockup, fixes what looks off, and reports a `Design self-check:` line with what it checked and changed. It opens only the app's own local or preview address, with no sign-in, other sites or real user data, and reports `Design self-check: skipped (no browser tool)` when the host has none. This replaces the screenshot loop that ran only after a confirmed mockup.
+
+### Changed
+
+- **A DESIGN.md anywhere counts:** a `DESIGN.md` in any letter case anywhere the design-source pass looks, such as `docs/design/`, means the app already has one, so the skill reads it and writes no second one at the root.
+- **One ask before writing DESIGN.md:** the generator rule that asks for approval now names only writes to the generator's `output/` folder, so writing `DESIGN.md` from the generator's picks needs no second ask.
+- **Design generator:** a plural dashboard followed by a single design word ("agency building SaaS dashboards UI") is read as a business again, and a first-person tagline with `can`, `could` or `will` ("we can build design systems for SaaS dashboards") is no longer read as a request. The generator README names one more known limit: a site word before `selling` names the business even when the words name a kind of selling ("multi-channel selling dashboard").
+
+## 3.285.1
+
+### Fixed
+
+- **A Codex gate chat keeps to its own job after a compaction:** a Codex G0, G1 or G2 chat that its controller never marked or recorded no longer gets the controller's lanes, owner steps and held landings in its "kept through compaction" block. Codex's session start now reads the prompt the chat opened with from its session log, whether the owner typed it or a controller's `create_thread` delivered it: a Gate line naming a gate with its Route line, as every gate brief opens, makes it a gate chat, which gets its own job from a gate record or the one line saying nothing was kept. It reads past what Codex itself writes first (its tool list, developer messages, the AGENTS.md text and the environment context), so an AGENTS.md that quotes a brief never makes a chat a gate chat. The owner's own Codex chats keep the controller's lists as before.
+- **One brief reader for every host:** the Gate and Route line reader moved out of the gate route check into its own module, so Codex's session start and the gate route check read a brief the same way.
+
 ## 3.285.0
 
 ### Fixed

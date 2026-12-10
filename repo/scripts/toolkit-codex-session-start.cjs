@@ -87,8 +87,8 @@ const CODEX_TEXT_LIMIT = 8000;
 // compaction (source `compact`), in the room `printed` bytes leave, or ''. Codex's side: its own session
 // id finds a gate record the controller wrote with that id (`gate-session --host codex-exec
 // --host-session <the run's session id>`; a Codex app gate has no readable session id), and the
-// controller part goes to a chat no Toolkit launcher started (Codex names no other starter). Any failure
-// adds nothing.
+// controller part goes only to a chat the owner started: no Toolkit launcher marked it and the prompt it
+// opened with declares no gate (openingGate). Any failure adds nothing.
 function keptThroughCompaction(input, dependencies, printed) {
   if (!input || input.source !== 'compact') return '';
   try {
@@ -96,8 +96,62 @@ function keptThroughCompaction(input, dependencies, printed) {
     const { LAUNCHER_MARKERS } = require('./toolkit-governed-repo.cjs');
     const keep = dependencies.keepThis || require('./toolkit-keep-this.cjs').KeepThis.local();
     return keep.text({ cwd: input.cwd, hostSession: typeof input.session_id === 'string' ? input.session_id : null, limit: CODEX_TEXT_LIMIT - printed,
-      ownerStarted: () => !LAUNCHER_MARKERS.some(name => String(environment[name] || '').trim()) });
+      ownerStarted: () => !LAUNCHER_MARKERS.some(name => String(environment[name] || '').trim()) && openingGate(input.transcript_path) === null });
   } catch { return ''; }
+}
+
+// A part of a user message that Codex itself writes, never the person: the AGENTS.md text, or a fragment it
+// wraps in its own tag (<environment_context>, <skill>, <user_shell_command>, <codex_internal_context ...>
+// and the rest of openai/codex's contextual user fragments). Without it, an AGENTS.md quoting a brief made
+// every owner chat in that folder a gate chat.
+const HOST_CONTEXT = /^\s*(?:# AGENTS\.md instructions|<[a-z][a-z0-9_]*[\s>])/;
+
+// Codex's create_thread delivery: a chat another chat opened with the `create_thread` tool (how a Codex
+// controller starts a gate chat, HOST-CONTRACT) gets its prompt as a tool output, not a user message, with
+// no call before it: name create_thread, namespace codex_app (Desktop) or codex_tui (CLI), the output
+// exactly Codex's delegation text with &, < and > escaped (openai/codex codex-rs/tui/src/dynamic_tools.rs,
+// delegated_prompt and parse_delegated_prompt). Any other tool output is not a delivery.
+const DELEGATION = /^<codex_delegation>\n {2}<source_thread_id>[^<]*<\/source_thread_id>\n {2}<input>([^<]*)<\/input>\n<\/codex_delegation>$/;
+
+// The prompt a create_thread delivery `item` holds, unescaped as Codex does, or null for any other item.
+function createdThreadPrompt(item) {
+  if (item.type !== 'function_call_output' || item.name !== 'create_thread' || !['codex_app', 'codex_tui'].includes(item.namespace)) return null;
+  const match = typeof item.output === 'string' ? DELEGATION.exec(item.output) : null;
+  return match ? match[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&') : null;
+}
+
+// The gate (G0, G1, G2 or DESIGN_CHALLENGE) the prompt a Codex chat opened with declares, or null. The
+// failure it prevents: a Codex gate chat no one marked or recorded got the controller's lanes, owner steps
+// and held landings after a compaction, since Codex gate launches set no launcher variable and a Codex app
+// chat cannot read its own session id. Every gate brief opens with its Gate and Route lines, read as the
+// gate route check reads a brief (toolkit-gate-brief.cjs: a Gate line naming no gate, or one with no
+// Route line, declares nothing). Read from the hook input's transcript_path, Codex's session log: the
+// opening prompt before the chat's first reply, tool call or reasoning, within the log's head
+// (toolkit-transcript-head.cjs). The opening prompt is each user message, or, in a chat another chat
+// opened with Codex's `create_thread` tool, the prompt it delivered (createdThreadPrompt). The host's own
+// items declare nothing and end nothing: its tool list (`additional_tools`, which Codex Desktop writes
+// first), its developer messages, and the context it puts in user messages (HOST_CONTEXT). A log that is
+// missing, unreadable or holds no such prompt gives null, so the chat keeps the lists as before.
+function openingGate(file) {
+  if (typeof file !== 'string' || !file) return null;
+  const { briefFields, declaredGate } = require('./toolkit-gate-brief.cjs');
+  const declared = text => declaredGate(briefFields(text.split(/\r?\n/)));
+  // 'end' for the item that ends the opening, the declared gate for a prompt that declares one, else null.
+  const read = entry => {
+    const item = entry.type === 'response_item' && entry.payload && typeof entry.payload === 'object' ? entry.payload : null;
+    if (!item) return null;
+    if (item.type === 'additional_tools') return null;
+    const delegated = createdThreadPrompt(item);
+    // A delegated prompt is the whole opening: one that declares no gate ends it.
+    if (delegated !== null) return declared(delegated) || 'end';
+    if (item.type !== 'message' || item.role === 'assistant') return 'end';
+    if (item.role !== 'user' || !Array.isArray(item.content)) return null;
+    return declared(item.content.filter(part => part && part.type === 'input_text' && typeof part.text === 'string' && !HOST_CONTEXT.test(part.text))
+      .map(part => part.text).join('\n'));
+  };
+  const found = require('./toolkit-transcript-head.cjs').firstEntry(file, entry => read(entry) !== null);
+  const gate = found ? read(found) : null;
+  return gate === 'end' ? null : gate;
 }
 
 // The daily slow-CI line (toolkit-slow-ci.cjs), given once per new result, or null. Codex shows no

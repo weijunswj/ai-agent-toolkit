@@ -108,7 +108,7 @@ Existing app tokens, CSS, theme config, and component code remain the implementa
 
 ## When To Write One
 
-When material design work builds or redesigns an app with no `DESIGN.md` or `design.md`, write one at the app's root. A tiny, well-specified fix writes none.
+When material design work builds or redesigns an app with no `DESIGN.md` or `design.md`, write one at the app's root. A tiny, well-specified fix writes none. A `DESIGN.md` in any letter case anywhere the discovery pass looks, such as `docs/design/`, means the app has one: read it and write none.
 
 First make the discovery pass in `existing-design-sources.md`, then ask the user once whether they have a brand voice, design or site to follow. Skip the ask when the request already names one, and carry on with the sources found when the user has none.
 

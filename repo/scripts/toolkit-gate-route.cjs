@@ -72,6 +72,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const transcriptHead = require('./toolkit-transcript-head.cjs');
+const { briefFields, declaredGate } = require('./toolkit-gate-brief.cjs');
 // Loaded only to read the served route, so a broken tail reader cannot hide a readable brief from the
 // agent hook, which reads the brief alone.
 const transcriptTail = () => require('./toolkit-transcript-tail.cjs');
@@ -127,8 +128,6 @@ function membersOf(registry, profile) {
 function pinFor(registry, profile, member, { settings = require('./toolkit-controller-settings.cjs') } = {}) {
   return settings.gatePin({ registry, profile, member });
 }
-
-const LINE = name => new RegExp(`^[ \\t]*(?:[-*][ \\t]+)?(?:\\*\\*)?${name}:(?:\\*\\*)?[ \\t]*(.*?)[ \\t]*$`, 'i');
 
 // The host's session context: the real opening record's nonce form (toolkit-projects-cloud.cjs), whose
 // closing tag repeats the opening nonce, and the bare form.
@@ -205,6 +204,10 @@ function leadingContexts(text, blocks) {
   }
   return out;
 }
+
+// The host's session context blocks an opening starts with, as parseBrief reads them. Exported so a
+// read-only reporter (toolkit-opening-outline.cjs) uses this rule, not a copy of it.
+const hostContexts = text => leadingContexts(text, contextBlocks(text));
 
 // A text with its closed session context blocks removed.
 function withoutContexts(text) {
@@ -301,7 +304,7 @@ function parseBrief(text, { opening = true } = {}) {
   if (typeof text !== 'string') return out;
   // The host puts its own relay after the session context it opens the message with, so a spawn relay
   // written inside that context (project instructions, a shared file) is never the opening's relay.
-  const leading = opening ? leadingContexts(text, contextBlocks(text)) : [];
+  const leading = opening ? hostContexts(text) : [];
   const spawn = spawnRelay(text, leading);
   // No host relay (a cloud Projects thread a mention or a person opens, a desktop side session, a plain
   // prompt): the session context is the host's and never a brief, so only the text after it is read. A
@@ -332,46 +335,6 @@ function parseBrief(text, { opening = true } = {}) {
   // no gate: no gate either way, and the launch check still asks for the Route line.
   if (typeof own.gate === 'string' && own.gate !== 'none' && !declaredGate({ ...quoted, relay: true })) return { ...out, ...own };
   return { ...out, ...quoted, relay: true };
-}
-
-// The brief's fields from its lines, each from the first such line, except Gate: the first Gate line
-// that names a gate (or none) wins over an earlier one that names nothing, so a note above the brief
-// such as "Gate: please check" never hides the brief's own Gate line.
-function briefFields(lines) {
-  const out = { gate: null, route: null, override: null, assignment: null, job: null, agentUat: null, wording: false };
-  const all = name => lines.map(line => LINE(name).exec(line)).filter(Boolean).map(match => match[1]);
-  const first = name => all(name)[0] ?? null;
-  const gates = all('Gate').map(gate => {
-    const match = /^(g0|g1|g2 recheck|g2|delta review|delta g2|recheck|design challenge|none)\b/.exec(gate.toLowerCase().replace(/[`*]/g, '').trim());
-    return !match ? { unknown: gate } : match[1] === 'g0' ? 'G0' : match[1] === 'g1' ? 'G1' : match[1] === 'design challenge' ? 'DESIGN_CHALLENGE' : match[1] === 'none' ? 'none' : 'G2';
-  });
-  if (gates.length) out.gate = gates.find(gate => typeof gate === 'string') ?? gates[0];
-  const route = first('Route');
-  if (route !== null) {
-    const match = /^`?([a-z0-9-]+) ([A-Za-z0-9_-]+) ([A-Za-z0-9._-]+)\/(low|medium|high|xhigh|max)`?$/.exec(route);
-    out.route = match ? { profile: match[1], member: match[2], model: match[3], effort: match[4] } : { malformed: route };
-  }
-  const reviewClass = first('Review class');
-  out.wording = reviewClass !== null && reviewClass.toLowerCase().replace(/[`*]/g, '').trim() === 'wording-only';
-  out.override = first('Route override');
-  out.assignment = first('Assignment');
-  // The job this gate chat is for (toolkit-gate-chats.cjs parseJob reads it default-deny).
-  out.job = first('Job');
-  // The task an agent UAT start is for (#1430 S4): the first `Agent UAT:` line, read default-deny as
-  // `#<n>` with an optional ` at <full head SHA>`; anything else is no task.
-  const agentUat = /^#([1-9]\d{0,8})(?: at ([0-9a-f]{40}))?$/.exec(String(first('Agent UAT') ?? '').replace(/`/g, ''));
-  out.agentUat = agentUat ? { issue: Number(agentUat[1]), head: agentUat[2] || null } : null;
-  return out;
-}
-
-// The gate a parsed brief declares (G0, G1, G2 or DESIGN_CHALLENGE), or null.
-function declaredGate(brief) {
-  // A Gate line that names no gate (an owner's "Gate: please check" in a first message) declares
-  // nothing: refusing it would stop every tool of an ordinary session. Its verdicts stamp UNVERIFIED.
-  if (!brief.gate || brief.gate === 'none' || brief.gate.unknown !== undefined) return null;
-  // Outside a Projects spawn relay, a first prompt declares a gate only with both lines, so an
-  // owner's own first message that happens to start a line with "Gate:" stops nothing.
-  return brief.relay || brief.route ? brief.gate : null;
 }
 
 function entryText(entry) {
@@ -800,5 +763,5 @@ function main(argv = process.argv.slice(2), environment = process.env, write = t
   return 0;
 }
 
-module.exports = Object.freeze({ EFFORTS, ROLE_MEMBER, WORDING_EFFORT, chatEffects, checkBriefRoute, declaredGate, evaluate, loadRegistry, main, membersOf, parseBrief, pinFor, preToolUse, readTranscript, registryModel, stampLines, stampStatus, transcriptFor });
+module.exports = Object.freeze({ EFFORTS, ROLE_MEMBER, WORDING_EFFORT, chatEffects, checkBriefRoute, declaredGate, evaluate, hostContexts, loadRegistry, main, membersOf, parseBrief, pinFor, preToolUse, readTranscript, registryModel, stampLines, stampStatus, transcriptFor });
 if (require.main === module) process.exitCode = main();
