@@ -4,8 +4,9 @@
 // a session start that follows a compaction. The failure it guards: a compaction's summary keeps what
 // the model picks, and compacted controllers lost whole lane, owner-step and held-merge lists (one
 // compaction kept 5 of 28 issue and PR numbers), then answered status from the lossy summary. Rows
-// T1-T10 are the task 1698 G0 plan's S1 tests; each builds a real governed fixture with its own home and
-// this computer's records written by the modules that write them.
+// T1-T10 are the task 1698 G0 plan's S1 tests; T11 (Codex), T12 (cloud) and the no-record line in T3
+// and T4 are its every-chat row. Each builds a real governed fixture with its own home and this
+// computer's records written by the modules that write them.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -26,6 +27,8 @@ const NAME = 'keep-this';
 const REPOSITORY = `toolkit-test-fixture/${NAME}`;
 const GOV = 'Toolkit governance: ENABLED for this repository.\n\nFixture governance text.';
 const HEADER = 'Kept through compaction (Toolkit, from this computer\'s records as of ';
+// The line for a chat this computer holds no record for. Spelled out so a reworded line is a visible change.
+const NOTHING = 'Kept through compaction (Toolkit): this computer\'s records hold nothing for this chat, so the compaction summary is all it keeps; read live state (git, its pull request, its task) before you answer status or act.';
 const SELF = 'local_00000000-0000-4000-8000-0000000000a1';
 const OTHER = 'local_00000000-0000-4000-8000-0000000000b2';
 const sha = letter => letter.repeat(40);
@@ -126,25 +129,36 @@ test('T3 a gate chat whose session matches an open G1 record and a builders entr
   assert.ok(block.includes('\n- This chat: G1 on #1698 (assignment g1-1698-s1), PR #1860, handover https://github.com/toolkit-test-fixture/store/blob/main/state/handover/issue-1698.md.'), block);
   assert.match(block, /\n- Read live: node "[^"]*programme\.cjs" handover --issue 1698 \(this task's handover, from its programme state\)\.$/);
   for (const absent of ['Lanes:', 'Waiting on the owner', 'Landings held', '#1699', '1861', 'g2-1699']) assert.ok(!block.includes(absent), `no ${absent}`);
-  // A closed record, or a record whose current session is another chat's, is not this chat's job.
+  // A closed record, or a record whose current session is another chat's, is not this chat's job: the
+  // chat is told nothing was kept for it.
   const closed = fixture({ gates: [{ issue: 1698, assignment: 'g1-1698-s1', session: SELF, closed: true }] });
-  assert.equal(start(closed, 'compact', { env: { CLAUDE_CODE_HOST_SESSION_ID: SELF } }), GOV);
+  assert.equal(start(closed, 'compact', { env: { CLAUDE_CODE_HOST_SESSION_ID: SELF } }), `${GOV}\n\n${NOTHING}`);
   const replaced = fixture({ gates: [{ issue: 1698, assignment: 'g1-1698-s1', session: SELF }, { issue: 1698, assignment: 'g1-1698-s1', session: OTHER }] });
-  assert.equal(start(replaced, 'compact', { env: { CLAUDE_CODE_HOST_SESSION_ID: SELF } }), GOV);
+  assert.equal(start(replaced, 'compact', { env: { CLAUDE_CODE_HOST_SESSION_ID: SELF } }), `${GOV}\n\n${NOTHING}`);
 });
 
-test('T4 a plain folder, governance off or no records: the output is the governance text alone', () => {
+// Every chat keeps a summary (task 1698 row 25, INT-TK421-1545): a chat this computer holds no record for
+// is told so in one line, never left to read a lossy summary as whole. Red on 5246fee: these chats got no
+// line at all.
+test('T4 a plain folder, governance off or no records: one line says nothing was kept for this chat', () => {
   const plain = tmp('keep-this-plain-');
   const fx = fixture({ cache: CONTROLLER_CACHE });
-  assert.equal(start(fx, 'compact', { cwd: plain }), GOV, 'plain folder');
+  assert.equal(start(fx, 'compact', { cwd: plain }), `${GOV}\n\n${NOTHING}`, 'plain folder');
   const off = fixture({ cache: CONTROLLER_CACHE, enable: false });
-  assert.equal(start(off, 'compact'), GOV, 'governance off');
+  assert.equal(start(off, 'compact'), `${GOV}\n\n${NOTHING}`, 'governance off');
   const none = fixture();
-  assert.equal(start(none, 'compact'), GOV, 'no cache');
-  assert.equal(start(none, 'compact', { env: { CLAUDE_CODE_HOST_SESSION_ID: SELF } }), GOV, 'no gate record');
-  // A cache with nothing to keep (no lanes, steps, landings or UATs) adds nothing either.
+  assert.equal(start(none, 'compact'), `${GOV}\n\n${NOTHING}`, 'no cache');
+  assert.equal(start(none, 'compact', { env: { CLAUDE_CODE_HOST_SESSION_ID: SELF } }), `${GOV}\n\n${NOTHING}`, 'no gate record');
+  // A cache with nothing to keep (no lanes, steps, landings or UATs) says the same.
   const empty = fixture({ cache: { ownerSteps: [], agentUats: [], waits: [], builders: [] } });
-  assert.equal(start(empty, 'compact'), GOV, 'nothing to keep');
+  assert.equal(start(empty, 'compact'), `${GOV}\n\n${NOTHING}`, 'nothing to keep');
+  // A side chat in a governed repository (started by another chat, no gate record) gets no controller lists.
+  const side = fixture({ cache: CONTROLLER_CACHE });
+  assert.equal(start(side, 'compact', { env: { TOOLKIT_GATE_ROLE: 'G1' } }), `${GOV}\n\n${NOTHING}`, 'launched chat');
+  // The line is plain ASCII and well inside the block's own cap; no other session start adds it.
+  assert.match(NOTHING, /^[\x20-\x7e]+$/);
+  assert.ok(Buffer.byteLength(NOTHING, 'utf8') < 400);
+  assert.equal(start(fx, 'startup', { cwd: plain }), GOV, 'startup in a plain folder');
 });
 
 test('T5 an unreadable or malformed record gives the one fail-open line, the governance text unchanged', () => {
@@ -224,10 +238,12 @@ globalThis.fetch = () => { calls.push('fetch'); throw new Error('spied fetch'); 
 const [home, repo, self] = process.argv.slice(2);
 const { KeepThis } = require(${JSON.stringify(path.join(ROOT, 'repo', 'scripts', 'toolkit-keep-this.cjs'))});
 const { ownerStartedChat } = require(${JSON.stringify(path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-check-hook.cjs'))});
-const keep = KeepThis.local({ registryOptions: { userHome: home, testOnly: true }, home });
+const settings = ${JSON.stringify(path.join(ROOT, 'repo', 'scripts', 'toolkit-controller-settings.cjs'))};
+const keep = KeepThis.local({ registryOptions: { userHome: home, testOnly: true }, home, liveLanes: query => require(settings).liveLanes(query) });
 const gate = keep.text({ cwd: repo, hostSession: self, ownerStarted: () => ownerStartedChat({ HOME: home, USERPROFILE: home }, {}) });
 const controller = keep.text({ cwd: repo, hostSession: null, ownerStarted: () => ownerStartedChat({ HOME: home, USERPROFILE: home }, {}) });
-process.stdout.write(JSON.stringify({ calls, gate, controller }));
+const plain = keep.text({ cwd: home, hostSession: self, ownerStarted: true });
+process.stdout.write(JSON.stringify({ calls, gate, controller, plain }));
 `);
   const env = { ...process.env, HOME: fx.home, USERPROFILE: fx.home };
   for (const name of Object.keys(env)) if (/^CLAUDE_|^TOOLKIT_GATE_ROLE$|^TOOLKIT_NATIVE_HELPER_BINDING$|^TOOLKIT_CLAUDE_TASK_PROFILE_SHA256$/.test(name)) delete env[name];
@@ -237,6 +253,7 @@ process.stdout.write(JSON.stringify({ calls, gate, controller }));
   assert.deepEqual(out.calls, [], 'no write, process or network call');
   assert.ok(out.gate.includes('- This chat: G1 on #1698 (assignment g1-1698-s1), PR #1860'), out.gate);
   assert.ok(out.controller.includes('- Lanes: 3 in use of 4 live;'), out.controller);
+  assert.equal(out.plain, NOTHING, 'a folder outside any repository');
 });
 
 test('T8 a cache older than an hour shows its age and the word stale', () => {
@@ -300,6 +317,93 @@ test('T9 free text in a record never reaches the block', () => {
     const context = start(raw, 'compact', { env: { CLAUDE_CODE_HOST_SESSION_ID: SELF } });
     assert.ok(!context.slice(GOV.length).includes(text), `field kept out: ${JSON.stringify(text).slice(0, 60)}`);
   }
+});
+
+// Codex's session start, in process (task 1698 row 25): the same block after its plain-text lines, with
+// Codex's own session id finding the gate record and a chat no Toolkit launcher started taking the
+// controller part. Red on 5246fee: Codex printed no block at all.
+function codexStart(fx, source, { env = {}, governance = GOV, cwd = fx.repo, session = 'codex-thread-1', bridgeText = '' } = {}) {
+  const launcher = require('../scripts/toolkit-codex-session-start.cjs');
+  const { KeepThis } = require('../scripts/toolkit-keep-this.cjs');
+  const printed = [];
+  const original = console.log;
+  console.log = (...args) => { printed.push(args.join(' ')); };
+  try {
+    assert.equal(launcher.main(launcher.HOOK_ARGS, {
+      bridge: { run: () => { if (bridgeText) process.stdout.write(`${bridgeText}\n`); return { status: 0 }; } },
+      input: { cwd, session_id: session, hook_event_name: 'SessionStart', source },
+      gate: { ...realGate, startSession() {}, sessionLine: () => governance },
+      catchUp: { catchUp: () => null },
+      slowCi: { note: () => null },
+      environment: env,
+      keepThis: KeepThis.local({ registryOptions: fx.registryOptions, home: fx.home }),
+    }), 0);
+  } finally { console.log = original; }
+  return printed.join('\n');
+}
+
+test('T11 Codex: a compacted chat gets the block after its governance lines, within its output budget', () => {
+  const fx = fixture({
+    cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash('codex-gate-1') }] },
+    gates: [{ issue: 1698, assignment: 'g1-1698-s2', host: 'codex-exec', session: 'codex-gate-1' }], liveLanes: 5,
+  });
+  // An owner's own Codex chat: the controller lists. Codex passes no live-lanes reader (the settings
+  // module holds harness words a shared module may not load), so its lanes line has no cap figure.
+  const controller = codexStart(fx, 'compact');
+  assert.ok(controller.startsWith(`${GOV}\n${HEADER}`), controller);
+  assert.ok(controller.includes('\n- Lanes: 3 in use; held tasks #1708, #1709; next picks #1705, #1706 (PR #1855).'), controller);
+  assert.ok(controller.includes('\n- Waiting on the owner: #1701 decision,'), controller);
+  // A Codex gate chat, found by Codex's own session id: its job, no controller lists.
+  const gate = codexStart(fx, 'compact', { session: 'codex-gate-1', env: { TOOLKIT_GATE_ROLE: 'G1' } });
+  assert.ok(gate.includes('\n- This chat: G1 on #1698 (assignment g1-1698-s2), PR #1860, handover '), gate);
+  assert.ok(!gate.includes('Waiting on the owner'), gate);
+  // A chat a Toolkit launcher started, with no record of its own, and a plain folder: the one line.
+  assert.equal(codexStart(fx, 'compact', { session: 'codex-other', env: { TOOLKIT_GATE_ROLE: 'G2' } }), `${GOV}\n${NOTHING}`);
+  const plain = tmp('keep-this-codex-plain-');
+  assert.equal(codexStart(fx, 'compact', { cwd: plain }), `${GOV}\n${NOTHING}`);
+  // Other session starts add nothing.
+  for (const source of ['startup', 'resume', 'clear', undefined]) assert.equal(codexStart(fx, source), GOV, `source ${source}`);
+  // The whole output, the bridge's own lines included, stays within Codex's budget; lines drop lowest first.
+  const keep = require('../scripts/toolkit-codex-session-start.cjs');
+  assert.equal(keep.CODEX_TEXT_LIMIT, 8000);
+  for (const used of [5100, 6500, 7500, 7900]) {
+    const governance = `${GOV}\n${'g'.repeat(used - GOV.length - 1)}`;
+    const text = codexStart(fx, 'compact', { governance, bridgeText: 'Toolkit bridge: fixture line.' });
+    assert.ok(text.startsWith(governance), `used ${used}: governance whole`);
+    assert.ok(Buffer.byteLength(`Toolkit bridge: fixture line.\n${text}\n`, 'utf8') <= 8000, `used ${used}: ${Buffer.byteLength(text, 'utf8')} bytes`);
+  }
+});
+
+// The Codex budget counts the bridge's own stdout and the block's newline (PR 1961 G2 L2): a long bridge
+// report (the reviewer's probe P1) and a block that fits only when its newline is not counted.
+test('T11b Codex: a long bridge report and the block\'s own newline count against the 8,000-byte budget', () => {
+  const fx = fixture({ cache: CONTROLLER_CACHE });
+  const bridgeText = `Toolkit bridge: ${'u'.repeat(1500)}`;
+  for (const used of [5100, 5600, 6000, 6400]) {
+    const governance = `${GOV}\n${'g'.repeat(used - GOV.length - 1)}`;
+    const text = codexStart(fx, 'compact', { governance, bridgeText });
+    assert.ok(text.startsWith(governance), `used ${used}: governance whole`);
+    const total = Buffer.byteLength(`${bridgeText}\n${text}\n`, 'utf8');
+    assert.ok(total <= 8000, `used ${used}: ${total} bytes`);
+  }
+  // Exact boundary, in a plain folder (the one no-record line): the bridge line, the governance line and
+  // the kept line, each with its newline, fill 8,000 bytes exactly; one byte more leaves the line out.
+  const plain = tmp('keep-this-codex-edge-');
+  const bridge = 'Toolkit bridge: fixture line.';
+  const room = 8000 - Buffer.byteLength(`${bridge}\n`, 'utf8') - Buffer.byteLength(`${NOTHING}\n`, 'utf8');
+  const fits = `${GOV}\n${'g'.repeat(room - 1 - GOV.length - 1)}`;
+  assert.equal(Buffer.byteLength(`${bridge}\n${fits}\n${NOTHING}\n`, 'utf8'), 8000);
+  assert.equal(codexStart(fx, 'compact', { cwd: plain, governance: fits, bridgeText: bridge }), `${fits}\n${NOTHING}`, 'exactly 8,000 bytes: the line is kept');
+  const over = `${fits}g`;
+  assert.equal(codexStart(fx, 'compact', { cwd: plain, governance: over, bridgeText: bridge }), over, 'one byte over: the line is left out');
+});
+
+test('T12 a cloud session after a compaction is told nothing was kept for it', () => {
+  const fx = fixture({ cache: CONTROLLER_CACHE });
+  const plain = tmp('keep-this-cloud-');
+  const context = start(fx, 'compact', { cwd: plain, env: { CLAUDE_CODE_REMOTE: 'true' }, extra: { gate: { ...realGate, startSession() {}, cloudSessionText: () => GOV } } });
+  assert.ok(context.endsWith(`\n\n${NOTHING}`), context);
+  assert.ok(!start(fx, 'startup', { cwd: plain, env: { CLAUDE_CODE_REMOTE: 'true' }, extra: { gate: { ...realGate, startSession() {}, cloudSessionText: () => GOV } } }).includes('Kept through compaction'));
 });
 
 test('T10 the real hook process: exit 0, the block in its context, no decision or continue', () => {
