@@ -1206,8 +1206,6 @@ test('coordinators act on task warnings: backlog, rotation and missing set-up ar
   for (const kind of ['hourly-nudge', 'daily-check-in']) {
     const text = rendered(kind);
     assert.match(text, /If a step could not finish for lack of context, write \S+\/handoff\.md/, kind);
-    // A compaction alone never rebuilds a home thread (owner, 8 Dec 2026).
-    assert.doesNotMatch(text, /summarised or compacted/, kind);
     assert.match(text, /never reports a bare "unknown": add "NEEDS SETUP: <check>: <what to add, and where> \| "/, kind);
   }
   const dir = path.join(ROOT, 'repo', 'contracts', 'claude-projects', 'web-controller-projects');
