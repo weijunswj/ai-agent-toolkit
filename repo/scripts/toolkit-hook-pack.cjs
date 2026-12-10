@@ -63,9 +63,8 @@ const HOOK_SESSION_ID = 'hook-pack';
 const HOST_SESSIONS = Object.freeze(['matching', 'mismatching', 'empty']);
 const ROW_KEYS = new Set(['id', 'source', 'kind', 'hosts', 'event', 'payload', 'fixture', 'fault', 'expect', 'expect_by_host', 'status', 'known_bad_on', 'lane', 'added', 'issue', 'note', 'steps', 'host_session', 'postcondition', 'fixture_may_write']);
 const ID = /^[A-Z][A-Za-z0-9._-]*$/;
-// The plugin content the hooks can reach: both host manifests, the scripts and contracts, the skill
-// scripts the hook modules load, and the CHANGELOG every installed copy ships, which names the releases
-// older copies must update to (toolkit-readers-first.cjs neededRelease, read by the turn-end check).
+// The plugin content the hooks can reach: both host manifests, the scripts and contracts, the skill scripts
+// the hook modules load, and the CHANGELOG every installed copy ships (the turn-end check's neededRelease).
 const PLUGIN_PATHS = Object.freeze(['.claude-plugin', '.codex-plugin', 'repo/scripts', 'repo/contracts', 'repo/docs/CHANGELOG.md', 'skills', 'package.json']);
 const HOOKS_JSON = Object.freeze({ claude: '.claude-plugin/hooks/hooks.json', codex: '.codex-plugin/hooks/hooks.json' });
 const ROOT_VARIABLE = Object.freeze({ claude: '${CLAUDE_PLUGIN_ROOT}', codex: '${PLUGIN_ROOT}' });
@@ -555,8 +554,7 @@ function git(cwd, args, options = {}) {
 }
 
 class Fixture {
-  #pluginRoot;
-  // `pluginRoot` is the plugin copy the row's hooks run from, for a fixture value read from it.
+  #pluginRoot; // the plugin copy the row's hooks run from, for a fixture value read from it
   constructor(dir, spec = {}, { pluginRoot = null } = {}) {
     this.#pluginRoot = pluginRoot;
     this.dir = dir;
@@ -1126,9 +1124,8 @@ cp.spawnSync = function(file, args, options) {
 
   // A fresh enabled binding carrying the repository's switch (task_prs) and min_toolkit as the fixture
   // gives them, in this fixture's home. legacy-on and v1 also plant the per-app On answers older Toolkit
-  // versions saved: they grant nothing. min_toolkit `flagged` is the newest release the plugin copy's
-  // CHANGELOG says older copies must update to; with a switch beside it, the binding also holds the
-  // Dependabot members that answer derives, so it is one the current setup could have written.
+  // versions saved: they grant nothing. min_toolkit `flagged` is the plugin copy's newest release older copies
+  // must update to; with a switch beside it, the binding holds the Dependabot members that answer derives.
   #enabledBinding(slug, { task_auto_merge: answer, min_toolkit: givenMinToolkit }, support) {
     const v1 = answer === 'v1';
     const switchValue = answer === 'off' ? 'off' : ['after-gates', 'after-gates-stale'].includes(answer) ? 'after-gates' : null;
@@ -1157,12 +1154,10 @@ cp.spawnSync = function(file, args, options) {
     support.recordMerged(this.work, { home: this.home, text, now: this.#now(answer === 'after-gates-stale' ? 25 * 60 * 60 * 1000 : 0) });
   }
 
-  // The newest release the row's plugin copy says older copies must update to (its own CHANGELOG, read
-  // by the readers-first reader the hooks use); a copy with none fails the row rather than guessing.
+  // The plugin copy's newest release older copies must update to (its CHANGELOG); none fails the row.
   #flaggedRelease() {
-    let changelog = null;
-    try { changelog = fs.readFileSync(path.join(this.#pluginRoot || ROOT, 'repo', 'docs', 'CHANGELOG.md'), 'utf8'); } catch { changelog = null; }
-    const release = changelog === null ? null : require(path.join(ROOT, 'repo', 'scripts', 'toolkit-readers-first.cjs')).readersFirstRelease(changelog);
+    const changelog = path.join(this.#pluginRoot || ROOT, 'repo', 'docs', 'CHANGELOG.md');
+    const release = fs.existsSync(changelog) ? require(path.join(ROOT, 'repo', 'scripts', 'toolkit-readers-first.cjs')).readersFirstRelease(fs.readFileSync(changelog, 'utf8')) : null;
     if (!release) throw new Error('fixture.repo.min_toolkit flagged: the plugin copy\'s CHANGELOG names no release older copies must update to');
     return release;
   }
