@@ -4816,6 +4816,569 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-ready-review-not-started-stops",
+      "source": "turn-end owed check (#1808 row 8; 7-8 Dec 2026: six READY_FOR_G2 builders beside six reviews parked with no go-ahead showed only as generic results): a G1 whose working turn returns READY_FOR_G2 at a full head, with no review launched here, is named ready for review with its review not started, and not also as a session result",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_ready_g1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-7-a1\nBuild it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_ready_g1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Started session \"G1 fixture\" (session_id: local_00000000-0000-4000-8000-000000000002, name: g1-fixture). It runs on its own."
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [
+              {
+                "prNumber": 5,
+                "state": "OPEN",
+                "repo": "toolkit-test-fixture/hook-pack-owed",
+                "own": true
+              }
+            ],
+            "completedTurns": 2,
+            "cliSessionId": "22222222-2222-4222-8222-000000000011",
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:60}"
+          }
+        ],
+        "side_transcripts": {
+          "22222222-2222-4222-8222-000000000011": [
+            {
+              "type": "user",
+              "isMeta": true,
+              "origin": {
+                "kind": "peer",
+                "from": "local_00000000-0000-4000-8000-000000000001",
+                "name": "Controller"
+              },
+              "message": {
+                "role": "user",
+                "content": "Fix the Lows."
+              },
+              "timestamp": "{minutes_ago:50}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_1",
+                    "name": "Bash",
+                    "input": {
+                      "command": "git push origin toolkit/x"
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:45}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_1",
+                    "content": "ok"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:45}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Ready for review.\n\n```toolkit-return\nreturn_id: g1-r1\nverdict_requested: READY_FOR_G2\nat_head: cccccccccccccccccccccccccccccccccccccccc\nnext_action: review it\nblockers: none\n```"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:31}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "Ready for the next gate (1):",
+          "- PR #5 (#7) is ready for review at ccccccc; its review has not started"
+        ],
+        "context_excludes": [
+          "Session results not acted on"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-ready-review-parked-stops",
+      "source": "turn-end owed check (#1808 row 8; 7-8 Dec 2026: six READY_FOR_G2 builders beside six reviews parked with no go-ahead showed only as generic results): the same builder beside its review parked here with no go-ahead names the parked review",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_ready_g1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-7-a1\nBuild it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_ready_g1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Started session \"G1 fixture\" (session_id: local_00000000-0000-4000-8000-000000000002, name: g1-fixture). It runs on its own."
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_ready_g2",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G2 fixture",
+                    "prompt": "Gate: G2\nRoute: owner-claude REVIEWER fixture-model/high\nAssignment: g2-7-a1\nFirst turn: reply only READY, then stop. The controller sends the go-ahead.\nReview it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_ready_g2",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Started session \"G2 fixture\" (session_id: local_00000000-0000-4000-8000-000000000003, name: g2-fixture). It runs on its own."
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [
+              {
+                "prNumber": 5,
+                "state": "OPEN",
+                "repo": "toolkit-test-fixture/hook-pack-owed",
+                "own": true
+              }
+            ],
+            "completedTurns": 2,
+            "cliSessionId": "22222222-2222-4222-8222-000000000011",
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:60}"
+          }
+        ],
+        "side_transcripts": {
+          "22222222-2222-4222-8222-000000000011": [
+            {
+              "type": "user",
+              "isMeta": true,
+              "origin": {
+                "kind": "peer",
+                "from": "local_00000000-0000-4000-8000-000000000001",
+                "name": "Controller"
+              },
+              "message": {
+                "role": "user",
+                "content": "Fix the Lows."
+              },
+              "timestamp": "{minutes_ago:50}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_1",
+                    "name": "Bash",
+                    "input": {
+                      "command": "git push origin toolkit/x"
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:45}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_1",
+                    "content": "ok"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:45}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Ready for review.\n\n```toolkit-return\nreturn_id: g1-r1\nverdict_requested: READY_FOR_G2\nat_head: cccccccccccccccccccccccccccccccccccccccc\nnext_action: review it\nblockers: none\n```"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:31}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "Ready for the next gate (1):",
+          "- PR #5 (#7) is ready for review at ccccccc; its review G2 fixture (session_id local_00000000-0000-4000-8000-000000000003) is parked with no go-ahead"
+        ],
+        "context_excludes": [
+          "Session results not acted on"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-ready-review-go-ahead-silent",
+      "source": "turn-end owed check (#1808 row 8; 7-8 Dec 2026: six READY_FOR_G2 builders beside six reviews parked with no go-ahead showed only as generic results): once the parked review gets its go-ahead after the ready turn, neither the ready line nor a session result is owed (the launches' missing gate-session records still stop the turn)",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_ready_g1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-7-a1\nBuild it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_ready_g1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Started session \"G1 fixture\" (session_id: local_00000000-0000-4000-8000-000000000002, name: g1-fixture). It runs on its own."
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_ready_g2",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G2 fixture",
+                    "prompt": "Gate: G2\nRoute: owner-claude REVIEWER fixture-model/high\nAssignment: g2-7-a1\nFirst turn: reply only READY, then stop. The controller sends the go-ahead.\nReview it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_ready_g2",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Started session \"G2 fixture\" (session_id: local_00000000-0000-4000-8000-000000000003, name: g2-fixture). It runs on its own."
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:10}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_ready_send",
+                  "name": "SendMessage",
+                  "input": {
+                    "to": "local_00000000-0000-4000-8000-000000000003",
+                    "message": "Go ahead."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:10}",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_ready_send",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "{\"success\":true,\"message\":\"Sent\"}"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [
+              {
+                "prNumber": 5,
+                "state": "OPEN",
+                "repo": "toolkit-test-fixture/hook-pack-owed",
+                "own": true
+              }
+            ],
+            "completedTurns": 2,
+            "cliSessionId": "22222222-2222-4222-8222-000000000011",
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:60}"
+          }
+        ],
+        "side_transcripts": {
+          "22222222-2222-4222-8222-000000000011": [
+            {
+              "type": "user",
+              "isMeta": true,
+              "origin": {
+                "kind": "peer",
+                "from": "local_00000000-0000-4000-8000-000000000001",
+                "name": "Controller"
+              },
+              "message": {
+                "role": "user",
+                "content": "Fix the Lows."
+              },
+              "timestamp": "{minutes_ago:50}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_1",
+                    "name": "Bash",
+                    "input": {
+                      "command": "git push origin toolkit/x"
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:45}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_1",
+                    "content": "ok"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:45}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Ready for review.\n\n```toolkit-return\nreturn_id: g1-r1\nverdict_requested: READY_FOR_G2\nat_head: cccccccccccccccccccccccccccccccccccccccc\nnext_action: review it\nblockers: none\n```"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:31}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "Gate launches with no gate-session record"
+        ],
+        "context_excludes": [
+          "Ready for the next gate",
+          "Session results not acted on"
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-result-messaged-silent",
       "source": "owner decisions INT-TK421-1449 and -1451 (#1430 row 10): ready work nobody is on stops the controller's turn end, in a Claude desktop controller chat",
       "hosts": [

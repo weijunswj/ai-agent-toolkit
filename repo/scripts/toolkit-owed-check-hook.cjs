@@ -308,13 +308,13 @@ function scanTranscript(file, sessionId, nowMs = Date.now()) {
       const started = /\(session_id: (local_[0-9a-f-]{36})(?:, name: ([^)\n]+))?/.exec(results.get(call.id) || '');
       if (!gate || !started) continue;
       out.controller = true;
-      if (CLAUDE_SESSION.test(started[1])) out.launches.push({ session: started[1], gate, title: oneLine(input.title), names: [started[1], started[2], input.title].filter(Boolean), held: heldBrief(brief), age, assignment: parseBrief(brief, { opening: false }).assignment });
+      if (CLAUDE_SESSION.test(started[1])) out.launches.push({ session: started[1], gate, title: oneLine(input.title), names: [started[1], started[2], input.title].filter(Boolean), held: heldBrief(brief), age, at: call.at, assignment: parseBrief(brief, { opening: false }).assignment });
     } else if (/(?:^|__)(?:SendMessage|send_message)$/.test(name)) {
       if (/^\s*\{"success":\s*false/.test(results.get(call.id) || '')) continue;
       const target = messageTarget(name, input);
       if (target) out.messages.push({ target, at: call.at });
       // The first message after the launch is the go-ahead, and the day to record in starts there.
-      for (const launch of out.launches) if (launch.held && target && launch.names.includes(target)) Object.assign(launch, { held: false, age });
+      for (const launch of out.launches) if (launch.held && target && launch.names.includes(target)) Object.assign(launch, { held: false, age, goAheadAt: call.at });
     } else if (/(?:^|__)archive_session$/.test(name)) {
       if (age <= ARCHIVE_WINDOW_MS && CLAUDE_SESSION.test(String(input.session_id))) out.archived.push(input.session_id);
     } else if (/^(?:Bash|PowerShell)$/.test(name) && typeof input.command === 'string' && runsAsController(name, input.command)) {
@@ -374,7 +374,8 @@ class SideTranscripts {
 // transcript: each one's start and what started it (a message, and which session sent it; a
 // background-task wake; its brief or another prompt), its tool calls, how many of them wrote something
 // or sent a message, how many left something for others (`delivers`: a push, store or GitHub write, a
-// message, a question) and the background waits it started that had not come back by its end (`waits`).
+// message, a question), the background waits it started that had not come back by its end (`waits`) and
+// its last reply text (`text`).
 // Null when the turn at `endedAt` is not there.
 function sideTurns(file, cliId, sinceMs, endedAt) {
   const tail = require('./toolkit-transcript-tail.cjs').readTail(file, TAIL_BYTES);
@@ -383,7 +384,7 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
     && Number.isFinite(Date.parse(row.timestamp)) && Date.parse(row.timestamp) <= endedAt + EDGE_SLACK_MS);
   if (!rows.some(row => row.type === 'assistant')) return null;
   // The rows before the tail's first turn start belong to a turn whose start is not in the tail.
-  let turn = { from: 'unknown', by: null, tools: 0, writes: 0, sends: 0, delivers: 0, waits: new Set(), lastAt: -Infinity };
+  let turn = { from: 'unknown', by: null, tools: 0, writes: 0, sends: 0, delivers: 0, waits: new Set(), lastAt: -Infinity, text: '' };
   const turns = [turn];
   let starts = 0;
   for (const row of rows) {
@@ -392,7 +393,7 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
     if (row.type === 'user' && !results && (row.isMeta !== true || row.origin?.kind === 'peer')) {
       const kind = row.origin?.kind;
       turn = { from: kind === 'peer' ? 'message' : kind === 'task-notification' ? 'task' : starts === 0 && tail.complete ? 'brief' : 'other',
-        by: kind === 'peer' ? String(row.origin.from || '') : null, tools: 0, writes: 0, sends: 0, delivers: 0, waits: new Set(), lastAt: Date.parse(row.timestamp) };
+        by: kind === 'peer' ? String(row.origin.from || '') : null, tools: 0, writes: 0, sends: 0, delivers: 0, waits: new Set(), lastAt: Date.parse(row.timestamp), text: '' };
       turns.push(turn);
       starts += 1;
       continue;
@@ -405,6 +406,8 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
     }
     if (row.type !== 'assistant' || !Array.isArray(content)) continue;
     for (const part of content) {
+      // The turn's last reply text, where its toolkit-return block sits (the ready line reads it).
+      if (part?.type === 'text' && typeof part.text === 'string' && part.text.trim()) turn.text = part.text;
       if (part?.type !== 'tool_use') continue;
       turn.tools += 1;
       const name = String(part.name || '');
@@ -624,21 +627,24 @@ function freeLanes({ root, repository, cache, landing, deps }) {
   return out;
 }
 
+// The task a brief's Assignment line names (`issue #<n>` or `#<n>`, else the number after the gate in an
+// id like `g1-<n>-...`), or null: lane-hops and the ready line never guess one.
+function taskOf(assignment) {
+  const text = String(assignment || '');
+  const match = /#(\d+)\b/.exec(text) || /^`?[a-z][a-z0-9]*-(\d+)\b/i.exec(text.trim());
+  return match ? Number(match[1]) : null;
+}
+
 // Lane-hops (INT-TK421-1603, -1604): a lane stays on its task until every row is done, and CI, review and
 // owner waits never free it; only a prerequisite on another task does. The attention cache's `lanes.held`
 // lists the open tasks their lanes hold (programme-state.cjs heldTasks). While as many tasks are held as
 // this computer has live lanes, a gate this session launched for a task not on that list started a new task
 // in a held lane; more held tasks than lanes means a lane already did. The task is read off the brief's
-// Assignment line (`issue #<n>` or `#<n>`, else the number after the gate in an id like `g1-<n>-...`); a
-// launch whose task it cannot read is left out. Unknown live lanes or held tasks are a note, never a guess.
+// Assignment line (taskOf); a launch whose task it cannot read is left out. Unknown live lanes or held
+// tasks are a note, never a guess.
 // With no lane cap (`uncapped`, INT-TK421-1673) nothing is a lane-hop, and nothing is noted.
 function laneHops({ root, repository, cache, transcript, deps }) {
   const out = { items: [], notes: [] };
-  const taskOf = assignment => {
-    const text = String(assignment || '');
-    const match = /#(\d+)\b/.exec(text) || /^`?[a-z][a-z0-9]*-(\d+)\b/i.exec(text.trim());
-    return match ? Number(match[1]) : null;
-  };
   const launches = transcript.launches.map(launch => ({ ...launch, task: taskOf(launch.assignment) })).filter(launch => launch.task);
   const held = Array.isArray(cache?.lanes?.held) ? cache.lanes.held : null;
   if (!launches.length && !held?.length) return out;
@@ -716,6 +722,41 @@ function unblockRead({ root, cache, env, deps }) {
       text: `#${entry.issue}: ${what}${own ? ' (its own pull request: it continues in its own lane)' : ''}` };
   });
   return { items, notes };
+}
+
+// The ready line (#1808 row 8). On 7-8 Dec 2026 six builders returned READY_FOR_G2 while their six
+// reviews sat parked with no go-ahead, and each showed only as a session result not acted on. A G1 whose
+// newest turn that did work (or that carried a return block) requests READY_FOR_G2 or ACCEPT at a full
+// head SHA is ready for review; a G0 that requests PLAN_READY or ACCEPT is ready for its build. The block
+// is read default-deny (programme-checkpoint.cjs parseReturnBlock), and the task from the launch's
+// Assignment line (taskOf); anything else is no ready turn, and the turn stays a generic result. Null for
+// no ready turn; else `item`, which is null once a launch of the next gate for the task started, or got
+// its go-ahead, after the ready turn ended, or once a programme record here consumed the return.
+const NEXT_GATE = Object.freeze({ G1: { next: 'G2', asks: ['READY_FOR_G2', 'ACCEPT'] }, G0: { next: 'G1', asks: ['PLAN_READY', 'ACCEPT'] } });
+function readyLine({ entry, launch, turns, quiet, transcript, own }) {
+  const gate = NEXT_GATE[launch.gate];
+  const task = taskOf(launch.assignment);
+  const turn = turns.filter(item => !quiet(item) || item.text.includes('```toolkit-return')).at(-1);
+  if (!gate || !task || !turn) return null;
+  const block = require(path.join(SCRIPTS, 'programme-checkpoint.cjs')).parseReturnBlock(turn.text).entry;
+  if (!block || !gate.asks.includes(block.verdict_requested) || (launch.gate === 'G1' && !/^[0-9a-f]{40}$/.test(block.at_head || ''))) return null;
+  const next = transcript.launches.filter(item => item.gate === gate.next && taskOf(item.assignment) === task);
+  // A `return --consume <id>` record naming exactly this return (never a longer id that starts with it).
+  const consumes = command => {
+    const words = command.split(/\s+/).map(word => word.replace(/^['"]|['"]$/g, ''));
+    return words.includes('return') && words.some((word, index) => word === `--consume=${block.return_id}` || (word === '--consume' && words[index + 1] === block.return_id));
+  };
+  const consumed = transcript.records.some(record => record.at > turn.lastAt && consumes(record.command));
+  if (consumed || next.some(item => !item.held && (item.goAheadAt ?? item.at) > turn.lastAt)) return { item: null };
+  // A launch still held waits for its go-ahead whenever it was made (a review parked beside its builder).
+  const parked = next.filter(item => item.held).at(-1);
+  const state = parked ? `its ${launch.gate === 'G1' ? 'review' : 'build'} ${parked.title || '(no title)'} (session_id ${parked.session}) is parked with no go-ahead`
+    : `its ${launch.gate === 'G1' ? 'review' : 'build'} has not started`;
+  const prs = [...new Set(entry.prs.filter(pr => pr.repo === own).map(pr => pr.number))];
+  const what = launch.gate === 'G1'
+    ? `${prs.length ? `PR ${prs.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}`} is ready for review at ${block.at_head.slice(0, 7)}`
+    : `#${task}'s plan is ready (${block.return_id})`;
+  return { item: { key: `ready:${entry.session}:${block.return_id}:${block.at_head || ''}:${parked ? parked.session : ''}`, section: 'ready', text: `${what}; ${state}` } };
 }
 
 // FIX_DUE and RESULT_UNREAD (row 10): ready work nobody is on, read only in a Claude desktop controller chat
@@ -797,12 +838,27 @@ function readyWork({ repository, transcript, side, cache, cacheModule, landing, 
     const launch = transcript.launches.find(item => item.session === entry.session);
     // A session still held at its first turn (its brief's first-turn line, no go-ahead sent yet) replied
     // READY as asked: that is no result to act on until its go-ahead (a reviewer parked with its builder).
-    if (launch?.held) continue;
+    if (launch?.held || transcript.archived.includes(entry.session)) continue;
+    const readTurns = () => {
+      const found = transcripts.find(entry.cli);
+      return found ? sideTurns(found.file, found.id, -Infinity, entry.endedAt) : null;
+    };
+    // A G1 or G0 whose newest working turn is ready for its next gate gets the ready line, or nothing once
+    // that gate started: never also a generic result (#1808 row 8). A message to it does not clear it.
+    let all;
+    if (NEXT_GATE[launch?.gate]) {
+      all = readTurns();
+      const ready = all ? readyLine({ entry, launch, turns: all, quiet, transcript, own }) : null;
+      if (ready) {
+        if (ready.item) items.push(ready.item);
+        continue;
+      }
+    }
     const names = [...entry.names, ...(launch ? launch.names : [])];
     const since = actedAt(names, entry.session, launch?.assignment);
-    if (since > entry.endedAt || transcript.archived.includes(entry.session)) continue;
-    const found = transcripts.find(entry.cli);
-    const turns = found ? sideTurns(found.file, found.id, since, entry.endedAt) : null;
+    if (since > entry.endedAt) continue;
+    if (all === undefined) all = readTurns();
+    const turns = all ? all.filter(turn => turn.lastAt > since) : null;
     if (turns && turns.every(quiet)) continue;
     if (!turns) unread += 1;
     // The newest turn that did work, when a quiet turn came after it: the item names that turn's end, so
@@ -1173,6 +1229,7 @@ const SECTIONS = Object.freeze({
   freelane: { title: 'Free lanes while a merge waits for the owner', step: command => `A lane is free while a merge waits for the owner: start the named task's gate this turn (${command('show --queue')} shows the pick order and why). If you hold the lane on purpose, such as for the usage pace, say so in your closing message; this check asks again the next day.` },
   lanehop: { title: 'Lane-hops: a new task started while every lane holds a task', step: command => `A lane stays on its task until every row is done: CI, a review, a merge or the owner never free it, only a prerequisite on another task does. Send the lane back to its held task (${command('show --queue')} lists them), or record that prerequisite on the held task as a readable blocker (\`task #<n>: ...\` or \`pr #<n>: ...\`). If the owner chose the start, say so in your closing message.` },
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report), so it fixes them at its next turn; or say in the PR why the fix waits.' },
+  ready: { title: 'Ready for the next gate', step: () => 'Send the parked session its go-ahead, or start the next gate, this turn.' },
   result: { title: 'Session results not acted on', step: () => 'Read each session\'s final report now and act on it this turn: record it (gate-session, return, update), send the next step, or archive the session once its work is stored.' },
   message: { title: 'Session messages not acted on', step: () => 'Read each message now and act on it this turn: answer it, record what it reports, or send the next step. One that only acknowledges needs nothing.' },
   owner: { title: 'Steps waiting on the owner that can run now', step: command => `Name each one to the owner in your closing message, in one plain line in your own words with what it needs. ${UAT_EVIDENCE} From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (${command('update --issue <n> --patch <file>')}, or ${command('return')} for a gate's return), file any follow-up and act on it.` },
