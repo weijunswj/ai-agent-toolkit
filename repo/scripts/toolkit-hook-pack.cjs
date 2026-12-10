@@ -217,7 +217,7 @@ function fixtureErrors(fixture) {
   if (fixture.closure_delay_ms !== undefined && (!Number.isInteger(fixture.closure_delay_ms) || fixture.closure_delay_ms < 1 || fixture.closure_delay_ms > 60000)) errors.push('closure_delay_ms must be bounded');
   if (fixture.start_delay_ms !== undefined && (!Number.isInteger(fixture.start_delay_ms) || fixture.start_delay_ms < 1 || fixture.start_delay_ms > 5000)) errors.push('start_delay_ms must be bounded');
   if (fixture.closure_transport !== undefined && !['missing', 'signed-out'].includes(fixture.closure_transport)) errors.push('closure_transport must name an isolated failure');
-  if (fixture.issue_closure !== undefined && (!['open-child', 'closed-child', 'nested-open', 'unavailable', 'target-pr', 'missing-gone', 'retained-title', 'train-members', 'train-ejected', 'train-sibling', 'train-sibling-row', 'owner-test-recorded', 'owner-test-unrecorded', 'owner-test-outsider', 'owner-test-edited', 'rows-left'].includes(fixture.issue_closure) || !fixture.repo)) errors.push('fixture.issue_closure needs a repository and a supported native child state');
+  if (fixture.issue_closure !== undefined && (!['open-child', 'closed-child', 'nested-open', 'unavailable', 'target-pr', 'missing-gone', 'retained-title', 'train-members', 'train-ejected', 'train-sibling', 'train-sibling-row', 'owner-test-recorded', 'owner-test-unrecorded', 'owner-test-outsider', 'owner-test-edited', 'rows-left', 'rows-table-split-strike', 'rows-table-summary-pipe', 'rows-table-settled'].includes(fixture.issue_closure) || !fixture.repo)) errors.push('fixture.issue_closure needs a repository and a supported native child state');
   if (fixture.slow_proposal !== undefined && (fixture.slow_proposal !== true || fixture.repo?.governance !== 'undecided')) errors.push('fixture.slow_proposal needs an undecided repository');
   if (fixture.evidence_merge !== undefined) {
     const spec = fixture.evidence_merge;
@@ -839,6 +839,16 @@ class Fixture {
     // Issue 1 (its child closed) keeps an unticked DONE WHEN row 2 (INT-TK421-1673).
     if (spec.issue_closure === 'rows-left') {
       parent.body = ['## DONE WHEN', '', '- [x] the first row', '- [ ] the second row', ''].join('\n');
+      result[`repos/${repository}/issues/1/timeline?per_page=100&page=1`] = [];
+    }
+    // Issue 1 has rows set: its drawn ROWS table shows row 1 done and row 2 as `rows-table-*` names it
+    // (PR 1935 G2 L6): `split-strike` struck in two parts (open on GitHub), `summary-pipe` hidden in a
+    // summary-like line holding pipes (both must keep a closing word waiting), `settled` dropped whole.
+    if (/^rows-table-/.test(spec.issue_closure)) {
+      const row2 = { 'split-strike': '| \u2b1c 2 | ~~**S2** the second~~ row ~~left~~ |  |', 'summary-pipe': '9 of 9 | \u2b1c 2 | **S2** the second row |',
+        settled: '| \u2b1c 2 | ~~**S2** the second row~~ |  |' }[spec.issue_closure.replace(/^rows-table-/, '')];
+      parent.body = ['## DONE WHEN', '', '<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS v2 toolkit=3.270.2 sha256=a371a0d93a6b -->', '| Row | What | PRs |', '|---|---|---|',
+        '| \u2705 1 | **S1** the first row |  |', row2, '', '1 of 1 \u00b7 rows set', '<!-- AI-AGENT-TOOLKIT:programme-state:END ROWS -->', ''].join('\n');
       result[`repos/${repository}/issues/1/timeline?per_page=100&page=1`] = [];
     }
     if (/^train-/.test(spec.issue_closure)) Object.assign(result, this.#mergedTrainFixture(repository, spec.issue_closure.replace(/^train-/, '')));

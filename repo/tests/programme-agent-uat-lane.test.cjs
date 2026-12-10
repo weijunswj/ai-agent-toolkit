@@ -19,6 +19,7 @@ const OLDER = 'd'.repeat(40);
 const LANDED = 423;
 const TASK = 424;
 const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
+const { laneSettingsHome } = require('./support/lane-settings.cjs');
 const temps = [];
 const tmp = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-uat-lane-')); temps.push(dir); return dir; };
 test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -44,13 +45,14 @@ function fixture({ agent = null, uat = { state: 'PENDING', at_head: HEAD }, read
   store.write('child', LANDED, landed, { sha: null, previous: null });
   store.write('child', TASK, state.newChild({ repository, outcome: catalogue[1] }), { sha: null, previous: null });
   // One attention cache folder per fixture, so a later command reads what an earlier one wrote.
-  const fx = { github, store, binding, output: '', attentionDir: tmp() };
+  // Gate starts on several tasks: this computer has no lane cap.
+  const fx = { github, store, binding, output: '', attentionDir: tmp(), lanesHome: laneSettingsHome({ repository, directory: tmp() }) };
   fx.parent = () => store.read('parent', 421).doc;
   fx.child = n => store.read('child', n).doc;
   // As the controller (the default), or with no session for a read such as attention.
   fx.run = (argv, { controllerRun = true, environment = {} } = {}) => {
     fx.output = '';
-    const deps = { transport: github, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
+    const deps = { transport: github, binding, originUrl: 'https://github.com/acme/app.git', settingsHome: fx.lanesHome, repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
       attentionDir: fx.attentionDir, environment, localAppData: tmp(), now: () => new Date(github.clock).toISOString(), stdout: { write: text => { fx.output += text; } }, stderr: { write: () => {} } };
     try {
       cli.main([...argv, ...(controllerRun ? ['--session', controller.session, '--controller'] : []), '--json'], deps);
