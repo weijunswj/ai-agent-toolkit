@@ -9,7 +9,9 @@
 // Hand-written words are never changed. A label line (`**The problem:** ...`, `## Done when`)
 // becomes its part of TASK; the words after or under it are kept byte for byte. Under TASK, WHY and
 // DONE WHEN are `##` headings; the problem, the fix and what happens if we skip it are `###`
-// headings inside WHY, and what is not in scope is a bold label inside DONE WHEN. PLAN is a `#`
+// headings inside WHY, and what is not in scope is a bold label inside DONE WHEN. ACCEPTED KNOWN LIMITS
+// (the owner-parked findings, programme-child-rows.cjs knownLimits) is a `##` heading of its own right
+// after DONE WHEN, so its entries are never read as DONE WHEN rows. PLAN is a `#`
 // heading of its own after TASK. WHAT is no longer written for new tasks (the problem and the fix
 // say it); a page that still has one keeps it as `## WHAT` at the top of TASK.
 //
@@ -18,7 +20,8 @@
 // capitals (RESERVED) holds the page, naming it, since it would read as a generated part; any other
 // heading is left as written.
 
-const SPEC_SECTIONS = Object.freeze(['WHAT', 'WHY', 'PROBLEM', 'FIX', 'IF WE SKIP', 'DONE WHEN', 'NOT IN SCOPE', 'PLAN']);
+const LIMITS = 'ACCEPTED KNOWN LIMITS';
+const SPEC_SECTIONS = Object.freeze(['WHAT', 'WHY', 'PROBLEM', 'FIX', 'IF WE SKIP', 'DONE WHEN', 'NOT IN SCOPE', LIMITS, 'PLAN']);
 const TASK_HEADING = 'TASK';
 const PLAN_HEADING = 'PLAN';
 // Older Toolkit versions put the hand-written text under this heading. It is read and dropped.
@@ -35,7 +38,7 @@ const WHY_PARTS = Object.freeze(['PROBLEM', 'FIX', 'IF WE SKIP']);
 const KNOWN_BLOCKS = Object.freeze(['STATE', 'TRACE', 'NAV', 'CURRENT', 'CONTEXT', ROWS_BLOCK]);
 const LABELS = new Map([...SPEC_SECTIONS.map(label => [label, label]), ['THE PROBLEM', 'PROBLEM'], ['THE FIX', 'FIX'], ['IF WE SKIP IT', 'IF WE SKIP']]);
 // Parts that only a heading opens: a bold `**Plan:**` in someone's notes stays where it is.
-const HEADING_ONLY = new Set(['WHAT', 'WHY', 'PLAN']);
+const HEADING_ONLY = new Set(['WHAT', 'WHY', LIMITS, 'PLAN']);
 // The part printed as a bold label, and its words.
 const LABEL_TEXT = Object.freeze({ 'NOT IN SCOPE': 'Not in scope' });
 // A bold label opens a section that any later heading closes.
@@ -56,7 +59,7 @@ function held(reason) {
 const normalLabel = text => text.trim().replace(/[:.]$/, '').trim().toUpperCase();
 
 // The names generated headings use, on task pages and the programme page.
-const RESERVED = new Set(['PATH', 'TASK', 'WHAT', 'WHY', 'PROBLEM', 'FIX', 'IF WE SKIP', 'DONE WHEN', 'NOT IN SCOPE', 'PLAN', 'PR GRAPH', 'STATUS', 'AGENT CONTEXT', 'DECISIONS', 'CURRENT', 'PROGRAMME GRAPH', 'RECORD']);
+const RESERVED = new Set(['PATH', 'TASK', 'WHAT', 'WHY', 'PROBLEM', 'FIX', 'IF WE SKIP', 'DONE WHEN', 'NOT IN SCOPE', LIMITS, 'PLAN', 'PR GRAPH', 'STATUS', 'AGENT CONTEXT', 'DECISIONS', 'CURRENT', 'PROGRAMME GRAPH', 'RECORD']);
 const reserved = text => RESERVED.has(text.trim().replace(/[:.]$/, '').trim());
 
 // Every line with its offsets, and whether it is top-level Markdown. Text inside code fences,
@@ -298,7 +301,7 @@ function buildPage(layout, generated, version, render = null) {
     return ['NOT IN SCOPE'].filter(key => specs.has(key)).reduce((whole, key) => append(whole, labelled(key)), body);
   };
   let text = blocks(name => ABOVE_TASK.includes(name));
-  const parts = [part('WHAT', []), part('WHY', WHY_PARTS), doneWhen()].filter(Boolean);
+  const parts = [part('WHAT', []), part('WHY', WHY_PARTS), doneWhen(), part(LIMITS, [])].filter(Boolean);
   if (parts.length) text = append(text, parts.reduce(append, `# ${TASK_HEADING}`));
   if (specs.has('PLAN')) text = append(text, under(PLAN_HEADING, specs.get('PLAN').text));
   text = append(text, blocks(name => !ABOVE_TASK.includes(name)));

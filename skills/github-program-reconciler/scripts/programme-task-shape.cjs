@@ -91,7 +91,7 @@ function taskPage(spec, { screen = () => [] } = {}) {
 // (the page with its generated blocks cut out). Returns { added, dropped }: the words in each.
 // The names of the shape's parts, as a heading or a bold label writes them: the fixed parts, not words
 // of the task. Any other heading or label keeps its words.
-const PART_NAME = '(?:TASK|WHAT|WHY|(?:THE )?PROBLEM|(?:THE )?FIX|IF WE SKIP(?: IT)?|DONE WHEN|NOT IN SCOPE|PLAN|MORE)';
+const PART_NAME = '(?:TASK|WHAT|WHY|(?:THE )?PROBLEM|(?:THE )?FIX|IF WE SKIP(?: IT)?|DONE WHEN|NOT IN SCOPE|ACCEPTED KNOWN LIMITS|PLAN|MORE)';
 const PART_HEADING = new RegExp(`^ {0,3}#{1,6}[ \\t]+${PART_NAME}[:.]?[ \\t]*#*[ \\t]*$`, 'i');
 const PART_LABEL = new RegExp(`^\\*\\*${PART_NAME}:?\\*\\*:?[ \\t]*`, 'i');
 function words(text) {
