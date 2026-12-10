@@ -459,9 +459,10 @@ test('on the real hooks, a hook-only module change and a spawned-script change e
 });
 
 // Hostile shapes that, put straight before a good UAT line, leave the line as written: each ends
-// with a line break of its own, or is the one leading byte order mark the reader drops. (The
+// with a line break of its own (a lone CR is one, as GitHub reads it), or is the one leading byte order
+// mark the reader drops. (The
 // bad-bytes case is its text as a UTF-8 read shows it; the CLI rows below refuse its bytes.)
-const PREFIX_LEAVES_THE_LINE = ['tag-directive', 'indented-later-document', 'second-document', 'document-end-marker', 'bom-at-start', 'bom-before-tag-directive', 'bad-utf8-bytes', 'long-line', 'space-run', 'space-run-before-comment', 'many-short-lines'];
+const PREFIX_LEAVES_THE_LINE = ['tag-directive', 'indented-later-document', 'second-document', 'document-end-marker', 'bom-at-start', 'bom-before-tag-directive', 'bad-utf8-bytes', 'long-line', 'space-run', 'space-run-before-comment', 'many-short-lines', 'cr-in-text', 'bom-in-text'];
 
 // The UAT verdict: one hand-written line in the pull request body. One row per closure-matrix row.
 const UAT_ROWS = [
@@ -592,7 +593,7 @@ test('the UAT reader refuses the shared hostile-input set, with every exception 
   const prefixed = hostile.shapes.map(shape => ({ id: `prefix:${shape.id}`, text: `${shape.text}UAT: NOT_REQUIRED (a)` }));
   for (const id of PREFIX_LEAVES_THE_LINE) {
     const { text } = hostile.shapes.find(shape => shape.id === id);
-    assert.ok(/\n$/.test(text) || text === cp(0xfeff), `${id} ends its own line or is one byte order mark`);
+    assert.ok(/[\n\r]$/.test(text) || text === cp(0xfeff), `${id} ends its own line or is one byte order mark`);
   }
   hostile.expectDefaultDeny(assert, ready, prefixed, { allow: PREFIX_LEAVES_THE_LINE.map(id => `prefix:${id}`) });
   // Merging on an owner test after the merge widens nothing else: a line that is not a verdict,
