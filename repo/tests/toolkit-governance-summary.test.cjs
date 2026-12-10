@@ -1084,6 +1084,16 @@ test('security drift from the background check names refresh governance, never a
   assert.doesNotMatch(rows.security, /governance security/);
 });
 
+// PR 1889 G2 round 2 L3: protection drift from the background check, with GitHub not read, promised a
+// fix refresh governance does not offer where protection waits on the owner or the controller. Red
+// before: "refresh governance offers the fix once it can read GitHub". Now it says what the security
+// row says: refresh governance shows it.
+test('protection drift from the background check promises no fix, only that refresh governance shows it', () => {
+  const rows = summary.finishRows(null, ['PROTECTION_REQUIRED_CHECKS', 'RULESET_NO_FORCE_PUSH']);
+  assert.equal(rows.protection, 'Drift found (2); refresh governance shows it once it can read GitHub');
+  assert.doesNotMatch(rows.protection, /offers/);
+});
+
 // Owner UAT, 4 December: after the owner answered question 1, the reply said only "Prepared <url>"
 // and the agent stopped, so the settings question and the merge went unsaid. The reply restates every
 // step still left (a question still open is asked by the summary, with its own ticket), and the
@@ -1447,6 +1457,69 @@ test('INT-TK421-1574: protection waiting only on the controller\'s CI fix holds 
   assert.deepEqual(fixed.github.writes, [['security', 'allow_auto_merge']], 'the plain yes ran the one fix it was asked');
   assert.equal(fixed.settings.allow_auto_merge, true);
   assert.doesNotMatch(yes.out, /not read as a change|Not confirmed yet|by hand/, yes.out);
+});
+
+// PR 1889 G2 round 2 L4: the yes ran the finish while protection was on but this working tree's
+// required checks were not merged yet, so allow auto-merge could not be turned on. Red before: the
+// finish put that wait in its retry list, so the reply said "Not confirmed yet: allow auto-merge waits
+// until ... Say refresh governance to try again", a failed run for something only the merge fixes. Now
+// it is held for the controller, as the summary already says, and nothing is retried.
+test('allow auto-merge waiting for this working tree\'s required checks to merge is held for the controller after the yes, never a failed run', async t => {
+  const unmerged = sqagAutoMergeGitHub(t, { ci: CI });
+  // The merged programme file requires only plain-text; this working tree's adds validate, not merged yet.
+  const merged = JSON.parse(fs.readFileSync(path.join(unmerged.ctx.repo, '.github', 'toolkit-programme.json'), 'utf8'));
+  const binding = { status: 'ok', text: JSON.stringify({ ...merged, required_checks: ['plain-text'] }) };
+  const settings = { ...unmerged.settings, alerts: 'disabled' };
+  const read = unmerged.ctx.cli.securityReader;
+  unmerged.ctx.cli = { ...unmerged.ctx.cli,
+    securityReader: slug => ({ ...read(slug), ...settings, binding }),
+    securityWriter: (slug, plan) => Object.keys(plan).filter(key => plan[key]).map(setting => {
+      unmerged.github.writes.push(['security', setting]);
+      if (setting === 'alerts') settings.alerts = 'enabled';
+      return { setting, ok: setting === 'alerts', reason: setting === 'alerts' ? null : 'not-expected' };
+    }) };
+  const shown = await run(unmerged.ctx, ['setup']);
+  assert.equal(shown.code, 0, shown.err || shown.out);
+  assert.ok(shown.out.includes('Held for your controller\'s fix: dependency auto-merge waits until the required checks in this working tree\'s programme file are merged, then Toolkit turns on allow auto-merge'), shown.out);
+  assert.match(shown.out, /Question: Fix the drifted GitHub settings/, 'the alerts are asked');
+  const yes = await reply(unmerged.ctx, 'yes');
+  assert.equal(yes.code, 0, yes.err || yes.out);
+  assert.deepEqual(unmerged.github.writes, [['security', 'alerts']], 'only what was asked is written');
+  assert.doesNotMatch(yes.out, /Not confirmed yet|try again/, yes.out);
+  assert.match(yes.out, /Held for your controller's fix, some dependency and security settings: allow auto-merge waits until the required checks in this working tree's programme file are merged; then Toolkit turns it on\./, yes.out);
+  assert.doesNotMatch(yes.out, /Waiting for you|by hand/, 'nothing here is the owner\'s');
+});
+
+// PR 1889 G2 round 2 L5: a private repository on GitHub Free with Dependabot auto-merge in its
+// programme file. GitHub Free does not enforce default-branch protection there, so dependency
+// auto-merge can never be set up. Red before: the security check read it as S7 drift, the summary
+// saved SECURITY_AUTO_MERGE, and every session start said the settings had drifted and that refresh
+// governance "shows who it waits on", while the summary said it is not available. Now S7 is not on the
+// plan: no drift saved, no session note, and the summary still names it as not available.
+test('on GitHub Free (private), dependency auto-merge is not on the plan: no drift saved and no session note every session', async t => {
+  const parts = require(path.join(scripts, 'toolkit-governance-parts.cjs'));
+  const conformance = require(path.join(scripts, 'toolkit-governance-conformance.cjs'));
+  const free = sqagAutoMergeGitHub(t, { ci: CI });
+  const read = free.ctx.cli.securityReader;
+  const notPublic = { visibility: 'private', secret_scanning: 'not-on-plan', push_protection: 'not-on-plan', code_scanning: 'not-on-plan', private_reporting: 'not-on-plan' };
+  free.ctx.cli = { ...free.ctx.cli,
+    rulesetReader: () => ({ ok: false, reason: 'plan-has-no-rulesets' }),
+    protectionReader: () => ({ ok: false, reason: 'plan-has-no-protection' }),
+    securityReader: slug => ({ ...read(slug), ...notPublic }) };
+  const shown = await run(free.ctx, ['setup']);
+  assert.equal(shown.code, 0, shown.err || shown.out);
+  assert.ok(shown.out.includes('Not available on GitHub Free: dependency auto-merge, which needs default-branch protection'), shown.out);
+  assert.doesNotMatch(shown.out, /change by hand|Waiting for you: dependency auto-merge/, 'nothing here is the owner\'s');
+  const state = governance.governanceState(free.ctx.repo, free.ctx.registryOptions);
+  const note = parts.sessionLines(state, free.ctx.registryOptions, { store: null }).find(line => /settings have drifted/.test(line)) || '';
+  assert.equal(note, '', 'no drift note at session start');
+  const { rulesetReader, protectionReader, securityReader } = free.ctx.cli;
+  const findings = conformance.settingsReads(state, { ...free.ctx.registryOptions, rulesetReader, protectionReader, securityReader }).findings;
+  assert.equal(findings.find(item => item.id === 'SECURITY_AUTO_MERGE'), undefined, 'the background check saves no auto-merge drift');
+  const info = findings.find(item => item.id === 'SECURITY_AUTO_MERGE_NOT_ON_PLAN');
+  assert.ok(info, 'the check names why it is not required');
+  assert.equal(info.severity, 'info');
+  assert.match(info.message, /GitHub Free does not enforce default-branch protection on a private repository/);
 });
 
 // G2 round 1 (g2-1546-s4) M1, kept as a test: the session-start note the same summary read saves

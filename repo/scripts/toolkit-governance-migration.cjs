@@ -336,8 +336,11 @@ class GovernanceMaintenance {
   // Toolkit's auto-merge path) goes to the controller like a workflow weakness, never by hand.
   #securityEnd(row, securities, { on, unavailable: notOnPlan = [], held, retry, because, controller = [] }) {
     const result = this.#securityFor(row);
-    if (result.status === 'conformant') { on.push('the free dependency and security settings'); return; }
     if (result.status === 'not-applicable') return;
+    // Dependency auto-merge where GitHub Free cannot protect the default branch is named as not
+    // available, as the summary says it (PR 1889 G2 round 2 L5).
+    if (result.checks?.S7?.status === 'not-on-plan') notOnPlan.push('dependency auto-merge');
+    if (result.status === 'conformant') { on.push('the free dependency and security settings'); return; }
     const protectionLeft = controller.length > 0;
     const files = security.repositoryFileFindings(result);
     const fileDetails = new Set(files.map(finding => finding.detail));
@@ -366,7 +369,9 @@ class GovernanceMaintenance {
     if (left.free) notOnPlan.push('dependency auto-merge');
     if (!steps.length && !waits.length) {
       if (left.free) { if (!files.length) on.push('the free dependency and security settings'); }
-      else if (left.unmerged) retry.push('allow auto-merge waits until the required checks in this working tree\'s programme file are merged');
+      // Only merging this working tree's required checks ends the wait, as the summary says; a retry
+      // would read the same (PR 1889 G2 round 2 L4: the finish failed and said "try again").
+      else if (left.unmerged) held.push({ name: 'some dependency and security settings', step: 'allow auto-merge waits until the required checks in this working tree\'s programme file are merged; then Toolkit turns it on.', controller: true });
       else if (!files.length || !result.fixes) retry.push('the security settings could not be read back');
       return;
     }

@@ -213,7 +213,7 @@ function finishRows(finish, drift, unread = 'GitHub was not read') {
       : [rulesOn.length ? `On: ${listed(rulesOn)}` : '', rulesOff.length ? `Not available on GitHub Free: ${listed(rulesOff)}` : '', rulesHeld.length ? `Waiting for you: ${listed(rulesHeld)}` : ''].filter(Boolean).join('. ');
   } else {
     if (rulesDrift.length) recordOf.protection = 'per the last background check';
-    protection = rulesDrift.length ? `Drift found (${rulesDrift.length}); refresh governance offers the fix once it can read GitHub` : `Not checked here yet: ${unread}`;
+    protection = rulesDrift.length ? `Drift found (${rulesDrift.length}); refresh governance shows it once it can read GitHub` : `Not checked here yet: ${unread}`;
   }
   if (finish && (securityOn.length || securityHeld.length)) {
     recordOf.security = 'per the turn-on record';
@@ -360,13 +360,18 @@ function settingsRows(reads) {
     }
   }
   const secure = { on: [], drift: [], free: [], waiting: [], controller: [], unread: [], held: [] };
+  // Dependency auto-merge where GitHub Free cannot protect the default branch: S7 not on the plan, or
+  // waiting only on that protection (PR 1889 G2 round 2 L5).
+  const FREE_AUTO_MERGE = 'dependency auto-merge, which needs default-branch protection';
   const result = reads.securityResult;
   const settingsName = 'the dependency and security settings';
   if (!result) secure.unread.push({ name: settingsName, why: 'the programme file is not in this working tree' });
   else if (result.status === 'not-applicable') { /* not a github.com repository */ }
   else if (!result.fixes) secure.unread.push({ name: settingsName, why: unreadWhy(result.unread || result.reason) });
-  else if (result.status === 'conformant') secure.on.push('the free dependency and security settings');
-  else {
+  else if (result.status === 'conformant') {
+    secure.on.push('the free dependency and security settings');
+    if (result.checks?.S7?.status === 'not-on-plan') secure.free.push(FREE_AUTO_MERGE);
+  } else {
     // A step Toolkit can make is named once, as its question: when this yes adds Toolkit's ruleset, the
     // finish writes it first and then turns on allow auto-merge, so what waits only on that protection is
     // drift the same yes fixes, never a step by hand. Red before (owner UAT, 4 December): question 1
@@ -388,7 +393,7 @@ function settingsRows(reads) {
     // place" on GitHub Free, with protection unread, and with protection on but the checks not merged.
     if (protectionWaits.length) {
       const then = protectionWaits.includes(noAutoMerge) ? ', then Toolkit turns on allow auto-merge' : '';
-      if (protectionCause === 'free') secure.free.push('dependency auto-merge, which needs default-branch protection');
+      if (protectionCause === 'free') secure.free.push(FREE_AUTO_MERGE);
       else if (protectionCause === 'unread') secure.unread.push({ name: 'dependency auto-merge, which waits on default-branch protection', why: null });
       else if (protectionCause === 'on') secure.held.push(`dependency auto-merge waits until the required checks in this working tree's programme file are merged${then}`);
       else if (protectionForController && protectionWaits.includes(unprotected)) secure.held.push(`dependency auto-merge: ${unprotected}; it waits until your controller's workflow fix above has landed${then}`);
@@ -399,7 +404,7 @@ function settingsRows(reads) {
     findings.push(...files);
     for (const check of Object.values(result.checks || {})) {
       if (check.status === 'drift') secure.drift.push(...check.details.filter(detail => !byHand.includes(detail) && !fileNotes.includes(detail) && !protectionWaits.includes(detail)));
-      else if (check.status === 'not-on-plan') secure.free.push(...check.details);
+      else if (check.status === 'not-on-plan') secure.free.push(...(check === s7 ? [FREE_AUTO_MERGE] : check.details));
       else if (check.status === 'unverified' && check.by_hand === true) byHand.push(...check.details);
       else if (check.status === 'unverified') secure.unread.push({ name: check.details.join('; '), why: null });
     }
