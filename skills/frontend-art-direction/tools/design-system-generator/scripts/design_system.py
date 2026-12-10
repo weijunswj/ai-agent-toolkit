@@ -174,10 +174,12 @@ _APP_SHELL_PATTERN = {
 # A request for a design system names what it is for after it ("give me a design system for a web map
 # dashboard"): that part is read, not the request. Only request words may stand before it; any other word
 # is what the query names ("admin dashboard design system for a SaaS product", "blog about design systems").
-# "I" or "we" with a making verb and plural "design systems" is a tagline, not a request ("we build design
-# systems for SaaS dashboards"); "we create a design system for our dashboard" is still a request.
+# "I" or "we", an optional "can", "could" or "will", a making verb and plural "design systems" is a tagline,
+# not a request ("we can build design systems for SaaS dashboards"); "we create a design system for our
+# dashboard" is still a request.
 _REQUEST_WRAPPER = re.compile(
-    r"^(?!(?:i|we)\s+(?:(?:build|create|make|write|draft|generate)\s+)?design[ -]systems\b)"
+    r"^(?!(?:i|we)\s+(?:(?:can|could|will)\s+)?(?:(?:build|create|make|write|draft|generate)\s+)?"
+    r"design[ -]systems\b)"
     r"(?:(?:please|can|could|would|you|i|we|need|want|like|to|give|get|me|us|create|make|build|generate"
     r"|write|draft|suggest|propose|a|an|the|my|our|new)[\s,]+)*"
     r"design[ -]systems?\s+for\s+(?:(?:an?|the|my|our)\s+)?", re.I)
@@ -361,11 +363,12 @@ def _phrase_names_a_tool(words, query, whole=True):
     # one read from inside a longer phrase still needs a tool word ("SaaS dashboard blog posts"), and a
     # business making or selling them names the business ("agency building SaaS dashboards"), only before a
     # plural dashboard or an article: "school building energy dashboard" is a dashboard for a building.
-    # The plural is read before trailing design words are dropped ("agency selling dashboard templates"),
-    # and selling names a business whatever the number ("shop selling a dashboard template").
+    # The plural is read from the dashboard and every dropped design word ("agency selling dashboard
+    # templates", "agency building SaaS dashboards UI"), and selling names a business whatever the number
+    # ("shop selling a dashboard template").
     if head == "dashboard" and whole:
-        last = _main_phrase_words(query, keep_design_words=True)[-1]
-        plural = last == "dashboards" or (last in _TRAILING_DESIGN_WORDS and last.endswith("s"))
+        trailing = _main_phrase_words(query, keep_design_words=True)[len(words):]
+        plural = words[-1] == "dashboards" or any(word.endswith("s") for word in trailing)
         return not any(
             (plural or words[index + 1] == "selling" or words[index + 2] in ("a", "an", "the"))
             and words[index + 1] in _BUSINESS_VERBS

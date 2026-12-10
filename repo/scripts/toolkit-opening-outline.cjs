@@ -22,6 +22,9 @@
 //   nonce-shape         a nonce that is not 8 to 128 letters and digits (the reader would not find the
 //                       host's context);
 //   unclosed-context    the context's close is missing;
+//   context-not-found   the reader does not take the closed context as the host's (an opening tag other
+//                       than `<session-context>` or `<session-context nonce="...">`, such as an added
+//                       attribute in any order, or a nonce it rejects), so it reads the context as text;
 //   no-context          the entry does not open with a session context;
 //   no-spawn-wake       no spawn wake between the context and the relay;
 //   no-spawn-relay      no spawn relay after the context;
@@ -208,6 +211,9 @@ function outline(text) {
     if (context.form === 'bare') differences.push('bare-context');
     else if (!NONCE_RULE.test(context.nonce)) differences.push('nonce-shape');
     if (!context.closed) differences.push('unclosed-context');
+    // The reader's own rule, not a copy: it takes only its exact opening tags, so another attribute or
+    // order leaves the context to be read as text.
+    else if ((gateRoute.hostContexts(text)[0] || [])[0] !== context.start) differences.push('context-not-found');
   }
   if (!wake) differences.push('no-spawn-wake');
   if (!relay) differences.push('no-spawn-relay');
