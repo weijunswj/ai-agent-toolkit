@@ -9231,9 +9231,10 @@ class Reconciler {
   //     task with rows set, which tick themselves) still shows unticked. Row ids are DONE WHEN checkbox rows
   //     in page order (doneWhenChecks); an id past the last row claims nothing here (ROWS_CLAIM and the PR
   //     body check own bad claims). Ticking the rows resolves it.
-  // A record comment that names a PR stands in for its body's line on both counts, the newest such record
-  // winning: an id is the row's place when the PR merged, so once a row is added above it the controller
-  // records the PR's rows as the page numbers them now (G2 M1 on PR 1888).
+  // A record comment that names a PR alone, made at or after its merge (recordedClaims), stands in for its
+  // body's line on both counts, the newest such record winning: an id is the row's place when the PR
+  // merged, so once a row is added above it the controller records the PR's rows as the page numbers them
+  // now (G2 M1 on PR 1888).
   // One finding per task, its detail naming each PR; its `fact_at` is the newest merge it names, so a dispose
   // answers the merges it saw and a later one opens it again. Train carriers are left out (their members
   // answer). A pass that did not read the task's PRs or comments decides nothing: its open finding is carried
@@ -9252,7 +9253,7 @@ class Reconciler {
     const comments = observed.comments.get(outcome.issue);
     if (!comments) return carry();
     const recordedFor = this.recordedClaims(outcome.issue, comments);
-    const recorded = entry => recordedFor(entry.pr.number);
+    const recorded = entry => recordedFor(entry.pr);
     const parts = [];
     const named = [];
     const open = unlined.filter(entry => !recorded(entry));
@@ -9270,24 +9271,28 @@ class Reconciler {
     return undefined;
   }
 
-  // For task `issue`, a function of a PR number giving the rows claim of the newest record comment that
-  // names that PR (programme-rows.cjs recordClaim; a record ID of the binding's prefix, from an account that
-  // can write here), or null; `comments` are the task's comments as read.
+  // For task `issue`, a function of a merged PR ({ number, merged_at }) giving the rows claim of the newest
+  // record comment that names that PR alone and was made at or after its merge (programme-rows.cjs
+  // recordClaim; a record ID of the binding's prefix, from an account that can write here), or null;
+  // `comments` are the task's comments as read. A record made before the merge (a plan, say) speaks for no
+  // merged PR (PR 1888 G2 L3).
   recordedClaims(issue, comments) {
     const { recordClaim } = rowsReader();
     const { entriesFromComments, writerComments } = require('./decision-history.cjs');
     const records = entriesFromComments(issue, writerComments(comments), { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries
       .filter(entry => entry.record).sort((a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0));
-    return pr => records.map(record => recordClaim(record.text, { task: issue, pr })).filter(Boolean).at(-1) || null;
+    return pr => records.filter(record => Date.parse(record.created_at) >= Date.parse(pr.merged_at))
+      .map(record => recordClaim(record.text, { task: issue, pr: pr.number })).filter(Boolean).at(-1) || null;
   }
 
   // The DONE WHEN rows a task without rows set, closed as completed, still keeps open, read as the closing
   // check reads them (PR 1935 G2 M1): the page's unticked DONE WHEN rows (programme-rows.cjs closureRows.open,
   // so polish rows under a ROWS heading are out on both sides) less every row the task's merged PRs settle
   // whole (mergedSettled). A PR's claim is the newest record comment naming it, else its body's Rows line.
-  // The task's comments are read only when the bodies leave a row open, so a closed task whose rows its
-  // PRs settled costs no read. [{ id, text }], or null when the page's rows, the task's merged PRs, a body
-  // or the comments could not be read this pass: the reopen then decides nothing.
+  // The task's comments are read whenever a merged PR names the task, since a newer record can renumber or
+  // cut a claim its body makes (PR 1935 G2 L7); a task with no merged PR costs no read. It runs only for a
+  // task closed as completed with a row unticked. [{ id, text }], or null when the page's rows, the task's
+  // merged PRs, a body or the comments could not be read this pass: the reopen then decides nothing.
   closedRowsLeft(parent, outcome, issue, observed) {
     const { closureRows, mergedSettled, prClaims } = rowsReader();
     const page = closureRows.open(issue.body);
@@ -9295,14 +9300,14 @@ class Reconciler {
     if (!page.rows.length) return [];
     const seen = observed.prGraph?.discovery?.get(outcome.issue);
     if (!seen?.complete || !Array.isArray(seen.merged)) return null;
+    if (!seen.merged.length) return page.rows;
     const merged = seen.merged.map(pr => ({ ...pr, body: this.prBody(pr) }));
     if (merged.some(pr => pr.body === null)) return null;
     const claimOf = pr => prClaims(pr.body, { parent: parent.parent_issue, repository: this.binding.repository }).claims.get(outcome.issue) || null;
     const left = recorded => {
-      const settled = mergedSettled(merged.map(pr => ({ merged_at: pr.merged_at, claim: recorded(pr.number) || claimOf(pr) })));
+      const settled = mergedSettled(merged.map(pr => ({ merged_at: pr.merged_at, claim: recorded(pr) || claimOf(pr) })));
       return page.rows.filter(row => !settled.has(row.id));
     };
-    if (!left(() => null).length) return [];
     let comments = observed.comments.get(outcome.issue);
     if (!comments) {
       try { comments = this.reader.comments(outcome.issue); } catch (error) { if (STOPS_PASS.has(error.code)) throw error; return null; }

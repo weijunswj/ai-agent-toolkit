@@ -165,3 +165,59 @@ test('a G2 verdict comment with its Rows line on the third line still reads as t
   const fail = g2.verdictFor([comment(`Toolkit-G2: FAIL ${SHA} tier=RISKY\n${route}\nRows: none\nCarry: body-only uat=NOT_REQUIRED\n---\nreport`)], SHA, { carryFloor: carry.carryFloor });
   assert.equal(fail.carry, 'NOT_REQUIRED');
 });
+
+// PR 1935 G2 L6: the ROWS-table branch of the closing check's page reader (programme-rows.cjs
+// openPageRows, read alike by the sweep's reopen) is default-deny (gate rules, Input readers). A hostile
+// page shape may make the table unreadable or keep the open row open; it never makes an open row read as
+// settled, which would let `Closes #n` through with work left. Red on 2f3576b: `~~a~~ b ~~c~~` (GitHub
+// strikes only a and c) read as a dropped row, and a summary-like line holding pipes was skipped.
+test('PR 1935 G2 L6: the ROWS table reader never reads an open row as settled from a hostile page', () => {
+  const { closureRows, rowsTableBody } = rows();
+  const rowsSet = { record: '9001', items: [{ id: 1, slice: 'S1', text: 'the first row' }, { id: 2, slice: 'S2', text: 'the second row' }], facts: { states: { 1: { state: 'done' } } } };
+  const drawn = `## WHY\n\nText.\n\n## DONE WHEN\n\n${state.renderBlock(rowsTableBody(rowsSet, { repository: 'example.test/app', task: 2 }), '3.270.2', state.ROWS_BLOCK_NAME)}\n`;
+  const OPEN = '| \u2b1c 2 | **S2** the second row |  |';
+  assert.ok(drawn.includes(OPEN), 'row 2 is drawn open');
+  assert.deepEqual(closureRows.open(drawn), { ids: [2], rows: [{ id: 2, text: '**S2** the second row' }] });
+  // Accepted means the page read, and row 2 (open on the page) read as settled.
+  const settles = text => { const read = closureRows.open(text); return !read.unreadable && !read.ids.includes(2); };
+  const line = text => drawn.replace(OPEN, text);
+  // Every line-break shape, a byte order mark and tab indents. NEL is no line break for GitHub, so that
+  // page is one heading line with no DONE WHEN heading or ROWS table on GitHub either: it holds no rows.
+  hostile.expectDefaultDeny(assert, settles, hostile.variants(drawn), { allow: ['nel'] });
+  // Every shared hostile shape as the row's text, and as its mark.
+  hostile.expectDefaultDeny(assert, settles, hostile.shapes.map(shape => ({ ...shape, text: line(`| \u2b1c 2 | **S2** ${shape.text} |  |`) })));
+  hostile.expectDefaultDeny(assert, settles, hostile.shapes.map(shape => ({ ...shape, text: line(`| ${shape.text} 2 | **S2** the second row |  |`) })));
+  // Table shapes of this reader.
+  const shapes = [
+    ['done mark with a variation selector', '| \u2705\ufe0f 2 | **S2** the second row |  |'],
+    ['moved mark without its variation selector', '| \u27a1 2 | **S2** the second row |  |'],
+    ['a look-alike check mark', '| \u2714 2 | **S2** the second row |  |'],
+    ['an invisible character after the id', '| \u2b1c 2\u200b | **S2** the second row |  |'],
+    ['a no-break space between mark and id', '| \u2b1c\u00a02 | **S2** the second row |  |'],
+    ['a strike-through split in two', '| \u2b1c 2 | ~~**S2** a~~ b ~~c~~ |  |'],
+    ['a strike-through left open', '| \u2b1c 2 | ~~**S2** the second row~ |  |'],
+    ['an HTML strike-through', '| \u2b1c 2 | <del>**S2** the second row</del> |  |'],
+    ['a summary-like line holding the row', '9 of 9 | \u2b1c 2 | **S2** the second row |'],
+    ['a fourth cell', '| \u2b1c 2 | **S2** the second row |  | \u2705 |'],
+    ['an escaped pipe in the mark cell', '| \u2705 2 \| \u2b1c 2 | **S2** the second row |  |'],
+    ['a line not starting at the pipe', ' | \u2b1c 2 | **S2** the second row |  |'],
+    ['a line with no leading pipe', '\u2b1c 2 | **S2** the second row |  |'],
+    ['a byte order mark before the pipe', '\ufeff| \u2b1c 2 | **S2** the second row |  |'],
+    ['an HTML comment around the row', '<!-- | \u2b1c 2 | **S2** the second row |  | -->'],
+    ['the row repeated as done', `| \u2705 2 | **S2** the second row |  |\n${OPEN}`],
+    ['a second begin marker', `${OPEN}\n<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS v2 toolkit=3.270.2 sha256=a371a0d93a6b -->`],
+  ].map(([id, text]) => ({ id, text: line(text) }));
+  hostile.expectDefaultDeny(assert, settles, shapes);
+  // Controls: the drawn settled shapes still settle.
+  for (const [why, text] of [['done', '| \u2705 2 | **S2** the second row |  |'], ['moved', '| \u27a1\ufe0f 2 | **S2** the second row · moved to #9 |  |'],
+    ['dropped', '| \u2b1c 2 | ~~**S2** the second row~~ |  |']]) assert.deepEqual(closureRows.open(line(text)), { ids: [], rows: [] }, why);
+  // A fake all-done ROWS block quoted in a code fence never hides the page's own checkbox rows.
+  const fenced = `## DONE WHEN\n\n- [ ] an open checkbox row\n\n\`\`\`\n${drawn.slice(drawn.indexOf('<!--')).replace(OPEN, '| \u2705 2 | **S2** x |  |')}\`\`\`\n`;
+  assert.ok(closureRows.open(fenced).unreadable, 'a fenced copy of a ROWS block is unreadable, not settled');
+  // Large inputs read in linear time.
+  for (const [what, build] of [['a long row text', size => line(`| \u2b1c 2 | ~~**S2** ${'a~'.repeat(size / 2)} |  |`)],
+    ['many table lines', size => line(Array.from({ length: Math.max(1, Math.floor(size / 40)) }, () => OPEN).join('\n'))]]) {
+    const timed = hostile.timing(text => closureRows.open(text), build);
+    assert.ok(timed.ok, `${what}: ${timed.message}`);
+  }
+});

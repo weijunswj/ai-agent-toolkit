@@ -24,6 +24,7 @@ const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
 const sha = n => String(n).repeat(40).slice(0, 40);
 const localId = n => `local_${String(n).repeat(8).slice(0, 8)}-aaaa-4bbb-8ccc-${String(n).repeat(12).slice(0, 12)}`;
 const CHECKS = { state: 'UNKNOWN', required_total: 0, required_passed: 0, at_head: null };
+const { laneSettingsHome } = require('./support/lane-settings.cjs');
 const temps = [];
 const tmp = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'close-due-')); temps.push(dir); return dir; };
 test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -54,10 +55,11 @@ function fixture(tasks, prs = []) {
     const doc = state.newChild({ repository, outcome: catalogue[i] });
     store.write('child', task.issue, task.build ? task.build(doc) : doc, { sha: null, previous: null });
   });
-  const fx = { github, store, binding };
+  // Gate starts on several tasks: this computer has no lane cap.
+  const fx = { github, store, binding, lanesHome: laneSettingsHome({ repository, directory: tmp() }) };
   fx.parent = () => store.read('parent', 421).doc;
   fx.child = issue => store.read('child', issue).doc;
-  fx.deps = () => ({ transport: github, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
+  fx.deps = () => ({ transport: github, binding, originUrl: 'https://github.com/acme/app.git', settingsHome: fx.lanesHome, repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
     attentionDir: fx.attentionDir || tmp(), environment: {}, now: () => new Date(github.clock).toISOString(), stdout: { write: text => { fx.output += text; } }, stderr: { write: () => {} } });
   fx.run = (argv, { json = true, writer = true, session = controller.session, environment = null } = {}) => {
     fx.output = '';
