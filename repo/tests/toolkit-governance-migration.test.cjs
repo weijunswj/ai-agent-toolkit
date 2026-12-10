@@ -203,4 +203,8 @@ test('S7 after the finish: not available on GitHub Free, and waiting for the req
   const missing = `${security.WORKFLOW_REL} is missing`;
   const other = securityLeft({ S7: { status: 'drift', details: [missing, unprotected] } }, { fileDetails: new Set(), waitsOnProtection: false, protectionHeld: false, protectionFree: true, wait });
   assert.deepEqual(other, { steps: [missing], waits: [], free: true });
+  // PR 1966 G2 round 1 L1: S7 on GitHub Free now holds only its workflow line (protection is not on the
+  // plan there); dependency auto-merge is still not available. Red before: no free.
+  const workflowOnly = securityLeft({ S7: { status: 'drift', details: [missing] } }, { fileDetails: new Set(), waitsOnProtection: false, protectionHeld: false, protectionFree: true, wait });
+  assert.deepEqual(workflowOnly, { steps: [missing], waits: [], free: true });
 });
