@@ -77,7 +77,7 @@ Type RUN TRUSTED UI UX GENERATOR to approve this exact path:
 - Do not expand shell usage beyond the documented local Python command resolved from the trusted installed skill directory.
 - Do not write outside the generator output folder documented by `tools/design-system-generator/README.md`.
 - If the trusted installed skill path cannot be proven, require explicit current-turn approval naming the exact script path before execution.
-- Ask for explicit current-turn approval before writing generated output or changing generator scripts, CSV data, tests, or dependencies.
+- Ask for explicit current-turn approval before writing to the generator's `output/` folder or changing generator scripts, CSV data, tests, or dependencies.
 
 ## When to use
 
@@ -154,8 +154,7 @@ Use when the user asks to create, redesign, polish, review, or plan:
     - Desktop/mobile recomposition rather than simple shrinking.
    - Security/privacy notes.
    - Privacy Policy and Terms of Use link placement when the frontend is product-facing and/or data-handling; skip this only for an isolated component, static UI experiment, internal throwaway mock, or non-product frontend-only task that is not intended for product use and does not handle user/business/confidential data.
-7. Implement or recommend changes.
-   - When a mockup or screenshot has been confirmed as the implementation target, use the mockup-driven implementation loop below.
+7. Implement or recommend changes, then run the design self-check below.
 8. Run review checklist.
 9. Report what changed, what was not changed, the design sources used, and remaining risks.
 
@@ -203,9 +202,9 @@ Plan components before implementation:
 - Specify confirmation, undo, audit, and permission handling for destructive actions.
 - Avoid components that require new dependencies unless approved.
 
-## Mockup-driven implementation
+## Design self-check
 
-Use this loop only after the user has confirmed a mockup or screenshot as the implementation target. Treat that confirmed reference as the visual acceptance target: render the current UI, capture a screenshot, compare it against the confirmed reference, patch the largest visible mismatches, then screenshot again. Repeat until layout, spacing, typography, colour, imagery, and responsive framing closely match the reference while preserving accessibility, security, and existing app constraints.
+After building or changing pages, screenshot each changed page at desktop and mobile width in the host's own browser or screenshot tool. Compare it with `DESIGN.md` (or the sources found) and any confirmed mockup, fix what looks off and screenshot again. A confirmed mockup is the acceptance target: repeat until layout, spacing, type, colour, imagery and framing closely match it, keeping accessibility, security and app constraints. Open only the app's own local or preview address: no sign-in, other sites or real user data. Report one `Design self-check:` line with what you checked and changed, or `Design self-check: skipped (no browser tool)`.
 
 ## Implementation review
 
@@ -280,7 +279,7 @@ Choose the smallest useful format:
 - A `DESIGN.md: written (<sources>)` line when this work wrote one.
 - Design system or page overrides produced when needed.
 - Components reuse existing patterns where practical.
-- If a mockup or screenshot was confirmed as the implementation target, screenshot comparison was repeated until the UI closely matched it.
+- A `Design self-check:` line, with any confirmed mockup closely matched.
 - Accessibility, responsive, performance, privacy, security, and safety gates reviewed.
 - Privacy Policy and Terms of Use pages/links created or preserved when applicable, with any legal-review gap reported.
 - Generic user-facing error copy, traceable error code/reference, and backend logging linkage reviewed for unexpected errors.

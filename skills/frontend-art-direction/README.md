@@ -15,12 +15,15 @@ The skill is instruction-first. It also includes a local-only design-system gene
 5. Keeps risky surfaces such as auth, forms, dashboards, file uploads, analytics, AI controls, and automation controls under stricter review.
 6. Uses bundled local CSV data to generate design-system recommendations for design creation or revision when helpful.
 7. Reads a repository's existing design sources (written specs, code tokens, component libraries, and any `DESIGN.md` / `design.md`) before frontend visual changes, names them in the report, and writes a `DESIGN.md` from them when the app has none, never overwriting one.
+8. Screenshots the pages it builds or changes, compares them with `DESIGN.md` and fixes what looks off before reporting.
 
 ## Existing design sources and DESIGN.md
 
 Before frontend visual changes, agents make one bounded pass for the repository's existing design sources with [references/existing-design-sources.md](references/existing-design-sources.md), follow its precedence, report code-versus-doc conflicts instead of silently fixing them, and name the sources in a `Design sources used:` line. A `DESIGN.md` or `design.md` is read as one of those sources, with [references/design-md-contract.md](references/design-md-contract.md).
 
 When material design work builds or redesigns an app with no `DESIGN.md` or `design.md`, agents ask the user once for a brand voice, design or site to follow, write `DESIGN.md` from the sources found, that reference and the generator's picks, and say so in the report. They never overwrite or rewrite an existing one this way.
+
+After building or changing pages, agents screenshot each changed page at desktop and mobile width in the host's own browser or screenshot tool (this skill ships no browser automation), compare it with `DESIGN.md` and any confirmed mockup, fix what looks off, and report a `Design self-check:` line, or `Design self-check: skipped (no browser tool)` when the host has none. They open only the app's own local or preview address, with no sign-in, other sites or real user data.
 
 This compatibility path is documentation-only by default. Do not run `npx @google/design.md`, install `@google/design.md`, add package scripts, fetch remote assets, call external validators, or use upstream executable tooling unless the user explicitly approves that exact action and the target repo policy allows it.
 
@@ -58,7 +61,7 @@ Run the generator only from the trusted installed skill directory that provided 
 4. No shell expansion beyond the documented local Python command resolved from the trusted installed skill directory.
 5. No writes outside the generator output folder documented by [tools/design-system-generator/README.md](tools/design-system-generator/README.md).
 6. If the trusted installed skill path cannot be proven, explicit current-turn approval is required before execution and must name the exact script path.
-7. Explicit current-turn approval is required before writing generated output or changing generator scripts, CSV data, tests, or dependencies.
+7. Explicit current-turn approval is required before writing to the generator's `output/` folder or changing generator scripts, CSV data, tests, or dependencies.
 
 ## Why this is safer than importing upstream executable tooling
 
@@ -94,4 +97,5 @@ See [INSTALL.md](INSTALL.md) for platform-specific paths.
 | Dark patterns | Ban fake urgency, deceptive opt-ins, hidden fees, and confusing unsubscribe flows. |
 | n8n and automation UI | Treat workflow triggers, credentials, executions, and destructive actions as high-risk controls. |
 | Design sources | Read the repository's existing design sources before visual changes; write a `DESIGN.md` only when the app has none, after one ask for a reference, and report it; never overwrite one or run upstream tooling without explicit approval. |
+| Design self-check | Screenshot only the app's own local or preview address with the host's own browser tool; no sign-in, other sites or real user data. |
 | Local generator | May be used proactively for design creation or revision only from the trusted installed skill path; require explicit approval for unverified paths or writes and keep any writes inside the documented output folder. |
