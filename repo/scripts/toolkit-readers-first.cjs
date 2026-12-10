@@ -577,8 +577,11 @@ function schemaSurface(file, schema, items) {
 // otherwise spend most of its time re-reading it.
 const FULL_COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const basesRead = new Map();
-// What older copies read at a base, parsed once for each set of base files filesAt keeps (read only).
+// What older copies read at a base, parsed once for each set of base files filesAt keeps (read only),
+// and the readers gates the base holds, read once for each (a git run per check put the readers-first
+// test over its time budget on Windows, PR 1940 G2 L2).
 const baseSurfaces = new WeakMap();
+const gatesAtBase = new WeakMap();
 function filesAt(workspace, base) {
   const fromTree = rel => { try { return fs.readFileSync(path.join(workspace, ...rel.split('/')), 'utf8'); } catch { return null; } };
   if (!base) {
@@ -851,7 +854,12 @@ function readersFirstProblems({ workspace, base }) {
   const newest = readersFirstRelease(headChangelog) || firstRelease(headChangelog)?.release || headVersion;
   const gates = readersGates(workspace, parser.read);
   problems.push(...gates.problems);
-  const held = gates.gates.length ? baseGates(workspace, base) : new Set();
+  // Kept with the base's files, which filesAt keeps only while the base still names that commit.
+  if (gates.gates.length && !gatesAtBase.has(atBase)) {
+    const found = baseGates(workspace, base);
+    if (found) gatesAtBase.set(atBase, found);
+  }
+  const held = gates.gates.length ? gatesAtBase.get(atBase) || null : new Set();
   if (!held) problems.push(`the readers-first check cannot read the readers gates at the base ${base}; fetch full history`);
   for (const gate of gates.gates) {
     const own = Boolean(held) && !held.has(`${gate.name}@${gate.version}`);

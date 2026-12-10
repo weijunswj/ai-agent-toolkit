@@ -1,5 +1,24 @@
 # Toolkit Changelog
 
+## 3.280.1
+
+### Fixed
+
+- **Dependency auto-merge on GitHub Free:** on a private repository where GitHub Free does not enforce default-branch protection, dependency auto-merge is now not on the plan instead of drift, so no session start says the settings have drifted every time. The summary still names it as not available there, and the finish lists it with what GitHub Free does not offer.
+- **Required checks not merged yet:** after a yes, allow auto-merge waiting for this working tree's required checks to be merged is held for the controller, as the summary already says it, instead of a failed run that says to try again.
+- **Protection drift not read yet:** the protection row from the background check now says refresh governance shows it once it can read GitHub, like the security row, instead of promising a fix it may not offer.
+- **Faster version and readers-first checks:** the version check reads its base files in one git run, and the readers-first check keeps the base's readers gates with the base files it already keeps, so the readers-first table test runs well inside its time budget.
+
+## 3.280.0
+
+### Added
+
+- **Every chat keeps a summary through a compaction, in Claude Code and Codex:** the session start that follows a compaction now adds the "Kept through compaction" block in Codex too, after its own lines and within 8,000 characters. A Codex gate chat gets its own job back when the controller recorded its gate session with Codex's session id, and a Codex chat no Toolkit launcher started gets the controller's lists (lanes in use without the live-lanes figure). A chat these records hold nothing for (a plain folder, governance off, no records, a chat another chat started, a Claude Code cloud session) now gets one line saying so, instead of nothing, so it never reads its compaction summary as whole.
+
+### Removed
+
+- **The compaction-rotation wording test:** the test that kept the removed "rotate a chat because it compacted" rules from coming back is deleted with the task that removed them. The rules stay removed.
+
 ## 3.279.4
 
 ### Fixed

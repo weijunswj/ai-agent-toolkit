@@ -16,8 +16,8 @@ const { neededRelease, readersFirstProblems } = require('../scripts/toolkit-read
 const { TOOLKIT_VERSION, VERSION_REL_PATH, compareVersions, readToolkitVersion } = require('../scripts/toolkit-version.cjs');
 const { MANIFEST_REL_PATHS, parseArgs } = require('../scripts/bump-version.cjs');
 const {
-  CHANGELOG_REL_PATH, changelogHeadings, headingOf, heldHeadingsProblem, mergeSections, nextSkillVersion, nextVersion, topChangelogVersion,
-  unreleasedProblems, versionProblems,
+  CHANGELOG_REL_PATH, changelogAt, changelogHeadings, filesAtCommit, headingOf, heldHeadingsProblem, mergeSections, nextSkillVersion, nextVersion, topChangelogVersion,
+  unreleasedProblems, versionAt, versionProblems,
 } = require('../scripts/toolkit-version-at-merge.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -507,6 +507,21 @@ test('a base that already holds "## Unreleased" folds with the lane at merge', (
 test('the CI guard fails stale, skipped and half-done versions', (t) => {
   const lane = gitCopy(t);
   const check = () => versionProblems({ workspace: lane.copy, base: 'base' }).join('\n');
+  // PR 1940 G2 L2: the guard reads its base files with one git run (filesAtCommit), not one each, so
+  // the readers-first table test fits its time budget. It reads what one `git show` each reads (the
+  // test helper trims its output): a path the commit lacks, a folder and a commit git cannot find each
+  // read as no file.
+  const rels = [VERSION_REL_PATH, CHANGELOG_REL_PATH, SKILL, 'repo/docs/no-such-file.md', 'repo/docs'];
+  const files = filesAtCommit(lane.copy, 'base', rels);
+  assert.deepEqual([...files.keys()], rels);
+  assert.equal(files.get(VERSION_REL_PATH).trim(), lane.run('show', `base:${VERSION_REL_PATH}`));
+  assert.equal(files.get(CHANGELOG_REL_PATH), changelogAt(lane.copy, 'base'));
+  assert.equal(files.get(SKILL).trim(), lane.run('show', `base:${SKILL}`));
+  assert.equal(JSON.parse(files.get(VERSION_REL_PATH)).version, versionAt(lane.copy, 'base'));
+  assert.equal(files.get('repo/docs/no-such-file.md'), null, 'a path the commit lacks');
+  assert.equal(files.get('repo/docs'), null, 'a folder is no file');
+  assert.deepEqual([...filesAtCommit(lane.copy, 'no-such-commit', rels).values()], rels.map(() => null), 'a commit git cannot find');
+  assert.equal(filesAtCommit(path.join(lane.copy, 'no-such-folder'), 'base', rels), null, 'git that cannot run reads nothing');
   lane.write(FRAGMENT, NOTES);
   lane.commit('lane work');
   assert.equal(check(), '');
