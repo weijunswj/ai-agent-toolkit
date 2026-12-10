@@ -873,15 +873,15 @@ function showAttention(parentDoc, args, deps) {
   return { line: stored.line, counts: stored.counts, as_of: stored.as_of };
 }
 
-// This computer's attention cache, for the turn-end owed check: the open net findings, oldest first,
-// IDs, codes and times only, and, when `docs` (childDocsOf) is given, every owner step, owed agent UAT,
+// This computer's attention cache, for the turn-end owed check: the open net findings, oldest first (past
+// NET_LIMIT the most actionable and newest, state.cacheNet), IDs, codes and times only, and, when `docs` (childDocsOf) is given, every owner step, owed agent UAT,
 // open pull request's builder and task waiting only on a close or a merge (prerequisiteWaits). Without `docs`
 // (ack, dispose) the owner steps already cached stay. The cloud sweep writes no owner steps: no check
 // there reads its cache, so its request budget is not spent on them. Tests that bring their own GitHub
 // (an origin URL) write it only to a folder they name.
 function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   if (!parentDoc || (deps.originUrl && !deps.attentionDir)) return;
-  const net = state.openFindings(parentDoc.attention).filter(entry => state.NET_CODES.has(entry.code)).reverse().slice(0, attentionCache.NET_LIMIT)
+  const net = state.cacheNet(parentDoc.attention, nowText(deps), attentionCache.NET_LIMIT)
     .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null,
       ...(entry.state === 'acknowledged' && state.ownerNext(parentDoc.private?.attention_notes?.[entry.id]) ? { owner_next: state.ownerNext(parentDoc.private.attention_notes[entry.id]) } : {}) }));
   const owner = !docs || context.lease?.host === 'cloud' ? {}

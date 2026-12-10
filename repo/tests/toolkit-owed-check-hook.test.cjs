@@ -17,107 +17,10 @@ const hook = require(HOOK);
 const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
 const state = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs'));
 const support = require('./toolkit-governed-fixture-support.cjs');
-const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+const hostile = require('./support/hostile-inputs.cjs');
 const { LAUNCHER_MARKERS } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governed-repo.cjs'));
 
-// This session's id, and the id of a chat its transcript may be copied from.
-const SESSION = '00000000-0000-4000-8000-0000000000b1';
-const PARENT = '00000000-0000-4000-8000-0000000000b2';
-const SELF = 'local_00000000-0000-4000-8000-000000000001';
-const CHILD = n => `local_00000000-0000-4000-9000-${String(n).padStart(12, '0')}`;
-const NOW = Date.parse('2026-11-23T12:00:00Z');
-const HOUR = 3600000;
-const iso = ms => new Date(ms).toISOString();
-// An open attention finding as the parent document holds it, under its own id (#7 unless given).
-const finding = ({ code, issue = 7, kind = null, state: at = 'new', changed_at, due = null }) => {
-  const source = state.FINDING_CODES[code].source;
-  return { id: state.findingId(source, code, issue, null, kind), source, code, issue, head: null, state: at, first_seen: changed_at, changed_at,
-    ...(kind ? { kind } : {}), ...(due ? { due } : {}) };
-};
-
-function fixture(t, { governed = true } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owed-check-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const home = path.join(dir, 'home');
-  const work = path.join(dir, 'work');
-  fs.mkdirSync(home, { recursive: true });
-  support.makeGoverned(work, 'owed', { home });
-  const sessions = path.join(dir, 'local', 'Claude-Data', 'claude_fx', 'claude-code-sessions', 'a', 'b');
-  fs.mkdirSync(sessions, { recursive: true });
-  // This chat's project folder under its own projects folder, as Claude Code keeps them; a side
-  // session's transcript may sit in another project folder beside it.
-  const chat = path.join(dir, 'projects', 'chat');
-  fs.mkdirSync(chat, { recursive: true });
-  const transcript = path.join(chat, `${SESSION}.jsonl`);
-  // GitHub as the live landing read sees it: no open pull request unless a test adds one.
-  const github = new FakeGitHub({ repository: 'toolkit-test-fixture/owed', store: 'toolkit-test-fixture/store' });
-  const fx = {
-    dir, chat, home, work, sessions, transcript, repository: 'toolkit-test-fixture/owed', github,
-    deps: { home, nowMs: NOW, localAppData: path.join(dir, 'local'), startRefresh: () => {}, governanceState: () => (governed ? { state: 'ENABLED', programme_records_bind: true } : { state: 'DISABLED' }),
-      env: { CLAUDE_CODE_HOST_SESSION_ID: SELF },
-      // This computer's Toolkit permission lines, up to date unless a test says otherwise.
-      permissions: () => ({ checked: true, app: 'Claude Code', missing: 0, stale: 0 }),
-      landingTransport: github },
-    rows: [],
-    // Transcript rows, in order; each call is { name, input, at (hours ago), result, error }.
-    brief(text) { fx.rows.unshift({ type: 'user', sessionId: SESSION, message: { role: 'user', content: text }, timestamp: iso(NOW - 30 * HOUR) }); return fx; },
-    // Rewrites the rows so far as a copy of another chat's, one function from row to row.
-    copied(asCopy) { fx.rows = fx.rows.map(asCopy); return fx; },
-    call({ name, input, hoursAgo = 1, result = 'ok', error = false }) {
-      const id = `toolu_${fx.rows.length}`;
-      fx.rows.push({ type: 'assistant', sessionId: SESSION, timestamp: iso(NOW - hoursAgo * HOUR), message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } });
-      fx.rows.push({ type: 'user', sessionId: SESSION, timestamp: iso(NOW - hoursAgo * HOUR), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text: result }], ...(error ? { is_error: true } : {}) }] } });
-      return fx;
-    },
-    launch(n, { gate = 'G1', hoursAgo = 1, error = false, brief = '' } = {}) {
-      return fx.call({ name: 'mcp__ccd_session__start_session', hoursAgo, error, input: { initiation: 'user_asked', title: `Gate ${n}`, prompt: `Gate: ${gate}\nRoute: owner-claude BUILDER opus-5.5/high\n${brief}\nTask ${n}` },
-        result: error ? 'refused' : `Started session "Gate ${n}" (session_id: ${CHILD(n)}, name: gate-${n}). It runs on its own.` });
-    },
-    // A gate held at its first turn until the controller's go-ahead, and that go-ahead.
-    held(n, opts = {}) { return fx.launch(n, { brief: 'FIRST TURN: reply only READY, then stop. The controller sends the go-ahead.', ...opts }); },
-    send(input, opts = {}) { return fx.call({ name: 'SendMessage', input: { message: 'Go ahead.', ...input }, result: '{"success":true,"message":"Sent"}', ...opts }); },
-    // What an accepted `programme.cjs gate-session` leaves in this computer's cache.
-    record(n, assignment, { closed = false, issue = 9 } = {}) {
-      assert.equal(cache.writeGateSession(fx.repository, { issue, assignment, session: n === null ? null : CHILD(n), closed }, { home, now: () => iso(NOW) }), true);
-      return fx;
-    },
-    shell(command, opts = {}) { return fx.call({ name: 'Bash', input: { command }, ...opts }); },
-    archive(n, opts = {}) { return fx.call({ name: 'mcp__ccd_session_mgmt__archive_session', input: { session_id: CHILD(n) }, ...opts }); },
-    controller() { return fx.shell('node programme.cjs ack --finding abcdefabcdef --next "x" --session ctl --controller'); },
-    writeTranscript() { fs.writeFileSync(transcript, fx.rows.map(row => JSON.stringify(row)).join('\n') + '\n'); return fx; },
-    // The owed agent UATs the cache holds, as programme.cjs attention writes them (none unless a test sets them).
-    agentUats: [],
-    // The open pull requests' builders the cache holds (none unless a test sets them).
-    builders: [],
-    // The tasks waiting only on a close or a merge the cache holds (none unless a test sets them).
-    waits: [],
-    // The parent document in the fake state store, as the live re-check before a stop reads it (S5):
-    // each entry an open finding by code, issue, state and time, under its own finding id.
-    parent(entries) {
-      github.putFile('state/parent-1.json', { ...state.newParent({ repository: fx.repository, parentIssue: 1 }), attention: entries.map(finding) });
-      return fx;
-    },
-    // The cache as today's programme.cjs writes it: open net findings, the owner steps (none unless given),
-    // the owed agent UATs and the builders.
-    net(entries, ownerSteps = [], { asOf = NOW, heldLandings = [] } = {}) {
-      cache.writeCache(fx.repository, { complete: true, ownerSteps, agentUats: fx.agentUats, builders: fx.builders, waits: fx.waits, lanes: fx.lanes, heldLandings,
-        net: entries.map((entry, index) => ({ id: entry.id || `00000000000${index}`.slice(-12), issue: 7, kind: null, due: null, ...entry })) }, { home, now: () => iso(asOf) });
-      return fx;
-    },
-    desktop(own = {}, children = []) {
-      fs.writeFileSync(path.join(sessions, `${SELF}.json`), JSON.stringify({ sessionId: SELF, isArchived: false, createdAt: NOW - 48 * HOUR, ...own }));
-      children.forEach((child, index) => fs.writeFileSync(path.join(sessions, `${child.sessionId || CHILD(index + 100)}.json`),
-        JSON.stringify({ sessionId: CHILD(index + 100), spawnedFrom: { sessionId: SELF, title: `Side ${index + 100}` }, ...child })));
-      return fx;
-    },
-    run(input = {}) { return hook.check({ hook_event_name: 'Stop', session_id: SESSION, transcript_path: transcript, cwd: fx.work, stop_hook_active: false, ...input }, fx.deps); },
-  };
-  return fx;
-}
-
-// A finished side session as the desktop app writes it.
-const finished = (extra = {}) => ({ isArchived: false, prs: [{ prNumber: 5, state: 'MERGED' }], postTurnSummary: { status_category: 'completed', needs_action: '' },
-  postTurnSummaryFor: 'u1', lastAssistantUuid: 'u1', lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 2 * HOUR, ...extra });
+const { SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished } = require('./support/owed-check-fixture.cjs');
 
 test('O-1 a controller turn with a finding new for 4 hours is stopped once, with the steps', t => {
   const fx = fixture(t).controller().writeTranscript().net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]).desktop();
@@ -2336,17 +2239,17 @@ test('S4-6 every code in the findings due is named on its own line, however many
   assert.doesNotMatch(result.output.reason, /- and \d+ more/);
 });
 
-// The cache keeps only the oldest NET_LIMIT open net findings, so with that many a newer one can be
-// missing from it: said in a note, never silently.
+// Past NET_LIMIT open net findings the cache keeps the most actionable and newest (#1808 row 1), so with
+// that many an acknowledged or held one can be missing from it: said in a note, never silently.
 test('S4-4 a full net list in the cache is one note', t => {
   const full = Array.from({ length: cache.NET_LIMIT }, (_, n) => ({ code: 'CHILD_ADDED', issue: 1000 + n, changed_at: iso(NOW - 2 * HOUR) }));
   const fx = fixture(t).controller().writeTranscript();
   fx.net(full.map(entry => { const { source, head, first_seen, ...kept } = finding(entry); return kept; }));
   const result = fx.run();
-  assert.match(result.output?.systemMessage || '', new RegExp(`the attention cache holds only the oldest ${cache.NET_LIMIT} open findings`), JSON.stringify(result));
+  assert.match(result.output?.systemMessage || '', new RegExp(`the attention cache holds only the ${cache.NET_LIMIT} most actionable open findings \\(work-queue and new ones first, the newest first\\), so the least actionable and oldest may be missing here`), JSON.stringify(result));
   const under = fixture(t).controller().writeTranscript();
   under.net(full.slice(1).map(entry => { const { source, head, first_seen, ...kept } = finding(entry); return kept; }));
-  assert.doesNotMatch(under.run().output?.systemMessage || '', /holds only the oldest/);
+  assert.doesNotMatch(under.run().output?.systemMessage || '', /holds only the \d+ most actionable/);
 });
 
 // Unblocks seen at the next turn (INT-TK421-1529, #1467 S6): a task freed between sweeps (its prerequisite
@@ -2832,4 +2735,205 @@ test('red-first (#1467 R2, row 49): a task freed by its own pull request merging
   assert.match(mixed, /- #12: PR #31 merged, #30 closed\n/);
   assert.match(mixed, /Name each first for the next free lane, ahead of the pick order/);
   assert.doesNotMatch(mixed, /own lane/);
+});
+
+// #1808 row 8: the ready line. A G1 or G0 this chat started whose newest working turn requests its next
+// gate in a toolkit-return block is listed under "Ready for the next gate", saying whether that gate is
+// parked or not started, and never also as a generic session result. On 7-8 Dec 2026 six builders returned
+// READY_FOR_G2 beside six reviews parked with no go-ahead, and each showed only as a generic result.
+const READY_HEAD = 'c'.repeat(40);
+const READY_ENDED = NOW - 2 * HOUR;
+const HOLD = 'FIRST TURN: reply only READY, then stop. The controller sends the go-ahead.';
+const builderCli = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+function returnText({ id = 'g1-r1', verdict = 'READY_FOR_G2', head = READY_HEAD, lines = [] } = {}) {
+  const body = [`return_id: ${id}`, `verdict_requested: ${verdict}`, ...(head === null ? [] : [`at_head: ${head}`]), 'next_action: review it', 'blockers: none', ...lines];
+  return ['Ready for review.', '', '```toolkit-return', ...body, '```'].join('\n');
+}
+// A builder's working turn (a push and a store save) whose last reply is `text`.
+function readyTurn({ n, text, endedAt = READY_ENDED, calls = [PUSH, SAVE] }) {
+  const rows = turnRows({ from: 'message', calls, cli: builderCli(n), endedAt, tag: `b${n}_${endedAt}` });
+  rows.at(-1).message.content[0].text = text;
+  return rows;
+}
+// The builder's desktop file: its own open PR (20 + n unless given), idle since its turn ended.
+const builderDoc = (n, { pr = 20 + n, ...extra } = {}) => ({ sessionId: CHILD(n), isArchived: false, completedTurns: 2, cliSessionId: builderCli(n),
+  prs: pr ? [{ prNumber: pr, state: 'OPEN', repo: 'toolkit-test-fixture/owed', own: true }] : [], lastTurnEdgeAt: READY_ENDED, latestUserFrameAt: READY_ENDED - HOUR, createdAt: NOW - 6 * HOUR, ...extra });
+// The next gate's launch for a task and pull request (the builder for task 10 + n has PR 20 + n): held at
+// its first turn unless told otherwise; `pr: null` names no pull request, `assignment` and `extra` brief
+// lines override.
+const nextGate = (fx, m, issue, { held = true, hoursAgo = 5, gate = 'G2', pr = issue + 10, assignment, extra = '' } = {}) =>
+  fx.launch(m, { gate, hoursAgo, brief: `${held ? `${HOLD}\n` : ''}Assignment: ${assignment ?? `${gate.toLowerCase()}-${issue}-${pr === null ? 'a1' : `pr${pr}`}`}${extra ? `\n${extra}` : ''}` });
+// One controller chat: each builder ({ n, issue, gate, assignment, text, rows, doc }) launched 5 h ago,
+// then `then(fx)`; a builder with `rows: null` has no transcript.
+function readyCase(t, { builders, then = fx => fx }) {
+  const fx = fixture(t).controller();
+  for (const b of builders) fx.launch(b.n, { gate: b.gate || 'G1', hoursAgo: 5, brief: `Assignment: ${b.assignment ?? `${(b.gate || 'G1').toLowerCase()}-${b.issue}-a1`}` });
+  then(fx).writeTranscript().net([]);
+  fx.desktop({}, builders.map(b => builderDoc(b.n, b.doc)));
+  for (const b of builders) {
+    if (b.rows !== null) writeSide(fx, b.rows ?? readyTurn({ n: b.n, text: b.text ?? returnText() }), { cli: builderCli(b.n) });
+  }
+  return fx.run();
+}
+const sectionOf = (result, title) => {
+  const reason = result.output?.reason || '';
+  const start = reason.indexOf(`${title} (`);
+  return start < 0 ? '' : reason.slice(start).split('\n\n')[0];
+};
+const readyOf = result => sectionOf(result, 'Ready for the next gate');
+const resultsOf = result => sectionOf(result, 'Session results not acted on');
+const one = (t, options) => readyCase(t, { builders: [{ n: 1, issue: 11, ...options.builder }], then: options.then });
+const PARKED = `- PR #21 (#11) is ready for review at ccccccc; its review Gate 51 (session_id ${CHILD(51)}) is parked with no go-ahead`;
+const NOT_STARTED = '- PR #21 (#11) is ready for review at ccccccc; its review has not started';
+
+test('red-first R1 (#1808 row 8): six READY_FOR_G2 builders beside six parked reviews give six parked lines and no generic results', t => {
+  const builders = [1, 2, 3, 4, 5, 6].map(n => ({ n, issue: 10 + n }));
+  const result = readyCase(t, { builders, then: fx => { for (const b of builders) nextGate(fx, 50 + b.n, b.issue); return fx; } });
+  assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
+  const ready = readyOf(result);
+  // Red before row 8: no ready section, and the six turns as six generic results.
+  assert.ok(ready.startsWith('Ready for the next gate (6):\n'), `${ready}\n${resultsOf(result)}`);
+  for (const b of builders) {
+    assert.ok(ready.includes(`- PR #${20 + b.n} (#${b.issue}) is ready for review at ccccccc; its review Gate ${50 + b.n} (session_id ${CHILD(50 + b.n)}) is parked with no go-ahead\n`), ready);
+  }
+  assert.ok(ready.endsWith('Send the parked session its go-ahead, or start the next gate, this turn.'), ready);
+  assert.equal(resultsOf(result), '', 'a ready turn is never also a generic result');
+});
+
+test('R2-R4 (#1808 row 8): parked, started after the ready turn, started before it, another task, a message, an archive', t => {
+  const CASES = [
+    // [why, then, ready lines]
+    ['R2 its review is parked with no go-ahead', fx => nextGate(fx, 51, 11), [PARKED]],
+    ['R3 the parked review got its go-ahead after the ready turn', fx => nextGate(fx, 51, 11).send({ to: CHILD(51) }, { hoursAgo: 1 }), []],
+    ['R3 a review started after the ready turn', fx => nextGate(fx, 51, 11, { held: false, hoursAgo: 1 }), []],
+    ['R4 a review started before the ready turn ended covers an older head', fx => nextGate(fx, 51, 11, { held: false, hoursAgo: 3 }), [NOT_STARTED]],
+    ['R4 a go-ahead sent before the ready turn ended covers an older head', fx => nextGate(fx, 51, 11).send({ to: CHILD(51) }, { hoursAgo: 3 }), [NOT_STARTED]],
+    ['R1 no review at all', fx => fx, [NOT_STARTED]],
+    ['a review parked for another task', fx => nextGate(fx, 51, 12), [NOT_STARTED]],
+    ['a build (G1) parked for the task is no review', fx => nextGate(fx, 51, 11, { gate: 'G1' }), [NOT_STARTED]],
+    ['a message to the builder after its ready turn does not clear it', fx => nextGate(fx, 51, 11).send({ to: CHILD(1) }, { hoursAgo: 1 }), [PARKED]],
+    ['the builder archived here', fx => nextGate(fx, 51, 11).archive(1, { hoursAgo: 1 }), []],
+  ];
+  for (const [why, then, lines] of CASES) {
+    const result = one(t, { then });
+    const ready = readyOf(result);
+    assert.equal(ready.split('\n').filter(line => line.startsWith('- ')).join('\n'), lines.join('\n'), `${why}\n${ready}`);
+    assert.equal(resultsOf(result), '', `${why}: never also a generic result`);
+  }
+  // The builder's PR comes from its desktop file: with none, the task alone; with an archived builder file, nothing.
+  assert.ok(readyOf(one(t, { builder: { doc: { pr: null } } })).includes('- #11 is ready for review at ccccccc; its review has not started\n'));
+  assert.equal(readyOf(one(t, { builder: { doc: { isArchived: true } } })), '');
+  // ACCEPT from a G1 reads as ready for review too.
+  assert.ok(readyOf(one(t, { builder: { text: returnText({ verdict: 'ACCEPT' }) } })).includes(`${NOT_STARTED}\n`));
+});
+
+test('R5 (#1808 row 8): a G0 whose plan is ready names its build as not started, parked or nothing', t => {
+  const g0 = (text, then) => readyCase(t, { builders: [{ n: 1, issue: 11, gate: 'G0', text, doc: { pr: null } }], then });
+  const plan = returnText({ id: 'g0-r1', verdict: 'PLAN_READY', head: null });
+  assert.ok(readyOf(g0(plan)).includes('- #11\'s plan is ready (g0-r1); its build has not started\n'));
+  assert.ok(readyOf(g0(plan, fx => nextGate(fx, 51, 11, { gate: 'G1' }))).includes(`- #11's plan is ready (g0-r1); its build Gate 51 (session_id ${CHILD(51)}) is parked with no go-ahead\n`));
+  const started = g0(plan, fx => nextGate(fx, 51, 11, { gate: 'G1', held: false, hoursAgo: 1 }));
+  assert.deepEqual([readyOf(started), resultsOf(started)], ['', '']);
+  assert.ok(readyOf(g0(returnText({ id: 'g0-r1', verdict: 'ACCEPT', head: null }))).includes('- #11\'s plan is ready (g0-r1); its build has not started\n'), 'ACCEPT from a G0');
+  // A G0 asking for a review, and a G2 returning READY_FOR_G2, are no ready turn: the generic result stays.
+  for (const [why, builder] of [['a G0 requesting READY_FOR_G2', { gate: 'G0', text: returnText() }], ['a G2 requesting READY_FOR_G2', { gate: 'G2', text: returnText() }]]) {
+    const result = readyCase(t, { builders: [{ n: 1, issue: 11, ...builder }] });
+    assert.equal(readyOf(result), '', why);
+    assert.ok(resultsOf(result).includes(`- Side 100: session_id ${CHILD(1)}, its turn ended at`), `${why}: ${resultsOf(result)}`);
+  }
+});
+
+test('R6, R7, R10, R11 (#1808 row 8): no block, a block read default-deny as not ready, an unreadable transcript or no task keep the generic result', t => {
+  const GENERIC = `- Side 100: session_id ${CHILD(1)}, its turn ended at`;
+  const CASES = [
+    ['R6 a working turn with no block', { text: 'Pushed the fix.' }],
+    ['R7 an unknown key in the block', { text: returnText({ lines: ['owner: me'] }) }],
+    ['R7 an unknown verdict', { text: returnText({ verdict: 'READY' }) }],
+    ['R7 WAITING_OWNER is no ready turn', { text: returnText({ verdict: 'WAITING_OWNER' }) }],
+    ['R7 a short SHA', { text: returnText({ head: 'ccccccc' }) }],
+    ['R7 no head from a G1', { text: returnText({ head: null }) }],
+    ['R7 an unclosed block', { text: returnText().replace(/```$/, '') }],
+    ['R10 no transcript', { rows: null }],
+    ['R10 a transcript that is not JSON lines', { rows: 'not json\n{\n' }],
+    ['R11 an Assignment line naming no task', { assignment: 'the review board' }],
+  ];
+  for (const [why, builder] of CASES) {
+    const result = readyCase(t, { builders: [{ n: 1, issue: 11, ...builder }], then: fx => nextGate(fx, 51, 11) });
+    assert.equal(readyOf(result), '', why);
+    assert.ok(resultsOf(result).includes(GENERIC), `${why}: ${resultsOf(result)}`);
+    // An unreadable transcript also says so (never silently dropped).
+    assert.equal(/could not be read from its own transcript/.test(result.output.reason), why.startsWith('R10'), why);
+  }
+});
+
+test('R8, R9 (#1808 row 8): a consumed return clears the line; a later working turn with no block is a generic result; a later quiet turn keeps it', t => {
+  const consume = (id, hoursAgo) => fx => nextGate(fx, 51, 11).shell(`node programme.cjs return --issue 11 --consume ${id} --session ctl --controller`, { hoursAgo });
+  const consumed = one(t, { then: consume('g1-r1', 1) });
+  assert.deepEqual([readyOf(consumed), resultsOf(consumed)], ['', ''], 'R8 consumed here after the ready turn');
+  assert.ok(readyOf(one(t, { then: consume('g1-r9', 1) })).includes(`${PARKED}\n`), 'another return consumed');
+  assert.ok(readyOf(one(t, { then: consume('g1-r10', 1) })).includes(`${PARKED}\n`), 'a longer id that starts with this one');
+  const joined = one(t, { then: fx => nextGate(fx, 51, 11).shell('node programme.cjs return --issue 11 --consume=g1-r1 --session ctl --controller', { hoursAgo: 1 }) });
+  assert.equal(readyOf(joined), '', 'the --consume=<id> form');
+  assert.ok(readyOf(one(t, { then: consume('g1-r1', 3) })).includes(`${PARKED}\n`), 'consumed before this ready turn ended');
+  // R9: a later working turn (a background wake that pushed) with no block.
+  const cli = builderCli(1);
+  const later = [...readyTurn({ n: 1, text: returnText(), endedAt: NOW - 4 * HOUR }), ...turnRows({ from: 'task', calls: [PUSH], cli, endedAt: READY_ENDED, tag: 'later' })];
+  const worked = one(t, { builder: { rows: later }, then: fx => nextGate(fx, 51, 11) });
+  assert.equal(readyOf(worked), '', 'R9');
+  assert.ok(resultsOf(worked).includes(`- Side 100: session_id ${CHILD(1)}, its turn ended at`), resultsOf(worked));
+  // M1 (PR 1974 G2): the same block repeated in a quiet reply after the review got its go-ahead is not
+  // ready again; the return counts from the first turn that carried it. Red before: "has not started".
+  const repeat = [...readyTurn({ n: 1, text: returnText(), endedAt: NOW - 4 * HOUR }), ...turnRows({ from: 'message', cli, endedAt: READY_ENDED, tag: 'again' })];
+  repeat.at(-1).message.content[0].text = returnText();
+  const goAhead = fx => nextGate(fx, 51, 11).send({ to: CHILD(51) }, { hoursAgo: 3 });
+  const repeated = one(t, { builder: { rows: repeat }, then: goAhead });
+  assert.deepEqual([readyOf(repeated), resultsOf(repeated)], ['', ''], `M1 a repeated block after the go-ahead\n${readyOf(repeated)}`);
+  // Controls: the repeat with the review still parked stays parked; a repeat that names a new head is a new return.
+  assert.ok(readyOf(one(t, { builder: { rows: repeat }, then: fx => nextGate(fx, 51, 11) })).includes(`${PARKED}\n`), 'M1 control: still parked');
+  const newHead = [...readyTurn({ n: 1, text: returnText(), endedAt: NOW - 4 * HOUR }), ...turnRows({ from: 'message', cli, endedAt: READY_ENDED, tag: 'new' })];
+  newHead.at(-1).message.content[0].text = returnText({ head: 'd'.repeat(40) });
+  assert.ok(readyOf(one(t, { builder: { rows: newHead }, then: goAhead })).includes('- PR #21 (#11) is ready for review at ddddddd; its review has not started\n'), 'M1 control: a new head');
+  // A later quiet turn (an acknowledgement with no tool call) leaves the ready turn the newest that worked.
+  const quiet = [...readyTurn({ n: 1, text: returnText(), endedAt: NOW - 4 * HOUR }), ...turnRows({ from: 'message', cli, endedAt: READY_ENDED, tag: 'ack' })];
+  assert.ok(readyOf(one(t, { builder: { rows: quiet }, then: fx => nextGate(fx, 51, 11) })).includes(`${PARKED}\n`));
+  // The same ready line does not stop the next turn end again; a new head does.
+  const fx = fixture(t).controller();
+  fx.launch(1, { hoursAgo: 5, brief: 'Assignment: g1-11-a1' });
+  nextGate(fx, 51, 11).writeTranscript().net([]);
+  fx.desktop({}, [builderDoc(1)]);
+  writeSide(fx, readyTurn({ n: 1, text: returnText() }), { cli });
+  assert.equal(fx.run().outcome, 'BLOCK');
+  assert.equal(fx.run().outcome, 'SHOWN');
+  writeSide(fx, readyTurn({ n: 1, text: returnText({ head: 'd'.repeat(40) }) }), { cli });
+  assert.equal(fx.run().outcome, 'BLOCK');
+});
+
+test('M2 (PR 1974 G2): parallel builders on one task are matched to their own pull request\'s review', t => {
+  const builders = [{ n: 1, issue: 11 }, { n: 2, issue: 11 }];
+  const lines = then => readyOf(readyCase(t, { builders, then })).split('\n').filter(line => line.startsWith('- ')).join('\n');
+  const PARKED_22 = `- PR #22 (#11) is ready for review at ccccccc; its review Gate 52 (session_id ${CHILD(52)}) is parked with no go-ahead`;
+  const STARTED_22 = '- PR #22 (#11) is ready for review at ccccccc; its review has not started';
+  // Red before: PR #21's review start cleared PR #22's line too, and PR #22's turn was listed nowhere.
+  assert.equal(lines(fx => nextGate(fx, 51, 11, { held: false, hoursAgo: 1, pr: 21 })), STARTED_22, 'PR #21\'s review started');
+  assert.equal(lines(fx => nextGate(nextGate(fx, 51, 11, { pr: 21 }), 52, 11, { pr: 22 })), [PARKED, PARKED_22].join('\n'), 'both parked, each its own');
+  assert.equal(lines(fx => nextGate(nextGate(fx, 51, 11, { pr: 21 }), 52, 11, { pr: 22 }).send({ to: CHILD(51) }, { hoursAgo: 1 })), PARKED_22, 'PR #21\'s review got its go-ahead');
+  // The pull request from a link in the brief when the Assignment id names none.
+  const linked = { pr: null, extra: 'PR: https://github.com/toolkit-test-fixture/owed/pull/22' };
+  assert.equal(lines(fx => nextGate(fx, 52, 11, { ...linked, held: false, hoursAgo: 1 })), NOT_STARTED, 'PR #22\'s review by its link');
+  // A review naming no pull request is matched to neither builder that has one: both stay listed.
+  assert.equal(lines(fx => nextGate(fx, 51, 11, { pr: null, held: false, hoursAgo: 1 })), [NOT_STARTED, STARTED_22].join('\n'), 'a review naming no pull request');
+});
+
+test('R7 (#1808 row 8): hidden and look-alike characters in the block never read as ready', t => {
+  const zw = String.fromCodePoint(0x200b);
+  const look = [
+    { id: 'zero-width-verdict', family: 'invisible', text: returnText({ verdict: `READY_FOR_G2${zw}` }) },
+    { id: 'cyrillic-verdict', family: 'invisible', text: returnText({ verdict: `R${String.fromCodePoint(0x0415)}ADY_FOR_G2` }) },
+    { id: 'zero-width-head', family: 'invisible', text: returnText({ head: `${READY_HEAD.slice(0, 20)}${zw}${READY_HEAD.slice(20)}` }) },
+    { id: 'fullwidth-head', family: 'invisible', text: returnText({ head: `${READY_HEAD.slice(0, 39)}${String.fromCodePoint(0xff43)}` }) },
+    { id: 'nbsp-verdict', family: 'invisible', text: returnText({ verdict: `READY_FOR_G2${String.fromCodePoint(0xa0)}` }) },
+  ];
+  // Allowed: a trailing no-break space is white space the block reader trims from every value (as the
+  // checkpoint hook reads it), so the value read is exactly READY_FOR_G2.
+  hostile.expectDefaultDeny(assert, text => readyOf(one(t, { builder: { text } })) !== '', look, { allow: ['nbsp-verdict'] });
 });

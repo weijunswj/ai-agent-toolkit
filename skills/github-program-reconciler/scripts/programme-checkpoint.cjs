@@ -105,9 +105,13 @@ function collectFacts(repoRoot, deps = {}) {
   };
 }
 
+// The requests older Toolkit copies refuse in a journal: recorded only once the binding's min_toolkit
+// reads them (programme-readers.cjs RETURN_VERDICTS_READERS_SINCE, INT-TK421-1638).
+const GATED_VERDICTS = ['READY_FOR_G2', 'PLAN_READY'];
+
 // The executor's typed return, from the last ```toolkit-return block in its final message:
 //   return_id: g1-r2
-//   verdict_requested: ACCEPT        (or WAITING_OWNER, or none)
+//   verdict_requested: ACCEPT        (or WAITING_OWNER, READY_FOR_G2, PLAN_READY, or none)
 //   at_head: <full 40-character SHA>
 //   next_action: one line
 //   blockers: first; second
@@ -348,6 +352,12 @@ function runCheckpoint({ sessionId, message = null }, deps = {}) {
   const { doc: previous, sha } = read;
   if (!previous) throw new ProgrammeError('JOURNAL_MISSING', `The journal for assignment ${local.assignment} is missing from the store; bind again.`);
   if (parsed.error) recordError(hash, parsed.error, 'The toolkit-return block could not be read; it was not recorded.', deps);
+  // A request older copies refuse waits for the binding's min_toolkit (readers first): until then the
+  // return is not recorded, this turn's or a queued one's, and the error says why.
+  const readers = require('./programme-readers.cjs');
+  const returnsRead = readers.readersReady(binding, readers.RETURN_VERDICTS_READERS_SINCE);
+  const waits = entry => Boolean(entry) && !returnsRead && GATED_VERDICTS.includes(entry.verdict_requested);
+  const allowed = entry => (waits(entry) ? null : entry || null);
   const facts = collectFacts(local.repo_root, deps);
   // Queued turns first, in order, then this one, folded into one journal write.
   const loaded = loadQueue(hash, deps);
@@ -357,12 +367,16 @@ function runCheckpoint({ sessionId, message = null }, deps = {}) {
   const queued = loaded.entries.filter(belongs);
   noteOnce(hash, loaded, loaded.entries.filter(item => !belongs(item)), 'QUEUE_SKIPPED', fresh => `${plural(fresh.length, 'belonged', 'belonged')} to another repository, issue or assignment and ${fresh.length === 1 ? 'was' : 'were'} not written.`, deps);
   const hadQueue = loaded.entries.length || loaded.expired.length || loaded.invalid.length;
+  const held = [...queued.map(item => item.entry), parsed.entry].filter(waits);
+  if (held.length) {
+    recordError(hash, 'RETURN_BLOCK_INVALID', `The toolkit-return block requests ${[...new Set(held.map(entry => entry.verdict_requested))].join(' and ')}, which Toolkit copies before ${readers.RETURN_VERDICTS_READERS_SINCE} cannot read, and the repository's min_toolkit is below it, so the return was not recorded; report it in the thread for the controller's return --record.`, deps);
+  }
   const pending = readErrors(hash, deps).pending;
   let next = previous;
   let changed = false;
   let lastIdError = null;
   for (const item of [...queued, { facts, entry: parsed.entry, lastError: pending }]) {
-    const step = nextJournal(next, { facts: item.facts, entry: item.entry || null, lastError: item.lastError || null });
+    const step = nextJournal(next, { facts: item.facts, entry: allowed(item.entry), lastError: item.lastError || null });
     if (step.error) lastIdError = step.error;
     if (step.doc) { next = step.doc; changed = true; }
   }
@@ -373,7 +387,7 @@ function runCheckpoint({ sessionId, message = null }, deps = {}) {
   if (lastIdError) recordError(hash, lastIdError, 'A return ID was reused with different content; the first one stays.', deps);
   if (!changed) {
     if (hadQueue) discardQueue(hash, deps);
-    return { outcome: 'NOOP', journal: name, error: parsed.error || lastIdError };
+    return { outcome: 'NOOP', journal: name, error: parsed.error || (held.length ? 'RETURN_BLOCK_INVALID' : null) || lastIdError };
   }
   let result;
   try { result = store.writeJournal(local.issue, name, next, { sha, previous }); } catch (error) {
@@ -383,7 +397,7 @@ function runCheckpoint({ sessionId, message = null }, deps = {}) {
   if (pending) clearPending(hash, deps);
   // Deleted only now, after the write was confirmed; a failed write above keeps the queue.
   if (hadQueue) discardQueue(hash, deps);
-  return { outcome: result.outcome, journal: name, seq: result.doc.seq, replayed: queued.length, error: parsed.error || lastIdError };
+  return { outcome: result.outcome, journal: name, seq: result.doc.seq, replayed: queued.length, error: parsed.error || (held.length ? 'RETURN_BLOCK_INVALID' : null) || lastIdError };
 }
 
 // The sessions bound on this computer in the checkout at `root`: [{ hash, binding, errors, queue }].

@@ -285,11 +285,12 @@ test('validate fails a pull request that adds what older copies cannot read with
         edit(STATE, "'reparent', 'detach', ", "'reparent', ");
       } },
     // A gate this branch raises to a release that already shipped: copies at that release lack the
-    // readers it waits for, so it fails even at or below the newest flagged release.
-    { id: 'C7 gate raised to a release that already shipped', name: 'NEW_READERS_SINCE', why: /NEW_READERS_SINCE to [\d.]+, which this branch sets/, change: gate(baseVersion) },
+    // readers it waits for, so once bumped it fails even at or below the newest flagged release. Before
+    // the bump it needs only the section: the merge bump sets it (#1808, PR 1891 G2 L5).
+    { id: 'C7 gate raised to a release that already shipped', name: 'NEW_READERS_SINCE', why: /NEW_READERS_SINCE(?: to [\d.]+, which this branch sets|, which waits for readers)/, change: gate(baseVersion) },
     { id: 'C8 gate at the base\'s next version', name: 'NEW_READERS_SINCE', why: /NEW_READERS_SINCE/, change: gate(nextMinor) },
     // Once bumped, a gate this branch sets must be the release it became, not another next version.
-    { id: 'C8 gate at a next version the bump did not pick', name: 'NEW_READERS_SINCE', why: /NEW_READERS_SINCE to [\d.]+, (?:which this branch sets|above)/, change: gate(nextPatch) },
+    { id: 'C8 gate at a next version the bump did not pick', name: 'NEW_READERS_SINCE', why: /NEW_READERS_SINCE(?: to [\d.]+, (?:which this branch sets|above)|, which waits for readers)/, change: gate(nextPatch) },
     { id: 'C9 gate above both', name: 'NEW_READERS_SINCE', why: /NEW_READERS_SINCE/, change: gate('99.0.0') },
   ];
   const FRAGMENT = 'repo/docs/changelog.d/feature.md';
@@ -330,10 +331,10 @@ test('validate fails a pull request that adds what older copies cannot read with
     'C5 key another check holds, in a check moved to a new helper': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
     'C5 value removed from a list that requires more': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
     'C6 removed code and value': { none: P, fragment: P, bumped: P, unnamed: P, empty: F },
-    'C7 gate raised to a release that already shipped': { none: F, fragment: F, bumped: F, unnamed: F, empty: F },
+    'C7 gate raised to a release that already shipped': { none: F, fragment: P, bumped: F, unnamed: P, empty: F },
     'C8 gate at the base\'s next version': { none: F, fragment: P, bumped: P, unnamed: P, empty: F },
     'C8 gate at a next version the bump did not pick': { none: F, fragment: P, bumped: F, unnamed: P, empty: F },
-    'C9 gate above both': { none: F, fragment: F, bumped: F, unnamed: F, empty: F },
+    'C9 gate above both': { none: F, fragment: P, bumped: F, unnamed: P, empty: F },
   };
 
   const savedRoot = process.env.TOOLKIT_WORKSPACE_ROOT;
@@ -380,16 +381,22 @@ test('validate fails a pull request that adds what older copies cannot read with
   assert.match(validate(missing).join('\n'), /fetch full history/);
   assert.match(readers.readersFirstProblems({ workspace: root, base: missing }).join('\n'), /cannot read the base [0-9a-f]{40}.*fetch full history/);
 
-  // C11: a tree behind the base (a local run against a newer main) is not bumped, so the gate advice
-  // names the base's next versions, never the older release it holds, which already shipped.
+  // C11: before the bump a gate this branch sets needs only the section, whatever it names (the merge
+  // bump sets it), so a tree behind the base (a local run against a newer main) gets no gate advice;
+  // once bumped the advice names exactly the release the branch became, never an older one that shipped.
   const shipped = realEntries(2).versions[1];
   write(VERSION_REL_PATH, `${JSON.stringify({ ...JSON.parse(read(VERSION_REL_PATH)), version: shipped }, null, 2)}\n`);
   write(FRAGMENT, naming('NEW_READERS_SINCE'));
   gate(baseVersion)();
-  const behind = readers.readersFirstProblems({ workspace: root, base }).filter(problem => problem.includes('NEW_READERS_SINCE to'));
-  assert.equal(behind.length, 1, behind.join(' | '));
-  assert.ok(behind[0].includes(`set it to the base ${baseVersion}'s next version (${nextPatch}, `), behind[0]);
-  assert.ok(!behind[0].includes(`set it to ${shipped}`), behind[0]);
+  const gateProblems = () => readers.readersFirstProblems({ workspace: root, base }).filter(problem => problem.includes('NEW_READERS_SINCE'));
+  assert.deepEqual(gateProblems(), [], 'before the bump the gate waits for the bump');
+  write(VERSION_REL_PATH, `${JSON.stringify({ ...JSON.parse(read(VERSION_REL_PATH)), version: nextPatch }, null, 2)}\n`);
+  write(CHANGELOG, versionAtMerge.foldFragments(baseChangelog, nextPatch, [versionAtMerge.parseFragment(naming('NEW_READERS_SINCE'))]));
+  write(FRAGMENT, null);
+  const bumpedAdvice = gateProblems();
+  assert.equal(bumpedAdvice.length, 1, bumpedAdvice.join(' | '));
+  assert.ok(bumpedAdvice[0].includes(`set it to ${nextPatch} (bump-version.cjs --next sets it)`), bumpedAdvice[0]);
+  assert.ok(!bumpedAdvice[0].includes(`set it to ${shipped}`), bumpedAdvice[0]);
   restore();
 
   // What the check cannot read on this branch is a problem, never a skip.
@@ -579,7 +586,8 @@ test('validate fails a pull request that adds what older copies cannot read with
       () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], 'const NEW_READERS_SINCE = "3.1.0";')],
     ['a readers gate inside a function, in a nested folder', /scripts\/nested\/deep\.cjs line 2 declares or sets a readers gate the readers-first check cannot read/,
       () => write('skills/github-program-reconciler/scripts/nested/deep.cjs', "function since() {\n  const DEEP_READERS_SINCE = '3.1.0';\n}\n")],
-    ['a readers gate above both, in a nested folder', /scripts\/nested\/deep\.cjs sets DEEP_READERS_SINCE to 99\.0\.0/,
+    // Before the bump a gate this branch adds needs the section, whatever release it names.
+    ['a readers gate above both, in a nested folder, with no section', /scripts\/nested\/deep\.cjs sets DEEP_READERS_SINCE, which waits for readers this branch brings/,
       () => write('skills/github-program-reconciler/scripts/nested/deep.cjs', "const DEEP_READERS_SINCE = '99.0.0';\n")],
     ['the state module gone', /programme-state\.cjs cannot be read/, () => write(STATE, null)],
     ['a schema that is not JSON', /child-state-v2\.schema\.json is not readable JSON/, () => write(`${SCHEMAS}/child-state-v2.schema.json`, '{ not json')],

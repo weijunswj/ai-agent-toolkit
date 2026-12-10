@@ -17,6 +17,7 @@ const cli = require('../../skills/github-program-reconciler/scripts/programme.cj
 const checkpoint = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
 const hook = require('../scripts/toolkit-programme-checkpoint-hook.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+const hostile = require('./support/hostile-inputs.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const SHA_A = 'a'.repeat(40);
@@ -710,6 +711,62 @@ test('journals match their schema at runtime and in the JSON schema', () => {
     assert.equal(validate(bad), false);
     assert.notDeepEqual(state.validateJournal(bad), []);
   }
+});
+
+// #1808 row 8 (INT-TK421-1638): gate briefs ask for READY_FOR_G2 or PLAN_READY. Readers first: this
+// release's journal readers accept both, and the turn-end hook records such a return only once the
+// binding's min_toolkit is at or above RETURN_VERDICTS_READERS_SINCE, so no older copy that may still
+// run in the repository meets a journal it refuses. Red-first: V1, V2 and V8 were refused values.
+test('V1-V8 READY_FOR_G2 and PLAN_READY returns are read, and recorded only once min_toolkit reads them', () => {
+  const readers = require('../../skills/github-program-reconciler/scripts/programme-readers.cjs');
+  const gate = readers.RETURN_VERDICTS_READERS_SINCE;
+  const [major, minor] = gate.split('.').map(Number);
+  const below = minor > 0 ? `${major}.${minor - 1}.0` : `${major - 1}.0.0`;
+  const parsed = (verdict, extra = '') => checkpoint.parseReturnBlock(returnBlock('v-parse', { verdict: `${verdict}${extra}` }));
+  // V1, V2, V5, V6: the values read, upper-cased as before.
+  for (const [written, read] of [['READY_FOR_G2', 'READY_FOR_G2'], ['PLAN_READY', 'PLAN_READY'], ['ready_for_g2', 'READY_FOR_G2'], ['ACCEPT', 'ACCEPT'], ['WAITING_OWNER', 'WAITING_OWNER'], ['none', null]]) {
+    assert.deepEqual([parsed(written).error, parsed(written).entry?.verdict_requested], [null, read], written);
+  }
+  // V7: anything else is refused, as before.
+  for (const bad of ['READY', 'READY_FOR_G3', 'READY_FOR_G2 now', 'PLAN_READY;', 'READY-FOR-G2', 'G2_READY']) {
+    assert.deepEqual(parsed(bad), { entry: null, error: 'RETURN_BLOCK_INVALID' }, bad);
+  }
+  // The value is read default-deny: hidden or look-alike characters never read as a request.
+  const look = [['zero-width', String.fromCodePoint(0x200b)], ['nbsp', String.fromCodePoint(0xa0)], ['bom', String.fromCodePoint(0xfeff)]]
+    .map(([id, char]) => ({ id, family: 'invisible', text: `READY_FOR_G2${char}` }));
+  look.push({ id: 'cyrillic-e', family: 'invisible', text: `R${String.fromCodePoint(0x0415)}ADY_FOR_G2` });
+  // Allowed: a trailing no-break space or byte order mark is white space the block reader trims from
+  // every value, as it always has, so the value read is exactly READY_FOR_G2, as a person reads it.
+  hostile.expectDefaultDeny(assert, text => parsed(text).entry !== null, look, { allow: ['nbsp', 'bom'] });
+  // V8: a journal holding each new value is valid to this release's reader and schema.
+  const ajv = new Ajv2020({ allErrors: true, strict: false });
+  const validate = ajv.compile(JSON.parse(fs.readFileSync(path.join(ROOT, 'repo/contracts/programme-state/journal-v1.schema.json'), 'utf8')));
+  const facts = { branch: 'feature', head: SHA_A, tree: TREE, dirty: false, ahead: 1, behind: 0 };
+  const first = checkpoint.newJournal({ repository: 'acme/app', issue: 423, assignment: 'g1-a1', hash: checkpoint.sessionHash('exec-a'), route: null, facts });
+  for (const verdict of ['READY_FOR_G2', 'PLAN_READY']) {
+    const doc = checkpoint.nextJournal(first, { facts, entry: parsed(verdict).entry }).doc;
+    assert.equal(validate(doc), true, JSON.stringify(validate.errors));
+    assert.deepEqual(state.validateJournal(doc), []);
+  }
+  // The hook: V3 below the gate, V4 an unreadable min_toolkit, then V1 and V2 at the gate.
+  const fx = fixture();
+  fx.ctrl(['assign', '--issue', '423', '--role', 'G1', '--assignment', 'g1-a1']);
+  fx.run(['bind', '--issue', '423', '--assignment', 'g1-a1', '--session', 'exec-a']);
+  const hash = checkpoint.sessionHash('exec-a');
+  const withMin = min => ({ mergedBinding: root => ({ ...state.loadBinding(root), ...(min === undefined ? {} : { min_toolkit: min }) }) });
+  const recorded = () => fx.store.readJournal(423, `g1-a1--${hash}.json`).doc.returns.map(entry => `${entry.return_id}:${entry.verdict_requested}`);
+  for (const [id, min] of [['v3', below], ['v4-none', undefined], ['v4-bad', 'not-a-version']]) {
+    const result = fx.turnEnd('exec-a', returnBlock(id, { verdict: 'READY_FOR_G2' }), withMin(min));
+    assert.equal(result.error, 'RETURN_BLOCK_INVALID', id);
+    assert.ok(!recorded().some(entry => entry.startsWith(`${id}:`)), `${id} is not recorded`);
+    const message = checkpoint.readErrors(hash, { sessionsDir: fx.sessionsDir, now: fx.now }).recent.at(-1).message;
+    assert.ok(message.includes(`requests READY_FOR_G2, which Toolkit copies before ${gate} cannot read`), `${id}: ${message}`);
+  }
+  // V5: a request older copies read is recorded below the gate, as before.
+  fx.turnEnd('exec-a', returnBlock('v5', { verdict: 'ACCEPT' }), withMin(below));
+  fx.turnEnd('exec-a', returnBlock('v1', { verdict: 'READY_FOR_G2' }), withMin(gate));
+  fx.turnEnd('exec-a', returnBlock('v2', { verdict: 'PLAN_READY' }), withMin(gate));
+  assert.deepEqual(recorded().filter(entry => /^v\d:/.test(entry)), ['v5:ACCEPT', 'v1:READY_FOR_G2', 'v2:PLAN_READY']);
 });
 
 test('Q1-Q4 the offline queue is bounded, kept in user-state, and replays a return only once', () => {
