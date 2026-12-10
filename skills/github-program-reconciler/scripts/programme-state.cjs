@@ -2890,12 +2890,18 @@ function requiredChecks() {
 
 // A read GitHub refused for the workflow runs at a head: it stops, naming the permission it needs, and
 // never reads as passed or done (required-checks.cjs). stopIfRunsRefused checks a GraphQL answer; every
-// GraphQL transport and batched read calls it before its own error handling.
+// GraphQL transport and batched read calls it before its own error handling. checkContexts stops the same
+// way on an answer that hid the runs without refusing them (runsHidden); every check read passes its
+// contexts through it.
 function runsRefusedError() {
   return new ProgrammeError(requiredChecks().RUNS_REFUSED_CODE, requiredChecks().RUNS_REFUSED);
 }
 function stopIfRunsRefused(response) {
   if (response?.json?.errors?.length && requiredChecks().runsRefused(response.json.errors)) throw runsRefusedError();
+}
+function checkContexts(contexts, workflowRuns = null) {
+  if (requiredChecks().runsHidden(contexts, workflowRuns)) throw runsRefusedError();
+  return contexts;
 }
 
 // Required checks at the exact head. Required = GitHub's isRequired flags plus the binding's list
@@ -6446,7 +6452,7 @@ class ProgrammeGraphReader {
           train: trainRows(pr.body), merged_at: pr.mergedAt || null, merge_sha: pr.mergeCommit?.oid || null, head: pr.headRefOid, base: pr.baseRefName,
           default_branch: repo.defaultBranchRef?.name || null, mergeable: pr.mergeable, rollupOid: commit?.oid || null,
           complete: !rollup?.contexts?.pageInfo?.hasNextPage,
-          contexts: (rollup?.contexts?.nodes || []).map(rollupContext), workflows });
+          contexts: checkContexts((rollup?.contexts?.nodes || []).map(rollupContext)), workflows });
       }
     }
     return result;
@@ -6485,14 +6491,14 @@ class ProgrammeGraphReader {
       // The default branch's workflows (evaluateChecks): main's and each pull request's checks pass only
       // from the workflow file the default branch places for them.
       const workflows = this.#keepWorkflows(repo);
-      out.main = { branch: repo.defaultBranchRef.name, head: target.oid, committed_at: target.committedDate, complete: !target.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: (target.statusCheckRollup?.contexts?.nodes || []).map(rollupContext), workflows };
+      out.main = { branch: repo.defaultBranchRef.name, head: target.oid, committed_at: target.committedDate, complete: !target.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: checkContexts((target.statusCheckRollup?.contexts?.nodes || []).map(rollupContext)), workflows };
       for (const number of batch) {
         const pr = repo[`p${number}`];
         if (!pr || pr.number !== number || !isSha(pr.headRefOid)) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'A batched pull request was not returned.');
         const commit = pr.commits?.nodes?.[0]?.commit;
         out.pulls.set(number, { head: pr.headRefOid, branch: typeof pr.headRefName === 'string' ? pr.headRefName : null, base: pr.baseRefName, draft: pr.isDraft === true, rollupOid: commit?.oid || null,
           body: typeof pr.body === 'string' ? pr.body : '', files: (pr.files?.nodes || []).map(node => node?.path).filter(isText),
-          complete: !commit?.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: (commit?.statusCheckRollup?.contexts?.nodes || []).map(rollupContext), workflows,
+          complete: !commit?.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: checkContexts((commit?.statusCheckRollup?.contexts?.nodes || []).map(rollupContext)), workflows,
           comments: (pr.comments?.nodes || []).map(node => ({ body: node.body, author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })) });
       }
     }
@@ -6564,7 +6570,7 @@ class ProgrammeGraphReader {
       head: pr.head.sha, base: pr.base?.ref, default_branch: pr.base?.repo?.default_branch || null, mergeable: pr.mergeable,
       train: trainRows(pr.body), merged_at: pr.merged_at || null, merge_sha: pr.merge_commit_sha || null, rollupOid: pr.head.sha,
       complete: all(checks, 'check_runs') && all(runs, 'workflow_runs') && all(status, 'statuses'),
-      contexts: requiredChecks().fromRest({ checkRuns: checks.check_runs || [], workflowRuns: runs.workflow_runs || [], statuses: status.statuses || [] }),
+      contexts: checkContexts(requiredChecks().fromRest({ checkRuns: checks.check_runs || [], workflowRuns: runs.workflow_runs || [], statuses: status.statuses || [] }), runs.workflow_runs || []),
       workflows: this.defaultWorkflows() };
   }
 
@@ -6773,7 +6779,7 @@ class ProgrammeGraphReader {
       head: pr.headRefOid, base: pr.baseRefName, default_branch: repo.defaultBranchRef?.name || null, mergeable: pr.mergeable,
       rollupOid: commit?.oid || null,
       complete: !rollup?.contexts?.pageInfo?.hasNextPage,
-      contexts: (rollup?.contexts?.nodes || []).map(rollupContext),
+      contexts: checkContexts((rollup?.contexts?.nodes || []).map(rollupContext)),
       workflows: this.#keepWorkflows(repo),
     };
   }

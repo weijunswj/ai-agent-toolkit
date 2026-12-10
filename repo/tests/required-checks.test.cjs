@@ -65,8 +65,10 @@ const CASES = [
   ['C13', 'the deciding run was cancelled, nothing newer', [{ id: 1, conclusion: 'cancelled' }], [], 'RED', 'failed', false],
   ['C13b', 'an older cancelled run beside a newer pass is set aside', [{ id: 1, conclusion: 'cancelled', minute: 2 }, { id: 2, minute: 5 }], [], 'GREEN', 'passed', false],
   ['C14', 'only a matrix leg runs, under another name', [{ id: 1, name: 'validate (x)' }], [], 'PENDING', 'missing', false],
-  ['C15', 'an Actions run whose workflow run cannot be read', [{ id: 1, joined: false }], [], 'UNKNOWN', 'unknown', false],
-  ['C15b', 'a running Actions run whose workflow run cannot be read', [{ id: 1, status: 'in_progress', conclusion: null, joined: false }], [], 'UNKNOWN', 'unknown', true],
+  // C15 and C15b keep a placed run beside the unplaced one: with none placed, every reader stops instead
+  // (the hidden workflow runs, its own test).
+  ['C15', 'an Actions run whose workflow run cannot be read', [{ id: 1, joined: false }, { id: 2, workflow: OTHER_WORKFLOW }], [], 'UNKNOWN', 'unknown', false],
+  ['C15b', 'a running Actions run whose workflow run cannot be read', [{ id: 1, status: 'in_progress', conclusion: null, joined: false }, { id: 2, workflow: OTHER_WORKFLOW }], [], 'UNKNOWN', 'unknown', true],
   ['C17', 'only another Actions workflow file passes; its own file has no run', [{ id: 1, workflow: OTHER_WORKFLOW }], [], 'PENDING', 'missing', false],
   ['C18', 'its own file passes; another workflow file\'s same-named run fails', [{ id: 1 }, { id: 2, workflow: OTHER_WORKFLOW, conclusion: 'failure' }], [], 'RED', 'failed', false],
   ['C19', 'its own file passes; another workflow file\'s same-named run passes', [{ id: 1 }, { id: 2, workflow: OTHER_WORKFLOW }], [], 'GREEN', 'passed', false],
@@ -316,6 +318,81 @@ test('a refused workflow-runs read stops every programme check read, naming the 
   assert.equal(checks.runsRefused([{ type: 'FORBIDDEN', path: ['repository', 'p7', 'files'] }]), false, 'a refusal elsewhere is not the runs read');
 });
 
+// A token GitHub hides the workflow runs from without refusing them: REST answers the runs list with
+// none (the endpoint documents only 200 and 304), or GraphQL leaves `checkSuite.workflowRun` null with no
+// error (the schema lets it be null, and GitHub's documentation does not say how GraphQL answers a field
+// an App may not read). GitHub Actions check runs with not one workflow run beside them read as that
+// refusal, never as "no runs". No Actions check run at all, or one unplaced run beside a placed one
+// (C15), reads as before. Red on the parent: every read returned the checks, and the required check read
+// unknown without naming the permission.
+test('an empty workflow-runs answer beside GitHub Actions check runs stops every read, naming the Actions (read) permission', () => {
+  const checks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
+  const { GitHubTransport } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+  const refusal = { code: 'CHECKS_NEED_ACTIONS_READ', message: /needs the Actions \(read\) permission/ };
+  const hidden = [{ id: 1, joined: false }, { id: 2, name: 'lint', status: 'in_progress', conclusion: null, joined: false }, { id: 3, app: 99 }];
+  const placed = [{ id: 1, joined: false }, { id: 2, workflow: OTHER_WORKFLOW }];
+  const kept = [['no check run at all', []], ['only another app\'s run', [{ id: 1, app: 99 }]], ['C15: one unplaced run beside a placed one', placed], ['C1', [{ id: 1 }]]];
+  // The shared REST read (the merge card check and the refresh landing).
+  // `stray`: one more workflow run, from a check suite no check run is in.
+  const restGet = (runs, stray = false) => endpoint => {
+    const { check_runs: checkRuns, workflow_runs: listed } = facts.rest(runs);
+    const workflowRuns = stray ? [...listed, { id: 47559999999, check_suite_id: 1, event: 'push', path: OTHER_WORKFLOW, status: 'completed', conclusion: 'success' }] : listed;
+    if (endpoint.includes('/check-runs')) return { total_count: checkRuns.length, check_runs: checkRuns };
+    if (endpoint.includes('/actions/runs')) return { total_count: workflowRuns.length, workflow_runs: workflowRuns };
+    return { total_count: 0, statuses: [] };
+  };
+  assert.throws(() => checks.readRest(restGet(hidden), 'owner/a', HEAD), refusal, 'shared REST read');
+  for (const [what, runs] of kept) assert.equal(checks.readRest(restGet(runs), 'owner/a', HEAD).contexts.length, runs.length, `shared REST read: ${what}`);
+  // A runs list that places none of the check runs is not a hidden one: the checks read unknown, as before.
+  const stray = checks.readRest(restGet(hidden, true), 'owner/a', HEAD).contexts;
+  assert.equal(checks.checkResults(stray, ['validate'], new Map([['validate', '.github/workflows/validate.yml']])).get('validate').result, 'unknown', 'a runs list that places none');
+  // The programme's REST fallback.
+  const restPull = (runs, stray = false) => {
+    const get = restGet(runs, stray);
+    const request = (method, endpoint) => ({ status: 200, json: endpoint === 'repos/owner/a/pulls/7'
+      ? { number: 7, title: 't', body: '', state: 'open', draft: false, merged: false, head: { sha: HEAD }, base: { ref: 'main', repo: { default_branch: 'main' } } } : get(endpoint) });
+    return new ProgrammeGraphReader({ repository: 'owner/a', transport: { request } }).restPullRequest(7);
+  };
+  assert.throws(() => restPull(hidden), refusal, 'REST fallback');
+  for (const [what, runs] of kept) assert.equal(restPull(runs).contexts.length, runs.length, `REST fallback: ${what}`);
+  assert.equal(restPull(hidden, true).contexts.length, hidden.length, 'REST fallback: a runs list that places none');
+  // The programme's GraphQL reads: every workflow run comes back null, with no error.
+  const commit = runs => ({ oid: HEAD, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: facts.rollup(runs) } } });
+  const pull = runs => ({ number: 7, title: 't', body: '', state: 'OPEN', isDraft: false, merged: false, headRefOid: HEAD, headRefName: 'pr-7', baseRefName: 'main', mergeable: 'MERGEABLE',
+    files: { pageInfo: { hasNextPage: false }, nodes: [] }, comments: { nodes: [] }, commits: { nodes: [{ commit: commit(runs) }] } });
+  const answered = (prRuns, mainRuns = [{ id: 1 }]) => {
+    const request = () => ({ status: 200, json: { data: { repository: { defaultBranchRef: { name: 'main', target: { committedDate: '2026-12-01T00:00:00Z', ...commit(mainRuns), oid: OTHER } }, p7: pull(prRuns), pullRequest: pull(prRuns) } } } });
+    return new ProgrammeGraphReader({ repository: 'owner/a', transport: { request, graphql: (query, variables) => GitHubTransport.prototype.graphql.call({ request }, query, variables) } });
+  };
+  assert.throws(() => answered(hidden).pullRequests([7]), refusal, 'batched pull requests');
+  assert.throws(() => answered(hidden).boardingFacts([7]), refusal, 'boarding: the pull request');
+  assert.throws(() => answered([{ id: 1 }], hidden).boardingFacts([7]), refusal, 'boarding: main');
+  assert.throws(() => answered(hidden).pullRequest(7), refusal, 'one pull request');
+  for (const [what, runs] of kept) {
+    assert.equal(answered(runs).pullRequests([7]).get(7).contexts.length, runs.length, `batched pull requests: ${what}`);
+    assert.equal(answered(runs).pullRequest(7).contexts.length, runs.length, `one pull request: ${what}`);
+    assert.equal(answered([{ id: 1 }], runs).boardingFacts([7]).main.contexts.length, runs.length, `boarding: main: ${what}`);
+  }
+  // The merge-train finder's gh reads (train `land` reads through them) and its --live facts.
+  const ghRuns = runs => args => {
+    const endpoint = args.find(arg => arg.startsWith('repos/')) || '';
+    const { check_runs: checkRuns, workflow_runs: workflowRuns } = facts.rest(runs);
+    const lines = list => ({ stdout: list.map(item => JSON.stringify(item)).join('\n') });
+    if (endpoint.includes('/check-runs')) return lines(checkRuns);
+    if (endpoint.includes('/actions/runs')) return lines(workflowRuns);
+    return lines([]);
+  };
+  const finderFile = path.resolve(__dirname, '..', 'scripts', 'toolkit-merge-train-finder.cjs');
+  const finderRead = runs => withGh(finderFile, ghRuns(runs)).readCommitChecks('owner/a', HEAD);
+  const { liveChecks } = require(finderFile);
+  assert.throws(() => finderRead(hidden), refusal, 'finder');
+  assert.throws(() => liveChecks(facts.live(HEAD, hidden), HEAD), refusal, 'finder --live');
+  for (const [what, runs] of kept) {
+    assert.equal(finderRead(runs).length, runs.length, `finder: ${what}`);
+    assert.equal(liveChecks(facts.live(HEAD, runs), HEAD).length, runs.length, `finder --live: ${what}`);
+  }
+});
+
 // GitHub answers a spent rate limit with 403 too (primary: a "rate limit exceeded" message and
 // x-ratelimit-remaining 0; secondary: its own message, often with retry-after), or with 429. That is a
 // rate limit, not the missing permission: the read still stops (GH_FAILED), but never names Actions (read).
@@ -448,7 +525,7 @@ test('train land names the Actions (read) permission when GitHub refuses the wor
   const lines = result => result.problems.filter(problem => /checks at [0-9a-f]{12} could not be read/.test(problem));
   const refused = land(GH_REFUSED[0]);
   assert.equal(refused.ok, false);
-  const permission = 'GitHub refused the workflow runs at the head, which say which workflow made each check run; the token needs the Actions (read) permission. No check reads as passed or done without them';
+  const permission = 'GitHub refused the workflow runs at the head, or gave none beside its GitHub Actions check runs; they say which workflow made each check run, and the token needs the Actions (read) permission. No check reads as passed or done without them';
   assert.deepEqual(lines(refused), [
     `main's checks at ${first.result.main.slice(0, 12)} could not be read: ${permission}, then land`,
     `the train pull request's checks at ${trainHead.slice(0, 12)} could not be read: ${permission}, then land`,
