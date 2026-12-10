@@ -1,4 +1,0 @@
-### Fixed
-
-- **An empty workflow-runs answer never reads as "no runs":** GitHub may hide a head's workflow runs from a token without Actions (read) instead of refusing them (an empty REST list, or a null `workflowRun` with no GraphQL error). Every required-check read (the programme's close list and boarding, the merge-train finder and `land`, the refresh landing, the merge card check and the landed check) now stops on GitHub Actions check runs with not one workflow run beside them, naming the Actions (read) permission (`CHECKS_NEED_ACTIONS_READ`), as it already did on a refusal. One unplaced run beside a placed one still reads unknown.
-- **The Governance App asks for Actions (read):** a new App's setup page and the setup screen now list Actions read-only, which the required-check readers need on a private repository. An existing App gets it only once its owner accepts the new permission on GitHub; the sweep's token does not ask for it yet.
