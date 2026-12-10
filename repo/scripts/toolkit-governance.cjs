@@ -131,7 +131,8 @@ class GovernanceCliError extends Error {
 // Toolkit derives, by the one rule (toolkit-governance-summary.cjs programmeUpdate). A head that cannot
 // be read or parsed is not judged behind: the update stays the step, as before. Nor is one a newer
 // Toolkit made (its min_toolkit above this release, or one this release cannot compare): raising
-// rewrites min_toolkit to this release, which would lower it.
+// rewrites min_toolkit to this release's target, which would lower it. One at or above the target (the
+// newest release older copies must update to) is not behind either, so it stays the step.
 function openBehind(text, { running, branchChecks, ownChecks, keyReadable }) {
   let binding = null;
   try { binding = typeof text === 'string' ? JSON.parse(text.replace(/^﻿/, '')) : null; } catch { binding = null; }
@@ -1296,8 +1297,9 @@ class ToolkitGovernanceCli {
 
   // The controller's step when its turn-end check says the programme file is behind this Toolkit
   // (toolkit-owed-check-hook.cjs programmeBehind, INT-TK421-1531): the programme file update, prepared
-  // with no question, since it holds only what Toolkit derives (min_toolkit moved to this release, the
-  // required checks, Dependabot following the auto-merge answer); the owner merges it with the merge
+  // with no question, since it holds only what Toolkit derives (min_toolkit moved to the newest release
+  // older copies must update to, the required checks, Dependabot following the auto-merge answer); the
+  // owner merges it with the merge
   // card, except one that only raises min_toolkit, which task auto-merge lands with one notice after
   // (toolkit-auto-merge-eligible.cjs minToolkitRaise, the merge hold's own rule). An owner choice never answered is not written here: the controller asks it once.
   // The failure this prevents: a repository whose programme file fell behind a release waited for the
