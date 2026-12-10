@@ -52,7 +52,12 @@ test('a fresh repository asks one step at a time: the store is named at step 2, 
   assert.deepEqual(binding.store, { kind: 'github', repository: STORE, branch: 'main', path: `state/${SLUG}/` });
   assert.deepEqual(binding.task_prs, { auto_merge: 'after-gates', merge_train: 'on' }, 'task auto-merge with merge train is recommended');
   assert.deepEqual(binding.dependency_updates, { auto_merge: 'patch-minor', github_actions: 'owner' }, 'the same answer covers Dependabot');
-  assert.equal(binding.min_toolkit, require(path.join(scripts, 'toolkit-version.cjs')).readToolkitVersion());
+  // First setup writes the newest release older copies must update to, as every later update raises
+  // to (INT-TK421-1549), never the running release past it.
+  const running = require(path.join(scripts, 'toolkit-version.cjs')).readToolkitVersion();
+  const needed = require(path.join(scripts, 'toolkit-readers-first.cjs')).neededRelease(running);
+  assert.equal(binding.min_toolkit, needed);
+  assert.ok(require(path.join(scripts, 'toolkit-version.cjs')).compareVersions(needed, require(path.join(scripts, 'toolkit-governance-ready.cjs')).HOLD_FROM) >= 0, 'every such release knows the setup hold');
   assert.deepEqual(JSON.parse(files['.github/toolkit-programme.json']), binding);
   // The installed Toolkit delivers the governed rules, so the pull request carries the programme file
   // and the CI checks only. (The fake renders no cloud workflows; toolkit-default-cloud-workflows.test.cjs covers those.)
