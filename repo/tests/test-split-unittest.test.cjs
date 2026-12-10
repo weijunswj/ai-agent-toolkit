@@ -389,6 +389,53 @@ test('the unittest reader names the modules a run\'s results name besides the un
   assert.deepEqual(otherModules('test_a (pkg.mod.C)\nDoctest: elsewhere.thing ... ok', 'test_m'), ['module pkg.mod']);
   assert.deepEqual(otherModules('test_a (test_m.C)\nDoctest: other.C.test_a ... ok', 'test_m'), []);
   assert.deepEqual(otherModules('test_a (pkg.mod.C)\nDoctest: pkg.mod.C.test_a, said its docstring ... ok', 'test_m'), ['module pkg.mod']);
+  // The unit's own names are its module and the names below it, never a module whose name only starts
+  // with the unit's (test_mx is not below test_m).
+  assert.deepEqual(otherModules('triple (test_mx)\nDoctest: test_mx.triple ... ok', 'test_m'), ['doctest test_mx.triple']);
+  assert.deepEqual(otherModules('test_mx ()\nDoctest: test_mx ... ok', 'test_m'), ['doctest test_mx']);
+});
+
+// Doctest headers the result pattern cannot read: a name that is not a plain identifier (a __test__
+// key with a space or a dot, a non-ASCII function name), and the one stand-in DocTestSuite gives
+// under -OO (PYTHONOPTIMIZE=2), whose header and description both say `Skipping tests from <module>`.
+// Each is read from its header and the line after it, as Python 3.14 prints them.
+test('the unittest reader names doctests whose header is not a plain identifier, and doctests skipped under -OO', () => {
+  const pair = (header, name, result = 'ok') => `${header}\nDoctest: ${name} ... ${result}`;
+  assert.deepEqual(otherModules(pair('with space (spacemod.__test__)', 'spacemod.__test__.with space'), 'test_m'), ['doctest spacemod.__test__.with space']);
+  assert.deepEqual(otherModules(pair('ted key (spacemod.__test__.dot)', 'spacemod.__test__.dot.ted key'), 'test_m'), ['doctest spacemod.__test__.dot.ted key']);
+  assert.deepEqual(otherModules(pair('caf\u00e9 (spacemod)', 'spacemod.caf\u00e9'), 'test_m'), ['doctest spacemod.caf\u00e9']);
+  assert.deepEqual(otherModules(pair('\u00e9t\u00e9 ()', '\u00e9t\u00e9'), 'test_m'), ['doctest \u00e9t\u00e9']);
+  // A name holding ` ... ` is read whole: the header decides where the name ends. Its dots split it
+  // like any other dot (key `a.b ... c` prints ` c (spacemod.__test__.a.b ..)`).
+  assert.deepEqual(otherModules(pair('z (spacemod.__test__.x ... y)', 'spacemod.__test__.x ... y.z'), 'test_m'), ['doctest spacemod.__test__.x ... y.z']);
+  assert.deepEqual(otherModules(pair(' c (spacemod.__test__.a.b ..)', 'spacemod.__test__.a.b ... c'), 'test_m'), ['doctest spacemod.__test__.a.b ... c']);
+  assert.deepEqual(otherModules(pair('with space (spacemod.__test__)', 'spacemod.__test__.with space', "skipped 'all examples were skipped'"), 'test_m'), ['doctest spacemod.__test__.with space']);
+  // The unit's own, by the same rule as a plain name; test_mx is still not test_m's.
+  assert.deepEqual(otherModules(pair('odd key (test_m.__test__)', 'test_m.__test__.odd key'), 'test_m'), []);
+  assert.deepEqual(otherModules(pair('caf\u00e9 (test_m)', 'test_m.caf\u00e9'), 'test_m'), []);
+  assert.deepEqual(otherModules(pair('odd key (test_mx.__test__)', 'test_mx.__test__.odd key'), 'test_m'), ['doctest test_mx.__test__.odd key']);
+  // A description that does not give back its header names nothing new.
+  assert.deepEqual(otherModules(pair('with space (spacemod.__test__)', 'spacemod.__test__.other'), 'test_m'), []);
+  // Under -OO a module's doctests are one skipped stand-in named after the module.
+  const optimised = (module) => `Skipping tests from ${module}\nSkipping tests from ${module} ... skipped 'DocTestSuite will not work with -O2 and above'`;
+  assert.deepEqual(otherModules(optimised('docpkg'), 'test_m'), ['doctest docpkg']);
+  assert.deepEqual(otherModules(optimised('pkg.lib'), 'test_m'), ['doctest pkg.lib']);
+  assert.deepEqual(otherModules(optimised('test_mx'), 'test_m'), ['doctest test_mx']);
+  assert.deepEqual(otherModules(optimised('test_m'), 'test_m'), []);
+  // A class test whose docstring reads like that header is the class's test.
+  assert.deepEqual(otherModules("test_a (test_m.C.test_a)\nSkipping tests from docpkg ... skipped 'later'", 'test_m'), []);
+  assert.deepEqual(otherModules('Skipping tests from docpkg\nSkipping tests from elsewhere ... ok', 'test_m'), []);
+
+  // The reader names each skipped one by its own header, not by the test before it.
+  const tail = (ran, status) => ['', '', '-'.repeat(70), ran, '', status, ''].join('\n');
+  const allSkipped = [
+    'test_a (test_m.T.test_a) ... ok',
+    pair('odd key (test_m.__test__)', 'test_m.__test__.odd key', "skipped 'all examples were skipped'"),
+    pair('caf\u00e9 (test_m)', 'test_m.caf\u00e9', "skipped 'all examples were skipped'"),
+  ].join('\n') + tail('Ran 3 tests in 0.002s', 'OK (skipped=2)');
+  assert.deepEqual(readUnittestOutput(allSkipped).skippedTests, [{ name: 'odd key', kind: 'skip', suite: ['__test__'] }, { name: 'caf\u00e9', kind: 'skip', suite: ['test_m'] }]);
+  const skippedModule = ['test_a (test_m.T.test_a) ... ok', optimised('test_m')].join('\n') + tail('Ran 2 tests in 0.000s', 'OK (skipped=1)');
+  assert.deepEqual(readUnittestOutput(skippedModule), { tests: 2, passed: 1, failed: 0, skipped: 1, skippedTests: [{ name: 'Skipping tests from test_m', kind: 'skip', suite: [] }] });
 });
 
 const otherModuleMessage = (unit, others, module) => `${unit}: its run also ran tests outside module ${module} (${others}), so it has no result. Tests of another module would be counted again in every unit that reaches them: a package load_tests that ignores its pattern argument, a TestCase class imported from another module, or a load_tests that adds another module's doctests. Make load_tests use its pattern and add only this module's doctests, and import no TestCase class.\n`;
@@ -469,6 +516,44 @@ test('a unittest unit that runs a package module\'s doctests names each by its f
   assert.equal(run.status, 1, run.stderr);
   assert.ok(run.stderr.includes(otherModuleMessage(unit, 'doctest dotpkg.lib, doctest dotpkg.lib.Klass.method, doctest dotpkg.lib.triple', 'test_dot')), run.stderr);
   assert.equal(fs.existsSync(results) ? fs.readFileSync(results, 'utf8') : '', '', 'no result');
+});
+
+// Another module's doctests named by a __test__ key with a space or a dot, or by a non-ASCII
+// function, and a module's doctests skipped as one stand-in under -OO (PYTHONOPTIMIZE=2, which the
+// runner passes through), would otherwise be counted in every unit that adds them. The unit's own
+// doctests skipped under -OO stay its own, named by their stand-in.
+test('a unittest unit refuses another module\'s doctests with unplain names or skipped under -OO, and keeps its own', (t) => {
+  const unit = (module) => `import doctest\nimport unittest\n${module ? `\nimport ${module}\n` : ''}\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite(${module}))\n    return tests\n`;
+  const root = fixture(t, {
+    'spacemod.py': '__test__ = {"with space": ">>> 1\\n1\\n", "dot.ted key": ">>> 2\\n2\\n"}\n\n\ndef caf\u00e9():\n    """\n    >>> caf\u00e9()\n    1\n    """\n    return 1\n',
+    'docpkg.py': '"""\n>>> 1 + 1\n2\n"""\n',
+    'test_space.py': unit('spacemod'),
+    'test_oo.py': unit('docpkg'),
+    'test_ownoo.py': `"""\n>>> 2 + 2\n4\n"""\n${unit('')}`,
+  });
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-unittest-unplain-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const runOne = (name, env = process.env) => {
+    const results = path.join(work, `${name}.jsonl`);
+    const run = spawnSync(process.execPath, [RUNNER, '--results', results, '--jobs', '1', '--python', defaultPython(), unitPath(name)], { cwd: root, encoding: 'utf8', env });
+    const records = fs.existsSync(results) ? fs.readFileSync(results, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
+    return { run, records };
+  };
+  const optimised = { ...process.env, PYTHONOPTIMIZE: '2' };
+  const space = runOne('test_space.py');
+  assert.equal(space.run.status, 1, space.run.stderr);
+  assert.ok(space.run.stderr.includes(otherModuleMessage(unitPath('test_space.py'), 'doctest spacemod.__test__.dot.ted key, doctest spacemod.__test__.with space, doctest spacemod.caf\u00e9', 'test_space')), space.run.stderr);
+  assert.deepEqual(space.records, [], 'no result');
+  const other = runOne('test_oo.py', optimised);
+  assert.equal(other.run.status, 1, other.run.stderr);
+  assert.ok(other.run.stderr.includes(otherModuleMessage(unitPath('test_oo.py'), 'doctest docpkg', 'test_oo')), other.run.stderr);
+  assert.deepEqual(other.records, [], 'no result');
+  const own = runOne('test_ownoo.py', optimised);
+  assert.equal(own.run.status, 0, own.run.stderr);
+  assert.deepEqual(own.records.map((line) => line.skipped_test || line.counts), [
+    { file: unitPath('test_ownoo.py'), name: 'Skipping tests from test_ownoo', kind: 'skip', suite: [] },
+    { tests: 2, passed: 1, failed: 0, skipped: 1, todo: 0, cancelled: 0 },
+  ]);
 });
 
 // Units of two pieces in one named-file run: one run folder, each piece's runner on its own units,
