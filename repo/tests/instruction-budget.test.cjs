@@ -36,10 +36,12 @@ test('a realistic user file, the global block and root AGENTS.md fit the raised 
   assert.match(fs.readFileSync(path.join(ROOT, 'repo/scripts/toolkit-global-rules.cjs'), 'utf8'), /const DOC_LIMIT_TARGET = 65536;/);
 });
 
-// Toolkit sets no byte caps of its own on always-loaded or controller text (the global block, the
-// governed rules, root AGENTS.md, CONTROLLER.md and its pages): owner record INT-TK421-1686 (9 December)
-// removed them, and the 22,350 raise in INT-TK421-1684, because every raise was granted anyway. The
-// Codex limit above is a real harness cutoff and stays.
+// Toolkit sets no byte caps of its own on always-loaded or controller text (the global block and the n8n
+// adapter it carries, the governed rules, root AGENTS.md, CONTROLLER.md and its pages, the takeover
+// playbook, the Claude Projects instruction block): owner record INT-TK421-1686 (9 December) removed
+// them, and the 22,350 raise in INT-TK421-1684, because every raise was granted anyway. The Codex limit
+// above is a real harness cutoff and stays; the gate rules cap and the Projects skill budget below are on
+// INT-TK421-1686's kept list.
 test('the on-demand gate rules stay compact', () => {
   // The gate rules load on demand for gate sessions only, but stay compact. The cap rose from
   // 10,500 to hold the review-round rules (self-check, finding severities, narrow rechecks), then to

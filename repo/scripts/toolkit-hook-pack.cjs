@@ -68,11 +68,19 @@ const ID = /^[A-Z][A-Za-z0-9._-]*$/;
 const PLUGIN_PATHS = Object.freeze(['.claude-plugin', '.codex-plugin', 'repo/scripts', 'repo/contracts', 'skills', 'package.json']);
 const HOOKS_JSON = Object.freeze({ claude: '.claude-plugin/hooks/hooks.json', codex: '.codex-plugin/hooks/hooks.json' });
 const ROOT_VARIABLE = Object.freeze({ claude: '${CLAUDE_PLUGIN_ROOT}', codex: '${PLUGIN_ROOT}' });
-// Each hook keeps its own timeout (60 s when it names none), as the hosts do, on a stall-module row
-// too: a hook that runs a module as its own timed process (the push check) answers within its own
-// timeout, so a shorter wait would stop it before it decides.
-const DEFAULT_TIMEOUT_SECONDS = 60;
-const hookTimeoutMs = hook => (hook.timeout || DEFAULT_TIMEOUT_SECONDS) * 1000;
+// Each hook keeps its own timeout, as the hosts do, on a stall-module row too: a hook that runs a
+// module as its own timed process (the push check) answers within its own timeout, so a shorter wait
+// would stop it before it decides. A command hook that names none gets the time its host documents
+// for that event (repo/tests/hook-pack/host-timeouts.json); a host the file does not list fails.
+let hostTimeouts = null;
+function hookTimeoutMs(host, event, hook) {
+  if (hook.timeout) return hook.timeout * 1000;
+  hostTimeouts ??= JSON.parse(fs.readFileSync(path.join(ROOT, 'repo', 'tests', 'hook-pack', 'host-timeouts.json'), 'utf8')).hosts;
+  const known = Object.hasOwn(hostTimeouts, host) ? hostTimeouts[host] : null;
+  const seconds = known && (Object.hasOwn(known.lowered_seconds, event) ? known.lowered_seconds[event] : known.default_seconds);
+  if (!Number.isInteger(seconds) || seconds < 1) throw new Error(`repo/tests/hook-pack/host-timeouts.json gives no default timeout for ${host} ${event}.`);
+  return seconds * 1000;
+}
 // The pack runs in its own CI job; a few rows at a time keeps each hook near its real speed.
 const DEFAULT_CONCURRENCY = Math.max(1, Math.min(6, Math.floor(os.availableParallelism() / 2)));
 // Built from pieces at run time, so no credential-shaped text sits in the repository.
@@ -1300,7 +1308,7 @@ async function runOnHost(row, host, fixture, roots, start = startProcess) {
   const decisions = [];
   const contexts = [];
   for (const hook of hooks) {
-    const result = await start({ file: shell.file, args: shell.args(hostCommand(host, hook, pluginRoot)), input, env, cwd: fixture.work, timeout: hookTimeoutMs(hook) });
+    const result = await start({ file: shell.file, args: shell.args(hostCommand(host, hook, pluginRoot)), input, env, cwd: fixture.work, timeout: hookTimeoutMs(host, event, hook) });
     decisions.push(hookDecision(host, hook, result));
     contexts.push(hookContext(host, event, result));
   }
@@ -1466,7 +1474,7 @@ function expectationChanges(baseRows, headRows) {
     if (!after) changes.push({ id: before.id, change: 'removed' });
     else if (knownBadHosts(after).some(host => !knownBadHosts(before).includes(host))) changes.push({ id: before.id, change: 'lowered to known-bad on a host where it passed' });
     else {
-      const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(key => !BOOKKEEPING.has(key) && JSON.stringify(before[key]) !== JSON.stringify(after[key])).sort();
+      const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(key => !BOOKKEEPING.has(key) && key !== 'family' && JSON.stringify(before[key]) !== JSON.stringify(after[key])).sort();
       if (changed.length) changes.push({ id: before.id, change: `${changed.join(', ')} changed` });
     }
   }
@@ -1475,7 +1483,9 @@ function expectationChanges(baseRows, headRows) {
 
 // The fields a row may change without a reason: its known-bad bookkeeping, which only moves toward
 // passing once the lowering check above has run. Any other change (hosts, event, payload, fixture,
-// fault, expectation, kind, source or note) can change what the row proves.
+// fault, expectation, kind, source or note) can change what the row proves. A row's family is only
+// the corpus file it sits in (the CI groups run every family), so moving a row unchanged to another
+// file is no change either.
 const BOOKKEEPING = new Set(['status', 'known_bad_on', 'lane', 'added', 'issue']);
 
 // The rows a pull request body explains: each line under a "Pack changes" heading that names a row

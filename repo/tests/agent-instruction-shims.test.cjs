@@ -164,9 +164,9 @@ test('the repository-agent-rules skill expects, writes and checks no CLAUDE.md, 
   assert.doesNotMatch(howTo, /CLAUDE\.shim\.template|is needed only where the repository has its own `CLAUDE\.md`/);
 });
 
-test('the n8n adapter source, which the global rules carry, stays compact and fail-closed', () => {
+// No byte cap of Toolkit's own: the global rules carry this text, and INT-TK421-1686 removed those caps.
+test('the n8n adapter source, which the global rules carry, stays fail-closed', () => {
   const body = readText(n8nAdapterPath).trimEnd();
-  assert.ok(Buffer.byteLength(body) < 700);
   assert.match(body, /stop and load `skills\/n8n-safety-router` before planning or editing/i);
   assert.match(body, /skill or its full rules are unavailable, stop and report the limitation/i);
   for (const term of [/live n8n/i, /Docker/, /import\/export/, /activation/, /execution/, /publish\/unpublish/, /credential/, /deployment/, /production/]) assert.match(body, term);

@@ -203,6 +203,27 @@ for (const row of ROWS) {
   });
 }
 
+// #1585 (PR 1954 G2 L3): run as a command, a prompt's 7.5 s deadline counts from the hook's process
+// start, not from when its answer starts, and is not PreToolUse's 90 s: with under 3 s of it left at
+// the message, the refresh waits for the next one.
+test('as a command, the prompt deadline counts 7.5 s from the process start', () => {
+  const { runMain } = require('./support/hook-clock.cjs');
+  assert.equal(hook.OTHER_EVENT_DEADLINE_MS, 7500);
+  const message = clockMs => {
+    const h = harness();
+    h.store.record(SESSION, K0.key);
+    const calls = { state: 0, notes: 0 };
+    const output = runMain(hook, 'UserPromptSubmit', { cwd: h.dir, session_id: SESSION, hook_event_name: 'UserPromptSubmit', prompt: 'a message' }, optionsFor(h, {}, calls), clockMs);
+    return { context: output.hookSpecificOutput?.additionalContext || '', record: h.store.given(SESSION) };
+  };
+  const early = message(1000);
+  assert.ok(early.context.includes(K.text), 'refreshed with 6.5 s left');
+  assert.equal(early.record, K.key);
+  const late = message(hook.OTHER_EVENT_DEADLINE_MS - 2500);
+  assert.equal(late.context, '', 'no refresh with 2.5 s left');
+  assert.equal(late.record, K0.key, 'kept for the next message');
+});
+
 test('a move still running at the message keeps the record for the next one, without waiting', () => {
   const h = harness();
   h.store.record(SESSION, K0.key);
