@@ -71,15 +71,16 @@ const ROOT_VARIABLE = Object.freeze({ claude: '${CLAUDE_PLUGIN_ROOT}', codex: '$
 // Each hook keeps its own timeout, as the hosts do, on a stall-module row too: a hook that runs a
 // module as its own timed process (the push check) answers within its own timeout, so a shorter wait
 // would stop it before it decides. A command hook that names none gets the time its host documents
-// for that event (repo/tests/hook-pack/host-timeouts.json); a host the file does not list fails.
+// for that event, and no hook gets more than its host allows a plugin hook on that event, such as a
+// session end (repo/tests/hook-pack/host-timeouts.json); a host the file does not list fails.
 let hostTimeouts = null;
 function hookTimeoutMs(host, event, hook) {
-  if (hook.timeout) return hook.timeout * 1000;
   hostTimeouts ??= JSON.parse(fs.readFileSync(path.join(ROOT, 'repo', 'tests', 'hook-pack', 'host-timeouts.json'), 'utf8')).hosts;
   const known = Object.hasOwn(hostTimeouts, host) ? hostTimeouts[host] : null;
-  const ms = known && (Object.hasOwn(known.lowered_ms, event) ? known.lowered_ms[event] : known.default_ms);
+  const ms = hook.timeout ? hook.timeout * 1000 : known && (Object.hasOwn(known.lowered_ms, event) ? known.lowered_ms[event] : known.default_ms);
   if (!Number.isInteger(ms) || ms < 1) throw new Error(`repo/tests/hook-pack/host-timeouts.json gives no default timeout for ${host} ${event}.`);
-  return ms;
+  const cap = known && Object.hasOwn(known.capped_ms, event) ? known.capped_ms[event] : Infinity;
+  return Math.min(ms, cap);
 }
 // The pack runs in its own CI job; a few rows at a time keeps each hook near its real speed.
 const DEFAULT_CONCURRENCY = Math.max(1, Math.min(6, Math.floor(os.availableParallelism() / 2)));

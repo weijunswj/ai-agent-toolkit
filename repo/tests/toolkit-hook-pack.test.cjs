@@ -121,6 +121,25 @@ test('check-issues reads the corpus\'s named issues for a repository and fails o
   assert.match(text, /--repo is owner\/name/);
 });
 
+// #1585 (PR 1982 G2 L1): a plugin hook's own timeout cannot outlast what its app allows at a session
+// end, so a slow session-end hook cannot pass the pack and still be stopped in the app.
+test('the pack caps a Claude Code SessionEnd hook at the 1.5 s budget its own timeout cannot raise', () => {
+  // Claude Code: timeouts on plugin hooks do not raise the SessionEnd budget.
+  assert.equal(pack.hookTimeoutMs('claude', 'SessionEnd', { timeout: 30 }), 1500);
+  assert.equal(pack.hookTimeoutMs('claude', 'SessionEnd', { timeout: 1 }), 1000, 'a shorter named timeout stays');
+  assert.equal(pack.hookTimeoutMs('claude', 'SessionEnd', {}), 1500);
+  assert.equal(pack.hookTimeoutMs('claude', 'Stop', { timeout: 30 }), 30000, 'other events keep a named timeout in full');
+});
+
+test('the pack caps a Codex SessionEnd or Interrupt hook at 3 s', () => {
+  for (const event of ['SessionEnd', 'Interrupt']) {
+    assert.equal(pack.hookTimeoutMs('codex', event, { timeout: 30 }), 3000, event);
+    assert.equal(pack.hookTimeoutMs('codex', event, { timeout: 2 }), 2000, `${event}: a shorter named timeout stays`);
+    assert.equal(pack.hookTimeoutMs('codex', event, {}), 1000, `${event}: default`);
+  }
+  assert.equal(pack.hookTimeoutMs('codex', 'Stop', { timeout: 30 }), 30000, 'other events keep a named timeout in full');
+});
+
 test('a stall-module row gives each hook the timeout its host gives it, so a hook that times its own check can answer', async () => {
   assert.equal(pack.hookTimeoutMs('claude', 'PreToolUse', { timeout: 60 }), 60000);
   assert.equal(pack.hookTimeoutMs('claude', 'UserPromptSubmit', { timeout: 10 }), 10000, 'a named timeout wins');

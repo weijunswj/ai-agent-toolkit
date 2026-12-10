@@ -1,16 +1,18 @@
 {
-  "schema": "toolkit-hook-pack-host-timeouts/v2",
-  "description": "The time each host gives a command hook whose hooks.json entry names no timeout, in milliseconds: its default, and the events it lowers that default on. The pack runner waits this long for such a hook, as the host would. From each host's hooks documentation (timeout field). Claude Code's SessionEnd value is one budget all SessionEnd hooks share.",
+  "schema": "toolkit-hook-pack-host-timeouts/v3",
+  "description": "How long each host lets a plugin's command hook run, in milliseconds. default_ms is the time for a hook whose hooks.json entry names no timeout, and lowered_ms the events the host lowers that default on. capped_ms is the most a plugin hook gets on an event even when its entry names a longer timeout. The pack runner waits this long for each hook, as the host would. From each host's hooks documentation (timeout field). Claude Code's SessionEnd value is one budget all SessionEnd hooks share, and timeouts on plugin hooks do not raise it. Codex limits SessionEnd and Interrupt timeouts to at most 3 seconds.",
   "hosts": {
     "claude": {
       "source": "https://code.claude.com/docs/en/hooks",
       "default_ms": 600000,
-      "lowered_ms": { "UserPromptSubmit": 30000, "PreModelSwitch": 30000, "PostModelSwitch": 30000, "MessageDisplay": 10000, "SessionEnd": 1500 }
+      "lowered_ms": { "UserPromptSubmit": 30000, "PreModelSwitch": 30000, "PostModelSwitch": 30000, "MessageDisplay": 10000, "SessionEnd": 1500 },
+      "capped_ms": { "SessionEnd": 1500 }
     },
     "codex": {
-      "source": "https://developers.openai.com/codex/hooks",
+      "source": "https://learn.chatgpt.com/docs/hooks",
       "default_ms": 600000,
-      "lowered_ms": { "SessionEnd": 1000, "Interrupt": 1000 }
+      "lowered_ms": { "SessionEnd": 1000, "Interrupt": 1000 },
+      "capped_ms": { "SessionEnd": 3000, "Interrupt": 3000 }
     }
   }
 }
