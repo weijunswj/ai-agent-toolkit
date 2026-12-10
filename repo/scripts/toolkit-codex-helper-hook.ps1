@@ -37,9 +37,28 @@ try {
     $toolName = [string]$request.tool_name
     if ($null -ne $request.tool_input) { $command = [string]$request.tool_input.command + ' ' + [string]$request.tool_input.cmd }
   } catch { $toolName = $null }
-  # Also read the command without what a shell may remove from inside a word (SPELLING_MARKS in
-  # toolkit-shell-call.cjs): g"it", gi\t and $'git' run git.
-  $command = $command + "`n" + ($command -replace '["''`\\$\u2018-\u201e]', '')
+  # Also read the command as the shell may spell its words (spellingReadings in toolkit-shell-call.cjs):
+  # g"it", gi\t, $'git', $'\x67it', a line continuation inside a word, {git,push}, {{gh,pr},merge} and
+  # gi{t..t} run git or gh. This screen reads brace groups in time linear in the text: each sequence as
+  # its first item (the word a command or subcommand runs as), then every brace dropped and every comma
+  # read as a space and as nothing. A reading is added only when it differs from the text.
+  $marks = '["''`\\$\u2018-\u201e]'
+  $unmarked = $command -replace $marks, ''
+  $joinedText = $command -replace '[\\`](?:\r?\n|(?:\\r)?\\n)', ''
+  $spelled = if ($joinedText -match '\\(?:x[0-9A-Fa-f]|u[0-9A-Fa-f]|U[0-9A-Fa-f]|[0-7])') {
+    [regex]::Replace($joinedText, '\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3}))', {
+      param($found)
+      $code = if ($found.Groups[4].Success) { [Convert]::ToInt64($found.Groups[4].Value, 8) } else { [Convert]::ToInt64($found.Groups[1].Value + $found.Groups[2].Value + $found.Groups[3].Value, 16) }
+      if ($code -le 0x10FFFF -and ($code -lt 0xD800 -or $code -gt 0xDFFF)) { [char]::ConvertFromUtf32([int]$code) } else { '' }
+    }) -replace $marks, ''
+  } else { $joinedText -replace $marks, '' }
+  $readings = @($unmarked)
+  if ($spelled -cne $unmarked) { $readings += $spelled }
+  if ($spelled.Contains('{')) {
+    $sequenced = ($spelled -replace '\{(?:(-?\d{1,9})\.\.-?\d{1,9}|([A-Za-z])\.\.[A-Za-z])(?:\.\.-?\d{1,9})?\}', '$1$2') -replace '[{}]', ''
+    $readings += ($sequenced -replace ',', ' '), ($sequenced -replace ',', '')
+  }
+  $command = (@($command) + @($readings | Where-Object { $_ -cne $command })) -join "`n"
   $guardedShell = $command -match '(?s)\bgit\b.*\b(?:commit|push)\b' -or $command -match '(?s)\bgh\b.*\bpr\b.*\b(?:create|new|edit|merge)\b' -or $command -match '(?s)\bgh\b.*\bissue\b.*\bclose\b' -or $command -match '(?s)\bgh\b.*\b(?:merge|sync|alias|api)\b' -or $command -match 'merge-approvals|user-state|TOOLKIT_HOST_SESSION|toolkit-(?:merge-hold|governance-hook|codex-helper-hook)' -or $command -match '\b(?:claude|codex)\b'
   # The shell tool names Codex may report (toolkit-shell-call.cjs holds the same list).
   $shellTool = $toolName -cmatch '^(?:Bash|PowerShell|Monitor|exec_command|shell|local_shell)$'

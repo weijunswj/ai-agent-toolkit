@@ -462,14 +462,20 @@ test('AT10: broken Windows launcher refuses issue close and pr create, new, edit
 test('broken Windows launcher refuses a commit or push whose git word is spelled with quotes, escapes or capitals', { skip: process.platform !== 'win32' }, t => {
   // Named failure (#1005, PR 1865 G2 L5): the launcher screen read raw text, so `g"it" push` ran unchecked.
   const q = require('./support/hostile-inputs.cjs').POWERSHELL_QUOTES;
-  for (const word of ['g"it"', "g'it'", 'gi\\t', "$'git'", 'GIT', `g${q['left-double']}it${q['right-double']}`]) {
+  // Named failure (#1005, PR 1900 G2 L5): $'\x67it', a line continuation inside the word and a
+  // spelled path run git too; the healthy reader reads them, so the launcher screen must as well.
+  for (const word of ['g"it"', "g'it'", 'gi\\t', "$'git'", 'GIT', `g${q['left-double']}it${q['right-double']}`, "$'\\x67it'", "$'\\147it'", '/usr/bin/gi\\t', 'gi\\\nt']) {
     for (const command of [`${word} push origin feature`, `${word} commit -m x`]) {
       const r = runBrokenWindowsLauncher(t, { tool_name: 'Bash', tool_input: { command } });
       assert.equal(r.status, 2, `${command}: ${r.stderr}`);
       assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'deny');
     }
   }
-  for (const command of ['g"it" status', 'gi\\t log']) {
+  for (const command of ['git pu{sh,} origin', "git pus$'\\x68' origin"]) {
+    const r = runBrokenWindowsLauncher(t, { tool_name: 'Bash', tool_input: { command } });
+    assert.equal(r.status, 2, `${command}: ${r.stderr}`);
+  }
+  for (const command of ['g"it" status', 'gi\\t log', "$'\\x67it' log"]) {
     const r = runBrokenWindowsLauncher(t, { tool_name: 'Bash', tool_input: { command } });
     assert.equal(r.status, 1, `${command}: ${r.stderr}`);
   }

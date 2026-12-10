@@ -11,9 +11,10 @@
 # It runs the Toolkit's `programme.cjs refresh` (from this run's commit in the Toolkit; a governed
 # repository's copy checks out Toolkit main, or the commit its TOOLKIT_REF variable pins) under the
 # governance GitHub App:
-# two installation tokens, one for this repository (issues, pull requests, checks) and one for the
-# evidence store (contents), each minted with only its own permissions. The built-in token is
-# contents read only, the checkout keeps no credentials, and no token or key is printed.
+# two installation tokens, one for this repository (issues, pull requests, checks and the workflow
+# runs behind them) and one for the evidence store (contents), each minted with only its own
+# permissions. The built-in token is contents read only, the checkout keeps no credentials, and no
+# token or key is printed.
 #
 # Only a run on the default branch gets the App's tokens: a manual run started from another branch or
 # tag ends with one warning, mints nothing and edits nothing. With no App configured it ends with a
@@ -111,6 +112,7 @@ jobs:
           permission-contents: read
           permission-checks: read
           permission-statuses: read
+          permission-actions: read
 
       - name: Mint the evidence store token
         id: store
