@@ -87,6 +87,16 @@
 //   raises UNBLOCKED; one that waited only on its own pull request never left its lane, so it is named to
 //   continue in its own lane (#1467). The failure it prevents: a task freed between sweeps sat for up to a
 //   sweep while lanes idled.
+// - pull requests whose head moved with no review running (#1808, INT-TK421-1703), in a controller's
+//   session, from the same live landing read: every open pull request whose head moved past its last
+//   passing review by more than a clean main merge or a version-only bump (g2-verdict.cjs movedPast with
+//   the carry reader, the judge `toolkit-merge-train.cjs find` uses), while no review of that head is
+//   assigned or running: no G2 this chat launched for it after that PASS (parked ones included, archived
+//   ones not), and no open G2 assignment recorded on this computer after that PASS for it (its id naming
+//   pr<N>, or its task the attention cache's builders give). It is named whether or not the builder's
+//   return was recorded; a ready line for the same pull request and head names it instead. The failure it
+//   prevents: on 10 Dec 2026 PR 1977 sat about 30 minutes after a Lows fix round whose report carried no
+//   return block, though the train finder already said it needed a delta review.
 // Apart from those bounded gh reads (the landing read, the parent re-check and the prerequisite read), made
 // only for a controller's session, it reads only local files (no git or other network call), and it never
 // writes to GitHub. It stops a turn when the list has an entry it has not shown this session before; at
@@ -142,7 +152,7 @@ const ARCHIVE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 // An assignment kept on this computer with no launch recorded this long after it was given is owed (#1467).
 const UNLAUNCHED_MS = 30 * 60 * 1000;
 
-const oneLine = (text, max = 80) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+const { assignmentPrs, movedHeads, oneLine, reviewCapItems } = require('./toolkit-owed-landing-items.cjs');
 const sha = text => crypto.createHash('sha256').update(text).digest('hex');
 
 function boundRepository(root) {
@@ -532,47 +542,22 @@ function validBinding(root, state) {
   return state.validateBinding(JSON.parse(fs.readFileSync(path.join(root, BINDING_FILE), 'utf8').replace(/^﻿/, '')));
 }
 function landingRead({ root, repository, env, deps }) {
-  if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return { read: false, items: [], verdicts: null, ownerWait: null, note: null };
+  if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return { read: false, items: [], verdicts: null, ownerWait: null, moved: null, note: null };
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   let binding;
   try { binding = validBinding(root, state); }
-  catch { return { read: false, items: [], verdicts: null, ownerWait: null, note: 'the programme file could not be read, so ready pull requests left waiting were not checked' }; }
+  catch { return { read: false, items: [], verdicts: null, ownerWait: null, moved: null, note: 'the programme file could not be read, so ready pull requests left waiting were not checked' }; }
   try {
     const transport = deps.landingTransport || deadlineTransport(state, LANDING_DEADLINE_MS);
-    const due = state.landingDue({ reader: new state.ProgrammeGraphReader({ transport, repository }), binding, now: new Date(deps.nowMs ?? Date.now()).toISOString() });
-    return { read: true, note: null, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.map(entry => entry.number) : [], items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing',
-      restates: `${entry.code}:${entry.number}`, pr: entry.number, head: entry.head, text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
+    // The train finder's carry reader on the same deadline: a moved head it cannot read counts as needing a review.
+    const carries = require(path.join(SCRIPTS, 'programme-owner-steps.cjs')).carryReader({ transport, repository });
+    const due = state.landingDue({ reader: new state.ProgrammeGraphReader({ transport, repository }), binding, now: new Date(deps.nowMs ?? Date.now()).toISOString(), carries });
+    return { read: true, note: null, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.map(entry => entry.number) : [],
+      moved: Array.isArray(due.moved) ? due.moved : [], items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing',
+        restates: `${entry.code}:${entry.number}`, pr: entry.number, head: entry.head, text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
   } catch (error) {
-    return { read: false, items: [], verdicts: null, ownerWait: null, note: `the live read of the open pull requests did not finish (${oneLine(error.code || 'unreadable', 40)}), so ready pull requests left waiting were not checked here` };
+    return { read: false, items: [], verdicts: null, ownerWait: null, moved: null, note: `the live read of the open pull requests did not finish (${oneLine(error.code || 'unreadable', 40)}), so ready pull requests left waiting were not checked here` };
   }
-}
-
-// The round cap's holds (#1467 S2, #1030 S3, review-cap.cjs), from the live landing read: an open pull
-// request whose G2 PASS at its head lists findings that land as rows with no row, or a `then=text` Low
-// whose row is not ticked (rows owed), or whose count lines or findings block do not read (invalid), is
-// the controller's step this turn, never a builder's fix round. Each stops the turn once per head and set
-// of findings. A task page the read could not get is a note.
-function reviewCapItems(landing) {
-  const out = { items: [], notes: [] };
-  for (const entry of landing.verdicts || []) {
-    if (entry.verdict !== 'PASS') continue;
-    const at = `PR #${entry.number} at ${String(entry.head).slice(0, 7)}`;
-    if (entry.state === 'rows') {
-      const unticked = entry.unticked || [];
-      const on = entry.tasks.map(task => `#${task}`).join(' or ');
-      const missing = entry.unrowed.filter(id => !unticked.includes(id));
-      const earlier = entry.unrowed.filter(id => (entry.carried || []).includes(id));
-      const parts = [missing.length ? `lists ${missing.join(', ')} with no row on ${on}: add \`- [ ] **PR ${entry.number} G2 <id> (<kind>):** ...\` DONE WHEN rows` : null,
-        unticked.length ? `lists ${unticked.join(', ')} (then=text) with ${unticked.length === 1 ? 'its row' : 'their rows'} not ticked on ${on}: fix the pull request body or wording, then tick ${unticked.length === 1 ? 'it' : 'them'}` : null].filter(Boolean);
-      out.items.push({ key: `reviewcap:${entry.number}:${entry.head}:rows:${entry.unrowed.join(',')}${unticked.length ? `:unticked:${unticked.join(',')}` : ''}`, section: 'reviewcap',
-        text: `${at}: its round-${entry.round} G2 PASS ${parts.join('; it ')}${earlier.length ? ` (${earlier.join(', ')} from an earlier round's verdict)` : ''}` });
-    } else if (entry.state === 'invalid') {
-      out.items.push({ key: `reviewcap:${entry.number}:${entry.head}:invalid`, section: 'reviewcap', text: `${at}: its G2 PASS cannot land: ${oneLine(entry.reason, 200)}` });
-    } else if (entry.state === 'unread') {
-      out.notes.push(`${at}: ${oneLine(entry.reason, 200)}, so whether its G2 findings have rows was not checked`);
-    }
-  }
-  return out;
 }
 
 // A gh transport whose calls all end by one deadline from now.
@@ -635,10 +620,10 @@ function taskOf(assignment) {
   return match ? Number(match[1]) : null;
 }
 
-// The pull requests a gate launch is for: the `pr<N>` parts of its Assignment id (g2-1808-pr1974), else
+// The pull requests a gate launch is for: the `pr<N>` parts of its Assignment id (assignmentPrs), else
 // every pull request link in its brief; none when it names neither.
 function launchPrs(brief) {
-  const named = [...String(require('./toolkit-gate-route.cjs').parseBrief(brief, { opening: false }).assignment || '').matchAll(/(?:^|[-_.])pr(\d+)(?=$|[-_.])/gi)].map(match => Number(match[1]));
+  const named = assignmentPrs(require('./toolkit-gate-route.cjs').parseBrief(brief, { opening: false }).assignment);
   return named.length ? named : [...new Set([...String(brief || '').matchAll(/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)\b/g)].map(match => Number(match[1])))];
 }
 
@@ -770,7 +755,8 @@ function readyLine({ entry, launch, turns, quiet, transcript, own }) {
   const what = launch.gate === 'G1'
     ? `${prs.length ? `PR ${prs.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}`} is ready for review at ${block.at_head.slice(0, 7)}`
     : `#${task}'s plan is ready (${block.return_id})`;
-  return { item: { key: `ready:${entry.session}:${block.return_id}:${block.at_head || ''}:${parked ? parked.session : ''}`, section: 'ready', text: `${what}; ${state}` } };
+  return { item: { key: `ready:${entry.session}:${block.return_id}:${block.at_head || ''}:${parked ? parked.session : ''}`, section: 'ready', text: `${what}; ${state}`,
+    covers: launch.gate === 'G1' ? prs.map(number => `${number}:${block.at_head}`) : [] } };
 }
 
 // FIX_DUE and RESULT_UNREAD (row 10): ready work nobody is on, read only in a Claude desktop controller chat
@@ -1137,6 +1123,12 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
         text: `#${issue} assignment ${assignment}: assigned ${cacheModule.ageText(age)} ago, no launch recorded here: start, record or close it` });
     }
   }
+  // A moved head with no review running (#1808, INT-TK421-1703), after the ready lines it defers to.
+  if (transcript && transcript.controller && landing.moved?.length) {
+    const covered = new Set(items.flatMap(item => item.covers || []));
+    items.push(...movedHeads({ landing, transcript, recorded, cache, covered }));
+  }
+  for (const item of items) delete item.covers;
   return { items, notes, command, full: lanes.full, live: landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set(), waiting: waitingStarts };
 }
 
@@ -1204,6 +1196,7 @@ const SECTIONS = Object.freeze({
   lanehop: { title: 'Lane-hops: a new task started while every lane holds a task', step: command => `A lane stays on its task until every row is done: CI, a review, a merge or the owner never free it, only a prerequisite on another task does. Send the lane back to its held task (${command('show --queue')} lists them), or record that prerequisite on the held task as a readable blocker (\`task #<n>: ...\` or \`pr #<n>: ...\`). If the owner chose the start, say so in your closing message.` },
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report), so it fixes them at its next turn; or say in the PR why the fix waits.' },
   ready: { title: 'Ready for the next gate', step: () => 'Send the parked session its go-ahead, or start the next gate, this turn.' },
+  moved: { title: 'Pull requests whose head moved past their G2 PASS, with no review running (read live from GitHub)', step: command => `Each needs a delta review (\`node repo/scripts/toolkit-merge-train.cjs find --pr <n>\` says so): assign it this turn (${command('assign --issue <task> --role G2 --assignment g2d-<task>-pr<n>')}, its id naming pr<n>) and start it, or send a reviewer parked for it its go-ahead. A builder saying only the owner's merge OK is left does not make it ready. If the head should not have moved, say why in the pull request.` },
   result: { title: 'Session results not acted on', step: () => 'Read each session\'s final report now and act on it this turn: record it (gate-session, return, update), send the next step, or archive the session once its work is stored.' },
   message: { title: 'Session messages not acted on', step: () => 'Read each message now and act on it this turn: answer it, record what it reports, or send the next step. One that only acknowledges needs nothing.' },
   owner: { title: 'Steps waiting on the owner that can run now', step: command => `Name each one to the owner in your closing message, in one plain line in your own words with what it needs. ${UAT_EVIDENCE} From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (${command('update --issue <n> --patch <file>')}, or ${command('return')} for a gate's return), file any follow-up and act on it.` },

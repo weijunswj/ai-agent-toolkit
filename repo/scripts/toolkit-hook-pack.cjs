@@ -58,6 +58,8 @@ const GOVERNANCE = Object.freeze(['enabled', 'disabled', 'undecided', 'none']);
 const TASK_AUTO_MERGE = Object.freeze(['after-gates', 'after-gates-stale', 'off', 'unset', 'legacy-on', 'v1']);
 // The gate role a Toolkit launcher marks a gate run with (TOOLKIT_GATE_ROLE).
 const GATE_ROLES = Object.freeze(['G0', 'G1', 'G2']);
+// What the controller's turn-end live landing read finds on GitHub (#landingFixture).
+const LANDINGS = Object.freeze(['ready', 'ready_held', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'unreadable']);
 const POSTCONDITIONS = Object.freeze(['no-local-decision-write']);
 // The session id every row's hook calls carry (unless the payload sets one).
 const HOOK_SESSION_ID = 'hook-pack';
@@ -197,7 +199,7 @@ function fixtureErrors(fixture) {
     errors.push('fixture.waits needs attention_net and no landing, and entries { issue, on: [{ kind: task|pr, number, cleared, own? }] }: tasks waiting only on a close or a merge, and what the live read finds');
   if (fixture.agent_uats_read_hours_ago !== undefined && (!Array.isArray(fixture.agent_uats) || typeof fixture.agent_uats_read_hours_ago !== 'number'
     || !(fixture.agent_uats_read_hours_ago > 0) || fixture.agent_uats_read_hours_ago > 24 * 30)) errors.push('fixture.agent_uats_read_hours_ago needs an agent_uats list and a number of hours above 0, at most 720');
-  if (fixture.landing !== undefined && (!['ready', 'ready_held', 'fail', 'pass_mediums', 'unreadable'].includes(fixture.landing) || fixture.repo?.governance !== 'enabled' || fixture.evidence_merge !== undefined)) errors.push('fixture.landing is ready, ready_held, fail, pass_mediums or unreadable, in an enabled repository: what the live landing read finds on GitHub');
+  if (fixture.landing !== undefined && (!LANDINGS.includes(fixture.landing) || fixture.repo?.governance !== 'enabled' || fixture.evidence_merge !== undefined)) errors.push(`fixture.landing is one of ${LANDINGS.join(', ')}, in an enabled repository: what the live landing read finds on GitHub`);
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
   if (fixture.governance_parts !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !fixture.governance_parts || typeof fixture.governance_parts !== 'object' || Array.isArray(fixture.governance_parts)
     || Object.keys(fixture.governance_parts).some(key => !['app', 'store'].includes(key))
@@ -947,14 +949,19 @@ class Fixture {
   // What the live landing read (programme-state.cjs landingDue) finds: `ready` is one open pull request,
   // #2, with a G2 PASS for its head and green checks while main's checks are done (so it should merge
   // alone now); `ready_held` is the same; `fail` has a FAIL there; `pass_mediums` a round-1 PASS listing
-  // `Lows: 0`, `Mediums: 1` and its Finding line (a fix owed, so not ready to land); `unreadable` answers nothing, so
-  // the open list read fails.
+  // `Lows: 0`, `Mediums: 1` and its Finding line (a fix owed, so not ready to land); `moved` has its PASS at
+  // the head before and one commit since changing the PR's own file (a delta review owed); `moved_bumped` that
+  // commit changing only the version file (carried); `unreadable` answers nothing, so the open list read fails.
   #landingFixture(spec) {
-    if (!['ready', 'ready_held', 'fail', 'pass_mediums'].includes(spec.landing)) return {};
+    if (!LANDINGS.includes(spec.landing) || spec.landing === 'unreadable') return {};
     // Every verdict carries its count lines and findings block (review-cap.cjs reads a count-less one as invalid).
     const extra = spec.landing === 'pass_mediums' ? '\nLows: 0\nMediums: 1\nFinding: M1 kind=real family=fixture' : '\nLows: 0\nMediums: 0';
     const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
     const head = 'a'.repeat(40);
+    const moved = ['moved', 'moved_bumped'].includes(spec.landing);
+    const reviewed = moved ? 'b'.repeat(40) : head;
+    const since = [spec.landing === 'moved_bumped' ? { filename: 'repo/contracts/toolkit-local-bridge/version.json', status: 'modified', patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "3.1.0",\n+  "version": "3.1.1",\n   "name": "x"' }
+      : { filename: 'src/change.js', status: 'modified', patch: '@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;' }];
     // A GitHub Actions run of validate.yml, as the strict check reader needs it: run id, app and the
     // workflow file and event that made it.
     const green = [{ __typename: 'CheckRun', databaseId: 1, name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: this.#now(3600000).toISOString(),
@@ -972,9 +979,12 @@ class Fixture {
         defaultWorkflows,
         defaultBranchRef: { name: 'main', target: { oid: 'f'.repeat(40), committedDate: this.#now(24 * 3600000).toISOString(), statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: green } } } },
         p2: { number: 2, isDraft: false, headRefOid: head, headRefName: 'fixture-change', baseRefName: 'main', files: { pageInfo: { hasNextPage: false }, nodes: [{ path: 'src/change.js' }] },
-          comments: { nodes: [{ body: `Toolkit-G2: ${spec.landing === 'fail' ? 'FAIL' : 'PASS'} ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus${extra}`, authorAssociation: 'OWNER', createdAt: this.#now(1800000).toISOString(), updatedAt: this.#now(1800000).toISOString() }] },
+          comments: { nodes: [{ body: `Toolkit-G2: ${spec.landing === 'fail' ? 'FAIL' : 'PASS'} ${reviewed} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus${extra}`, authorAssociation: 'OWNER', createdAt: this.#now(1800000).toISOString(), updatedAt: this.#now(1800000).toISOString() }] },
           commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: green } } } }] } },
       } } },
+      // The finder's carry read (programme-owner-steps.cjs carryReader): one commit since the reviewed head.
+      ...(moved ? { [`repos/${repository}/compare/${reviewed}...${head}`]: { status: 'ahead', total_commits: 1, commits: [{ sha: head, parents: [{ sha: reviewed }] }] },
+        [`repos/${repository}/commits/${head}`]: { sha: head, files: since } } : {}),
     };
   }
 
