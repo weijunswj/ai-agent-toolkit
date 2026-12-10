@@ -544,6 +544,56 @@ test('PR 1975 G2 L1 and L2: the limits reader reads the same comment shapes as t
   }
 });
 
+// PR 1987 G2 M1 (#1467): after a block's last line leaves a comment open, GitHub goes on reading Markdown,
+// hidden only up to the next `-->` it writes as HTML. A fence there is hidden whole (the `-->` inside it is
+// text), and a `<!--` in code after the hiding ends opens nothing. Each page is a GitHub render probe (gfm,
+// read only); `want` is what the render shows. Red on c82e861: the reader read the fence's closing line as an
+// opening one, or reopened on the code span's `<!--`, and skipped the unticked row and the unapproved limit the
+// page shows; and it read an approved entry a fence after the reopen hides as parking its finding.
+const FENCE = '`'.repeat(3);
+const REOPEN_RENDERS = [
+  { id: 'R-reopen-inline-code', lines: ['- [x] one', '<!-- a --> <!-- b', 'Note <!-- c --> uses `<!--` in code.', '', '- [ ] visible'], want: { ticked: 1, total: 2 } },
+  { id: 'R-reopen-fence', lines: ['- [x] one', '<!-- a --> <!-- b', FENCE, '-->', FENCE, 'Note <!-- c --> shown.', '', '- [ ] visible'], want: { ticked: 1, total: 2 } },
+  { id: 'R-closing-reopens-inline-code', lines: ['- [x] one', '<!-- a', '--> x <!-- b', 'Note <!-- c --> uses `<!--` in code.', '', '- [ ] visible'], want: { ticked: 1, total: 2 } },
+  { id: 'R-reopen-fence-then-block', lines: ['- [x] one', '<!-- a --> <!-- b', FENCE, '-->', FENCE, '- [ ] hidden', '<!-- c -->', '- [ ] after'], want: { ticked: 1, total: 2 } },
+];
+
+test('PR 1987 G2 M1: after a reopened comment the rows reader counts what GitHub\'s render shows', () => {
+  for (const { id, lines, want } of REOPEN_RENDERS) {
+    for (const [shape, page] of [['lf', rendered(lines)], ['crlf', rendered(lines).replace(/\n/g, '\r\n')]]) {
+      const ticks = rows.rowTicks(page);
+      assert.deepEqual(ticks.done_when, want, `${id} (${shape})`);
+      assert.deepEqual([ticks.ticked, ticks.unticked], [want.ticked, want.total - want.ticked], `${id} (${shape}): ticked and unticked`);
+      assert.equal(rows.doneWhenChecks(page).length, want.total, `${id} (${shape}): the rows the checks list`);
+    }
+    assert.ok(rows.uncheckedRows(rendered(lines)) >= want.total - want.ticked, `${id}: uncheckedRows`);
+  }
+});
+
+test('PR 1987 G2 M1: after a reopened comment the limits reader holds what GitHub\'s render shows, and nothing it hides', () => {
+  const open = page => rows.openLimits(page, { issue: 10, repository: REPO, comments: [ownerRecord()] });
+  const unapproved = '- **PR 22 G2 L5 (rare):** not approved by anyone.';
+  // The render shows the unapproved L5 after the hiding ends, so it stays open and holds the close.
+  for (const [id, lines] of [
+    ['L-reopen-inline-code', ['<!-- a --> <!-- b', 'Note <!-- c --> uses `<!--` in code.', '', unapproved]],
+    ['L-reopen-fence', ['<!-- a --> <!-- b', FENCE, '-->', FENCE, 'Note <!-- c --> shown.', '', unapproved]],
+  ]) {
+    const page = pageWith(limit(), ...lines);
+    assert.deepEqual(open(page).map(entry => entry.tag?.ids), [['L5']], id);
+    assert.equal(open(page.replace(/\n/g, '\r\n')).length, 1, `${id} (crlf)`);
+  }
+  // The render hides an approved L6 behind a fence after the reopen, open or closed, so it never parks its finding.
+  const hidden = limit({ tag: '**PR 22 G2 L6 (rare):** ' }).slice(2);
+  for (const [id, lines] of [
+    ['L-reopen-open-fence-hides', ['<!-- a --> <!-- b', FENCE, '-->', `  ${hidden}`]],
+    ['L-reopen-closed-fence-hides', ['<!-- a --> <!-- b', FENCE, '-->', FENCE, hidden]],
+  ]) {
+    const page = pageWith(...lines);
+    assert.deepEqual(rows.knownLimits(page), [], id);
+    assert.equal(reviewCap.rowTags(page, 22).has('L6'), false, `${id}: review-cap rowTags`);
+  }
+});
+
 // PR 1975 G2 L3 (#1467): an entry holding `-->` or `<!--` in a code span or as an arrow never holds, and the
 // reason names the marks it holds, not a comment the page does not have. Red on 4d4f3f9: the reason was "it
 // holds an HTML comment" for an arrow.

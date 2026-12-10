@@ -94,33 +94,59 @@ function commentsOf(line, inside) {
 //     line leaves open hides up to its `-->` on a later line of the same paragraph; a blank line, heading,
 //     fence, comment block, quote or list item (a checkbox row included) ends the paragraph first, so that
 //     `<!--` hid nothing;
-//   - reopened: a comment left open on a line that holds `-->` (`--> x <!-- b`, `<!-- a --> <!-- b`) hides
-//     the lines after it, whatever they hold, up to the next line holding `-->`. GitHub may hide on past
-//     that line (a `-->` in page text ends nothing there), so a reader may read a line the page hides,
-//     which only over-counts; it never skips a line the page shows.
+//   - reopened: a block's last line (the first holding `-->`) that leaves a comment open (`--> x <!-- b`,
+//     `<!-- a --> <!-- b`) ends the block, and GitHub goes on reading Markdown after it, all hidden up to the
+//     next `-->` it writes as HTML. A fence there is hidden whole (a `-->` inside it ends nothing); a comment
+//     block's line ends the hiding at its `-->` and may reopen it; any other line ends it at its first `-->`,
+//     never reopens it, and reads as an ordinary line. GitHub ends the hiding only at a `-->` it writes as
+//     HTML (an inline comment's end, not one in code or page text), so a reader may read a line the page
+//     still hides, which only over-counts; it never skips a line the page shows.
 // `step(line)` answers { kind, shown, opens }: kind `hidden` (nothing on the line shows), `comment` (a
 // comment block's line or the line its comment ends on: never a row, heading or fence; `opens` when it
 // starts the block) or `text` (an ordinary line); `shown` is the text the page shows after a comment's end
 // on that line ('' when none), page text and never a checkbox or an entry that holds. A reader skipping
 // lines of its own (fenced code) calls `interrupt()` where that block starts.
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
+const closesFence = (fence, line) => new RegExp(`^ {0,3}\\${fence[0]}{${fence.length},}[ \\t]*$`).test(line);
 const ENDS_PARAGRAPH = [/^[ \t]*$/, /^ {0,3}#{1,6}(?:[ \t]|$)/, FENCE_OPEN, /^ {0,3}>/, /^ {0,3}(?:[-*+]|1[.)])[ \t]+\S/];
+const HIDDEN = Object.freeze({ kind: 'hidden', shown: '', opens: false });
 class CommentScanner {
   #block = false;
+  #reopened = false;
+  #fence = null;
   #inline = false;
 
   step(line) {
+    if (this.#fence) {
+      if (closesFence(this.#fence, line)) this.#fence = null;
+      return HIDDEN;
+    }
     if (this.#block) {
-      if (!line.includes('-->')) return { kind: 'hidden', shown: '', opens: false };
+      if (!line.includes('-->')) return HIDDEN;
       const { shown, open } = commentsOf(line, true);
-      this.#block = open;
+      this.#block = false;
+      this.#reopened = open;
       return { kind: 'comment', shown, opens: false };
     }
     if (/^ {0,3}<!--/.test(line)) {
-      const { shown, open } = commentsOf(line, false);
+      // While reopened the comment is already open, so this `<!--` is its text and its first `-->` ends it.
+      const { shown, open } = commentsOf(line, this.#reopened);
+      const ends = line.includes('-->');
       this.#inline = false;
-      this.#block = open;
+      this.#block = open && !ends;
+      this.#reopened = open && ends;
       return { kind: 'comment', shown, opens: true };
+    }
+    if (this.#reopened) {
+      const fence = FENCE_OPEN.exec(line);
+      if (fence) { this.#fence = fence[1]; return HIDDEN; }
+      const end = line.indexOf('-->');
+      if (end < 0) return HIDDEN;
+      this.#reopened = false;
+      // The rest is a paragraph's text: a `<!--` there opens an inline comment at most, never the hiding again.
+      const { shown, open } = commentsOf(line.slice(end + 3), false);
+      this.#inline = open;
+      return { kind: 'text', shown, opens: false };
     }
     if (ENDS_PARAGRAPH.some(pattern => pattern.test(line))) this.#inline = false;
     // Inside an inline comment, the text outside comments is the text after its end; else the line is its own.
@@ -147,7 +173,7 @@ function walkRows(lines, { top = () => {}, row = () => {} }) {
   const comments = new CommentScanner();
   lines.forEach((line, index) => {
     if (fence) {
-      if (new RegExp(`^ {0,3}\\${fence[0]}{${fence.length},}[ \\t]*$`).test(line)) fence = null;
+      if (closesFence(fence, line)) fence = null;
       return;
     }
     const seen = comments.step(line);
@@ -324,7 +350,7 @@ function knownLimits(body) {
   const close = () => { if (entry) entries.push(entry); entry = null; };
   lines.forEach((line, index) => {
     if (fence) {
-      if (new RegExp(`^ {0,3}\\${fence[0]}{${fence.length},}[ \\t]*$`).test(line)) fence = null;
+      if (closesFence(fence, line)) fence = null;
       return;
     }
     // A comment's line (CommentScanner) with text the page shows after the comment's end is an entry that never
