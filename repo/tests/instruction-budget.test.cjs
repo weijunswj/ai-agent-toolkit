@@ -1,6 +1,6 @@
 'use strict';
 
-// Byte budgets for always-loaded instruction text. Codex reads the whole user-level AGENTS.md
+// The Codex byte limit on always-loaded instruction text. Codex reads the whole user-level AGENTS.md
 // (the owner's own sections plus the Toolkit global block) and the repository's AGENTS.md up to
 // project_doc_max_bytes (32 KiB by default). Open-source Codex counts only the repository files, but
 // Codex desktop 26.1016 cut the repository rules off where both files together reached 32 KiB (UAT,
@@ -12,7 +12,6 @@ const path = require('node:path');
 const test = require('node:test');
 const { renderBlock } = require('../scripts/toolkit-managed-block.cjs');
 const { globalRulesBlock } = require('../scripts/toolkit-global-rules.cjs');
-const { controllerFiles } = require('./support/controller-text.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const RAISED_LIMIT = 64 * 1024;
@@ -37,45 +36,11 @@ test('a realistic user file, the global block and root AGENTS.md fit the raised 
   assert.match(fs.readFileSync(path.join(ROOT, 'repo/scripts/toolkit-global-rules.cjs'), 'utf8'), /const DOC_LIMIT_TARGET = 65536;/);
 });
 
-test('each block stays inside its own budget', () => {
-  // The rules audit moved the gate mechanics into the on-demand gate rules and cut the global block
-  // from 22,700 to the cap below, leaving headroom only for lanes already in flight. The governed
-  // block took the issue rules from the global layer, so its cap rose a little. The combined Codex
-  // limit above stays the hard cap.
-  // Owner record 335 (5 November) confirms 19,400 and 44,900, overriding the 4 November
-  // cap decision, preserving wording and allowing Windows CRLF. The combined limit still applies.
-  // The global cap rose to 21,800 for the Development Principles section: the owner asked on
-  // 14 November for principles that steer all development in every repository, so they load every session,
-  // then to 21,900 when the owner added fixing problems upstream, at the shared source, to the root-cause principle,
-  // then to 22,014 (owner OK, 23 November, for opening a given link yourself), inside the accuracy principle with no new line,
-  // then to 22,200 (owner record INT-TK421-1633, 8 December: one raise of about 250 bytes) for the one
-  // "OOP by default" principle line; the full design policy lives in the OOP design playbook.
-  assert.ok(crlfBytes(GLOBAL) <= 22200, `global block ${crlfBytes(GLOBAL)} bytes`);
-  // The governed cap rose to 4,850 for the Governance Principles section (owner, 14 November).
-  assert.ok(crlfBytes(GOVERNED) <= 4850, `governed rules ${crlfBytes(GOVERNED)} bytes`);
-  assert.ok(crlfBytes(ROOT_AGENTS) <= 15000, `root AGENTS.md ${crlfBytes(ROOT_AGENTS)} bytes`);
-  // CONTROLLER.md loads only for controllers, not every session. It was one file capped at 18,500
-  // bytes until its step-by-step sections moved, word for word, into the pages under
-  // repo/controller/. The core is what a controller always loads, so its cap dropped to 9,500; a
-  // page loads at its step and holds at most 5,000. A new rule goes on the page for its step.
-  assert.ok(crlfBytes(read('repo/CONTROLLER.md')) <= 9500, `CONTROLLER.md ${crlfBytes(read('repo/CONTROLLER.md'))} bytes`);
-  const pages = controllerFiles().slice(1);
-  assert.equal(pages.length, 4);
-  // The principles page alone may hold 5,090 (owner record 1295, 24 November): the hook creation rule
-  // goes there as a one-line pointer to the hook design playbook, which holds the detail. Then 5,220
-  // (owner record 1397, 28 November): a pull request changing Toolkit's own files gets its own bold
-  // line ending the owner post, a rule read before every owner post. Then 5,360 (owner record 1525,
-  // 3 December): after a turn-end owed-check stop the reply is only a Needs-you list or a single ".".
-  // Then 5,530 (owner record 1528, 3 December): an owner step's needed text, such as the merge summary
-  // before the merge card, stays in its item, and a task auto-merge landing keeps its one-line notice.
-  // Then 5,720 (owner record 1525, answer 1A): a finding unanswered for 24 hours stops every turn, and
-  // every controller catch joins the net, with a row to fix any check the net had to cover for.
-  // The gates page may hold 5,100 (owner record 1525): the G2 verdict comment's shape names the
-  // optional Mediums line, which scripts read so a PASS with open Mediums is a fix owed, not a landing.
-  // Then 5,135 (owner record 1643, 8 December): Lows as rows, so only round-1 Mediums and `then=fix`
-  // Lows owe a fix and every other Low is a task row.
-  const PAGE_CAPS = { 'repo/controller/principles.md': 5720, 'repo/controller/gates.md': 5135 };
-  for (const rel of pages) assert.ok(crlfBytes(read(rel)) <= (PAGE_CAPS[rel] ?? 5000), `${rel} ${crlfBytes(read(rel))} bytes`);
+// Toolkit sets no byte caps of its own on always-loaded or controller text (the global block, the
+// governed rules, root AGENTS.md, CONTROLLER.md and its pages): owner record INT-TK421-1686 (9 December)
+// removed them, and the 22,350 raise in INT-TK421-1684, because every raise was granted anyway. The
+// Codex limit above is a real harness cutoff and stays.
+test('the on-demand gate rules stay compact', () => {
   // The gate rules load on demand for gate sessions only, but stay compact. The cap rose from
   // 10,500 to hold the review-round rules (self-check, finding severities, narrow rechecks), then to
   // 11,750 for the hook-change merge rule (the hook test pack, revert proof and real-host smoke), then

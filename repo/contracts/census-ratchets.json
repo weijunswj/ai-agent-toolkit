@@ -107,18 +107,6 @@
       }
     ]
   },
-  "startup_text": {
-    "why": "Stops the fixed text every session loads (the global rules block, the governed rules and each skill's name and description) from growing unseen. Make room by moving or deleting a whole rule; never reword one shorter.",
-    "max_bytes": 36091,
-    "decision": "INT-TK421-1633",
-    "reason": "The one OOP by default principle line (224 bytes). The owner chose this raise for it and rejected moving another principle out to make room (Q1 C).",
-    "files": [
-      "repo/contracts/agent-rules/global-rules.md",
-      "repo/contracts/agent-rules/n8n-safety-router-adapter.md",
-      "repo/contracts/agent-rules/toolkit-governed-rules.md"
-    ],
-    "skills": "skills/*/SKILL.md"
-  },
   "copied_model_ids": {
     "why": "Stops model ids from being copied into files that should ask the registry, so a model rename changes the registry and dated records only.",
     "sources": [

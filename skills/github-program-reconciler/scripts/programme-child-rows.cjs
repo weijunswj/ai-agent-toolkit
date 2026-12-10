@@ -191,4 +191,126 @@ function doneWhenRows(body) {
   return { heading, checkboxes, plain, body: plain.length ? raw.join('\n') : text };
 }
 
-module.exports = Object.freeze({ POLISH_CAP, DONE_WHEN, sectionOf, polishRows, uncheckedRows, rowTicks, doneWhenChecks, doneWhenRows });
+// Accepted known limits (INT-TK421-1583, -1585): a task page's `## ACCEPTED KNOWN LIMITS` section, after
+// DONE WHEN, holds the findings the owner chose to park instead of fix. An entry there does not block
+// closing the task and is never a DONE WHEN row (no row id, never ticked by a Rows line); one that does not
+// hold counts as an open row, so a limit nobody approved still blocks the close. The failure it prevents:
+// rare review findings either looped through fix rounds (PR 1787, 9 rounds) or vanished into prose, and an
+// owner-parked finding had no place that let its task close.
+//
+// A default-deny reader over this subset, and nothing else:
+//   - lines split on LF (CRLF counts as LF); fenced code (``` or ~~~) and HTML comment blocks hold nothing;
+//   - the section is a `#` or `##` ATX heading whose text is `ACCEPTED KNOWN LIMITS` (any case), up to the next
+//     heading of the same or a higher level;
+//   - an entry is a list item at the top of that section (`-`, `*`, `+`, `1.` or `1)` with 0 to 3 spaces
+//     before it, a `[ ]` or `[x]` box after it read past), with the lines straight under it up to a blank
+//     line, the next item or a heading; a paragraph that reads like an entry (a `**PR <n> G2` tag, an
+//     `Approved:` or a `Doc:`) is an entry too; other text in the section (an opening sentence) is no entry;
+//   - an entry holds exactly one `Approved: <record ID> (<link to that record's comment on this task>)`,
+//     the record ID as decision records write it (`INT-TK421-1636`), and exactly one
+//     `Doc: <repository path>.md#<anchor>`, the feature doc line where the limit is written down;
+//   - an entry holding an inline HTML comment (`<!--`) does not hold: hidden text never makes it hold.
+// An entry may start `**PR <n> G2 <id>` (several ids as for a row) to say which review finding it parks.
+const LIMITS_TITLE = 'ACCEPTED KNOWN LIMITS';
+const LIMIT_ITEM = /^ {0,3}(?:[-*+]|[0-9]{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?(.*)$/;
+const ENTRY_SHAPED = /\*\*PR [1-9][0-9]{0,8} G2|\bApproved:|\bDoc:/;
+const APPROVED = /(?:^|[ \t(])Approved: ([A-Z][A-Z0-9]{0,19}(?:-[A-Z0-9]{1,20}){0,3}-[1-9][0-9]{0,6}) \(https:\/\/github\.com\/([A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100})\/issues\/([1-9][0-9]{0,8})#issuecomment-([1-9][0-9]{0,19})\)/g;
+const APPROVED_WORD = /\bApproved:/g;
+const DOC = /(?:^|[ \t(])Doc: `?((?!\/)(?![^\s`#]*\.\.)[A-Za-z0-9_.][A-Za-z0-9_./-]{0,199}\.md)#([a-z0-9][a-z0-9-]{0,99})`?(?=$|[ \t.,;)])/g;
+const DOC_WORD = /\bDoc:/g;
+const LIMIT_TAG = /^\*\*PR ([1-9][0-9]{0,8}) G2d? ([LM][1-9][0-9]?(?:(?:, | and )[LM][1-9][0-9]?)*)(?: \(|:\*\*)/;
+// The record kinds the owner's answer is posted as.
+const OWNER_RECORD = /^(?:OWNER-DECISION|SCOPE-CONFIRMED)\b/;
+
+// The entries of the ACCEPTED KNOWN LIMITS section, in page order: [{ line, text, tag, record, doc, problem }].
+// `tag` is { pr, ids } or null; `record` is { id, repository, issue, comment } or null; `doc` is
+// { path, anchor } or null; `problem` names why the entry's own text does not hold, or null.
+function knownLimits(body) {
+  const lines = String(body || '').replace(/\r\n?/g, '\n').split('\n');
+  const entries = [];
+  let fence = null, comment = false, section = 0, entry = null;
+  const close = () => { if (entry) entries.push(entry); entry = null; };
+  lines.forEach((line, index) => {
+    if (fence) {
+      if (new RegExp(`^ {0,3}\\${fence[0]}{${fence.length},}[ \\t]*$`).test(line)) fence = null;
+      return;
+    }
+    if (comment) { if (line.includes('-->')) comment = false; return; }
+    const open = FENCE_OPEN.exec(line);
+    if (open) { close(); fence = open[1]; return; }
+    if (/^ {0,3}<!--/.test(line)) { close(); comment = !line.slice(line.indexOf('<!--') + 4).includes('-->'); return; }
+    const heading = ROWS_HEADING.exec(line);
+    if (heading) {
+      close();
+      if (section && heading[1].length <= section) section = 0;
+      if (heading[1].length <= 2 && heading[2].trim().toUpperCase() === LIMITS_TITLE) section = heading[1].length;
+      return;
+    }
+    if (!section) return;
+    if (/^[ \t]*$/.test(line)) { close(); return; }
+    // A list item indented past the entry's own marker is part of that entry (a nested list).
+    const item = LIMIT_ITEM.exec(line);
+    const indent = /^ */.exec(line)[0].length;
+    if (item && !(entry && indent > entry.indent)) { close(); entry = { line: index + 1, indent, text: item[1].trim() }; return; }
+    if (entry) entry.text += ` ${line.trim()}`;
+    // A paragraph that reads like an entry is one, so an unapproved limit is never skipped.
+    else if (ENTRY_SHAPED.test(line)) entry = { line: index + 1, indent, text: line.trim() };
+  });
+  close();
+  return entries.map(read);
+}
+
+function read({ line, text }) {
+  text = text.slice(0, 4000);
+  const tag = LIMIT_TAG.exec(text);
+  const records = [...text.matchAll(APPROVED)];
+  const docs = [...text.matchAll(DOC)];
+  const out = { line, text, tag: tag ? { pr: Number(tag[1]), ids: tag[2].split(/, | and /) } : null, record: null, doc: null, problem: null };
+  if (text.includes('<!--')) return { ...out, problem: 'it holds an HTML comment: write its owner record and doc line as text the page shows' };
+  if (records.length !== 1 || (text.match(APPROVED_WORD) || []).length !== 1) {
+    return { ...out, problem: records.length > 1 || (text.match(APPROVED_WORD) || []).length > 1 ? 'it names more than one owner record'
+      : 'it names no owner record (`Approved: <record ID> (<link to the owner\'s record comment on this task>)`)' };
+  }
+  const [, id, repository, issue, commentId] = records[0];
+  out.record = { id, repository: repository.toLowerCase(), issue: Number(issue), comment: Number(commentId) };
+  if (docs.length !== 1 || (text.match(DOC_WORD) || []).length !== 1) {
+    return { ...out, problem: docs.length > 1 || (text.match(DOC_WORD) || []).length > 1 ? 'it names more than one doc line' : 'it names no doc line (`Doc: <path>.md#<anchor>`, where the feature doc writes the limit down)' };
+  }
+  out.doc = { path: docs[0][1], anchor: docs[0][2] };
+  return out;
+}
+
+// The entries of the section that do not hold, each with `problem`: its own text (knownLimits), then,
+// when `issue` and `repository` are given, a record link to another task, then, when `comments` (the
+// task's comments as GitHub gives them) is an array, a record that is not there, not posted by the owner
+// (author association OWNER) or whose first line is not `<record ID> OWNER-DECISION` or `<record ID>
+// SCOPE-CONFIRMED`. With `comments` an array that misses the record (a read that did not reach it), the
+// entry does not hold: never closed on a record nobody read. Each open entry counts as an open row.
+function openLimits(body, { issue = null, repository = null, comments = undefined } = {}) {
+  const open = [];
+  for (const entry of knownLimits(body)) {
+    if (entry.problem) { open.push(entry); continue; }
+    const { record } = entry;
+    if (issue && repository && (record.issue !== Number(issue) || record.repository !== String(repository).toLowerCase())) {
+      open.push({ ...entry, problem: `its record ${record.id} links a comment on another issue, not this task's` });
+      continue;
+    }
+    if (!Array.isArray(comments)) continue;
+    const found = comments.find(item => Number(item?.id) === record.comment);
+    const first = String(found?.body || '').replace(/\r\n?/g, '\n').split('\n')[0].trim();
+    const problem = !found ? `its record ${record.id} was not found among this task's comments`
+      : found.author_association !== 'OWNER' ? `its record ${record.id} was not posted by the owner`
+        : !first.startsWith(`${record.id} `) || !OWNER_RECORD.test(first.slice(record.id.length + 1)) ? `the comment it links is not the owner record ${record.id} (its first line must be \`${record.id} OWNER-DECISION\` or \`${record.id} SCOPE-CONFIRMED\`)`
+          : null;
+    if (problem) open.push({ ...entry, problem });
+  }
+  return open;
+}
+
+// What a task's open limits add to a finding's detail, or ''.
+function limitsNote(open) {
+  if (!open.length) return '';
+  return `; ${open.length} accepted known limit${open.length === 1 ? '' : 's'} not holding (line ${open.map(entry => entry.line).join(', ')}: ${open[0].problem})`;
+}
+
+module.exports = Object.freeze({ POLISH_CAP, DONE_WHEN, LIMITS_TITLE, sectionOf, polishRows, uncheckedRows, rowTicks, doneWhenChecks, doneWhenRows, knownLimits, openLimits, limitsNote });
