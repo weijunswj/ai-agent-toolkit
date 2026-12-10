@@ -25,6 +25,14 @@ const allowlists = {
     'src/ui-ux-pro-max/data/**/*.csv',
     'LICENSE'
   ],
+  'Traction-AI-Labs/skills': [
+    'plugins/humanize-writing/skills/humanize-writing/SKILL.md',
+    'plugins/humanize-writing/skills/humanize-writing/references/patterns.md',
+    'plugins/humanize-writing/LICENSE',
+    'plugins/humanize-writing/skills/humanize-writing/LICENSE',
+    'LICENSE',
+    'NOTICE.md'
+  ],
   'tohin003/Truthstone': [
     'plugins/truthstone-practices/skills/evidence-before-done/SKILL.md',
     'plugins/truthstone-practices/skills/diff-review/SKILL.md',

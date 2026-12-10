@@ -371,6 +371,9 @@ test('the unittest reader names the modules a run\'s results name besides the un
   assert.deepEqual(otherModules('double (test_m)\nDoctest: test_m.double ... ok', 'test_m'), []);
   assert.deepEqual(otherModules('triple (lib)\nDoctest: lib.triple ... ok', 'test_m'), ['lib']);
   assert.deepEqual(otherModules('setUpModule (test_other) ... ERROR', 'test_m'), ['test_other']);
+  // A doctest in a top-level module's own docstring prints its header with empty brackets.
+  assert.deepEqual(otherModules('test_m ()\nDoctest: test_m ... ok', 'test_m'), []);
+  assert.deepEqual(otherModules('modlib ()\nDoctest: modlib ... ok', 'test_m'), ['modlib']);
 });
 
 const otherModuleMessage = (unit, others, module) => `${unit}: its run also ran tests of module ${others}, not only ${module}, so it has no result. Tests of another module would be counted again in every unit that reaches them: a package load_tests that ignores its pattern argument, a TestCase class imported from another module, or a load_tests that adds another module's doctests. Make load_tests use its pattern and add only this module's doctests, and import no TestCase class.\n`;
@@ -398,11 +401,14 @@ test('a unittest unit whose run also holds another module\'s tests has no result
 });
 
 // The unit's own doctests and its module fixtures have one-part ids; they are the unit's own. A
-// library's doctests added by load_tests are another module's.
+// library's doctests added by load_tests are another module's, in a function or in the module's own
+// docstring.
 test('a unittest unit keeps its own doctests and module fixture errors, and refuses another module\'s doctests', (t) => {
   const root = fixture(t, {
     'lib.py': 'def triple(x):\n    """\n    >>> triple(1)\n    3\n    """\n    return x * 3\n',
-    'test_own.py': 'import doctest\nimport unittest\n\n\ndef double(x):\n    """\n    >>> double(2)\n    4\n    """\n    return x * 2\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite())\n    return tests\n',
+    'modlib.py': '"""\n>>> 1 + 1\n2\n"""\n',
+    'test_modlib.py': 'import doctest\nimport unittest\n\nimport modlib\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite(modlib))\n    return tests\n',
+    'test_own.py': '"""\n>>> 2 + 2\n4\n"""\nimport doctest\nimport unittest\n\n\ndef double(x):\n    """\n    >>> double(2)\n    4\n    """\n    return x * 2\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite())\n    return tests\n',
     'test_setup.py': 'import unittest\n\n\ndef setUpModule():\n    raise RuntimeError("module fixture failed")\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n',
     'test_lib.py': 'import doctest\nimport unittest\n\nimport lib\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite(lib))\n    return tests\n',
   });
@@ -416,7 +422,7 @@ test('a unittest unit keeps its own doctests and module fixture errors, and refu
   };
   const own = runOne('test_own.py');
   assert.equal(own.run.status, 0, own.run.stderr);
-  assert.equal(own.record.counts.tests, 2, 'the test and the doctest');
+  assert.equal(own.record.counts.tests, 3, 'the test, the function doctest and the module docstring doctest');
   assert.equal(own.record.counts.failed, 0);
   const setup = runOne('test_setup.py');
   assert.equal(setup.run.status, 1, setup.run.stderr);
@@ -426,6 +432,10 @@ test('a unittest unit keeps its own doctests and module fixture errors, and refu
   assert.equal(library.run.status, 1, library.run.stderr);
   assert.ok(library.run.stderr.includes(otherModuleMessage(unitPath('test_lib.py'), 'lib', 'test_lib')), library.run.stderr);
   assert.equal(library.record, undefined, 'no result');
+  const moduleDoc = runOne('test_modlib.py');
+  assert.equal(moduleDoc.run.status, 1, moduleDoc.run.stderr);
+  assert.ok(moduleDoc.run.stderr.includes(otherModuleMessage(unitPath('test_modlib.py'), 'modlib', 'test_modlib')), moduleDoc.run.stderr);
+  assert.equal(moduleDoc.record, undefined, 'no result');
 });
 
 // Units of two pieces in one named-file run: one run folder, each piece's runner on its own units,

@@ -26,7 +26,7 @@ const REQUIRED_JOBS = Object.freeze(['gate', 'issue-closure']);
 const LEG_SETS = Object.freeze({ validate: REQUIRED_JOBS, gate: TEST_JOBS });
 const JOB_ORDER = Object.freeze(['route', ...TEST_JOBS, 'issue-closure', 'gate', 'validate']);
 // The Windows hook-pack groups: each matrix member runs the families joined by +.
-const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+issue-closure+merge-auto', 'closure-matrix', 'closure-shell', 'env-edit+gate-chat+merge-launch+merge-sequence+push', 'fault+governance', 'merge']);
+const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+issue-closure', 'closure-matrix', 'closure-shell', 'env-edit+fault+gate-chat+merge-auto+merge-launch', 'governance', 'merge', 'merge-sequence+push']);
 
 // Every test unit the pieces find, repo-relative with forward slashes, sorted. A unit two pieces
 // claim stops every runner mode.
@@ -176,37 +176,40 @@ const CLOCK_AHEAD_JOB = [
   '        run: node repo/scripts/run-tests.cjs --clock-ahead --clock-offset-days 400 --temp-root "${{ runner.temp }}/tests"',
 ].join('\n');
 
-// Linux runs the full hook pack. Windows starts its hooks far more slowly, so it splits the pack
-// into groups of families balanced by measured time, each in its own job: not one job per family,
-// since every job waits for one of the account's 20 concurrent runner slots. A slow runner takes up
-// to 1.4 times the usual time, so a group's usual time stays well under its budget. A group joins its
-// families with + (a comma would split the YAML flow list, and PowerShell would split an unquoted
-// comma list into an array); the value is quoted so the shell passes one word.
-// Both jobs are required, and fail-fast stays off for every group.
-const HOOK_PACK_JOB = [
-  '  hook-pack:',
-  ...SKIPPED_ON_LIGHT,
-  '    runs-on: ${{ matrix.os }}',
-  '    timeout-minutes: 15',
-  '    strategy:',
-  '      fail-fast: false',
-  '      matrix:',
-  '        os: [ubuntu-latest]',
-  '    steps:',
-  ...CHECKOUT_STEP,
-  '',
-  '      - name: Install dependencies',
-  '        run: npm ci --ignore-scripts',
-  '',
-  '      - name: Run the hook pack',
-  '        run: node repo/scripts/toolkit-hook-pack.cjs run --budget-seconds 360',
-].join('\n');
+// The Linux hook-pack groups, joined by + as on Windows.
+const HOOK_PACK_LINUX_GROUPS = Object.freeze(['attribution+closure-matrix+env-edit+governance+merge+merge-auto+merge-launch+push', 'closure-shell+fault+gate-chat+issue-closure+merge-sequence']);
 
-const HOOK_PACK_WINDOWS_JOB = HOOK_PACK_JOB
-  .replace('  hook-pack:', '  hook-pack-windows:')
-  .replace('    runs-on: ${{ matrix.os }}', '    runs-on: windows-latest')
-  .replace('        os: [ubuntu-latest]', `        families: [${HOOK_PACK_WINDOWS_GROUPS.join(', ')}]`)
-  .replace(' run --budget-seconds 360', ' run --family "${{ matrix.families }}" --budget-seconds 420');
+// Each system splits the hook pack into groups of families balanced by measured time (the pack's
+// scoreboard gives each family's seconds), each group in its own job: not one job per family, since
+// every job waits for one of the account's 20 concurrent runner slots. Windows starts its hooks far
+// more slowly, so it has more groups. A slow runner takes up to 1.4 times the usual time, so a
+// group's usual time stays well under its budget: 360 seconds on Linux, 420 on Windows. A group
+// joins its families with + (a comma would split the YAML flow list, and PowerShell would split an
+// unquoted comma list into an array); the value is quoted so the shell passes one word.
+// Both jobs are required, and fail-fast stays off for every group.
+function hookPackJob(name, runsOn, groups, budgetSeconds) {
+  return [
+    `  ${name}:`,
+    ...SKIPPED_ON_LIGHT,
+    `    runs-on: ${runsOn}`,
+    '    timeout-minutes: 15',
+    '    strategy:',
+    '      fail-fast: false',
+    '      matrix:',
+    `        families: [${groups.join(', ')}]`,
+    '    steps:',
+    ...CHECKOUT_STEP,
+    '',
+    '      - name: Install dependencies',
+    '        run: npm ci --ignore-scripts',
+    '',
+    '      - name: Run the hook pack',
+    `        run: node repo/scripts/toolkit-hook-pack.cjs run --family "\${{ matrix.families }}" --budget-seconds ${budgetSeconds}`,
+  ].join('\n');
+}
+
+const HOOK_PACK_JOB = hookPackJob('hook-pack', 'ubuntu-latest', HOOK_PACK_LINUX_GROUPS, 360);
+const HOOK_PACK_WINDOWS_JOB = hookPackJob('hook-pack-windows', 'windows-latest', HOOK_PACK_WINDOWS_GROUPS, 420);
 
 // The check run names each test job reports in a run that ran it, by job: a matrix job adds its
 // value in brackets. The route job requires every one of them to have passed in a run it reuses.
@@ -215,7 +218,7 @@ function testJobCheckNames(manifest) {
     'tests-linux': shardIds(manifest, 'linux').map((id) => `tests-linux (${id})`),
     'tests-windows': shardIds(manifest, 'windows').map((id) => `tests-windows (${id})`),
     'tests-clock-ahead': ['tests-clock-ahead'],
-    'hook-pack': ['hook-pack (ubuntu-latest)'],
+    'hook-pack': HOOK_PACK_LINUX_GROUPS.map((group) => `hook-pack (${group})`),
     'hook-pack-windows': HOOK_PACK_WINDOWS_GROUPS.map((group) => `hook-pack-windows (${group})`),
   };
 }
@@ -401,8 +404,8 @@ const WORKFLOW_HEADER = [
   '# cancelled). Each run attempt uploads its own summary artifact and the check keeps the newest',
   '# attempt of each shard, so re-running a failed shard can clear it. The tests-clock-ahead job runs',
   '# the test files that pin a calendar date with Node\'s clock 400 days ahead, so a test that only',
-  '# passes near the date it pins fails now rather than months later. The hook-pack job runs the full',
-  '# pack on Linux; hook-pack-windows runs it in groups of families. The issue-closure job checks live',
+  '# passes near the date it pins fails now rather than months later. The hook-pack job runs the pack',
+  '# on Linux and hook-pack-windows on Windows, each in groups of families. The issue-closure job checks live',
   '# PR text and all commits against native descendant state, and that each known-bad hook-pack row',
   '# names an open issue (toolkit-hook-pack.cjs check-issues). It runs on every event, light runs',
   '# included, so a fixed body clears it without a new commit. Personal data and plain text are',
@@ -540,6 +543,7 @@ module.exports = Object.freeze({
   ROOT,
   SUMMARY_SCHEMA: engine.SUMMARY_SCHEMA,
   GATE_VERIFY_COMMAND,
+  HOOK_PACK_LINUX_GROUPS,
   HOOK_PACK_WINDOWS_GROUPS,
   JOB_ORDER,
   LEG_SETS,

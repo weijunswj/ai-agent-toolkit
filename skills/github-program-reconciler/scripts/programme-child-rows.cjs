@@ -31,12 +31,17 @@ function polishRows(body) {
   return { rows: 0, under: 'no ROWS or DONE WHEN heading' };
 }
 
-// The unchecked DONE WHEN rows of a page, nested ones too, and a row shown after a comment on its line
-// (text on the page, never a ticked box).
+// The unchecked DONE WHEN rows of a page, nested ones too, and a row shown after a comment on its opening
+// or closing line (text on the page, never a ticked box).
 function uncheckedRows(body) {
   const doneWhen = sectionOf(body, DONE_WHEN);
   if (!doneWhen) return 0;
-  const shown = doneWhen.text.split('\n').filter(line => /^[ \t]*[-*+] \[[ xX]\] /.test(shownAfterComment(line))).length;
+  let inside = false, shown = 0;
+  for (const line of doneWhen.text.split('\n')) {
+    const text = inside ? (line.includes('-->') ? shownText(line, true) : '') : shownAfterComment(line);
+    if (/^[ \t]*[-*+] \[[ xX]\] /.test(text)) shown += 1;
+    inside = inside ? !line.includes('-->') : /^ {0,3}<!--/.test(line) && commentLeftOpen(line);
+  }
   return (doneWhen.text.match(/^[ \t]*[-*+] \[ \] /gm) || []).length + shown;
 }
 
@@ -46,8 +51,9 @@ function uncheckedRows(body) {
 //   - a row is `- [ ] ` or `- [x] ` (`*` or `+` for `-`, X in either case) with 0 to 3 spaces before
 //     it, under an ATX heading whose text starts `DONE WHEN` or `ROWS`, up to the next heading of the
 //     same or a higher level; fenced code (``` or ~~~, to its closing fence or the end) and an HTML
-//     comment block (a line starting `<!--`, to the line holding `-->`) hold no rows or headings, but a row
-//     the page shows after the comment's end on that line counts as an unticked row (it shows as text);
+//     comment block (a line starting `<!--`, to the line holding `-->` after it) hold no rows or headings,
+//     but a row the page shows after the comment's end, on its opening or its closing line, counts as an
+//     unticked row (it shows as text);
 //   - a merged PR is a row of the one STATE block the sweep draws (one BEGIN STATE line, then one END
 //     STATE line) whose status cell starts MERGED and whose Merged SHA cell links a full commit.
 // Only a row in that subset counts as ticked, and only such a STATE row as merged: a tab or deeper
@@ -63,20 +69,35 @@ const MERGED_ROW = /^\|.*\|#(\d+)\|MERGED(?: · [^|]*)?\|\[[0-9a-f]{7,40}\]\(htt
 // A generated block's BEGIN or END line (toolkit-managed-block.cjs markers).
 const MANAGED = /^<!-- AI-AGENT-TOOLKIT:[^\s:]+:(BEGIN|END) /;
 
-// The text a line that opens with a comment shows after the comment's end, or '': GitHub shows it as
-// text, never as a checkbox. Only the text outside every comment on the line is kept, and a comment
-// left open runs to the line's end.
-function shownAfterComment(line) {
-  if (!/^ {0,3}<!--/.test(line)) return '';
+// The text a line shows outside its comments, '' when none: GitHub shows it as text, never as a
+// checkbox. `inside`: the line starts inside a comment an earlier line opened. A comment's `-->` may
+// follow its `<!--` at once (`<!-->` and `<!--->` are whole comments), and a comment left open runs to
+// the line's end.
+function shownText(line, inside) {
   let shown = '', at = 0;
   for (;;) {
+    if (inside) {
+      const end = line.indexOf('-->', at);
+      if (end < 0) return shown.trim();
+      at = end + 3;
+    }
     const open = line.indexOf('<!--', at);
     if (open < 0) return (shown + line.slice(at)).trim();
     shown += line.slice(at, open);
-    const end = line.indexOf('-->', open + 4);
-    if (end < 0) return shown.trim();
-    at = end + 3;
+    at = open + 2;
+    inside = true;
   }
+}
+
+// The text a line that opens with a comment shows, or ''.
+function shownAfterComment(line) {
+  return /^ {0,3}<!--/.test(line) ? shownText(line, false) : '';
+}
+
+// Whether a line that opens with a comment leaves it open: Markdown ends a comment block on the first
+// line holding `-->` after its `<!--`, so the next line is page text again.
+function commentLeftOpen(line) {
+  return !line.slice(line.indexOf('<!--') + 2).includes('-->');
 }
 
 // The one line walk both readers below share, so the rows the backfill converts are exactly the rows
@@ -93,7 +114,11 @@ function walkRows(lines, { top = () => {}, row = () => {} }) {
       return;
     }
     if (comment) {
-      if (line.includes('-->')) comment = false;
+      // The comment ends on this line; the text the page shows after its `-->` is read as on an opening line.
+      if (!line.includes('-->')) return;
+      comment = false;
+      const shown = section ? shownText(line, true) : '';
+      if (shown) row(line, index, { doneWhen, generated: generated > 0, shown });
       return;
     }
     top(line, index, generated > 0);
@@ -102,7 +127,7 @@ function walkRows(lines, { top = () => {}, row = () => {} }) {
     if (/^ {0,3}<!--/.test(line)) {
       const managed = MANAGED.exec(line);
       if (managed) generated = Math.max(0, generated + (managed[1] === 'BEGIN' ? 1 : -1));
-      comment = !line.slice(line.indexOf('<!--') + 4).includes('-->');
+      comment = commentLeftOpen(line);
       const shown = section && !comment ? shownAfterComment(line) : '';
       if (shown) row(line, index, { doneWhen, generated: generated > 0, shown });
       return;
@@ -233,12 +258,13 @@ function doneWhenRows(body) {
 //     before it, a `[ ]` or `[x]` box after it read past), with the lines straight under it up to a blank
 //     line, the next item or a heading; a paragraph that reads like an entry (a `**PR <n> G2` tag, an
 //     `Approved:` or a `Doc:`) is an entry too, with no nested list; a line or nested item that opens with a
-//     `**PR <n> G2` tag starts an entry of its own; a comment line with text the page shows after its `-->`
-//     is an entry; other text in the section (an opening sentence) is no entry;
+//     `**PR <n> G2` tag starts an entry of its own; a comment's opening or closing line with text the page
+//     shows after its `-->` is an entry; other text in the section (an opening sentence) is no entry;
 //   - an entry holds exactly one `Approved: <record ID> (<link to that record's comment on this task>)`,
 //     the record ID as decision records write it (`INT-TK421-1636`), and exactly one
 //     `Doc: <repository path>.md#<anchor>`, the feature doc line where the limit is written down;
-//   - an entry holding an inline HTML comment (`<!--`) does not hold: hidden text never makes it hold.
+//   - an entry holding a comment's start or end (`<!--` or `-->`) does not hold: hidden or half-hidden text
+//     never makes it hold, wherever the comment began.
 // An entry may start `**PR <n> G2 <id>` (several ids as for a row) to say which review finding it parks.
 const LIMITS_TITLE = 'ACCEPTED KNOWN LIMITS';
 const LIMIT_ITEM = /^ {0,3}(?:[-*+]|[0-9]{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?(.*)$/;
@@ -265,13 +291,19 @@ function knownLimits(body) {
       if (new RegExp(`^ {0,3}\\${fence[0]}{${fence.length},}[ \\t]*$`).test(line)) fence = null;
       return;
     }
-    if (comment) { if (line.includes('-->')) comment = false; return; }
+    // Text the page shows after a comment's end, on its opening or its closing line, is an entry that never
+    // holds (read): hidden or half-hidden text never makes it hold.
+    if (comment) {
+      if (!line.includes('-->')) return;
+      comment = false;
+      if (section && shownText(line, true)) entry = { line: index + 1, indent: 0, text: line.trim(), paragraph: true };
+      return;
+    }
     const open = FENCE_OPEN.exec(line);
     if (open) { close(); fence = open[1]; return; }
     if (/^ {0,3}<!--/.test(line)) {
       close();
-      comment = !line.slice(line.indexOf('<!--') + 4).includes('-->');
-      // Text the page shows after the comment's end is an entry; it holds `<!--`, so it never holds (read).
+      comment = commentLeftOpen(line);
       if (section && shownAfterComment(line)) entry = { line: index + 1, indent: 0, text: line.trim(), paragraph: true };
       return;
     }
@@ -305,7 +337,7 @@ function read({ line, text }) {
   const records = [...text.matchAll(APPROVED)];
   const docs = [...text.matchAll(DOC)];
   const out = { line, text, tag: tag ? { pr: Number(tag[1]), ids: tag[2].split(/, | and /) } : null, record: null, doc: null, problem: null };
-  if (text.includes('<!--')) return { ...out, problem: 'it holds an HTML comment: write its owner record and doc line as text the page shows' };
+  if (text.includes('<!--') || text.includes('-->')) return { ...out, problem: 'it holds an HTML comment: write its owner record and doc line as text the page shows' };
   if (records.length !== 1 || (text.match(APPROVED_WORD) || []).length !== 1) {
     return { ...out, problem: records.length > 1 || (text.match(APPROVED_WORD) || []).length > 1 ? 'it names more than one owner record'
       : 'it names no owner record (`Approved: <record ID> (<link to the owner\'s record comment on this task>)`)' };
