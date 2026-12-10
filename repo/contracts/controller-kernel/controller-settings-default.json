@@ -1,5 +1,5 @@
 {
   "schema": "toolkit.controller-settings-default.v1",
   "live_lanes": 1,
-  "guidance": "Controller settings for one repository on this computer. live_lanes is how many tasks the controller works at once (1 to 9); the owner changes it by saying so, and the controller runs toolkit-controller-settings.cjs set --here --live-lanes <n> --owner-said \"<their words>\". The stack profile follows the app the controller runs in unless one is saved here."
+  "guidance": "Controller settings for one repository on this computer. live_lanes is how many tasks the controller works at once (1 to 9, or uncapped for no cap); the owner changes it by saying so, and the controller runs toolkit-controller-settings.cjs set --here --live-lanes <n or uncapped> --owner-said \"<their words>\". The stack profile follows the app the controller runs in unless one is saved here."
 }

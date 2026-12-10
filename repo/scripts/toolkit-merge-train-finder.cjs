@@ -105,6 +105,7 @@ const requiredChecks = require('../../skills/github-program-reconciler/scripts/r
 const protection = require('./toolkit-governance-protection.cjs');
 const { failedBoarding, landingRoute, stackTip } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
+const { prClaims } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
 const reviewCap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
 
@@ -336,7 +337,20 @@ function judge(pull, facts, { required, producers, branch, held, tiers, registry
   if (route) return { skip: route };
   const links = body.split(/\r?\n/).map(line => line.trim()).filter(line => LINK.test(line));
   const pack = packChanges(body);
-  return { member: { pr: pull.number, head, g2: review.g2, tier: review.tier, bump: bumps[0][1], uat: uat[0].trim(), links, ...(pack.length ? { pack_changes: pack } : {}) } };
+  const rows = rowsOf(body, links, facts.repository || null);
+  return { member: { pr: pull.number, head, g2: review.g2, tier: review.tier, bump: bumps[0][1], uat: uat[0].trim(), links, ...(rows.length ? { rows } : {}), ...(pack.length ? { pack_changes: pack } : {}) } };
+}
+
+// A member's Rows lines for the tasks its link lines name, each written `Rows #<task>: ...` as the closing
+// check reads the body (programme-rows.cjs prClaims), so the train body carries them and the closing check
+// reads the train as it reads the member (PR 1935 G2 M2). A line the closing check would not read gives none.
+function rowsOf(body, links, repository) {
+  const { claims } = prClaims(body, { repository });
+  const tasks = [...new Set(links.map(line => Number(/#(\d+)/.exec(line)[1])))].filter(task => claims.has(task));
+  return tasks.map(task => {
+    const claim = claims.get(task);
+    return `Rows #${task}: ${claim.none ? 'none' : claim.items.map(item => (item.kind === 'done' ? `${item.id}` : `${item.id} (${item.kind})`)).join(', ')}`;
+  });
 }
 
 // Why the round cap keeps `verdict` (at `head`) from landing, or null (review-cap.cjs landingReview): a fix

@@ -247,7 +247,7 @@ const mergeScope = require('./toolkit-auto-merge-eligible.cjs');
 const projectsCloud = require('./toolkit-projects-cloud.cjs');
 const bindingCache = require('./toolkit-governance-binding.cjs');
 const { validateRemoteIdentity, repositoryIdForCanonicalRemote } = require('./toolkit-repository-identity.cjs');
-const { GitHubTransport, IssueClosureGuard } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const { GitHubTransport, IssueClosureGuard, closureRows } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
 
 const APPROVALS_BASENAME = 'merge-approvals.v1.json';
@@ -2602,6 +2602,7 @@ function decide(input, { registryOptions = {}, now, environment = process.env, h
     } catch (error) { return refuse(error.unmatched ? 'this merge sits inside an assignment, script block or wrapper Toolkit does not read, or a quoted mention sits beside it, so its merge text stays generated or unresolved and it was refused. The approval is kept. Run the merge as its own command.' : error.code === 'MERGE_TEXT_UNRESOLVED' ? 'merge-message content is generated or unresolved. Provide literal text, or write the body file in a separate command before retrying.' : 'the merge-message file could not be read. Provide a readable body file or literal heredoc.'); }
     try {
       const guard = closureGuard || new IssueClosureGuard({ repository: merge.repository, deadlineMs, deadline, maxRequests, readFloorMs: READ_FLOOR_MS,
+        rows: closureRows,
         transport: transport || new GitHubTransport({ ghPath: resolveExecutable('gh', { cwd: cwd || process.cwd(), environment }), timeoutMs }) });
       const result = guard.checkPullRequest(merge.pr, { head: merge.sha, mergeTexts });
       if (result.status !== 'allowed') return refuse(result.reason);

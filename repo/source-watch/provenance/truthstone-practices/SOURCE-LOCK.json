@@ -7,6 +7,9 @@
   "source_update_policy": "manual_review_required",
   "public_attribution_required": true,
   "watch_path": "plugins/truthstone-practices",
+  "watch_also": [
+    "LICENSE"
+  ],
   "files": [
     {
       "mode": "adapted",
