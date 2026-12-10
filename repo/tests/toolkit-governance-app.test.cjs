@@ -17,7 +17,9 @@ const found = { variable: 'found', secret: 'found' };
 const missing = { variable: 'missing', secret: 'missing' };
 
 test('the App holds one permission list', () => {
-  assert.deepEqual(app.APP.permissions, { contents: 'write', issues: 'write', pull_requests: 'write', checks: 'read', statuses: 'read' });
+  // Actions (read): on a private repository the check readers need the workflow runs at a head
+  // (required-checks.cjs); owner decision INT-TK421-1652.
+  assert.deepEqual(app.APP.permissions, { contents: 'write', issues: 'write', pull_requests: 'write', checks: 'read', statuses: 'read', actions: 'read' });
   assert.equal(app.creationLink, undefined, 'the setup script builds the App from its own manifest');
 });
 

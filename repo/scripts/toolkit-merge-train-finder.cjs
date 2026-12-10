@@ -230,20 +230,23 @@ function ghPages(endpoint, jq) {
 
 // The check contexts at one commit of `repository`, read through `gh api` (REST): its check runs, the
 // workflow runs at that head (each Actions check run's workflow file and event) and its statuses. A
-// refused workflow-runs read stops naming the Actions (read) permission (required-checks.cjs).
+// refused workflow-runs read, or one that hid the runs, stops naming the Actions (read) permission
+// (required-checks.cjs).
 function readCommitChecks(repository, sha) {
   if (!SHA40.test(String(sha || ''))) throw new Error(`could not read the checks of ${sha}: not a full commit SHA`);
   const checkRuns = ghPages(`repos/${repository}/commits/${sha}/check-runs?per_page=100`, '.check_runs[]');
   let workflowRuns;
   try { workflowRuns = ghPages(`repos/${repository}/actions/runs?head_sha=${sha}&per_page=100`, '.workflow_runs[]'); } catch (error) { throw requiredChecks.runsReadError(error); }
   const statuses = ghPages(`repos/${repository}/commits/${sha}/status?per_page=100`, '.statuses[]');
-  return requiredChecks.fromRest({ checkRuns, workflowRuns, statuses });
+  return requiredChecks.stopIfRunsHidden(requiredChecks.fromRest({ checkRuns, workflowRuns, statuses }), workflowRuns);
 }
 
-// The check contexts a --live file gives for `sha` (null: the default branch's head).
+// The check contexts a --live file gives for `sha` (null: the default branch's head), read as GitHub's
+// own answer would be (a file that hid the workflow runs stops the same way).
 function liveChecks(facts, sha) {
   const pick = (key, mainKey) => (sha === null ? facts[mainKey] : (facts[key] || {})[sha]) || [];
-  return requiredChecks.fromRest({ checkRuns: pick('checks', 'main_checks'), workflowRuns: pick('workflow_runs', 'main_workflow_runs'), statuses: pick('statuses', 'main_statuses') });
+  const workflowRuns = pick('workflow_runs', 'main_workflow_runs');
+  return requiredChecks.stopIfRunsHidden(requiredChecks.fromRest({ checkRuns: pick('checks', 'main_checks'), workflowRuns, statuses: pick('statuses', 'main_statuses') }), workflowRuns);
 }
 
 // The required checks that do not read passed at a head (required-checks.cjs), by name. `producers` is
