@@ -830,6 +830,8 @@ test('command line: example plan allows, a hold exits 2, usage errors exit 1', (
 test('skill text stays within its budget and names every reason the checker can return', () => {
   const skill = fs.readFileSync(path.join(skillRoot, 'SKILL.md'), 'utf8');
   assert.ok(Buffer.byteLength(skill) <= 6144, 'SKILL.md should stay under about 6 KB');
+  // Windows checks the file out with CRLF line endings: hold the same cap there on every platform.
+  assert.ok(Buffer.byteLength(skill.replace(/\r?\n/g, '\r\n')) <= 6144, 'SKILL.md should stay under about 6 KB with CRLF line endings');
   for (const code of Object.values(REASONS)) assert.ok(skill.includes(code), `SKILL.md should explain ${code}`);
   const listed = (lead) => {
     const line = skill.split('\n').find((entry) => entry.includes(lead));
@@ -847,9 +849,9 @@ test('skill text stays within its budget and names every reason the checker can 
   }
   assert.ok(skill.includes('(references/release-uat.md)'), 'SKILL.md should link the release UAT reference');
   assert.ok(skill.includes('(references/live-change-rules.md)'), 'SKILL.md should link the live-change rules');
-  assert.ok(skill.includes('(references/staged-change.md)'), 'SKILL.md should link the staged-change reference');
+  assert.ok(skill.includes('**Trigger pauses, host resizes, SSH, stages:** [rules](references/live-change-rules.md)'), 'SKILL.md should route staged changes through the live-change rules');
   const rules = fs.readFileSync(path.join(skillRoot, 'references', 'live-change-rules.md'), 'utf8');
-  for (const claim of ['**Pausing a trigger**', '**Host resizes**', '`ssh` with the owner\'s own keys comes first', 'No SSH broker']) {
+  for (const claim of ['**Pausing a trigger**', '**Host resizes**', '[stages](staged-change.md)', '`ssh` with the owner\'s own keys comes first', 'No SSH broker']) {
     assert.ok(rules.includes(claim), `live-change-rules.md should keep "${claim}"`);
   }
   const contract = fs.readFileSync(path.join(skillRoot, 'references', 'backup-and-recovery.md'), 'utf8');

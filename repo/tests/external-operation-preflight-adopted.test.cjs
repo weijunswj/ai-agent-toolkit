@@ -76,7 +76,7 @@ test('the adopted text links to its attribution and leaves out the rejected part
 });
 
 test('the skill, its live-change rules and self-hosted-service-safety route to the new guidance', () => {
-  assert.match(read(`${SKILL}/SKILL.md`), /multi-step: \[stages\]\(references\/staged-change\.md\)/);
+  assert.match(read(`${SKILL}/SKILL.md`), /SSH, stages:\*\* \[rules\]\(references\/live-change-rules\.md\)/);
   assert.match(read(`${SKILL}/references/live-change-rules.md`), /\[stages\]\(staged-change\.md\)/);
   const persistence = read('skills/self-hosted-service-safety/SKILL.md').split('\n').find((line) => line.startsWith('- Persistence and recovery:'));
   assert.match(persistence, /Recovery targets \(RPO, RTO\) and multi-step changes[^\n]*`external-operation-preflight`/);
