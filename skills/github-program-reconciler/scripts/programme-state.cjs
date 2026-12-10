@@ -1626,11 +1626,15 @@ function renderRowsBlockBody(child) {
 
 // Counts the DONE WHEN rows on a task page this pass read (rowTicks) into private.done_when, or
 // removes the count when the page has none. A page the pass did not read completely keeps the
-// stored count.
-function noteDoneWhen(child, issue) {
-  // An accepted known limit whose own text does not hold counts as one more open row (openLimits).
+// stored count. `comments`: the task's comments this pass read, or undefined.
+function noteDoneWhen(child, issue, comments) {
+  // An accepted known limit that does not hold counts as one more open row, its record checked as
+  // READY_TO_CLOSE and LIMIT_NOT_HOLDING check it (Reconciler.openLimitsOf): against the comments this
+  // pass read; an open task's unread thread holds every limit open, so Progress never reads n/n on a
+  // record nobody read; a closed task's unread thread is judged by its page's own text.
   const read = issue && !issue.is_pull_request && issue.complete !== false && typeof issue.body === 'string';
-  const limits = read ? childRows().openLimits(issue.body, { issue: child.issue, repository: child.repository }).length : 0;
+  const checked = Array.isArray(comments) ? comments : issue?.state === 'closed' ? undefined : [];
+  const limits = read ? childRows().openLimits(issue.body, { issue: child.issue, repository: child.repository, comments: checked }).length : 0;
   // With rows set the count is the rows' (rowsCount), whatever the page shows.
   if (child.private?.rows) {
     const { done, counted } = rowsReader().rowsCount(child.private.rows);
@@ -9760,7 +9764,7 @@ class Reconciler {
     // table and the count draw the same whether or not a later pass can read the facts.
     const states = observed.rowStates?.get(outcome.issue)?.states;
     if (states && child.private?.rows) child.private = { ...child.private, rows: { ...child.private.rows, facts: { ...child.private.rows.facts, states } } };
-    child = noteDoneWhen(child, issue);
+    child = noteDoneWhen(child, issue, observed.comments?.get(outcome.issue));
     // A thawed page: the state's frozen entry goes once the open page shows no frozen part.
     if (child.private?.frozen && issue?.state === 'open' && typeof issue.body === 'string' && !freezer().markOf(issue.body) && !/^# RECORD[ \t]*$/m.test(issue.body)) {
       child.private = { ...child.private };
