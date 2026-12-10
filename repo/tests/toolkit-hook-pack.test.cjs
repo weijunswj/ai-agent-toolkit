@@ -130,6 +130,8 @@ test('a stall-module row gives each hook the timeout its host gives it, so a hoo
   assert.equal(pack.hookTimeoutMs('claude', 'UserPromptSubmit', {}), 30000);
   assert.equal(pack.hookTimeoutMs('codex', 'UserPromptSubmit', {}), 600000);
   assert.equal(pack.hookTimeoutMs('codex', 'SessionEnd', {}), 1000);
+  // A host repo/tests/hook-pack/host-timeouts.json does not list never gets a made-up wait.
+  assert.throws(() => pack.hookTimeoutMs('other-host', 'PreToolUse', {}), /gives no default timeout for other-host PreToolUse/);
   // The real stall row through the runner, with a process starter that records each hook's timeout
   // and answers at once: a stall cap put back anywhere in the runner shows as a shorter timeout here.
   const timeouts = [];

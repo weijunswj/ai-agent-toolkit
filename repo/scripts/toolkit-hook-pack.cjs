@@ -70,15 +70,17 @@ const HOOKS_JSON = Object.freeze({ claude: '.claude-plugin/hooks/hooks.json', co
 const ROOT_VARIABLE = Object.freeze({ claude: '${CLAUDE_PLUGIN_ROOT}', codex: '${PLUGIN_ROOT}' });
 // Each hook keeps its own timeout, as the hosts do, on a stall-module row too: a hook that runs a
 // module as its own timed process (the push check) answers within its own timeout, so a shorter wait
-// would stop it before it decides. A command hook that names none gets its host's documented default:
-// 600 s on both hosts, lowered on a few events (code.claude.com/docs/en/hooks and
-// developers.openai.com/codex/hooks, "timeout").
-const DEFAULT_TIMEOUT_SECONDS = 600;
-const LOWERED_DEFAULT_SECONDS = Object.freeze({
-  claude: Object.freeze({ UserPromptSubmit: 30, PreModelSwitch: 30, PostModelSwitch: 30, MessageDisplay: 10 }),
-  codex: Object.freeze({ SessionEnd: 1, Interrupt: 1 }),
-});
-const hookTimeoutMs = (host, event, hook) => (hook.timeout || LOWERED_DEFAULT_SECONDS[host]?.[event] || DEFAULT_TIMEOUT_SECONDS) * 1000;
+// would stop it before it decides. A command hook that names none gets the time its host documents
+// for that event (repo/tests/hook-pack/host-timeouts.json); a host the file does not list fails.
+let hostTimeouts = null;
+function hookTimeoutMs(host, event, hook) {
+  if (hook.timeout) return hook.timeout * 1000;
+  hostTimeouts ??= JSON.parse(fs.readFileSync(path.join(ROOT, 'repo', 'tests', 'hook-pack', 'host-timeouts.json'), 'utf8')).hosts;
+  const known = Object.hasOwn(hostTimeouts, host) ? hostTimeouts[host] : null;
+  const seconds = known && (Object.hasOwn(known.lowered_seconds, event) ? known.lowered_seconds[event] : known.default_seconds);
+  if (!Number.isInteger(seconds) || seconds < 1) throw new Error(`repo/tests/hook-pack/host-timeouts.json gives no default timeout for ${host} ${event}.`);
+  return seconds * 1000;
+}
 // The pack runs in its own CI job; a few rows at a time keeps each hook near its real speed.
 const DEFAULT_CONCURRENCY = Math.max(1, Math.min(6, Math.floor(os.availableParallelism() / 2)));
 // Built from pieces at run time, so no credential-shaped text sits in the repository.
