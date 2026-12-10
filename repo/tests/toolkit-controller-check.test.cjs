@@ -343,7 +343,7 @@ test('S2 fix 1 L3: the compact controller check names every ready PR, more than 
   const route = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
   // Seven open PRs, five of them ready: the counted list alone does not say which five.
   const numbers = [11, 12, 13, 14, 15];
-  const report = route.loadReport({ load: { count: 7, prs: [10, ...numbers, 16], builds: [] }, ready: numbers.map(number => ({ number, head: String(number).repeat(20) })) });
+  const report = route.loadReport({ findStep: args => new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().train('find', args), load: { count: 7, prs: [10, ...numbers, 16], builds: [] }, ready: numbers.map(number => ({ number, head: String(number).repeat(20) })) });
   const { code, text } = run(['--host', 'chat', '--checkout', '/repo'], { results: { [SCRIPTS.landing]: { status: 0, stdout: JSON.stringify({ ok: true, command: 'load', governance: 'on', ...report }) } } });
   assert.equal(code, 1);
   assert.match(text, /\.\.\. 2 more \(--expand/, 'compact: three of the five steps shown');

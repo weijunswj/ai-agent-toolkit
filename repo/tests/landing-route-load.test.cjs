@@ -12,6 +12,7 @@ const path = require('node:path');
 const test = require('node:test');
 const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const route = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/landing-route.cjs'));
+const FIND = args => new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().train('find', args);
 
 const REPOSITORY = 'acme/app';
 const BOT = /(?:\[bot\]$|^app\/)/i;
@@ -67,31 +68,34 @@ test('replay: the open PR list of 8 Dec 2026 (branch, author kind and draft flag
   const got = load(open, [{ issue: 1030, prs: [] }]);
   assert.equal(got.prs.length, 17);
   assert.equal(got.count, 18, 'plus one build with no PR yet');
-  const refusal = route.buildRefusal({ load: got, ready: [] });
+  const refusal = route.buildRefusal({ findStep: FIND, load: got, ready: [] });
   assert.equal(refusal.code, 'OPEN_PR_CAP');
   assert.match(refusal.message, /^G1 build not assigned: open task work is 18 of 8 \(PRs #1685, #1866, .*, #1900; builds with no PR yet on #1030\), at the cap, so new builds wait until it drops below 8\./);
 });
 
 test('buildRefusal: null under the cap with nothing ready; LAND_FIRST names every ready PR first, with the load beside it', () => {
   const under = { count: 7, prs: [1, 2, 3, 4, 5, 6, 7], builds: [] };
-  assert.equal(route.buildRefusal({ load: under, ready: [] }), null);
-  const landing = route.buildRefusal({ load: under, ready: [{ number: 3, head: 'a'.repeat(40) }, { number: 5, head: 'b'.repeat(40) }] });
+  assert.equal(route.buildRefusal({ findStep: FIND, load: under, ready: [] }), null);
+  const landing = route.buildRefusal({ findStep: FIND, load: under, ready: [{ number: 3, head: 'a'.repeat(40) }, { number: 5, head: 'b'.repeat(40) }] });
   assert.equal(landing.code, 'LAND_FIRST');
   // The installed copy by its absolute path, with the file find writes (it refuses without one), never
   // the checkout's repo/scripts path, which runs only inside the Toolkit repository.
   assert.match(landing.message, /#3, #5 wait to land: #3 at aaaaaaa \(`node "[^"`]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --pr 3 --out <file>`\), #5 at bbbbbbb/);
   assert.doesNotMatch(landing.message, /node repo\/scripts\//);
-  const both = route.buildRefusal({ load: { count: 9, prs: [1, 2, 3, 4, 5, 6, 7, 8, 9], builds: [] }, ready: [{ number: 3, head: 'a'.repeat(40) }] });
+  const both = route.buildRefusal({ findStep: FIND, load: { count: 9, prs: [1, 2, 3, 4, 5, 6, 7, 8, 9], builds: [] }, ready: [{ number: 3, head: 'a'.repeat(40) }] });
   assert.equal(both.code, 'LAND_FIRST');
   assert.match(both.message, /Open task work is 9 of 8 \(PRs #1, .*#9\), at the cap, so new builds also wait for that to drop\./);
-  assert.equal(route.buildRefusal({ load: { count: 8, prs: [], builds: [1, 2, 3, 4, 5, 6, 7, 8] } }).code, 'OPEN_PR_CAP', 'exactly 8 is at the cap');
+  assert.equal(route.buildRefusal({ findStep: FIND, load: { count: 8, prs: [], builds: [1, 2, 3, 4, 5, 6, 7, 8] } }).code, 'OPEN_PR_CAP', 'exactly 8 is at the cap');
   // Leftover gates on finished tasks never make a hold by themselves, and a hold names them.
-  assert.equal(route.buildRefusal({ load: under, skipped: [40, 41, 42] }), null);
+  assert.equal(route.buildRefusal({ findStep: FIND, load: under, skipped: [40, 41, 42] }), null);
   const load = { count: 8, prs: [1, 2, 3, 4, 5, 6], builds: [7, 8] };
-  const named = route.buildRefusal({ load, skipped: [40, 41], interruptStep: 'node "/t/programme.cjs" interrupt --issue <n> --reason <why>' });
+  const named = route.buildRefusal({ findStep: FIND, load, skipped: [40, 41], interruptStep: 'node "/t/programme.cjs" interrupt --issue <n> --reason <why>' });
   assert.match(named.message, /\(PRs #1, .*#6; builds with no PR yet on #7, #8; not counted: G1 gates left live on finished tasks #40, #41\), at the cap/);
   assert.match(named.message, /cleared with `node "\/t\/programme\.cjs" interrupt --issue <n> --reason <why>`\./);
-  assert.doesNotMatch(route.buildRefusal({ load }).message, /cleared with/, 'no step given, none named');
+  assert.doesNotMatch(route.buildRefusal({ findStep: FIND, load }).message, /cleared with/, 'no step given, none named');
+  // A find step it would print but was not given fails loudly, never a checkout path in its place.
+  assert.throws(() => route.buildRefusal({ load }), /findStep/);
+  assert.throws(() => route.loadReport({ load: under, ready: [{ number: 3 }] }), /findStep/);
 });
 
 test('the automation branches match the branches their writers open, whole', () => {
@@ -112,26 +116,26 @@ test('S2 loadReport: wait matches buildRefusal at every load and ready count, an
   for (let count = 0; count <= route.OPEN_PR_CAP + 2; count += 1) {
     for (const ready of [[], [{ number: 7, head: 'a'.repeat(40) }]]) {
       const loaded = { count, prs: Array.from({ length: count }, (_, index) => index + 1), builds: [] };
-      const report = route.loadReport({ load: loaded, ready });
-      assert.equal(report.wait, route.buildRefusal({ load: loaded, ready }) !== null, `${count} open, ${ready.length} ready`);
+      const report = route.loadReport({ findStep: FIND, load: loaded, ready });
+      assert.equal(report.wait, route.buildRefusal({ findStep: FIND, load: loaded, ready }) !== null, `${count} open, ${ready.length} ready`);
       assert.match(report.line, new RegExp(`^Open task work: ${count} of ${route.OPEN_PR_CAP} `));
     }
   }
-  const report = route.loadReport({ load: { count: 3, prs: [4], builds: [9, 11] }, ready: [{ number: 4, head: 'b'.repeat(40) }], skipped: [2] });
+  const report = route.loadReport({ findStep: FIND, load: { count: 3, prs: [4], builds: [9, 11] }, ready: [{ number: 4, head: 'b'.repeat(40) }], skipped: [2] });
   assert.equal(report.line, 'Open task work: 3 of 8 (1 PR #4, 2 builds with no PR yet on #9, #11; not counted: G1 gates left live on finished tasks #2); new builds wait (1 ready PR #4 waits to land first)');
   assert.equal(report.steps.length, 1);
   assert.match(report.steps[0], /^#4 at bbbbbbb is ready to land: node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --pr 4 --out <file>$/);
   assert.deepEqual(report.ready, [{ number: 4, head: 'b'.repeat(40) }]);
-  assert.equal(route.loadReport({ load: { count: 9, prs: [1, 2, 3, 4, 5, 6, 7, 8, 9], builds: [] }, ready: [{ number: 1 }, { number: 2 }] }).line,
+  assert.equal(route.loadReport({ findStep: FIND, load: { count: 9, prs: [1, 2, 3, 4, 5, 6, 7, 8, 9], builds: [] }, ready: [{ number: 1 }, { number: 2 }] }).line,
     'Open task work: 9 of 8 (9 PRs #1, #2, #3, #4, #5, #6, #7, #8, #9, 0 builds with no PR yet); new builds wait (2 ready PRs #1, #2 wait to land first; at the cap, until it drops below 8)');
-  assert.equal(route.loadReport({ load: { count: 0, prs: [], builds: [] } }).line, 'Open task work: 0 of 8 (0 PRs, 0 builds with no PR yet); new builds may start');
+  assert.equal(route.loadReport({ findStep: FIND, load: { count: 0, prs: [], builds: [] } }).line, 'Open task work: 0 of 8 (0 PRs, 0 builds with no PR yet); new builds may start');
 });
 // G2 round 1 L3 (PR 1933): the load line itself names every ready PR, so a reader that shows only the
 // line (the controller check keeps three detail lines unless --expand) still names each one. Red on
 // 0ba541a: the line said only "5 ready PRs wait to land first".
 test('S2 fix 1 L3: the load line names every ready PR, more than three included', () => {
   const ready = [3, 5, 8, 13, 21].map(number => ({ number, head: String(number).padStart(40, 'a') }));
-  const report = route.loadReport({ load: { count: 5, prs: [3, 5, 8, 13, 21], builds: [] }, ready });
+  const report = route.loadReport({ findStep: FIND, load: { count: 5, prs: [3, 5, 8, 13, 21], builds: [] }, ready });
   assert.equal(report.line, 'Open task work: 5 of 8 (5 PRs #3, #5, #8, #13, #21, 0 builds with no PR yet); new builds wait (5 ready PRs #3, #5, #8, #13, #21 wait to land first)');
   assert.equal(report.steps.length, 5);
 });

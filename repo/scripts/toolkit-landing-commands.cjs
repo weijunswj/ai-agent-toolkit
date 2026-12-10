@@ -61,6 +61,13 @@ class LandingCommands {
     const merge = LandingCommands.merge(pr, head);
     return `merge #${pr} alone at ${head.slice(0, 12)}, in this repository's folder. With task auto-merge on, first save its body to a file (gh pr view ${pr} --json body --jq .body, as its own command), then run ${this.eligibility({ base, head })}; on exit 0 run ${merge} with no ask and post one short notice after. Otherwise (exit 1 or 2, or task auto-merge off) give the owner its effects and run ${merge}: the merge hold refuses it and shows the owner's merge card`;
   }
+
+  // The landing rule the owed check names for ready pull requests left waiting: the installed find, the
+  // eligibility check before a lone merge under task auto-merge, and land by its allowed form.
+  landingRule() {
+    const head = '<its full head>';
+    return `Land each this turn by the landing rule: run ${this.train('find', '--pr <n> --out <file>')}, alone, and follow its next step. With main free one ready pull request merges alone: with task auto-merge on, first save its body to a file and run ${this.eligibility({ base: 'origin/<default branch>', head })}, and merge only on exit 0, with ${LandingCommands.merge('<n>', head)} alone; otherwise run that merge and the merge hold shows the owner's card. Two or more go as one train, landed with ${this.land(`--manifest <file> --pr <train PR> --head ${head}`)}, alone and unpiped; while a landing is in flight it joins or starts a train. Where its merge waits for the owner's merge card, put the card up this turn.`;
+  }
 }
 
 module.exports = Object.freeze({ LandingCommands });

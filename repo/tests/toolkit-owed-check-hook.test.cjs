@@ -750,10 +750,8 @@ test('O-37 a ready pull request left waiting with main free stops the controller
   const first = fx.run();
   assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
   assert.match(first.output.reason, /Ready pull requests left waiting \(read live from GitHub\) \(1\):\n- LAND_DUE on PR #2: ready at aaaaaaa \(a G2 PASS for its head, required checks green\) with main free and nothing landing: it merges alone/);
-  // Every step by the installed copy's absolute path, alone; under task auto-merge the eligibility check for
-  // the exact head comes before the lone merge, and a train lands by the exact allowed land command (10 Dec
-  // 2026: a landing named by the checkout path, piped, or merged with no eligibility check was refused by
-  // auto mode before the merge card could show).
+  // Installed paths, alone; eligibility before a lone merge; the allowed land form (10 Dec 2026: checkout
+  // paths, a pipe and a merge with no eligibility check were each refused by auto mode before the card).
   const step = first.output.reason.split('\n').find(line => line.startsWith('Land each this turn'));
   assert.match(step, /^Land each this turn by the landing rule: run node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --pr <n> --out <file>, alone, and follow its next step\. With main free one ready pull request merges alone/);
   const check = step.indexOf('/repo/scripts/toolkit-auto-merge-eligible.cjs" --base origin/<default branch> --head <its full head> --body-file ');

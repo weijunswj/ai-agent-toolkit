@@ -209,8 +209,7 @@ const LINK_LINE = /^(Closes|Fixes|Resolves|Refs) #\d+$/;
 const EJECT_TRAILER = 'Train-Eject-Head';
 const EJECT_PR_TRAILER = 'Train-Eject-PR';
 // A train holds at most this many members; the next ready PRs board the next train (landing-route.cjs).
-// The commands its steps name, by the managed checkout's absolute path (toolkit-landing-commands.cjs).
-const { LandingCommands } = require('./toolkit-landing-commands.cjs');
+const { LandingCommands } = require('./toolkit-landing-commands.cjs'); // its steps' commands, by installed path
 const commands = new LandingCommands();
 const MAX_MEMBERS = require('../../skills/github-program-reconciler/scripts/landing-route.cjs').TRAIN_CAP;
 const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject', 'load']);
@@ -1554,8 +1553,7 @@ function land(cwd, manifest, options) {
 // asks first and runs the merge on the owner's yes. The owner is never sent to click Merge on GitHub,
 // except where the guard cannot record the answer, and then the agent says why.
 function mergeStep(merge, guardAsks) {
-  // The exact shape the merge hold lets through and the owner's auto mode rule names: no --repo, run in
-  // this repository's folder, alone (a `--repo` merge reached auto mode's own check and was refused).
+  // The exact shape the merge hold and the owner's auto mode rule allow: no --repo, alone, in this folder.
   const command = `${LandingCommands.merge(merge.pr, merge.head)} (alone, in this repository's folder)`;
   const check = landedCheck(merge.pr);
   if (merge.route === 'auto') return `run ${command} with no ask, then ${check}, and post one short notice once it reports: what landed, main's push checks result, its effect and how to undo it`;
@@ -1581,20 +1579,17 @@ function afterLanding(cwd, manifest, options) {
   const all = lands.map(member => `#${member.pr}`);
   const owed = lands.filter(member => /^UAT: OWNER_TEST_NEEDED\b/.test(member.uat.trim())).map(member => `#${member.pr}`);
   const done = all.filter(pr => !owed.includes(pr));
-  // The programme script by the path the owner's allow lines pin, in forward slashes (Git Bash drops
-  // backslashes).
-  const programme = args => commands.programme(args);
   // Each owner-test member owes its agent UAT the moment it lands (gate rules, UAT): its start is a
   // landing step, recorded on its tasks, so the controller's turn end stops until it is (owed check).
   const tasksOf = member => [...new Set((member.links || []).map(line => /#(\d+)/.exec(line)).filter(Boolean).map(match => `#${match[1]}`))];
   const agentUat = owed.length
     ? [...lands.filter(member => owed.includes(`#${member.pr}`)).map(member => {
       const tasks = tasksOf(member);
-      return `agent UAT owed: #${member.pr}${tasks.length ? ` (task ${tasks.join(', ')})` : ''}: start it in its own lane now, in parallel with the gate lane, with the line Agent UAT: #<task> at <the head its UAT is recorded at> in its brief, then record STARTED on ${tasks.length ? 'each task' : 'its task'}: ${programme('update --issue <n> --patch <file>')} with private.agent_uat state STARTED at the head its UAT is recorded at; the landing is not done until it is recorded`;
+      return `agent UAT owed: #${member.pr}${tasks.length ? ` (task ${tasks.join(', ')})` : ''}: start it in its own lane now, in parallel with the gate lane, with the line Agent UAT: #<task> at <the head its UAT is recorded at> in its brief, then record STARTED on ${tasks.length ? 'each task' : 'its task'}: ${commands.programme('update --issue <n> --patch <file>')} with private.agent_uat state STARTED at the head its UAT is recorded at; the landing is not done until it is recorded`;
     }), ...(done.length ? [`agent UAT: none owed: ${done.join(', ')}`] : [])]
     : ['agent UAT: none owed'];
   const steps = [
-    `closing stories, once GitHub shows the merge: on train #${options.pr} and on each member (${all.join(', ')}), ${programme('closing-comment --pr <n> --body-file <story file> --dry-run')}, then the same without --dry-run (closing-comments playbook)`,
+    `closing stories, once GitHub shows the merge: on train #${options.pr} and on each member (${all.join(', ')}), ${commands.programme('closing-comment --pr <n> --body-file <story file> --dry-run')}, then the same without --dry-run (closing-comments playbook)`,
     ...agentUat,
     owed.length
       ? `sessions: archive this train's lane${done.length ? ` and the finished gate sessions of ${done.join(', ')}` : ''}; keep ${owed.join(', ')}'s until the owner test passes`
