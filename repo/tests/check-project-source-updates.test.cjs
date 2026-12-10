@@ -274,16 +274,20 @@ const watchPath = 'plugins/example-plugin';
 const pathShaAtPin = '3333333333333333333333333333333333333333';
 const newPathSha = '4444444444444444444444444444444444444444';
 
-async function withRoutedGitHub({ branchSha, pathHistory = {} }, fn) {
+// alsoHistory answers path-history queries for other paths (watch_also), keyed by path then ref.
+async function withRoutedGitHub({ branchSha, pathHistory = {}, alsoHistory = {} }, fn) {
   const requests = [];
   const server = http.createServer((request, response) => {
     requests.push(request.url);
     const url = new URL(request.url, 'http://127.0.0.1');
+    const queried = url.searchParams.get('path');
     let body;
     if (url.pathname === '/repos/example-owner/example-repo/commits/main') {
       body = { sha: branchSha };
-    } else if (url.pathname === '/repos/example-owner/example-repo/commits' && url.searchParams.get('path') === watchPath) {
-      const sha = pathHistory[url.searchParams.get('sha')];
+    } else if (url.pathname === '/repos/example-owner/example-repo/commits'
+      && (queried === watchPath || Object.hasOwn(alsoHistory, queried))) {
+      const history = queried === watchPath ? pathHistory : alsoHistory[queried];
+      const sha = history[url.searchParams.get('sha')];
       body = sha ? [{ sha }] : [];
     } else {
       response.writeHead(404, { 'content-type': 'application/json' });
@@ -302,8 +306,8 @@ async function withRoutedGitHub({ branchSha, pathHistory = {} }, fn) {
   }
 }
 
-function pathQuery(sha) {
-  return `/repos/example-owner/example-repo/commits?sha=${sha}&path=${encodeURIComponent(watchPath)}&per_page=1`;
+function pathQuery(sha, queried = watchPath) {
+  return `/repos/example-owner/example-repo/commits?sha=${sha}&path=${encodeURIComponent(queried)}&per_page=1`;
 }
 
 function watchedLock() {
@@ -389,6 +393,114 @@ test('an unsafe watch_path fails closed before any upstream request', async () =
       assert.notEqual(result.status, 0, String(bad));
       assert.match(result.stderr, /watch_path/, String(bad));
       assert.deepEqual(requests, [], String(bad));
+    });
+  }
+});
+
+// watch_also: a path-scoped lock also follows the upstream's root licence and notice files, so a
+// licence change outside watch_path still raises a review. The watched folder is unchanged in
+// every test below, so only the watch_also path can raise the notice.
+const licenceShaAtPin = '5555555555555555555555555555555555555555';
+const newLicenceSha = '6666666666666666666666666666666666666666';
+const unchangedFolder = { main: pathShaAtPin, [lockedSha]: pathShaAtPin, [newLicenceSha]: pathShaAtPin };
+
+function licenceWatchedLock() {
+  const lock = watchedLock();
+  lock.watch_also = ['LICENSE', 'NOTICE.md'];
+  return lock;
+}
+
+test('a root licence change outside watch_path raises a notice that names the changed file', async () => {
+  const workspace = tempWorkspace();
+  const lockPath = path.join(workspace, sourceLockRel);
+  writeJson(lockPath, licenceWatchedLock());
+  const before = fs.readFileSync(lockPath, 'utf8');
+  const alsoHistory = {
+    LICENSE: { main: newLicenceSha, [lockedSha]: licenceShaAtPin },
+    'NOTICE.md': { main: licenceShaAtPin, [lockedSha]: licenceShaAtPin }
+  };
+  await withRoutedGitHub({ branchSha: latestSha, pathHistory: unchangedFolder, alsoHistory }, async (apiBaseUrl, requests) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /PR needed: yes/);
+    assert.deepEqual(requests, [
+      pathQuery('main'), pathQuery(lockedSha),
+      pathQuery('main', 'LICENSE'), pathQuery(lockedSha, 'LICENSE'),
+      pathQuery('main', 'NOTICE.md'), pathQuery(lockedSha, 'NOTICE.md')
+    ]);
+  });
+  const report = fs.readFileSync(path.join(workspace, 'repo/source-watch/reviews/active-third-party-updates.md'), 'utf8');
+  assert.match(report, /\(commits outside the watched paths are not reported\)/);
+  assert.match(report, /Also watched: `LICENSE`, `NOTICE\.md`/);
+  assert.match(report, /Changed paths: `LICENSE` \(now `6{40}`\)/);
+  assert.doesNotMatch(report, /Changed paths:[^\n]*NOTICE/);
+  assert.match(report, /changed the watched path `LICENSE` after/);
+  assert.match(report, new RegExp('Latest observed commit: `' + newLicenceSha + '`'));
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), before);
+});
+
+test('the same root licence change raises nothing for a lock without watch_also', async () => {
+  const workspace = tempWorkspace();
+  writeJson(path.join(workspace, sourceLockRel), watchedLock());
+  const alsoHistory = { LICENSE: { main: newLicenceSha, [lockedSha]: licenceShaAtPin } };
+  await withRoutedGitHub({ branchSha: latestSha, pathHistory: unchangedFolder, alsoHistory }, async (apiBaseUrl, requests) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /no actionable updates found/i);
+    assert.deepEqual(requests, [pathQuery('main'), pathQuery(lockedSha)]);
+  });
+});
+
+test('unchanged watch_also files raise no notice', async () => {
+  const workspace = tempWorkspace();
+  writeJson(path.join(workspace, sourceLockRel), licenceWatchedLock());
+  const unchanged = { main: licenceShaAtPin, [lockedSha]: licenceShaAtPin };
+  const alsoHistory = { LICENSE: unchanged, 'NOTICE.md': unchanged };
+  await withRoutedGitHub({ branchSha: latestSha, pathHistory: unchangedFolder, alsoHistory }, async (apiBaseUrl) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /no actionable updates found/i);
+  });
+  assert.equal(fs.existsSync(path.join(workspace, 'repo/source-watch/reviews/active-third-party-updates.md')), false);
+});
+
+test('a watch_also file with no upstream history fails loudly instead of reading as unchanged', async () => {
+  const workspace = tempWorkspace();
+  writeJson(path.join(workspace, sourceLockRel), licenceWatchedLock());
+  const alsoHistory = { LICENSE: {}, 'NOTICE.md': {} };
+  await withRoutedGitHub({ branchSha: latestSha, pathHistory: unchangedFolder, alsoHistory }, async (apiBaseUrl) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /returned no commits for LICENSE/);
+  });
+});
+
+test('a reviewed-through cursor at the newest licence change suppresses the notice', async () => {
+  const workspace = tempWorkspace();
+  writeJson(path.join(workspace, sourceLockRel), licenceWatchedLock());
+  writeJson(path.join(workspace, 'repo/source-watch/review-state.json'), reviewStateDoc(newLicenceSha));
+  const alsoHistory = {
+    LICENSE: { main: newLicenceSha },
+    'NOTICE.md': { main: licenceShaAtPin, [newLicenceSha]: licenceShaAtPin }
+  };
+  await withRoutedGitHub({ branchSha: latestSha, pathHistory: unchangedFolder, alsoHistory }, async (apiBaseUrl) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /no actionable updates found/i);
+  });
+});
+
+test('an unsafe watch_also fails closed before any upstream request', async () => {
+  for (const bad of [['../LICENSE'], ['/LICENSE'], ['LICENSE', 'LICENSE'], [watchPath], 'LICENSE', [], [7]]) {
+    const workspace = tempWorkspace();
+    const lock = watchedLock();
+    lock.watch_also = bad;
+    writeJson(path.join(workspace, sourceLockRel), lock);
+    await withRoutedGitHub({ branchSha: latestSha, pathHistory: unchangedFolder }, async (apiBaseUrl, requests) => {
+      const result = await runScript(workspace, apiBaseUrl);
+      assert.notEqual(result.status, 0, JSON.stringify(bad));
+      assert.match(result.stderr, /watch_also/, JSON.stringify(bad));
+      assert.deepEqual(requests, [], JSON.stringify(bad));
     });
   }
 });
