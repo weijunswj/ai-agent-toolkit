@@ -389,3 +389,71 @@ test('PR 1941 G2 L1: status names the limits that do not hold beside the row cou
   fx.github.issues.get(84).body = pageWith(limit({ issue: 84, comment, id: 'INT-TK421-103' }));
   assert.match(status.formatStatus(reader.read({ issues: [84] })), /^- Rows: 2\/2 ticked$/m, 'nothing added once it holds');
 });
+
+// PR 1959 G2 L1 (#1467): a multi-line comment ends on the line holding `-->`, and GitHub shows the text
+// after it on that line, so both readers read it, as they read the text after a one-line comment (L6).
+// Red on c2747e2: the limits reader and the DONE WHEN rows reader skipped the whole closing line.
+test('PR 1959 G2 L1: the text after a multi-line comment\'s closing --> is an entry that never holds', () => {
+  const page = pageWith(limit(), '<!-- a note', '--> **PR 5 G2 L1** not approved');
+  const entries = rows.knownLimits(page);
+  assert.equal(entries.length, 2, 'the closing line is read as an entry');
+  assert.match(entries[1].problem || '', /HTML comment/);
+  assert.equal(rows.openLimits(page, { issue: 10, repository: REPO, comments: [ownerRecord()] }).length, 1, 'it holds the close');
+  // A full approval after the closing --> still never holds: hidden or half-hidden text never makes it hold.
+  const approved = rows.knownLimits(pageWith('<!-- a note', `--> ${limit()}`));
+  assert.equal(approved.length, 1);
+  assert.match(approved[0].problem || '', /HTML comment/);
+  // A closing line with nothing after it is no entry, and a comment the line opens again stays hidden.
+  assert.equal(rows.knownLimits(pageWith(limit(), '<!-- a note', '-->')).length, 1);
+  assert.equal(rows.knownLimits(pageWith(limit(), '<!-- a', 'b -->   ')).length, 1);
+});
+
+test('PR 1959 G2 L1: a checkbox row after a multi-line comment\'s closing --> counts as an unticked row', () => {
+  const page = '# TASK\n\n## DONE WHEN\n\n- [x] one\n<!-- a note\n--> - [ ] two\n<!-- b\n--> - [x] three\n<!-- c\nstill hidden: - [ ] no\n-->\n';
+  assert.deepEqual(rows.rowTicks(page).done_when, { ticked: 1, total: 3 }, 'a box after --> never counts as ticked');
+  assert.deepEqual([rows.rowTicks(page).ticked, rows.rowTicks(page).unticked], [1, 2]);
+  assert.equal(rows.uncheckedRows(page), 2);
+  assert.deepEqual(rows.doneWhenChecks(page).map(row => [row.ticked, row.text]), [[true, 'one'], [false, 'two'], [false, 'three']]);
+  // The backfill never rewrites a closing line.
+  const plain = rows.doneWhenRows('# TASK\n\n## DONE WHEN\n\n- a plain row\n<!-- x\n--> - a plain row after a comment\n');
+  assert.deepEqual(plain.plain.map(row => row.from), ['- a plain row']);
+  assert.match(plain.body, /^--> - a plain row after a comment$/m);
+});
+
+// `<!-->` and `<!--->` are whole comments (the HTML parser closes them at once, and Markdown ends the
+// comment block on a line holding `-->`), so the lines after them show on the page. Red on c2747e2: both
+// readers read them as a comment left open and skipped every line up to the next `-->`.
+test('PR 1959 G2 L1 (same family): an empty comment <!--> or <!---> hides nothing after it', () => {
+  for (const empty of ['<!-->', '<!--->']) {
+    const page = `# TASK\n\n## DONE WHEN\n\n- [x] one\n${empty}\n- [ ] two\n`;
+    assert.deepEqual(rows.rowTicks(page).done_when, { ticked: 1, total: 2 }, `${empty}: the row after it counts`);
+    assert.equal(rows.knownLimits(pageWith(empty, '- **PR 5 G2 L1 (rare):** not approved')).length, 1, `${empty}: the entry after it is read`);
+    assert.equal(rows.knownLimits(pageWith(`${empty} **PR 5 G2 L1** shown`)).length, 1, `${empty}: text after it on its line is read`);
+  }
+});
+
+// PR 1959 G2 L2 (#1467): the Progress count and the board's close step use the same record check as
+// LIMIT_NOT_HOLDING and READY_TO_CLOSE, so a mistyped record ID never reads n/n or `Controller: close it`.
+// Red on c2747e2: Progress counted only the entry's own text, so it read 2/2 and the board said close it.
+test('PR 1959 G2 L2: a limit whose record does not hold counts in Progress and keeps the close step off the board', () => {
+  const fx = fixture([86, 87].map(issue => ({ issue })));
+  const comment = fx.github.addComment(86, { body: 'INT-TK421-103 OWNER-DECISION: park the rare shape as an accepted known limit', association: 'OWNER' });
+  fx.github.issues.get(86).body = pageWith(limit({ issue: 86, comment, id: 'INT-TK421-130' }));
+  fx.github.issues.get(87).body = pageWith(fx.record(87));
+  for (const [n, pr] of [[86, 60], [87, 61]]) {
+    fx.github.addPr(pr, { head: HEAD, merged: true, state: 'MERGED', body: `Refs #${n}\n\nUAT: NOT_REQUIRED (no behaviour change)` });
+    fx.store.mutate('child', n, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, pr: { ...doc.pr, number: pr, state: 'MERGED' } }) });
+  }
+  fx.pass();
+  assert.deepEqual(fx.store.read('child', 86).doc.private.done_when, { ticked: 2, total: 3 }, 'the mistyped record is one more open row');
+  assert.deepEqual(fx.store.read('child', 87).doc.private.done_when, { ticked: 2, total: 2 });
+  const cell = n => fx.github.issues.get(421).body.split('\n').find(line => line.includes(`#${n}|`)) || '';
+  assert.doesNotMatch(cell(86), /Controller: close it/);
+  assert.match(cell(87), /Controller: close it/);
+  // Once the record ID is right, the count and the board agree with it.
+  fx.github.issues.get(86).body = pageWith(limit({ issue: 86, comment, id: 'INT-TK421-103' }));
+  fx.github.tick();
+  fx.pass();
+  assert.deepEqual(fx.store.read('child', 86).doc.private.done_when, { ticked: 2, total: 2 });
+  assert.match(cell(86), /Controller: close it/);
+});
