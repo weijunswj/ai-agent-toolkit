@@ -843,12 +843,14 @@ function readersFirstProblems({ workspace, base }) {
   }
 
   // Readers gates: governed repositories reach only releases older copies must update to (while none
-  // is flagged, every release), so a gate above the newest one never switches on. Before the bump, a
-  // gate at the base's next version passes when this branch carries the section; the bumped head's
-  // run then checks it exactly. A gate this branch adds or changes waits for readers this branch
-  // brings, so it must name the release this branch becomes: a base's next version before the bump,
-  // exactly the bumped version after it. A release that already shipped lacks those readers, and its
-  // copies would refuse what the gate lets through.
+  // is flagged, every release), so a gate above the newest one never switches on. A gate this branch adds
+  // or changes waits for readers this branch brings, so it must name the release this branch becomes.
+  // Before the bump only the bump knows that release (main may ship first, or a merge train bump above
+  // the branch's level), and `bump-version.cjs --next` sets every such gate to it (setBranchGates), so
+  // before the bump such a gate needs only the section, whatever it names (#1808, PR 1891 G2 L5: the
+  // exact check made gate-only commits each time main shipped first). The bumped head's run checks it
+  // exactly: a release that already shipped lacks those readers, and its copies would refuse what the
+  // gate lets through.
   const newest = readersFirstRelease(headChangelog) || firstRelease(headChangelog)?.release || headVersion;
   const gates = readersGates(workspace, parser.read);
   problems.push(...gates.problems);
@@ -860,9 +862,13 @@ function readersFirstProblems({ workspace, base }) {
   const held = gates.gates.length ? gatesAtBase.get(atBase) || null : new Set();
   if (!held) problems.push(`the readers-first check cannot read the readers gates at the base ${base}; fetch full history`);
   for (const gate of gates.gates) {
-    const becomes = bumped ? [headVersion] : nextVersions;
-    if (held && !held.has(`${gate.name}@${gate.version}`) && !becomes.includes(gate.version)) {
-      problems.push(`${gate.rel} sets ${gate.name} to ${gate.version}, which this branch sets but is not the release this branch becomes, so copies of releases that lack its readers would refuse what it lets through; set it to ${bumped ? headVersion : `the base ${baseVersion}'s next version (${nextVersions.join(', ')})`}`);
+    const own = Boolean(held) && !held.has(`${gate.name}@${gate.version}`);
+    if (own && !bumped) {
+      if (!section) problems.push(`${gate.rel} sets ${gate.name}, which waits for readers this branch brings; add a "${OLDER_COPIES_HEADING}" section to this branch's changelog fragment naming what waits on it (the merge bump sets the gate to the release this branch becomes)`);
+      continue;
+    }
+    if (own && gate.version !== headVersion) {
+      problems.push(`${gate.rel} sets ${gate.name} to ${gate.version}, which this branch sets but is not the release this branch becomes, so copies of releases that lack its readers would refuse what it lets through; set it to ${headVersion} (bump-version.cjs --next sets it)`);
       continue;
     }
     if (compareVersions(gate.version, newest) <= 0) continue;
@@ -876,5 +882,5 @@ function readersFirstProblems({ workspace, base }) {
 }
 
 module.exports = Object.freeze({
-  STORED_VALUE_LISTS, neededRelease, readersFirstProblems, readersFirstRelease, setBranchGates,
+  GATE, STORED_VALUE_LISTS, neededRelease, readersFirstProblems, readersFirstRelease, setBranchGates,
 });

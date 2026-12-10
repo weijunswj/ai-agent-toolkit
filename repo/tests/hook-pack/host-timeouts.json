@@ -1,16 +1,16 @@
 {
-  "schema": "toolkit-hook-pack-host-timeouts/v1",
-  "description": "The time each host gives a command hook whose hooks.json entry names no timeout, in seconds: its default, and the events it lowers that default on. The pack runner waits this long for such a hook, as the host would. From each host's hooks documentation (timeout field).",
+  "schema": "toolkit-hook-pack-host-timeouts/v2",
+  "description": "The time each host gives a command hook whose hooks.json entry names no timeout, in milliseconds: its default, and the events it lowers that default on. The pack runner waits this long for such a hook, as the host would. From each host's hooks documentation (timeout field). Claude Code's SessionEnd value is one budget all SessionEnd hooks share.",
   "hosts": {
     "claude": {
       "source": "https://code.claude.com/docs/en/hooks",
-      "default_seconds": 600,
-      "lowered_seconds": { "UserPromptSubmit": 30, "PreModelSwitch": 30, "PostModelSwitch": 30, "MessageDisplay": 10 }
+      "default_ms": 600000,
+      "lowered_ms": { "UserPromptSubmit": 30000, "PreModelSwitch": 30000, "PostModelSwitch": 30000, "MessageDisplay": 10000, "SessionEnd": 1500 }
     },
     "codex": {
       "source": "https://developers.openai.com/codex/hooks",
-      "default_seconds": 600,
-      "lowered_seconds": { "SessionEnd": 1, "Interrupt": 1 }
+      "default_ms": 600000,
+      "lowered_ms": { "SessionEnd": 1000, "Interrupt": 1000 }
     }
   }
 }
