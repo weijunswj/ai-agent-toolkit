@@ -572,6 +572,57 @@ test('with two changed paths on separate merged branches, the latest observed co
   assert.match(report, new RegExp('Latest observed commit: `' + latestSha + '`'));
 });
 
+// A side branch that forked before the other path existed has no history for it at all. That
+// path is not held there, so the tip is named; the run must not stop on the empty history.
+for (const [absent, pathHistory, alsoHistory] of [
+  ['the folder absent at the licence commit',
+    { main: newPathSha, [lockedSha]: pathShaAtPin },
+    { LICENSE: { main: newLicenceSha, [lockedSha]: licenceShaAtPin, [newPathSha]: licenceShaAtPin } }],
+  ['the licence absent at the folder commit',
+    { main: newPathSha, [lockedSha]: pathShaAtPin, [newLicenceSha]: pathShaAtPin },
+    { LICENSE: { main: newLicenceSha, [lockedSha]: licenceShaAtPin } }]
+]) {
+  test(`with two changed paths on separate merged branches and ${absent}, the tip is named`, async () => {
+    const workspace = tempWorkspace();
+    writeJson(path.join(workspace, sourceLockRel), bothChangedLock());
+    await withRoutedGitHub({ branchSha: latestSha, pathHistory, alsoHistory }, async (apiBaseUrl) => {
+      const result = await runScript(workspace, apiBaseUrl);
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /PR needed: yes/);
+    });
+    const report = fs.readFileSync(path.join(workspace, 'repo/source-watch/reviews/active-third-party-updates.md'), 'utf8');
+    assert.match(report, new RegExp('Latest observed commit: `' + latestSha + '`'));
+  });
+}
+
+// Three changed paths on one line, committed folder (4444), then NOTICE (7777), then LICENSE (6666).
+// Read in lock order (folder, LICENSE, NOTICE), the pick moves to LICENSE, then must check NOTICE
+// against LICENSE, the current pick: checked against the folder it would wrongly move to NOTICE.
+test('with three changed paths, the newest is named and a cursor there clears all three', async () => {
+  const noticeSha = '7777777777777777777777777777777777777777';
+  const noticeAtPin = '8888888888888888888888888888888888888888';
+  const workspace = tempWorkspace();
+  writeJson(path.join(workspace, sourceLockRel), licenceWatchedLock());
+  const pathHistory = { main: newPathSha, [lockedSha]: pathShaAtPin, [newLicenceSha]: newPathSha, [noticeSha]: newPathSha };
+  const alsoHistory = {
+    LICENSE: { main: newLicenceSha, [lockedSha]: licenceShaAtPin, [newPathSha]: licenceShaAtPin, [noticeSha]: licenceShaAtPin, [newLicenceSha]: newLicenceSha },
+    'NOTICE.md': { main: noticeSha, [lockedSha]: noticeAtPin, [newPathSha]: noticeAtPin, [newLicenceSha]: noticeSha, [noticeSha]: noticeSha }
+  };
+  await withRoutedGitHub({ branchSha: latestSha, pathHistory, alsoHistory }, async (apiBaseUrl) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.equal(result.status, 0, result.stderr);
+  });
+  const report = fs.readFileSync(path.join(workspace, 'repo/source-watch/reviews/active-third-party-updates.md'), 'utf8');
+  assert.match(report, /Changed paths: `plugins\/example-plugin` \(now `4{40}`\), `LICENSE` \(now `6{40}`\), `NOTICE\.md` \(now `7{40}`\)/);
+  assert.match(report, new RegExp('Latest observed commit: `' + newLicenceSha + '`'));
+  writeJson(path.join(workspace, 'repo/source-watch/review-state.json'), reviewStateDoc(newLicenceSha));
+  await withRoutedGitHub({ branchSha: latestSha, pathHistory, alsoHistory }, async (apiBaseUrl) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /no actionable updates found/i);
+  });
+});
+
 // One copy of the GitHub commit reads: the lock watcher and the advisory targets both load the
 // shared module, and neither keeps its own HTTP client or commits query.
 test('the lock watcher and advisory targets share one GitHub commits reader', () => {

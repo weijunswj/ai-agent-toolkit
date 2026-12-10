@@ -8,7 +8,7 @@ const {
   isRetiredMigrationLock,
   sourceLockWatchTargets
 } = require('./audit-project-source-locks.cjs');
-const { latestCommitForPath, latestCommitOnRef } = require('./source-watch-github.cjs');
+const { latestCommitForPath, latestCommitForPathIfAny, latestCommitOnRef } = require('./source-watch-github.cjs');
 const {
   advisoryFindings,
   defaultAdvisoryDocPath,
@@ -106,7 +106,11 @@ async function upstreamChangeForLock(lock, { watchPath, watchAlso }, comparisonC
     const latest = await branchTip();
     return same(latest, comparisonCommit) ? null : { latest, changedPaths: [] };
   }
-  const pathAt = (watched, ref) => latestCommitForPath({ repo: lock.source_repo, path: watched, label: `${label}:${watched}`, ref }, env);
+  const query = (watched, ref) => ({ repo: lock.source_repo, path: watched, label: `${label}:${watched}`, ref });
+  const pathAt = (watched, ref) => latestCommitForPath(query(watched, ref), env);
+  // Whether `commit` already shows `changed.path` at its newest commit. A path with no history
+  // there (a side branch that forked before it existed) is not held.
+  const holds = async (commit, changed) => same(changed.latest, await latestCommitForPathIfAny(query(changed.path, commit), env));
   const changedPaths = [];
   for (const watched of [watchPath, ...watchAlso]) {
     const latest = await pathAt(watched, lock.source_ref);
@@ -120,8 +124,8 @@ async function upstreamChangeForLock(lock, { watchPath, watchAlso }, comparisonC
   // them (changes on separate merged branches), the branch tip does.
   let newest = changedPaths[0];
   for (const next of changedPaths.slice(1)) {
-    if (same(await pathAt(next.path, newest.latest), next.latest)) continue;
-    if (!same(await pathAt(newest.path, next.latest), newest.latest)) return { latest: await branchTip(), changedPaths };
+    if (await holds(newest.latest, next)) continue;
+    if (!(await holds(next.latest, newest))) return { latest: await branchTip(), changedPaths };
     newest = next;
   }
   return { latest: newest.latest, changedPaths };
