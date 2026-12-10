@@ -308,7 +308,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now()) {
       const started = /\(session_id: (local_[0-9a-f-]{36})(?:, name: ([^)\n]+))?/.exec(results.get(call.id) || '');
       if (!gate || !started) continue;
       out.controller = true;
-      if (CLAUDE_SESSION.test(started[1])) out.launches.push({ session: started[1], gate, title: oneLine(input.title), names: [started[1], started[2], input.title].filter(Boolean), held: heldBrief(brief), age, at: call.at, assignment: parseBrief(brief, { opening: false }).assignment });
+      if (CLAUDE_SESSION.test(started[1])) out.launches.push({ session: started[1], gate, title: oneLine(input.title), names: [started[1], started[2], input.title].filter(Boolean), held: heldBrief(brief), age, at: call.at, assignment: parseBrief(brief, { opening: false }).assignment, prs: launchPrs(brief) });
     } else if (/(?:^|__)(?:SendMessage|send_message)$/.test(name)) {
       if (/^\s*\{"success":\s*false/.test(results.get(call.id) || '')) continue;
       const target = messageTarget(name, input);
@@ -635,6 +635,13 @@ function taskOf(assignment) {
   return match ? Number(match[1]) : null;
 }
 
+// The pull requests a gate launch is for: the `pr<N>` parts of its Assignment id (g2-1808-pr1974), else
+// every pull request link in its brief; none when it names neither.
+function launchPrs(brief) {
+  const named = [...String(require('./toolkit-gate-route.cjs').parseBrief(brief, { opening: false }).assignment || '').matchAll(/(?:^|[-_.])pr(\d+)(?=$|[-_.])/gi)].map(match => Number(match[1]));
+  return named.length ? named : [...new Set([...String(brief || '').matchAll(/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)\b/g)].map(match => Number(match[1])))];
+}
+
 // Lane-hops (INT-TK421-1603, -1604): a lane stays on its task until every row is done, and CI, review and
 // owner waits never free it; only a prerequisite on another task does. The attention cache's `lanes.held`
 // lists the open tasks their lanes hold (programme-state.cjs heldTasks). While as many tasks are held as
@@ -729,30 +736,37 @@ function unblockRead({ root, cache, env, deps }) {
 // newest turn that did work (or that carried a return block) requests READY_FOR_G2 or ACCEPT at a full
 // head SHA is ready for review; a G0 that requests PLAN_READY or ACCEPT is ready for its build. The block
 // is read default-deny (programme-checkpoint.cjs parseReturnBlock), and the task from the launch's
-// Assignment line (taskOf); anything else is no ready turn, and the turn stays a generic result. Null for
-// no ready turn; else `item`, which is null once a launch of the next gate for the task started, or got
-// its go-ahead, after the ready turn ended, or once a programme record here consumed the return.
+// Assignment line (taskOf); else no ready turn, and the turn stays a generic result. The return counts
+// from the first turn that carried it (same return_id and at_head), so a repeated block is not ready again
+// (PR 1974 G2 M1); the next gate is matched to the builder's pull requests (launchPrs), to the task only
+// when it has none, so parallel builders on a task keep their own lines (G2 M2). Null for no ready turn;
+// else `item`, null once a matched next gate started or got its go-ahead after the return, or once a
+// programme record here consumed it.
 const NEXT_GATE = Object.freeze({ G1: { next: 'G2', asks: ['READY_FOR_G2', 'ACCEPT'] }, G0: { next: 'G1', asks: ['PLAN_READY', 'ACCEPT'] } });
 function readyLine({ entry, launch, turns, quiet, transcript, own }) {
   const gate = NEXT_GATE[launch.gate];
   const task = taskOf(launch.assignment);
-  const turn = turns.filter(item => !quiet(item) || item.text.includes('```toolkit-return')).at(-1);
+  const carries = item => item.text.includes('```toolkit-return');
+  const turn = turns.filter(item => !quiet(item) || carries(item)).at(-1);
   if (!gate || !task || !turn) return null;
-  const block = require(path.join(SCRIPTS, 'programme-checkpoint.cjs')).parseReturnBlock(turn.text).entry;
+  const { parseReturnBlock } = require(path.join(SCRIPTS, 'programme-checkpoint.cjs'));
+  const block = parseReturnBlock(turn.text).entry;
   if (!block || !gate.asks.includes(block.verdict_requested) || (launch.gate === 'G1' && !/^[0-9a-f]{40}$/.test(block.at_head || ''))) return null;
-  const next = transcript.launches.filter(item => item.gate === gate.next && taskOf(item.assignment) === task);
+  const same = item => carries(item) && (found => found?.return_id === block.return_id && (found.at_head || '') === (block.at_head || ''))(parseReturnBlock(item.text).entry);
+  const since = turns.find(same).lastAt;
+  const prs = [...new Set(entry.prs.filter(pr => pr.repo === own).map(pr => pr.number))];
+  const next = transcript.launches.filter(item => item.gate === gate.next && taskOf(item.assignment) === task && (!prs.length || item.prs.some(number => prs.includes(number))));
   // A `return --consume <id>` record naming exactly this return (never a longer id that starts with it).
   const consumes = command => {
     const words = command.split(/\s+/).map(word => word.replace(/^['"]|['"]$/g, ''));
     return words.includes('return') && words.some((word, index) => word === `--consume=${block.return_id}` || (word === '--consume' && words[index + 1] === block.return_id));
   };
-  const consumed = transcript.records.some(record => record.at > turn.lastAt && consumes(record.command));
-  if (consumed || next.some(item => !item.held && (item.goAheadAt ?? item.at) > turn.lastAt)) return { item: null };
+  const consumed = transcript.records.some(record => record.at > since && consumes(record.command));
+  if (consumed || next.some(item => !item.held && (item.goAheadAt ?? item.at) > since)) return { item: null };
   // A launch still held waits for its go-ahead whenever it was made (a review parked beside its builder).
   const parked = next.filter(item => item.held).at(-1);
   const state = parked ? `its ${launch.gate === 'G1' ? 'review' : 'build'} ${parked.title || '(no title)'} (session_id ${parked.session}) is parked with no go-ahead`
     : `its ${launch.gate === 'G1' ? 'review' : 'build'} has not started`;
-  const prs = [...new Set(entry.prs.filter(pr => pr.repo === own).map(pr => pr.number))];
   const what = launch.gate === 'G1'
     ? `${prs.length ? `PR ${prs.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}`} is ready for review at ${block.at_head.slice(0, 7)}`
     : `#${task}'s plan is ready (${block.return_id})`;
@@ -1566,7 +1580,7 @@ function owedCheck(input, deps = {}) {
   // Past NET_LIMIT open net findings the cache keeps the most actionable and newest (programme-state.cjs
   // cacheNet: work-queue and new findings first); a live read lists them all.
   if (!rechecked && Array.isArray(cache?.net) && cache.net.length >= cacheModule.NET_LIMIT) {
-    owed.notes.push(`the attention cache holds only the ${cacheModule.NET_LIMIT} most actionable open findings (work-queue and new ones first, the newest first), so an acknowledged or held one may be missing here (run ${owed.command('attention')} to list them all)`);
+    owed.notes.push(`the attention cache holds only the ${cacheModule.NET_LIMIT} most actionable open findings (work-queue and new ones first, the newest first), so the least actionable and oldest may be missing here (run ${owed.command('attention')} to list them all)`);
   }
   const noteDigest = sha(owed.notes.join('\n'));
   const notesChanged = owed.notes.length > 0 && previous?.notes !== noteDigest;

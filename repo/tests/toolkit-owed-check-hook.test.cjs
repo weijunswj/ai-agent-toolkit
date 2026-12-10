@@ -2246,7 +2246,7 @@ test('S4-4 a full net list in the cache is one note', t => {
   const fx = fixture(t).controller().writeTranscript();
   fx.net(full.map(entry => { const { source, head, first_seen, ...kept } = finding(entry); return kept; }));
   const result = fx.run();
-  assert.match(result.output?.systemMessage || '', new RegExp(`the attention cache holds only the ${cache.NET_LIMIT} most actionable open findings \\(work-queue and new ones first, the newest first\\), so an acknowledged or held one may be missing here`), JSON.stringify(result));
+  assert.match(result.output?.systemMessage || '', new RegExp(`the attention cache holds only the ${cache.NET_LIMIT} most actionable open findings \\(work-queue and new ones first, the newest first\\), so the least actionable and oldest may be missing here`), JSON.stringify(result));
   const under = fixture(t).controller().writeTranscript();
   under.net(full.slice(1).map(entry => { const { source, head, first_seen, ...kept } = finding(entry); return kept; }));
   assert.doesNotMatch(under.run().output?.systemMessage || '', /holds only the \d+ most actionable/);
@@ -2758,9 +2758,11 @@ function readyTurn({ n, text, endedAt = READY_ENDED, calls = [PUSH, SAVE] }) {
 // The builder's desktop file: its own open PR (20 + n unless given), idle since its turn ended.
 const builderDoc = (n, { pr = 20 + n, ...extra } = {}) => ({ sessionId: CHILD(n), isArchived: false, completedTurns: 2, cliSessionId: builderCli(n),
   prs: pr ? [{ prNumber: pr, state: 'OPEN', repo: 'toolkit-test-fixture/owed', own: true }] : [], lastTurnEdgeAt: READY_ENDED, latestUserFrameAt: READY_ENDED - HOUR, createdAt: NOW - 6 * HOUR, ...extra });
-// The next gate's launch for a task: held at its first turn unless told otherwise.
-const nextGate = (fx, m, issue, { held = true, hoursAgo = 5, gate = 'G2' } = {}) =>
-  fx.launch(m, { gate, hoursAgo, brief: `${held ? `${HOLD}\n` : ''}Assignment: ${gate.toLowerCase()}-${issue}-a1` });
+// The next gate's launch for a task and pull request (the builder for task 10 + n has PR 20 + n): held at
+// its first turn unless told otherwise; `pr: null` names no pull request, `assignment` and `extra` brief
+// lines override.
+const nextGate = (fx, m, issue, { held = true, hoursAgo = 5, gate = 'G2', pr = issue + 10, assignment, extra = '' } = {}) =>
+  fx.launch(m, { gate, hoursAgo, brief: `${held ? `${HOLD}\n` : ''}Assignment: ${assignment ?? `${gate.toLowerCase()}-${issue}-${pr === null ? 'a1' : `pr${pr}`}`}${extra ? `\n${extra}` : ''}` });
 // One controller chat: each builder ({ n, issue, gate, assignment, text, rows, doc }) launched 5 h ago,
 // then `then(fx)`; a builder with `rows: null` has no transcript.
 function readyCase(t, { builders, then = fx => fx }) {
@@ -2879,6 +2881,18 @@ test('R8, R9 (#1808 row 8): a consumed return clears the line; a later working t
   const worked = one(t, { builder: { rows: later }, then: fx => nextGate(fx, 51, 11) });
   assert.equal(readyOf(worked), '', 'R9');
   assert.ok(resultsOf(worked).includes(`- Side 100: session_id ${CHILD(1)}, its turn ended at`), resultsOf(worked));
+  // M1 (PR 1974 G2): the same block repeated in a quiet reply after the review got its go-ahead is not
+  // ready again; the return counts from the first turn that carried it. Red before: "has not started".
+  const repeat = [...readyTurn({ n: 1, text: returnText(), endedAt: NOW - 4 * HOUR }), ...turnRows({ from: 'message', cli, endedAt: READY_ENDED, tag: 'again' })];
+  repeat.at(-1).message.content[0].text = returnText();
+  const goAhead = fx => nextGate(fx, 51, 11).send({ to: CHILD(51) }, { hoursAgo: 3 });
+  const repeated = one(t, { builder: { rows: repeat }, then: goAhead });
+  assert.deepEqual([readyOf(repeated), resultsOf(repeated)], ['', ''], `M1 a repeated block after the go-ahead\n${readyOf(repeated)}`);
+  // Controls: the repeat with the review still parked stays parked; a repeat that names a new head is a new return.
+  assert.ok(readyOf(one(t, { builder: { rows: repeat }, then: fx => nextGate(fx, 51, 11) })).includes(`${PARKED}\n`), 'M1 control: still parked');
+  const newHead = [...readyTurn({ n: 1, text: returnText(), endedAt: NOW - 4 * HOUR }), ...turnRows({ from: 'message', cli, endedAt: READY_ENDED, tag: 'new' })];
+  newHead.at(-1).message.content[0].text = returnText({ head: 'd'.repeat(40) });
+  assert.ok(readyOf(one(t, { builder: { rows: newHead }, then: goAhead })).includes('- PR #21 (#11) is ready for review at ddddddd; its review has not started\n'), 'M1 control: a new head');
   // A later quiet turn (an acknowledgement with no tool call) leaves the ready turn the newest that worked.
   const quiet = [...readyTurn({ n: 1, text: returnText(), endedAt: NOW - 4 * HOUR }), ...turnRows({ from: 'message', cli, endedAt: READY_ENDED, tag: 'ack' })];
   assert.ok(readyOf(one(t, { builder: { rows: quiet }, then: fx => nextGate(fx, 51, 11) })).includes(`${PARKED}\n`));
@@ -2892,6 +2906,22 @@ test('R8, R9 (#1808 row 8): a consumed return clears the line; a later working t
   assert.equal(fx.run().outcome, 'SHOWN');
   writeSide(fx, readyTurn({ n: 1, text: returnText({ head: 'd'.repeat(40) }) }), { cli });
   assert.equal(fx.run().outcome, 'BLOCK');
+});
+
+test('M2 (PR 1974 G2): parallel builders on one task are matched to their own pull request\'s review', t => {
+  const builders = [{ n: 1, issue: 11 }, { n: 2, issue: 11 }];
+  const lines = then => readyOf(readyCase(t, { builders, then })).split('\n').filter(line => line.startsWith('- ')).join('\n');
+  const PARKED_22 = `- PR #22 (#11) is ready for review at ccccccc; its review Gate 52 (session_id ${CHILD(52)}) is parked with no go-ahead`;
+  const STARTED_22 = '- PR #22 (#11) is ready for review at ccccccc; its review has not started';
+  // Red before: PR #21's review start cleared PR #22's line too, and PR #22's turn was listed nowhere.
+  assert.equal(lines(fx => nextGate(fx, 51, 11, { held: false, hoursAgo: 1, pr: 21 })), STARTED_22, 'PR #21\'s review started');
+  assert.equal(lines(fx => nextGate(nextGate(fx, 51, 11, { pr: 21 }), 52, 11, { pr: 22 })), [PARKED, PARKED_22].join('\n'), 'both parked, each its own');
+  assert.equal(lines(fx => nextGate(nextGate(fx, 51, 11, { pr: 21 }), 52, 11, { pr: 22 }).send({ to: CHILD(51) }, { hoursAgo: 1 })), PARKED_22, 'PR #21\'s review got its go-ahead');
+  // The pull request from a link in the brief when the Assignment id names none.
+  const linked = { pr: null, extra: 'PR: https://github.com/toolkit-test-fixture/owed/pull/22' };
+  assert.equal(lines(fx => nextGate(fx, 52, 11, { ...linked, held: false, hoursAgo: 1 })), NOT_STARTED, 'PR #22\'s review by its link');
+  // A review naming no pull request is matched to neither builder that has one: both stay listed.
+  assert.equal(lines(fx => nextGate(fx, 51, 11, { pr: null, held: false, hoursAgo: 1 })), [NOT_STARTED, STARTED_22].join('\n'), 'a review naming no pull request');
 });
 
 test('R7 (#1808 row 8): hidden and look-alike characters in the block never read as ready', t => {

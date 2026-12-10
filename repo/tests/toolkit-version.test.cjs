@@ -389,6 +389,15 @@ test('red-first: the real --next bump that moves a gate, and eject\'s revert of 
   assert.equal(trainBumpFiles(swap(`+const FREEZE_REASONS_READERS_SINCE = '${becomes}';`, `+const FREEZE_REASONS_READERS_SINCE = '${becomes}'; const other = 1;`)), false, 'more than the gate on its line');
   assert.equal(trainBumpFiles([...bump.filter(file => file.filename !== GATED), { filename: GATED, status: 'modified', patch: `${gatePatch}\n@@ -1,1 +1,1 @@\n-'use strict';\n+'use strict'; void 0;` }]), false, 'another line in the gate file');
   assert.equal(trainBumpFiles(bump.map(file => (file.filename === GATED ? { ...file, filename: 'repo/docs/notes.cjs' } : file))), false, 'a gate line outside the script folders');
+  // PR 1974 G2 L1: a bump up that moves a gate off the old version to any other release is no bump (only
+  // a revert, which moves the version down, may move a gate off the version it moves from).
+  const old = /-const FREEZE_REASONS_READERS_SINCE = '([^']+)';/.exec(gatePatch)[1];
+  for (const value of ['1.0.0', '99.0.0']) {
+    const offFrom = bump.map(file => (file.filename === GATED ? { ...file, patch: file.patch
+      .replace(`-const FREEZE_REASONS_READERS_SINCE = '${old}';`, `-const FREEZE_REASONS_READERS_SINCE = '${TOOLKIT_VERSION}';`)
+      .replace(`+const FREEZE_REASONS_READERS_SINCE = '${becomes}';`, `+const FREEZE_REASONS_READERS_SINCE = '${value}';`) } : file));
+    assert.equal(trainBumpFiles(offFrom), false, `a bump up that moves a gate off the old version to ${value}`);
+  }
 });
 
 test('--next folds an older "## Unreleased" section with the fragments', (t) => {

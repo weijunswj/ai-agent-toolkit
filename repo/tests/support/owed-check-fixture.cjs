@@ -1,8 +1,8 @@
 'use strict';
 
-// The turn-end owed check's test fixture (repo/tests/toolkit-owed-check-hook.test.cjs and
-// repo/tests/toolkit-owed-check-ready.test.cjs): a temp home, governed checkout, transcript, desktop
-// session files and attention cache per test, and the hook run against them.
+// The turn-end owed check's test fixture (repo/tests/toolkit-owed-check-hook.test.cjs):
+// a temp home, governed checkout, transcript, desktop session files and attention cache per test, and
+// the hook run against them.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

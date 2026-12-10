@@ -74,15 +74,17 @@ function versionMove(files) {
 // adds or changes to the release it becomes (toolkit-readers-first.cjs setBranchGates), and eject's
 // revert of that bump puts it back. In a script folder the readers gates live in, every changed line is a
 // gate line paired with the same gate at another value, each pair set to the version the commit moves
-// to (a bump), or moved off the version the commit moves from (its revert). Any other line, or a gate
-// in a commit that moves no version, is not a bump.
+// up to (a bump), or, when the version moves down, moved off the version the commit moves from (its
+// revert). Any other line, or a gate in a commit that moves no version, is not a bump; nor is a bump up
+// that moves a gate off the old version to any other release (PR 1974 G2 L1).
 function gateMoves(name, changes, moved) {
   const { GATE } = require('./toolkit-readers-first.cjs');
   if (!moved || !/^(?:repo\/scripts|skills\/[^/]+\/scripts)\/.+\.cjs$/.test(name) || !changes.hunks.length) return false;
+  const up = require('./toolkit-version.cjs').compareVersions(moved.to, moved.from) > 0;
   return changes.hunks.every(hunk => hunk.removed.length > 0 && hunk.removed.length === hunk.added.length && hunk.removed.every((line, index) => {
     const [was, now] = [GATE.exec(line), GATE.exec(hunk.added[index])];
     if (!was || !now || was[1] !== now[1] || was[2] === now[2] || line.replace(`'${was[2]}'`, '') !== hunk.added[index].replace(`'${now[2]}'`, '')) return false;
-    return now[2] === moved.to || was[2] === moved.from;
+    return up ? now[2] === moved.to : was[2] === moved.from;
   }));
 }
 function guardFor(repository, cwd, options = {}) {
