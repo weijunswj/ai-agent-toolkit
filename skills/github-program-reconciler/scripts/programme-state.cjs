@@ -2890,12 +2890,18 @@ function requiredChecks() {
 
 // A read GitHub refused for the workflow runs at a head: it stops, naming the permission it needs, and
 // never reads as passed or done (required-checks.cjs). stopIfRunsRefused checks a GraphQL answer; every
-// GraphQL transport and batched read calls it before its own error handling.
+// GraphQL transport and batched read calls it before its own error handling. checkContexts stops the same
+// way on an answer that hid the runs without refusing them (runsHidden); every check read passes its
+// contexts through it.
 function runsRefusedError() {
   return new ProgrammeError(requiredChecks().RUNS_REFUSED_CODE, requiredChecks().RUNS_REFUSED);
 }
 function stopIfRunsRefused(response) {
   if (response?.json?.errors?.length && requiredChecks().runsRefused(response.json.errors)) throw runsRefusedError();
+}
+function checkContexts(contexts, workflowRuns = null) {
+  if (requiredChecks().runsHidden(contexts, workflowRuns)) throw runsRefusedError();
+  return contexts;
 }
 
 // Required checks at the exact head. Required = GitHub's isRequired flags plus the binding's list
@@ -6446,7 +6452,7 @@ class ProgrammeGraphReader {
           train: trainRows(pr.body), merged_at: pr.mergedAt || null, merge_sha: pr.mergeCommit?.oid || null, head: pr.headRefOid, base: pr.baseRefName,
           default_branch: repo.defaultBranchRef?.name || null, mergeable: pr.mergeable, rollupOid: commit?.oid || null,
           complete: !rollup?.contexts?.pageInfo?.hasNextPage,
-          contexts: (rollup?.contexts?.nodes || []).map(rollupContext), workflows });
+          contexts: checkContexts((rollup?.contexts?.nodes || []).map(rollupContext)), workflows });
       }
     }
     return result;
@@ -6485,14 +6491,14 @@ class ProgrammeGraphReader {
       // The default branch's workflows (evaluateChecks): main's and each pull request's checks pass only
       // from the workflow file the default branch places for them.
       const workflows = this.#keepWorkflows(repo);
-      out.main = { branch: repo.defaultBranchRef.name, head: target.oid, committed_at: target.committedDate, complete: !target.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: (target.statusCheckRollup?.contexts?.nodes || []).map(rollupContext), workflows };
+      out.main = { branch: repo.defaultBranchRef.name, head: target.oid, committed_at: target.committedDate, complete: !target.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: checkContexts((target.statusCheckRollup?.contexts?.nodes || []).map(rollupContext)), workflows };
       for (const number of batch) {
         const pr = repo[`p${number}`];
         if (!pr || pr.number !== number || !isSha(pr.headRefOid)) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'A batched pull request was not returned.');
         const commit = pr.commits?.nodes?.[0]?.commit;
         out.pulls.set(number, { head: pr.headRefOid, branch: typeof pr.headRefName === 'string' ? pr.headRefName : null, base: pr.baseRefName, draft: pr.isDraft === true, rollupOid: commit?.oid || null,
           body: typeof pr.body === 'string' ? pr.body : '', files: (pr.files?.nodes || []).map(node => node?.path).filter(isText),
-          complete: !commit?.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: (commit?.statusCheckRollup?.contexts?.nodes || []).map(rollupContext), workflows,
+          complete: !commit?.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: checkContexts((commit?.statusCheckRollup?.contexts?.nodes || []).map(rollupContext)), workflows,
           comments: (pr.comments?.nodes || []).map(node => ({ body: node.body, author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })) });
       }
     }
@@ -6564,7 +6570,7 @@ class ProgrammeGraphReader {
       head: pr.head.sha, base: pr.base?.ref, default_branch: pr.base?.repo?.default_branch || null, mergeable: pr.mergeable,
       train: trainRows(pr.body), merged_at: pr.merged_at || null, merge_sha: pr.merge_commit_sha || null, rollupOid: pr.head.sha,
       complete: all(checks, 'check_runs') && all(runs, 'workflow_runs') && all(status, 'statuses'),
-      contexts: requiredChecks().fromRest({ checkRuns: checks.check_runs || [], workflowRuns: runs.workflow_runs || [], statuses: status.statuses || [] }),
+      contexts: checkContexts(requiredChecks().fromRest({ checkRuns: checks.check_runs || [], workflowRuns: runs.workflow_runs || [], statuses: status.statuses || [] }), runs.workflow_runs || []),
       workflows: this.defaultWorkflows() };
   }
 
@@ -6773,7 +6779,7 @@ class ProgrammeGraphReader {
       head: pr.headRefOid, base: pr.baseRefName, default_branch: repo.defaultBranchRef?.name || null, mergeable: pr.mergeable,
       rollupOid: commit?.oid || null,
       complete: !rollup?.contexts?.pageInfo?.hasNextPage,
-      contexts: (rollup?.contexts?.nodes || []).map(rollupContext),
+      contexts: checkContexts((rollup?.contexts?.nodes || []).map(rollupContext)),
       workflows: this.#keepWorkflows(repo),
     };
   }
@@ -9231,9 +9237,10 @@ class Reconciler {
   //     task with rows set, which tick themselves) still shows unticked. Row ids are DONE WHEN checkbox rows
   //     in page order (doneWhenChecks); an id past the last row claims nothing here (ROWS_CLAIM and the PR
   //     body check own bad claims). Ticking the rows resolves it.
-  // A record comment that names a PR stands in for its body's line on both counts, the newest such record
-  // winning: an id is the row's place when the PR merged, so once a row is added above it the controller
-  // records the PR's rows as the page numbers them now (G2 M1 on PR 1888).
+  // A record comment that names a PR alone, made at or after its merge (recordedClaims), stands in for its
+  // body's line on both counts, the newest such record winning: an id is the row's place when the PR
+  // merged, so once a row is added above it the controller records the PR's rows as the page numbers them
+  // now (G2 M1 on PR 1888).
   // One finding per task, its detail naming each PR; its `fact_at` is the newest merge it names, so a dispose
   // answers the merges it saw and a later one opens it again. Train carriers are left out (their members
   // answer). A pass that did not read the task's PRs or comments decides nothing: its open finding is carried
@@ -9252,7 +9259,7 @@ class Reconciler {
     const comments = observed.comments.get(outcome.issue);
     if (!comments) return carry();
     const recordedFor = this.recordedClaims(outcome.issue, comments);
-    const recorded = entry => recordedFor(entry.pr.number);
+    const recorded = entry => recordedFor(entry.pr);
     const parts = [];
     const named = [];
     const open = unlined.filter(entry => !recorded(entry));
@@ -9270,24 +9277,28 @@ class Reconciler {
     return undefined;
   }
 
-  // For task `issue`, a function of a PR number giving the rows claim of the newest record comment that
-  // names that PR (programme-rows.cjs recordClaim; a record ID of the binding's prefix, from an account that
-  // can write here), or null; `comments` are the task's comments as read.
+  // For task `issue`, a function of a merged PR ({ number, merged_at }) giving the rows claim of the newest
+  // record comment that names that PR alone and was made at or after its merge (programme-rows.cjs
+  // recordClaim; a record ID of the binding's prefix, from an account that can write here), or null;
+  // `comments` are the task's comments as read. A record made before the merge (a plan, say) speaks for no
+  // merged PR (PR 1888 G2 L3).
   recordedClaims(issue, comments) {
     const { recordClaim } = rowsReader();
     const { entriesFromComments, writerComments } = require('./decision-history.cjs');
     const records = entriesFromComments(issue, writerComments(comments), { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries
       .filter(entry => entry.record).sort((a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0));
-    return pr => records.map(record => recordClaim(record.text, { task: issue, pr })).filter(Boolean).at(-1) || null;
+    return pr => records.filter(record => Date.parse(record.created_at) >= Date.parse(pr.merged_at))
+      .map(record => recordClaim(record.text, { task: issue, pr: pr.number })).filter(Boolean).at(-1) || null;
   }
 
   // The DONE WHEN rows a task without rows set, closed as completed, still keeps open, read as the closing
   // check reads them (PR 1935 G2 M1): the page's unticked DONE WHEN rows (programme-rows.cjs closureRows.open,
   // so polish rows under a ROWS heading are out on both sides) less every row the task's merged PRs settle
   // whole (mergedSettled). A PR's claim is the newest record comment naming it, else its body's Rows line.
-  // The task's comments are read only when the bodies leave a row open, so a closed task whose rows its
-  // PRs settled costs no read. [{ id, text }], or null when the page's rows, the task's merged PRs, a body
-  // or the comments could not be read this pass: the reopen then decides nothing.
+  // The task's comments are read whenever a merged PR names the task, since a newer record can renumber or
+  // cut a claim its body makes (PR 1935 G2 L7); a task with no merged PR costs no read. It runs only for a
+  // task closed as completed with a row unticked. [{ id, text }], or null when the page's rows, the task's
+  // merged PRs, a body or the comments could not be read this pass: the reopen then decides nothing.
   closedRowsLeft(parent, outcome, issue, observed) {
     const { closureRows, mergedSettled, prClaims } = rowsReader();
     const page = closureRows.open(issue.body);
@@ -9295,14 +9306,14 @@ class Reconciler {
     if (!page.rows.length) return [];
     const seen = observed.prGraph?.discovery?.get(outcome.issue);
     if (!seen?.complete || !Array.isArray(seen.merged)) return null;
+    if (!seen.merged.length) return page.rows;
     const merged = seen.merged.map(pr => ({ ...pr, body: this.prBody(pr) }));
     if (merged.some(pr => pr.body === null)) return null;
     const claimOf = pr => prClaims(pr.body, { parent: parent.parent_issue, repository: this.binding.repository }).claims.get(outcome.issue) || null;
     const left = recorded => {
-      const settled = mergedSettled(merged.map(pr => ({ merged_at: pr.merged_at, claim: recorded(pr.number) || claimOf(pr) })));
+      const settled = mergedSettled(merged.map(pr => ({ merged_at: pr.merged_at, claim: recorded(pr) || claimOf(pr) })));
       return page.rows.filter(row => !settled.has(row.id));
     };
-    if (!left(() => null).length) return [];
     let comments = observed.comments.get(outcome.issue);
     if (!comments) {
       try { comments = this.reader.comments(outcome.issue); } catch (error) { if (STOPS_PASS.has(error.code)) throw error; return null; }

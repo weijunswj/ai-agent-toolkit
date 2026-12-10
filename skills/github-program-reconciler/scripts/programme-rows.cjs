@@ -85,16 +85,14 @@ function prClaims(body, { parent = null, record = false, repository = null } = {
   return { tasks, claims, problems };
 }
 
-// The rows a record comment's text gives pull request `pr` on `task`: when it names `PR #<pr>`, its first
-// readable rows line (record kinds allowed) for that task, bare or `Rows #<task>:`; else null.
+// The rows a record comment's text gives pull request `pr` on `task`: when it names `PR #<pr>` and no other
+// `PR #<n>`, its first readable rows line (record kinds allowed) for that task, bare or `Rows #<task>:`;
+// else null. A record naming two PRs gives neither its rows, since its one line cannot say whose they are
+// (PR 1888 G2 L3); the caller also takes only a record made after the PR merged.
 function recordClaim(text, { task, pr }) {
-  if (!new RegExp(`\\bPR #${Number(pr)}\\b`).test(String(text ?? ''))) return null;
+  const named = new Set([...String(text ?? '').matchAll(/\bPR #(\d+)\b/g)].map(match => Number(match[1])));
+  if (named.size !== 1 || !named.has(Number(pr))) return null;
   return rowsLines(text).map(line => parseRowsLine(line, { record: true })).find(parsed => parsed && (parsed.task === null || parsed.task === task)) || null;
-}
-
-// True when a record comment's text settles pull request `pr` for `task` (recordClaim).
-function recordSettles(text, { task, pr }) {
-  return recordClaim(text, { task, pr }) !== null;
 }
 
 // The newest trusted G2 verdict on a pull request at any head (the #1540 plan 5.1: a verdict at an
@@ -357,10 +355,14 @@ function rowsTableBody(rows, { states = storedStates(rows), repository = '', tas
 // other line that does not read as the table the sweep draws makes the block unreadable. Any other page
 // counts its DONE WHEN checkbox rows (programme-child-rows.cjs doneWhenChecks), whose place is the id a
 // Rows line names; checkbox rows under a ROWS heading (polish rows) have no such id and are not counted.
-// Pure; the readers load only for a page that holds rows.
+// Pure; the readers load only for a page that holds rows. The table reader is default-deny (gate rules,
+// Input readers): a row reads settled only as the sweep draws it, so a summary-like line holding a pipe
+// is a table line, not the `<done> of <rows>` line, and a struck-through text counts as dropped only when
+// it is struck whole, one `~~` pair around it, as GitHub shows it (`~~a~~ b ~~c~~` strikes only a and c).
 const ROWS_BEGIN = /^<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS /m;
 // The ROWS table marks of a settled row (MARKS): done and moved.
 const SETTLED_MARKS = new Set(['\u2705', '\u27a1\ufe0f']);
+const STRUCK_WHOLE = /^~~(?:(?!~~)[\s\S])+~~$/;
 function openPageRows(body) {
   const text = String(body || '').replace(/\r\n?/g, '\n');
   if (ROWS_BEGIN.test(text)) {
@@ -369,11 +371,11 @@ function openPageRows(body) {
     if (error || !block) return { unreadable: `its ROWS block cannot be read (${error || 'no end marker'})` };
     const rows = [];
     for (const line of block.body.split('\n')) {
-      if (!line.trim() || line === '| Row | What | PRs |' || line === '|---|---|---|' || /^\d+ of \d+\b/.test(line)) continue;
+      if (!line.trim() || line === '| Row | What | PRs |' || line === '|---|---|---|' || (/^\d+ of \d+\b/.test(line) && !line.includes('|'))) continue;
       const cells = line.replace(/^\|/, '').replace(/\|[ \t]*$/, '').split(/(?<!\\)\|/).map(cell => cell.trim());
       const row = cells.length === 3 && line.startsWith('|') ? /^(\S+) ([1-9][0-9]?)$/u.exec(cells[0]) : null;
       if (!row) return { unreadable: 'its ROWS table has a line that does not read as a row' };
-      if (!SETTLED_MARKS.has(row[1]) && !/^~~[\s\S]*~~$/.test(cells[1])) rows.push({ id: Number(row[2]), text: cells[1] });
+      if (!SETTLED_MARKS.has(row[1]) && !STRUCK_WHOLE.test(cells[1])) rows.push({ id: Number(row[2]), text: cells[1] });
     }
     return { ids: rows.map(row => row.id), rows };
   }
@@ -413,5 +415,5 @@ function mergedSettled(claims) {
 // the same `open`.
 const closureRows = Object.freeze({ open: openPageRows, settled: settledRows });
 
-module.exports = Object.freeze({ closureRows, mergedSettled, parseRowsLine, rowsLines, namedTasks, prClaims, recordClaim, recordSettles, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
+module.exports = Object.freeze({ closureRows, mergedSettled, parseRowsLine, rowsLines, namedTasks, prClaims, recordClaim, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
   ROWS_MAX, rowsProblems, rowsChangeProblems, doneWhenList, withoutDoneWhenList, storedStates, rowsCount, rowsLeft, rowsTableBody });

@@ -56,7 +56,8 @@ test('guide: the lines the check prints use the App\'s own names, levels and var
   // The same words as the setup script shows the owner, from the same helper.
   const app = governanceApp();
   assert.equal(app.permissionLabel('statuses', 'read'), 'Commit statuses read-only');
-  assert.equal(app.permissionText(), 'Contents read and write, Issues read and write, Pull requests read and write, Checks read-only, Commit statuses read-only');
+  assert.equal(app.permissionLabel('actions', 'read'), 'Actions read-only');
+  assert.equal(app.permissionText(), 'Contents read and write, Issues read and write, Pull requests read and write, Checks read-only, Commit statuses read-only, Actions read-only');
 });
 
 test('one permission list: names, display names and levels live only in the App module', () => {
@@ -93,7 +94,7 @@ test('one permission list: names, display names and levels live only in the App 
 
 for (const [label, change] of [
   ['a never-granted permission', source => { source.jobs[0].tokens[0].takes.push('administration'); }],
-  ['an unknown permission', source => { source.jobs[0].tokens[0].takes.push('actions'); }],
+  ['an unknown permission', source => { source.jobs[0].tokens[0].takes.push('deployments'); }],
   ['a level written into the row', source => { source.jobs[0].tokens[1].permissions = { contents: 'write' }; }],
   ['a permission taken twice', source => { source.jobs[0].tokens[1].takes.push('contents'); }],
   ['read-only on a permission not taken', source => { source.jobs[0].tokens[1].read_only = ['checks']; }],

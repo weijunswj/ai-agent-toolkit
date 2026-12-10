@@ -79,7 +79,7 @@ test('the playbook index routes the new triggers to their playbooks', () => {
     'Destructive Command Targets in `skills/toolkit-playbooks/safety-gates.md`']) assert.ok(repoIndex.includes(pointer), pointer);
 });
 
-test('the Truthstone lock pins every adopted file, excludes the rest and watches only the plugin folder', () => {
+test('the Truthstone lock pins every adopted file, excludes the rest and watches the plugin folder and root licence', () => {
   const lock = JSON.parse(read(LOCK));
   assert.equal(lock.source_repo, 'tohin003/Truthstone');
   assert.equal(lock.source_commit, PIN);
@@ -88,6 +88,7 @@ test('the Truthstone lock pins every adopted file, excludes the rest and watches
   assert.equal(lock.source_update_policy, 'manual_review_required');
   assert.equal(lock.public_attribution_required, true);
   assert.equal(lock.watch_path, PLUGIN);
+  assert.deepEqual(lock.watch_also, ['LICENSE']);
   const adapted = lock.files.filter((file) => file.mode === 'adapted');
   assert.deepEqual(adapted.map((file) => file.source_path).sort(), Object.keys(ADOPTED).sort());
   for (const file of adapted) {
