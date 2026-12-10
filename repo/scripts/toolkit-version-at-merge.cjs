@@ -32,13 +32,45 @@ function git(workspace, args) {
 // The version a commit records, or '' when the commit has no readable version.json.
 function versionAt(workspace, commit) {
   const shown = git(workspace, ['show', `${commit}:${VERSION_REL_PATH}`]);
-  if (shown.status !== 0) return '';
+  return shown.status === 0 ? versionOf(shown.stdout) : '';
+}
+
+// The version a version.json text records, or '' when it has no readable one.
+function versionOf(text) {
   try {
-    const version = JSON.parse(shown.stdout).version;
+    const version = JSON.parse(text).version;
     return SEMVER.test(version || '') ? version : '';
   } catch {
     return '';
   }
+}
+
+// Files as a commit records them, with one `git cat-file --batch` run instead of one `git show` each:
+// a Map of each path to its text, or to null where the commit has no file there; null when git cannot
+// run. The failure this prevents: the readers-first test checks many changes against one base, and a
+// git run for each base file in each check put it over its time budget on Windows (PR 1940 G2 L2).
+function filesAtCommit(workspace, commit, rels) {
+  const batch = spawnSync('git', ['cat-file', '--batch'], { cwd: workspace, input: rels.map(rel => `${commit}:${rel}\n`).join(''), maxBuffer: 1 << 28, windowsHide: true });
+  if (batch.error || batch.status !== 0) return null;
+  const out = batch.stdout;
+  const texts = new Map();
+  let at = 0;
+  for (const rel of rels) {
+    const newline = out.indexOf(10, at);
+    if (newline === -1) return null;
+    const header = out.subarray(at, newline).toString('utf8');
+    const object = /^[0-9a-f]+ ([a-z]+) ([0-9]+)$/.exec(header);
+    if (!object) {
+      if (!/ (?:missing|ambiguous)$/.test(header)) return null;
+      texts.set(rel, null);
+      at = newline + 1;
+      continue;
+    }
+    const size = Number(object[2]);
+    texts.set(rel, object[1] === 'blob' ? out.subarray(newline + 1, newline + 1 + size).toString('utf8') : null);
+    at = newline + 1 + size + 1;
+  }
+  return texts;
 }
 
 // A "## " heading as GitHub shows it: up to three spaces before "##", then a space or a tab.
@@ -245,15 +277,15 @@ function versionProblems({ workspace, base }) {
     problems.push(...fragmentProblems(rel, fs.readFileSync(path.join(workspace, ...rel.split('/')), 'utf8')));
   }
   if (!base) return problems;
-  const baseVersion = versionAt(workspace, base);
-  const baseChangelog = changelogAt(workspace, base);
+  const atBase = filesAtCommit(workspace, base, [VERSION_REL_PATH, CHANGELOG_REL_PATH, PROJECTS_SKILL_REL_PATH]) || new Map();
+  const baseVersion = atBase.get(VERSION_REL_PATH) ? versionOf(atBase.get(VERSION_REL_PATH)) : '';
+  const baseChangelog = atBase.get(CHANGELOG_REL_PATH) ?? null;
   if (!baseVersion || baseChangelog === null) {
     problems.push(`the base ${base} has no readable ${VERSION_REL_PATH} or ${CHANGELOG_REL_PATH}, so the version cannot be checked; fetch full history`);
     return problems;
   }
-  const shownSkill = git(workspace, ['show', `${base}:${PROJECTS_SKILL_REL_PATH}`]);
   const skillPath = path.join(workspace, ...PROJECTS_SKILL_REL_PATH.split('/'));
-  const baseSkill = shownSkill.status === 0 ? skillVersionOf(shownSkill.stdout) : '';
+  const baseSkill = atBase.get(PROJECTS_SKILL_REL_PATH) ? skillVersionOf(atBase.get(PROJECTS_SKILL_REL_PATH)) : '';
   const headSkill = fs.existsSync(skillPath) ? skillVersionOf(fs.readFileSync(skillPath, 'utf8')) : '';
   if (baseSkill && headSkill && compareSkillVersions(headSkill, baseSkill) < 0) {
     problems.push(`the Projects skill Version ${headSkill} is older than the base's ${baseSkill}; keep the base's until merge time`);
@@ -290,7 +322,7 @@ function versionProblems({ workspace, base }) {
 
 module.exports = {
   CHANGELOG_REL_PATH, FRAGMENT_DIR_REL_PATH, LEVELS, OLDER_COPIES_HEADING, PROJECTS_SKILL_DIR_REL_PATH, PROJECTS_SKILL_REL_PATH, UNRELEASED_HEADING,
-  changelogAt, changelogHeadings, droppedUnreleasedProblem, headingOf, mergeSections, foldFragments, fragmentFiles, fragmentProblems, git, heldHeadingsProblem,
+  changelogAt, changelogHeadings, droppedUnreleasedProblem, filesAtCommit, headingOf, mergeSections, foldFragments, fragmentFiles, fragmentProblems, git, heldHeadingsProblem,
   nextSkillVersion, nextVersion, parseFragment, skillVersionOf, takeUnreleased, topChangelogVersion, unreleasedProblems, versionAt,
   versionProblems,
 };
