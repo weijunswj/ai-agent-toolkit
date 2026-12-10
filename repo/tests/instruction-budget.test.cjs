@@ -38,9 +38,10 @@ test('a realistic user file, the global block and root AGENTS.md fit the raised 
 
 // Toolkit sets no byte caps of its own on always-loaded or controller text (the global block and the n8n
 // adapter it carries, the governed rules, root AGENTS.md, CONTROLLER.md and its pages, the takeover
-// playbook, the Claude Projects instruction block and skill): owner record INT-TK421-1686 (9 December)
-// removed them, and the 22,350 raise in INT-TK421-1684, because every raise was granted anyway. The
-// Codex limit above and the claude.ai skill-card ceiling below are real harness cutoffs and stay.
+// playbook, the Claude Projects instruction block): owner record INT-TK421-1686 (9 December) removed
+// them, and the 22,350 raise in INT-TK421-1684, because every raise was granted anyway. The Codex limit
+// above is a real harness cutoff and stays; the gate rules cap and the Projects skill budget below are on
+// INT-TK421-1686's kept list.
 test('the on-demand gate rules stay compact', () => {
   // The gate rules load on demand for gate sessions only, but stay compact. The cap rose from
   // 10,500 to hold the review-round rules (self-check, finding severities, narrow rechecks), then to
@@ -65,12 +66,16 @@ test('the on-demand gate rules stay compact', () => {
   assert.ok(crlfBytes(read('repo/contracts/agent-rules/gate-rules.md')) <= 16460, 'gate rules');
 });
 
-test('the Projects controller skill fits a claude.ai skill card', () => {
-  // The owner saves SKILL.md to claude.ai with a skill card, which refuses a body over 48 KB: a real host
-  // cutoff. The exact cut is not published, so the ceiling uses the stricter 48,000-byte reading of the
-  // body (the text after the frontmatter), CRLF counted on every checkout. Toolkit's own budget under it
-  // (44,900) is gone (INT-TK421-1686).
+test('the Projects controller skill fits a claude.ai skill card, with room for lanes in flight', () => {
+  // The coordinator reads SKILL.md every turn, and the owner saves it to claude.ai with a skill card,
+  // which refuses a body over 48 KB. The exact cut is not published, so the hard ceiling uses the
+  // stricter 48,000-byte reading of the body (the text after the frontmatter) and is never raised.
+  // The budget keeps the raw file about 4 KB under it, for lanes already in flight: detail goes into
+  // the reference files beside it. Raise the budget only with a reason recorded here, and never above 47,000.
+  // Owner record 335 (5 November) confirms the 44,900 cap, overriding the 4 November
+  // decision. Count CRLF on every checkout; the skill-card body ceiling stays unchanged.
   const skill = read('repo/contracts/claude-projects/web-controller-projects/SKILL.md');
+  assert.ok(crlfBytes(skill) <= 44900, `Projects skill ${crlfBytes(skill)} bytes (CRLF)`);
   const body = skill.replace(/^---\n[\s\S]*?\n---\n/, '');
   assert.ok(crlfBytes(body) < 48000, `Projects skill body ${crlfBytes(body)} bytes (CRLF)`);
 });

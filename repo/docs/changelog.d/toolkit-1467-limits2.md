@@ -7,7 +7,7 @@
 
 ### Changed
 
-- **No Toolkit-set byte caps left on loaded text:** the n8n adapter's 700-byte cap, the Claude Projects instruction block's 6,200-byte cap, the Projects skill's 44,900-byte budget and the takeover playbook's 30,230-byte cap are gone. The Codex combined limit and the claude.ai skill-card ceiling, both real host cutoffs, stay.
+- **Fewer Toolkit-set byte caps on loaded text:** the n8n adapter's 700-byte cap, the takeover playbook's 30,230-byte cap and the Claude Projects instruction block's 6,200-byte cap are gone. The block cap was its own cap on the text every project loads, separate from the Projects skill budget, with no host cutoff behind it. The Codex combined limit, the gate rules cap and the Projects skill budget stay.
 
 ### Older copies must update
 
