@@ -45,7 +45,7 @@ const withoutSpellingMarks = (text) => String(text).replace(SPELLING_MARKS, '');
 // A shell also joins a line continuation (a backslash, or PowerShell's backtick, before a line end:
 // gi\<line end>t), and bash's $'...' quoting turns a character escape into its character ($'\x67it',
 // $'\147it' and $'\U00000067it' are git, as is the four-digit \u form). Brace expansion gives each alternative as its
-// own word ({git,push} is `git push`, {{gh,pr},merge} is `gh pr merge`), an empty one as nothing
+// own word ({git,push} is `git push`, an outer group first), an empty one as nothing
 // (pu{sh,} is push) and a sequence as each of its items (g{h..h} is gh, {a..c} is `a b c`). This reading has
 // the continuations joined and the escapes decoded, wherever they stand, then the marks dropped. A
 // continuation also counts as JSON writes it (a backslash or backtick before `\n`), since the hooks'
@@ -203,7 +203,7 @@ function firstBraceGroup(word) {
 }
 
 // A word with bash's brace expansion done, outer groups first and left to right: `{git,push}` is
-// `git push`, `pu{sh,}` is `push pu`, `{{gh,pr},merge}` is `gh pr merge` and `g{h..h}` is gh. An empty
+// `git push`, `pu{sh,}` is `push pu`, `{{a,b},c}` is `a b c` and `g{h..h}` is gh. An empty
 // result is dropped. Alternatives are built one at a time, so a word keeps its first MAX_BRACE_WORDS
 // words, and stops early once its work passes a budget linear in its length.
 const MAX_BRACE_WORDS = 64;
