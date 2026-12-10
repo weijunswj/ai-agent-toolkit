@@ -847,6 +847,7 @@ test('skill text stays within its budget and names every reason the checker can 
   }
   assert.ok(skill.includes('(references/release-uat.md)'), 'SKILL.md should link the release UAT reference');
   assert.ok(skill.includes('(references/live-change-rules.md)'), 'SKILL.md should link the live-change rules');
+  assert.ok(skill.includes('(references/staged-change.md)'), 'SKILL.md should link the staged-change reference');
   const rules = fs.readFileSync(path.join(skillRoot, 'references', 'live-change-rules.md'), 'utf8');
   for (const claim of ['**Pausing a trigger**', '**Host resizes**', '`ssh` with the owner\'s own keys comes first', 'No SSH broker']) {
     assert.ok(rules.includes(claim), `live-change-rules.md should keep "${claim}"`);
@@ -854,6 +855,9 @@ test('skill text stays within its budget and names every reason the checker can 
   const contract = fs.readFileSync(path.join(skillRoot, 'references', 'backup-and-recovery.md'), 'utf8');
   for (const claim of ['configured', 'local copy made', 'uploaded', 'retrievable', 'database recoverable', 'fully recoverable', 'unlimited']) {
     assert.ok(contract.includes(claim), `backup contract should state the "${claim}" level`);
+  }
+  for (const claim of ['## Recovery objectives', '(RPO)', '(RTO)']) {
+    assert.ok(contract.includes(claim), `backup contract should keep "${claim}"`);
   }
 });
 

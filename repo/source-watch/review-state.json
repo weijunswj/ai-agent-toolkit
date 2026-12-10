@@ -60,7 +60,18 @@
       "reviewed_through_sha": "e052565b23a83402a4653a86af27c4f9632dd8b1",
       "reviewed_at": "2026-12-08",
       "disposition": "NO_ACTION",
-      "owning_tracker": "#1321"
+      "owning_tracker": "#473"
+    },
+    {
+      "target_key": "source-lock:repo/source-watch/provenance/youdede-infrastructure-change-readiness",
+      "target_kind": "source_lock",
+      "repository": "youdede/toolkit",
+      "ref": "main",
+      "source_lock_path": "repo/source-watch/provenance/youdede-infrastructure-change-readiness/SOURCE-LOCK.json",
+      "reviewed_through_sha": "bba6bf933400e9fa6c71b58f1d48ecc8dd8907e7",
+      "reviewed_at": "2026-12-10",
+      "disposition": "NO_ACTION",
+      "owning_tracker": "#1336"
     }
   ]
 }

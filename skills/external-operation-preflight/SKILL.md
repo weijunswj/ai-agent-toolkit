@@ -27,7 +27,7 @@ It fails closed: a missing, unknown or malformed field holds the plan.
 - **An action counts with what it sets off.** A merge or push into an auto-deploying branch is a deployment: accept it, pause the trigger first with a read-back, or hold. An evidence freeze holds the deployment unless the approval ends it. An unknown trigger stops the action.
 - **Production** is any environment whose name has a production word (production, prod, prd, live) or none of these words: alpha, beta, staging, stage, dev, development, test, testing, qa, uat, sandbox, preview, restore, drill, local. Words split at anything but a letter or digit: `main` and `qa-prd` are production, `qa-prod1` is not, `qa-tests` is not temporary. A plan that touches production anywhere, including a store reached through an owner exception, needs `rollback` with a plan and the operation's environment, and backup evidence at `retrievable` or higher for anything that can touch data (only restart and trigger pause or resume are exempt).
 - **A new production revision** ([release UAT](references/release-uat.md)) needs `release_uat`: passed agent and owner UAT on a test app at that exact `revision`, or the owner's typed `uat_waiver`. Production actions are a closed list.
-- **Trigger pauses, host resizes, SSH:** [rules](references/live-change-rules.md).
+- **Trigger pauses, host resizes, SSH:** [rules](references/live-change-rules.md); multi-step: [stages](references/staged-change.md).
 - **Fallback routes** run only after a route failed before doing anything, and only when pre-approved with the same target, privilege, credential and effect. Tell the user it failed.
 
 ## Reasons
