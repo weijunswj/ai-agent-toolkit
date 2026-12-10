@@ -574,8 +574,8 @@ function refuseUnstartedAgentUat(context, parentDoc, role) {
 // (programme-state.cjs lanesInUse, which counts a task's builder and reviewer as one lane) past this
 // computer's live lanes (toolkit-controller-settings.cjs liveLanes). A start that adds no lane (a reviewer
 // beside its builder, a successor, a repeated order) passes; so does every start with no lane cap
-// (`uncapped`) or no settings file here, as the turn-end checks treat them. Layer 2, the PR cap, runs only
-// once layer 1 passes and holds G1 builds (refuseNewBuild); its exceptions (fix rounds with --for-pr,
+// (`uncapped`); with no readable settings file the cap is Toolkit's default (laneCapOf). Layer 2, the PR
+// cap, runs only once layer 1 passes and holds G1 builds (refuseNewBuild); its exceptions (fix rounds with --for-pr,
 // successors of a live G1) never get around layer 1, and it never frees or adds a lane. One refusal
 // names the layer that stopped the start. `next` turns the task's document into the one the start would
 // write, so the count is the real one; nothing is written here.
@@ -586,8 +586,7 @@ function refuseStart(context, parentDoc, { issue, role, forPr = null, successor 
 }
 
 function laneCapRefusal(context, parentDoc, { issue, role, next }, deps) {
-  if (!context.settingsHome) return null;
-  const live = require('../../../repo/scripts/toolkit-controller-settings.cjs').liveLanes({ ...context.settingsHome, repository: context.repository });
+  const live = laneCapOf(context);
   if (!Number.isSafeInteger(live)) return null;
   const snapshot = context.store.readSnapshot();
   const docs = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
@@ -600,6 +599,17 @@ function laneCapRefusal(context, parentDoc, { issue, role, next }, deps) {
   const total = count(new Map(docs).set(issue, after));
   if (total <= before || total <= live) return null;
   return { code: 'LANE_CAP', message: `${role} not assigned: the lane cap comes first, and every lane is in use (${before} of ${live}; G0, G1 and G2 sessions count together, a builder and its reviewer on one task as one lane). The open-PR cap never frees a lane, and fix rounds and successors still need one. Finish or close a gate first, or the owner raises the lane cap (toolkit-controller-settings.cjs set --here --live-lanes <n or uncapped>). Nothing was written.` };
+}
+
+// The lane cap a start is held to: this computer's settings (a count, or `uncapped` for no cap), else
+// Toolkit's default (controller-settings-default.json, 1 lane) where there is no readable settings file:
+// none made yet, a file that cannot be read, or no place for one (the cloud sweep running holder orders,
+// a repository Toolkit cannot identify). The failure this prevents: a start with no readable settings
+// was held by nothing, though the default is 1 lane (PR 1935 G2 L3).
+function laneCapOf(context) {
+  const settings = require('../../../repo/scripts/toolkit-controller-settings.cjs');
+  const live = context.settingsHome ? settings.liveLanes({ ...context.settingsHome, repository: context.repository }) : null;
+  return Number.isSafeInteger(live) || live === settings.UNCAPPED ? live : settings.defaultSettings().live_lanes;
 }
 
 // Layer 2 of the start check. Ready PRs land before new builds, and at the open-PR cap new builds wait
