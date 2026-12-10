@@ -504,6 +504,7 @@ const FINDING_CODES = Object.freeze({
   POLISH_CAP: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: the polish task is full (8 rows) or over its cap (more rows, or more than one polish task open): ship it as one PR and open a fresh one, or move rows out until it is under the cap and only one polish task is open' },
   ROWS_UNTICKED: { source: 'reconcile', queue: true, next_action: 'Controller: check each named row is the one its merged PR built (ids move when a row is added above), then tick it, or mark it `(part)` in the PR body if unfinished; if the ids moved or the PR has no rows line, add a record comment on the task naming the PR with `Rows #<task>: <row ids>` or `: none`' },
   CLOSED_ROWS_UNTICKED: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this task closed as completed with a DONE WHEN or ROWS checkbox row unticked: tick each row its merged PRs delivered, tick a row moved to another task with where it went (moved to #n), or reopen the task for the rest. It resolves once every row is ticked' },
+  LIMIT_NOT_HOLDING: { source: 'reconcile', net: true, next_action: 'Controller: an entry under ACCEPTED KNOWN LIMITS on this task page does not hold (the detail names its line and why), so it counts as an open row and the task cannot close: fix its `Approved:` record link or `Doc:` line, get the owner\'s record for it, or turn it back into a row. It resolves once every entry holds' },
   ROWS_CLAIM: { source: 'reconcile', net: true, next_action: 'Controller: a PR claims a row of this task that it does not have or that is dropped, or merged claiming a row its newest G2 verdict does not list. Have its builder fix the Rows line, or settle the row with a record line on the task. It resolves once the claims read clean' },
   FREEZE_HELD: { source: 'reconcile', net: true, next_action: 'Controller: a day after this task closed its page is not frozen, for the reason the finding names. Clear that reason (close the gate, record the UAT, add a Plan in short paragraph to the closing story), and the next pass freezes it' },
   ROWS_LOST: { source: 'reconcile', queue: true, next_action: 'Controller: this page shows rows its state does not hold (a lost or emptied store), so it is left as it is. Run rows --rebuild --issue <n> --controller --session <id> to set them back from the page' },
@@ -9390,7 +9391,10 @@ class Reconciler {
   //                    whole, the rows the closing check counts (closedRowsLeft), so its last-row
   //                    PR's `Closes` holds and polish rows under a ROWS heading reopen nothing;
   //   DONE_WHEN_ROWS_MISSING an open task with no checkbox row under DONE WHEN (rowTicks), so the graph
-  //                    shows no Progress count: no DONE WHEN, plain or numbered rows, or none at all.
+  //                    shows no Progress count: no DONE WHEN, plain or numbered rows, or none at all;
+  //   LIMIT_NOT_HOLDING an open task whose comments the pass read, with an accepted known limit that does
+  //                    not hold (openLimitsOf): it counts as an open row, so the finding names why the
+  //                    task cannot close. Written once min_toolkit reads the code (newReadersReady).
   // A task the pass did not read is left as it stands (the attention fold holds its findings).
   diffStaleNet(parent, docs, observed, only, findings, effects = []) {
     const rows = childRows();
@@ -9436,8 +9440,13 @@ class Reconciler {
       // A task with rows set has no checkbox rows on its page: it is read by its rows' saved states, every
       // row but the owner's own test settled.
       const rowsSet = Boolean(doc?.private?.rows);
+      const limits = this.openLimitsOf(outcome.issue, body, observed);
       const rowsMet = (rowsSet ? !rowsReader().rowsLeft(doc.private.rows, { except: ['You'] }).length : rows.sectionOf(body, rows.DONE_WHEN) && !rows.uncheckedRows(body))
-        && !this.openLimitsOf(outcome.issue, body, observed).length;
+        && !limits.length;
+      // A limit that does not hold is named, so a task it holds open is never held silently (PR 1941 G2 L1).
+      if (limits.length && Array.isArray(observed.comments?.get(outcome.issue)) && newReadersReady(this.binding)) {
+        findings.push({ code: 'LIMIT_NOT_HOLDING', issue: outcome.issue, detail: rows.limitsText(limits) });
+      }
       if (wait && wait.agent_uat === 'PASSED' && !wait.after && wait.gate_live === false && wait.pr_state === 'MERGED' && doc && !keptOpen(doc)
         && !issue.open_sub_issues && rowsMet) {
         const head = isSha(wait.uat_head) ? wait.uat_head : wait.head;
