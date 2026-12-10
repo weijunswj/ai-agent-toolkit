@@ -30,7 +30,8 @@
             "issues",
             "pull_requests",
             "checks",
-            "statuses"
+            "statuses",
+            "actions"
           ],
           "read_only": [
             "contents"
