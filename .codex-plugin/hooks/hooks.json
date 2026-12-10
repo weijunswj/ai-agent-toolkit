@@ -28,7 +28,7 @@
           {
             "type": "command",
             "command": "node \"${PLUGIN_ROOT}/repo/scripts/toolkit-codex-helper-hook.cjs\"",
-            "timeout": 60
+            "timeout": 120
           }
         ]
       },
@@ -37,7 +37,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/repo/scripts/toolkit-codex-helper-hook.cjs\""
+            "command": "node \"${PLUGIN_ROOT}/repo/scripts/toolkit-codex-helper-hook.cjs\"",
+            "timeout": 120
           }
         ]
       }

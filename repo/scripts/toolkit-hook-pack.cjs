@@ -217,7 +217,7 @@ function fixtureErrors(fixture) {
   if (fixture.closure_delay_ms !== undefined && (!Number.isInteger(fixture.closure_delay_ms) || fixture.closure_delay_ms < 1 || fixture.closure_delay_ms > 60000)) errors.push('closure_delay_ms must be bounded');
   if (fixture.start_delay_ms !== undefined && (!Number.isInteger(fixture.start_delay_ms) || fixture.start_delay_ms < 1 || fixture.start_delay_ms > 5000)) errors.push('start_delay_ms must be bounded');
   if (fixture.closure_transport !== undefined && !['missing', 'signed-out'].includes(fixture.closure_transport)) errors.push('closure_transport must name an isolated failure');
-  if (fixture.issue_closure !== undefined && (!['open-child', 'closed-child', 'nested-open', 'unavailable', 'target-pr', 'missing-gone', 'retained-title', 'train-members', 'train-ejected', 'train-sibling', 'train-sibling-row', 'owner-test-recorded', 'owner-test-unrecorded', 'owner-test-outsider', 'owner-test-edited', 'rows-left', 'rows-table-split-strike', 'rows-table-summary-pipe', 'rows-table-settled'].includes(fixture.issue_closure) || !fixture.repo)) errors.push('fixture.issue_closure needs a repository and a supported native child state');
+  if (fixture.issue_closure !== undefined && (!['open-child', 'closed-child', 'nested-open', 'unavailable', 'target-pr', 'missing-gone', 'retained-title', 'train-members', 'train-ejected', 'train-sibling', 'train-sibling-row', 'owner-test-recorded', 'owner-test-unrecorded', 'owner-test-outsider', 'owner-test-edited', 'rows-left', 'rows-table-split-strike', 'rows-table-summary-pipe', 'rows-table-settled', 'merging-train-two-closes'].includes(fixture.issue_closure) || !fixture.repo)) errors.push('fixture.issue_closure needs a repository and a supported native child state');
   if (fixture.slow_proposal !== undefined && (fixture.slow_proposal !== true || fixture.repo?.governance !== 'undecided')) errors.push('fixture.slow_proposal needs an undecided repository');
   if (fixture.evidence_merge !== undefined) {
     const spec = fixture.evidence_merge;
@@ -822,6 +822,7 @@ class Fixture {
 
   #closureFixture(spec) {
     if (!spec.issue_closure || spec.issue_closure === 'unavailable') return {};
+    if (spec.issue_closure === 'merging-train-two-closes') return this.#mergingTrainFixture(spec);
     const repository = `toolkit-test-fixture/${spec.repo.name || 'fixture'}`;
     const issue = (number, state) => ({ number, state, url: `https://api.github.com/repos/${repository}/issues/${number}` });
     const parent = issue(1, 'open');
@@ -853,6 +854,28 @@ class Fixture {
     }
     if (/^train-/.test(spec.issue_closure)) Object.assign(result, this.#mergedTrainFixture(repository, spec.issue_closure.replace(/^train-/, '')));
     if (/^owner-test-/.test(spec.issue_closure)) Object.assign(result, this.#ownerTestFixture(repository, spec.issue_closure.replace(/^owner-test-/, '')));
+    return result;
+  }
+
+  // The merge rows' own repository: pull request #5 is a merge train whose body closes issue 1 (its one
+  // child, #2, closed) and issue 3 (no children), both open and referenced by nothing merged. Its merge
+  // check reads 11 times: the pull request, its commits, each issue, its sub-issues and its timeline,
+  // the child and its sub-issues, and the pull request again.
+  #mergingTrainFixture(spec) {
+    const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
+    const issue = (number, state) => ({ number, state, url: `https://api.github.com/repos/${repository}/issues/${number}` });
+    const body = ['## Merge train', '', '| Member | Reviewed head | Tier | Bump | Review |', '|---|---|---|---|---|',
+      `| #21 | \`${'2'.repeat(40)}\` | NORMAL | patch | G2 PASS |`, `| #22 | \`${'3'.repeat(40)}\` | NORMAL | patch | G2 PASS |`, '',
+      'Tier: NORMAL', 'Bump: patch', 'UAT: NOT_REQUIRED (internal)', '', 'Closes #1 (member #21)', 'Closes #3 (member #22)'].join('\n');
+    const result = {
+      [`repos/${repository}/pulls/5`]: { number: 5, title: 'Merge train: bump patch for #21, #22', body, head: { sha: this.head }, commits: 0 },
+      [`repos/${repository}/pulls/5/commits?per_page=100&page=1`]: [],
+    };
+    for (const [row, children] of [[issue(1, 'open'), [issue(2, 'closed')]], [issue(2, 'closed'), []], [issue(3, 'open'), []]]) {
+      result[`repos/${repository}/issues/${row.number}`] = row;
+      result[`repos/${repository}/issues/${row.number}/sub_issues?per_page=100&page=1`] = children;
+      result[`repos/${repository}/issues/${row.number}/timeline?per_page=100&page=1`] = [];
+    }
     return result;
   }
 

@@ -56,7 +56,7 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-governance-hook.cjs\" --event PreToolUse",
-            "timeout": 10,
+            "timeout": 120,
             "onFailure": "block"
           }
         ]
@@ -67,7 +67,7 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-governance-hook.cjs\" --event PreToolUse",
-            "timeout": 10
+            "timeout": 120
           }
         ]
       },
