@@ -66,7 +66,7 @@ function fixture(t, { governed = true } = {}) {
       return fx;
     },
     launch(n, { gate = 'G1', hoursAgo = 1, error = false, brief = '' } = {}) {
-      return fx.call({ name: 'mcp__ccd_session__start_session', hoursAgo, error, input: { initiation: 'user_asked', title: `Gate ${n}`, prompt: `Gate: ${gate}\nRoute: owner-claude BUILDER opus-5.5/high\n${brief}\nTask ${n}` },
+      return fx.call({ name: 'mcp__ccd_session__start_session', hoursAgo, error, input: { initiation: 'user_asked', title: `Gate ${n}`, prompt: `Gate: ${gate}\nRoute: owner-claude BUILDER fixture-model/high\n${brief}\nTask ${n}` },
         result: error ? 'refused' : `Started session "Gate ${n}" (session_id: ${CHILD(n)}, name: gate-${n}). It runs on its own.` });
     },
     // A gate held at its first turn until the controller's go-ahead, and that go-ahead.
