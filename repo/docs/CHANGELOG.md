@@ -1,5 +1,23 @@
 # Toolkit Changelog
 
+## 3.284.0
+
+### Added
+
+- **The turn-end owed check names a moved head with no review running:** at a controller's turn end, the live landing read lists each open task pull request whose head moved past its last G2 PASS by more than a clean main merge or a version-only bump, judged by the same carry rule `toolkit-merge-train.cjs find` uses, while no review of that head is assigned or started. It is named whether or not the builder recorded a ready return, with its task where the cache knows the builder, and a head the read cannot follow in full is named too. A G2 the controller started for that pull request after the PASS, or an open G2 record naming it or its task, quiets it; a ready line for the same pull request and head names it once.
+
+### Changed
+
+- **A blocker that names its own task or the parent is the lane's own wait:** a readable `task #<n>:` blocker naming the task itself, or the programme's parent (a wait for a build slot, a lane or a controller handover), never holds a task as BLOCKED, never holds back its queue place or a free-lane pick, and is never a prerequisite. The board shows the task as LANE HELD with a `Lane wait:` reason, the sweep raises UNBLOCKED when only such waits remain, and writing a new one is refused with a message to put that wait in `next_action` instead; one already stored may stay or be removed.
+- **Blocked tasks are checked first at turn end:** `programme.cjs status --turn-end` re-checks every blocker against live state and lists the tasks the board shows as BLOCKED before any other, saying when a blocker is only the lane's own wait.
+- **A blocker no check can read is called out at once:** the owed check names a BLOCKED_RECHECK finding at the turn end that raises it, not four hours later, so a stale free-text blocker is proved or cleared by hand straight away.
+
+## 3.283.1
+
+### Fixed
+
+- **Hook pack session-end caps:** the hook test pack now waits no longer for a plugin's session-end hook than the app lets it run, even when the hook names a longer timeout: 1.5 seconds for a Claude Code SessionEnd hook (a plugin hook's own timeout does not raise that budget) and 3 seconds for a Codex SessionEnd or Interrupt hook. Before, the pack gave the named timeout in full, so a slow session-end hook could pass the pack and still be stopped in the app. Toolkit has no such hook today, so no current pack row's wait changes.
+
 ## 3.283.0
 
 ### Changed

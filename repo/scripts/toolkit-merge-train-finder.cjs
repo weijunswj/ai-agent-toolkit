@@ -209,15 +209,6 @@ function verdictFor(comments, head) {
   return g2.verdictFor(comments, head, { carryFloor: carry.carryFloor });
 }
 
-// The newest verdict comment from a writer, for any head: { verdict, head }, or null.
-function newestVerdict(comments) {
-  const found = (Array.isArray(comments) ? comments : []).filter(comment => comment && g2.WRITERS.includes(comment.author_association))
-    .map(comment => ({ comment, match: VERDICT.exec(String(comment.body || '').split(/\r?\n/)[0]) })).filter(entry => entry.match)
-    .sort((a, b) => Date.parse(a.comment.updated_at || a.comment.created_at) - Date.parse(b.comment.updated_at || b.comment.created_at));
-  const last = found.at(-1);
-  return last ? { verdict: last.match[1], head: last.match[2] } : null;
-}
-
 // Every gh api page of `endpoint` with `--jq <jq>`, one JSON value a line. A failed read throws, keeping
 // GitHub's status and message from gh's stderr on `error.answer` (required-checks.cjs runsReadFailure).
 function ghPages(endpoint, jq) {
@@ -411,17 +402,18 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers) {
     return { verdict, tier: higher(byFiles, verdict.tier), g2: `body-only FAIL carried forward: ${verdict.link}`, route: {} };
   }
   let none = `no review verdict comment for its head ${String(head).slice(0, 12)}`;
-  // The newest verdict is a PASS at an earlier head (#1430 row 11): it stands for this head only when the
-  // carry reader says every commit since is a clean or generated-only merge of main or a version-only bump.
-  // 'unknown' and false are not carried; that pull request needs a delta review.
-  const newest = newestVerdict(facts.comments(pull.number));
-  if (newest && newest.verdict === 'PASS' && newest.head !== head) {
-    const carried = facts.carries(newest.head, head);
-    const from = newest.head.slice(0, 12);
+  // The newest verdict is a PASS at an earlier head (#1430 row 11, g2-verdict.cjs movedPast, the judge the
+  // turn-end owed check shares): it stands for this head only when the carry reader says every commit since
+  // is a clean or generated-only merge of main or a version-only bump. 'unknown' and false are not carried;
+  // that pull request needs a delta review.
+  const moved = g2.movedPast(facts.comments(pull.number), head, (from, to) => facts.carries(from, to));
+  if (moved) {
+    const { carried } = moved;
+    const from = moved.from.slice(0, 12);
     if (carried === true) {
-      const passed = verdictFor(facts.comments(pull.number), newest.head);
+      const passed = verdictFor(facts.comments(pull.number), moved.from);
       // A carried PASS is judged by the round cap like one at the head: its Lows still count.
-      const cap = capProblem(pull, facts, facts.comments(pull.number), passed, newest.head);
+      const cap = capProblem(pull, facts, facts.comments(pull.number), passed, moved.from);
       if (cap) return { skip: cap };
       return { verdict: passed, tier: higher(byFiles, passed.tier), g2: `${passed.link} (PASS at ${from}, carried over clean or generated-only main merges and version bumps)`, route: { wording } };
     }

@@ -3030,6 +3030,94 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-moved-head-no-review-stops",
+      "source": "owner decision INT-TK421-1703 (#1808 row 38): on 10 Dec 2026 a pull request whose fix round moved its head past its G2 PASS sat with no return and no review running; the controller turn end names it from a live read, judged by the merge-train finder's carry rule",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "moved"
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "PR #2 moved from its G2 PASS at bbbbbbb to aaaaaaa (more than a clean main merge or a version-only bump)"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-moved-head-version-bump-silent",
+      "source": "owner decision INT-TK421-1703 (#1808 row 38): a head moved past its G2 PASS only by a version-only bump is carried by the review, as the merge-train finder judges it, so the turn end names nothing",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "moved_bumped"
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-land-due-gate-session-no-read",
       "source": "owner decisions INT-TK421-1443 and -1446 (#1430 row 5): a ready pull request left waiting against the landing rule is named at the same controller turn end, from a live read",
       "hosts": [

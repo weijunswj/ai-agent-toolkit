@@ -68,7 +68,7 @@ function ownerSteps({ parent, docs, versionAt, carries = () => false }) {
     const { issue } = outcome;
     const child = docs.get(issue);
     // ownerWaits already leaves out what a blocker holds; a held merge reads it here (state.waitsOnBlocker).
-    if (state.waitsOnBlocker(child)) return [];
+    if (state.waitsOnBlocker(child, parent.parent_issue)) return [];
     const held = mergeHeld(outcome, child, carries) ? [{ issue, kind: 'decision', merge: true, pr: child.pr.number, at_head: child.pr.head, needs: null }] : [];
     const wait = waits.get(issue);
     if (!wait || wait.after) return held;

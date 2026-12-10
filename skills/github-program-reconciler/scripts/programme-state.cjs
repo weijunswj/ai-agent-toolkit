@@ -478,7 +478,7 @@ const FINDING_CODES = Object.freeze({
   BLOCKER_DEAD: { source: 'reconcile', queue: true, next_action: 'Controller: a pull request this task waits on was closed unmerged, so that blocker can never be met: rewrite it for what the task waits on now (update --patch), or remove it' },
   BOARD_ROW_STALE: { source: 'reconcile', queue: true, next_action: 'Controller: this task\'s board row contradicts what the sweep read (the detail names each fact): fix the state it is drawn from (remove a met blocker, record the owed UAT or its result, or refresh the task), so the row shows who acts next' },
   WAIT_AGED: { source: 'reconcile', queue: true, next_action: 'Controller: this task has waited a day or more with nothing changing: act on what its Waiting on names (close it, chase the owner\'s step, start it in a free lane, or record a readable blocker); it comes back each day the wait stands' },
-  BLOCKED_RECHECK: { source: 'reconcile', net: true, ack_max_hours: 24, next_action: 'Controller: this started task lists a blocker no check can read. Check by hand that it still holds, then rewrite it as task #n:, pr #n:, toolkit x.y.z: or owner #n after YYYY-MM-DD: with its text, or remove it; an ack lasts a day' },
+  BLOCKED_RECHECK: { source: 'reconcile', net: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: this started task lists a blocker no check can read, so nothing proves it still holds. Check by hand that it still holds, then rewrite it as task #n:, pr #n:, toolkit x.y.z: or owner #n after YYYY-MM-DD: with its text, or remove it; an ack lasts a day' },
   AGENT_UAT_UNSTARTED: { source: 'reconcile', queue: true, next_action: 'Controller: start this task\'s agent UAT now in its own lane, in parallel with the gate lane, and record its start (update --patch, private.agent_uat state STARTED); until then a new G0 or G1 assignment is refused. Or dispose with a reason' },
   PR_UNTRACKED: { source: 'reconcile', catch_all: true, next_action: 'Controller: the sweep records a single open PR from this repository itself; for several PRs, a fork or bot PR, or a finished task, pick the PR and record it with update --patch, or dispose of the finding' },
   COMPLETED_PR_MISSING: { source: 'reconcile', catch_all: true, next_action: 'Controller: check the completed task references; no matching merged PR was found' },
@@ -2734,6 +2734,7 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
   }
   if (kind === 'parent') refuseNewLegacy(doc, next);
   if (kind === 'child') guardAgentUat(doc, next, isDecisionHolder(parentDoc, writer));
+  if (kind === 'child') refuseLaneWaitBlockers(doc, next, parentDoc);
   // The started mark is the sweep's and the rows command's, and is never cleared (noteStarted).
   if (kind === 'child' && next.private?.started_at !== doc.private?.started_at) {
     throw new ProgrammeError('PATCH_REFUSED', 'private.started_at cannot be patched: the sweep sets it the first time the task reads started, and it is never cleared.');
@@ -2747,6 +2748,20 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
     throw new ProgrammeError('PATCH_REFUSED', 'private.agent_uat.at cannot be patched: the write stamps it when the record shows a new run.');
   }
   return next;
+}
+
+// A blocker that is the lane's own wait (programme-blockers.cjs laneWait: `task #<n>` naming the task itself
+// or the parent) is never written (INT-TK421-1675, -1702): on 10 Dec 2026 fifteen such blockers ("task #421:
+// ... starts when a build slot frees", a handover note, "task #466: ...") showed their tasks NOW · BLOCKED
+// though each waited only for its own lane. A write that adds one is refused; one already stored may stay
+// or be removed, so the write that clears it passes.
+function refuseLaneWaitBlockers(previous, next, parentDoc) {
+  const { laneWait } = require('./programme-blockers.cjs');
+  const before = new Set(Array.isArray(previous.blockers) ? previous.blockers : []);
+  const own = { issue: next.issue, parent: Number.isSafeInteger(parentDoc?.parent_issue) ? parentDoc.parent_issue : null };
+  const added = (Array.isArray(next.blockers) ? next.blockers : []).filter(text => !before.has(text) && laneWait(text, own));
+  if (!added.length) return;
+  throw new ProgrammeError('PATCH_REFUSED', `A blocker naming this task (#${next.issue})${own.parent ? ` or the parent (#${own.parent})` : ''} is the lane's own wait, not a prerequisite, so it is never written: ${added.map(text => `"${cutText(text, 120)}"`).join('; ')}. Put that wait (a build slot, a lane, its own gate or a controller handover) in next_action instead; a blocker names another task, a pull request, a Toolkit release or an owner record.`);
 }
 
 // Agent UAT first. The agent's UAT record is the controller's, like `uat`: any other writer that
@@ -3189,9 +3204,10 @@ function finishedOrder(finished, children, issues) {
 // blocker, a row whose `after` names an open task already started (`started`, the NOW rows), and a
 // row whose `after` names a blocked queued row. Rows waiting on each other in a loop are blocked only
 // when one of them is (the least fixed point), so a loop alone never blocks.
-function queueBlocked(queued, children, started) {
+function queueBlocked(queued, children, started, parent = null) {
   const unfinished = new Set(started.map(outcome => outcome.issue));
-  const blocked = new Set(queued.filter(outcome => children.get(outcome.issue)?.blockers?.length || (outcome.after || []).some(number => unfinished.has(number))).map(outcome => outcome.issue));
+  const holds = child => Boolean(child && holdingWaits(child, parent).length);
+  const blocked = new Set(queued.filter(outcome => holds(children.get(outcome.issue)) || (outcome.after || []).some(number => unfinished.has(number))).map(outcome => outcome.issue));
   for (let grew = true; grew;) {
     grew = false;
     for (const outcome of queued) {
@@ -3294,7 +3310,7 @@ function pickOrder(parent, children, facts) {
   const paused = inBand(NOW_PAUSED);
   const ready = outcome => facts.unblocked.has(outcome.issue);
   const queued = active.filter(outcome => graphClass(outcome, children.get(outcome.issue)) === QUEUED);
-  const blocked = queueBlocked(queued, children, active.filter(outcome => graphClass(outcome, children.get(outcome.issue)) === 'NOW'));
+  const blocked = queueBlocked(queued, children, active.filter(outcome => graphClass(outcome, children.get(outcome.issue)) === 'NOW'), parent.parent_issue);
   const { rows, moved, cycles } = queueOrder(queued);
   // A held task that waits on its own pull request keeps its place, marked `waits`: there is nothing to start.
   const ownWaits = outcome => !ready(outcome) && blockerWaits(children.get(outcome.issue)).some(ownPrWait(children.get(outcome.issue)));
@@ -3344,7 +3360,8 @@ function freeLanePick(parent, docs, board, { skip = new Set(), blockedBy = null 
   const status = number => { const dep = parent.outcomes.find(outcome => outcome.issue === number); return dep ? statusText(dep, docs.get(number)) : null; };
   const open = outcome => !['COMPLETED', 'RETIRED'].includes(statusText(outcome, docs.get(outcome.issue)));
   const natively = outcome => (blockedBy?.(outcome.issue) || []).length > 0;
-  const blocked = outcome => (docs.get(outcome.issue)?.blockers || []).length > 0 || natively(outcome) || (outcome.after || []).some(number => status(number) === 'QUEUED');
+  const holds = outcome => Boolean(docs.get(outcome.issue) && holdingWaits(docs.get(outcome.issue), parent.parent_issue).length);
+  const blocked = outcome => holds(outcome) || natively(outcome) || (outcome.after || []).some(number => status(number) === 'QUEUED');
   const row = pickOrder(parent, docs, board).rows.find(entry => nextPick(entry) && !skip.has(entry.outcome.issue) && open(entry.outcome)
     && !workLive(entry.outcome, docs.get(entry.outcome.issue), board) && (entry.band === QUEUED ? !blocked(entry.outcome) : !natively(entry.outcome)));
   return row ? row.outcome.issue : null;
@@ -3454,6 +3471,8 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
   return Object.freeze({
     now: at,
     journals,
+    // The programme's parent issue: a blocker naming it is the lane's own wait (blockerWaits `lane`).
+    parent: Number.isSafeInteger(parent?.parent_issue) ? parent.parent_issue : null,
     // A disposed UNBLOCKED still means met: the controller chose when to resume, and the finding resolves
     // only once the blockers are removed or no longer met. It counts only for the blockers it was raised
     // for: one last changed before the task's blockers were (private.blockers_at) waits for the next full
@@ -3588,10 +3607,18 @@ function rowsDone(child) {
   return child.pr?.state === 'MERGED' && child.lifecycle !== 'PLANNED';
 }
 
-// The task's blockers, each with what a check reads in it (blockerWait; null for free text).
-function blockerWaits(child) {
-  const { blockerWait } = require('./programme-blockers.cjs');
-  return (child.blockers || []).map(text => ({ text, wait: blockerWait(text) }));
+// The task's blockers, each with what a check reads in it (blockerWait; null for free text) and whether it
+// is the lane's own wait (`lane`, programme-blockers.cjs laneWait: a `task #<n>` naming the task itself or
+// the programme's parent `parent`, never a prerequisite, INT-TK421-1675, -1702). Without `parent` only the
+// task's own number is read as a lane wait.
+function blockerWaits(child, parent = null) {
+  const { blockerWait, laneWait } = require('./programme-blockers.cjs');
+  return (child.blockers || []).map(text => ({ text, wait: blockerWait(text), lane: laneWait(text, { issue: child.issue, parent }) }));
+}
+
+// The blockers that hold the task: every one but the lane's own waits (blockerWaits `lane`).
+function holdingWaits(child, parent = null) {
+  return blockerWaits(child, parent).filter(entry => !entry.lane);
 }
 
 // A readable blocker's prerequisite as a short phrase: `task #n`, `pr #n`, `toolkit x.y.z` or `owner
@@ -3614,15 +3641,17 @@ function ownerDecision(child) {
 // What a started task's live gate does next, after its own work: the owner's step, the agent's UAT
 // step or the blockers, or null.
 function afterLiveGate(outcome, child, facts) {
-  const owner = ownerStep(outcome, child);
+  const owner = ownerStep(outcome, child, facts.parent);
   if (owner) return `Owner: ${owner.ask}`;
   const agent = agentStep(outcome, child);
   if (agent) return `Agent: ${agent.ask}`;
-  if (!child.blockers?.length) return null;
+  // The lane's own waits hold nothing (INT-TK421-1675): the live gate is the lane at work.
+  const holding = holdingWaits(child, facts.parent);
+  if (!holding.length) return null;
   // Blockers an open or disposed UNBLOCKED says are met read as met, as the paused cell reads them.
-  const readable = blockerWaits(child).filter(entry => entry.wait);
+  const readable = holding.filter(entry => entry.wait);
   if (facts.unblocked.has(outcome.issue) && readable.length) return `Ready: ${readable.map(entry => waitPhrase(entry.wait)).join(', ')} met`;
-  return `Blocked: ${child.blockers.map(publicText).join('; ')}`;
+  return `Blocked: ${holding.map(entry => publicText(entry.text)).join('; ')}`;
 }
 
 // The status rule (INT-TK421-1507, -1516), in precedence order, as { status, reason }; the Status and
@@ -3643,7 +3672,8 @@ function taskBand(outcome, child, facts) {
   const cls = graphClass(outcome, child);
   if (cls === '-') return { status: statusText(outcome, child), reason: '-' };
   if (cls !== 'NOW') {
-    if (child?.blockers?.length) return { status: QUEUED, reason: `Blocked: ${child.blockers.map(publicText).join('; ')}` };
+    const holding = child ? holdingWaits(child, facts.parent) : [];
+    if (holding.length) return { status: QUEUED, reason: `Blocked: ${holding.map(entry => publicText(entry.text)).join('; ')}` };
     const waits = (outcome.after || []).filter(number => number !== outcome.issue && !facts.finished.has(number));
     return { status: QUEUED, reason: waits.length ? `waits on ${waits.map(number => `#${number}`).join(', ')}` : '-' };
   }
@@ -3653,20 +3683,23 @@ function taskBand(outcome, child, facts) {
     return { status: NOW_IN_PROGRESS, reason: then ? `${live.reason}, then ${then}` : live.reason, chore: live.kind === 'returned' && child.gate.state === 'SUBMITTED' ? 'returned' : null };
   }
   if (ownerAsk(child) === 'decision') {
-    if (!waitsOnBlocker(child)) return { status: NOW_BLOCKED, reason: `Owner: ${ownerDecision(child)}` };
+    if (!waitsOnBlocker(child, facts.parent)) return { status: NOW_BLOCKED, reason: `Owner: ${ownerDecision(child)}` };
     // A blocker holds the owner's decision (waitsOnBlocker): the task stays blocked on it, never a free
     // lane's pick, even once the blocker is met or its gate stopped; free text is the controller's note.
-    return { status: NOW_BLOCKED, reason: `Blocked: ${child.blockers.map(publicText).join('; ')}`, chore: blockerWaits(child).some(entry => !entry.wait) ? 'note' : null };
+    const holding = holdingWaits(child, facts.parent);
+    return { status: NOW_BLOCKED, reason: `Blocked: ${holding.map(entry => publicText(entry.text)).join('; ')}`, chore: holding.some(entry => !entry.wait) ? 'note' : null };
   }
-  const waits = blockerWaits(child);
+  const waits = blockerWaits(child, facts.parent);
+  // The lane's own waits (a build slot, a lane, its own gate or a handover) never block (INT-TK421-1675, -1702).
+  const holding = waits.filter(entry => !entry.lane);
   const met = facts.unblocked.has(outcome.issue);
   const ower = uatOwer(child);
   const prOpen = [child.pr, ...(child.prs || [])].some(pr => ['OPEN', 'DRAFT'].includes(pr?.state));
   // No live gate (liveWork above): a gate left behind once every row is done is the close's to tidy.
   if (rowsDone(child) && !prOpen && ower !== 'agent' && child.lifecycle !== 'HOLD'
-    && waits.every(entry => entry.wait && ['toolkit', 'owner'].includes(entry.wait.kind))) {
+    && holding.every(entry => entry.wait && ['toolkit', 'owner'].includes(entry.wait.kind))) {
     const left = [ower === 'owner' ? `Owner: ${owedUat(child)}` : null,
-      ...(met ? [] : waits.map(entry => (entry.wait.kind === 'toolkit' ? `Release ${entry.wait.target}` : `Owner: ${publicText(entry.text)}`)))].filter(Boolean);
+      ...(met ? [] : holding.map(entry => (entry.wait.kind === 'toolkit' ? `Release ${entry.wait.target}` : `Owner: ${publicText(entry.text)}`)))].filter(Boolean);
     if (left.length) return { status: NOW_SIGN_OFF, reason: left.join('; '), chore: null };
     // Nothing owed on the state: the cell says the reason it is kept open on purpose, else an owner test
     // its newest merged PR's `UAT:` line still owes with no record settling it, else the controller's close.
@@ -3677,15 +3710,19 @@ function taskBand(outcome, child, facts) {
   }
   // A `pr #n` blocker naming the task's own pull request (its CI, review or merge) is its lane's own work
   // (INT-TK421-1603), never a prerequisite: it does not block, and with only such waits the lane holds it.
+  // A blocker that is the lane's own wait (a `task #<n>` naming the task itself or the parent: a build slot, a
+  // lane or a handover) is the same (INT-TK421-1675, -1702): the task reads LANE HELD, with that wait as its
+  // own reason, and the pick takes it first.
   const ownWait = ownPrWait(child);
-  if (!met && waits.some(entry => entry.wait && !ownWait(entry))) return { status: NOW_BLOCKED, reason: `Blocked: ${child.blockers.map(publicText).join('; ')}` };
-  if (!met && waits.some(ownWait) && laneHeld(outcome, child, facts)) {
-    return { status: NOW_LANE_HELD, reason: `Own PR: ${waits.filter(ownWait).map(entry => publicText(entry.text)).join('; ')}`, chore: waits.some(entry => !entry.wait) ? 'note' : null };
+  if (!met && holding.some(entry => entry.wait && !ownWait(entry))) return { status: NOW_BLOCKED, reason: `Blocked: ${holding.map(entry => publicText(entry.text)).join('; ')}` };
+  if (!met && waits.some(entry => ownWait(entry) || entry.lane) && laneHeld(outcome, child, facts)) {
+    const parts = [[ownWait, 'Own PR'], [entry => entry.lane, 'Lane wait']].map(([is, label]) => [label, waits.filter(is)]).filter(([, list]) => list.length);
+    return { status: NOW_LANE_HELD, reason: parts.map(([label, list]) => `${label}: ${list.map(entry => publicText(entry.text)).join('; ')}`).join('; '), chore: waits.some(entry => !entry.wait) ? 'note' : null };
   }
   // A quiet gate stays IN PROGRESS until the controller records the task still working, paused (on
   // hold, its session closed, its gate interrupted) or blocked (any blocker), unless a fact the task
   // waits on comes first (pausedFact).
-  if (live?.kind === 'quiet' && !child.blockers?.length && child.lifecycle !== 'HOLD' && !pausedFact(outcome, child, facts, { waits, met, ower })) {
+  if (live?.kind === 'quiet' && !holding.length && child.lifecycle !== 'HOLD' && !pausedFact(outcome, child, facts, { waits, met, ower })) {
     return { status: NOW_IN_PROGRESS, reason: live.reason, chore: 'quiet' };
   }
   const paused = pausedReason(outcome, child, facts, { waits, met, ower });
@@ -3706,7 +3743,7 @@ function laneHeld(outcome, child, facts) {
   if (child.lifecycle === 'HOLD' || (child.lifecycle === 'PLANNED' && !['OPEN', 'DRAFT'].includes(child.pr?.state))) return false;
   if (facts?.unblocked?.has(outcome.issue)) return true;
   const own = ownPrWait(child);
-  return !blockerWaits(child).some(entry => entry.wait?.kind === 'task' || (entry.wait?.kind === 'pr' && !own(entry)));
+  return !holdingWaits(child, facts?.parent).some(entry => entry.wait?.kind === 'task' || (entry.wait?.kind === 'pr' && !own(entry)));
 }
 
 // Whether a blocker entry (blockerWaits) is a readable `pr #n` naming the task's own pull request: its tracked
@@ -3732,7 +3769,7 @@ function rowsDue(held) {
 // PASS at its head has a finding that owes a fix, facts.fixOwed: the builder's lane work) or a merge due
 // (an open task PR with a G2 PASS at its head).
 function pausedFact(outcome, child, facts, { waits, met, ower }) {
-  const readable = waits.filter(entry => entry.wait);
+  const readable = waits.filter(entry => entry.wait && !entry.lane);
   const lane = text => ({ text, chore: null });
   if (met && readable.length) return lane(`Ready: ${readable.map(entry => waitPhrase(entry.wait)).join(', ')} met`);
   if (ower === 'agent') {
@@ -3741,7 +3778,7 @@ function pausedFact(outcome, child, facts, { waits, met, ower }) {
     return lane(`Agent: ${owedUat(child)} owed${progress ? `, ${progress}` : ''}`);
   }
   // A UAT the owner owes while a blocker holds it is not theirs yet (waitsOnBlocker): its note comes first.
-  if (ower === 'owner' && !waitsOnBlocker(child)) return lane(`Owner: ${owedUat(child)} owed`);
+  if (ower === 'owner' && !waitsOnBlocker(child, facts.parent)) return lane(`Owner: ${owedUat(child)} owed`);
   const pr = child.pr || {};
   if (['OPEN', 'DRAFT'].includes(pr.state) && child.review?.state === 'PASSED' && (child.review.verdicts || []).some(verdict => verdict.head === pr.head)) {
     if (facts.fixOwed?.has(`${pr.number}:${pr.head}`)) return lane(`Fix due: PR #${pr.number} (its G2 PASS lists fixes)`);
@@ -3853,14 +3890,14 @@ function blockerRecheckDue(outcome, child) {
 
 // The open tasks a cleared prerequisite would free (INT-TK421-1529), for the controller's turn-end read
 // (the attention cache's `waits`): each unfinished task nobody is at work on (no gate assigned or active
-// with its session open) whose every blocker reads `task #<n>` or `pr #<n>` with no UNBLOCKED standing
+// with its session open) whose every blocker but its lane's own waits (holdingWaits) reads `task #<n>` or
+// `pr #<n>` with no UNBLOCKED standing
 // for them, and, while never started, every unfinished catalogued task its `after` names. A task listing
 // any other blocker, or more than `limit` prerequisites, waits on more than one read can settle, so the
 // sweep keeps it. A task whose document is not in `docs` is left out. Returns [{ issue, on: [{ kind:
 // 'task' | 'pr', number, own? }] }], lowest issue first; `own: true` marks a wait on one of the task's own
 // pull requests (its tracked one or one it lists), which never freed its lane (#1467).
 function prerequisiteWaits(parent, docs, { now, limit = 20 } = {}) {
-  const { blockerWait } = require('./programme-blockers.cjs');
   const facts = boardFacts(parent, docs, { now });
   const catalogued = new Set(parent.outcomes.map(outcome => outcome.issue));
   const out = [];
@@ -3868,7 +3905,8 @@ function prerequisiteWaits(parent, docs, { now, limit = 20 } = {}) {
     const child = docs.get(outcome.issue);
     if (!child || isFinished(outcome, child) || facts.unblocked.has(outcome.issue)) continue;
     if (['ASSIGNED', 'ACTIVE'].includes(child.gate?.state) && gateSessionOpen(child)) continue;
-    const waits = (child.blockers || []).map(blockerWait);
+    // The lane's own waits are no prerequisite (INT-TK421-1675): nothing is read for them.
+    const waits = holdingWaits(child, parent.parent_issue).map(entry => entry.wait);
     if (waits.some(wait => !wait || !['task', 'pr'].includes(wait.kind))) continue;
     const after = taskStarted(child) ? [] : (outcome.after || []).filter(number => number !== outcome.issue && catalogued.has(number) && !facts.finished.has(number));
     const own = taskPrHeads(child).prs;
@@ -4023,9 +4061,9 @@ function ownerAsk(child) {
 // deploy, a merge, a review, another task, a Toolkit version or any free text. Whatever the owner would owe
 // there waits on that blocker, not on them, until the controller removes it (#1467 row 30, owner: "then dont
 // tell me need me until its ready for me"). A gate's question to the owner is answered now, so it never waits.
-function waitsOnBlocker(child) {
+function waitsOnBlocker(child, parent = null) {
   if (!child || child.gate?.state === 'WAITING_OWNER') return false;
-  return blockerWaits(child).some(entry => entry.wait?.kind !== 'owner');
+  return holdingWaits(child, parent).some(entry => entry.wait?.kind !== 'owner');
 }
 
 // The owner's next step on a task, or null: { ask, after }. The owner's ask (ownerAsk), else a UAT
@@ -4034,8 +4072,8 @@ function waitsOnBlocker(child) {
 // `attention`'s owner waits (ownerWaits), the OWNER_OK_CLOSE check and the turn-end owner steps all read it.
 // One cell shows a held owner UAT on purpose: AWAITING SIGN-OFF lists all that is left, so an owner UAT a
 // `toolkit` blocker holds reads beside its release (`Owner: UAT ...; Release <x.y.z>`), not as an owner step.
-function ownerStep(outcome, child) {
-  if (!child || isFinished(outcome, child) || waitsOnBlocker(child)) return null;
+function ownerStep(outcome, child, parent = null) {
+  if (!child || isFinished(outcome, child) || waitsOnBlocker(child, parent)) return null;
   const ask = ownerAsk(child);
   if (ask) return { ask, after: null };
   if (uatOwer(child) !== 'owner') return null;
@@ -4063,7 +4101,7 @@ function agentStep(outcome, child) {
 function ownerWaits(parent, children) {
   return storedOrder(parent, children, new Map()).flatMap(outcome => {
     const child = children.get(outcome.issue);
-    const step = ownerStep(outcome, child);
+    const step = ownerStep(outcome, child, parent.parent_issue);
     if (!step) return [];
     const agentUat = step.ask !== 'decision' && uatOwer(child) === 'owner'
       ? { agent_uat: agentUatAt(child, child.uat.at_head), uat_head: child.uat.at_head, pr_state: child.pr?.state || null } : {};
@@ -7521,7 +7559,7 @@ const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
 // still running at its head. Pure.
 function boardingOf(read, open, required, now, options = {}) {
   const { repository = null, trainsOff = false } = options;
-  const { verdictFor, verdictHeads } = require('./g2-verdict.cjs');
+  const { movedPast, verdictFor, verdictHeads } = require('./g2-verdict.cjs');
   const { mainCheckMayStart } = require('./issue-closure.cjs');
   const { TRAIN_CAP, failedBoarding, landingRoute } = require('./landing-route.cjs');
   const branch = read.main.branch;
@@ -7568,6 +7606,15 @@ function boardingOf(read, open, required, now, options = {}) {
   // Every head a writer's verdict names on each open pull request, its current head or an older one
   // (REVIEW_DUE: a review was written for that head).
   const reviewed = [...read.pulls].flatMap(([number, pr]) => verdictHeads(pr.comments).map(head => ({ number, head }))).sort((a, b) => a.number - b.number);
+  // With `options.carries` (the turn-end owed check's carry reader, programme-owner-steps.cjs carryReader):
+  // each open pull request, not a draft or a train, whose head moved past its last passing review and needs
+  // a delta review (g2-verdict.cjs movedPast, the merge train finder's judge: the PASS does not carry over
+  // the commits since): { number, head, from, at, carried }, carried false or 'unknown'. Null without it.
+  const moved = typeof options.carries === 'function'
+    ? [...read.pulls].filter(([number, pr]) => !pr.draft && !isTrain(number) && !held.has(number))
+      .map(([number, pr]) => ({ number, head: pr.head, ...movedPast(pr.comments, pr.head, options.carries) }))
+      .filter(entry => entry.from && entry.carried !== true).sort((a, b) => a.number - b.number)
+    : null;
   const ready = [];
   const lone = [];
   for (const [number, pr] of read.pulls) {
@@ -7592,7 +7639,7 @@ function boardingOf(read, open, required, now, options = {}) {
     const waiting = lone.length ? Math.min(...lone) : null;
     return { inflight: waiting ? `#${waiting} landing alone` : null, main: waiting ? 'lone' : running ? 'running' : 'free', route: waiting ? 'WAIT_FOR' : ready.length ? 'LAND_ALONE' : 'NONE',
       ready: waiting ? [] : ready.map(({ tier, ...entry }) => ({ ...entry, code: 'LAND_DUE', detail: `ready at ${shortSha(entry.head)} ${basis} with merge trains off here: it merges alone` })),
-      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed, main_red: mainRedOf(read.main, required) };
+      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed, moved, main_red: mainRedOf(read.main, required) };
   }
   const trains = trainPrs.map(pr => ({ pr: pr.number, branch: read.pulls.get(pr.number)?.branch || pr.branch || null, base: read.pulls.get(pr.number)?.base || branch,
     head: pr.head, aboard: pr.train.length, closed: failedBoarding(pr.body, read.pulls.get(pr.number)?.comments || []) }));
@@ -7607,7 +7654,7 @@ function boardingOf(read, open, required, now, options = {}) {
     return { ...entry, code: 'TRAIN_BOARD_DUE', detail: `${at} while ${inflight} ${inflight.startsWith('train') ? 'is open' : 'run'}, and no train holds it` };
   });
   return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed,
-    main_red: mainRedOf(read.main, required) };
+    moved, main_red: mainRedOf(read.main, required) };
 }
 
 // Main red at its head, from the boarding read's default-branch facts: { head, failing, jobs } when a
@@ -7802,12 +7849,13 @@ function ownerMergeWaits(read, trainPrs, ready, required, { autoMerge = null } =
 // which shows a ready pull request left waiting at the same turn end. Nothing is read past the open list
 // when no pull request is open outside drafts. Where merge trains are off, each ready pull request
 // merges alone. `open`, when given, is the open list already read (graphPullRequests), so a caller that
-// needs it too reads it once. Throws what the reads throw.
-function landingDue({ reader, binding, now, open = null }) {
+// needs it too reads it once. With `carries` (a carry reader), also `moved`: the open pull requests whose
+// head moved past their last passing review and need a delta review (boardingOf). Throws what the reads throw.
+function landingDue({ reader, binding, now, open = null, carries = null }) {
   const listed = (open || reader.graphPullRequests('open', () => {})).filter(pr => pr.state === 'OPEN');
   const live = listed.filter(pr => !pr.draft).map(pr => pr.number);
-  if (!live.length) return { inflight: null, main: 'free', route: 'NONE', ready: [] };
-  return boardingOf(reader.boardingFacts(live), listed, binding.required_checks || [], now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null });
+  if (!live.length) return { inflight: null, main: 'free', route: 'NONE', ready: [], ...(carries ? { moved: [] } : {}) };
+  return boardingOf(reader.boardingFacts(live), listed, binding.required_checks || [], now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, carries });
 }
 
 // The ready pull requests held on purpose: each LAND_DUE or TRAIN_BOARD_DUE the controller disposed with
@@ -9354,13 +9402,18 @@ class Reconciler {
       if (this.scope && !this.scope.has(outcome.issue)) continue;
       const doc = docs.get(outcome.issue);
       if (!blockerRecheckDue(outcome, doc)) continue;
-      const checked = recheck(doc.blockers, facts, compareVersions);
+      const checked = recheck(doc.blockers, facts, compareVersions, { issue: outcome.issue, parent: parent.parent_issue });
       const list = results => checked.entries.filter(entry => results.includes(entry.result)).map(entry => `"${cutText(entry.text, 120)}"`).join('; ');
       if (checked.unknown && !checked.unreadable) {
         findings.push(...open.filter(entry => entry.issue === outcome.issue).map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
         continue;
       }
-      if (checked.unblocked) findings.push({ code: 'UNBLOCKED', issue: outcome.issue, detail: `every blocker it lists is met now: ${list(['met'])}`, ...(doc.private?.blockers_at ? { since: doc.private.blockers_at } : {}) });
+      // A blocker naming the task itself or the parent is the lane's own wait (INT-TK421-1675, -1702): it never held
+      // the task, so it is cleared like a met one and the task goes back to the pick.
+      const lanes = checked.entries.some(entry => entry.result === 'lane')
+        ? [list(['met']), `its lane's own wait, not a prerequisite (put it in next_action): ${list(['lane'])}`].filter(Boolean).join('; ') : null;
+      const detail = lanes ? `every blocker it lists is met now or is its lane's own wait: ${lanes}` : `every blocker it lists is met now: ${list(['met'])}`;
+      if (checked.unblocked) findings.push({ code: 'UNBLOCKED', issue: outcome.issue, detail, ...(doc.private?.blockers_at ? { since: doc.private.blockers_at } : {}) });
       if (checked.dead && newReadersReady(this.binding)) findings.push({ code: 'BLOCKER_DEAD', issue: outcome.issue, detail: `a pull request it waits on was closed unmerged, so this can never be met: ${list(['dead'])}` });
       if (checked.unreadable) findings.push({ code: 'BLOCKED_RECHECK', issue: outcome.issue, detail: `no check can read ${list(['unreadable'])}${checked.entries.some(entry => entry.result !== 'unreadable') ? `; the rest: ${checked.entries.filter(entry => entry.result !== 'unreadable').map(entry => `${entry.kind} ${entry.target} ${entry.result}`).join(', ')}` : ''}` });
     }

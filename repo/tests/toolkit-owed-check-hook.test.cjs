@@ -20,7 +20,8 @@ const support = require('./toolkit-governed-fixture-support.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const { LAUNCHER_MARKERS } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governed-repo.cjs'));
 
-const { SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished } = require('./support/owed-check-fixture.cjs');
+const { SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished, SIDE_CLI, SIDE_ENDED, turnRows, writeSide, PUSH, SAVE, GREEN_RUN,
+  READY_HEAD, READY_ENDED, builderCli, returnText, readyTurn, builderDoc, sectionOf } = require('./support/owed-check-fixture.cjs');
 
 test('O-1 a controller turn with a finding new for 4 hours is stopped once, with the steps', t => {
   const fx = fixture(t).controller().writeTranscript().net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]).desktop();
@@ -736,7 +737,6 @@ function routeSaysGate(text) {
 // #1430 row 5 (INT-TK421-1443): a ready pull request left waiting against the landing rule is named at
 // the same turn end, from a live read, not when the attention cache next refreshes. Red on the parent
 // (67b33a5): the check read only the cache, so a ready pull request with main free was named nowhere.
-const GREEN_RUN = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: iso(NOW - HOUR), databaseId: 1, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false }];
 function ready(fx, number, head) {
   fx.github.addPr(number, { head, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR) });
   fx.github.addComment(number, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
@@ -1231,27 +1231,6 @@ test('O-46 RESULT_UNREAD clears on a message, an archive or a record naming it, 
 // that did no work (an acknowledgement, "Parked", a held session's READY, a background-task wake that
 // wrote and sent nothing) as a result not acted on. The turn is now read from the side session's own
 // transcript, found through its desktop file's CLI session id. Shapes are the 2-3 Dec ones, without text.
-const SIDE_CLI = '00000000-0000-4000-8000-0000000000c1';
-const SIDE_ENDED = NOW - 2 * HOUR;
-// One side transcript turn: what started it, then its tool calls ({ name, input }) and a closing text.
-// A "wake" is the app's own "Linked sessions now" note: a plain user row holding only a system reminder.
-function turnRows({ from = 'message', calls = [], cli = SIDE_CLI, endedAt = SIDE_ENDED, tag = 'side' } = {}) {
-  const at = ms => ({ sessionId: cli, timestamp: iso(ms) });
-  const start = endedAt - 10 * 60 * 1000;
-  const opener = {
-    message: { type: 'user', isMeta: true, origin: { kind: 'peer', from: SELF, name: 'Controller' }, message: { role: 'user', content: 'x' } },
-    task: { type: 'user', origin: { kind: 'task-notification', producer: 'p', runId: 'r' }, message: { role: 'user', content: 'x' } },
-    brief: { type: 'user', message: { role: 'user', content: 'x' } },
-    wake: { type: 'user', message: { role: 'user', content: '<system-reminder>\nLinked sessions now\n</system-reminder>' } },
-  }[from];
-  const rows = [{ ...opener, ...at(start) }];
-  calls.forEach((call, index) => {
-    rows.push({ type: 'assistant', ...at(start + (index + 1) * 1000), message: { role: 'assistant', content: [{ type: 'tool_use', id: `${tag}_${index}`, ...call }] } });
-    rows.push({ type: 'user', ...at(start + (index + 1) * 1000 + 500), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `${tag}_${index}`, content: 'ok' }] } });
-  });
-  rows.push({ type: 'assistant', ...at(endedAt - 1000), message: { role: 'assistant', content: [{ type: 'text', text: 'x' }] } });
-  return rows;
-}
 // A turn after an earlier working turn (a push an hour before), which the controller acted on unless
 // `sideResult` is told it did not (`covered: false`).
 function sideRows({ cli = SIDE_CLI, endedAt = SIDE_ENDED, ...turn } = {}) {
@@ -1261,18 +1240,10 @@ function sideRows({ cli = SIDE_CLI, endedAt = SIDE_ENDED, ...turn } = {}) {
     { type: 'assistant', ...at(start - 59 * 60 * 1000), message: { role: 'assistant', content: [{ type: 'tool_use', id: 'old', name: 'Bash', input: { command: 'git push' } }] } },
     ...turnRows({ cli, endedAt, ...turn })];
 }
-const writeSide = (fx, rows, { cli = SIDE_CLI, folder = 'other-worktree' } = {}) => {
-  const dir = folder === null ? fx.chat : path.join(fx.dir, 'projects', folder);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, `${cli}.jsonl`), typeof rows === 'string' ? rows : rows.map(row => JSON.stringify(row)).join('\n') + '\n');
-  return fx;
-};
 // The controller's message to the session 2.5 hours ago acted on everything the session did before it.
 const sideResult = (t, { rows = null, child = {}, then = fx => fx, folder, covered = true } = {}) => resultUnread(t, { child: { cliSessionId: SIDE_CLI, ...child },
   then: fx => { if (rows !== null) writeSide(fx, rows, { folder }); if (covered) fx.send({ to: CHILD(100) }, { hoursAgo: 2.5 }); return then(fx); } });
 const listsResult = result => Boolean(result.output && /Session results not acted on \(1\)/.test(result.output.reason || ''));
-const PUSH = { name: 'Bash', input: { command: 'git push origin toolkit/x' } };
-const SAVE = { name: 'Bash', input: { command: 'node repo/scripts/toolkit-store.cjs save --store s --path p --message m' } };
 const READ_CI = { name: 'Bash', input: { command: 'gh pr checks 9' } };
 const SEND = { name: 'SendMessage', input: { to: 'controller', message: 'verdict' } };
 
@@ -2645,23 +2616,7 @@ test('red-first (#1467 R2, row 49): a task freed by its own pull request merging
 // gate in a toolkit-return block is listed under "Ready for the next gate", saying whether that gate is
 // parked or not started, and never also as a generic session result. On 7-8 Dec 2026 six builders returned
 // READY_FOR_G2 beside six reviews parked with no go-ahead, and each showed only as a generic result.
-const READY_HEAD = 'c'.repeat(40);
-const READY_ENDED = NOW - 2 * HOUR;
 const HOLD = 'FIRST TURN: reply only READY, then stop. The controller sends the go-ahead.';
-const builderCli = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-function returnText({ id = 'g1-r1', verdict = 'READY_FOR_G2', head = READY_HEAD, lines = [] } = {}) {
-  const body = [`return_id: ${id}`, `verdict_requested: ${verdict}`, ...(head === null ? [] : [`at_head: ${head}`]), 'next_action: review it', 'blockers: none', ...lines];
-  return ['Ready for review.', '', '```toolkit-return', ...body, '```'].join('\n');
-}
-// A builder's working turn (a push and a store save) whose last reply is `text`.
-function readyTurn({ n, text, endedAt = READY_ENDED, calls = [PUSH, SAVE] }) {
-  const rows = turnRows({ from: 'message', calls, cli: builderCli(n), endedAt, tag: `b${n}_${endedAt}` });
-  rows.at(-1).message.content[0].text = text;
-  return rows;
-}
-// The builder's desktop file: its own open PR (20 + n unless given), idle since its turn ended.
-const builderDoc = (n, { pr = 20 + n, ...extra } = {}) => ({ sessionId: CHILD(n), isArchived: false, completedTurns: 2, cliSessionId: builderCli(n),
-  prs: pr ? [{ prNumber: pr, state: 'OPEN', repo: 'toolkit-test-fixture/owed', own: true }] : [], lastTurnEdgeAt: READY_ENDED, latestUserFrameAt: READY_ENDED - HOUR, createdAt: NOW - 6 * HOUR, ...extra });
 // The next gate's launch for a task and pull request (the builder for task 10 + n has PR 20 + n): held at
 // its first turn unless told otherwise; `pr: null` names no pull request, `assignment` and `extra` brief
 // lines override.
@@ -2679,11 +2634,6 @@ function readyCase(t, { builders, then = fx => fx }) {
   }
   return fx.run();
 }
-const sectionOf = (result, title) => {
-  const reason = result.output?.reason || '';
-  const start = reason.indexOf(`${title} (`);
-  return start < 0 ? '' : reason.slice(start).split('\n\n')[0];
-};
 const readyOf = result => sectionOf(result, 'Ready for the next gate');
 const resultsOf = result => sectionOf(result, 'Session results not acted on');
 const one = (t, options) => readyCase(t, { builders: [{ n: 1, issue: 11, ...options.builder }], then: options.then });
