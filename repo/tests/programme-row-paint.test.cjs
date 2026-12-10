@@ -23,6 +23,7 @@ const LANE = 425;
 const VERSION = '3.9.0';
 const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
 const lane = { session: 'lane-1', prefix: 'INT-TK422-' };
+const { laneSettingsHome } = require('./support/lane-settings.cjs');
 const temps = [];
 const tmp = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-paint-')); temps.push(dir); return dir; };
 test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -52,14 +53,15 @@ function fixture({ quiet = 0 } = {}) {
   store.write('child', TASK, state.newChild({ repository, outcome: catalogue[1] }), { sha: null, previous: null });
   store.write('child', LANE, state.newChild({ repository, outcome: catalogue[2] }), { sha: null, previous: null });
   for (const outcome of catalogue.slice(3)) store.write('child', outcome.issue, state.newChild({ repository, outcome }), { sha: null, previous: null });
-  const fx ={ github, store, binding, output: '', errors: '' };
+  // Gate starts on several tasks: this computer has no lane cap.
+  const fx = { github, store, binding, output: '', errors: '', lanesHome: laneSettingsHome({ repository, directory: tmp() }) };
   fx.parent = () => store.read('parent', PARENT).doc;
   fx.child = n => store.read('child', n).doc;
   fx.page = n => github.issues.get(n).body;
   fx.patch = value => { const file = path.join(tmp(), 'patch.json'); fs.writeFileSync(file, JSON.stringify(value)); return file; };
   fx.run = (argv, as = controller) => {
     fx.output = '';
-    const deps = { transport: github, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: tmp(), toolkitVersion: VERSION, lockFile: path.join(tmp(), 'pass.lock'),
+    const deps = { transport: github, binding, originUrl: 'https://github.com/acme/app.git', settingsHome: fx.lanesHome, repoRoot: tmp(), toolkitVersion: VERSION, lockFile: path.join(tmp(), 'pass.lock'),
       environment: {}, localAppData: tmp(), now: () => new Date(github.clock).toISOString(), stdout: { write: text => { fx.output += text; } }, stderr: { write: text => { fx.errors += text; } } };
     const session = as ? ['--session', as.session, ...(as.prefix !== controller.prefix ? ['--prefix', as.prefix] : []), '--controller'] : [];
     cli.main([...argv, ...session, '--json'], deps);
