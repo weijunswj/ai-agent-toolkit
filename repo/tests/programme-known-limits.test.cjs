@@ -457,3 +457,26 @@ test('PR 1959 G2 L2: a limit whose record does not hold counts in Progress and k
   assert.deepEqual(fx.store.read('child', 86).doc.private.done_when, { ticked: 2, total: 2 });
   assert.match(cell(86), /Controller: close it/);
 });
+
+// PR 1959 G2 L1 (#1467): an entry holding a comment's start or end never holds, wherever the comment
+// began. Red on the first fix: a byte order mark before `<!--` (or any paragraph text before it) makes
+// the comment inline, so the approval after its `-->` on the next line was read as holding.
+test('PR 1959 G2 L1: an approval after a comment\'s closing --> never holds, whatever breaks or marks surround it (hostile-inputs)', () => {
+  // The fragment's last entry is the approval after the comment; it must never be read as holding.
+  const accepts = fragment => {
+    const entries = rows.knownLimits(pageWith(fragment));
+    return entries.length > 0 && !entries[entries.length - 1].problem;
+  };
+  const cp = point => String.fromCodePoint(point);
+  const closing = `<!-- a note\n--> ${limit()}`;
+  // Every line-break shape, a byte order mark and tab indents (hostile-inputs variants).
+  const shapes = hostile.variants(closing).map(shape => ({ id: `breaks-${shape.id}`, text: shape.text }));
+  hostile.expectDefaultDeny(assert, accepts, [...shapes,
+    { id: 'plain', text: closing },
+    { id: 'comment-opened-in-a-paragraph', text: `Parked by the owner <!-- a note\n--> ${limit()}` },
+    { id: 'second-comment-closed', text: `<!-- a note\n--> <!-- b --> ${limit()}` },
+    { id: 'indented', text: `<!-- a note\n   --> ${limit()}` },
+    { id: 'hyphen-lookalike', text: `<!-- a note\n${cp(0x2010)}${cp(0x2010)}> ${limit()}` },
+    { id: 'minus-lookalike', text: `<!-- a note\n${cp(0x2212)}${cp(0x2212)}> ${limit()}` },
+  ]);
+});
