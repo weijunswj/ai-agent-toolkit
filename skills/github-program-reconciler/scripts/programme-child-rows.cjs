@@ -31,16 +31,15 @@ function polishRows(body) {
   return { rows: 0, under: 'no ROWS or DONE WHEN heading' };
 }
 
-// The unchecked DONE WHEN rows of a page, nested ones too, and a row shown after a comment on its opening
-// or closing line (text on the page, never a ticked box).
+// The unchecked DONE WHEN rows of a page, nested ones too (also any a comment hides), and a row shown after a
+// comment's end (CommentScanner: text on the page, never a ticked box).
 function uncheckedRows(body) {
   const doneWhen = sectionOf(body, DONE_WHEN);
   if (!doneWhen) return 0;
-  let inside = false, shown = 0;
+  const comments = new CommentScanner();
+  let shown = 0;
   for (const line of doneWhen.text.split('\n')) {
-    const text = inside ? (line.includes('-->') ? shownText(line, true) : '') : shownAfterComment(line);
-    if (/^[ \t]*[-*+] \[[ xX]\] /.test(text)) shown += 1;
-    inside = inside ? !line.includes('-->') : /^ {0,3}<!--/.test(line) && commentLeftOpen(line);
+    if (/^[ \t]*[-*+] \[[ xX]\] /.test(comments.step(line).shown)) shown += 1;
   }
   return (doneWhen.text.match(/^[ \t]*[-*+] \[ \] /gm) || []).length + shown;
 }
@@ -50,10 +49,9 @@ function uncheckedRows(body) {
 //   - lines split on LF only (CRLF counts as LF); no other character starts a line;
 //   - a row is `- [ ] ` or `- [x] ` (`*` or `+` for `-`, X in either case) with 0 to 3 spaces before
 //     it, under an ATX heading whose text starts `DONE WHEN` or `ROWS`, up to the next heading of the
-//     same or a higher level; fenced code (``` or ~~~, to its closing fence or the end) and an HTML
-//     comment block (a line starting `<!--`, to the line holding `-->` after it) hold no rows or headings,
-//     but a row the page shows after the comment's end, on its opening or its closing line, counts as an
-//     unticked row (it shows as text);
+//     same or a higher level; fenced code (``` or ~~~, to its closing fence or the end) and the lines an
+//     HTML comment hides (CommentScanner) hold no rows or headings, but a row the page shows after a
+//     comment's end counts as an unticked row (it shows as text);
 //   - a merged PR is a row of the one STATE block the sweep draws (one BEGIN STATE line, then one END
 //     STATE line) whose status cell starts MERGED and whose Merged SHA cell links a full commit.
 // Only a row in that subset counts as ticked, and only such a STATE row as merged: a tab or deeper
@@ -62,76 +60,111 @@ function uncheckedRows(body) {
 // Progress count.
 const ROWS_HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)[ \t#]*$/;
 const CHECKBOX = /^ {0,3}[-*+] \[([ xX])\] /;
-const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 const STATE_BEGIN = /^<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE v\d+ .*-->$/;
 const STATE_END = /^<!-- AI-AGENT-TOOLKIT:programme-state:END STATE -->$/;
 const MERGED_ROW = /^\|.*\|#(\d+)\|MERGED(?: · [^|]*)?\|\[[0-9a-f]{7,40}\]\(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/commit\/[0-9a-f]{40}\)\|$/;
 // A generated block's BEGIN or END line (toolkit-managed-block.cjs markers).
 const MANAGED = /^<!-- AI-AGENT-TOOLKIT:[^\s:]+:(BEGIN|END) /;
 
-// The text a line shows outside its comments, '' when none: GitHub shows it as text, never as a
-// checkbox. `inside`: the line starts inside a comment an earlier line opened. A comment's `-->` may
-// follow its `<!--` at once (`<!-->` and `<!--->` are whole comments), and a comment left open runs to
-// the line's end.
-function shownText(line, inside) {
+// One line read for its comments: { shown, open }, the text it shows outside them (trimmed, '' when none)
+// and whether it ends inside one. `inside`: the line starts inside a comment an earlier line opened. A
+// comment's `-->` may follow its `<!--` at once (`<!-->` and `<!--->` are whole comments).
+function commentsOf(line, inside) {
   let shown = '', at = 0;
   for (;;) {
     if (inside) {
       const end = line.indexOf('-->', at);
-      if (end < 0) return shown.trim();
+      if (end < 0) return { shown: shown.trim(), open: true };
       at = end + 3;
     }
     const open = line.indexOf('<!--', at);
-    if (open < 0) return (shown + line.slice(at)).trim();
+    if (open < 0) return { shown: (shown + line.slice(at)).trim(), open: false };
     shown += line.slice(at, open);
     at = open + 2;
     inside = true;
   }
 }
 
-// The text a line that opens with a comment shows, or ''.
-function shownAfterComment(line) {
-  return /^ {0,3}<!--/.test(line) ? shownText(line, false) : '';
-}
+// GitHub's comment shapes, one line at a time, for every reader of a task page here (PR 1975 G2 L1 and L2,
+// where shape-by-shape fixes in each reader stopped converging), so they all hide the same lines and read
+// the same shown text. The shapes, each checked against GitHub's render:
+//   - a block: a line opening with `<!--` (0 to 3 spaces before it) is raw HTML up to the line holding
+//     `-->`; the lines between show nothing;
+//   - inline: a `<!--` later on a line (after a list item's text, a paragraph or a byte order mark) that the
+//     line leaves open hides up to its `-->` on a later line of the same paragraph; a blank line, heading,
+//     fence, comment block, quote or list item (a checkbox row included) ends the paragraph first, so that
+//     `<!--` hid nothing;
+//   - reopened: a comment left open on a line that holds `-->` (`--> x <!-- b`, `<!-- a --> <!-- b`) hides
+//     the lines after it, whatever they hold, up to the next line holding `-->`. GitHub may hide on past
+//     that line (a `-->` in page text ends nothing there), so a reader may read a line the page hides,
+//     which only over-counts; it never skips a line the page shows.
+// `step(line)` answers { kind, shown, opens }: kind `hidden` (nothing on the line shows), `comment` (a
+// comment block's line or the line its comment ends on: never a row, heading or fence; `opens` when it
+// starts the block) or `text` (an ordinary line); `shown` is the text the page shows after a comment's end
+// on that line ('' when none), page text and never a checkbox or an entry that holds. A reader skipping
+// lines of its own (fenced code) calls `interrupt()` where that block starts.
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
+const ENDS_PARAGRAPH = [/^[ \t]*$/, /^ {0,3}#{1,6}(?:[ \t]|$)/, FENCE_OPEN, /^ {0,3}>/, /^ {0,3}(?:[-*+]|1[.)])[ \t]+\S/];
+class CommentScanner {
+  #block = false;
+  #inline = false;
 
-// Whether a line that opens with a comment leaves it open: Markdown ends a comment block on the first
-// line holding `-->` after its `<!--`, so the next line is page text again.
-function commentLeftOpen(line) {
-  return !line.slice(line.indexOf('<!--') + 2).includes('-->');
+  step(line) {
+    if (this.#block) {
+      if (!line.includes('-->')) return { kind: 'hidden', shown: '', opens: false };
+      const { shown, open } = commentsOf(line, true);
+      this.#block = open;
+      return { kind: 'comment', shown, opens: false };
+    }
+    if (/^ {0,3}<!--/.test(line)) {
+      const { shown, open } = commentsOf(line, false);
+      this.#inline = false;
+      this.#block = open;
+      return { kind: 'comment', shown, opens: true };
+    }
+    if (ENDS_PARAGRAPH.some(pattern => pattern.test(line))) this.#inline = false;
+    // Inside an inline comment, the text outside comments is the text after its end; else the line is its own.
+    const inside = this.#inline;
+    const { shown, open } = commentsOf(line, inside);
+    this.#inline = open;
+    return { kind: 'text', shown: inside && line.includes('-->') ? shown : '', opens: false };
+  }
+
+  interrupt() {
+    this.#inline = false;
+  }
 }
 
 // The one line walk both readers below share, so the rows the backfill converts are exactly the rows
-// the count then counts. `top(line, index)` sees each line outside fenced code and comment blocks;
-// `row(line, index, { doneWhen, generated, shown })` sees each such line that is neither a heading, a
-// fence nor a comment, while it stands under a DONE WHEN or ROWS heading, and a comment line there that
-// shows text after its end, with `shown` set to that text. `generated` is true between a generated
-// block's BEGIN and END lines.
+// the count then counts. `top(line, index)` sees each line outside fenced code that a comment does not
+// hide, a comment's ending line aside; `row(line, index, { doneWhen, generated, shown })` sees each such
+// line that is neither a heading, a fence nor a comment, while it stands under a DONE WHEN or ROWS
+// heading, and a line there that shows text after a comment's end (CommentScanner), with `shown` set to
+// that text and nothing else read from the line. `generated` is true between a generated block's BEGIN
+// and END lines.
 function walkRows(lines, { top = () => {}, row = () => {} }) {
-  let fence = null, comment = false, section = 0, doneWhen = false, generated = 0;
+  let fence = null, section = 0, doneWhen = false, generated = 0;
+  const comments = new CommentScanner();
   lines.forEach((line, index) => {
     if (fence) {
       if (new RegExp(`^ {0,3}\\${fence[0]}{${fence.length},}[ \\t]*$`).test(line)) fence = null;
       return;
     }
-    if (comment) {
-      // The comment ends on this line; the text the page shows after its `-->` is read as on an opening line.
-      if (!line.includes('-->')) return;
-      comment = false;
-      const shown = section ? shownText(line, true) : '';
+    const seen = comments.step(line);
+    if (seen.kind === 'hidden') return;
+    const shown = section ? seen.shown : '';
+    if (seen.kind === 'comment') {
+      if (seen.opens) {
+        top(line, index, generated > 0);
+        const managed = MANAGED.exec(line);
+        if (managed) generated = Math.max(0, generated + (managed[1] === 'BEGIN' ? 1 : -1));
+      }
       if (shown) row(line, index, { doneWhen, generated: generated > 0, shown });
       return;
     }
     top(line, index, generated > 0);
     const open = FENCE_OPEN.exec(line);
-    if (open) { fence = open[1]; return; }
-    if (/^ {0,3}<!--/.test(line)) {
-      const managed = MANAGED.exec(line);
-      if (managed) generated = Math.max(0, generated + (managed[1] === 'BEGIN' ? 1 : -1));
-      comment = commentLeftOpen(line);
-      const shown = section && !comment ? shownAfterComment(line) : '';
-      if (shown) row(line, index, { doneWhen, generated: generated > 0, shown });
-      return;
-    }
+    if (open) { fence = open[1]; comments.interrupt(); return; }
     const heading = ROWS_HEADING.exec(line);
     if (heading) {
       if (section && heading[1].length <= section) section = 0;
@@ -139,7 +172,7 @@ function walkRows(lines, { top = () => {}, row = () => {} }) {
       if (named) { section = heading[1].length; doneWhen = /^DONE WHEN$/i.test(named[1]); }
       return;
     }
-    if (section) row(line, index, { doneWhen, generated: generated > 0 });
+    if (section) row(line, index, { doneWhen, generated: generated > 0, ...(shown ? { shown } : {}) });
   });
 }
 
@@ -251,15 +284,17 @@ function doneWhenRows(body) {
 // owner-parked finding had no place that let its task close.
 //
 // A default-deny reader over this subset, and nothing else:
-//   - lines split on LF (CRLF counts as LF); fenced code (``` or ~~~) and HTML comment blocks hold nothing;
+//   - lines split on LF (CRLF counts as LF); fenced code (``` or ~~~) and the lines an HTML comment hides
+//     (CommentScanner) hold nothing;
 //   - the section is a `#` or `##` ATX heading whose text is `ACCEPTED KNOWN LIMITS` (any case), up to the next
 //     heading of the same or a higher level;
 //   - an entry is a list item at the top of that section (`-`, `*`, `+`, `1.` or `1)` with 0 to 3 spaces
 //     before it, a `[ ]` or `[x]` box after it read past), with the lines straight under it up to a blank
 //     line, the next item or a heading; a paragraph that reads like an entry (a `**PR <n> G2` tag, an
 //     `Approved:` or a `Doc:`) is an entry too, with no nested list; a line or nested item that opens with a
-//     `**PR <n> G2` tag starts an entry of its own; a comment's opening or closing line with text the page
-//     shows after its `-->` is an entry; other text in the section (an opening sentence) is no entry;
+//     `**PR <n> G2` tag starts an entry of its own; a comment block's line, or the line its comment ends on,
+//     with text the page shows after its `-->` is an entry; other text in the section (an opening sentence)
+//     is no entry;
 //   - an entry holds exactly one `Approved: <record ID> (<link to that record's comment on this task>)`,
 //     the record ID as decision records write it (`INT-TK421-1636`), and exactly one
 //     `Doc: <repository path>.md#<anchor>`, the feature doc line where the limit is written down;
@@ -284,29 +319,26 @@ const OWNER_RECORD = /^(?:OWNER-DECISION|SCOPE-CONFIRMED)\b/;
 function knownLimits(body) {
   const lines = String(body || '').replace(/\r\n?/g, '\n').split('\n');
   const entries = [];
-  let fence = null, comment = false, section = 0, entry = null;
+  let fence = null, section = 0, entry = null;
+  const comments = new CommentScanner();
   const close = () => { if (entry) entries.push(entry); entry = null; };
   lines.forEach((line, index) => {
     if (fence) {
       if (new RegExp(`^ {0,3}\\${fence[0]}{${fence.length},}[ \\t]*$`).test(line)) fence = null;
       return;
     }
-    // Text the page shows after a comment's end, on its opening or its closing line, is an entry that never
-    // holds (read): hidden or half-hidden text never makes it hold.
-    if (comment) {
-      if (!line.includes('-->')) return;
-      comment = false;
-      if (section && shownText(line, true)) entry = { line: index + 1, indent: 0, text: line.trim(), paragraph: true };
+    // A comment's line (CommentScanner) with text the page shows after the comment's end is an entry that never
+    // holds (read): hidden or half-hidden text never makes it hold. An inline comment's ending line stays in
+    // its entry, whose text then holds the comment.
+    const seen = comments.step(line);
+    if (seen.kind === 'hidden') return;
+    if (seen.kind === 'comment') {
+      close();
+      if (section && seen.shown) entry = { line: index + 1, indent: 0, text: line.trim(), paragraph: true };
       return;
     }
     const open = FENCE_OPEN.exec(line);
-    if (open) { close(); fence = open[1]; return; }
-    if (/^ {0,3}<!--/.test(line)) {
-      close();
-      comment = commentLeftOpen(line);
-      if (section && shownAfterComment(line)) entry = { line: index + 1, indent: 0, text: line.trim(), paragraph: true };
-      return;
-    }
+    if (open) { close(); fence = open[1]; comments.interrupt(); return; }
     const heading = ROWS_HEADING.exec(line);
     if (heading) {
       close();
@@ -337,7 +369,11 @@ function read({ line, text }) {
   const records = [...text.matchAll(APPROVED)];
   const docs = [...text.matchAll(DOC)];
   const out = { line, text, tag: tag ? { pr: Number(tag[1]), ids: tag[2].split(/, | and /) } : null, record: null, doc: null, problem: null };
-  if (text.includes('<!--') || text.includes('-->')) return { ...out, problem: 'it holds an HTML comment: write its owner record and doc line as text the page shows' };
+  // The marks are refused wherever they stand (code, an arrow), so name them, not a comment there may not be.
+  const marks = [['<!--', 'start'], ['-->', 'end']].filter(([mark]) => text.includes(mark));
+  if (marks.length) {
+    return { ...out, problem: `it holds ${marks.map(([mark]) => `\`${mark}\``).join(' and ')} (an HTML comment's ${marks.map(([, part]) => part).join(' and ')} to the page, even in code${marks.some(([mark]) => mark === '-->') ? ' or as an arrow' : ''}): write it in words, with the owner record and doc line as text the page shows` };
+  }
   if (records.length !== 1 || (text.match(APPROVED_WORD) || []).length !== 1) {
     return { ...out, problem: records.length > 1 || (text.match(APPROVED_WORD) || []).length > 1 ? 'it names more than one owner record'
       : 'it names no owner record (`Approved: <record ID> (<link to the owner\'s record comment on this task>)`)' };
