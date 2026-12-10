@@ -14,7 +14,7 @@ Current scheduled notification flow:
 2. Separate active update candidates from retired provenance sources.
 3. Use active third-party source locks to identify upstream repo, source ref, locked commit, update policy, attribution requirement, allowlisted files, and exact blob pins.
 4. Read identity-bound reviewed-through cursors from `repo/source-watch/review-state.json`; these are human-advanced only and are never written by the scheduled workflow.
-5. Query the GitHub API for the latest commit at the locked source ref. A lock with `watch_path` (one upstream folder or file) is compared on that path only: the newest commit on the source ref that touched it against the newest one that touched it at the reviewed-through cursor or locked commit, so commits elsewhere in the upstream repository raise no notice. Each path in the lock's `watch_also` list (the upstream's root licence and notice files) is compared the same way, so a licence change outside `watch_path` still raises a notice that names the changed file. When more than one watched path changed, the notice's latest observed commit is the newest of their commits, the one that already holds the others (or the branch tip when changes landed on separate merged branches), so a reviewed-through cursor set to it clears every changed path.
+5. Query the GitHub API for the latest commit at the locked source ref. A lock with `watch_path` (one upstream folder or file) is compared on that path only: the newest commit on the source ref that touched it against the newest one that touched it at the reviewed-through cursor or locked commit, so commits elsewhere in the upstream repository raise no notice. Each path in the lock's `watch_also` list (the upstream's root licence and notice files) is compared the same way, so a licence change outside `watch_path` still raises a notice that names the changed file. When more than one watched path changed, the notice's latest observed commit is the newest of their commits, the one that already holds the others (or the branch tip when changes landed on separate merged branches), so a reviewed-through cursor set to it clears every changed path. The run reads the branch tip once, before any path, and reads every watched path at that commit, so a push during the run is never named without its changes listed.
 6. Read `repo/source-watch/advisory-targets.json` for separate advisory targets that are not yet normal SOURCE-LOCK-tracked source dependencies.
 7. Report advisory targets only when they are actionable: a reviewed-through cursor or compatibility baseline differs, a baseline is missing, or the target is explicitly marked `pending_action`.
 8. If no active third-party source changed and no advisory target is actionable, write a short summary and do not open a PR. If the one notification PR the workflow opened is still open, close it unmerged with a short comment. The branch is kept, and a PR that anyone else opened is left alone.
@@ -103,6 +103,17 @@ For `tohin003/Truthstone`, source watch follows `plugins/truthstone-practices` a
 - `LICENSE`
 
 The Truthstone source stays re-authored playbook text only. Future reviews must not adopt its remote checks MCP calls, its sibling hook or script plugins, or safe-shell's ask-before-every-irreversible-step rule without a separate approved source update.
+
+For `Traction-AI-Labs/skills`, source watch follows `plugins/humanize-writing` and the root `LICENSE` and `NOTICE.md` only, and the allowlist is:
+
+- `plugins/humanize-writing/skills/humanize-writing/SKILL.md`
+- `plugins/humanize-writing/skills/humanize-writing/references/patterns.md`
+- `plugins/humanize-writing/LICENSE`
+- `plugins/humanize-writing/skills/humanize-writing/LICENSE`
+- `LICENSE`
+- `NOTICE.md`
+
+The Humanize Writing source stays re-authored playbook text only. Future reviews must not adopt its genre table, AI-detector or writing-sample guidance, word list or worked examples, or the Go Deeper plugin in the same repository, without a separate approved source update.
 
 ## AI Review
 

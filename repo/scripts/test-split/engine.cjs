@@ -32,6 +32,9 @@ const ROOT = path.resolve(__dirname, '..', '..', '..');
 const MANIFEST_REL = 'repo/contracts/ci/test-shards.json';
 const MANIFEST_SCHEMA = 'toolkit-test-shards/v1';
 const SUMMARY_SCHEMA = 'toolkit-test-summary/v1';
+// The keys a summary keeps for its own values: summarize() and TestRun.run() set the first six,
+// run-tests.cjs adds the shard, attempt, run id and commit. A piece field never takes one of them.
+const SUMMARY_KEYS = Object.freeze(['schema', 'system', 'exit_code', 'files', 'missing', 'clock_offset_days', 'shard', 'run_attempt', 'run_id', 'commit']);
 // No silent skips: every skipped or todo test is listed here with the systems it skips on and why.
 const SKIPS_REL = 'repo/contracts/ci/test-skips.json';
 const SKIPS_SCHEMA = 'toolkit-test-skips/v1';
@@ -473,11 +476,13 @@ class TestRun {
   }
 
   // The summary fields of the pieces that run. Every bound piece is checked: two pieces setting one
-  // field would leave one piece's value standing for both.
+  // field would leave one piece's value standing for both, and a field named like one of the
+  // summary's own keys would replace that key's value.
   summaryFields(groups) {
     const setBy = new Map();
     for (const piece of this.pieces) {
       for (const key of Object.keys(piece.summaryFields())) {
+        if (SUMMARY_KEYS.includes(key)) throw new UsageError(`Runner piece ${piece.id} sets the summary field ${key}, which the summary keeps for its own value; give the piece another field name (a generic piece's field is its id).`);
         if (setBy.has(key)) throw new UsageError(`Runner pieces ${setBy.get(key)} and ${piece.id} both set the summary field ${key}; give each piece its own field names.`);
         setBy.set(key, piece.id);
       }

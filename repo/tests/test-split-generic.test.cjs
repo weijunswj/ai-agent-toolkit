@@ -35,6 +35,8 @@ const TOOL = [
   "  const skipped = cases.filter(([, outcome]) => outcome === 'skip').length;",
   "  fs.mkdirSync(path.dirname(report), { recursive: true });",
   "  fs.writeFileSync(report, `<?xml version=\"1.0\"?>\\n<testsuites><testsuite name=\"unit\" tests=\"${cases.length}\" failures=\"${failures}\" errors=\"0\" skipped=\"${skipped}\">${body}</testsuite></testsuites>\\n`);",
+  // `pad` spaces after the report keep it readable XML but make it that much bigger.
+  "  if (unit.pad) fs.appendFileSync(report, Buffer.alloc(unit.pad, 32));",
   '} else {',
   "  const failures = cases.filter(([, outcome]) => outcome === 'fail').length;",
   "  const skipped = cases.filter(([, outcome]) => outcome === 'skip').length;",
@@ -93,6 +95,7 @@ test('a generic declaration is usable only in its exact shape', () => {
     ['a shell program', { ...REGEX_DECLARATION, command: ['bash', '-c', 'node tools/run.cjs {file}'] }, /command runs a shell \(bash\)/],
     ['a Windows shell program', { ...REGEX_DECLARATION, command: ['C:/Windows/System32/cmd.exe', '/c', '{file}'] }, /command runs a shell \(cmd\)/],
     ['PowerShell', { ...REGEX_DECLARATION, command: ['pwsh', '-File', '{file}'] }, /command runs a shell \(pwsh\)/],
+    ['env, which runs any program it is given', { ...REGEX_DECLARATION, command: ['/usr/bin/env', 'bats', '{file}'] }, /command runs a shell \(env\)/],
     ['two placeholders', { ...REGEX_DECLARATION, command: ['node', 'tools/run.cjs', '{file}', '{out}'] }, /command 4 holds a placeholder other than \{file\}/],
     ['a brace left over', { ...REGEX_DECLARATION, command: ['node', '{file}}'] }, /command 2 holds a placeholder other than \{file\}/],
     ['no placeholder', { ...REGEX_DECLARATION, command: ['node', 'tools/run.cjs'] }, /command must name the unit with \{file\}/],
@@ -142,6 +145,8 @@ test('the generic piece claims the tracked files its pattern matches, and names 
   assert.equal(piece.id, 'shell-tests');
   assert.deepEqual(piece.discover(root), ['tests/deep/more/fail_test.txt', 'tests/empty_test.txt', 'tests/pass_test.txt', 'tests/skip_test.txt'], 'tracked, matching, at any depth below tests; untracked and missing files are not units');
   assert.deepEqual(piece.unitErrors(root), ['tests/gone_test.txt is tracked but missing, so it would never run']);
+  // A * stays inside one folder; only ** crosses folders.
+  assert.deepEqual(genericPiece({ ...REGEX_DECLARATION, pattern: 'tests/*_test.txt' }).discover(root), ['tests/empty_test.txt', 'tests/pass_test.txt', 'tests/skip_test.txt']);
   // A unit whose path starts with a dash would be read as an option by the command.
   const dashed = fixture(t, { '-x_test.txt': {}, 'y_test.txt': {} });
   const rootPiece = genericPiece({ ...REGEX_DECLARATION, pattern: '*_test.txt' });
@@ -185,13 +190,15 @@ test('a generic run reads each unit\'s counts and skipped tests from its JUnit r
   assert.deepEqual(fs.readdirSync(path.join(root, 'reports'), { recursive: true }).filter((name) => name.endsWith('.xml')), [], 'each report is removed once read');
 });
 
-test('a generic unit fails when its count shows a failed test or no test, even if its command exits 0', (t) => {
-  const root = fixture(t, { ...UNITS, 'tests/quiet_fail_test.txt': { cases: [['ok', 'pass'], ['broken', 'fail']] } });
+test('a generic unit fails when its count shows a failed test or no test, even if its command exits 0, and when its command exits non-zero with a clean count', (t) => {
+  const root = fixture(t, { ...UNITS, 'tests/quiet_fail_test.txt': { cases: [['ok', 'pass'], ['broken', 'fail']] }, 'tests/exit_only_test.txt': { cases: [['ok', 'pass']], exit: 3 } });
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-generic-exit0-'));
   t.after(() => fs.rmSync(work, { recursive: true, force: true }));
   const cases = [
     ['tests/quiet_fail_test.txt', /tests\/quiet_fail_test\.txt: its command exited 0, but its count shows 1 failed test\(s\), so the run fails\.\n/, { tests: 2, passed: 1, failed: 1, skipped: 0 }],
     ['tests/empty_test.txt', /tests\/empty_test\.txt: its command exited 0, but its count shows no test, so the run fails\.\n/, { tests: 0, passed: 0, failed: 0, skipped: 0 }],
+    // The other half: a clean count does not pass a command that exited non-zero.
+    ['tests/exit_only_test.txt', /^(?![\s\S]*exit_only_test\.txt: its command exited 0)/, { tests: 1, passed: 1, failed: 0, skipped: 0 }],
   ];
   for (const declaration of [REGEX_DECLARATION, JUNIT_DECLARATION]) {
     for (const [unit, message, expected] of cases) {
@@ -232,6 +239,27 @@ test('a generic run never counts a JUnit report it did not just write', (t) => {
   const bad = spawnSync(process.execPath, [RUNNER, '--results', results, '--jobs', '1', '--declaration', JSON.stringify({ ...JUNIT_DECLARATION, command: 'node {file}' }), 'tests/skip_test.txt'], { cwd: root, encoding: 'utf8' });
   assert.equal(bad.status, 2);
   assert.match(bad.stderr, /The generic runner piece declaration is not usable/);
+});
+
+// The runner reads a JUnit report of at most 64 MiB; a bigger one, valid or not, gives no result.
+test('a generic unit whose JUnit report is over 64 MiB has no result, and the report is still removed', (t) => {
+  const root = fixture(t, { 'tests/big_test.txt': { cases: [['one', 'pass']], pad: 64 * 1024 * 1024 } });
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-generic-big-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const results = path.join(work, 'results.jsonl');
+  const run = spawnSync(process.execPath, [RUNNER, '--results', results, '--jobs', '1', '--declaration', JSON.stringify(JUNIT_DECLARATION), 'tests/big_test.txt'], { cwd: root, encoding: 'utf8' });
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stderr, /tests\/big_test\.txt: wrote no readable JUnit report at reports\/tests\/big_test\.txt\.xml, so it has no result\./);
+  assert.equal(fs.existsSync(results), false, 'no record');
+  assert.equal(fs.existsSync(path.join(root, 'reports', 'tests', 'big_test.txt.xml')), false, 'the oversized report is removed');
+});
+
+// A generic piece's summary field is its id, so an id the summary keeps for its own value never runs.
+test('a generic piece whose id is a summary key stops the run before it starts', (t) => {
+  const root = fixture(t);
+  for (const id of ['system', 'schema']) {
+    assert.throws(() => runUnits(t, root, { ...REGEX_DECLARATION, id }, ['tests/pass_test.txt']), (error) => error instanceof engine.UsageError && error.message.startsWith(`Runner piece ${id} sets the summary field ${id}, which the summary keeps for its own value`), id);
+  }
 });
 
 test('the CI check passes a clean generic leg and refuses a unit with zero tests', (t) => {

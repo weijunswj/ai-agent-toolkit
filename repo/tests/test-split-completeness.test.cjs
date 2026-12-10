@@ -364,6 +364,12 @@ test('completeness model: summary fields two pieces both set, or a unit no piece
   const runOf = (pieces, owner) => new engine.TestRun({ root: engine.ROOT, system: 'linux', tempRoot, pieces, owner, spawn, out: sink(), err: sink() });
   const clash = runOf([fakePiece('first', [A], { summaryFields: () => ({ python: '3.12' }) }), fakePiece('second', [B], { summaryFields: () => ({ python: '3.14' }) })], new Map([[A, 'first'], [B, 'second']]));
   assert.throws(() => clash.run([A, B]), (error) => error instanceof engine.UsageError && /Runner pieces first and second both set the summary field python; give each piece its own field names/.test(error.message));
+  assert.throws(() => clash.run([A]), /Runner pieces first and second both set the summary field python/, 'a bound piece with no unit in this run is checked too');
+  // A piece field named like one of the summary's own keys would replace that key's value.
+  for (const key of ['schema', 'system', 'exit_code', 'files', 'missing', 'clock_offset_days', 'shard', 'run_attempt', 'run_id', 'commit']) {
+    const named = runOf([fakePiece('first', [A], { summaryFields: () => ({ [key]: 'piece value' }) })], null);
+    assert.throws(() => named.run([A]), (error) => error instanceof engine.UsageError && error.message === `Runner piece first sets the summary field ${key}, which the summary keeps for its own value; give the piece another field name (a generic piece's field is its id).`, key);
+  }
   const unowned = runOf([fakePiece('first', [A]), fakePiece('second', [B])], new Map([[A, 'first']]));
   assert.throws(() => unowned.run([A, B]), /repo\/tests\/b\.test\.cjs belongs to no runner piece of this run/);
   const unbound = runOf([fakePiece('first', [A]), fakePiece('second', [B])], undefined);
@@ -381,6 +387,18 @@ test('completeness model: every piece\'s unit errors stop every runner mode', ()
     assert.equal(runTests.main(argv, { root: engine.ROOT, out, err, pieces }), 1, name);
     assert.match(err.text(), /other\/bad name\.py needs a name Python can import/, name);
     assert.doesNotMatch(out.text(), /Running|Every test leg passed|file\(s\), about/, `${name}: nothing was run`);
+  }
+});
+
+test('completeness model: a piece id that is not plain, or bound twice, stops every runner mode under its own heading', () => {
+  for (const pieces of [[fakePiece('first', [FIRST_UNIT]), fakePiece('first', [OTHER_UNIT])], [fakePiece('Bad/Id', [FIRST_UNIT])]]) {
+    for (const [name, argv] of RUNNER_MODES) {
+      const out = sink();
+      const err = sink();
+      assert.equal(runTests.main(argv, { root: engine.ROOT, out, err, pieces }), 1, name);
+      assert.match(err.text(), /^Runner pieces to fix before anything runs:\n- runner piece id (?:first is bound twice|"Bad\/Id" must be lower-case letters, digits and dashes)\n$/, name);
+      assert.equal(out.text(), '', `${name}: nothing was read or run`);
+    }
   }
 });
 
@@ -424,9 +442,10 @@ test('completeness model: a moved clock on a unit whose piece cannot move it is 
 });
 
 // A run's summary, from a piece whose runner the test stands in for: [name, piece fields, units the
-// runner reports, runner exit, expected exit, expected missing].
+// runner reports, runner exit, expected exit, expected missing]. A piece field named like one of the
+// engine's own keys (files, missing and the rest) stops the run before it starts (tested above).
 const RUN_ROWS = [
-  ['piece fields never replace the engine\'s lists', { files: 'piece', missing: 'piece', runner: 'fake' }, [A, B], 0, 0, []],
+  ['a runner that exits 0 and reports every unit passes, with the engine\'s lists', { runner: 'fake' }, [A, B], 0, 0, []],
   ['a runner that exits 0 with a unit unreported fails the run', { runner: 'fake' }, [A], 0, 1, [B]],
   ['a runner that exits 1 fails the run', { runner: 'fake' }, [A, B], 1, 1, []],
 ];

@@ -1,0 +1,60 @@
+{
+  "source_repo": "Traction-AI-Labs/skills",
+  "source_ref": "main",
+  "source_commit": "a74d98b04a9b15610c07a2550ea90c94a68f0b7c",
+  "source_lifecycle": "active",
+  "source_role": "third_party_attribution_source",
+  "source_update_policy": "manual_review_required",
+  "public_attribution_required": true,
+  "watch_path": "plugins/humanize-writing",
+  "watch_also": [
+    "LICENSE",
+    "NOTICE.md"
+  ],
+  "files": [
+    {
+      "mode": "adapted",
+      "source_path": "plugins/humanize-writing/skills/humanize-writing/SKILL.md",
+      "root_surface_path": "skills/toolkit-playbooks/writing-for-readers.md",
+      "source_blob_sha": "0cedfcb2694a42278864c4e378aed212d8428d0b",
+      "notes": "Re-authored by Toolkit, no text copied verbatim; changed by AI Agent Toolkit. Taken: add nothing and strengthen nothing, leave a gap rather than invent, the five sentence tests, cut before rewording, unchanged is a correct answer, the both-ways check (added, dropped), review mode, and the draft-is-content line, aimed at Toolkit readers. Not taken: the genre table (marketing, cover letters, personal posts, legal), writing-sample matching, the AI-detector note, the notes format and the colder and survivors passes."
+    },
+    {
+      "mode": "adapted",
+      "source_path": "plugins/humanize-writing/skills/humanize-writing/references/patterns.md",
+      "root_surface_path": "skills/toolkit-playbooks/writing-for-readers.md",
+      "source_blob_sha": "36ba5af37be8970691165d03495f46aa48ba92c3",
+      "notes": "Re-authored by Toolkit, no text copied verbatim; changed by AI Agent Toolkit. Taken: a short act-on-sight list (contrast frame, closing moral, self-answered question, announcing the text, stock opener or closer, unprompted empathy) and the rule that most other habits matter only in clusters. Not taken: the pattern tables and their examples, the whole-piece genre templates, the word list and dash advice."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/humanize-writing/skills/humanize-writing/references/examples.md",
+      "notes": "Worked examples for genres outside Toolkit (posts, emails, product pages, cover letters); long, not used."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/humanize-writing/skills/humanize-writing/LICENSE",
+      "notes": "MIT licence, summarised in the co-located Toolkit third-party notes; the full text is not vendored."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/humanize-writing/LICENSE",
+      "notes": "MIT licence (same text as the skill copy), summarised in the co-located Toolkit third-party notes."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/humanize-writing/README.md",
+      "notes": "Orientation, install and credits text; read for the vet, not copied."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/humanize-writing/.claude-plugin/plugin.json",
+      "notes": "Plugin manifest; Toolkit installs nothing from this plugin."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "plugins/humanize-writing/.claude-plugin/icon.png",
+      "notes": "Binary branding asset; not used."
+    }
+  ]
+}
