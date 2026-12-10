@@ -1,0 +1,16 @@
+{
+  "schema": "toolkit-hook-pack-host-timeouts/v1",
+  "description": "The time each host gives a command hook whose hooks.json entry names no timeout, in seconds: its default, and the events it lowers that default on. The pack runner waits this long for such a hook, as the host would. From each host's hooks documentation (timeout field).",
+  "hosts": {
+    "claude": {
+      "source": "https://code.claude.com/docs/en/hooks",
+      "default_seconds": 600,
+      "lowered_seconds": { "UserPromptSubmit": 30, "PreModelSwitch": 30, "PostModelSwitch": 30, "MessageDisplay": 10 }
+    },
+    "codex": {
+      "source": "https://developers.openai.com/codex/hooks",
+      "default_seconds": 600,
+      "lowered_seconds": { "SessionEnd": 1, "Interrupt": 1 }
+    }
+  }
+}

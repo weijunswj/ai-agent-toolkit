@@ -33,7 +33,7 @@
       "script": "repo/scripts/toolkit-governance-hook.cjs",
       "rules": ["merge-hold", "push-floor", "issue-closure", "owner-only", "gate-routes", "gate-chat-per-job"],
       "events": {
-        "SessionStart": "Session start: this chat needs governance on or off, the governed rules and (in the desktop app) how to ask the owner before its first step, and again after compaction erases them, with the facts this computer's records keep for the chat (its gate job, or the controller's lanes, owner steps and held merges).",
+        "SessionStart": "Session start: this chat needs governance on or off, the governed rules and (in the desktop app) how to ask the owner before its first step, and again after compaction erases them, with the facts this computer's records keep for the chat (its gate job, or the controller's lanes, owner steps and held merges), or one line saying they hold none.",
         "UserPromptSubmit": "Turn start: only the owner's own message carries a merge approval, a governance answer or a typed command, and only a turn it opens can start the session starts the app refused earlier, so they are listed then, before any other tool call.",
         "PreToolUse": "Before the tool runs: a merge, push, closure, owner-only answer, user-state edit, off-route gate write or a gate chat's verdict, branch or plan for another job is refused before it happens.",
         "PostToolUse": "Right after AskUserQuestion returns: the owner's tap on a Toolkit card is recorded from that card's own answer."
@@ -96,8 +96,8 @@
       "harness": "codex",
       "script": "repo/scripts/toolkit-codex-session-start.cjs",
       "rules": "harness-only",
-      "reason": "Codex's session start: runs the updater in-process and prints Codex's plain-text governance and catch-up lines.",
-      "events": { "SessionStart": "Session start: the update check and the governance on or off lines are needed before this chat's first step." }
+      "reason": "Codex's session start: runs the updater in-process and prints Codex's plain-text governance and catch-up lines, and after a compaction the facts this computer's records keep for the chat.",
+      "events": { "SessionStart": "Session start: the update check and the governance on or off lines are needed before this chat's first step, and again after compaction erases them, with the facts this computer's records keep for the chat (its gate job, or the controller's lists), or one line saying they hold none." }
     },
     {
       "harness": "codex",
@@ -137,6 +137,7 @@
     { "kind": "library", "reason": "The hook load graph: reads what each hook entry loads or starts, for this check and for the merge scope check.", "path": "repo/scripts/toolkit-hook-graph.cjs" },
     { "kind": "library", "reason": "The daily slow-CI record and its line, the same for every harness; each hook decides where the line goes.", "path": "repo/scripts/toolkit-slow-ci.cjs" },
     { "kind": "library", "reason": "The facts a chat keeps through compaction, read from this computer's records, the same for every harness; each host's session start decides when to add them.", "path": "repo/scripts/toolkit-keep-this.cjs" },
+    { "kind": "library", "reason": "The evidence store binding the kept-through-compaction facts read for a gate chat's handover link on every harness, and the git finder it loads.", "paths": ["repo/scripts/toolkit-store.cjs", "skills/secure-ci-cd/scripts/local-security-scan.cjs"] },
     { "kind": "library", "reason": "Finds and starts the Claude CLI for setup and review runs; no hook decision reads it.", "path": "repo/scripts/claude-process-launch.cjs" },
     { "kind": "library", "reason": "Installers of the vendored plain-text and personal-data checks, read to compare a governed copy with its source.", "paths": ["skills/secure-ci-cd/scripts/install-plain-text-check.cjs", "skills/secure-ci-cd/scripts/install-personal-data-guard.cjs", "skills/secure-ci-cd/scripts/personal-data-guard.cjs"] }
   ],
