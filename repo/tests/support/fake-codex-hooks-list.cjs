@@ -12,7 +12,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
-const { spawn } = require('node:child_process');
+const { spawnKeeper } = require('./orphan-keeper.cjs');
 const home = path.resolve(process.env.CODEX_HOME);
 const specFile = path.resolve(process.env.FAKE_HOOKS_LIST_SPEC || path.join(home, 'fake-hooks-list.json'));
 const logFile = path.resolve(process.env.FAKE_HOOKS_LIST_LOG || path.join(home, 'fake-hooks-list.log'));
@@ -29,12 +29,9 @@ if (SELF_EXIT_MODES.includes(spec.mode)) {
 }
 if (spec.mode === 'hang' || spec.mode === 'garbled') setInterval(() => {}, 1000);
 if (spec.mode === 'answer-stay') { process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); }
-function orphan() {
-  const keeper = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 10000)'], {
-    cwd: outside, detached: true, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true,
-  });
-  log(`keeper ${keeper.pid}`);
-  keeper.unref();
+// answer-orphan's keeper writes the answer once this fake has exited (orphan-keeper.cjs).
+function orphan(answer) {
+  log(`keeper ${spawnKeeper({ answer, cwd: outside })}`);
   process.exit(0);
 }
 const send = message => process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -44,7 +41,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   if (spec.mode === 'exit') process.exit(3);
   if (message.method === 'initialize') send({ id: message.id, result: {} });
   if (message.method !== 'hooks/list' || spec.mode === 'hang') return;
-  if (spec.mode === 'answer-orphan') process.stdout.write(`${JSON.stringify({ id: message.id, result: spec.result })}\n`, orphan);
+  if (spec.mode === 'answer-orphan') orphan(JSON.stringify({ id: message.id, result: spec.result }));
   else if (spec.mode === 'hang-orphan') orphan();
   else if (spec.mode === 'garbled') process.stdout.write('not json\n{"id":2,"result":\n');
   else if (spec.mode === 'error-reply') send({ id: message.id, error: { message: 'hooks/list failed' } });

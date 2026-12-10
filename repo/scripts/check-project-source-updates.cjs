@@ -6,7 +6,7 @@ const path = require('node:path');
 const {
   isActiveThirdPartyAttributionLock,
   isRetiredMigrationLock,
-  sourceLockWatchPath
+  sourceLockWatchTargets
 } = require('./audit-project-source-locks.cjs');
 const { latestCommitForPath, latestCommitOnRef } = require('./source-watch-github.cjs');
 const {
@@ -92,22 +92,27 @@ function activeThirdPartyLocks(lockFiles) {
   });
 }
 
-// Whether upstream changed since `comparisonCommit` (the reviewed-through cursor, else the pin).
-// Without watch_path: the branch tip differs. With it: the newest commit touching the watched
-// path on the branch differs from the newest one touching it at the comparison commit, so branch
-// commits outside the path raise no notice.
-async function upstreamChangeForLock(lock, watchPath, comparisonCommit, env) {
+// How upstream changed since `comparisonCommit` (the reviewed-through cursor, else the pin): null
+// when unchanged, else { latest, changedPaths }. Without watch_path: the branch tip differs. With
+// it: for watch_path and each watch_also path, the newest commit touching that path on the branch
+// differs from the newest one touching it at the comparison commit, so branch commits outside
+// those paths raise no notice. `latest` is the first changed path's newest commit.
+async function upstreamChangeForLock(lock, { watchPath, watchAlso }, comparisonCommit, env) {
   const label = `${lock.source_repo}@${lock.source_ref}`;
   const same = (a, b) => a.toLowerCase() === String(b || '').toLowerCase();
   if (!watchPath) {
     const latest = await latestCommitOnRef({ repo: lock.source_repo, ref: lock.source_ref, label }, env);
-    return same(latest, comparisonCommit) ? null : latest;
+    return same(latest, comparisonCommit) ? null : { latest, changedPaths: [] };
   }
-  const query = { repo: lock.source_repo, path: watchPath, label: `${label}:${watchPath}` };
-  const latest = await latestCommitForPath({ ...query, ref: lock.source_ref }, env);
-  if (same(latest, comparisonCommit)) return null;
-  const atComparison = await latestCommitForPath({ ...query, ref: comparisonCommit }, env);
-  return same(latest, atComparison) ? null : latest;
+  const changedPaths = [];
+  for (const watched of [watchPath, ...watchAlso]) {
+    const query = { repo: lock.source_repo, path: watched, label: `${label}:${watched}` };
+    const latest = await latestCommitForPath({ ...query, ref: lock.source_ref }, env);
+    if (same(latest, comparisonCommit)) continue;
+    const atComparison = await latestCommitForPath({ ...query, ref: comparisonCommit }, env);
+    if (!same(latest, atComparison)) changedPaths.push({ path: watched, latest });
+  }
+  return changedPaths.length ? { latest: changedPaths[0].latest, changedPaths } : null;
 }
 
 function sourceLockPathFromLock(lockFile) {
@@ -138,7 +143,13 @@ function renderSourceUpdatesSection(updates) {
       '',
       `- Source repo: \`${update.source_repo}\``,
       `- Source ref: \`${update.source_ref}\``,
-      ...(update.watch_path ? [`- Watched path: \`${update.watch_path}\` (commits outside it are not reported)`] : []),
+      ...(update.watch_path
+        ? [`- Watched path: \`${update.watch_path}\` (commits outside ${update.watch_also.length ? 'the watched paths' : 'it'} are not reported)`]
+        : []),
+      ...(update.watch_also.length ? [`- Also watched: ${update.watch_also.map((item) => `\`${item}\``).join(', ')}`] : []),
+      ...(update.changed_paths.length
+        ? [`- Changed paths: ${update.changed_paths.map((item) => `\`${item.path}\` (now \`${item.latest}\`)`).join(', ')}`]
+        : []),
       `- Adopted commit: \`${update.adopted_commit}\``,
       `- Reviewed-through commit: \`${update.reviewed_through_commit || '(none; adopted commit used)'}\``,
       `- Latest observed commit: \`${update.latest_commit}\``,
@@ -232,28 +243,31 @@ class ProjectSourceUpdateCheck {
   const activeLocks = activeThirdPartyLocks(locks);
   const reviewStateDocument = this.#reviewStateDocument = readReviewState(workspace, reviewState);
 
-  // Every watch_path is checked before the first request, so a bad lock fails closed.
-  const watchPaths = new Map(activeLocks.map((lockFile) => [lockFile, sourceLockWatchPath(lockFile.lock, lockFile.relPath)]));
+  // Every watch_path and watch_also is checked before the first request, so a bad lock fails closed.
+  const watchTargets = new Map(activeLocks.map((lockFile) => [lockFile, sourceLockWatchTargets(lockFile.lock, lockFile.relPath)]));
   const updates = this.#updates = [];
   for (const lockFile of activeLocks) {
     const lock = lockFile.lock;
-    const watchPath = watchPaths.get(lockFile);
+    const targets = watchTargets.get(lockFile);
     const reviewRecord = findMatchingReviewRecord(reviewStateDocument, sourceLockIdentity(lockFile));
     const comparisonCommit = reviewRecord ? reviewRecord.reviewed_through_sha : lock.source_commit;
-    const latestCommit = await upstreamChangeForLock(lock, watchPath, comparisonCommit, env);
-    if (!latestCommit) continue;
-    const changed = watchPath
-      ? 'A commit on the source ref changed the watched path after'
+    const change = await upstreamChangeForLock(lock, targets, comparisonCommit, env);
+    if (!change) continue;
+    const changedNames = change.changedPaths.map((item) => `\`${item.path}\``).join(', ');
+    const changed = targets.watchPath
+      ? `A commit on the source ref changed the watched path${change.changedPaths.length > 1 ? 's' : ''} ${changedNames} after`
       : 'The latest observed upstream commit differs from';
     updates.push({
        source_lock_path: sourceLockPathFromLock(lockFile),
       source_repo: lock.source_repo,
       source_ref: lock.source_ref,
-      watch_path: watchPath,
+      watch_path: targets.watchPath,
+      watch_also: targets.watchAlso,
+      changed_paths: change.changedPaths,
       adopted_commit: lock.source_commit,
       locked_commit: lock.source_commit,
       reviewed_through_commit: reviewRecord ? reviewRecord.reviewed_through_sha : null,
-      latest_commit: latestCommit,
+      latest_commit: change.latest,
       review_disposition: reviewRecord ? reviewRecord.disposition : null,
       review_tracker: reviewRecord ? reviewRecord.owning_tracker : null,
       review_reason: reviewRecord

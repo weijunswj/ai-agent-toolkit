@@ -48,7 +48,7 @@ const SYNC_SCRIPTS = Object.freeze(['repo/scripts/sync-repo-doc-contract.cjs', '
 // commit proves it only when this code there is this Toolkit's own: a sync there that stopped writing a
 // listed file would let a hand edit of it pass every check.
 const SYNC_CODE = Object.freeze([...SYNC_SCRIPTS, 'repo/scripts/toolkit-managed-block.cjs']);
-const plainText = text => String(text).replace(/^﻿/, '').replace(/\r\n/g, '\n');
+const plainText = text => String(text).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
 let ownSyncCode = null;
 const ownSync = file => (ownSyncCode ??= new Map(SYNC_CODE.map(name => [name, plainText(fs.readFileSync(path.join(__dirname, '..', '..', name), 'utf8'))]))).get(file);
 
