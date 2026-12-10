@@ -25,12 +25,13 @@ const green = name => ({ __typename: 'CheckRun', databaseId: 1, name, status: 'C
 const PAGE = '# TASK\n\n## WHY\n\n### PROBLEM\n\nP.\n\n### FIX\n\nF.\n\n### IF WE SKIP\n\nS.\n\n## DONE WHEN\n\n- [ ] One\n\nNearest child: none, a new area.\n';
 const ITEMS = [{ id: 1, slice: 'S1', text: 'First' }, { id: 2, slice: 'S2', text: 'Second' }, { id: 3, slice: 'You', text: 'The owner tries it' }];
 
-function fixture({ page = PAGE } = {}) {
+function fixture({ page = PAGE, minToolkit = null } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   const binding = state.validateBinding({
     schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
     store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
+    ...(minToolkit ? { min_toolkit: minToolkit } : {}),
   });
   const catalogue = [{ issue: 30, class: 'COMMITTED', parent: 421, order: 1 }];
   github.addIssue(421, { body: '## CURRENT\n' });
@@ -150,6 +151,31 @@ test('CLOSED_ROWS_UNTICKED reads a closed task with rows by its rows, not its pa
   const found = fx.reconciler().run().findings.find(entry => entry.code === 'CLOSED_ROWS_UNTICKED' && entry.issue === 30);
   assert.ok(found);
   assert.match(found.detail, /rows 1, 2, 3 not done, dropped or moved/);
+});
+
+// PR 1941 G2d L8 (#1467): the rows-set branch of "a limit alone reopens nothing". A closed task whose rows are
+// all settled and whose only open item is a limit that does not hold is named in CLOSED_ROWS_UNTICKED and stays
+// closed; a row left beside it reopens the task. The mutant `if (left.length || limits.length) reopen(...)`
+// passed every test before this one.
+test('R40b: with rows set, a limit alone is named on a closed task and reopens nothing; a row left still reopens it', () => {
+  const since = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-readers.cjs')).CHILD_REOPEN_READERS_SINCE;
+  const LIMIT = '\n## ACCEPTED KNOWN LIMITS\n\n- **PR 60 G2 L2 (rare):** a rare shape. Doc: repo/docs/FEATURE.md#known-limits\n';
+  const closedWith = settled => {
+    const fx = fixture({ minToolkit: since });
+    fx.setRows([{ id: 1, slice: 'S1', text: 'First' }]);
+    if (settled) fx.github.addComment(30, { body: 'Task 30 rows\n---\nINT-TK421-103: row 1 dropped, out of scope.\n\nRows: 1 (dropped)' });
+    fx.pass();
+    fx.github.issues.get(30).body += LIMIT;
+    Object.assign(fx.github.issues.get(30), { state: 'closed', state_reason: 'completed', closed_at: '2026-12-02T02:00:00Z' });
+    const found = fx.pass().findings.find(entry => entry.code === 'CLOSED_ROWS_UNTICKED' && entry.issue === 30);
+    return { fx, detail: found?.detail || '' };
+  };
+  const limitOnly = closedWith(true);
+  assert.match(limitOnly.detail, /^closed as completed with every row settled; 1 accepted known limit not holding/);
+  assert.equal(limitOnly.fx.github.issues.get(30).state, 'closed', 'a limit alone reopens nothing');
+  const rowLeft = closedWith(false);
+  assert.match(rowLeft.detail, /^closed as completed with row 1 not done, dropped or moved; 1 accepted known limit not holding/);
+  assert.equal(rowLeft.fx.github.issues.get(30).state, 'open', 'the row left reopens it');
 });
 
 test('a holder order sets rows with its rows write, through the same command and its checks', () => {

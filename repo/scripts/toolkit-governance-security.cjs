@@ -738,6 +738,8 @@ function describeOutcome(slug, root, result, outcome) {
 // protection line points nowhere: the reader of it is not always shown the protection findings (owner
 // decision INT-TK421-1574).
 const PROTECTION_WAITS = Object.freeze(['the repository does not allow auto-merge', 'the default branch is not protected the way auto-merge needs']);
+// S7's one line where GitHub does not enforce default-branch protection, so auto-merge is not on the plan.
+const AUTO_MERGE_NOT_ON_PLAN = 'GitHub Free does not enforce default-branch protection on a private repository';
 
 // The drift in a dependencySecurity verdict that applySecurity does not fix and that only a person can
 // change on GitHub: a Dependabot auto-merge setting problem, and secret scanning or CodeQL it does not
@@ -860,20 +862,28 @@ function dependencySecurity(root, { offline = false, reader = ghSecurityReader, 
   else if (!known) s7Status = 'unverified';
   else if (policy.auto_merge === 'patch-minor') {
     if (workflow !== 'current') s7.push(workflow === 'missing' ? `${WORKFLOW_REL} is missing` : workflow === 'outdated' ? `${WORKFLOW_REL} is an older Toolkit copy` : `${WORKFLOW_REL} is not Toolkit's file`);
-    if (read.allow_auto_merge === false) s7.push(PROTECTION_WAITS[0]);
     const branch = protectionResult ? protectionResult.status : 'unverified';
-    if (protectionResult && protectionResult.reason === 'binding-has-no-required-checks') s7.push('the binding names no required checks, so auto-merge could merge untested code');
-    else if (['drift', 'not-enforceable', 'not-applicable'].includes(branch)) s7.push(PROTECTION_WAITS[1]);
-    else if (branch !== 'conformant' || read.allow_auto_merge === 'unreadable') s7Status = 'unverified';
-    else if (!checksMerged) {
-      s7Status = 'unverified';
-      s7Unverified = 'the working tree\'s required checks differ from the merged binding\'s, so the protection check does not count for auto-merge until they are merged';
+    // Where GitHub does not enforce protection (GitHub Free, private), auto-merge can never be set up, so
+    // its protection and allow auto-merge are not on the plan, never drift that waits on someone; a
+    // workflow line is still drift. The failure this prevents: SECURITY_AUTO_MERGE saved there, so every
+    // session start said the settings had drifted while the summary said not available (PR 1889 G2
+    // round 2 L5).
+    if (branch === 'not-enforceable') s7Status = 'not-on-plan';
+    else {
+      if (read.allow_auto_merge === false) s7.push(PROTECTION_WAITS[0]);
+      if (protectionResult && protectionResult.reason === 'binding-has-no-required-checks') s7.push('the binding names no required checks, so auto-merge could merge untested code');
+      else if (['drift', 'not-applicable'].includes(branch)) s7.push(PROTECTION_WAITS[1]);
+      else if (branch !== 'conformant' || read.allow_auto_merge === 'unreadable') s7Status = 'unverified';
+      else if (!checksMerged) {
+        s7Status = 'unverified';
+        s7Unverified = 'the working tree\'s required checks differ from the merged binding\'s, so the protection check does not count for auto-merge until they are merged';
+      }
     }
     if (s7.length) s7Status = 'drift';
   }
   checks.S7 = {
     status: s7Status,
-    details: s7.length ? s7 : s7Status === 'not-checked' ? ['offline']
+    details: s7.length ? s7 : s7Status === 'not-checked' ? ['offline'] : s7Status === 'not-on-plan' ? [AUTO_MERGE_NOT_ON_PLAN]
       : s7Status === 'unverified' ? [online && !known ? 'the programme binding on the default branch could not be read, so the auto-merge policy is unknown and auto-merge stays off' : s7Unverified || 'the repository settings or default-branch protection could not be read'] : [],
     // A workflow file at Toolkit's path that Toolkit did not write is the repository's own file.
     findings: s7.filter(detail => detail === `${WORKFLOW_REL} is not Toolkit's file`).map(detail => ({ kind: 'auto-merge-workflow', check: null, file: WORKFLOW_REL, detail, unverified: false })),
@@ -923,7 +933,7 @@ module.exports = Object.freeze({
   ghSecurityWriter,
   writeSecurityFiles,
   applySecurity,
-  byHandNotes, PROTECTION_WAITS, repositoryFileFindings,
+  byHandNotes, PROTECTION_WAITS, AUTO_MERGE_NOT_ON_PLAN, repositoryFileFindings,
   describeOutcome,
   SETTING_LABELS,
   dependencySecurity,
