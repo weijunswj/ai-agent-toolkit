@@ -55,10 +55,10 @@
 //   each accepted controller write, so recording a merge with its UAT owed stops that same turn end.
 // - governance rows not read: the parts a governance table on this computer could not read, which it
 //   showed from Toolkit's own records (toolkit-governance-parts.cjs unreadOf), until a read takes them
-//   off; in a controller's session only (unreadRows).
+//   off; in a controller's session only (toolkit-owed-check-governance.cjs unreadRows).
 // - the programme file behind this Toolkit: the merged programme file's min_toolkit below the release
 //   this check runs from, or a value a newer release derives missing, once per release; in a
-//   controller's session only (programmeBehind).
+//   controller's session only (toolkit-owed-check-governance.cjs programmeBehind).
 // - ready work nobody is on (row 10), in a Claude desktop controller chat only: FIX_DUE, an open PR whose
 //   newest verdict at its head is a FAIL or a PASS the round cap reads as a fix owed (round 1 with Lows or
 //   open Mediums) while its builder session
@@ -1063,7 +1063,10 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
       notes.push(...freed.notes);
     }
   }
-  if (transcript && transcript.controller) items.push(...unreadRows(repository, deps), ...programmeBehind(root, deps));
+  if (transcript && transcript.controller) {
+    const governance = require('./toolkit-owed-check-governance.cjs');
+    items.push(...governance.unreadRows(repository, deps), ...governance.programmeBehind(root, deps));
+  }
   let archived = new Set();
   let movedOn = new Set();
   const side = self ? finishedSideSessions(self, env, deps) : null;
@@ -1135,56 +1138,6 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     }
   }
   return { items, notes, command, full: lanes.full, live: landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set(), waiting: waitingStarts };
-}
-
-// The governance rows not read (INT-TK421-1527): one entry naming them, a new stop whenever the set
-// changes and again daily while it stays. Local read only; none saved or unreadable lists nothing.
-function unreadRows(repository, deps) {
-  const found = require('./toolkit-governance-parts.cjs').unreadOf(deps.home ? { userHome: deps.home, testOnly: true } : {}, repository);
-  if (!found) return [];
-  const names = found.unread.map(item => require('./toolkit-governance-table.cjs').NAME[item.key] || item.key);
-  const whys = [...new Set(found.unread.map(item => item.why))].join('; ');
-  return [{ key: `unread:${found.unread.map(item => item.key).join(',')}`, section: 'unread', daily: true,
-    text: `${names.join(', ')} on ${repository}: ${whys}${found.since ? ` (since ${found.since.slice(0, 16)}Z)` : ''}` }];
-}
-
-// The programme file behind this Toolkit (INT-TK421-1531): the merged programme file, from this
-// computer's cache of it, compared with the release this check runs from, with setup's own rule
-// (toolkit-governance-summary.cjs programmeUpdate) moving min_toolkit up to the newest release older
-// copies must update to (INT-TK421-1542: a release without that CHANGELOG section moves nothing), and
-// adding what a newer release derives from an answer already given (Dependabot following
-// the auto-merge answer). It lists one entry naming what the update changes; the controller opens the
-// pull request with `toolkit-governance.cjs programme-update`, which applies the same rule. An auto-merge
-// answer never given is the owner's: its own entry says to ask once, and the update never holds it.
-// Nothing is stored: an entry goes once the merged file holds it, and a later release that older copies
-// must update to lists it again. No programme file, governance off or anything unreadable lists nothing,
-// and a file with no min_toolkit gets no update entry (setup decides whether its pinned copies can read
-// the key). Local files only: the CHANGELOG this copy ships names the releases older copies must update to.
-// The failure this prevents: a governed repository's programme file stays at an old min_toolkit for good,
-// since nothing but the owner typing toolkit governance ever offered the update.
-function programmeBehind(root, deps) {
-  try {
-    const read = (deps.mergedBindingRead || require('./toolkit-governance-state.cjs').mergedBindingRead)(root, deps.home ? { userHome: deps.home, testOnly: true } : {});
-    const binding = read?.binding;
-    if (!binding || binding.governance !== 'enabled') return [];
-    const items = [];
-    // An owner choice is never derived: an auto-merge answer never given is asked once, in this chat.
-    if (!['after-gates', 'off'].includes(binding.task_prs?.auto_merge)) {
-      items.push({ key: 'behind:choice:auto-merge', section: 'behind', daily: false, text: 'the merged programme file holds no auto-merge answer: ask the owner once, on or off' });
-    }
-    if (!Object.hasOwn(binding, 'min_toolkit')) return items;
-    const running = deps.runningVersion || require('./toolkit-version.cjs').TOOLKIT_VERSION;
-    const needed = deps.neededRelease ? deps.neededRelease(running) : undefined;
-    const update = require('./toolkit-governance-summary.cjs').programmeUpdate({ binding, running, needed });
-    if (!update) return items;
-    const words = require('./toolkit-governance-proposal.cjs').updateWords(update);
-    // The release it falls behind: the one min_toolkit moves to, which is this copy's own only while no
-    // newer release went without the section.
-    const target = update.min_toolkit?.to || running;
-    const why = target === running ? '' : ` (the newest release older copies must update to; this copy is ${running})`;
-    return [{ key: `behind:${update.min_toolkit?.to || ''}:${update.dependency_updates ? JSON.stringify(update.dependency_updates) : ''}`, section: 'behind', daily: false,
-      text: `the merged programme file is behind Toolkit ${target}${why}: the update ${words}` }, ...items];
-  } catch { return []; }
 }
 
 // ---- owner steps -----------------------------------------------------------------------------------

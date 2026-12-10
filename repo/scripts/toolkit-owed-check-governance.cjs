@@ -1,0 +1,57 @@
+'use strict';
+
+// The owed check's entries about the governance files on this computer, for a controller's session
+// (repo/scripts/toolkit-owed-check-hook.cjs): governance rows a table could not read, and the merged
+// programme file behind this Toolkit. Local files only; each returns the hook's owed-list items.
+
+// The governance rows not read (INT-TK421-1527): one entry naming them, a new stop whenever the set
+// changes and again daily while it stays. Local read only; none saved or unreadable lists nothing.
+function unreadRows(repository, deps) {
+  const found = require('./toolkit-governance-parts.cjs').unreadOf(deps.home ? { userHome: deps.home, testOnly: true } : {}, repository);
+  if (!found) return [];
+  const names = found.unread.map(item => require('./toolkit-governance-table.cjs').NAME[item.key] || item.key);
+  const whys = [...new Set(found.unread.map(item => item.why))].join('; ');
+  return [{ key: `unread:${found.unread.map(item => item.key).join(',')}`, section: 'unread', daily: true,
+    text: `${names.join(', ')} on ${repository}: ${whys}${found.since ? ` (since ${found.since.slice(0, 16)}Z)` : ''}` }];
+}
+
+// The programme file behind this Toolkit (INT-TK421-1531): the merged programme file, from this
+// computer's cache of it, compared with the release this check runs from, with setup's own rule
+// (toolkit-governance-summary.cjs programmeUpdate) moving min_toolkit up to the newest release older
+// copies must update to (INT-TK421-1542: a release without that CHANGELOG section moves nothing), and
+// adding what a newer release derives from an answer already given (Dependabot following
+// the auto-merge answer). It lists one entry naming what the update changes; the controller opens the
+// pull request with `toolkit-governance.cjs programme-update`, which applies the same rule. An auto-merge
+// answer never given is the owner's: its own entry says to ask once, and the update never holds it.
+// Nothing is stored: an entry goes once the merged file holds it, and a later release that older copies
+// must update to lists it again. No programme file, governance off or anything unreadable lists nothing,
+// and a file with no min_toolkit gets no update entry (setup decides whether its pinned copies can read
+// the key). Local files only: the CHANGELOG this copy ships names the releases older copies must update to.
+// The failure this prevents: a governed repository's programme file stays at an old min_toolkit for good,
+// since nothing but the owner typing toolkit governance ever offered the update.
+function programmeBehind(root, deps) {
+  try {
+    const read = (deps.mergedBindingRead || require('./toolkit-governance-state.cjs').mergedBindingRead)(root, deps.home ? { userHome: deps.home, testOnly: true } : {});
+    const binding = read?.binding;
+    if (!binding || binding.governance !== 'enabled') return [];
+    const items = [];
+    // An owner choice is never derived: an auto-merge answer never given is asked once, in this chat.
+    if (!['after-gates', 'off'].includes(binding.task_prs?.auto_merge)) {
+      items.push({ key: 'behind:choice:auto-merge', section: 'behind', daily: false, text: 'the merged programme file holds no auto-merge answer: ask the owner once, on or off' });
+    }
+    if (!Object.hasOwn(binding, 'min_toolkit')) return items;
+    const running = deps.runningVersion || require('./toolkit-version.cjs').TOOLKIT_VERSION;
+    const needed = deps.neededRelease ? deps.neededRelease(running) : undefined;
+    const update = require('./toolkit-governance-summary.cjs').programmeUpdate({ binding, running, needed });
+    if (!update) return items;
+    const words = require('./toolkit-governance-proposal.cjs').updateWords(update);
+    // The release it falls behind: the one min_toolkit moves to, which is this copy's own only while no
+    // newer release went without the section.
+    const target = update.min_toolkit?.to || running;
+    const why = target === running ? '' : ` (the newest release older copies must update to; this copy is ${running})`;
+    return [{ key: `behind:${update.min_toolkit?.to || ''}:${update.dependency_updates ? JSON.stringify(update.dependency_updates) : ''}`, section: 'behind', daily: false,
+      text: `the merged programme file is behind Toolkit ${target}${why}: the update ${words}` }, ...items];
+  } catch { return []; }
+}
+
+module.exports = Object.freeze({ unreadRows, programmeBehind });
