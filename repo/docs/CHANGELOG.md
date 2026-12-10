@@ -1,5 +1,17 @@
 # Toolkit Changelog
 
+## 3.279.3
+
+### Fixed
+
+- **Source watch names the right commit when two watched paths changed:** when a path-scoped lock's folder and a `watch_also` file such as the root `LICENSE` both changed, the notice's "Latest observed commit" named only the folder's newest commit, so a reviewer who set the reviewed-through cursor to it got the licence notice again on the next run. It now names the newest of the changed paths' commits, the one that already holds the others, or the branch tip when the changes landed on separate merged branches, so a cursor set to it clears every changed path.
+- **The Truthstone lock's root licence watch is pinned by a test:** deleting its `watch_also` key no longer passes every check.
+- **The lane cap holds without a settings file:** a gate start (`programme.cjs assign` and `reopen`) with no readable controller settings file for the repository, because none was made yet, the file cannot be read or names another repository, or there is no place for one (the cloud sweep running a holder order), is now held to Toolkit's default of 1 lane instead of no cap. `uncapped` in the settings file still means no cap.
+- **Closing words read the drawn rows table strictly:** the closing check's reader of a task's drawn ROWS table (shared with the sweep's reopen of a closed task) no longer reads an open row as dropped when its text is struck through in two parts (`~~a~~ b ~~c~~`, which GitHub shows half struck), and a line that starts like the `<done> of <rows>` line but holds a pipe now makes the table unreadable instead of being skipped. Both shapes now keep `Closes #n` waiting.
+- **Rows records count only for the one pull request they name, after it merged:** a record comment stands in for a merged pull request's `Rows:` line only when it names that pull request alone and was made at or after its merge. A plan written before the merge, or a record naming two pull requests, no longer settles a pull request's rows; its own body line decides, so ROWS_UNTICKED asks for a fresh record after the merge.
+- **The reopen reads rows records whenever a merged pull request names the task:** the sweep's reopen of a task closed with rows left read the task's record comments only when the pull request bodies alone left a row open, so a newer record that renumbered a pull request's row or cut it to `(part)` was skipped exactly when it changed the answer. It now reads them whenever a merged pull request names the task.
+- **Release notes corrected:** the 3.278.0 notes now say that a computer whose controller settings say `uncapped` needs every Toolkit copy there at 3.278.0 or later, the "Moved row ids" heading now says owner tests stay off the pick only for tasks with rows set, and the merge train "Ejected" note now names the issue-closure hook and the `issue-closure` CI job (the merge hold's closure check never reads owner tests). The programme skill's `reopen` row now says every reopen of an accepted gate needs a free lane.
+
 ## 3.279.2
 
 ### Fixed
