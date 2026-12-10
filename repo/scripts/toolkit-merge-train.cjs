@@ -1424,9 +1424,8 @@ const unreadChecks = read => (read.refused ? requiredChecks.RUNS_REFUSED.replace
 const requiredChecksOf = (cwd, options) => governance.mergedBinding(cwd, options.registryOptions || {})?.required_checks || [];
 
 // Whether main's CI is still running at `main`: { state: 'running', 'done' or 'unread', why } (why: what
-// to do when unread). The required checks are the merged binding's (every check when it lists none), each
-// run only from its own workflow file on the default branch (finder mainRunning); --live's
-// "main_committed_at" stands in for the commit's own time.
+// to do when unread). Required checks: the merged binding's (all when none), each from its own default-branch
+// workflow file (finder mainRunning); --live's "main_committed_at" stands in for the commit's own time.
 function mainCiState(cwd, manifest, main, options) {
   let committedAt;
   if (options.live) committedAt = JSON.parse(fs.readFileSync(options.live, 'utf8')).main_committed_at || null;
