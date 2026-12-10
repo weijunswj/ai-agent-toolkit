@@ -64,10 +64,19 @@ const MERGED_ROW = /^\|.*\|#(\d+)\|MERGED(?: · [^|]*)?\|\[[0-9a-f]{7,40}\]\(htt
 const MANAGED = /^<!-- AI-AGENT-TOOLKIT:[^\s:]+:(BEGIN|END) /;
 
 // The text a line that opens with a comment shows after the comment's end, or '': GitHub shows it as
-// text, never as a checkbox. Every comment on the line is taken out, and one left open runs to its end.
+// text, never as a checkbox. Only the text outside every comment on the line is kept, and a comment
+// left open runs to the line's end.
 function shownAfterComment(line) {
   if (!/^ {0,3}<!--/.test(line)) return '';
-  return line.replace(/<!--[\s\S]*?-->/g, '').replace(/<!--[\s\S]*$/, '').trim();
+  let shown = '', at = 0;
+  for (;;) {
+    const open = line.indexOf('<!--', at);
+    if (open < 0) return (shown + line.slice(at)).trim();
+    shown += line.slice(at, open);
+    const end = line.indexOf('-->', open + 4);
+    if (end < 0) return shown.trim();
+    at = end + 3;
+  }
 }
 
 // The one line walk both readers below share, so the rows the backfill converts are exactly the rows
