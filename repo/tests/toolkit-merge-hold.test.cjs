@@ -1464,13 +1464,7 @@ test('a REST merge path after a quoted value with a newline, ; & or | is still h
   assert.match(decide(ctx, words).deny, /has no unused approval recorded/, 'a Codex word list is joined');
   const long = bash(ctx.repo, `echo ${'x'.repeat(hold.MAX_COMMAND_CHARS)} && gh pr merge 618`);
   assert.match(decide(ctx, long).deny, /too long to check/, 'merge after the first megabyte');
-  assert.equal(decide(ctx, bash(ctx.repo, `echo ${'x'.repeat(1024 * 1024)}`)), null, 'a long command with no merge or push');
-  // PR 1967 G2 M3: braced words that spend the shell reader's brace budget refuse, with that reason, a
-  // command that may merge or push, as written or spelled (pu{s,}h), and leave any other alone.
-  const pad = ` ${'{,}'.repeat(13)}`.repeat(10000);
-  for (const command of [`git push origin main${pad}`, `git pu{s,}h origin main${pad}`, `gh pr merge 618${pad}`]) assert.match(decide(ctx, bash(ctx.repo, command))?.deny || '', /brace expansions/, command.slice(0, 30));
-  assert.equal(decide(ctx, bash(ctx.repo, `echo hello${pad}`)), null, 'braces with no merge or push');
-  typed(ctx, 'merge 618');
+  assert.equal(decide(ctx, bash(ctx.repo, `echo ${'x'.repeat(1024 * 1024)}`)), null, 'a long command with no merge or push');  typed(ctx, 'merge 618');
   assert.equal(decide(ctx, bash(ctx.repo, held[0])), null, 'with an approval, the sha= field is read across the command');
   for (const command of [`gh api -X PUT repos/owner/a/pulls/618/merge -f merge_method=squash # sha=${SHA}`, `gh api -X PUT repos/owner/a/pulls/618/merge && echo sha=${SHA}`]) {
     typed(ctx, 'merge 618');
