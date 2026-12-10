@@ -1376,7 +1376,8 @@ function selectRows(rows, options) {
 }
 
 async function run(options, out = process.stdout) {
-  const started = Date.now();
+  const clock = options.clock || Date.now;
+  const started = clock();
   const corpus = loadCorpus();
   if (corpus.errors.length) { out.write(`Hook pack corpus problems:\n${corpus.errors.map(error => `  ${error}`).join('\n')}\n`); return 1; }
   let rows = selectRows(corpus.rows, options);
@@ -1396,25 +1397,30 @@ async function run(options, out = process.stdout) {
     const running = new Set();
     const watchdog = options.budgetSeconds ? setTimeout(() => out.write(`Still running after ${options.budgetSeconds} s: ${[...running].join(', ')}\n`), options.budgetSeconds * 1000) : null;
     watchdog?.unref();
-    const perRow = await pool(rows, options.concurrency || DEFAULT_CONCURRENCY, async row => {
+    const concurrency = options.concurrency || DEFAULT_CONCURRENCY;
+    // Each family's own seconds (its rows' times added up), so CI can group families by measured time.
+    const familySeconds = new Map();
+    const perRow = await pool(rows, concurrency, async row => {
       const hosts = row.hosts.filter(host => !options.host || host === options.host);
       let outcomes;
       running.add(row.id);
+      const rowStarted = clock();
       try { outcomes = await runRow(row, hosts, { roots, scratch, start: options.start }); } catch (error) { outcomes = hosts.map(host => ({ host, observed: { decision: 'error', problems: [`the runner failed: ${error.message}`], failed: [] } })); }
+      familySeconds.set(row.family, (familySeconds.get(row.family) || 0) + (clock() - rowStarted) / 1000);
       if (options.verbose) out.write(`row outcome ${row.id}: ${JSON.stringify(outcomes)}\n`);
       running.delete(row.id);
       return outcomes.map(({ host, observed }) => ({ row, host, observed, met: meets(row, host, observed) }));
     });
     if (watchdog) clearTimeout(watchdog);
     const results = perRow.flat();
-    const seconds = (Date.now() - started) / 1000;
-    return options.against ? revertReport(results, options.against, seconds, out, options.verbose) : scoreboard(results, seconds, options, out);
+    const seconds = (clock() - started) / 1000;
+    return options.against ? revertReport(results, options.against, seconds, out, options.verbose) : scoreboard(results, seconds, { ...options, concurrency, familySeconds }, out);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
 }
 
-function scoreboard(results, seconds, { budgetSeconds, verbose }, out) {
+function scoreboard(results, seconds, { budgetSeconds, verbose, concurrency, familySeconds }, out) {
   const families = new Map();
   const lines = [];
   let bad = 0;
@@ -1434,10 +1440,11 @@ function scoreboard(results, seconds, { budgetSeconds, verbose }, out) {
       if (verbose && observed.text && !(row.expect_by_host?.[host] || row.expect).context_contains && !(row.expect_by_host?.[host] || row.expect).context_excludes) lines.push(`  ${observed.decision === 'ask' ? 'ask' : 'refusal'}: ${observed.text.replace(/\s+/g, ' ').slice(0, 400)}`);
     }
   }
-  out.write('family          cases  pass  known-bad  false-blocks  leaks  other\n');
+  out.write('family          cases  pass  known-bad  false-blocks  leaks  other  seconds\n');
   for (const [name, entry] of [...families].sort()) {
-    out.write(`${name.padEnd(15)} ${String(entry.cases).padStart(5)} ${String(entry.pass).padStart(5)} ${String(entry.knownBad).padStart(10)} ${String(entry.falseBlocks).padStart(13)} ${String(entry.leaks).padStart(6)} ${String(entry.other).padStart(6)}\n`);
+    out.write(`${name.padEnd(15)} ${String(entry.cases).padStart(5)} ${String(entry.pass).padStart(5)} ${String(entry.knownBad).padStart(10)} ${String(entry.falseBlocks).padStart(13)} ${String(entry.leaks).padStart(6)} ${String(entry.other).padStart(6)} ${(familySeconds.get(name) || 0).toFixed(1).padStart(8)}\n`);
   }
+  out.write(`Family seconds add up each row's own time; ${concurrency} row(s) ran at a time.\n`);
   for (const line of lines) out.write(`${line}\n`);
   out.write(`${results.length} case(s) in ${seconds.toFixed(1)} s on ${process.platform}.\n`);
   if (budgetSeconds && seconds > budgetSeconds) { out.write(`The pack took longer than its ${budgetSeconds} s budget.\n`); bad += 1; }
@@ -1539,11 +1546,12 @@ function parseArgs(argv) {
 }
 
 // The third argument is for tests: a clock, an issue reader and a hook process starter (runOnHost).
-async function main(argv = process.argv.slice(2), out = process.stdout, { now, readIssue, start } = {}) {
+async function main(argv = process.argv.slice(2), out = process.stdout, { now, readIssue, start, clock } = {}) {
   let options;
   try { options = parseArgs(argv); } catch (error) { out.write(`${error.message}\n`); return 2; }
   if (now !== undefined) options.now = now;
   if (start !== undefined) options.start = start;
+  if (clock !== undefined) options.clock = clock;
   try {
     if (options.command === 'validate') {
       const corpus = loadCorpus();
