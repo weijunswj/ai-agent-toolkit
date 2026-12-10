@@ -127,6 +127,20 @@ class Upstream9b553f6Tests(unittest.TestCase):
             "make a design system for an analytics dashboard",
         ), internal=True)
 
+    def test_a_first_person_tagline_with_can_could_or_will_is_no_request(self):
+        # "can", "could" or "will" may stand between "I" or "we" and the making word (G2 PR 1930 L1: these
+        # were read as requests and got the app shell, on main too).
+        self.assert_reading((
+            "we can build design systems for SaaS dashboards", "I can create design systems for analytics dashboards",
+            "we could design systems for dashboards", "we will build design systems for SaaS dashboards",
+            "we can design systems for dashboards",
+        ), internal=False)
+        # A request asked with "can" first, or for a single design system, is still dropped.
+        self.assert_reading((
+            "can we build a design system for our analytics dashboard", "can you build design systems for our dashboards",
+            "we can build a design system for our analytics dashboard",
+        ), internal=True)
+
     def test_a_site_word_before_a_making_noun_is_no_business(self):
         # A making word names a business only before a plural dashboard or an article; otherwise the words
         # name what a single dashboard covers (G2 PR 1919 L4: these lost the app shell the dashboard rule gives).
@@ -151,6 +165,17 @@ class Upstream9b553f6Tests(unittest.TestCase):
         self.assert_reading(("Etsy shop selling Notion dashboard template",), internal=False)
         # A single dashboard with a design word after it is still a dashboard for the building.
         self.assert_reading(("school building energy dashboard UI",), internal=True)
+
+    def test_a_plural_dashboard_before_a_single_design_word_is_still_plural(self):
+        # The plural is read from the dashboard word and every dropped design word, not the last word alone
+        # (G2 PR 1930 M3: these got the app shell main and the first fix did not give them).
+        self.assert_reading((
+            "agency building SaaS dashboards UI", "Agency Building SaaS Dashboards UI",
+            "freelance studio designing React dashboards UI", "agency building SaaS dashboards dark mode",
+            "studio designing fintech dashboards UI kit", "agency crafting analytics dashboards layout",
+        ), internal=False)
+        # A single dashboard before a single design word is still a dashboard for the building.
+        self.assert_reading(("school building energy dashboard UI kit", "brand building dashboard dark mode"), internal=True)
 
     def test_a_business_making_dashboards_keeps_its_own_pattern(self):
         # A business word and a making or selling word before the dashboard name the business (G2 PR 1919 L2);

@@ -1,7 +1,7 @@
 'use strict';
 
-// Pins the frontend design skill's existing-design-sources and DESIGN.md write rules: each
-// rule sentence must be present word for word, and a reversed copy of each must fail.
+// Pins the frontend design skill's existing-design-sources, DESIGN.md write and design self-check
+// rules: each rule sentence must be present word for word, and a reversed copy of each must fail.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -136,6 +136,62 @@ const PRESENT = [
     mutated: '- A `DESIGN.md` offer when none exists.',
   },
   {
+    label: 'skill design self-check heading',
+    file: SKILL,
+    text: '## Design self-check\n',
+    mutated: '## Mockup-driven implementation\n',
+  },
+  {
+    label: 'skill self-check screenshots every changed page at two widths',
+    file: SKILL,
+    text: 'After building or changing pages, screenshot each changed page at desktop and mobile width in the host\'s own browser or screenshot tool.',
+    // The loop this replaced ran only after the user confirmed a mockup.
+    mutated: 'Use this loop only after the user has confirmed a mockup or screenshot as the implementation target.',
+  },
+  {
+    label: 'skill self-check compares with DESIGN.md and fixes what looks off',
+    file: SKILL,
+    text: 'Compare it with `DESIGN.md` (or the sources found) and any confirmed mockup, fix what looks off and screenshot again.',
+    mutated: 'Compare it with any confirmed mockup.',
+  },
+  {
+    label: 'skill self-check keeps a confirmed mockup as the acceptance target',
+    file: SKILL,
+    text: 'A confirmed mockup is the acceptance target: repeat until layout, spacing, type, colour, imagery and framing closely match it, keeping accessibility, security and app constraints.',
+    mutated: 'A confirmed mockup is a loose guide.',
+  },
+  {
+    label: 'skill self-check opens only the app\'s own address',
+    file: SKILL,
+    text: 'Open only the app\'s own local or preview address: no sign-in, other sites or real user data.',
+    mutated: 'Open any address the page needs, signing in where asked.',
+  },
+  {
+    label: 'skill self-check report line and skip line',
+    file: SKILL,
+    text: 'Report one `Design self-check:` line with what you checked and changed, or `Design self-check: skipped (no browser tool)`.',
+    mutated: 'Report the self-check when useful.',
+  },
+  {
+    label: 'skill workflow step 7 runs the self-check',
+    file: SKILL,
+    text: '7. Implement or recommend changes, then run the design self-check below.',
+    mutated: '7. Implement or recommend changes.',
+  },
+  {
+    label: 'skill completion checklist names the self-check line',
+    file: SKILL,
+    text: '- A `Design self-check:` line, with any confirmed mockup closely matched.',
+    mutated: '- If a mockup or screenshot was confirmed as the implementation target, screenshot comparison was repeated until the UI closely matched it.',
+  },
+  {
+    label: 'skill generator approval names only the generator output folder',
+    file: SKILL,
+    text: '- Ask for explicit current-turn approval before writing to the generator\'s `output/` folder or changing generator scripts, CSV data, tests, or dependencies.',
+    // The wording that could read as a second ask before writing DESIGN.md from the generator's picks.
+    mutated: '- Ask for explicit current-turn approval before writing generated output or changing generator scripts, CSV data, tests, or dependencies.',
+  },
+  {
     label: 'reference written specs list',
     file: REFERENCE,
     text: '1. Written specs: files named `design*`, `brand*`, `style-guide*` or `voice*`, anything under `docs/design/`, and design docs that the README or `AGENTS.md` points to. A `DESIGN.md` or `design.md` counts here.',
@@ -213,6 +269,36 @@ const PRESENT = [
     mutated: 'Agents never propose a new `DESIGN.md` when any design source exists. When none exists, they may offer one once, at the end of material design work, and write it only after the user says yes.',
   },
   {
+    label: 'README summary line for the self-check',
+    file: README,
+    text: '8. Screenshots the pages it builds or changes, compares them with `DESIGN.md` and fixes what looks off before reporting.',
+    mutated: '8. Reports what it built.',
+  },
+  {
+    label: 'README self-check, report and skip line',
+    file: README,
+    text: 'After building or changing pages, agents screenshot each changed page at desktop and mobile width in the host\'s own browser or screenshot tool (this skill ships no browser automation), compare it with `DESIGN.md` and any confirmed mockup, fix what looks off, and report a `Design self-check:` line, or `Design self-check: skipped (no browser tool)` when the host has none.',
+    mutated: 'When a mockup is confirmed, agents may screenshot the page and compare it.',
+  },
+  {
+    label: 'README self-check opens only the app\'s own address',
+    file: README,
+    text: 'They open only the app\'s own local or preview address, with no sign-in, other sites or real user data.',
+    mutated: 'They open any address the page needs, signing in where asked.',
+  },
+  {
+    label: 'README self-check safety posture row',
+    file: README,
+    text: '| Design self-check | Screenshot only the app\'s own local or preview address with the host\'s own browser tool; no sign-in, other sites or real user data. |',
+    mutated: '| Design self-check | Screenshot any page the work touches. |',
+  },
+  {
+    label: 'README generator approval names only the generator output folder',
+    file: README,
+    text: '7. Explicit current-turn approval is required before writing to the generator\'s `output/` folder or changing generator scripts, CSV data, tests, or dependencies.',
+    mutated: '7. Explicit current-turn approval is required before writing generated output or changing generator scripts, CSV data, tests, or dependencies.',
+  },
+  {
     label: 'README never-run-npx line, word for word',
     file: README,
     text: 'This compatibility path is documentation-only by default. Do not run `npx @google/design.md`, install `@google/design.md`, add package scripts, fetch remote assets, call external validators, or use upstream executable tooling unless the user explicitly approves that exact action and the target repo policy allows it.',
@@ -235,6 +321,12 @@ const PRESENT = [
     file: CONTRACT,
     text: 'When material design work builds or redesigns an app with no `DESIGN.md` or `design.md`, write one at the app\'s root. A tiny, well-specified fix writes none.',
     mutated: 'If no design contract exists, propose a `DESIGN.md` only when it would clearly reduce design drift.',
+  },
+  {
+    label: 'contract counts a DESIGN.md anywhere the pass looks, in any letter case',
+    file: CONTRACT,
+    text: 'A `DESIGN.md` in any letter case anywhere the discovery pass looks, such as `docs/design/`, means the app has one: read it and write none.',
+    mutated: 'A `DESIGN.md` outside the app\'s root does not count: write a new one at the root.',
   },
   {
     label: 'contract discovery pass, then one ask',
@@ -285,6 +377,11 @@ const ABSENT = [
   { label: 'README row no longer waits for a yes', file: README, text: 'write it only on the user\'s yes' },
   { label: 'contract no longer proposes or creates one', file: CONTRACT, text: '## When To Propose Or Create One' },
   { label: 'contract no longer proposes one against drift', file: CONTRACT, text: 'propose a `DESIGN.md` only when it would clearly reduce design drift' },
+  // "Generated output" could read as a second ask before writing DESIGN.md from the generator's picks.
+  { label: 'skill no longer asks before writing any generated output', file: SKILL, text: 'before writing generated output' },
+  { label: 'README no longer asks before writing any generated output', file: README, text: 'before writing generated output' },
+  // The self-check replaced the loop that ran only after a confirmed mockup.
+  { label: 'skill no longer runs screenshots only for a confirmed mockup', file: SKILL, text: 'Use this loop only after the user has confirmed a mockup' },
 ];
 
 // The skill's description (its routing trigger) must stay byte for byte as it is.

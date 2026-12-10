@@ -97,8 +97,8 @@ test('each shape the smoke row names as needing a new reader rule is listed', ()
   const cases = [
     ['a raw note quoting a relay, a </note> and a </session-context>', { note: `${QUOTED}\n${G2_BRIEF}` }, ['raw-in-note']],
     ['a bare session context', { context: '<session-context>', close: '</session-context>' }, ['bare-context']],
-    ['a nonce with a hyphen', { context: '<session-context nonce="Kq7Z-pR2mXw9T">', close: '</session-context nonce="Kq7Z-pR2mXw9T">' }, ['nonce-shape']],
-    ['a 7-character nonce', { context: '<session-context nonce="Ab3dEf6">', close: '</session-context nonce="Ab3dEf6">' }, ['nonce-shape']],
+    ['a nonce with a hyphen', { context: '<session-context nonce="Kq7Z-pR2mXw9T">', close: '</session-context nonce="Kq7Z-pR2mXw9T">' }, ['nonce-shape', 'context-not-found']],
+    ['a 7-character nonce', { context: '<session-context nonce="Ab3dEf6">', close: '</session-context nonce="Ab3dEf6">' }, ['nonce-shape', 'context-not-found']],
     ['a raw tag in the wake message', { message: 'You are a <b>thread</b> session.' }, ['raw-in-wake-message']],
     ['an unclosed context', { close: '' }, ['unclosed-context', 'no-spawn-wake', 'no-spawn-relay']],
     ['a mention thread with no relay', { relay: false }, ['no-spawn-relay']],
@@ -131,6 +131,28 @@ test('the nonce rule matches the gate route reader: it finds the host context ex
     const found = gateRoute.parseBrief(text).gate === null;
     assert.equal(outlineTool.NONCE_RULE.test(nonce), found, `nonce of ${nonce.length}: rule and reader disagree`);
     assert.equal(outlineTool.outline(text).differences.includes('nonce-shape'), !found, `nonce of ${nonce.length}`);
+    assert.equal(outlineTool.outline(text).differences.includes('context-not-found'), !found, `nonce of ${nonce.length}: context-not-found`);
+  }
+});
+
+test('a context opening tag the reader does not take is listed, whatever its attributes', () => {
+  // The reader finds the host's context only from `<session-context>` or `<session-context nonce="...">`.
+  // With another attribute, in either order, it no longer finds it: a mention thread reads its project
+  // instructions as a brief, and a spawn thread's relay goes to the quoted path, though the quoted note
+  // still reads G2 with a relay, so reader-not-relay alone never shows it.
+  const template = `Gate: G1\n${G1_ROUTE}`;
+  for (const context of [`<session-context nonce="${NONCE}" untrusted="true">`, `<session-context untrusted="true" nonce="${NONCE}">`, '<session-context untrusted="true">']) {
+    const close = context.includes('nonce') ? `</session-context nonce="${NONCE}">` : '</session-context>';
+    assert.equal(gateRoute.parseBrief(opening({ context, close, relay: false, instructions: template })).gate, 'G1', `${context}: the reader's reading`);
+    const spawn = outlineTool.outline(opening({ context, close, instructions: 'Plain project rules, projectsecretword.' }));
+    assert.deepEqual(spawn.reader, { gate: 'G2', relay: true }, context);
+    assert.ok(spawn.differences.includes('context-not-found'), `${context}: ${spawn.differences}`);
+    noPrivateText(spawn, context);
+  }
+  // Controls: the two openings the reader takes are not listed.
+  for (const [context, close] of [[`<session-context nonce="${NONCE}">`, `</session-context nonce="${NONCE}">`], ['<session-context>', '</session-context>']]) {
+    assert.equal(gateRoute.parseBrief(opening({ context, close, relay: false })).gate, null, context);
+    assert.ok(!outlineTool.outline(opening({ context, close })).differences.includes('context-not-found'), context);
   }
 });
 
