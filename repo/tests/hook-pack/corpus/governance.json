@@ -10375,6 +10375,50 @@
       "status": "pass"
     },
     {
+      "id": "GOV.keep-this-compact-gate-codex-created",
+      "source": "PR 1985 G2 M2: a Codex gate chat a controller opened with create_thread (the Codex Desktop launch route) got the controller's lanes, owner steps and held landings after a compaction, since Codex delivers that chat's prompt as a create_thread tool output, not a user message; the brief in that delivery makes it a gate chat, in the order real Desktop logs of created chats hold",
+      "kind": "state",
+      "hosts": ["codex"],
+      "event": "SessionStart",
+      "payload": {"source":"compact","session_id":"codex-fixture-created"},
+      "fixture": {"repo":{"governance":"enabled"},"attention_owner_steps":[{"issue":1701,"kind":"decision"}],"transcript":[
+        {"type":"session_meta","payload":{"id":"codex-fixture-created","cwd":"fixture","originator":"Codex Desktop","source":"vscode","thread_source":"agent_created_thread"}},
+        {"type":"response_item","payload":{"type":"additional_tools","role":"developer","tools":[]}},
+        {"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"You are Codex, fixture."}]}},
+        {"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"<multi_agent_role>\nfixture\n</multi_agent_role>"}]}},
+        {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for fixture\n\n<INSTRUCTIONS>\nfixture\n</INSTRUCTIONS>"},{"type":"input_text","text":"<environment_context>\n  <cwd>fixture</cwd>\n</environment_context>"}]}},
+        {"type":"world_state","payload":{}},
+        {"type":"turn_context","payload":{"model":"fixture-model"}},
+        {"type":"event_msg","payload":{"type":"thread_settings_applied"}},
+        {"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"Toolkit governance: ENABLED fixture hook text."}]}},
+        {"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"<codex_apps_client_time_context>fixture</codex_apps_client_time_context>"}]}},
+        {"type":"world_state","payload":{}},
+        {"type":"response_item","payload":{"type":"function_call_output","id":"fixture-item","name":"create_thread","namespace":"codex_app","output":"<codex_delegation>\n  <source_thread_id>00000000-0000-7000-8000-000000000001</source_thread_id>\n  <input>Gate: G2\nRoute: owner-codex REVIEWER gpt-6.1-sol/xhigh\nAssignment: g2-1698-x\n\nReview PR 1 &amp; its tests.</input>\n</codex_delegation>"}},
+        {"type":"event_msg","payload":{"type":"item_completed"}},
+        {"type":"response_item","payload":{"type":"reasoning","summary":[]}},
+        {"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Reading the task first."}]}}
+      ]},
+      "expect": {"decision":"allow","context_contains":["Kept through compaction (Toolkit): this computer's records hold nothing for this chat"],"context_excludes":["Waiting on the owner","records as of"]},
+      "status": "pass"
+    },
+    {
+      "id": "GOV.keep-this-compact-codex-created-task",
+      "source": "PR 1985 G2 M2 control: a Codex chat another chat opened with create_thread for an ordinary task keeps the controller's lists after a compaction; only a delivery declaring a gate makes a gate chat, and one declaring none is the whole opening",
+      "kind": "state",
+      "hosts": ["codex"],
+      "event": "SessionStart",
+      "payload": {"source":"compact","session_id":"codex-fixture-created-task"},
+      "fixture": {"repo":{"governance":"enabled"},"attention_owner_steps":[{"issue":1701,"kind":"decision"}],"transcript":[
+        {"type":"session_meta","payload":{"id":"codex-fixture-created-task","cwd":"fixture","originator":"Codex Desktop","source":"vscode","thread_source":"agent_created_thread"}},
+        {"type":"response_item","payload":{"type":"additional_tools","role":"developer","tools":[]}},
+        {"type":"response_item","payload":{"type":"function_call_output","id":"fixture-item","name":"create_thread","namespace":"codex_app","output":"<codex_delegation>\n  <source_thread_id>00000000-0000-7000-8000-000000000001</source_thread_id>\n  <input>Summarise the open PRs.</input>\n</codex_delegation>"}},
+        {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Gate: G1\nRoute: owner-codex BUILDER gpt-6.1-sol/high\nA brief after the delivery."}]}},
+        {"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Reading the PRs."}]}}
+      ]},
+      "expect": {"decision":"allow","context_contains":["Kept through compaction (Toolkit, from this computer's records as of ","- Waiting on the owner: #1701 decision."]},
+      "status": "pass"
+    },
+    {
       "id": "GOV.keep-this-compact-codex-owner-prompt",
       "source": "PR 1961 G2 L3 control: a Codex chat the owner opened with an ordinary prompt keeps the controller's lists after a compaction; only a Gate line with its Route line before the chat's first reply makes a gate chat, and an AGENTS.md quoting one is the host's context, not the prompt (PR 1985 G2 L1)",
       "kind": "state",

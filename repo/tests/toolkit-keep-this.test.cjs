@@ -405,21 +405,30 @@ test('T11b Codex: a long bridge report and the block\'s own newline count agains
 // context, Toolkit's own session-start text (a developer message), then `opening` (the prompt the chat was
 // started with), reasoning, the first reply and `later` user messages after it. `desktop: false` gives the
 // older order (toolkit-usage-report.test.cjs's Codex log): no tool list, each context part its own message.
-function codexLog(opening, { later = [], agents = 'fixture', file = path.join(tmp('keep-this-codex-log-'), 'rollout.jsonl'), padding = 0, desktop = true } = {}) {
+// `created` gives a chat another chat opened with Codex's create_thread tool, in the order of real Desktop
+// logs of such chats (thread_source agent_created_thread, Dec 2026; types, roles and tool names only): the
+// multi-agent developer messages, then after Toolkit's text the client time context and world state, then
+// `opening` delivered as a create_thread tool output (openai/codex dynamic_tools.rs delegated_prompt: no
+// call before it, &, < and > escaped) and no user message; `created` may override the output's name,
+// namespace and text.
+const delegation = prompt => `<codex_delegation>\n  <source_thread_id>00000000-0000-7000-8000-000000000001</source_thread_id>\n  <input>${prompt.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</input>\n</codex_delegation>`;
+function codexLog(opening, { later = [], agents = 'fixture', file = path.join(tmp('keep-this-codex-log-'), 'rollout.jsonl'), padding = 0, desktop = true, created = null } = {}) {
   const message = (role, text) => ({ type: 'response_item', payload: { type: 'message', role, content: [{ type: role === 'assistant' ? 'output_text' : 'input_text', text }] } });
   const agentsText = `# AGENTS.md instructions for fixture\n\n<INSTRUCTIONS>\n${agents}${'r'.repeat(padding)}\n</INSTRUCTIONS>`;
   const environment = '<environment_context>\n  <cwd>fixture</cwd>\n</environment_context>';
   const head = desktop ? [
-    { type: 'session_meta', payload: { id: 'codex-thread-1', cwd: 'fixture', originator: 'Codex Desktop', source: 'vscode' } },
-    { type: 'event_msg', payload: { type: 'task_started' } },
+    { type: 'session_meta', payload: { id: 'codex-thread-1', cwd: 'fixture', originator: 'Codex Desktop', source: 'vscode', ...(created ? { thread_source: 'agent_created_thread' } : {}) } },
+    ...(created ? [] : [{ type: 'event_msg', payload: { type: 'task_started' } }]),
     { type: 'response_item', payload: { type: 'additional_tools', role: 'developer', tools: [] } },
     message('developer', 'You are Codex, fixture.'),
     message('developer', '<app-context>\nfixture\n</app-context>'),
+    ...(created ? [message('developer', '<multi_agent_role>\nfixture\n</multi_agent_role>'), message('developer', '<multi_agent_mode>\nfixture\n</multi_agent_mode>')] : []),
     { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: agentsText }, { type: 'input_text', text: environment }] } },
     { type: 'world_state', payload: {} },
     { type: 'turn_context', payload: { model: 'fixture-model' } },
     { type: 'event_msg', payload: { type: 'thread_settings_applied' } },
     message('developer', 'Toolkit governance: ENABLED fixture hook text.'),
+    ...(created ? [message('developer', '<codex_apps_client_time_context>fixture</codex_apps_client_time_context>'), { type: 'world_state', payload: {} }] : []),
   ] : [
     { type: 'session_meta', payload: { id: 'codex-thread-1', cwd: 'fixture', originator: 'codex_exec' } },
     message('developer', '<permissions instructions>fixture</permissions instructions>'),
@@ -428,7 +437,10 @@ function codexLog(opening, { later = [], agents = 'fixture', file = path.join(tm
   ];
   const lines = [
     ...head,
-    ...(opening === null ? [] : [{ type: 'event_msg', payload: { type: 'user_message', message: opening } }, message('user', opening)]),
+    ...(opening === null ? [] : created ? [
+      { type: 'response_item', payload: { type: 'function_call_output', id: 'fixture-item', name: 'create_thread', namespace: 'codex_app', output: delegation(opening), ...(created === true ? {} : created) } },
+      { type: 'event_msg', payload: { type: 'item_completed' } },
+    ] : [{ type: 'event_msg', payload: { type: 'user_message', message: opening } }, message('user', opening)]),
     ...(desktop ? [] : [{ type: 'turn_context', payload: { model: 'fixture-model' } }]),
     { type: 'response_item', payload: { type: 'reasoning', summary: [] } },
     message('assistant', 'Reading the task first.'),
@@ -532,6 +544,53 @@ test('T11d Codex: the host tool list and context around the opening prompt decla
     assert.ok(lines[at + 1].includes(JSON.stringify(brief).slice(1, 20)), 'the brief follows the item');
     fs.writeFileSync(file, `${lines.join('\n')}\n`);
     assert.ok(lists(codexStart(fx, 'compact', { transcript: file })), `${type} ends the opening`);
+  }
+});
+
+// A Codex gate chat a controller opened with create_thread (PR 1985 G2 M2). Red on c1b5e88: Codex delivers
+// that chat's prompt as a create_thread tool output, which the reader took as the end of the opening, so
+// every such gate chat still got the controller's lists after a compaction (G2d-1985-D).
+test('T11e Codex: a chat opened with create_thread reads the delivered prompt as its opening', () => {
+  const fx = fixture({ cache: CONTROLLER_CACHE });
+  const brief = 'Gate: G1\nRoute: owner-codex BUILDER gpt-6.1-sol/high\nAssignment: g1-1698-x\n\nBuild the slice.';
+  const lists = text => text.includes('\n- Waiting on the owner: #1701 decision,') && text.includes('\n- Lanes: 3 in use;');
+  // G2d-1985-D, the CLI's namespace, and a brief holding the characters Codex escapes.
+  assert.equal(codexStart(fx, 'compact', { transcript: codexLog(brief, { created: true }) }), `${GOV}\n${NOTHING}`);
+  assert.equal(codexStart(fx, 'compact', { transcript: codexLog(brief, { created: { namespace: 'codex_tui' } }) }), `${GOV}\n${NOTHING}`);
+  const escaped = codexLog('Gate: G2\nRoute: owner-codex REVIEWER gpt-6.1-sol/xhigh\nCheck <a> & <b> && x > y.', { created: true });
+  assert.ok(fs.readFileSync(escaped, 'utf8').includes('Check &lt;a&gt; &amp; &lt;b&gt; &amp;&amp; x &gt; y.'), 'the fixture escapes as Codex does');
+  assert.equal(codexStart(fx, 'compact', { transcript: escaped }), `${GOV}\n${NOTHING}`);
+  // G2d-1985-E and more: the lists stay for a delegated task that declares no gate, and for any tool output
+  // that is not Codex's exact delivery (another tool or namespace, a message to an existing chat, text around
+  // or inside the delegation that Codex never writes, content parts instead of text).
+  const notDelivery = [
+    codexLog('Summarise the open PRs.', { created: true }),
+    codexLog('Gate: please check\nRoute: later', { created: true }),
+    codexLog(brief, { created: { name: 'exec_command', namespace: undefined } }),
+    codexLog(brief, { created: { namespace: 'mcp' } }),
+    codexLog(brief, { created: { namespace: undefined } }),
+    codexLog(brief, { created: { name: 'send_message_to_thread' } }),
+    codexLog(brief, { created: { output: `${delegation(brief)}\n` } }),
+    codexLog(brief, { created: { output: `Result:\n${delegation(brief)}` } }),
+    codexLog(brief, { created: { output: delegation(brief).replace('<input>', '<input><b>') } }),
+    codexLog(brief, { created: { output: [{ type: 'input_text', text: delegation(brief) }] } }),
+    codexLog(brief, { created: { output: brief } }),
+  ];
+  for (const [index, transcript] of notDelivery.entries()) assert.ok(lists(codexStart(fx, 'compact', { transcript })), `chat ${index} keeps the lists`);
+  // A delivery that declares no gate is the whole opening: a brief right after it declares nothing.
+  const after = codexLog('Summarise the open PRs.', { created: true });
+  const lines = fs.readFileSync(after, 'utf8').trimEnd().split('\n');
+  lines.splice(lines.findIndex(line => line.includes('"function_call_output"')) + 1, 0, JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: brief }] } }));
+  fs.writeFileSync(after, `${lines.join('\n')}\n`);
+  assert.ok(lists(codexStart(fx, 'compact', { transcript: after })), 'a non-gate delivery ends the opening');
+  // A gate chat its controller did record still gets its job from the record.
+  const recorded = fixture({ cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash('codex-gate-2') }] },
+    gates: [{ issue: 1698, assignment: 'g1-1698-x', host: 'codex-exec', session: 'codex-gate-2' }] });
+  const job = codexStart(recorded, 'compact', { session: 'codex-gate-2', transcript: codexLog(brief, { created: true }) });
+  assert.ok(job.includes('\n- This chat: G1 on #1698 (assignment g1-1698-x), PR #1860, handover '), job);
+  // Hostile text as the delegated prompt never throws and never hides the lists.
+  for (const shape of hostile.cases(['free-text', 'invisible', 'line-breaks'])) {
+    assert.ok(lists(codexStart(fx, 'compact', { transcript: codexLog(shape.text, { created: true }) })), `hostile ${shape.id}`);
   }
 });
 
