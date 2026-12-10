@@ -23,7 +23,7 @@ const CHILD_REOPEN_READERS_SINCE = '3.278.0';
 // PLAN_READY (programme-state.cjs REQUESTED_VERDICTS, the journal-v1 schema; INT-TK421-1638). The
 // checkpoint hook records such a return only once the binding's min_toolkit is at or above it; the merge
 // bump sets it to the release that ships those readers.
-const RETURN_VERDICTS_READERS_SINCE = '3.281.0';
+const RETURN_VERDICTS_READERS_SINCE = '3.282.0';
 
 // True when every Toolkit copy the binding lets run here reads what `since` added: the binding's
 // min_toolkit is at or above it.
