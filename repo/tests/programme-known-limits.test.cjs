@@ -152,12 +152,13 @@ test('PR 1941 G2 L3: an approval inside an inline HTML comment never makes an en
 });
 
 // A programme with tasks under #421, as the stale-net tests build it.
-function fixture(tasks) {
+function fixture(tasks, { minToolkit = null } = {}) {
   const github = new FakeGitHub({ repository: REPO, store: 'acme/state-store' });
   const catalogue = tasks.map((task, i) => ({ issue: task.issue, class: 'COMMITTED', parent: 421, order: i + 1 }));
   const binding = state.validateBinding({
     schema: state.SCHEMA.bindingV2, repository: REPO, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
     store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${REPO}/` }, required_checks: ['validate'],
+    ...(minToolkit ? { min_toolkit: minToolkit } : {}),
   });
   github.addIssue(421, { body: '## CURRENT\n' });
   for (const task of tasks) github.addIssue(task.issue, { parent: 421, body: task.body || '', state: task.state || 'open' });
@@ -219,6 +220,26 @@ test('M4 rows 3 and 4 on a closed task: CLOSED_ROWS_UNTICKED names a limit that 
   for (const n of [71, 72]) assert.ok(fx.open('CLOSED_ROWS_UNTICKED', n), `#${n} raises`);
   const detail = report.findings.find(entry => entry.code === 'CLOSED_ROWS_UNTICKED' && entry.issue === 71).detail;
   assert.match(detail, /^closed as completed with 0 of 2 DONE WHEN or ROWS checkbox row\(s\) unticked; 1 accepted known limit not holding \(line \d+: it names no owner record/);
+});
+
+// With the sweep's reopen on (INT-TK421-1673): a closed task whose only problem is a limit that does not
+// hold is named in CLOSED_ROWS_UNTICKED but stays closed (a limit is no row to work); one with an
+// unticked row beside it reopens and its finding names the limit too.
+test('reopen: a limit that does not hold is named on a closed task but reopens nothing; an unticked row still reopens it', () => {
+  const minToolkit = require(path.join(SCRIPTS, 'programme-readers.cjs')).CHILD_REOPEN_READERS_SINCE;
+  const done = doc => Object.assign(doc, { lifecycle: 'DONE', closed_by_sweep: true });
+  const fx = fixture([{ issue: 74, doc: done }, { issue: 75, doc: done }], { minToolkit });
+  const unapproved = '- **PR 22 G2 L4 (rare):** a shape. Doc: repo/docs/FEATURE.md#known-limits';
+  fx.github.issues.get(74).body = pageWith(unapproved);
+  fx.github.issues.get(75).body = pageWith(unapproved).replace('- [x] the second row', '- [ ] the second row');
+  for (const n of [74, 75]) Object.assign(fx.github.issues.get(n), { state: 'closed', state_reason: 'completed', closed_at: new Date(fx.github.clock).toISOString() });
+  fx.github.tick();
+  const report = fx.pass();
+  const detail = n => report.findings.find(entry => entry.code === 'CLOSED_ROWS_UNTICKED' && entry.issue === n)?.detail || '';
+  assert.match(detail(74), /0 of 2 .*; 1 accepted known limit not holding/);
+  assert.equal(fx.github.issues.get(74).state, 'closed', 'a limit alone reopens nothing');
+  assert.match(detail(75), /1 of 2 .*; 1 accepted known limit not holding/);
+  assert.equal(fx.github.issues.get(75).state, 'open', 'the unticked row reopens it');
 });
 
 // M1 rows 8 and 9 (landing): a round-2 PASS whose finding the owner parked lands; the entry counts as a row,
