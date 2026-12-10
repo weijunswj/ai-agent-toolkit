@@ -1791,7 +1791,7 @@ function cardAnswered(input, { environment = process.env, registryOptions = {}, 
     return { context: `Toolkit: the user tapped Not now on Toolkit's merge card for ${name}, so no merge approval is recorded and any unused one for it is removed. Do not merge it, and do not show the card again for this commit unless the user asks.` };
   }
   approvals.add([{ repository: card.repository, pr: card.pr, sha: card.sha, session: session.sessionId, card: true }]);
-  return { context: `Toolkit recorded the user's tap on Merge as one approval for ${name} at ${card.sha}, from Toolkit's merge card. Run the same merge again, naming that head commit. A new head needs a new card.` };
+  return { context: `Toolkit recorded the user's tap on Merge as one approval for ${name} at ${card.sha}, from Toolkit's merge card. Run the merge again as exactly gh pr merge ${card.pr} --merge --match-head-commit ${card.sha}, alone in ${card.repository}'s own folder: the one merge shape this hold lets through by itself. A new head needs a new card.` };
 }
 
 // The merge card offer for a refusal that asks for the user's approval, when this session could
@@ -1805,9 +1805,11 @@ function cardOffer(merge, input, { environment, registryOptions, now, host, cont
 
 // The answer to a merge the host's auto mode refused before it ran (toolkit-refused-landing.cjs
 // noted it from the PermissionDenied event, whose own output reaches the agent only as "you may retry"),
-// given when the agent retries that same call: the merge card first, where this session could record
-// the tap, then the one merge shape this hold lets through by itself, then the typed line. It only
-// refuses, so it can never let a merge through; the tap still counts only as cardAnswered reads it.
+// given when the agent retries that same call. The governance hook asks only after this hold neither
+// refused nor allowed the call, so the hold already lets the merge through and only its shape (such as
+// --repo) kept the host allow away: the exact shape leads, the merge card is the fallback, then the
+// typed line. Where auto mode refused the exact shape itself, naming it again would loop, so the card
+// leads. It only refuses, so it can never let a merge through; a tap counts only as cardAnswered reads it.
 // The failure this prevents (10 Dec 2026): a merge refused by auto mode left the owner to type the
 // merge line, as no Toolkit text followed the refusal.
 function refusedMergeAnswer(input, { environment = process.env, registryOptions = {}, now, host, continuation = null } = {}) {
@@ -1817,8 +1819,15 @@ function refusedMergeAnswer(input, { environment = process.env, registryOptions 
   if (!merge) return null;
   const offer = cardOffer(merge, input, { environment: environment || {}, registryOptions, now, host, continuation });
   const exact = Number.isInteger(merge.pr) && typeof merge.sha === 'string' && /^[0-9a-f]{40}$/i.test(merge.sha)
-    ? ` The merge this hold lets through by itself is exactly gh pr merge ${merge.pr} --merge --match-head-commit ${merge.sha.toLowerCase()}, run alone in the repository's own folder.` : '';
-  return { deny: `Toolkit: auto mode refused this merge before it ran, and it would refuse the same call again, so it is refused here instead.${offer ? ` ${offer}` : ''}${exact} If the user would rather type: ${ASK_TEXT}` };
+    ? `gh pr merge ${merge.pr} --merge --match-head-commit ${merge.sha.toLowerCase()}` : null;
+  const refused = 'Toolkit: auto mode refused this merge before it ran, and it would refuse the same call again, so it is refused here instead.';
+  const card = offer ? ` ${offer}` : '';
+  if (exact && call.text.trim().replace(/\s+/g, ' ').toLowerCase() === exact.toLowerCase()) {
+    return { deny: `${refused} It refused the exact merge shape this hold lets through by itself, so the host did not take Toolkit's allow for it.${card} If the user would rather type: ${ASK_TEXT}` };
+  }
+  if (!exact) return { deny: `${refused}${card} If the user would rather type: ${ASK_TEXT}` };
+  const fallback = offer ? ` If Toolkit refuses that for want of the user's approval: ${offer} After the tap is recorded, run that exact command, not the refused one.` : '';
+  return { deny: `${refused} Run exactly this instead, alone in the repository's own folder: ${exact}. It is the one merge shape this hold lets through by itself, so a merge it already lets through lands with no step from the user.${fallback} If the user would rather type: ${ASK_TEXT}` };
 }
 
 // A refusal that ends with the typed-line request, with the card offer put first: an agent that

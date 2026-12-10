@@ -96,7 +96,9 @@ class RefusedLandings {
 }
 
 // The answer to a refused `land` or `--land-refresh` tried again: its exact allowed command, built from
-// the refused call's own words where they fit the allow line, else with placeholders.
+// the refused call's own words where they fit the allow line, else with placeholders. Where the refused
+// call already was that command, the owner's allow line is missing on this computer, and naming the
+// same command would loop: the answer says so and names `toolkit permissions` instead.
 function landAnswer(kind, command, { userHome } = {}) {
   const commands = new (require('./toolkit-landing-commands.cjs').LandingCommands)(userHome ? { userHome } : {});
   let exact = null;
@@ -109,6 +111,10 @@ function landAnswer(kind, command, { userHome } = {}) {
     try { exact = commands.landRefresh(root); } catch { exact = commands.landRefresh('<this repository\'s folder>'); }
   }
   const what = kind === 'land' ? 'merge train land check' : 'refresh land check';
+  const plain = text => String(text).trim().replace(/\\/g, '/').replace(/\s+/g, ' ');
+  if (plain(command) === plain(exact)) {
+    return { deny: `Toolkit: auto mode refused this ${what} before it ran, though it already is the exact command the owner's allow line covers, so the allow line for it is missing on this computer. Ask the user to add Toolkit's permission lines with \`toolkit permissions\`, and do not run this call again until they say it is added; a merge auto mode refuses after that gets Toolkit's merge card.` };
+  }
   return { deny: `Toolkit: auto mode refused this ${what} before it ran, and it would refuse the same call again: the owner's allow line holds only the installed Toolkit copy's command, run alone with no pipe or redirection. Run exactly this instead, as its own call: ${exact} Then follow the merge step it prints; a merge auto mode refuses after that gets Toolkit's merge card.` };
 }
 

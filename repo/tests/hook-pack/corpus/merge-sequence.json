@@ -505,7 +505,7 @@
     },
     {
       "id": "MERGE.auto-mode-refused-merge-retry",
-      "source": "Train PR 1988 and PRs 1984 and 1989 (10 Dec 2026): Claude Code auto mode refused a landing step and the owner had to type the merge line each time. Claude Code runs PermissionDenied for such a refusal (proved on the desktop app engine 2.1.341); Toolkit notes it and asks for the retry, then answers the retried merge with the merge card",
+      "source": "Train PR 1988 and PRs 1984 and 1989 (10 Dec 2026): Claude Code auto mode refused a landing step and the owner had to type the merge line each time. Claude Code runs PermissionDenied for such a refusal (proved on the desktop app engine 2.1.341); Toolkit notes it and asks for the retry, then answers the retried merge with its exact shape, the merge card as the fallback",
       "kind": "state",
       "hosts": ["claude"],
       "note": "PermissionDenied is a Claude Code event; Codex has no auto mode refusal to answer.",
@@ -513,6 +513,18 @@
       "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head} --repo toolkit-test-fixture/hook-pack-fixture"}},
       "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]},"owner_session":true},
       "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-mode-refused-merge-exact-shape",
+      "source": "PR 1994 G2 L1 (11 Dec 2026): the answer to a refused merge led with the merge card although the merge hold already let the merge through, and the step after a tap sent the agent back to the refused --repo shape. The answer now leads with the exact shape, which runs with Toolkit's host allow and no tap",
+      "kind": "state",
+      "hosts": ["claude"],
+      "note": "PermissionDenied is a Claude Code event; Codex has no auto mode refusal to answer.",
+      "steps": [{"event":"PermissionDenied","payload":{"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head} --repo toolkit-test-fixture/hook-pack-fixture"}},"expect":{"decision":"allow","context_contains":["retry"]}},{"payload":{"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head} --repo toolkit-test-fixture/hook-pack-fixture"}},"expect":{"decision":"deny","reason":"toolkit-governance-hook"}}],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]},"owner_session":true},
+      "expect": {"decision":"allow","granted":true},
       "status": "pass"
     },
     {

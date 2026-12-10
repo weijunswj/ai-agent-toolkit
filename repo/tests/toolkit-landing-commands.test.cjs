@@ -111,6 +111,14 @@ test('a retried refused land gets its exact allowed command; a retried refused m
   assert.match(answer.deny, new RegExp(`Run exactly this instead, as its own call: node "${toolkit}/repo/scripts/toolkit-merge-train\\.cjs" land --manifest m\\.json --pr 7 --head ${HEAD} Then`));
   assert.ok(allowed(allowLines(home), `node "${toolkit}/repo/scripts/toolkit-merge-train.cjs" land --manifest m.json --pr 7 --head ${HEAD}`));
   assert.equal(refused.refusedAnswer(land, { registryOptions, now }), null, 'answered once');
+  // A refused land that already was the exact allowed command: the allow line is missing on this
+  // computer, so naming the same command would loop (red before: "Run exactly this instead" named it).
+  const exactLand = { ...land, tool_input: { command: `node "${toolkit}/repo/scripts/toolkit-merge-train.cjs" land --manifest m.json --pr 7 --head ${HEAD}` } };
+  new refused.RefusedLandings({ registryOptions, now }).note(exactLand);
+  const missing = refused.refusedAnswer(exactLand, { registryOptions, now }).deny;
+  assert.doesNotMatch(missing, /Run exactly this instead/);
+  assert.match(missing, /allow line for it is missing on this computer/);
+  assert.match(missing, /`toolkit permissions`/);
 
   const merge = { session_id: 's1', tool_name: 'Bash', tool_input: { command: `gh pr merge 5 --merge --match-head-commit ${HEAD} --repo owner/name` } };
   new refused.RefusedLandings({ registryOptions, now }).note(merge);

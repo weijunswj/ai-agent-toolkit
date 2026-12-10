@@ -1,6 +1,6 @@
 ### Added
 
-- **A landing step auto mode refuses is answered on its retry:** when Claude Code's auto mode refuses a merge, a merge train `land` or a refresh `--land-refresh`, Toolkit's governance hook notes it (the new `PermissionDenied` hook) and tells the agent it may try again; the retry gets Toolkit's merge card for a merge, or the exact allowed command for a land step, instead of the same refusal. The owner taps Merge instead of typing the merge line.
+- **A landing step auto mode refuses is answered on its retry:** when Claude Code's auto mode refuses a merge, a merge train `land` or a refresh `--land-refresh`, Toolkit's governance hook notes it (the new `PermissionDenied` hook) and tells the agent it may try again; the retry gets the exact allowed command instead of the same refusal: for a merge, the exact shape Toolkit lets through by itself, with the merge card as the fallback. A refused step that already was the exact command is told its allow line is missing and to add it with `toolkit permissions`. After a tap on Merge, Toolkit names that exact merge shape to run. The owner taps Merge instead of typing the merge line.
 
 ### Changed
 
