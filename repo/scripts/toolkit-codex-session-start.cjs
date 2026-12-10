@@ -85,9 +85,10 @@ const CODEX_TEXT_LIMIT = 8000;
 
 // The "kept through compaction" block (toolkit-keep-this.cjs) for a session start that follows a
 // compaction (source `compact`), in the room `printed` bytes leave, or ''. Codex's side: its own session
-// id finds a gate record the controller wrote with that id (`gate-session --host codex --host-session`),
-// and the controller part goes to a chat no Toolkit launcher started (Codex names no other starter).
-// Any failure adds nothing.
+// id finds a gate record the controller wrote with that id (`gate-session --host codex-exec
+// --host-session <the run's session id>`; a Codex app gate has no readable session id), and the
+// controller part goes to a chat no Toolkit launcher started (Codex names no other starter). Any failure
+// adds nothing.
 function keptThroughCompaction(input, dependencies, printed) {
   if (!input || input.source !== 'compact') return '';
   try {

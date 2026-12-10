@@ -9530,7 +9530,7 @@
       "hosts": ["codex"],
       "event": "SessionStart",
       "payload": {"source":"compact","session_id":"codex-fixture-thread"},
-      "fixture": {"repo":{"governance":"enabled"},"gate_role":"G1","attention_owner_steps":[{"issue":1701,"kind":"decision"}],"gate_records":[{"issue":1698,"assignment":"g1-1698-last","host":"codex","session":"codex-fixture-thread"}]},
+      "fixture": {"repo":{"governance":"enabled"},"gate_role":"G1","attention_owner_steps":[{"issue":1701,"kind":"decision"}],"gate_records":[{"issue":1698,"assignment":"g1-1698-last","host":"codex-exec","session":"codex-fixture-thread"}]},
       "expect": {"decision":"allow","context_contains":["Kept through compaction (Toolkit, from this computer's records as of ","- This chat: G1 on #1698 (assignment g1-1698-last)","handover --issue 1698"],"context_excludes":["Waiting on the owner"]},
       "status": "pass"
     },

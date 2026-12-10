@@ -345,7 +345,7 @@ function codexStart(fx, source, { env = {}, governance = GOV, cwd = fx.repo, ses
 test('T11 Codex: a compacted chat gets the block after its governance lines, within its output budget', () => {
   const fx = fixture({
     cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash('codex-gate-1') }] },
-    gates: [{ issue: 1698, assignment: 'g1-1698-s2', host: 'codex', session: 'codex-gate-1' }], liveLanes: 5,
+    gates: [{ issue: 1698, assignment: 'g1-1698-s2', host: 'codex-exec', session: 'codex-gate-1' }], liveLanes: 5,
   });
   // An owner's own Codex chat: the controller lists. Codex passes no live-lanes reader (the settings
   // module holds harness words a shared module may not load), so its lanes line has no cap figure.
@@ -372,6 +372,30 @@ test('T11 Codex: a compacted chat gets the block after its governance lines, wit
     assert.ok(text.startsWith(governance), `used ${used}: governance whole`);
     assert.ok(Buffer.byteLength(`Toolkit bridge: fixture line.\n${text}\n`, 'utf8') <= 8000, `used ${used}: ${Buffer.byteLength(text, 'utf8')} bytes`);
   }
+});
+
+// The Codex budget counts the bridge's own stdout and the block's newline (PR 1961 G2 L2): a long bridge
+// report (the reviewer's probe P1) and a block that fits only when its newline is not counted.
+test('T11b Codex: a long bridge report and the block\'s own newline count against the 8,000-byte budget', () => {
+  const fx = fixture({ cache: CONTROLLER_CACHE });
+  const bridgeText = `Toolkit bridge: ${'u'.repeat(1500)}`;
+  for (const used of [5100, 5600, 6000, 6400]) {
+    const governance = `${GOV}\n${'g'.repeat(used - GOV.length - 1)}`;
+    const text = codexStart(fx, 'compact', { governance, bridgeText });
+    assert.ok(text.startsWith(governance), `used ${used}: governance whole`);
+    const total = Buffer.byteLength(`${bridgeText}\n${text}\n`, 'utf8');
+    assert.ok(total <= 8000, `used ${used}: ${total} bytes`);
+  }
+  // Exact boundary, in a plain folder (the one no-record line): the bridge line, the governance line and
+  // the kept line, each with its newline, fill 8,000 bytes exactly; one byte more leaves the line out.
+  const plain = tmp('keep-this-codex-edge-');
+  const bridge = 'Toolkit bridge: fixture line.';
+  const room = 8000 - Buffer.byteLength(`${bridge}\n`, 'utf8') - Buffer.byteLength(`${NOTHING}\n`, 'utf8');
+  const fits = `${GOV}\n${'g'.repeat(room - 1 - GOV.length - 1)}`;
+  assert.equal(Buffer.byteLength(`${bridge}\n${fits}\n${NOTHING}\n`, 'utf8'), 8000);
+  assert.equal(codexStart(fx, 'compact', { cwd: plain, governance: fits, bridgeText: bridge }), `${fits}\n${NOTHING}`, 'exactly 8,000 bytes: the line is kept');
+  const over = `${fits}g`;
+  assert.equal(codexStart(fx, 'compact', { cwd: plain, governance: over, bridgeText: bridge }), over, 'one byte over: the line is left out');
 });
 
 test('T12 a cloud session after a compaction is told nothing was kept for it', () => {
