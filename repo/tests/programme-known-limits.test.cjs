@@ -480,3 +480,129 @@ test('PR 1959 G2 L1: an approval after a comment\'s closing --> never holds, wha
     { id: 'minus-lookalike', text: `<!-- a note\n${cp(0x2212)}${cp(0x2212)}> ${limit()}` },
   ]);
 });
+
+// PR 1975 G2 L1 and L2 (#1467): both readers take GitHub's comment shapes from one scanner. A comment
+// opened mid-line (after a list item's text, a paragraph or a byte order mark) is inline and hides up to its
+// `-->` on a later line of the same paragraph, and the text after that `-->` shows; a comment opened again
+// after a `-->` hides the lines after it. Each page is a GitHub render probe of the PR 1975 review (gfm, read
+// only); `want` is what the render shows, a box after a comment being text, so an unticked row. Red on 4d4f3f9:
+// the rows reader missed the box after an inline comment's `-->` (L1) and counted rows a reopened comment
+// hides (L2).
+const BOM = String.fromCodePoint(0xfeff);
+const RENDERS = [
+  { id: 'R-closing-unticked', lines: ['- [x] one', '<!-- a', '--> - [ ] two'], want: { ticked: 1, total: 2 } },
+  { id: 'R-empty-short', lines: ['- [x] one', '<!-->', '- [ ] two'], want: { ticked: 1, total: 2 } },
+  { id: 'R-empty-dash', lines: ['- [x] one', '<!--->', '- [ ] two'], want: { ticked: 1, total: 2 } },
+  { id: 'R-bom-comment', lines: ['- [x] one', `${BOM}<!-- a`, '--> - [ ] two'], want: { ticked: 1, total: 2 } },
+  { id: 'R-item-comment', lines: ['- [x] one', '- [x] done <!-- a', '--> - [ ] two'], want: { ticked: 2, total: 3 } },
+  { id: 'R-paragraph-comment', lines: ['- [x] one', 'Note <!-- a', '--> - [ ] two'], want: { ticked: 1, total: 2 } },
+  { id: 'R-closing-reopens', lines: ['- [x] one', '<!-- a', '--> - [ ] two <!-- b', '- [ ] hidden?', '-->'], want: { ticked: 1, total: 2 } },
+  { id: 'R-two-comments-second-open', lines: ['- [x] one', '<!-- a --> <!-- b', '- [ ] hidden?', '-->'], want: { ticked: 1, total: 1 } },
+];
+const rendered = lines => `# TASK\n\n## DONE WHEN\n\n${lines.join('\n')}\n`;
+
+test('PR 1975 G2 L1 and L2: the rows reader counts what GitHub\'s render of each comment shape shows', () => {
+  for (const { id, lines, want } of RENDERS) {
+    for (const [shape, page] of [['lf', rendered(lines)], ['crlf', rendered(lines).replace(/\n/g, '\r\n')]]) {
+      const ticks = rows.rowTicks(page);
+      assert.deepEqual(ticks.done_when, want, `${id} (${shape})`);
+      assert.deepEqual([ticks.ticked, ticks.unticked], [want.ticked, want.total - want.ticked], `${id} (${shape}): ticked and unticked`);
+      assert.equal(rows.doneWhenChecks(page).length, want.total, `${id} (${shape}): the rows the checks list`);
+    }
+    // The cruder count still counts every unticked row the page shows (it also counts rows a comment hides).
+    assert.ok(rows.uncheckedRows(rendered(lines)) >= want.total - want.ticked, `${id}: uncheckedRows`);
+  }
+  // L1: the box shown after an inline comment's `-->` is text inside the item, never a ticked box.
+  assert.deepEqual(rows.doneWhenChecks(rendered(['- [x] done <!-- a', '--> - [ ] two'])).map(row => [row.ticked, row.text]), [[true, 'done <!-- a'], [false, 'two']]);
+  assert.equal(rows.uncheckedRows(rendered(['- [x] done <!-- a', '--> - [ ] two'])), 1);
+  // A block between the inline `<!--` and a later `-->` ends the paragraph, so that `<!--` hid nothing and the
+  // later `-->` is plain text: a real row in between counts once, a heading moves the section.
+  assert.deepEqual(rows.rowTicks(rendered(['- [x] done <!-- a', '- [x] real', '--> - [ ] text'])).done_when, { ticked: 2, total: 2 });
+  assert.deepEqual(rows.rowTicks(rendered(['- [x] done <!-- a', '', '--> - [ ] text'])).done_when, { ticked: 1, total: 1 });
+  assert.deepEqual(rows.rowTicks(rendered(['- [x] done <!-- a', '- a plain item --> - [ ] text'])).done_when, { ticked: 1, total: 1 });
+  assert.deepEqual(rows.rowTicks(rendered(['- [x] done <!-- a', '> a quote --> - [ ] text'])).done_when, { ticked: 1, total: 1 });
+  // A comment closed on its own line hides nothing after it; an inline comment never hides a later line.
+  assert.deepEqual(rows.rowTicks(rendered(['- [x] done <!-- a --> b', '- [ ] two'])).done_when, { ticked: 1, total: 2 });
+  // L2 on an opening line: a reopened comment hides the rows up to the next line holding `-->`, then the rest reads.
+  assert.deepEqual(rows.rowTicks(rendered(['- [x] one', '<!-- a --> <!-- b', '- [ ] hidden', '-->', '- [ ] after'])).done_when, { ticked: 1, total: 2 });
+  // The backfill never converts a line a reopened comment hides, nor the text after an inline comment's `-->`.
+  const plain = rows.doneWhenRows('# TASK\n\n## DONE WHEN\n\n- a plain row\n<!-- a --> <!-- b\n- hidden plain\n-->\n');
+  assert.deepEqual(plain.plain.map(row => row.from), ['- a plain row']);
+});
+
+test('PR 1975 G2 L1 and L2: the limits reader reads the same comment shapes as the rows reader', () => {
+  const open = page => rows.openLimits(page, { issue: 10, repository: REPO, comments: [ownerRecord()] });
+  // An approval the page hides (a reopened comment) never holds, nor one shown after a `-->` (the render shows
+  // only ` x`; the reader reads two entries that never hold, which only over-counts).
+  const reopened = pageWith('<!-- a', '--> x <!-- b', `--> ${limit()}`);
+  assert.ok(open(reopened).length >= 1 && rows.knownLimits(reopened).every(entry => entry.problem), 'nothing there holds');
+  // A reopened comment hides an entry, as it hides a row; the entry after its closing line reads again.
+  assert.equal(rows.knownLimits(pageWith(limit(), '<!-- a --> <!-- b', '- **PR 5 G2 L2** hidden', '-->', '- **PR 5 G2 L3** shown')).length, 2);
+  // An entry whose text opens an inline comment never holds, wherever the comment closes.
+  for (const lead of ['- **PR 5 G2 L1 (rare):** a shape <!-- a', `${BOM}<!-- a`, 'Parked <!-- a']) {
+    assert.ok(open(pageWith(limit(), lead, `--> ${limit({ id: 'INT-TK421-8' })}`)).length >= 1, lead);
+  }
+});
+
+// PR 1987 G2 M1 (#1467): after a block's last line leaves a comment open, GitHub goes on reading Markdown,
+// hidden only up to the next `-->` it writes as HTML. A fence there is hidden whole (the `-->` inside it is
+// text), and a `<!--` in code after the hiding ends opens nothing. Each page is a GitHub render probe (gfm,
+// read only); `want` is what the render shows. Red on c82e861: the reader read the fence's closing line as an
+// opening one, or reopened on the code span's `<!--`, and skipped the unticked row and the unapproved limit the
+// page shows; and it read an approved entry a fence after the reopen hides as parking its finding.
+const FENCE = '`'.repeat(3);
+const REOPEN_RENDERS = [
+  { id: 'R-reopen-inline-code', lines: ['- [x] one', '<!-- a --> <!-- b', 'Note <!-- c --> uses `<!--` in code.', '', '- [ ] visible'], want: { ticked: 1, total: 2 } },
+  { id: 'R-reopen-fence', lines: ['- [x] one', '<!-- a --> <!-- b', FENCE, '-->', FENCE, 'Note <!-- c --> shown.', '', '- [ ] visible'], want: { ticked: 1, total: 2 } },
+  { id: 'R-closing-reopens-inline-code', lines: ['- [x] one', '<!-- a', '--> x <!-- b', 'Note <!-- c --> uses `<!--` in code.', '', '- [ ] visible'], want: { ticked: 1, total: 2 } },
+  { id: 'R-reopen-fence-then-block', lines: ['- [x] one', '<!-- a --> <!-- b', FENCE, '-->', FENCE, '- [ ] hidden', '<!-- c -->', '- [ ] after'], want: { ticked: 1, total: 2 } },
+];
+
+test('PR 1987 G2 M1: after a reopened comment the rows reader counts what GitHub\'s render shows', () => {
+  for (const { id, lines, want } of REOPEN_RENDERS) {
+    for (const [shape, page] of [['lf', rendered(lines)], ['crlf', rendered(lines).replace(/\n/g, '\r\n')]]) {
+      const ticks = rows.rowTicks(page);
+      assert.deepEqual(ticks.done_when, want, `${id} (${shape})`);
+      assert.deepEqual([ticks.ticked, ticks.unticked], [want.ticked, want.total - want.ticked], `${id} (${shape}): ticked and unticked`);
+      assert.equal(rows.doneWhenChecks(page).length, want.total, `${id} (${shape}): the rows the checks list`);
+    }
+    assert.ok(rows.uncheckedRows(rendered(lines)) >= want.total - want.ticked, `${id}: uncheckedRows`);
+  }
+});
+
+test('PR 1987 G2 M1: after a reopened comment the limits reader holds what GitHub\'s render shows, and nothing it hides', () => {
+  const open = page => rows.openLimits(page, { issue: 10, repository: REPO, comments: [ownerRecord()] });
+  const unapproved = '- **PR 22 G2 L5 (rare):** not approved by anyone.';
+  // The render shows the unapproved L5 after the hiding ends, so it stays open and holds the close.
+  for (const [id, lines] of [
+    ['L-reopen-inline-code', ['<!-- a --> <!-- b', 'Note <!-- c --> uses `<!--` in code.', '', unapproved]],
+    ['L-reopen-fence', ['<!-- a --> <!-- b', FENCE, '-->', FENCE, 'Note <!-- c --> shown.', '', unapproved]],
+  ]) {
+    const page = pageWith(limit(), ...lines);
+    assert.deepEqual(open(page).map(entry => entry.tag?.ids), [['L5']], id);
+    assert.equal(open(page.replace(/\n/g, '\r\n')).length, 1, `${id} (crlf)`);
+  }
+  // The render hides an approved L6 behind a fence after the reopen, open or closed, so it never parks its finding.
+  const hidden = limit({ tag: '**PR 22 G2 L6 (rare):** ' }).slice(2);
+  for (const [id, lines] of [
+    ['L-reopen-open-fence-hides', ['<!-- a --> <!-- b', FENCE, '-->', `  ${hidden}`]],
+    ['L-reopen-closed-fence-hides', ['<!-- a --> <!-- b', FENCE, '-->', FENCE, hidden]],
+  ]) {
+    const page = pageWith(...lines);
+    assert.deepEqual(rows.knownLimits(page), [], id);
+    assert.equal(reviewCap.rowTags(page, 22).has('L6'), false, `${id}: review-cap rowTags`);
+  }
+});
+
+// PR 1975 G2 L3 (#1467): an entry holding `-->` or `<!--` in a code span or as an arrow never holds, and the
+// reason names the marks it holds, not a comment the page does not have. Red on 4d4f3f9: the reason was "it
+// holds an HTML comment" for an arrow.
+test('PR 1975 G2 L3: an entry holding a comment mark names the mark, even in code or as an arrow', () => {
+  const problem = text => rows.knownLimits(pageWith(text))[0].problem || '';
+  const arrow = problem(limit({ tag: '**PR 22 G2 L4 (rare):** state A --> state B. ' }));
+  assert.match(arrow, /^it holds `-->` \(an HTML comment's end to the page, even in code or as an arrow\): /);
+  assert.doesNotMatch(arrow, /holds an HTML comment:/);
+  assert.match(problem(limit({ tag: '**PR 22 G2 L4 (rare):** the `<!--` shape. ' })), /^it holds `<!--` \(an HTML comment's start to the page, even in code\): /);
+  assert.match(problem(limit({ tag: '**PR 22 G2 L4 (rare):** `<!-- x -->` in code. ' })), /^it holds `<!--` and `-->` \(/);
+  assert.match(problem(limit({ tag: '**PR 22 G2 L4 (rare):** an arrow. ' })), /^$/, 'without a mark it holds');
+});
