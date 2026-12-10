@@ -94,6 +94,8 @@ Triggers: docs map, repo map, documentation index, changelog, decision log, ADR,
 
 Read: `repo/docs/agent-playbooks/docs-governance.md`.
 
+To rewrite or tighten the wording of a doc, PR body, closing comment or owner message: also read `skills/toolkit-playbooks/writing-for-readers.md`.
+
 ## Match: Repo-Local Backup Or Ignore Hygiene
 
 Triggers: Toolkit-created repo-local backups, backup restore, `/_agent-toolkit-backups/`, legacy `/.agent-toolkit-backups/`, `.gitignore` backup coverage, `.git/info/exclude`, or managed-file repair rollback.

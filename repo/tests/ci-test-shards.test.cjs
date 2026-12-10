@@ -285,14 +285,19 @@ test('a one-file shard run writes run_id into its summary only inside GitHub Act
   assert.equal(Object.hasOwn(named, 'run_id'), false, 'a named-file run is not a shard run');
 });
 
-// The families each Windows hook-pack job runs, as validate.yml lists them.
-function windowsGroups(workflow) {
-  const job = workflow.split('\n  hook-pack-windows:\n')[1].split('\n  issue-closure:\n')[0];
+// The hook-pack job of each system, and the families each of its groups runs, as validate.yml lists them.
+const PACK_JOBS = Object.freeze({ linux: ['hook-pack', 'hook-pack-windows'], windows: ['hook-pack-windows', 'issue-closure'] });
+const PACK_SYSTEMS = Object.freeze({ linux: 'Linux', windows: 'Windows' });
+
+function packGroups(workflow, system) {
+  const [name, next] = PACK_JOBS[system];
+  const job = workflow.split(`\n  ${name}:\n`)[1].split(`\n  ${next}:\n`)[0];
   return /families: \[([^\]]+)\]/.exec(job)[1].split(', ').map(group => /^([a-z+-]+)$/.exec(group)[1]);
 }
 
-// The hook-pack README holds the one full list of the groups; every text about the jobs (the workflow
-// and the code comments included) must count the groups and families and name a joined group as they are.
+// The hook-pack README holds the one full list of each system's groups; every text about the jobs
+// (the workflow and the code comments included) must count the groups and families and name a joined
+// group as they are. A count of groups that names no system counts the Windows groups.
 const HOOK_PACK_README = 'repo/tests/hook-pack/README.md';
 const HOOK_PACK_TEXTS = Object.freeze([HOOK_PACK_README, 'repo/docs/VALIDATION-STRATEGY.md', 'repo/ARCHITECTURE.md', 'repo/docs/agent-playbooks/hook-design.md', '.github/workflows/validate.yml', 'repo/scripts/ci-test-shards.cjs']);
 const NUMBER_WORDS = Object.freeze(['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve']);
@@ -301,65 +306,81 @@ function hookPackTexts() {
   return Object.fromEntries(HOOK_PACK_TEXTS.map(rel => [rel, fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8')]));
 }
 
-// What is wrong with the groups: a family in no group or in two, a name that is no family, or a text
-// that lists or counts them differently.
-function windowsGroupProblems(groups, families, texts) {
+// What is wrong with the groups of each system: a family in no group or in two, a name that is no
+// family, or a text that lists or counts them differently. bySystem: { linux, windows } group lists.
+function packGroupProblems(bySystem, families, texts) {
   const problems = [];
-  const grouped = groups.flatMap(group => group.split('+'));
-  for (const family of families) {
-    const count = grouped.filter(name => name === family).length;
-    if (count !== 1) problems.push(`${family} is in ${count} groups`);
+  for (const [system, groups] of Object.entries(bySystem)) {
+    const label = PACK_SYSTEMS[system];
+    const grouped = groups.flatMap(group => group.split('+'));
+    for (const family of families) {
+      const count = grouped.filter(name => name === family).length;
+      if (count !== 1) problems.push(`${label}: ${family} is in ${count} groups`);
+    }
+    for (const name of new Set(grouped)) if (!families.includes(name)) problems.push(`${label}: ${name} is no family`);
+    const listed = new RegExp(`^- ${label} groups: (.+)$`, 'm').exec(texts[HOOK_PACK_README]);
+    const named = listed ? [...listed[1].matchAll(/`([^`]+)`/g)].map(match => match[1]) : [];
+    if (named.join(', ') !== groups.join(', ')) problems.push(`${HOOK_PACK_README} lists ${named.join(', ') || 'no groups'} for ${label}`);
   }
-  for (const name of new Set(grouped)) if (!families.includes(name)) problems.push(`${name} is no family`);
-  const listed = /^- Windows groups: (.+)$/m.exec(texts[HOOK_PACK_README]);
-  const named = listed ? [...listed[1].matchAll(/`([^`]+)`/g)].map(match => match[1]) : [];
-  if (named.join(', ') !== groups.join(', ')) problems.push(`${HOOK_PACK_README} lists ${named.join(', ') || 'no groups'}`);
-  const counted = new RegExp(`\\b(${NUMBER_WORDS.join('|')}|\\d+)\\s+(?:Windows\\s+)?(?:hook-pack\\s+)?(families|groups)\\b`, 'gi');
+  const counted = new RegExp(`\\b(${NUMBER_WORDS.join('|')}|\\d+)\\s+(?:(Linux|Windows)\\s+)?(?:hook-pack\\s+)?(families|groups)\\b`, 'gi');
+  const allGroups = Object.values(bySystem).flat();
   for (const [rel, text] of Object.entries(texts)) {
-    for (const [phrase, number, noun] of text.matchAll(counted)) {
+    for (const [phrase, number, system, noun] of text.matchAll(counted)) {
       const value = NUMBER_WORDS.includes(number.toLowerCase()) ? NUMBER_WORDS.indexOf(number.toLowerCase()) : Number(number);
+      const groups = system && system.toLowerCase() === 'linux' ? bySystem.linux : bySystem.windows;
       if (value !== (noun.toLowerCase() === 'groups' ? groups : families).length) problems.push(`${rel} says "${phrase.replace(/\s+/g, ' ')}"`);
     }
     for (const [name] of text.matchAll(/[a-z-]+(?:\+[a-z-]+)+/g)) {
-      if (!groups.includes(name) && name.split('+').every(part => families.includes(part))) problems.push(`${rel} names ${name}`);
+      if (!allGroups.includes(name) && name.split('+').every(part => families.includes(part))) problems.push(`${rel} names ${name}`);
     }
   }
   return problems;
 }
 
-test('Windows hook pack groups cover every corpus host case exactly once, as the docs list them', () => {
+test('the hook pack groups of each system cover every corpus host case exactly once, as the docs list them', () => {
   const pack = require('../scripts/toolkit-hook-pack.cjs');
   const corpus = pack.loadCorpus(ROOT);
   assert.deepEqual(corpus.errors, []);
-  const groups = windowsGroups(WORKFLOW);
-  assert.equal(groups.length, 6, 'six Windows jobs');
+  const bySystem = { linux: packGroups(WORKFLOW, 'linux'), windows: packGroups(WORKFLOW, 'windows') };
+  assert.deepEqual(bySystem, { linux: [...shards.HOOK_PACK_LINUX_GROUPS], windows: [...shards.HOOK_PACK_WINDOWS_GROUPS] }, 'the workflow runs the groups the shard script names');
+  assert.equal(bySystem.linux.length, 2, 'two Linux jobs');
+  assert.equal(bySystem.windows.length, 7, 'seven Windows jobs');
   const families = [...new Set(corpus.rows.map(row => row.family))].sort();
-  assert.deepEqual(windowsGroupProblems(groups, families, hookPackTexts()), []);
+  assert.deepEqual(packGroupProblems(bySystem, families, hookPackTexts()), []);
   const cases = rows => rows.flatMap(row => row.hosts.map(host => `${row.id}:${host}`)).sort();
   // The rows each job actually selects, through the script's own --family parsing.
-  const selected = groups.flatMap(group => pack.selectRows(corpus.rows, pack.parseArgs(['run', '--family', group])));
-  assert.deepEqual(cases(selected), cases(corpus.rows), 'same row and host pairs, with no duplicates or omissions');
+  for (const [system, groups] of Object.entries(bySystem)) {
+    const selected = groups.flatMap(group => pack.selectRows(corpus.rows, pack.parseArgs(['run', '--family', group])));
+    assert.deepEqual(cases(selected), cases(corpus.rows), `${system}: same row and host pairs, with no duplicates or omissions`);
+  }
 });
 
-test('the Windows group check names a missing, doubled or unknown family and a text that disagrees', () => {
+test('the hook pack group check names a missing, doubled or unknown family and a text that disagrees, on each system', () => {
   const families = [...new Set(require('../scripts/toolkit-hook-pack.cjs').loadCorpus(ROOT).rows.map(row => row.family))].sort();
-  const groups = windowsGroups(WORKFLOW);
+  const bySystem = { linux: packGroups(WORKFLOW, 'linux'), windows: packGroups(WORKFLOW, 'windows') };
   const texts = hookPackTexts();
-  const [family] = groups[0].split('+');
-  // The README follows each bad group list, so only the fault under test is left.
-  const withList = list => ({ ...texts, [HOOK_PACK_README]: texts[HOOK_PACK_README].replace(/^- Windows groups: .+$/m, `- Windows groups: ${list.map(group => `\`${group}\``).join(', ')}.`) });
-  const problems = (list, where = withList(list), known = families) => windowsGroupProblems(list, known, where);
-  const without = groups.map(group => group.split('+').filter(name => name !== family).join('+')).filter(Boolean);
-  assert.ok(problems(without).includes(`${family} is in 0 groups`), 'a family left out of the groups');
-  assert.ok(problems(groups, texts, [...families, 'new-family']).includes('new-family is in 0 groups'), 'a new corpus family no group runs');
-  assert.deepEqual(problems([...groups.slice(0, -1), `${groups.at(-1)}+${family}`]), [`${family} is in 2 groups`]);
-  assert.deepEqual(problems([...groups.slice(0, -1), `${groups.at(-1)}+not-a-family`]), ['not-a-family is no family']);
-  assert.deepEqual(problems(groups, withList([...groups].reverse())), [`${HOOK_PACK_README} lists ${[...groups].reverse().join(', ')}`]);
-  assert.deepEqual(problems(groups, { ...texts, [HOOK_PACK_README]: texts[HOOK_PACK_README].replace(/^- Windows groups: .+$/m, '') }), [`${HOOK_PACK_README} lists no groups`]);
+  for (const [system, groups] of Object.entries(bySystem)) {
+    const label = PACK_SYSTEMS[system];
+    const [family] = groups[0].split('+');
+    const listLine = new RegExp(`^- ${label} groups: .+$`, 'm');
+    // The README follows each bad group list, so only the fault under test is left.
+    const withList = list => ({ ...texts, [HOOK_PACK_README]: texts[HOOK_PACK_README].replace(listLine, `- ${label} groups: ${list.map(group => `\`${group}\``).join(', ')}.`) });
+    const problems = (list, where = withList(list), known = families) => packGroupProblems({ ...bySystem, [system]: list }, known, where);
+    const without = groups.map(group => group.split('+').filter(name => name !== family).join('+')).filter(Boolean);
+    assert.ok(problems(without).includes(`${label}: ${family} is in 0 groups`), `${label}: a family left out of the groups`);
+    assert.ok(problems(groups, texts, [...families, 'new-family']).includes(`${label}: new-family is in 0 groups`), `${label}: a new corpus family no group runs`);
+    // Added as new groups, so the texts that name the real groups still name groups of the list.
+    assert.deepEqual(problems([...groups, family]), [`${label}: ${family} is in 2 groups`]);
+    assert.deepEqual(problems([...groups, 'not-a-family']), [`${label}: not-a-family is no family`]);
+    assert.deepEqual(problems(groups, withList([...groups].reverse())), [`${HOOK_PACK_README} lists ${[...groups].reverse().join(', ')} for ${label}`]);
+    assert.deepEqual(problems(groups, { ...texts, [HOOK_PACK_README]: texts[HOOK_PACK_README].replace(listLine, '') }), [`${HOOK_PACK_README} lists no groups for ${label}`]);
+  }
+  const problems = where => packGroupProblems(bySystem, families, where);
   for (const rel of HOOK_PACK_TEXTS) {
-    assert.deepEqual(problems(groups, { ...texts, [rel]: `${texts[rel]}\nThe four groups.\n` }), [`${rel} says "four groups"`]);
-    assert.deepEqual(problems(groups, { ...texts, [rel]: `${texts[rel]}\nThe nine\nWindows families.\n` }), [`${rel} says "nine Windows families"`]);
-    assert.deepEqual(problems(groups, { ...texts, [rel]: `${texts[rel]}\nThe closure-shell+push job.\n` }), [`${rel} names closure-shell+push`]);
+    assert.deepEqual(problems({ ...texts, [rel]: `${texts[rel]}\nThe four groups.\n` }), [`${rel} says "four groups"`]);
+    assert.deepEqual(problems({ ...texts, [rel]: `${texts[rel]}\nThe three Linux groups.\n` }), [`${rel} says "three Linux groups"`]);
+    assert.deepEqual(problems({ ...texts, [rel]: `${texts[rel]}\nThe nine\nWindows families.\n` }), [`${rel} says "nine Windows families"`]);
+    assert.deepEqual(problems({ ...texts, [rel]: `${texts[rel]}\nThe closure-shell+push job.\n` }), [`${rel} names closure-shell+push`]);
   }
 });
 
@@ -445,18 +466,24 @@ function assertDriftGuard(WORKFLOW) {
     ['the hook pack dropped on Windows', WORKFLOW.replace('    runs-on: windows-latest\n    timeout-minutes: 15', '    runs-on: ubuntu-latest\n    timeout-minutes: 15')],
     ['the Windows pack job removed', WORKFLOW.replace(/\n  hook-pack-windows:\n[\s\S]*?(?=\n  issue-closure:\n)/, '')],
     ['the closure matrix family dropped', WORKFLOW.replace(' closure-matrix,', '')],
-    ['the env edit family dropped', WORKFLOW.replace(' env-edit+gate-chat+', ' gate-chat+')],
+    ['the env edit family dropped', WORKFLOW.replace(' env-edit+fault+gate-chat+merge-auto+merge-launch,', ' fault+gate-chat+merge-auto+merge-launch,')],
     ['the closure shell family dropped', WORKFLOW.replace(' closure-shell,', '')],
-    ['a Windows family dropped', WORKFLOW.replace(' fault+governance,', ' governance,')],
-    ['a Windows family duplicated', WORKFLOW.replace(', merge]', ', merge+push]')],
-    ['a Windows group dropped', WORKFLOW.replace(', merge]', ']')],
+    ['a Windows family dropped', WORKFLOW.replace(' env-edit+fault+gate-chat+merge-auto+merge-launch,', ' env-edit+gate-chat+merge-auto+merge-launch,')],
+    ['a split merge family dropped on Windows', WORKFLOW.replace('+gate-chat+merge-auto+merge-launch,', '+gate-chat+merge-launch,')],
+    ['a Windows family duplicated', WORKFLOW.replace(', merge-sequence+push]', ', merge-sequence+push+merge]')],
+    ['a Windows group dropped', WORKFLOW.replace(', merge-sequence+push]', ']')],
     ['the Windows groups split back into one job per family', WORKFLOW.replace('attribution+issue-closure', 'attribution, issue-closure')],
-    ['the Windows group left unquoted for PowerShell', WORKFLOW.replace('--family "${{ matrix.families }}"', '--family ${{ matrix.families }}')],
-    ['a Windows family filter removed', WORKFLOW.replace(' --family "${{ matrix.families }}"', '')],
+    ['the Windows group left unquoted for PowerShell', WORKFLOW.replace('--family "${{ matrix.families }}" --budget-seconds 420', '--family ${{ matrix.families }} --budget-seconds 420')],
+    ['a Windows family filter removed', WORKFLOW.replace(' --family "${{ matrix.families }}" --budget-seconds 420', ' --budget-seconds 420')],
     ['the Windows pack budget raised', WORKFLOW.replace(' --family "${{ matrix.families }}" --budget-seconds 420', ' --family "${{ matrix.families }}" --budget-seconds 480')],
+    ['a Linux family dropped', WORKFLOW.replace('families: [attribution+closure-matrix+env-edit+', 'families: [attribution+closure-matrix+')],
+    ['a Linux group dropped', WORKFLOW.replace('+merge-launch+push, closure-shell+fault+gate-chat+issue-closure+merge-sequence]', '+merge-launch+push]')],
+    ['a split merge family dropped on Linux', WORKFLOW.replace('+merge+merge-auto+merge-launch+push,', '+merge+merge-auto+push,')],
+    ['the Linux pack back to one job of every family', WORKFLOW.replace(' --family "${{ matrix.families }}" --budget-seconds 360', ' --budget-seconds 360')],
+    ['the Linux pack budget raised', WORKFLOW.replace(' --budget-seconds 360', ' --budget-seconds 480')],
     ['the Windows pack made optional', WORKFLOW.replace('  hook-pack-windows:\n', '  hook-pack-windows:\n    continue-on-error: true\n')],
     ['the gate not waiting for Windows families', WORKFLOW.replace(gateNeeds, 'needs: [route, tests-linux, tests-windows, tests-clock-ahead, hook-pack]')],
-    ['the hook pack budget removed', WORKFLOW.replace(' run --budget-seconds 360', ' run')],
+    ['the hook pack budget removed', WORKFLOW.replace(' --budget-seconds 360', '')],
     ['the gate not waiting for the hook pack', WORKFLOW.replace(gateNeeds, 'needs: [route, tests-linux, tests-windows, tests-clock-ahead, hook-pack-windows]')],
     ['the summary check removed', WORKFLOW.replace(`\n${verify}`, '')],
     ['the summary check not last', WORKFLOW.replace(`\n${verify}`, '').replace('          node repo/scripts/validate-toolkit.cjs\n', `          node repo/scripts/validate-toolkit.cjs\n${verify}\n`)],

@@ -35,8 +35,8 @@ concurrency:
 # cancelled). Each run attempt uploads its own summary artifact and the check keeps the newest
 # attempt of each shard, so re-running a failed shard can clear it. The tests-clock-ahead job runs
 # the test files that pin a calendar date with Node's clock 400 days ahead, so a test that only
-# passes near the date it pins fails now rather than months later. The hook-pack job runs the full
-# pack on Linux; hook-pack-windows runs it in groups of families. The issue-closure job checks live
+# passes near the date it pins fails now rather than months later. The hook-pack job runs the pack
+# on Linux and hook-pack-windows on Windows, each in groups of families. The issue-closure job checks live
 # PR text and all commits against native descendant state, and that each known-bad hook-pack row
 # names an open issue (toolkit-hook-pack.cjs check-issues). It runs on every event, light runs
 # included, so a fixed body clears it without a new commit. Personal data and plain text are
@@ -184,12 +184,12 @@ jobs:
   hook-pack:
     needs: [route]
     if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
+        families: [attribution+closure-matrix+env-edit+governance+merge+merge-auto+merge-launch+push, closure-shell+fault+gate-chat+issue-closure+merge-sequence]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -206,7 +206,7 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Run the hook pack
-        run: node repo/scripts/toolkit-hook-pack.cjs run --budget-seconds 360
+        run: node repo/scripts/toolkit-hook-pack.cjs run --family "${{ matrix.families }}" --budget-seconds 360
 
   hook-pack-windows:
     needs: [route]
@@ -216,7 +216,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        families: [attribution+issue-closure+merge-auto, closure-matrix, closure-shell, env-edit+gate-chat+merge-launch+merge-sequence+push, fault+governance, merge]
+        families: [attribution+issue-closure, closure-matrix, closure-shell, env-edit+fault+gate-chat+merge-auto+merge-launch, governance, merge, merge-sequence+push]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

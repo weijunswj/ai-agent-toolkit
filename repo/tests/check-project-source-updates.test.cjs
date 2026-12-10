@@ -275,19 +275,24 @@ const pathShaAtPin = '3333333333333333333333333333333333333333';
 const newPathSha = '4444444444444444444444444444444444444444';
 
 // alsoHistory answers path-history queries for other paths (watch_also), keyed by path then ref.
-async function withRoutedGitHub({ branchSha, pathHistory = {}, alsoHistory = {} }, fn) {
+// A history's `main` entry is the newest commit at the branch tip, so it also answers a query at
+// the tip's SHA unless the history names that SHA itself. `push` models a push that lands during
+// the run: from request number `afterRequests + 1` on, the fake answers from the push's state.
+async function withRoutedGitHub({ branchSha, pathHistory = {}, alsoHistory = {}, push }, fn) {
   const requests = [];
   const server = http.createServer((request, response) => {
     requests.push(request.url);
+    const state = push && requests.length > push.afterRequests ? push : { branchSha, pathHistory, alsoHistory };
     const url = new URL(request.url, 'http://127.0.0.1');
     const queried = url.searchParams.get('path');
     let body;
     if (url.pathname === '/repos/example-owner/example-repo/commits/main') {
-      body = { sha: branchSha };
+      body = { sha: state.branchSha };
     } else if (url.pathname === '/repos/example-owner/example-repo/commits'
-      && (queried === watchPath || Object.hasOwn(alsoHistory, queried))) {
-      const history = queried === watchPath ? pathHistory : alsoHistory[queried];
-      const sha = history[url.searchParams.get('sha')];
+      && (queried === watchPath || Object.hasOwn(state.alsoHistory, queried))) {
+      const history = queried === watchPath ? state.pathHistory : state.alsoHistory[queried];
+      const ref = url.searchParams.get('sha');
+      const sha = Object.hasOwn(history, ref) ? history[ref] : (ref === state.branchSha ? history.main : undefined);
       body = sha ? [{ sha }] : [];
     } else {
       response.writeHead(404, { 'content-type': 'application/json' });
@@ -305,6 +310,9 @@ async function withRoutedGitHub({ branchSha, pathHistory = {}, alsoHistory = {} 
     await new Promise((resolve) => server.close(resolve));
   }
 }
+
+// The tip read every path-scoped run starts with; every path read after it is at that SHA.
+const tipQuery = '/repos/example-owner/example-repo/commits/main';
 
 function pathQuery(sha, queried = watchPath) {
   return `/repos/example-owner/example-repo/commits?sha=${sha}&path=${encodeURIComponent(queried)}&per_page=1`;
@@ -325,7 +333,7 @@ test('a watched path with no change since the pin raises no notice, even when th
     const result = await runScript(workspace, apiBaseUrl);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /no actionable updates found/i);
-    assert.deepEqual(requests, [pathQuery('main'), pathQuery(lockedSha)]);
+    assert.deepEqual(requests, [tipQuery, pathQuery(latestSha), pathQuery(lockedSha)]);
   });
   assert.equal(fs.existsSync(path.join(workspace, 'repo/source-watch/reviews/active-third-party-updates.md')), false);
 });
@@ -340,7 +348,7 @@ test('a commit inside the watched path raises a notice that names the path and t
     const result = await runScript(workspace, apiBaseUrl);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /PR needed: yes/);
-    assert.ok(!requests.includes('/repos/example-owner/example-repo/commits/main'), 'the whole-branch query is not used');
+    assert.deepEqual(requests, [tipQuery, pathQuery(latestSha), pathQuery(lockedSha)]);
   });
   const report = fs.readFileSync(path.join(workspace, 'repo/source-watch/reviews/active-third-party-updates.md'), 'utf8');
   assert.match(report, new RegExp('Watched path: `' + watchPath + '`'));
@@ -357,7 +365,7 @@ test('a reviewed-through cursor at the latest watched-path commit suppresses the
     const result = await runScript(workspace, apiBaseUrl);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /no actionable updates found/i);
-    assert.deepEqual(requests, [pathQuery('main')]);
+    assert.deepEqual(requests, [tipQuery, pathQuery(latestSha)]);
   });
 });
 
@@ -424,9 +432,9 @@ test('a root licence change outside watch_path raises a notice that names the ch
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /PR needed: yes/);
     assert.deepEqual(requests, [
-      pathQuery('main'), pathQuery(lockedSha),
-      pathQuery('main', 'LICENSE'), pathQuery(lockedSha, 'LICENSE'),
-      pathQuery('main', 'NOTICE.md'), pathQuery(lockedSha, 'NOTICE.md')
+      tipQuery, pathQuery(latestSha), pathQuery(lockedSha),
+      pathQuery(latestSha, 'LICENSE'), pathQuery(lockedSha, 'LICENSE'),
+      pathQuery(latestSha, 'NOTICE.md'), pathQuery(lockedSha, 'NOTICE.md')
     ]);
   });
   const report = fs.readFileSync(path.join(workspace, 'repo/source-watch/reviews/active-third-party-updates.md'), 'utf8');
@@ -447,7 +455,7 @@ test('the same root licence change raises nothing for a lock without watch_also'
     const result = await runScript(workspace, apiBaseUrl);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /no actionable updates found/i);
-    assert.deepEqual(requests, [pathQuery('main'), pathQuery(lockedSha)]);
+    assert.deepEqual(requests, [tipQuery, pathQuery(latestSha), pathQuery(lockedSha)]);
   });
 });
 
@@ -547,8 +555,8 @@ test('with two changed paths where the first is newer, the latest observed commi
     const result = await runScript(workspace, apiBaseUrl);
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(requests, [
-      pathQuery('main'), pathQuery(lockedSha),
-      pathQuery('main', 'LICENSE'), pathQuery(lockedSha, 'LICENSE'),
+      tipQuery, pathQuery(latestSha), pathQuery(lockedSha),
+      pathQuery(latestSha, 'LICENSE'), pathQuery(lockedSha, 'LICENSE'),
       pathQuery(newPathSha, 'LICENSE')
     ]);
   });
@@ -566,7 +574,8 @@ test('with two changed paths on separate merged branches, the latest observed co
   await withRoutedGitHub({ branchSha: latestSha, pathHistory, alsoHistory }, async (apiBaseUrl, requests) => {
     const result = await runScript(workspace, apiBaseUrl);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(requests.at(-1), '/repos/example-owner/example-repo/commits/main');
+    assert.equal(requests[0], tipQuery);
+    assert.equal(requests.filter((item) => item === tipQuery).length, 1, 'the tip is read once, first');
   });
   const report = fs.readFileSync(path.join(workspace, 'repo/source-watch/reviews/active-third-party-updates.md'), 'utf8');
   assert.match(report, new RegExp('Latest observed commit: `' + latestSha + '`'));
@@ -620,6 +629,59 @@ test('with three changed paths, the newest is named and a cursor there clears al
     const result = await runScript(workspace, apiBaseUrl);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /no actionable updates found/i);
+  });
+});
+
+// A push lands while the watcher runs. Before it: the folder (4444) and LICENSE (6666) changed on
+// separate merged branches, tip 2222, so the tip is named. The push (9999) changes the folder
+// again. Every path must be read at the one tip commit the run started from: naming the pushed
+// commit, whose folder change no path read saw, would let a cursor set to it skip that change.
+test('a push during the run is never named without its changes being listed', async () => {
+  const pushedSha = '9999999999999999999999999999999999999999';
+  const workspace = tempWorkspace();
+  writeJson(path.join(workspace, sourceLockRel), bothChangedLock());
+  const folderBefore = { main: newPathSha, [latestSha]: newPathSha, [lockedSha]: pathShaAtPin, [newLicenceSha]: pathShaAtPin };
+  const licence = { LICENSE: { main: newLicenceSha, [latestSha]: newLicenceSha, [pushedSha]: newLicenceSha, [lockedSha]: licenceShaAtPin, [newPathSha]: licenceShaAtPin } };
+  const pushed = { afterRequests: 1, branchSha: pushedSha, pathHistory: { ...folderBefore, main: pushedSha, [pushedSha]: pushedSha }, alsoHistory: licence };
+  const reportPath = path.join(workspace, 'repo/source-watch/reviews/active-third-party-updates.md');
+  await withRoutedGitHub({ branchSha: latestSha, pathHistory: folderBefore, alsoHistory: licence, push: pushed }, async (apiBaseUrl) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.equal(result.status, 0, result.stderr);
+  });
+  const report = fs.readFileSync(reportPath, 'utf8');
+  assert.match(report, /Changed paths: `plugins\/example-plugin` \(now `4{40}`\), `LICENSE` \(now `6{40}`\)/);
+  assert.match(report, new RegExp('Latest observed commit: `' + latestSha + '`'));
+  // The reviewer sets the cursor to the named commit: the pushed folder change still raises a notice.
+  writeJson(path.join(workspace, 'repo/source-watch/review-state.json'), reviewStateDoc(latestSha));
+  await withRoutedGitHub({ ...pushed, push: undefined }, async (apiBaseUrl) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /PR needed: yes/);
+  });
+  assert.match(fs.readFileSync(reportPath, 'utf8'), /Changed paths: `plugins\/example-plugin` \(now `9{40}`\)/);
+});
+
+// The cursor (or pin) read is not the pick: a watched path with history on the branch but none at
+// the comparison commit must still stop the run, never read as a change.
+test('a watched path with no history at the comparison commit fails loudly', async () => {
+  const workspace = tempWorkspace();
+  writeJson(path.join(workspace, sourceLockRel), watchedLock());
+  await withRoutedGitHub({ branchSha: latestSha, pathHistory: { main: newPathSha } }, async (apiBaseUrl) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /returned no commits for plugins\/example-plugin/);
+  });
+});
+
+test('a watch_also path with no history at the comparison commit fails loudly', async () => {
+  const workspace = tempWorkspace();
+  writeJson(path.join(workspace, sourceLockRel), licenceWatchedLock());
+  const noticeSha = '8888888888888888888888888888888888888888';
+  const alsoHistory = { LICENSE: { main: newLicenceSha }, 'NOTICE.md': { main: noticeSha, [lockedSha]: noticeSha } };
+  await withRoutedGitHub({ branchSha: latestSha, pathHistory: unchangedFolder, alsoHistory }, async (apiBaseUrl) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /returned no commits for LICENSE/);
   });
 });
 

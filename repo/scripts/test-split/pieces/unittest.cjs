@@ -53,6 +53,8 @@ const STATUS_COUNTS = Object.freeze({ failures: 'failed', errors: 'failed', 'une
 // A verbose result header, `name (module.Class.name)` at the start of a line, or indented by two
 // spaces for one subtest's result (Python 3.11 and later), so each skipped subtest is named.
 const RESULT_HEAD = /^(?: {2})?([A-Za-z_][A-Za-z0-9_]*) \(([A-Za-z_][A-Za-z0-9_.]*)\)/;
+// A doctest in a top-level module's own docstring: its header is the module name and empty brackets.
+const MODULE_DOCTEST_HEAD = /^([A-Za-z_][A-Za-z0-9_]*) \(\)/;
 // A skip result, on the header line or, for a test with a docstring, on the line after it.
 const SKIPPED = / \.\.\. skipped (['"]).*\1$/;
 // The loader's stand-in test for a module that did not import.
@@ -102,14 +104,20 @@ function readUnittestOutput(text) {
 // The modules other than `module` that a run's verbose result headers name, sorted. A test's id is
 // module.Class.name (Python 3.11 and later) or module.Class (before); the module part may be dotted.
 // An id of one part is a module itself: a module fixture's error (`setUpModule (test_m)`) or a
-// doctest of a module-level function (`double (test_m)`). unittest's stand-in for the unit's own
-// module skipped at import (`unittest.loader.ModuleSkipped`, named after the module) is the unit's
-// own. One unit's run naming another module's tests (a package load_tests that ignores its pattern, a
-// TestCase class imported from another module, or another module's doctests added by load_tests)
-// would count those tests again in every unit that reaches them.
+// doctest of a module-level function (`double (test_m)`); a doctest in a top-level module's own
+// docstring is `test_m ()`. unittest's stand-in for the unit's own module skipped at import
+// (`unittest.loader.ModuleSkipped`, named after the module) is the unit's own. One unit's run naming
+// another module's tests (a package load_tests that ignores its pattern, a TestCase class imported
+// from another module, or another module's doctests added by load_tests) would count those tests
+// again in every unit that reaches them.
 function otherModules(text, module) {
   const found = new Set();
   for (const line of String(text).replace(/\r\n/g, '\n').split('\n')) {
+    const moduleDoctest = MODULE_DOCTEST_HEAD.exec(line);
+    if (moduleDoctest) {
+      if (moduleDoctest[1] !== module) found.add(moduleDoctest[1]);
+      continue;
+    }
     const head = RESULT_HEAD.exec(line);
     if (!head) continue;
     const parts = head[2].split('.');

@@ -440,6 +440,22 @@ test('command-line options are checked before anything runs', async () => {
   assert.match(lines.join(''), /no problems/);
 });
 
+// CI groups the families by measured time, so the scoreboard gives each family's seconds: the sum of
+// its rows' own times, read from the clock the runner is given.
+test('the scoreboard gives each family the seconds its rows took', async () => {
+  let tick = 0;
+  const clock = () => (tick += 500);
+  const start = () => Promise.resolve({ status: 0, stdout: '', stderr: '' });
+  let text = '';
+  const out = { write: chunk => { text += chunk; } };
+  await pack.main(['run', '--rows', 'ATTR.co-author-trailer,U4.push-check-stalls.push', '--concurrency', '1'], out, { ...PINNED, start, clock });
+  assert.match(text, /^family +cases +pass +known-bad +false-blocks +leaks +other +seconds$/m);
+  assert.match(text, /^attribution +\d+ +\d+ +\d+ +\d+ +\d+ +\d+ +0\.5$/m, text);
+  assert.match(text, /^fault +\d+ +\d+ +\d+ +\d+ +\d+ +\d+ +0\.5$/m, text);
+  assert.match(text, /^Family seconds add up each row's own time; 1 row\(s\) ran at a time\.$/m, text);
+  assert.match(text, / case\(s\) in 2\.5 s on /, text);
+});
+
 test('end to end: a real row runs through the Claude Code hooks as Claude Code starts them', async () => {
   const lines = [];
   const code = await pack.main(['run', '--rows', 'ATTR.co-author-trailer', '--host', 'claude'], { write: text => lines.push(text) }, PINNED);
