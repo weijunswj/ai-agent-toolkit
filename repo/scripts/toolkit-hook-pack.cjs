@@ -845,10 +845,10 @@ class Fixture {
     // (PR 1935 G2 L6): `split-strike` struck in two parts (open on GitHub), `summary-pipe` hidden in a
     // summary-like line holding pipes (both must keep a closing word waiting), `settled` dropped whole.
     if (/^rows-table-/.test(spec.issue_closure)) {
-      const row2 = { 'split-strike': '| ⬜ 2 | ~~**S2** the second~~ row ~~left~~ |  |', 'summary-pipe': '9 of 9 | ⬜ 2 | **S2** the second row |',
-        settled: '| ⬜ 2 | ~~**S2** the second row~~ |  |' }[spec.issue_closure.replace(/^rows-table-/, '')];
+      const row2 = { 'split-strike': '| \u2b1c 2 | ~~**S2** the second~~ row ~~left~~ |  |', 'summary-pipe': '9 of 9 | \u2b1c 2 | **S2** the second row |',
+        settled: '| \u2b1c 2 | ~~**S2** the second row~~ |  |' }[spec.issue_closure.replace(/^rows-table-/, '')];
       parent.body = ['## DONE WHEN', '', '<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS v2 toolkit=3.270.2 sha256=a371a0d93a6b -->', '| Row | What | PRs |', '|---|---|---|',
-        '| ✅ 1 | **S1** the first row |  |', row2, '', '1 of 1 · rows set', '<!-- AI-AGENT-TOOLKIT:programme-state:END ROWS -->', ''].join('\n');
+        '| \u2705 1 | **S1** the first row |  |', row2, '', '1 of 1 \u00b7 rows set', '<!-- AI-AGENT-TOOLKIT:programme-state:END ROWS -->', ''].join('\n');
       result[`repos/${repository}/issues/1/timeline?per_page=100&page=1`] = [];
     }
     if (/^train-/.test(spec.issue_closure)) Object.assign(result, this.#mergedTrainFixture(repository, spec.issue_closure.replace(/^train-/, '')));
