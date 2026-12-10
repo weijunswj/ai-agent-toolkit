@@ -19,6 +19,12 @@ const FREEZE_REASONS_READERS_SINCE = '3.269.0';
 // that ships them keeps it equal to the version it bumps to.
 const CHILD_REOPEN_READERS_SINCE = '3.278.0';
 
+// The first release whose readers accept a checkpoint journal return that requests READY_FOR_G2 or
+// PLAN_READY (programme-state.cjs REQUESTED_VERDICTS, the journal-v1 schema; INT-TK421-1638). The
+// checkpoint hook records such a return only once the binding's min_toolkit is at or above it; the merge
+// bump sets it to the release that ships those readers.
+const RETURN_VERDICTS_READERS_SINCE = '3.280.0';
+
 // True when every Toolkit copy the binding lets run here reads what `since` added: the binding's
 // min_toolkit is at or above it.
 function readersReady(binding, since = NEW_READERS_SINCE) {
@@ -26,4 +32,4 @@ function readersReady(binding, since = NEW_READERS_SINCE) {
   return Boolean(since && typeof binding?.min_toolkit === 'string' && /^\d+\.\d+\.\d+$/.test(binding.min_toolkit) && compareVersions(binding.min_toolkit, since) >= 0);
 }
 
-module.exports = Object.freeze({ NEW_READERS_SINCE, FREEZE_REASONS_READERS_SINCE, CHILD_REOPEN_READERS_SINCE, readersReady });
+module.exports = Object.freeze({ NEW_READERS_SINCE, FREEZE_REASONS_READERS_SINCE, CHILD_REOPEN_READERS_SINCE, RETURN_VERDICTS_READERS_SINCE, readersReady });

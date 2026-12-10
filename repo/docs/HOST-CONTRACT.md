@@ -75,7 +75,7 @@ blockers: none yet; owner UAT pending
 ```
 ````
 
-`verdict_requested` is `ACCEPT`, `WAITING_OWNER` or empty; `blockers` are separated by `;`. A request is only a request: the controller decides with `return --consume`.
+`verdict_requested` is `ACCEPT`, `WAITING_OWNER`, `READY_FOR_G2`, `PLAN_READY` or empty; `blockers` are separated by `;`. The hook records a return that requests `READY_FOR_G2` or `PLAN_READY` only once the merged binding's `min_toolkit` is at or above `RETURN_VERDICTS_READERS_SINCE` (`programme-readers.cjs`), as older copies refuse those values; until then the return is not recorded and its error says why. A request is only a request: the controller decides with `return --consume`.
 
 ## 3. Completion mode
 

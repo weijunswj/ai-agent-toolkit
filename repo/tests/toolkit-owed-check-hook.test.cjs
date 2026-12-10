@@ -2336,17 +2336,17 @@ test('S4-6 every code in the findings due is named on its own line, however many
   assert.doesNotMatch(result.output.reason, /- and \d+ more/);
 });
 
-// The cache keeps only the oldest NET_LIMIT open net findings, so with that many a newer one can be
-// missing from it: said in a note, never silently.
+// Past NET_LIMIT open net findings the cache keeps the most actionable and newest (#1808 row 1), so with
+// that many an acknowledged or held one can be missing from it: said in a note, never silently.
 test('S4-4 a full net list in the cache is one note', t => {
   const full = Array.from({ length: cache.NET_LIMIT }, (_, n) => ({ code: 'CHILD_ADDED', issue: 1000 + n, changed_at: iso(NOW - 2 * HOUR) }));
   const fx = fixture(t).controller().writeTranscript();
   fx.net(full.map(entry => { const { source, head, first_seen, ...kept } = finding(entry); return kept; }));
   const result = fx.run();
-  assert.match(result.output?.systemMessage || '', new RegExp(`the attention cache holds only the oldest ${cache.NET_LIMIT} open findings`), JSON.stringify(result));
+  assert.match(result.output?.systemMessage || '', new RegExp(`the attention cache holds only the ${cache.NET_LIMIT} most actionable open findings \\(work-queue and new ones first, the newest first\\), so an acknowledged or held one may be missing here`), JSON.stringify(result));
   const under = fixture(t).controller().writeTranscript();
   under.net(full.slice(1).map(entry => { const { source, head, first_seen, ...kept } = finding(entry); return kept; }));
-  assert.doesNotMatch(under.run().output?.systemMessage || '', /holds only the oldest/);
+  assert.doesNotMatch(under.run().output?.systemMessage || '', /holds only the \d+ most actionable/);
 });
 
 // Unblocks seen at the next turn (INT-TK421-1529, #1467 S6): a task freed between sweeps (its prerequisite

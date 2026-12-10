@@ -322,7 +322,8 @@ test('red-first: --next sets a gate the branch changed to the release it becomes
   lane.run('checkout', '-q', 'lane');
   lane.run('merge', '-q', '--no-edit', 'main');
   assert.equal(readToolkitVersion(path.join(lane.copy, ...VERSION_REL_PATH.split('/'))), reviewed, 'main shipped the reviewed release');
-  assert.match(readersFirstProblems({ workspace: lane.copy, base: 'main' }).join('\n'), /FREEZE_REASONS_READERS_SINCE to [\d.]+, which this branch sets/, 'the backstop refuses the stale gate before the bump');
+  // Before the bump a gate this branch sets needs only its section: the bump sets it (#1808, PR 1891 G2 L5).
+  assert.deepEqual(readersFirstProblems({ workspace: lane.copy, base: 'main' }), [], 'the stale gate waits for the bump, with no gate-only commit');
 
   const landed = lane.bump('--next', 'patch', '--base', 'main');
   assert.equal(landed.status, 0, landed.stderr || landed.stdout);
@@ -351,6 +352,43 @@ test('red-first: a merge train bump above the branch\'s own level sets the gate 
   assert.equal(again.status, 0, again.stderr || again.stdout);
   lane.run('add', '-A');
   assert.equal(lane.run('write-tree'), tree, 'a fresh run of the bump gives the same tree');
+});
+
+// A commit's files as GitHub's commit read gives them ({ filename, status, patch }), from the copy's git.
+function commitFiles(lane, sha) {
+  const statuses = { M: 'modified', A: 'added', D: 'removed' };
+  return lane.run('diff-tree', '--no-commit-id', '--name-status', '-r', sha).split('\n').filter(Boolean).map(line => {
+    const [status, filename] = line.split('\t');
+    const diff = lane.run('show', '--format=', '-U3', sha, '--', filename).split('\n');
+    return { filename, status: statuses[status[0]] || status, patch: diff.slice(diff.findIndex(text => text.startsWith('@@'))).join('\n') };
+  });
+}
+
+// #1808, PR 1891 G2 M4: the merge bump moves a gate the branch changed, and the reader that proves a
+// commit changes only version stamps (toolkit-issue-closure.cjs trainBumpFiles, used by the carry reader
+// and the issue-closure train check) refused it, so a PASS did not carry over a solo landing's bump and an
+// owner-test train was not proved a train. Red-first: false for the real bump commit and its revert.
+test('red-first: the real --next bump that moves a gate, and eject\'s revert of it, read as version-only', (t) => {
+  const { trainBumpFiles } = require('../scripts/toolkit-issue-closure.cjs');
+  const lane = gatedLane(t, nextVersion(TOOLKIT_VERSION, 'major'));
+  const bumped = lane.bump('--next', 'patch', '--base', 'base');
+  assert.equal(bumped.status, 0, bumped.stderr || bumped.stdout);
+  lane.commit('bump');
+  const bump = commitFiles(lane, 'HEAD');
+  assert.ok(bump.some(file => file.filename === GATED), 'the bump commit moves the gate');
+  assert.equal(trainBumpFiles(bump), true, 'the bump commit is version-only');
+  lane.run('revert', '--no-edit', 'HEAD');
+  assert.equal(trainBumpFiles(commitFiles(lane, 'HEAD')), true, 'eject\'s revert of the bump is version-only');
+  // Controls: the same gate line with any other value, a gate moved with no version move, and another
+  // line in the gate file are not a bump.
+  const gatePatch = bump.find(file => file.filename === GATED).patch;
+  const becomes = nextVersion(TOOLKIT_VERSION, 'patch');
+  const swap = (from, to) => bump.map(file => (file.filename === GATED ? { ...file, patch: file.patch.split(from).join(to) } : file));
+  assert.equal(trainBumpFiles(swap(`+const FREEZE_REASONS_READERS_SINCE = '${becomes}';`, "+const FREEZE_REASONS_READERS_SINCE = '9.9.9';")), false, 'a gate set to another release');
+  assert.equal(trainBumpFiles(bump.filter(file => file.filename !== VERSION_REL_PATH)), false, 'a gate moved while the version stays');
+  assert.equal(trainBumpFiles(swap(`+const FREEZE_REASONS_READERS_SINCE = '${becomes}';`, `+const FREEZE_REASONS_READERS_SINCE = '${becomes}'; const other = 1;`)), false, 'more than the gate on its line');
+  assert.equal(trainBumpFiles([...bump.filter(file => file.filename !== GATED), { filename: GATED, status: 'modified', patch: `${gatePatch}\n@@ -1,1 +1,1 @@\n-'use strict';\n+'use strict'; void 0;` }]), false, 'another line in the gate file');
+  assert.equal(trainBumpFiles(bump.map(file => (file.filename === GATED ? { ...file, filename: 'repo/docs/notes.cjs' } : file))), false, 'a gate line outside the script folders');
 });
 
 test('--next folds an older "## Unreleased" section with the fragments', (t) => {

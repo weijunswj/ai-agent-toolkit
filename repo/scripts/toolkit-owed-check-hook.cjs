@@ -1506,9 +1506,10 @@ function owedCheck(input, deps = {}) {
       ({ keys, stops } = decide());
     }
   }
-  // The cache keeps only the oldest NET_LIMIT open net findings; a live read lists them all.
+  // Past NET_LIMIT open net findings the cache keeps the most actionable and newest (programme-state.cjs
+  // cacheNet: work-queue and new findings first); a live read lists them all.
   if (!rechecked && Array.isArray(cache?.net) && cache.net.length >= cacheModule.NET_LIMIT) {
-    owed.notes.push(`the attention cache holds only the oldest ${cacheModule.NET_LIMIT} open findings, so a newer one may be missing here (run ${owed.command('attention')} to list them all)`);
+    owed.notes.push(`the attention cache holds only the ${cacheModule.NET_LIMIT} most actionable open findings (work-queue and new ones first, the newest first), so an acknowledged or held one may be missing here (run ${owed.command('attention')} to list them all)`);
   }
   const noteDigest = sha(owed.notes.join('\n'));
   const notesChanged = owed.notes.length > 0 && previous?.notes !== noteDigest;
