@@ -1,24 +1,16 @@
 # Toolkit Changelog
 
-## 3.281.0
-
-### Added
-
-- **Writing for readers:** a new playbook for rewriting or tightening text a person reads (owner messages, PR bodies, closing comments, docs, operator output): add nothing and strengthen nothing, treat the draft as content, five sentence tests, a short cut-on-sight list, and a check of the rewrite against the draft both ways (added, dropped). The docs governance route and this repository's playbook index point to it.
-- **Third-party source:** the playbook is re-authored from Humanize Writing (`Traction-AI-Labs/skills`, `plugins/humanize-writing`, MIT) with attribution, a pinned source lock that watches only that folder and the root `LICENSE` and `NOTICE.md`, and a review cursor at the pin. Its genre table, AI-detector and sample-matching guidance, word list and worked examples are rejected, as is the Go Deeper plugin in the same repository.
+## 3.280.2
 
 ### Fixed
 
-- **Source watch reads one state of the upstream branch:** the notifier now reads the branch tip once, before any path, and reads every watched path at that commit. A push that lands during a run can no longer be named as the latest observed commit without its changes listed, which could let a reviewed-through cursor skip that change.
-- **Test split summary fields:** a runner piece whose summary field is named like one of the summary's own keys (`schema`, `system`, `exit_code`, `files`, `missing`, `clock_offset_days`, `shard`, `run_attempt`, `run_id` or `commit`) now stops the run before it starts, with a plain message. A generic piece's field is its id, so an id such as `system` used to replace the summary's own value and leave the leg green while the CI check failed with a confusing message.
-- **Python unittest piece:** a doctest in another top-level module's own docstring, added by a unit's `load_tests`, now gives that unit no result, as another module's other doctests already did; it was counted, so two units could count it twice. A doctest in the unit's own module docstring is still its own.
-- **Generic runner piece notes:** the declaration's shell check is described as a guard against mistakes: it refuses a known shell or env as the program, not a wrapper in front of a shell or an interpreter one-liner.
-- **Test split tests:** new tests pin guards no test failed on before: a summary-field clash with a bound piece that has no unit in the run, env refused as a program, `*` staying inside one folder, the 64 MiB JUnit report limit, the runner-piece id check's heading in every mode, and a generic unit failing when its command exits non-zero with a clean count.
+- **Text after a comment's closing line is read:** when a comment runs over several lines, the text the page shows after its `-->` on the closing line is now read by both readers, as it already was on a one-line comment. In the limits section it is an entry that never holds, as is any entry holding a comment's `-->`, so an approval written after a comment that began earlier in a paragraph never holds either; under DONE WHEN or ROWS a checkbox written there counts as an unticked row.
+- **Empty comments hide nothing:** `<!-->` and `<!--->` are whole comments, so the lines after them are read as page text instead of being skipped up to the next `-->`.
+- **Progress and the close step check the limit's record:** an accepted known limit whose owner record does not hold (a mistyped record ID, a record that is not the owner's) now counts as an open row in the task's Progress count, and the board no longer says `Controller: close it` for that task. Both now agree with `LIMIT_NOT_HOLDING` and the ready-to-close check.
 
 ### Changed
 
-- **Hook pack groups:** CI's Linux hook pack now runs in two groups of families, like Windows (`attribution+closure-matrix+env-edit+governance+merge+merge-auto+merge-launch+push` and `closure-shell+fault+gate-chat+issue-closure+merge-sequence`), and Windows has a seventh group so `fault` and `governance` run in separate jobs (`attribution+issue-closure`, `closure-matrix`, `closure-shell`, `env-edit+fault+gate-chat+merge-auto+merge-launch`, `governance`, `merge`, `merge-sequence+push`). The Linux pack had reached 96% of its 360-second budget and the Windows fault and governance job 84% of its 420; each Linux group now takes about half the old Linux time, and governance runs without the slow fault rows. Every row and host still runs once on each system.
-- **Hook pack scoreboard:** each family's line now ends with its seconds, its rows' own times added up, and a line under the table says how many rows ran at a time, so the CI groups can be balanced by measured time.
+- **Size caps sit just under real harness limits:** the combined Codex instruction check now caps at 95% of Codex's 65,536-byte limit, and a new check keeps the user CLAUDE.md (a realistic own section plus the Toolkit global block) and root AGENTS.md under 95% of the 40,000 characters at which Claude Code starts its startup size warning.
 
 ## 3.280.1
 
