@@ -58,17 +58,29 @@ function isOwnerRecord(entry) {
   return Boolean(entry?.record) && OWNER_KINDS.test(String(entry.text || '').split('\n').find(line => line.trim()) || '');
 }
 
+// Whether one blocker is the lane's own wait, never a prerequisite (INT-TK421-1675, -1702): a readable
+// `task #<n>` naming the task itself (`issue`) or the programme's parent (`parent`). Neither can be met
+// while the task is open (the task closes only once its own work is done, and the parent closes last), so
+// such a blocker only ever said the task waits for a build slot, a lane, its own gate or a controller
+// handover. Nothing is read from the free text: a blocker no clause reads is never a lane wait.
+function laneWait(text, { issue = null, parent = null } = {}) {
+  const wait = blockerWait(text);
+  return wait?.kind === 'task' && [issue, parent].some(number => Number.isSafeInteger(number) && number === wait.target);
+}
+
 // One blocker checked against the facts read: 'met', 'unmet', 'dead' (a pull request it waits on was
-// closed unmerged, so it can never be met), 'unknown' (a fact could not be read) or 'unreadable' (no
-// clause, or its target does not exist). `facts` answers:
+// closed unmerged, so it can never be met), 'lane' (the lane's own wait, laneWait, given the task's
+// `issue` and `parent` in `own`: nothing is read for it and it holds nothing), 'unknown' (a fact could
+// not be read) or 'unreadable' (no clause, or its target does not exist). `facts` answers:
 //   issue(n)          { state } | null (no such issue) | undefined (not read)
 //   pr(n)             { merged, closed } | null (no such pull request) | undefined (not read)
 //   version()         'x.y.z' | null (no version to read here) | undefined (not read)
 //   ownerSince(n, d)  true | false | undefined (not read)
 // `compare` orders two versions (-1, 0, 1).
-function checkBlocker(text, facts, compare) {
+function checkBlocker(text, facts, compare, own = {}) {
   const wait = blockerWait(text);
   if (!wait) return { text, result: 'unreadable' };
+  if (laneWait(text, own)) return { text, ...wait, result: 'lane' };
   const fact = wait.kind === 'task' ? facts.issue(wait.target) : wait.kind === 'pr' ? facts.pr(wait.target)
     : wait.kind === 'toolkit' ? facts.version() : facts.ownerSince(wait.target, wait.after);
   if (fact === undefined) return { text, ...wait, result: 'unknown' };
@@ -80,12 +92,15 @@ function checkBlocker(text, facts, compare) {
 }
 
 // A task's blockers checked together: { entries, unblocked, unreadable, unknown, dead }. Unblocked only
-// when every entry is readable and met on a complete read; an unreadable or dead entry never unblocks.
-function recheck(blockers, facts, compare) {
-  const entries = (Array.isArray(blockers) ? blockers : []).map(text => checkBlocker(text, facts, compare));
+// when every entry is readable and met, or the lane's own wait, on a complete read (`own` gives the task's
+// `issue` and the programme's `parent`, checkBlocker); an unreadable or dead entry never unblocks. A task
+// whose blockers are all its lane's own wait is unblocked: the stale blocker is cleared and the task goes
+// back to the pick (INT-TK421-1675).
+function recheck(blockers, facts, compare, own = {}) {
+  const entries = (Array.isArray(blockers) ? blockers : []).map(text => checkBlocker(text, facts, compare, own));
   return {
     entries,
-    unblocked: entries.length > 0 && entries.every(entry => entry.result === 'met'),
+    unblocked: entries.length > 0 && entries.every(entry => ['met', 'lane'].includes(entry.result)),
     unreadable: entries.some(entry => entry.result === 'unreadable'),
     unknown: entries.some(entry => entry.result === 'unknown'),
     dead: entries.some(entry => entry.result === 'dead'),
@@ -159,4 +174,4 @@ class BlockerFacts {
   }
 }
 
-module.exports = Object.freeze({ CLAUSES, blockerWait, isOwnerRecord, utcDay, checkBlocker, recheck, BlockerFacts });
+module.exports = Object.freeze({ CLAUSES, blockerWait, laneWait, isOwnerRecord, utcDay, checkBlocker, recheck, BlockerFacts });

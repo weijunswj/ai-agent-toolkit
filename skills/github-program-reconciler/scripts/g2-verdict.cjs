@@ -54,6 +54,29 @@ function verdictHeads(comments) {
   return [...new Set(heads)];
 }
 
+// The newest verdict comment from an account that can write here, for any head: { verdict, head, at }, or
+// null. An edited verdict counts from its edit.
+function newestVerdict(comments) {
+  const found = (Array.isArray(comments) ? comments : []).filter(comment => comment && WRITERS.includes(comment.author_association))
+    .map(comment => ({ comment, match: VERDICT.exec(String(comment.body || '').split(/\r?\n/)[0]) })).filter(entry => entry.match)
+    .sort((a, b) => Date.parse(a.comment.updated_at || a.comment.created_at) - Date.parse(b.comment.updated_at || b.comment.created_at));
+  const last = found.at(-1);
+  return last ? { verdict: last.match[1], head: last.match[2], at: last.comment.updated_at || last.comment.created_at || null } : null;
+}
+
+// Whether a pull request's head moved past its last passing review (#1430 row 11, #1808 INT-TK421-1703): no
+// verdict names `head`, and the newest verdict is a PASS at an earlier head. Then { from, at, carried }: the
+// PASS's head and time, and what `carries(from, head)` (programme-owner-steps.cjs carryReader) answers. Only
+// `carried === true` (every commit since is a clean or generated-only main merge or a version-only bump) lets
+// the PASS stand for the head; false or 'unknown' means the head needs a delta review. Null otherwise. The
+// merge train finder and the turn-end owed check both judge a moved head here, so they never disagree.
+function movedPast(comments, head, carries) {
+  if (verdictFor(comments, head)) return null;
+  const newest = newestVerdict(comments);
+  if (!newest || newest.verdict !== 'PASS' || newest.head === head) return null;
+  return { from: newest.head, at: newest.at, carried: carries(newest.head, head) };
+}
+
 // A verdict comment's header lines: every line after the first up to the first blank one (none when the
 // second line is blank). Lines are split at LF or CRLF only, so a stray CR stays in its line.
 function headerLines(body) {
@@ -73,4 +96,4 @@ function lowsOf(lines, pattern = LOWS) {
   return null;
 }
 
-module.exports = Object.freeze({ LOWS, MEDIUMS, VERDICT, WRITERS, CARRY, carryFloor, headerLines, lowsOf, verdictFor, verdictHeads });
+module.exports = Object.freeze({ LOWS, MEDIUMS, VERDICT, WRITERS, CARRY, carryFloor, headerLines, lowsOf, movedPast, newestVerdict, verdictFor, verdictHeads });
