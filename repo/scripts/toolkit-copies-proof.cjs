@@ -186,13 +186,14 @@ function receiptHolds(receipt, message, changed) {
   return changed.length === receipt.files.length && changed.every(entry => receipt.files.includes(entry.file));
 }
 
-// The command that proves a refresh with no time limit, run for this repository's folder.
+// The command that proves a refresh with no time limit, run for this repository's folder: the exact
+// form the owner's allow line holds (toolkit-landing-commands.cjs), quoted with forward slashes, as a
+// folder may hold a space and Git Bash drops backslashes (G2 L1). A folder whose name holds a shell
+// character (& ; | < > ` or $( ) has no allowed form; it is still named, plainly, since the merge
+// hold's message must not fail on it, and that run asks the owner as any unlisted command does.
 function landCommand(root) {
-  let script = 'repo/scripts/toolkit-cloud-workflows.cjs';
-  try { script = require('./toolkit-user-state.cjs').managedScript('toolkit-cloud-workflows.cjs'); } catch { /* the plain path still names it */ }
-  // Quoted and with forward slashes, as programmeCommand gives it: a folder may hold a space, and Git
-  // Bash drops backslashes (G2 L1).
-  return `node "${String(script).replace(/\\/g, '/')}" --repo "${String(root).replace(/\\/g, '/')}" --land-refresh`;
+  const commands = new (require('./toolkit-landing-commands.cjs').LandingCommands)();
+  try { return commands.landRefresh(root); } catch { return `${commands.node('toolkit-cloud-workflows.cjs', `--repo "${String(root).replace(/\\/g, '/')}" --land-refresh`)}`; }
 }
 
 // The merge scope (toolkit-auto-merge-eligible.cjs eligibilityOf, with the hook load graph in the
@@ -235,4 +236,4 @@ function rawEntries(text) {
   return out;
 }
 
-module.exports = Object.freeze({ RefreshProof, commitLine, scopeWithProof });
+module.exports = Object.freeze({ RefreshProof, commitLine, landCommand, scopeWithProof });

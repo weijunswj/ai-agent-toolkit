@@ -78,7 +78,10 @@ test('S1.3 a lone landing whose checks are done counts as main free: one ready p
   const { result } = find(f, facts(f, { ready: [2], lone: [[3, green]] }));
   assert.equal(result.written, false);
   assert.equal(result.landing, undefined);
-  assert.deepEqual(result.next, ['merge #2 alone: one ready pull request makes no train while nothing is landing']);
+  assert.equal(result.next.length, 1);
+  // Under task auto-merge the eligibility check for that exact head comes before the merge.
+  assert.match(result.next[0], /^merge #2 alone at [0-9a-f]{12}, in this repository's folder\. With task auto-merge on, first save its body to a file .* then run node "[^"]+\/repo\/scripts\/toolkit-auto-merge-eligible\.cjs" --base origin\/main --head [0-9a-f]{40} --body-file <file holding its body>; on exit 0 run gh pr merge 2 --merge --match-head-commit [0-9a-f]{40} with no ask/);
+  assert.match(result.next[0], /: one ready pull request makes no train while nothing is landing$/);
   // A bump pull request whose CI never started holds nothing either.
   assert.match(find(f, facts(f, { ready: [2], lone: [[3, []]] })).result.next[0], /^merge #2 alone/);
 });

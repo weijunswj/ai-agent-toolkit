@@ -311,7 +311,18 @@ test('find leaves out pull requests an open train holds, stacks the rest onto it
   live = facts(f, [ready(4), ready(5, { checks: [] })]);
   const lone = path.join(f.root, 'lone.json');
   ({ result } = find(f, live, lone));
-  assert.deepEqual([result.written, result.ready, result.next], [false, ['#4'], ['merge #4 alone: one ready pull request makes no train while nothing is landing']]);
+  assert.deepEqual([result.written, result.ready, result.next.length], [false, ['#4'], 1]);
+  // Under task auto-merge the eligibility check for that exact head comes first, by the installed copy,
+  // alone, and the merge only on its exit 0, in the exact shape (10 Dec 2026: a lone merge run with no
+  // eligibility check was refused by auto mode).
+  const head = String(sha(4));
+  const lonely = result.next[0];
+  assert.match(lonely, /^merge #4 alone at [0-9a-f]{12}, in this repository's folder\./);
+  assert.match(lonely, /: one ready pull request makes no train while nothing is landing$/);
+  const check = lonely.indexOf(`/repo/scripts/toolkit-auto-merge-eligible.cjs" --base origin/main --head ${head} --body-file `);
+  const merge = lonely.indexOf(`; on exit 0 run gh pr merge 4 --merge --match-head-commit ${head} `);
+  assert.ok(check > 0 && merge > check, lonely);
+  assert.doesNotMatch(lonely, /node repo\/scripts\/|--repo /);
   assert.equal(fs.existsSync(lone), false);
   assert.equal(result.onto, undefined);
 });

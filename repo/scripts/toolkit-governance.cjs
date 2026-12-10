@@ -63,8 +63,20 @@ const VISIBILITIES = Object.freeze(['public', 'private', 'internal']);
 const COMMANDS = Object.freeze(['status', 'discover', 'enable', 'disable', 'check', 'publish', 'security', 'migrate', 'setup', 'refresh', 'finish', 'off', 'programme-update', 'visibility']);
 // How a programme file update lands: the merge hold lets one that only raises min_toolkit through on
 // task auto-merge; any other waits for the owner's merge card.
-const RAISE_LANDS = 'It only raises min_toolkit, so with task auto-merge on it lands once its checks pass, with one notice to the owner after and no merge card; with it off, the owner merges it with the merge card.';
-const UPDATE_LANDS = 'With task auto-merge on, an update that only raises min_toolkit lands once its checks pass, with one notice to the owner after; any other goes to the owner\'s merge card.';
+// How a programme file update that only raises min_toolkit lands under task auto-merge: the eligibility
+// check for its exact head first, alone, then the merge only on exit 0 (the owner's auto mode rule lets
+// the merge through only after that check answered ready in the session; 10 Dec 2026, an update merged
+// without it was refused). `pull` is { number, head, base } when known.
+function landsLine(pull) {
+  const commands = new (require('./toolkit-landing-commands.cjs').LandingCommands)();
+  const head = pull?.head || '<its full head>';
+  const number = pull?.number || '<n>';
+  return `run ${commands.eligibility({ base: `origin/${pull?.base || '<default branch>'}`, head })} alone (its body saved to that file first) and, on exit 0 only, ${require('./toolkit-landing-commands.cjs').LandingCommands.merge(number, head)}`;
+}
+const RAISE_LANDS = pull => `It only raises min_toolkit, so with task auto-merge on it lands once its checks pass: ${landsLine(pull)}, with one notice to the owner after and no merge card; with it off, the owner merges it with the merge card.`;
+const UPDATE_LANDS = pull => `With task auto-merge on, an update that only raises min_toolkit lands once its checks pass: ${landsLine(pull)}, with one notice to the owner after; any other goes to the owner's merge card.`;
+// The owner's own words for the same, in the governance setup's summary: what happens, not the commands.
+const RAISE_LANDS_OWNER = 'It only raises min_toolkit, so with task auto-merge on it lands once its checks pass, with one notice to the owner after and no merge card; with it off, the owner merges it with the merge card.';
 // The exit code that means "the questions or summary are shown; stop and wait for the owner's reply",
 // as in setup toolkit. A shown step is finished, not a failure: the app would label any other exit Failed.
 const BANK_SHOWN = 0;
@@ -1311,11 +1323,27 @@ class ToolkitGovernanceCli {
     const update = this.#programmeUpdate(state, read.binding, read);
     const done = (result, lines) => { this.#print(json, { result, ...(update?.open ? { url: update.open.url } : {}) }, lines); return 0; };
     if (!update) return done('current', ['The programme file already holds what this Toolkit sets. Nothing was written.']);
-    if (update.open) return done('open', [`A programme file update is already open: ${update.open.url}. Nothing else was prepared. ${UPDATE_LANDS}`]);
+    if (update.open) {
+      // An update behind its base branch is brought up to date first, so it is never named ready while
+      // GitHub would refuse its merge; its checks then run again at the new head.
+      if (update.open.behind > 0) return done('open', [`A programme file update is already open: ${update.open.url}. Nothing else was prepared. ${this.#bringUpToDate(state, update.open)}`]);
+      return done('open', [`A programme file update is already open: ${update.open.url}. Nothing else was prepared. ${UPDATE_LANDS(update.open)}`]);
+    }
     if (!update.offer) return done('waiting', [`The programme file update waits for Toolkit's refresh pull request ${update.refresh.url}, which adds ${update.refresh.checks.join(', ')}. Nothing was written.`]);
     const prepared = this.#prepareProgrammeUpdate(state.root, update.offer, update.raise);
-    this.#print(json, { result: update.raise ? 'raised' : 'prepared', url: prepared.url }, [`${preparedWords(prepared, update)}: it ${summary.updateWords(update.offer)}, and changes nothing else. ${prepared.raise_only ? RAISE_LANDS : 'The owner merges it with the merge card.'}`]);
+    this.#print(json, { result: update.raise ? 'raised' : 'prepared', url: prepared.url }, [`${preparedWords(prepared, update)}: it ${summary.updateWords(update.offer)}, and changes nothing else. ${prepared.raise_only ? RAISE_LANDS(prepared) : 'The owner merges it with the merge card.'}`]);
     return 0;
+  }
+
+  // An open update behind its base branch: GitHub's own update brings it level, and the line says it is
+  // not ready until its checks pass again at the new head; one GitHub refuses is named as needing it.
+  #bringUpToDate(state, open) {
+    try {
+      this.#switchTransport.updateProgrammeUpdate(state.repository, open);
+      return `It was ${open.behind} commit${open.behind === 1 ? '' : 's'} behind ${open.base}, so it was brought up to date with it now; it is not ready until its checks pass again at its new head (read it again with gh pr view ${open.number} --json headRefOid).`;
+    } catch {
+      return `It is ${open.behind} commit${open.behind === 1 ? '' : 's'} behind ${open.base}, so it cannot merge yet, and bringing it up to date failed: run gh pr update-branch ${open.number} in this repository's folder, then wait for its checks at the new head.`;
+    }
   }
 
   // The owner's yes to the programme file update: one pull request from the exact merged text, or the
@@ -1478,7 +1506,7 @@ class ToolkitGovernanceCli {
       const lands = Boolean(prepared.raise_only && update.task_auto_merge);
       this.#mergeNumber = lands ? null : numbered(prepared);
       const opened = { number: prepared.number, url: prepared.url, ...(lands ? { lands: true } : {}) };
-      this.#print(false, {}, [`${preparedWords(prepared, update)}: it ${summary.updateWords(update.offer)}, and changes nothing else. ${lands ? RAISE_LANDS : 'It applies only after you merge it.'}`, ...stillLeft(facts => ({ ...facts, update: { offer: null, open: opened } }))]);
+      this.#print(false, {}, [`${preparedWords(prepared, update)}: it ${summary.updateWords(update.offer)}, and changes nothing else. ${lands ? RAISE_LANDS_OWNER : 'It applies only after you merge it.'}`, ...stillLeft(facts => ({ ...facts, update: { offer: null, open: opened } }))]);
       return 0;
     }
     if (chosen.changeStore) {

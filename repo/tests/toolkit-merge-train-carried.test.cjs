@@ -11,6 +11,7 @@ const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture, built } = require('./support/merge-train-fixture.cjs');
 const { buildTrain, commitOn, mergedOn, openPulls, read, run, stackedPair, stowedPair } = require('./support/merge-train-carried.cjs');
+const TRAIN = new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().script('toolkit-merge-train.cjs');
 
 const prs = list => (list || []).map(entry => entry.pr);
 const CARRIED_BY = (pr, by) => ({ pr, by });
@@ -112,14 +113,14 @@ const ROWS = [
       const live = openPulls(f, 'stowaway', [[1, a2], [2, b]]);
       const refused = buildTrain(f, [f.member(2, b)], { live });
       assert.equal(refused.result.ok, false);
-      assert.deepEqual(refused.result.problems, [`#1 is open and not on this train's manifest, but its head ${a2.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. Run find with it added (node repo/scripts/toolkit-merge-train.cjs find --pr 1,2), then build again; or move #2 off it`]);
+      assert.deepEqual(refused.result.problems, [`#1 is open and not on this train's manifest, but its head ${a2.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. Run find with it added (node "${TRAIN}" find --pr 1,2 --out <file>), then build again; or move #2 off it`]);
       assert.equal(refused.manifest, null, 'nothing is written');
       assert.equal(f.git('branch', '--list', 'toolkit-train/one'), '', 'no train branch is made');
       // Listed, the same pull request boards as carried; a head this repository does not hold is outside the train.
       assert.equal(buildTrain(f, [f.member(2, b), f.member(1, a2)], { name: 'listed', live: openPulls(f, 'listed', [[1, a2], [2, b], [8, 'f'.repeat(40)]]) }).result.ok, true);
       // Another open pull request at an older commit of #1 is inside the train too.
       const older = buildTrain(f, [f.member(2, b), f.member(1, a2)], { name: 'older', live: openPulls(f, 'older', [[1, a2], [2, b], [7, a1]]) });
-      assert.match(older.result.problems.join('\n'), new RegExp(`^#7 is open and not on this train's manifest, but its head ${a1.slice(0, 12)} is inside the train \\(#2's head holds it\\).*find --pr 1,2,7\\)`));
+      assert.match(older.result.problems.join('\n'), new RegExp(`^#7 is open and not on this train's manifest, but its head ${a1.slice(0, 12)} is inside the train \\(#2's head holds it\\).*toolkit-merge-train\\.cjs" find --pr 1,2,7 --out <file>\\)`));
       // Stacked: train #50 holds #1, so #1 open at a head inside train #50 is that train's, not this one's.
       const first = buildTrain(f, [f.member(1, a2)], { name: 'front' });
       const z = f.branch('pr-3', { 'z.txt': 'z\n' });

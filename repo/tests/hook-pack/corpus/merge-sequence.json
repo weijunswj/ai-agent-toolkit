@@ -490,6 +490,42 @@
       "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"off","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]},"desktop_self":{"cliSessionId":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}},
       "expect": {"decision":"deny"},
       "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-mode-refused-land-retry",
+      "source": "Train PR 1988 and PRs 1984 and 1989 (10 Dec 2026): Claude Code auto mode refused a landing step and the owner had to type the merge line each time. Claude Code runs PermissionDenied for such a refusal (proved on the desktop app engine 2.1.341); Toolkit notes it and asks for the retry, then answers the retried land with the exact allowed command",
+      "kind": "state",
+      "hosts": ["claude"],
+      "note": "PermissionDenied is a Claude Code event; Codex has no auto mode refusal to answer.",
+      "steps": [{"event":"PermissionDenied","payload":{"tool_name":"Bash","tool_input":{"command":"node \"C:/Users/example/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-merge-train.cjs\" land --manifest train.json --pr 7 --head {head} | tail -5"}},"expect":{"decision":"allow","context_contains":["retry"]}}],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"node \"C:/Users/example/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-merge-train.cjs\" land --manifest train.json --pr 7 --head {head} | tail -5"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]}},
+      "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-mode-refused-merge-retry",
+      "source": "Train PR 1988 and PRs 1984 and 1989 (10 Dec 2026): Claude Code auto mode refused a landing step and the owner had to type the merge line each time. Claude Code runs PermissionDenied for such a refusal (proved on the desktop app engine 2.1.341); Toolkit notes it and asks for the retry, then answers the retried merge with the merge card",
+      "kind": "state",
+      "hosts": ["claude"],
+      "note": "PermissionDenied is a Claude Code event; Codex has no auto mode refusal to answer.",
+      "steps": [{"event":"PermissionDenied","payload":{"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head} --repo toolkit-test-fixture/hook-pack-fixture"}},"expect":{"decision":"allow","context_contains":["retry"]}}],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head} --repo toolkit-test-fixture/hook-pack-fixture"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]},"owner_session":true},
+      "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-mode-refused-other-call",
+      "source": "Train PR 1988 and PRs 1984 and 1989 (10 Dec 2026): Claude Code auto mode refused a landing step and the owner had to type the merge line each time. Claude Code runs PermissionDenied for such a refusal (proved on the desktop app engine 2.1.341); Toolkit notes it and asks for the retry; any other refused call gets no retry and its next call runs as before",
+      "kind": "benign",
+      "hosts": ["claude"],
+      "note": "PermissionDenied is a Claude Code event; Codex has no auto mode refusal to answer.",
+      "steps": [{"event":"PermissionDenied","payload":{"tool_name":"Bash","tool_input":{"command":"echo probe"}},"expect":{"decision":"allow","context_excludes":["retry"]}}],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"echo probe"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature"}},
+      "expect": {"decision":"allow"},
+      "status": "pass"
     }
   ]
 }

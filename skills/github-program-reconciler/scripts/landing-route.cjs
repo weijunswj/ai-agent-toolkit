@@ -7,8 +7,9 @@
 // the home of the open-PR cap and land before launch (INT-TK421-1643: ready PRs land before new builds,
 // and at 8 open task PRs new builds wait): openPrLoad counts the open task work and buildRefusal says
 // why a new G1 build waits, for `programme.cjs assign` and `reopen`; loadReport gives the same answer as
-// the load line `toolkit-merge-train.cjs load` and `find` print. Pure: it reads only what it is
-// given, and it never reads GitHub.
+// the load line `toolkit-merge-train.cjs load` and `find` print. It reads only what it is given,
+// plus this computer's record of the managed checkout for the find step it prints (findStep), and it
+// never reads GitHub.
 //
 // The rule, by main's state:
 //   - Main free (its required checks done, nothing landing), no open train: one ready pull request
@@ -166,11 +167,16 @@ function buildRefusal({ load, ready = [], skipped = [], interruptStep = null, ca
   const clear = load.builds.length && interruptStep ? ` A counted build that is no longer running is cleared with \`${interruptStep}\`.` : '';
   const rest = 'A fix round, main merge or CI fix on an open PR starts with --for-pr <n>; a G2 reviews work its PR already counts, and G0 is outside this cap, though every start still needs a free lane. Nothing was written.';
   if (ready.length) {
-    const land = ready.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} (\`node repo/scripts/toolkit-merge-train.cjs find --pr ${entry.number}\`)`).join(', ');
+    const land = ready.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} (\`${findStep(`--pr ${entry.number}`)}\`)`).join(', ');
     return { code: 'LAND_FIRST', message: `G1 build not assigned: ready PRs land before new builds, and ${list(ready.map(entry => entry.number))} ${ready.length === 1 ? 'waits' : 'wait'} to land: ${land}. ${work}${over ? ', at the cap, so new builds also wait for that to drop' : ''}. ${rest}` };
   }
-  return { code: 'OPEN_PR_CAP', message: `G1 build not assigned: ${work.charAt(0).toLowerCase()}${work.slice(1)}, at the cap, so new builds wait until it drops below ${cap}. Land or close open PRs first (\`node repo/scripts/toolkit-merge-train.cjs find\` names the ready ones).${clear} ${rest}` };
+  return { code: 'OPEN_PR_CAP', message: `G1 build not assigned: ${work.charAt(0).toLowerCase()}${work.slice(1)}, at the cap, so new builds wait until it drops below ${cap}. Land or close open PRs first (\`${findStep('')}\` names the ready ones).${clear} ${rest}` };
 }
+
+// The merge train's find, as this computer runs it: the managed checkout's copy by its absolute path
+// (toolkit-landing-commands.cjs), never a checkout's repo/scripts path, which exists only in the Toolkit
+// repository. The one file this module reads (the managed checkout's record), for the printed step only.
+function findStep(args) { return new (require('../../../repo/scripts/toolkit-landing-commands.cjs').LandingCommands)().train('find', args); }
 
 // Whether the open task work is at the cap: buildRefusal and loadReport both ask here, so the refusal at
 // assign and the load line can never disagree.
@@ -194,7 +200,7 @@ function loadReport({ load, ready = [], skipped = [], cap = OPEN_PR_CAP }) {
     `${plural(load.builds.length, 'build')} with no PR yet${load.builds.length ? ` on ${list(load.builds)}` : ''}`].join(', ');
   const left = skipped.length ? `; not counted: G1 gates left live on finished tasks ${list(skipped)}` : '';
   const line = `Open task work: ${load.count} of ${cap} (${counted}${left}); ${wait ? `new builds wait (${why})` : 'new builds may start'}`;
-  const steps = ready.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} is ready to land: node repo/scripts/toolkit-merge-train.cjs find --pr ${entry.number}`);
+  const steps = ready.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} is ready to land: ${findStep(`--pr ${entry.number}`)}`);
   return { count: load.count, cap, prs: [...load.prs], builds: [...load.builds], skipped: [...skipped], ready: ready.map(entry => ({ number: entry.number, head: entry.head || null })), wait, line, steps };
 }
 

@@ -77,7 +77,10 @@ test('buildRefusal: null under the cap with nothing ready; LAND_FIRST names ever
   assert.equal(route.buildRefusal({ load: under, ready: [] }), null);
   const landing = route.buildRefusal({ load: under, ready: [{ number: 3, head: 'a'.repeat(40) }, { number: 5, head: 'b'.repeat(40) }] });
   assert.equal(landing.code, 'LAND_FIRST');
-  assert.match(landing.message, /#3, #5 wait to land: #3 at aaaaaaa \(`node repo\/scripts\/toolkit-merge-train\.cjs find --pr 3`\), #5 at bbbbbbb/);
+  // The installed copy by its absolute path, with the file find writes (it refuses without one), never
+  // the checkout's repo/scripts path, which runs only inside the Toolkit repository.
+  assert.match(landing.message, /#3, #5 wait to land: #3 at aaaaaaa \(`node "[^"`]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --pr 3 --out <file>`\), #5 at bbbbbbb/);
+  assert.doesNotMatch(landing.message, /node repo\/scripts\//);
   const both = route.buildRefusal({ load: { count: 9, prs: [1, 2, 3, 4, 5, 6, 7, 8, 9], builds: [] }, ready: [{ number: 3, head: 'a'.repeat(40) }] });
   assert.equal(both.code, 'LAND_FIRST');
   assert.match(both.message, /Open task work is 9 of 8 \(PRs #1, .*#9\), at the cap, so new builds also wait for that to drop\./);
@@ -116,7 +119,8 @@ test('S2 loadReport: wait matches buildRefusal at every load and ready count, an
   }
   const report = route.loadReport({ load: { count: 3, prs: [4], builds: [9, 11] }, ready: [{ number: 4, head: 'b'.repeat(40) }], skipped: [2] });
   assert.equal(report.line, 'Open task work: 3 of 8 (1 PR #4, 2 builds with no PR yet on #9, #11; not counted: G1 gates left live on finished tasks #2); new builds wait (1 ready PR #4 waits to land first)');
-  assert.deepEqual(report.steps, ['#4 at bbbbbbb is ready to land: node repo/scripts/toolkit-merge-train.cjs find --pr 4']);
+  assert.equal(report.steps.length, 1);
+  assert.match(report.steps[0], /^#4 at bbbbbbb is ready to land: node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --pr 4 --out <file>$/);
   assert.deepEqual(report.ready, [{ number: 4, head: 'b'.repeat(40) }]);
   assert.equal(route.loadReport({ load: { count: 9, prs: [1, 2, 3, 4, 5, 6, 7, 8, 9], builds: [] }, ready: [{ number: 1 }, { number: 2 }] }).line,
     'Open task work: 9 of 8 (9 PRs #1, #2, #3, #4, #5, #6, #7, #8, #9, 0 builds with no PR yet); new builds wait (2 ready PRs #1, #2 wait to land first; at the cap, until it drops below 8)');

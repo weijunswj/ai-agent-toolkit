@@ -16,6 +16,7 @@ const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture, built } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
+const TRAIN = new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().script('toolkit-merge-train.cjs');
 
 const at = minutes => new Date(Date.UTC(2026, 10, 27, 0, minutes)).toISOString();
 const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
@@ -83,7 +84,7 @@ test('find: a ready pull request joins the last train while it takes joiners, el
   const joins = find(f, facts(f, { ready: [[2, two]], trains: [train1], main: running }));
   assert.deepEqual(joins.manifest.join, { pr: 50, branch: 'toolkit-train/one', head: one });
   assert.deepEqual(joins.manifest.members.map(member => member.pr), [2]);
-  assert.match(joins.result.next[0], /^join #2 to train #50 .*main's required checks are running, so it still takes joiners.*toolkit-merge-train\.cjs join --manifest <train #50's manifest> --add /);
+  assert.match(joins.result.next[0], /^join #2 to train #50 .*main's required checks are running, so it still takes joiners.*node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" join --manifest <train #50's manifest> --add /);
   // The front train once main's checks are done: closed to joiners, so the next train starts behind it.
   const next = find(f, facts(f, { ready: [[2, two]], trains: [train1], main: green }));
   assert.deepEqual(next.manifest.onto, { pr: 50, branch: 'toolkit-train/one', head: one });
@@ -112,7 +113,7 @@ test('join adds a ready pull request to an open train without rewriting it, re-b
   assert.equal(joined.ok, true, JSON.stringify(joined));
   assert.deepEqual(joined.joined, [2]);
   assert.deepEqual(joined.dropped.map(entry => [entry.pr, entry.reason]), [[3, 'conflicts with the train']]);
-  assert.ok(joined.next.includes("#3 conflicts with train toolkit-train/one, so it is dropped and boards no train for now: once this train lands, its builder merges main into #3's branch and resolves the conflict there, a delta review checks the resolution at the new head, then it boards the next train (node repo/scripts/toolkit-merge-train.cjs find --pr 3)"), joined.next.join('\n'));
+  assert.ok(joined.next.includes(`#3 conflicts with train toolkit-train/one, so it is dropped and boards no train for now: once this train lands, its builder merges main into #3's branch and resolves the conflict there, a delta review checks the resolution at the new head, then it boards the next train (node "${TRAIN}" find --pr 3 --out <file>)`), joined.next.join('\n'));
   assert.doesNotMatch(joined.next.join('\n'), /--next-train|at once/, 'G2 round 1 M1: no step that cannot succeed');
   // The train body tells the same path for the dropped joiner.
   assert.match(train.body(train.checkManifest(JSON.parse(fs.readFileSync(first.out, 'utf8')))), /\| #3 \| `[0-9a-f]{40}` \| conflicts with the train \| once this train lands, its builder merges main into #3's branch and resolves the conflict there/);

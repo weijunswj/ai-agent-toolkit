@@ -750,7 +750,17 @@ test('O-37 a ready pull request left waiting with main free stops the controller
   const first = fx.run();
   assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
   assert.match(first.output.reason, /Ready pull requests left waiting \(read live from GitHub\) \(1\):\n- LAND_DUE on PR #2: ready at aaaaaaa \(a G2 PASS for its head, required checks green\) with main free and nothing landing: it merges alone/);
-  assert.match(first.output.reason, /run node repo\/scripts\/toolkit-merge-train\.cjs find --pr <n>\. With main free one ready pull request merges alone and two or more go as one train/);
+  // Every step by the installed copy's absolute path, alone; under task auto-merge the eligibility check for
+  // the exact head comes before the lone merge, and a train lands by the exact allowed land command (10 Dec
+  // 2026: a landing named by the checkout path, piped, or merged with no eligibility check was refused by
+  // auto mode before the merge card could show).
+  const step = first.output.reason.split('\n').find(line => line.startsWith('Land each this turn'));
+  assert.match(step, /^Land each this turn by the landing rule: run node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --pr <n> --out <file>, alone, and follow its next step\. With main free one ready pull request merges alone/);
+  const check = step.indexOf('/repo/scripts/toolkit-auto-merge-eligible.cjs" --base origin/<default branch> --head <its full head> --body-file ');
+  const merge = step.indexOf('merge only on exit 0, with gh pr merge <n> --merge --match-head-commit <its full head> alone');
+  assert.ok(check > 0 && merge > check, step);
+  assert.match(step, /Two or more go as one train, landed with node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" land --manifest <file> --pr <train PR> --head <its full head>, alone and unpiped/);
+  assert.doesNotMatch(step, /node repo\/scripts\/|--repo /);
   assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same pull request at the same head stops once');
   // A new head is a new entry.
   fx.github.prs.get(2).head = 'b'.repeat(40);
@@ -2487,7 +2497,7 @@ test('O-49d an auto-merge answer never given is the owner\'s: asked once, never 
   assert.match(first.output.reason, /Programme file behind this Toolkit \(1\):\n- the merged programme file holds no auto-merge answer: ask the owner once, on or off\n/);
   assert.match(first.output.reason, /For an answer never given, ask the owner once, in plain words, and pass their answer to node "[^"]+toolkit-governance\.cjs" setup\./);
   // Row 29 (owner pick A): a raise alone lands under task auto-merge; any other update keeps the card.
-  assert.match(first.output.reason, /with task auto-merge on, one that only raises min_toolkit lands once its checks pass, with one notice to the owner after, and any other goes to the owner's merge card\. For an answer/);
+  assert.match(first.output.reason, /with task auto-merge on, one that only raises min_toolkit lands once its checks pass \(programme-update brings one behind main up to date first and says so; it is not ready until its checks pass at the new head\), only after the eligibility check it names, run alone for that exact head, exits 0, with one notice to the owner after, and any other goes to the owner's merge card\. For an answer/);
   assert.equal(behindLine(first.output.reason), undefined, 'nothing derived, so no update');
   assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });
   // Behind too: both entries, the update first.
