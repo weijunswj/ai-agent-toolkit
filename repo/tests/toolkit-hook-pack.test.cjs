@@ -496,3 +496,29 @@ test('a row fixture with a file another process holds open is removed once the h
   assert.equal(seen.target, fixture.dir, 'the fixture was removed while held');
   assert.equal(fs.existsSync(fixture.dir), false, 'the fixture goes once the hold ends');
 });
+
+// #1546 row 32: the turn-end check reads the CHANGELOG the plugin copy ships for the newest release older
+// copies must update to, so the pack's copy carries it as installed copies do, and a row can set a
+// governed fixture's min_toolkit to that release (`flagged`), read from the copy its hooks run from.
+test('a governed fixture\'s min_toolkit flagged is the plugin copy\'s newest release older copies must update to', async (t) => {
+  for (const repo of [{ governance: 'enabled', min_toolkit: 'flagged' }, { governance: 'enabled', min_toolkit: '3.2.1' }]) assert.deepEqual(pack.rowErrors(row({ fixture: { repo } })), [], JSON.stringify(repo));
+  for (const repo of [{ governance: 'enabled', min_toolkit: 'latest' }, { governance: 'disabled', min_toolkit: 'flagged' }, { governance: 'enabled', min_toolkit: 3 }]) assert.ok(pack.rowErrors(row({ fixture: { repo } })).length, JSON.stringify(repo));
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-pack-flagged-'));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const pluginWith = (name, changelog) => {
+    const root = path.join(scratch, name);
+    fs.mkdirSync(path.join(root, 'repo', 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'repo', 'docs', 'CHANGELOG.md'), changelog);
+    return root;
+  };
+  const flaggedRoot = pluginWith('flagged', '# Changelog\n\n## 3.9.2\n\n### Fixed\n\n- **a:** b\n\n## 3.9.1\n\n### Older copies must update\n\n- **Governed repositories raise min_toolkit to this release:** it adds `X_CODE`.\n\n## 3.9.0\n\n### Fixed\n\n- **c:** d\n');
+  const fixture = new pack.Fixture(fs.mkdtempSync(path.join(scratch, 'row-')), { repo: { governance: 'enabled', name: 'flagged', task_auto_merge: 'off', min_toolkit: 'flagged' } }, { pluginRoot: flaggedRoot });
+  t.after(() => fixture.remove());
+  const binding = JSON.parse(fs.readFileSync(path.join(fixture.work, '.github', 'toolkit-programme.json'), 'utf8'));
+  assert.equal(binding.min_toolkit, '3.9.1', 'the newest release with the section, not the newest release');
+  assert.deepEqual(binding.dependency_updates, { auto_merge: 'off', github_actions: 'owner' }, 'with a switch, the Dependabot members it derives, as a current setup writes them');
+  assert.deepEqual(binding.task_prs, { auto_merge: 'off' });
+  // A copy whose CHANGELOG names no such release fails the row rather than guessing a version.
+  const plainRoot = pluginWith('plain', '# Changelog\n\n## 3.9.2\n\n### Fixed\n\n- **a:** b\n');
+  assert.throws(() => new pack.Fixture(fs.mkdtempSync(path.join(scratch, 'row-')), { repo: { governance: 'enabled', name: 'plain', min_toolkit: 'flagged' } }, { pluginRoot: plainRoot }), /names no release older copies must update to/);
+});

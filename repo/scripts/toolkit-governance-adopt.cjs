@@ -204,9 +204,12 @@ function adopt({ root, into, plan, writer, switches = governance.autoMergeChange
     ...plan.draft,
     parents: [{ issue, record_prefix: `INT-${discovery.initials(name)}${issue}-` }],
     store: { kind: 'github', repository: store, branch: 'main', path: `state/${owner}/${name}/` },
-    // The guided setup's own version: a Toolkit that knows the setup hold (toolkit-governance-ready.cjs),
-    // so governance holds while a part is missing, and an older copy reads the file as too new.
-    min_toolkit: require('./toolkit-version.cjs').readToolkitVersion(),
+    // The newest release older copies must update to, at or below the guided setup's own version
+    // (toolkit-readers-first.cjs neededRelease, the rule every later update follows: INT-TK421-1549), so
+    // a copy one plain release behind is not told to update. Every such release knows the setup hold
+    // (toolkit-governance-ready.cjs HOLD_FROM is far below the first one), so governance holds while a
+    // part is missing, and an older copy reads the file as too new.
+    min_toolkit: require('./toolkit-readers-first.cjs').neededRelease(require('./toolkit-version.cjs').readToolkitVersion()),
   }, switches);
   return { binding, made, lines };
 }
