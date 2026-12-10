@@ -206,6 +206,10 @@ function leadingContexts(text, blocks) {
   return out;
 }
 
+// The host's session context blocks an opening starts with, as parseBrief reads them. Exported so a
+// read-only reporter (toolkit-opening-outline.cjs) uses this rule, not a copy of it.
+const hostContexts = text => leadingContexts(text, contextBlocks(text));
+
 // A text with its closed session context blocks removed.
 function withoutContexts(text) {
   let out = '';
@@ -301,7 +305,7 @@ function parseBrief(text, { opening = true } = {}) {
   if (typeof text !== 'string') return out;
   // The host puts its own relay after the session context it opens the message with, so a spawn relay
   // written inside that context (project instructions, a shared file) is never the opening's relay.
-  const leading = opening ? leadingContexts(text, contextBlocks(text)) : [];
+  const leading = opening ? hostContexts(text) : [];
   const spawn = spawnRelay(text, leading);
   // No host relay (a cloud Projects thread a mention or a person opens, a desktop side session, a plain
   // prompt): the session context is the host's and never a brief, so only the text after it is read. A
@@ -800,5 +804,5 @@ function main(argv = process.argv.slice(2), environment = process.env, write = t
   return 0;
 }
 
-module.exports = Object.freeze({ EFFORTS, ROLE_MEMBER, WORDING_EFFORT, chatEffects, checkBriefRoute, declaredGate, evaluate, loadRegistry, main, membersOf, parseBrief, pinFor, preToolUse, readTranscript, registryModel, stampLines, stampStatus, transcriptFor });
+module.exports = Object.freeze({ EFFORTS, ROLE_MEMBER, WORDING_EFFORT, chatEffects, checkBriefRoute, declaredGate, evaluate, hostContexts, loadRegistry, main, membersOf, parseBrief, pinFor, preToolUse, readTranscript, registryModel, stampLines, stampStatus, transcriptFor });
 if (require.main === module) process.exitCode = main();
