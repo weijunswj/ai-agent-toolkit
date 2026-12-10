@@ -1151,6 +1151,8 @@ cp.spawnSync = function(file, args, options) {
   expand(value, plugin) {
     if (typeof value === 'string') {
       if (plugin !== undefined) value = value.replaceAll('{plugin}', plugin);
+      // The repeated text writes a brace as \{ or \} (in JSON: \\{ and \\}).
+      value = value.replace(/\{repeat:(\d{1,7}):((?:\\[{}]|[^{}])*)\}/g, (_, count, text) => text.replace(/\\([{}])/g, '$1').repeat(Number(count)));
       return value.replaceAll('{work}', this.work).replaceAll('{home}', this.home).replaceAll('{dir}', this.dir)
         .replaceAll('{trees}', this.trees).replaceAll('{transcript}', this.transcript).replaceAll('{credential}', fakeCredential())
         .replaceAll('{head7}', (this.head || '').slice(0,7)).replaceAll('{headUpper}', (this.head || '').toUpperCase()).replaceAll('{head}', this.head || '').replaceAll('{now}', this.#now().toISOString());
