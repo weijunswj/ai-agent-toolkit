@@ -1899,13 +1899,7 @@ test('a merge hold that fails reads spelled merge and push words on its failure 
     assert.match(claudeHook.respond('PreToolUse', bash(away, command), unloaded).hookSpecificOutput?.permissionDecisionReason || '', /merge check failed/, command);
   }
   for (const command of ["$'\\x67it' push origin main", '{git,push} origin main', 'gi\\\nt push origin main']) assert.equal(hold.mayMerge(bash(ctx.root, command)), true, command);
-  // The hooks keep their own copy of the shell reader's spelling readings, since that module may be
-  // what failed: the same lines, character for character.
-  const source = file => fs.readFileSync(path.join(__dirname, '..', 'scripts', file), 'utf8').replace(/\r\n/g, '\n');
-  const copied = file => ['SPELLING_MARKS', 'LINE_CONTINUATION', 'CHARACTER_ESCAPE', 'BRACE_ALTERNATIVES'].map(name => source(file).match(new RegExp(`^const ${name} = .*$`, 'm'))?.[0])
-    .concat(source(file).match(/^function spellingReadings\(text\) \{\n[\s\S]*?\n\}$/m)?.[0]);
-  assert.ok(copied('toolkit-shell-call.cjs').every(Boolean));
-  for (const hook of ['toolkit-governance-hook.cjs', 'toolkit-codex-helper-hook.cjs', 'toolkit-claude-attribution-hook.cjs']) assert.deepEqual(copied(hook), copied('toolkit-shell-call.cjs'), hook);
+  // The hooks' copies of the spelling readings are checked in toolkit-shell-call.test.cjs.
   // Controls: a plain read is no merge on either screen.
   assert.equal(hold.mayMerge(bash(ctx.root, 'git status')), false);
   assert.notEqual(claudeHook.respond('PreToolUse', bash(away, 'git status'), unloaded).hookSpecificOutput?.permissionDecision, 'deny');

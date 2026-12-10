@@ -133,6 +133,17 @@ test('unreadable shapes with a git word spelled with quotes, escapes or PowerShe
 
 // Named failure (#1005, PR 1900 G2 L5): bash runs $'\x67it', gi<line continuation>t, /usr/bin/gi\t and
 // {git,push} as git, but the reader and its screens read them as other words, so a push hid in them.
+// The hooks keep their own copy of the spelling readings, since this module may be what failed to
+// load; a screen with an older copy would be narrower than the reader. Same lines, character for character.
+test('the hooks copy the spelling readings exactly', () => {
+  const fs = require('node:fs');
+  const source = file => fs.readFileSync(path.join(__dirname, '..', 'scripts', file), 'utf8').replace(/\r\n/g, '\n');
+  const copied = file => ['SPELLING_MARKS', 'LINE_CONTINUATION', 'CHARACTER_ESCAPE', 'BRACE_ALTERNATIVES'].map(name => source(file).match(new RegExp(`^const ${name} = .*$`, 'm'))?.[0])
+    .concat(source(file).match(/^function spellingReadings\(text\) \{\n[\s\S]*?\n\}$/m)?.[0]);
+  assert.ok(copied('toolkit-shell-call.cjs').every(Boolean));
+  for (const hook of ['toolkit-governance-hook.cjs', 'toolkit-codex-helper-hook.cjs', 'toolkit-claude-attribution-hook.cjs']) assert.deepEqual(copied(hook), copied('toolkit-shell-call.cjs'), hook);
+});
+
 test('git and gh words are read as the shell runs them: escapes, continuations, paths and braces', () => {
   const words = (text, options) => closureReader.shellCommands(text, options).map(command => command.words);
   assert.deepEqual(words('{git,push} origin feature'), [['git', 'push', 'origin', 'feature']]);
