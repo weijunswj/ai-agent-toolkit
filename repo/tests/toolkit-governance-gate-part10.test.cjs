@@ -133,7 +133,10 @@ test('the desktop app\'s session start says how to ask the owner, governance on,
   }
   // Every source and entry point, with the governance text itself left out.
   const quiet = { gate: { SESSION_TEXT_LIMIT: gate.SESSION_TEXT_LIMIT, startSession() {}, sessionIdOf: gate.sessionIdOf, sessionLine: () => '' }, repoCatchUp: { catchUp: () => null } };
-  for (const source of ['startup', 'resume', 'clear', 'compact']) assert.equal(start(plain, desktop, source, quiet), words, source);
+  for (const source of ['startup', 'resume', 'clear']) assert.equal(start(plain, desktop, source, quiet), words, source);
+  // After a compaction every chat gets the kept-through-compaction text first (toolkit-keep-this.cjs):
+  // here, with no records, its one line; the asking line still ends the text.
+  assert.equal(start(plain, desktop, 'compact', quiet), `${require('../scripts/toolkit-keep-this.cjs').NOTHING}\n\n${words}`, 'compact');
   assert.equal(start(plain, { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop-3p' }, 'startup', quiet), words);
   // Only the desktop app: the terminal, the IDE extensions, headless runs, and a cloud session (a
   // Projects thread included) never get it.

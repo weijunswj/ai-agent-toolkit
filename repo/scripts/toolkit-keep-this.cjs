@@ -18,9 +18,11 @@
 // the model. The block says how old its oldest list is ("stale" past the cache's own refresh age), names
 // any list the last refresh could not read, and names the command that reads live state.
 //
-// It never writes, starts a process or reads the network, never blocks or delays anything, and adds
-// nothing in a folder with no governed repository, with governance off, or with no records for the chat.
-// A record that exists but cannot be read gives one line telling the chat to read live state instead.
+// It never writes, starts a process or reads the network, and never blocks or delays anything. Every
+// chat gets a block (owner, 4 Dec 2026: "every compact uses the summary thing"): a chat these records
+// hold nothing for (a folder with no governed repository, governance off, no records, a chat started by
+// another chat with no gate record) gets one line saying so, so it never reads its compaction summary as
+// whole. A record that exists but cannot be read gives one line telling the chat to read live state.
 // It fits the room it is given: lines are dropped lowest priority first, and nothing is cut mid-line.
 // Harness-neutral (hook-scope library row): each host's session-start entry decides when to call it and
 // passes this chat's host session and whether the owner started it.
@@ -41,6 +43,7 @@ const URL_LIMIT = 300;
 // Lines shown at or after this order are notes (unreadable, read live), not facts.
 const FOOTER = 80;
 const UNREADABLE ="Toolkit could not read this computer's records for this chat; read live state before acting.";
+const NOTHING = "Kept through compaction (Toolkit): this computer's records hold nothing for this chat, so the compaction summary is all it keeps; read live state (git, its pull request, its task) before you answer status or act.";
 
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const short = sha => (typeof sha === 'string' && SHA40.test(sha) ? sha.slice(0, 7) : null);
@@ -73,8 +76,11 @@ class KeepThis {
   }
 
   // This computer's own readers. `registryOptions` is the Toolkit user-state override tests pass;
-  // `home` the home folder the attention cache and command paths are read from.
-  static local({ registryOptions = {}, home } = {}) {
+  // `home` the home folder the attention cache and command paths are read from; `liveLanes` the host's
+  // reader of the live-lanes setting (toolkit-controller-settings.cjs liveLanes), passed in because that
+  // module holds harness words a shared module may not load: a host that passes none shows lanes in use
+  // with no cap figure.
+  static local({ registryOptions = {}, home, liveLanes = null } = {}) {
     const scripts = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
     const cacheDeps = home ? { home } : {};
     const attention = require(path.join(scripts, 'programme-attention-cache.cjs'));
@@ -97,7 +103,7 @@ class KeepThis {
         STALE_MS: attention.STALE_MS,
         ageText: attention.ageText,
       },
-      settings: { liveLanes: query => require('./toolkit-controller-settings.cjs').liveLanes({ ...query, registryOptions }) },
+      settings: { liveLanes: query => (typeof liveLanes === 'function' ? liveLanes({ ...query, registryOptions }) : null) },
       store: {
         handoverUrl: (root, issue) => {
           const binding = require('./toolkit-store.cjs').mergedStoreBinding(root, { stateOptions: registryOptions });
@@ -114,24 +120,23 @@ class KeepThis {
     });
   }
 
-  // The block for the chat at `cwd`, at most `limit` bytes, or ''. `hostSession` is this chat's host
-  // session id (or null), `ownerStarted` a boolean or a function asked only when the controller part
-  // could show. Never throws.
+  // The block for the chat at `cwd` (any folder, or none), at most `limit` bytes; '' only when not even
+  // one line fits. `hostSession` is this chat's host session id (or null), `ownerStarted` a boolean or a
+  // function asked only when the controller part could show. Never throws.
   text({ cwd, hostSession = null, ownerStarted = false, limit = BLOCK_LIMIT } = {}) {
     const room = Math.min(BLOCK_LIMIT, Number.isFinite(limit) ? limit : 0);
     if (room <= 0) return '';
-    let governed = false;
+    const one = line => (bytes(line) <= room ? line : '');
     try {
-      const root = this.#governance.root(cwd);
-      if (!root) return '';
+      const root = typeof cwd === 'string' && cwd ? this.#governance.root(cwd) : null;
+      if (!root) return one(NOTHING);
       const repository = this.#governance.repository(root);
-      if (!REPO.test(repository)) return '';
+      if (!REPO.test(repository)) return one(NOTHING);
       const state = this.#governance.state(root);
-      if (!state || state.state !== 'ENABLED' || state.programme_records_bind !== true) return '';
-      governed = true;
+      if (!state || state.state !== 'ENABLED' || state.programme_records_bind !== true) return one(NOTHING);
       return this.#block({ root, repository, state, hostSession, ownerStarted, room });
     } catch {
-      return governed && bytes(UNREADABLE) <= room ? UNREADABLE : '';
+      return one(UNREADABLE);
     }
   }
 
@@ -158,7 +163,9 @@ class KeepThis {
     const unreadable = records === null || (cacheUnreadable && (job !== null || ownerChat()));
     if (unreadable && !items.length) return bytes(UNREADABLE) <= room ? UNREADABLE : '';
     if (unreadable) items.push({ rank: 2, order: 80, text: `- ${UNREADABLE}` });
-    if (!items.length) return '';
+    // Nothing kept for this chat is said, never left silent; facts with no room give nothing at all, since
+    // "nothing kept" would then be false.
+    if (!items.length) return bytes(NOTHING) <= room ? NOTHING : '';
     return fit(this.#header(cache, job), items, room);
   }
 
@@ -249,4 +256,4 @@ function fit(header, items, room) {
   return kept.some(item => item.order < FOOTER) ? [header, ...kept.sort((a, b) => a.order - b.order).map(item => item.text)].join('\n') : '';
 }
 
-module.exports = Object.freeze({ BLOCK_LIMIT, LIST_LIMIT, UNREADABLE, KeepThis });
+module.exports = Object.freeze({ BLOCK_LIMIT, LIST_LIMIT, UNREADABLE, NOTHING, KeepThis });
