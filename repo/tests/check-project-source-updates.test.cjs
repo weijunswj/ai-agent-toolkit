@@ -505,6 +505,73 @@ test('an unsafe watch_also fails closed before any upstream request', async () =
   }
 });
 
+// When the folder and LICENSE both changed, "Latest observed commit" names the newest of the two,
+// so a reviewer who copies it into review-state.json clears both paths on the next run. The fake
+// answers each path's history at the other path's newest commit: the licence commit sits after
+// the folder commit, so the folder's newest commit is already visible at it.
+function bothChangedLock() {
+  const lock = watchedLock();
+  lock.watch_also = ['LICENSE'];
+  return lock;
+}
+
+test('with two changed paths, the latest observed commit is the newest of them and clears both', async () => {
+  const workspace = tempWorkspace();
+  writeJson(path.join(workspace, sourceLockRel), bothChangedLock());
+  const pathHistory = { main: newPathSha, [lockedSha]: pathShaAtPin, [newLicenceSha]: newPathSha };
+  const alsoHistory = { LICENSE: { main: newLicenceSha, [lockedSha]: licenceShaAtPin, [newPathSha]: licenceShaAtPin } };
+  const reportPath = path.join(workspace, 'repo/source-watch/reviews/active-third-party-updates.md');
+  await withRoutedGitHub({ branchSha: latestSha, pathHistory, alsoHistory }, async (apiBaseUrl) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /PR needed: yes/);
+  });
+  const report = fs.readFileSync(reportPath, 'utf8');
+  assert.match(report, /Changed paths: `plugins\/example-plugin` \(now `4{40}`\), `LICENSE` \(now `6{40}`\)/);
+  assert.match(report, new RegExp('Latest observed commit: `' + newLicenceSha + '`'));
+  // The reviewer copies that commit into the cursor: the next run raises nothing.
+  writeJson(path.join(workspace, 'repo/source-watch/review-state.json'), reviewStateDoc(newLicenceSha));
+  await withRoutedGitHub({ branchSha: latestSha, pathHistory, alsoHistory }, async (apiBaseUrl) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /no actionable updates found/i);
+  });
+});
+
+test('with two changed paths where the first is newer, the latest observed commit stays the first', async () => {
+  const workspace = tempWorkspace();
+  writeJson(path.join(workspace, sourceLockRel), bothChangedLock());
+  const pathHistory = { main: newPathSha, [lockedSha]: pathShaAtPin };
+  const alsoHistory = { LICENSE: { main: newLicenceSha, [lockedSha]: licenceShaAtPin, [newPathSha]: newLicenceSha } };
+  await withRoutedGitHub({ branchSha: latestSha, pathHistory, alsoHistory }, async (apiBaseUrl, requests) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(requests, [
+      pathQuery('main'), pathQuery(lockedSha),
+      pathQuery('main', 'LICENSE'), pathQuery(lockedSha, 'LICENSE'),
+      pathQuery(newPathSha, 'LICENSE')
+    ]);
+  });
+  const report = fs.readFileSync(path.join(workspace, 'repo/source-watch/reviews/active-third-party-updates.md'), 'utf8');
+  assert.match(report, new RegExp('Latest observed commit: `' + newPathSha + '`'));
+});
+
+// Changes on two merged side branches: neither path's newest commit sees the other, so no path
+// commit clears both and the branch tip (which holds both) is named instead.
+test('with two changed paths on separate merged branches, the latest observed commit is the branch tip', async () => {
+  const workspace = tempWorkspace();
+  writeJson(path.join(workspace, sourceLockRel), bothChangedLock());
+  const pathHistory = { main: newPathSha, [lockedSha]: pathShaAtPin, [newLicenceSha]: pathShaAtPin };
+  const alsoHistory = { LICENSE: { main: newLicenceSha, [lockedSha]: licenceShaAtPin, [newPathSha]: licenceShaAtPin } };
+  await withRoutedGitHub({ branchSha: latestSha, pathHistory, alsoHistory }, async (apiBaseUrl, requests) => {
+    const result = await runScript(workspace, apiBaseUrl);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(requests.at(-1), '/repos/example-owner/example-repo/commits/main');
+  });
+  const report = fs.readFileSync(path.join(workspace, 'repo/source-watch/reviews/active-third-party-updates.md'), 'utf8');
+  assert.match(report, new RegExp('Latest observed commit: `' + latestSha + '`'));
+});
+
 // One copy of the GitHub commit reads: the lock watcher and the advisory targets both load the
 // shared module, and neither keeps its own HTTP client or commits query.
 test('the lock watcher and advisory targets share one GitHub commits reader', () => {

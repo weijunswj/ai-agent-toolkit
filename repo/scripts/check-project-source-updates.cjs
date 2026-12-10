@@ -96,23 +96,35 @@ function activeThirdPartyLocks(lockFiles) {
 // when unchanged, else { latest, changedPaths }. Without watch_path: the branch tip differs. With
 // it: for watch_path and each watch_also path, the newest commit touching that path on the branch
 // differs from the newest one touching it at the comparison commit, so branch commits outside
-// those paths raise no notice. `latest` is the first changed path's newest commit.
+// those paths raise no notice. `latest` is a commit that already holds every changed path's newest
+// commit, so a reviewed-through cursor set to it clears all of them on the next run.
 async function upstreamChangeForLock(lock, { watchPath, watchAlso }, comparisonCommit, env) {
   const label = `${lock.source_repo}@${lock.source_ref}`;
   const same = (a, b) => a.toLowerCase() === String(b || '').toLowerCase();
+  const branchTip = () => latestCommitOnRef({ repo: lock.source_repo, ref: lock.source_ref, label }, env);
   if (!watchPath) {
-    const latest = await latestCommitOnRef({ repo: lock.source_repo, ref: lock.source_ref, label }, env);
+    const latest = await branchTip();
     return same(latest, comparisonCommit) ? null : { latest, changedPaths: [] };
   }
+  const pathAt = (watched, ref) => latestCommitForPath({ repo: lock.source_repo, path: watched, label: `${label}:${watched}`, ref }, env);
   const changedPaths = [];
   for (const watched of [watchPath, ...watchAlso]) {
-    const query = { repo: lock.source_repo, path: watched, label: `${label}:${watched}` };
-    const latest = await latestCommitForPath({ ...query, ref: lock.source_ref }, env);
+    const latest = await pathAt(watched, lock.source_ref);
     if (same(latest, comparisonCommit)) continue;
-    const atComparison = await latestCommitForPath({ ...query, ref: comparisonCommit }, env);
+    const atComparison = await pathAt(watched, comparisonCommit);
     if (!same(latest, atComparison)) changedPaths.push({ path: watched, latest });
   }
-  return changedPaths.length ? { latest: changedPaths[0].latest, changedPaths } : null;
+  if (!changedPaths.length) return null;
+  // The newest changed-path commit is the one at which every other changed path already shows its
+  // newest commit: the same check the next run makes against the cursor. When none holds all of
+  // them (changes on separate merged branches), the branch tip does.
+  let newest = changedPaths[0];
+  for (const next of changedPaths.slice(1)) {
+    if (same(await pathAt(next.path, newest.latest), next.latest)) continue;
+    if (!same(await pathAt(newest.path, next.latest), newest.latest)) return { latest: await branchTip(), changedPaths };
+    newest = next;
+  }
+  return { latest: newest.latest, changedPaths };
 }
 
 function sourceLockPathFromLock(lockFile) {
