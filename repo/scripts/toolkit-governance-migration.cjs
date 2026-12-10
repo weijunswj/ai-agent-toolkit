@@ -131,7 +131,9 @@ function securityLeft(checks, { fileDetails, waitsOnProtection, protectionHeld, 
   const steps = [], waits = [];
   let free = false, unmerged = false;
   for (const [id, check] of Object.entries(checks || {})) {
-    if (id === 'S7' && check.status === 'drift' && protectionFree && ownLines(check).some(detail => protectionLine(id, detail))) free = true;
+    // On GitHub Free any S7 drift means dependency auto-merge is not available, a workflow line alone
+    // included (PR 1966 G2 round 1 L1, the summary's same family).
+    if (id === 'S7' && check.status === 'drift' && protectionFree) free = true;
     if (id === 'S7' && check.status === 'drift' && protectionOn && !waitsOnProtection && ownLines(check).length === 1 && ownLines(check)[0] === security.PROTECTION_WAITS[0]) unmerged = true;
     if (id === 'S7' && waitsOnProtection && !protectionFree && check.status === 'drift' && onlyProtection(check)) waits.push(wait);
     else if (check.status === 'drift' || (check.status === 'unverified' && check.by_hand === true)) steps.push(...stepsOf(id, check));
@@ -336,8 +338,11 @@ class GovernanceMaintenance {
   // Toolkit's auto-merge path) goes to the controller like a workflow weakness, never by hand.
   #securityEnd(row, securities, { on, unavailable: notOnPlan = [], held, retry, because, controller = [] }) {
     const result = this.#securityFor(row);
-    if (result.status === 'conformant') { on.push('the free dependency and security settings'); return; }
     if (result.status === 'not-applicable') return;
+    // Dependency auto-merge where GitHub Free cannot protect the default branch is named as not
+    // available, as the summary says it (PR 1889 G2 round 2 L5).
+    if (result.checks?.S7?.status === 'not-on-plan') notOnPlan.push('dependency auto-merge');
+    if (result.status === 'conformant') { on.push('the free dependency and security settings'); return; }
     const protectionLeft = controller.length > 0;
     const files = security.repositoryFileFindings(result);
     const fileDetails = new Set(files.map(finding => finding.detail));
@@ -366,7 +371,9 @@ class GovernanceMaintenance {
     if (left.free) notOnPlan.push('dependency auto-merge');
     if (!steps.length && !waits.length) {
       if (left.free) { if (!files.length) on.push('the free dependency and security settings'); }
-      else if (left.unmerged) retry.push('allow auto-merge waits until the required checks in this working tree\'s programme file are merged');
+      // Only merging this working tree's required checks ends the wait, as the summary says; a retry
+      // would read the same (PR 1889 G2 round 2 L4: the finish failed and said "try again").
+      else if (left.unmerged) held.push({ name: 'some dependency and security settings', step: 'allow auto-merge waits until the required checks in this working tree\'s programme file are merged; then Toolkit turns it on.', controller: true });
       else if (!files.length || !result.fixes) retry.push('the security settings could not be read back');
       return;
     }
