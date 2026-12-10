@@ -31,6 +31,31 @@ This toolkit does not vendor or execute external:
 
 License: Apache-2.0. Public attribution is required.
 
+## Humanize Writing
+
+The external `Traction-AI-Labs/skills` project (folder `plugins/humanize-writing`) is used only as an attribution source for writing guidance Toolkit re-authored into its playbooks.
+
+The active lock at `repo/source-watch/provenance/traction-humanize-writing/SOURCE-LOCK.json` records the upstream repo, ref, pinned commit, file pins, attribution requirement, the watched folder and root licence and notice files, and the manual-review update policy.
+
+Reviewed source:
+
+- `Traction-AI-Labs/skills`, `plugins/humanize-writing` at commit `a74d98b04a9b15610c07a2550ea90c94a68f0b7c` (plugin version 0.2.0)
+- The skill file, both reference files, plugin README, licence, manifest and the repository root notice
+- Reviewed date: 2026-12-08
+
+### What Was Used
+
+Toolkit re-authored, in its own words, parts of the skill and its pattern list into `skills/toolkit-playbooks/writing-for-readers.md`: add nothing and strengthen nothing, the five sentence tests, a short act-on-sight list, the both-ways check and the draft-is-content line, aimed at Toolkit's readers.
+
+### What Was Not Used
+
+- The genre table (marketing pages, cover letters, bios, personal posts, legal text), writing-sample matching and the AI-detector note: outside Toolkit's surfaces.
+- The word list and dash advice, and the worked examples in `references/examples.md`.
+- The manifest, icon and README install text.
+- The Go Deeper plugin in the same repository, reviewed and rejected: its proactive offers of a depth pass clash with Toolkit's no-unasked-work rules, and its core prompt is third-party essay text with no stated licence. No lock covers it.
+
+License: MIT. Public attribution is required; the adapted text says it was changed by AI Agent Toolkit.
+
 ## Truthstone Practices
 
 The external `tohin003/Truthstone` project (folder `plugins/truthstone-practices`) is used only as an attribution source for practice text Toolkit re-authored into its playbooks.

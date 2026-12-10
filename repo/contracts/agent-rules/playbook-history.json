@@ -24,7 +24,8 @@
       "cff7f17868feec1b",
       "f7c90dc9718d29da",
       "21b3850940d49aec",
-      "4d896731fb1d77ea"
+      "4d896731fb1d77ea",
+      "5315245dcefde948"
     ],
     "baseline-workflow.md": [
       "0431e8d289df2646"
@@ -50,7 +51,8 @@
       "5b3639a8e892689a",
       "7a7bad252dd3d149",
       "d83859b182bb3246",
-      "de6b68efb8e3d5c6"
+      "de6b68efb8e3d5c6",
+      "d7007f78eaf709dd"
     ],
     "fast-tests-and-sharding.md": [
       "17bc45f3689b2561",
@@ -197,6 +199,9 @@
     "windows-command-hygiene.md": [
       "82560ee1a6693611",
       "8b7f495378558a6d"
+    ],
+    "writing-for-readers.md": [
+      "a0b308dd6f9c4958"
     ]
   }
 }
