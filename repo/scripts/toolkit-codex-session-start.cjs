@@ -100,6 +100,12 @@ function keptThroughCompaction(input, dependencies, printed) {
   } catch { return ''; }
 }
 
+// A part of a user message that Codex itself writes, never the person: the AGENTS.md text, or a fragment it
+// wraps in its own tag (<environment_context>, <skill>, <user_shell_command>, <codex_internal_context ...>
+// and the rest of openai/codex's contextual user fragments). Without it, an AGENTS.md quoting a brief made
+// every owner chat in that folder a gate chat.
+const HOST_CONTEXT = /^\s*(?:# AGENTS\.md instructions|<[a-z][a-z0-9_]*[\s>])/;
+
 // The gate (G0, G1, G2 or DESIGN_CHALLENGE) the prompt a Codex chat opened with declares, or null. The
 // failure it prevents: a Codex gate chat no one marked or recorded got the controller's lanes, owner steps
 // and held landings after a compaction, since Codex gate launches set no launcher variable and a Codex app
@@ -107,8 +113,10 @@ function keptThroughCompaction(input, dependencies, printed) {
 // gate route check reads a brief (toolkit-gate-brief.cjs: a Gate line naming no gate, or one with no
 // Route line, declares nothing). Read from the hook input's transcript_path, Codex's session log: each
 // user message before the chat's first reply, tool call or reasoning, within the log's head
-// (toolkit-transcript-head.cjs); the host's own developer and context messages declare nothing. A log that
-// is missing, unreadable or holds no such message gives null, so the chat keeps the lists as before.
+// (toolkit-transcript-head.cjs). The host's own items declare nothing and end nothing: its tool list
+// (`additional_tools`, which Codex Desktop writes first), its developer messages, and the context it puts in
+// user messages (HOST_CONTEXT). A log that is missing, unreadable or holds no such message gives null, so the
+// chat keeps the lists as before.
 function openingGate(file) {
   if (typeof file !== 'string' || !file) return null;
   const { briefFields, declaredGate } = require('./toolkit-gate-brief.cjs');
@@ -116,9 +124,11 @@ function openingGate(file) {
   const read = entry => {
     const item = entry.type === 'response_item' && entry.payload && typeof entry.payload === 'object' ? entry.payload : null;
     if (!item) return null;
+    if (item.type === 'additional_tools') return null;
     if (item.type !== 'message' || item.role === 'assistant') return 'end';
     if (item.role !== 'user' || !Array.isArray(item.content)) return null;
-    const text = item.content.filter(part => part && part.type === 'input_text' && typeof part.text === 'string').map(part => part.text).join('\n');
+    const text = item.content.filter(part => part && part.type === 'input_text' && typeof part.text === 'string' && !HOST_CONTEXT.test(part.text))
+      .map(part => part.text).join('\n');
     return declaredGate(briefFields(text.split(/\r?\n/)));
   };
   const found = require('./toolkit-transcript-head.cjs').firstEntry(file, entry => read(entry) !== null);
