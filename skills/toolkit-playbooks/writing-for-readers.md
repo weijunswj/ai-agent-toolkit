@@ -21,7 +21,7 @@ Use this when rewriting or tightening text a person reads: an owner message, a P
 - **Load:** what does the reader learn here that the last sentence did not tell them?
 - **Voice:** is the actor named as this writer would name them to this reader? Where the draft leaves the actor unsaid, leave the sentence passive.
 
-Fix these wherever they appear: a contrast against a view the reader never had, a moral tacked on at the end, a question the next line answers, a sentence that only says what the text is about to do ("This PR...", "In this doc we will..."), a ready-made opening or sign-off, and sympathy the facts gave no cause for. Smaller tics (paired adjectives, a single bolded phrase) matter only when several appear together; one on its own may simply be how the writer writes.
+Fix these wherever they appear: a contrast against a view the reader never had, a moral tacked on at the end, a question the next line answers, a sentence that only says what the text is about to do ("This PR...", "In this doc we will..."), a ready-made opening or sign-off, and sympathy the facts gave no cause for. Smaller tics (paired adjectives, a single bolded phrase) count only in groups; one on its own may simply be how the writer writes.
 
 ## Rewrite
 
