@@ -77,9 +77,9 @@ function hookTimeoutMs(host, event, hook) {
   if (hook.timeout) return hook.timeout * 1000;
   hostTimeouts ??= JSON.parse(fs.readFileSync(path.join(ROOT, 'repo', 'tests', 'hook-pack', 'host-timeouts.json'), 'utf8')).hosts;
   const known = Object.hasOwn(hostTimeouts, host) ? hostTimeouts[host] : null;
-  const seconds = known && (Object.hasOwn(known.lowered_seconds, event) ? known.lowered_seconds[event] : known.default_seconds);
-  if (!Number.isInteger(seconds) || seconds < 1) throw new Error(`repo/tests/hook-pack/host-timeouts.json gives no default timeout for ${host} ${event}.`);
-  return seconds * 1000;
+  const ms = known && (Object.hasOwn(known.lowered_ms, event) ? known.lowered_ms[event] : known.default_ms);
+  if (!Number.isInteger(ms) || ms < 1) throw new Error(`repo/tests/hook-pack/host-timeouts.json gives no default timeout for ${host} ${event}.`);
+  return ms;
 }
 // The pack runs in its own CI job; a few rows at a time keeps each hook near its real speed.
 const DEFAULT_CONCURRENCY = Math.max(1, Math.min(6, Math.floor(os.availableParallelism() / 2)));
