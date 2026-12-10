@@ -2448,16 +2448,43 @@ test('O-49 the programme file behind this Toolkit by a patch or a minor stops a 
   }
 });
 
-test('O-49b an old min_toolkit (3.208.0) is behind the running release; Dependabot behind the auto-merge answer is named too', t => {
+test('O-49b an old min_toolkit (3.208.0) is behind the newest release older copies must update to; Dependabot behind the auto-merge answer is named too', t => {
   const { TOOLKIT_VERSION } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-version.cjs'));
+  const needed = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-readers-first.cjs')).neededRelease(TOOLKIT_VERSION);
   const old = behindFixture(t, { min_toolkit: '3.208.0' }).run();
   assert.equal(old.outcome, 'BLOCK');
-  assert.ok(behindLine(old.output.reason).includes(`sets min_toolkit to ${TOOLKIT_VERSION} (now 3.208.0)`), old.output.reason);
+  assert.ok(behindLine(old.output.reason).includes(`sets min_toolkit to ${needed} (now 3.208.0)`), old.output.reason);
   const fx = behindFixture(t, { min_toolkit: '3.208.0', task_prs: { auto_merge: 'after-gates', merge_train: 'on' }, dependency_updates: undefined });
   fx.deps.runningVersion = '3.208.0';
   const dependabot = fx.run();
   assert.equal(dependabot.outcome, 'BLOCK');
   assert.match(behindLine(dependabot.output.reason), /the update sets Dependabot auto-merge on, as your auto-merge answer covers Dependabot too$/);
+});
+
+// #1546 row 32 (INT-TK421-1542, 1549): the turn-end check raises min_toolkit only to the newest release
+// whose CHANGELOG entry says older copies must update, so plain releases after it stop no turn. Red on
+// the base: a file at the flagged release was behind every plain release after it.
+test('O-49e a programme file at the newest release older copies must update to stops no turn; one below it names that release', t => {
+  const readers = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-readers-first.cjs'));
+  const entry = (version, flagged) => `## ${version}\n\n### Fixed\n\n- **Fix ${version}:** words.\n${flagged ? '\n### Older copies must update\n\n- **Governed repositories raise min_toolkit to this release:** it adds the finding code `X_CODE`.\n' : ''}\n`;
+  const changelogText = `# Changelog\n\n${entry('3.207.2', false)}${entry('3.207.1', false)}${entry('3.207.0', true)}${entry('3.206.0', false)}`;
+  const withFlag = (fx, running) => Object.assign(fx.deps, { runningVersion: running, neededRelease: version => readers.neededRelease(version, { changelogText }) });
+  for (const running of ['3.207.0', '3.207.1', '3.207.2']) {
+    const fx = behindFixture(t, { min_toolkit: '3.207.0' });
+    withFlag(fx, running);
+    assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null }, `at the flagged release under ${running}`);
+  }
+  const below = behindFixture(t, { min_toolkit: '3.206.0' });
+  withFlag(below, '3.207.2');
+  const first = below.run();
+  assert.equal(first.outcome, 'BLOCK');
+  assert.equal(behindLine(first.output.reason), '- the merged programme file is behind Toolkit 3.207.0 (the newest release older copies must update to; this copy is 3.207.2): the update sets min_toolkit to 3.207.0 (now 3.206.0)');
+  // A plain release after it names the same update: the same entry, so it stays quiet.
+  withFlag(below, '3.207.3');
+  assert.deepEqual(below.run(), { outcome: 'SHOWN', output: null });
+  // This copy's own CHANGELOG by default: a file at its newest flagged release stops no turn.
+  const own = behindFixture(t, { min_toolkit: readers.neededRelease(require(path.join(ROOT, 'repo', 'scripts', 'toolkit-version.cjs')).TOOLKIT_VERSION) });
+  assert.deepEqual(own.run(), { outcome: 'NOTHING_OWED', output: null });
 });
 
 test('O-49c a programme file at this release, newer than it, with no min_toolkit, or not here at all lists nothing', t => {

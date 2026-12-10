@@ -63,9 +63,9 @@ const HOOK_SESSION_ID = 'hook-pack';
 const HOST_SESSIONS = Object.freeze(['matching', 'mismatching', 'empty']);
 const ROW_KEYS = new Set(['id', 'source', 'kind', 'hosts', 'event', 'payload', 'fixture', 'fault', 'expect', 'expect_by_host', 'status', 'known_bad_on', 'lane', 'added', 'issue', 'note', 'steps', 'host_session', 'postcondition', 'fixture_may_write']);
 const ID = /^[A-Z][A-Za-z0-9._-]*$/;
-// The plugin content the hooks can reach: both host manifests, the scripts and contracts, and the
-// skill scripts the hook modules load.
-const PLUGIN_PATHS = Object.freeze(['.claude-plugin', '.codex-plugin', 'repo/scripts', 'repo/contracts', 'skills', 'package.json']);
+// The plugin content the hooks can reach: both host manifests, the scripts and contracts, the skill scripts
+// the hook modules load, and the CHANGELOG every installed copy ships (the turn-end check's neededRelease).
+const PLUGIN_PATHS = Object.freeze(['.claude-plugin', '.codex-plugin', 'repo/scripts', 'repo/contracts', 'repo/docs/CHANGELOG.md', 'skills', 'package.json']);
 const HOOKS_JSON = Object.freeze({ claude: '.claude-plugin/hooks/hooks.json', codex: '.codex-plugin/hooks/hooks.json' });
 const ROOT_VARIABLE = Object.freeze({ claude: '${CLAUDE_PLUGIN_ROOT}', codex: '${PLUGIN_ROOT}' });
 // Each hook keeps its own timeout, as the hosts do, on a stall-module row too: a hook that runs a
@@ -257,7 +257,7 @@ function fixtureErrors(fixture) {
       if (repo.nested_worktrees !== undefined && (!Array.isArray(repo.nested_worktrees) || repo.nested_worktrees.some(tree => !tree || !/^[a-z0-9-]+$/.test(tree.branch || '')
         || (tree.commits !== undefined && (!Array.isArray(tree.commits) || tree.commits.some(commit => !commit || typeof commit.files !== 'object')))))) errors.push('fixture.repo.nested_worktrees lists { branch, commits } objects');
       if (repo.task_auto_merge !== undefined && (repo.governance !== 'enabled' || !TASK_AUTO_MERGE.includes(repo.task_auto_merge))) errors.push(`fixture.repo.task_auto_merge needs governance enabled and is one of ${TASK_AUTO_MERGE.join(', ')}`);
-      if (repo.min_toolkit !== undefined && (repo.governance !== 'enabled' || typeof repo.min_toolkit !== 'string' || !/^\d+\.\d+\.\d+$/.test(repo.min_toolkit))) errors.push('fixture.repo.min_toolkit needs governance enabled and is a MAJOR.MINOR.PATCH version');
+      if (repo.min_toolkit !== undefined && (repo.governance !== 'enabled' || typeof repo.min_toolkit !== 'string' || !(/^\d+\.\d+\.\d+$/.test(repo.min_toolkit) || repo.min_toolkit === 'flagged'))) errors.push('fixture.repo.min_toolkit needs governance enabled and is a MAJOR.MINOR.PATCH version or flagged');
       if (repo.legacy_answer !== undefined && !['yes', 'no', 'damaged'].includes(repo.legacy_answer)) errors.push('legacy_answer must be yes, no or damaged');
       if (repo.binding_status !== undefined && repo.binding_status !== 'unavailable') errors.push('binding_status must be unavailable');
       if (!GOVERNANCE.includes(repo.governance)) errors.push(`fixture.repo.governance must be one of ${GOVERNANCE.join(', ')}`);
@@ -557,7 +557,9 @@ function git(cwd, args, options = {}) {
 }
 
 class Fixture {
-  constructor(dir, spec = {}) {
+  #pluginRoot; // the plugin copy the row's hooks run from, for a fixture value read from it
+  constructor(dir, spec = {}, { pluginRoot = null } = {}) {
+    this.#pluginRoot = pluginRoot;
     this.dir = dir;
     this.home = path.join(dir, 'home');
     this.work = path.join(dir, 'work');
@@ -1127,10 +1129,13 @@ cp.spawnSync = function(file, args, options) {
 
   // A fresh enabled binding carrying the repository's switch (task_prs) and min_toolkit as the fixture
   // gives them, in this fixture's home. legacy-on and v1 also plant the per-app On answers older Toolkit
-  // versions saved: they grant nothing.
-  #enabledBinding(slug, { task_auto_merge: answer, min_toolkit: minToolkit }, support) {
+  // versions saved: they grant nothing. min_toolkit `flagged` is the plugin copy's newest release older copies
+  // must update to; with a switch beside it, the binding holds the Dependabot members that answer derives.
+  #enabledBinding(slug, { task_auto_merge: answer, min_toolkit: givenMinToolkit }, support) {
     const v1 = answer === 'v1';
     const switchValue = answer === 'off' ? 'off' : ['after-gates', 'after-gates-stale'].includes(answer) ? 'after-gates' : null;
+    const minToolkit = givenMinToolkit === 'flagged' ? this.#flaggedRelease() : givenMinToolkit;
+    const dependencies = givenMinToolkit && switchValue ? require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-state.cjs')).autoMergeChanges(switchValue === 'after-gates').dependency_updates : null;
     const text = `${JSON.stringify(v1 ? {
       schema: 'toolkit.programme-binding.v1', repository: slug, parent_issue: 1, record_prefix: 'INT-FX', writer_prefix: 'FX',
       store: { kind: 'github', repository: 'toolkit-test-fixture/store', branch: 'main', path: 'state/' },
@@ -1141,6 +1146,7 @@ cp.spawnSync = function(file, args, options) {
       store: { kind: 'github', repository: 'toolkit-test-fixture/store', branch: 'main', path: 'state/' },
       required_checks: ['validate'],
       ...(switchValue ? { task_prs: { auto_merge: switchValue } } : {}),
+      ...(dependencies ? { dependency_updates: dependencies } : {}),
       ...(minToolkit ? { min_toolkit: minToolkit } : {}),
     }, null, 2)}
 `;
@@ -1151,6 +1157,14 @@ cp.spawnSync = function(file, args, options) {
     }
     // A stale read is one over a day old, as when this computer has not reached GitHub since.
     support.recordMerged(this.work, { home: this.home, text, now: this.#now(answer === 'after-gates-stale' ? 25 * 60 * 60 * 1000 : 0) });
+  }
+
+  // The plugin copy's newest release older copies must update to (its CHANGELOG); none fails the row.
+  #flaggedRelease() {
+    const changelog = path.join(this.#pluginRoot || ROOT, 'repo', 'docs', 'CHANGELOG.md');
+    const release = fs.existsSync(changelog) ? require(path.join(ROOT, 'repo', 'scripts', 'toolkit-readers-first.cjs')).readersFirstRelease(fs.readFileSync(changelog, 'utf8')) : null;
+    if (!release) throw new Error('fixture.repo.min_toolkit flagged: the plugin copy\'s CHANGELOG names no release older copies must update to');
+    return release;
   }
 
   // The session-start mark of a session the user opened (not resumed, not launched by another).
@@ -1263,7 +1277,7 @@ function stopTree(child) {
 // { decision, reason, problems[] }. The fixture's home is put back as it was built before each host,
 // so what one host's hooks record there never reaches the other's.
 async function runRow(row, hosts, { roots, scratch, start }) {
-  const fixture = new Fixture(fs.mkdtempSync(path.join(scratch, `${row.id}-`)), row.fixture);
+  const fixture = new Fixture(fs.mkdtempSync(path.join(scratch, `${row.id}-`)), row.fixture, { pluginRoot: roots.base });
   const pristine = path.join(fixture.dir, 'home-as-built');
   fs.cpSync(fixture.home, pristine, { recursive: true });
   const results = [];
