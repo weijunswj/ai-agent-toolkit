@@ -14,7 +14,7 @@ The pack starts hooks directly in fixtures. It cannot prove that the installed h
 
 CI runs the full pack on Linux in `hook-pack` and in groups of families in the `hook-pack-windows` matrix of `validate.yml`, one job per group:
 
-- Windows groups: `attribution+issue-closure`, `closure-matrix`, `closure-shell`, `env-edit+gate-chat+merge-launch+merge-sequence+push`, `fault+governance`, `merge`.
+- Windows groups: `attribution+issue-closure`, `closure-matrix+merge-approval`, `closure-shell`, `env-edit+gate-chat+merge-launch+merge-sequence+push`, `fault+governance`, `merge`.
 
 `--family` takes a list joined by commas or `+` (the workflow uses `+`), so each group runs in one job. The groups are balanced by measured time and their union covers every row and host exactly once. Grouping the small families keeps more of the account's concurrent runner slots free. A row costs about the same for every hook process it starts (0.2 to 0.25 seconds on Windows in CI, its fixture included), so a new family joins the group whose rows start the fewest. The Linux job has a 360-second pack budget and each Windows group a 420-second one, all with a 15-minute timeout. The pack reports overdue work and fails the completed run if it exceeds its budget; the budget does not stop the process. The `gate` job waits for the Linux job and every Windows group and runs the expectation-change check.
 
