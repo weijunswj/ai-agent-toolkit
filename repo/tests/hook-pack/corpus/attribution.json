@@ -206,6 +206,36 @@
       "fixture": {"repo": {"governance": "undecided", "name": "TRANSPORT-ai-agent-toolkit", "branch": "feature", "cached_binding_store": true}},
       "expect": {"decision": "deny"},
       "status": "pass"
+    },
+    {
+      "id": "ATTR.escaped-git-commit-trailer",
+      "source": "#1005 PR 1900 G2 L3: gi\\t commit runs git commit, but the attribution check read the git word as written, so an AI attribution trailer was committed on both hosts",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name": "Bash", "tool_input": {"command": "gi\\t commit -m x -m \"Co-Authored-By: Claude <noreply@anthropic.com>\""}},
+      "fixture": {"repo": {"governance": "enabled", "branch": "feature"}},
+      "expect": {"decision": "deny"},
+      "status": "pass"
+    },
+    {
+      "id": "ATTR.braced-git-commit-trailer",
+      "source": "#1005 PR 1900 G2 L5: brace expansion (git com{mit,}) runs git commit, and the trailer was committed on both hosts",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name": "Bash", "tool_input": {"command": "git com{mit,} -m x -m \"Co-Authored-By: Claude <noreply@anthropic.com>\""}},
+      "fixture": {"repo": {"governance": "enabled", "branch": "feature"}},
+      "expect": {"decision": "deny"},
+      "status": "pass"
+    },
+    {
+      "id": "ATTR.sequence-commit-trailer",
+      "source": "PR 1967 G2 L1: gi{t..t} commit runs git commit, and the trailer was committed on both hosts",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name": "Bash", "tool_input": {"command": "gi{t..t} commit -m x -m \"Co-Authored-By: Claude <noreply@anthropic.com>\""}},
+      "fixture": {"repo": {"governance": "enabled", "branch": "feature"}},
+      "expect": {"decision": "deny"},
+      "status": "pass"
     }
   ]
 }

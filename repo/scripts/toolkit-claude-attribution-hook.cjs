@@ -20,10 +20,51 @@ const CHECK_FAILED_REASON = 'Toolkit could not check this commit or pull request
 const PUSH_CHECK_FAILED_REASON = 'Toolkit could not check this push or pull request for credentials (the check could not load), so it refused it. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.';
 const UNREADABLE_REASON = 'Toolkit could not read this tool call, so it could not check it for a push or a commit that must not go out; retry it. If this repeats, run `setup toolkit` to repair the Toolkit plugin.';
 
-// What a shell may remove from inside a word, as SPELLING_MARKS in toolkit-shell-call.cjs, written out
-// here so these screens still work when that module cannot load: g"it", gi\t and $'git' run git.
+// The text as the shell may spell its words, as spellingReadings in toolkit-shell-call.cjs, written out
+// here so these screens still work when that module cannot load: g"it", gi\t, $'git', $'\x67it', a
+// line continuation inside a word, {git,push} and gi{t..t} run git.
 const SPELLING_MARKS = /["'`\\$\u2018-\u201e]/g;
-const screen = (pattern, command) => pattern.test(command) || pattern.test(String(command).replace(SPELLING_MARKS, ''));
+const LINE_CONTINUATION = /[\\`](?:\r?\n|(?:\\r)?\\n)/g;
+const CHARACTER_ESCAPE = /\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3}))/g;
+const BRACE_SEQUENCE = /^(?:(-?\d{1,9})\.\.(-?\d{1,9})|([A-Za-z])\.\.([A-Za-z]))(?:\.\.(-?\d{1,9}))?$/;
+function braceSequence(inner) {
+  const found = BRACE_SEQUENCE.exec(inner);
+  if (!found) return null;
+  const letters = found[3] !== undefined;
+  const from = letters ? found[3].charCodeAt(0) : Number(found[1]);
+  const to = letters ? found[4].charCodeAt(0) : Number(found[2]);
+  const step = (Math.abs(Number(found[5] || 1)) || 1) * (from <= to ? 1 : -1);
+  const width = !letters && (/^-?0\d/.test(found[1]) || /^-?0\d/.test(found[2])) ? Math.max(found[1].length, found[2].length) : 0;
+  const items = [];
+  for (let value = from; (step > 0 ? value <= to : value >= to) && items.length < 64; value += step) {
+    items.push(letters ? String.fromCharCode(value) : value < 0 ? `-${String(-value).padStart(width - 1, '0')}` : String(value).padStart(width, '0'));
+  }
+  return items;
+}
+function braceReading(text, joiner) {
+  const out = []; const open = [];
+  for (const char of String(text)) {
+    if (char === '{') { open.push({ at: out.length, commas: [] }); out.push(char); }
+    else if (char === ',' && open.length) { open[open.length - 1].commas.push(out.length); out.push(char); }
+    else if (char === '}' && open.length) {
+      const group = open.pop();
+      if (group.commas.length) { out[group.at] = ''; for (const at of group.commas) out[at] = joiner; continue; }
+      const items = out.length - group.at <= 32 ? braceSequence(out.slice(group.at + 1).join('')) : null;
+      if (items) { out.length = group.at; out.push(items.join(joiner)); } else out.push(char);
+    } else out.push(char);
+  }
+  return out.join('');
+}
+function spellingReadings(text) {
+  const spelled = String(text).replace(LINE_CONTINUATION, '').replace(CHARACTER_ESCAPE, (match, hex, short, long, octal) => {
+    const code = octal === undefined ? parseInt(hex ?? short ?? long, 16) : parseInt(octal, 8);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : '';
+  }).replace(SPELLING_MARKS, '');
+  const readings = [String(text).replace(SPELLING_MARKS, ''), spelled];
+  if (spelled.includes('{')) readings.push(braceReading(spelled, ' '), braceReading(spelled, ''));
+  return readings;
+}
+const screen = (pattern, command) => pattern.test(command) || spellingReadings(command).some((reading) => pattern.test(reading));
 
 // A deliberately broad screen, independent of the guard module: `git ... commit` or `gh pr create|edit|merge`,
 // also behind PowerShell's stop-parsing word (`gh --% pr create`), in any letter case (Git and GIT run git on Windows).
