@@ -430,6 +430,48 @@ test('N-15: a task closed by its last-row PR stays closed; the closing check agr
   assert.equal(reopens(88).length, 0);
 });
 
+// PR 1935 G2 L7 (probes R10, R11): the reopen read the records only when the PR bodies alone left a row
+// open, so a newer record naming a merged PR was skipped exactly when it changes the answer. Records are
+// now read whenever a merged PR names the task. Red on 2f3576b: #90 and #92 stayed closed with no notice.
+test('PR 1935 G2 L7: a newer record naming a merged PR counts even when the PR bodies alone settle every open row', () => {
+  const done = doc => Object.assign(doc, { lifecycle: 'DONE', closed_by_sweep: true });
+  const fx = fixture([
+    // R10: row 2 was added above the row PR 519 built (now row 3, ticked); its body still says Rows: 2.
+    { issue: 90, body: '## DONE WHEN\n- [x] the first row\n- [ ] the added row\n- [x] the row PR 519 built\n', doc: done },
+    // Control (R10b): the same record when the bodies leave a row open.
+    { issue: 91, body: '## DONE WHEN\n- [x] the first row\n- [ ] the added row\n- [ ] the row PR 520 built\n', doc: done },
+    // R11: a newer record cuts PR 521's claim to a part of row 2.
+    { issue: 92, body: '## WHY\n\nText.\n\n## DONE WHEN\n- [x] the first row\n- [ ] the second row\n', doc: done },
+    // Control: no record; the last-row PR's body settles row 2.
+    { issue: 93, body: '## WHY\n\nText.\n\n## DONE WHEN\n- [x] the first row\n- [ ] the second row\n', doc: done },
+  ], { minToolkit: require('../../skills/github-program-reconciler/scripts/programme-readers.cjs').CHILD_REOPEN_READERS_SINCE });
+  fx.github.addPr(519, { head: '6'.repeat(40), merged: true, state: 'MERGED', body: 'Slice.\n\nRows: 2\n\nRefs #90\n' });
+  fx.github.addComment(90, { body: 'Task 90 rows\n---\nINT-TK421-9: PR #519 built the row now at 3; a row was added above it.\n\nRows: 3' });
+  fx.github.addPr(520, { head: '7'.repeat(40), merged: true, state: 'MERGED', body: 'Slice.\n\nRows: 2\n\nRefs #91\n' });
+  fx.github.addComment(91, { body: 'Task 91 rows\n---\nINT-TK421-9: PR #520 built the row now at 3; a row was added above it.\n\nRows: 3' });
+  fx.github.addPr(521, { head: '8'.repeat(40), merged: true, state: 'MERGED', body: 'Last.\n\nRows: 2\n\nCloses #92\n' });
+  fx.github.addComment(92, { body: 'Task 92 rows\n---\nINT-TK421-9: PR #521 did not deliver row 2 after all.\n\nRows: 2 (part)' });
+  fx.github.addPr(522, { head: '9'.repeat(40), merged: true, state: 'MERGED', body: 'Last.\n\nRows: 2\n\nCloses #93\n' });
+  for (const [issue, prs] of [[90, [519]], [91, [520]], [92, [521]], [93, [522]]]) {
+    fx.github.issuePrLinks.set(issue, { timeline: prs });
+    Object.assign(fx.github.issues.get(issue), { state: 'closed', state_reason: 'completed', closed_at: fx.github.tick() });
+  }
+  fx.github.tick();
+  fx.pass();
+  const reopens = n => fx.github.commentsOf(n).filter(comment => comment.body.startsWith('<!-- toolkit-child-reopen:'));
+  for (const issue of [90, 91]) {
+    assert.equal(fx.github.issues.get(issue).state, 'open', `#${issue}: the record moves the PR's row to 3, so the added row 2 is left`);
+    assert.equal(reopens(issue).length, 1);
+    assert.match(reopens(issue)[0].body, /\n- DONE WHEN row 2: the added row\n/);
+    assert.doesNotMatch(reopens(issue)[0].body, /row 3/, `#${issue}: the PR settled row 3`);
+  }
+  assert.equal(fx.github.issues.get(92).state, 'open', 'a newer record cutting the claim to a part leaves row 2 open');
+  assert.match(reopens(92)[0].body, /\n- DONE WHEN row 2: the second row\n/);
+  assert.equal(fx.github.issues.get(93).state, 'closed', 'with no record, the last-row PR body settles the row');
+  assert.equal(reopens(93).length, 0);
+  assert.ok(fx.open('CLOSED_ROWS_UNTICKED', 93), 'the finding still asks for the row to be ticked');
+});
+
 test('N-7: BODY_OVER_BUDGET only at 5 per cent over the budget', () => {
   assert.equal(state.pageBudgetFinding(7, 'x'.repeat(4199), state.PAGE_BUDGETS.child), null, 'R9: 4,199 raises nothing');
   const r10 = state.pageBudgetFinding(7, 'x'.repeat(4200), state.PAGE_BUDGETS.child);
