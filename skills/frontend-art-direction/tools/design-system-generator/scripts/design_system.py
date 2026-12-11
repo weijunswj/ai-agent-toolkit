@@ -6,10 +6,16 @@ import csv
 import json
 import re
 
-from core import DATA_DIR, search
+from core import CSV_CONFIG, DATA_DIR, search
 
 
 REASONING_FILE = "ui-reasoning.csv"
+# A Toolkit change: a product whose ui-reasoning rules ask for a geographic map (a rule constraint
+# with a `map` part, such as map-attribution, tracking-map or map-integration) carries every Maps row
+# of ux-guidelines.csv, so keyboard pan, visible attribution and colour-blind ramps reach the output
+# instead of staying constraint names. A seat map is a seating chart, not a tiled map, so it carries none.
+MAP_RULES_CATEGORY = "Maps"
+_NOT_GEOGRAPHIC_MAPS = frozenset({"constraint:seat-map"})
 SEARCH_CONFIG = {
     "product": 1,
     "style": 3,
@@ -476,6 +482,26 @@ def _reasoning_for(category):
     }
 
 
+def _asks_for_a_map(decision_rules):
+    for constraints in decision_rules.values():
+        for constraint in constraints if isinstance(constraints, list) else []:
+            name = str(constraint)
+            if name not in _NOT_GEOGRAPHIC_MAPS and "map" in name.split(":", 1)[-1].split("-"):
+                return True
+    return False
+
+
+def _map_rules(decision_rules):
+    if not _asks_for_a_map(decision_rules):
+        return []
+    with (DATA_DIR / CSV_CONFIG["ux"]["file"]).open("r", encoding="utf-8", newline="") as handle:
+        rows = [row for row in csv.DictReader(handle) if row.get("Category") == MAP_RULES_CATEGORY]
+    return [
+        {"rule": row["Issue"], "do": row["Do"], "avoid": row["Don't"], "severity": row["Severity"]}
+        for row in rows
+    ]
+
+
 def _results(search_result):
     return search_result.get("results", [])
 
@@ -599,6 +625,7 @@ def generate_design_system(query, project_name=None):
         },
         "anti_patterns": reasoning.get("anti_patterns", ""),
         "decision_rules": reasoning.get("decision_rules", {}),
+        "map_rules": _map_rules(reasoning.get("decision_rules", {})),
         "severity": reasoning.get("severity", "MEDIUM"),
     }
 
@@ -625,6 +652,9 @@ def format_markdown(design_system):
         lines.append(f"- Right-to-left support: {style['rtl_level']}")
     if design_system.get("anti_patterns"):
         lines.append(f"- Avoid: {design_system['anti_patterns']}")
+    if design_system.get("map_rules"):
+        lines.append("- Map rules:")
+        lines.extend(f"  - {rule['rule']} ({rule['severity']}): {rule['do']}" for rule in design_system["map_rules"])
     return "\n".join(lines) + "\n"
 
 
