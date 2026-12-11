@@ -51,7 +51,7 @@ const PLACES = Object.freeze(['remote_control', 'cloud', 'any']);
 const GATES = Object.freeze(['G0', 'G1', 'G2']);
 const MAX_LANES = 9;
 // The one word for no live-lane cap (INT-TK421-1673): the owner wants no lane cap, only builds waiting while
-// more than 8 pull requests are open (landing-route.cjs OPEN_PR_CAP), and a count stopped at MAX_LANES made
+// the open-PR cap is reached (landing-route.cjs OPEN_PR_CAP), and a count stopped at MAX_LANES made
 // the lane-hop checks fire above it. Every reader takes it as "no cap", never as a number.
 const UNCAPPED = 'uncapped';
 const lanesValue = value => value === UNCAPPED || (Number.isInteger(value) && value >= 1 && value <= MAX_LANES);

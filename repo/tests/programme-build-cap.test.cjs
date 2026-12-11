@@ -1,9 +1,9 @@
 'use strict';
 
 // The open-PR cap and land before launch at `programme.cjs assign` and `reopen` (INT-TK421-1643, scope
-// INT-TK421-1644): a new G1 build is refused while a ready PR waits to land (LAND_FIRST) or while open
-// task work is at the cap of 8 (OPEN_PR_CAP), always on where governance is on, with no setting and no
-// override. G0, G2, fix rounds on the task's open PR (`--for-pr <n>`) and a successor of a live G1 always
+// INT-TK421-1644, INT-TK1467-1): a new G1 build is refused while a ready PR of its own task waits to land
+// (LAND_FIRST; a ready PR of another task holds nothing) or while open task work is at the cap of 9
+// (OPEN_PR_CAP), always on where governance is on, with no setting and no override. G0, G2, fix rounds on the task's open PR (`--for-pr <n>`) and a successor of a live G1 always
 // start. Red on the parent: assign had no cap, no land-first hold and no --for-pr (an unknown option),
 // so every row below that must refuse assigned the build. Rows follow the G0 plan's closure matrix M1
 // (evidence/g0-1030-cap/PLAN.md); the plan's `off` rows are replaced by the owner's pick 4 (no off
@@ -154,34 +154,44 @@ test('M2 row 13 through assign: builds with no PR yet count toward the cap; one 
   fx.openPrs(OPEN_PR_CAP - 3);
   for (const issue of BUILDS) fx.setGate(issue, { role: 'G1', state: 'ACTIVE', assignment: { id: `g1-${issue}`, role: 'G1' } });
   const run = fx.assign('G1', 'g1-a1');
-  fx.refuses(run, 'OPEN_PR_CAP', 'five PRs and three builds');
+  fx.refuses(run, 'OPEN_PR_CAP', 'six PRs and three builds');
   assert.match(run.error.message, /builds with no PR yet on #430, #431, #432/);
   assert.match(run.error.message, /A counted build that is no longer running is cleared with `node "[^"]*programme\.cjs" interrupt --issue <n> --reason <why>`\./);
-  // #430's build opens its PR: the PR counts and the build no more, so the work is still 8.
+  // #430's build opens its PR: the PR counts and the build no more, so the work is still 9.
   fx.github.addPr(140, { head: sha(140), contexts: GREEN, branch: 'task/430', body: 'Refs #430' });
   const again = fx.assign('G1', 'g1-a2');
-  assert.match(again.error?.message || '', /open task work is 8 of 8 \(PRs #101, #102, #103, #104, #105, #140; builds with no PR yet on #431, #432\)/);
+  assert.match(again.error?.message || '', /open task work is 9 of 9 \(PRs #101, #102, #103, #104, #105, #106, #140; builds with no PR yet on #431, #432\)/);
   // A G0 or G2 gate on a task is no build.
   fx.setGate(431, { role: 'G2', state: 'ASSIGNED', assignment: { id: 'g2-431', role: 'G2' } });
-  assert.equal(fx.assign('G1', 'g1-a3').error, null, 'seven: assigned');
+  assert.equal(fx.assign('G1', 'g1-a3').error, null, 'eight: assigned');
 });
 
-test('M1 row 6: under the cap, a ready PR waiting to land refuses a new G1 build, naming it and its find step', () => {
+// INT-TK1467-1 (1A, owner 11 Dec 2026): a ready PR holds only its own task's next build. Red on 3d869fd: the
+// build on #425 was refused with LAND_FIRST while #424's PR waited to land.
+test('M1 row 6 (1A): under the cap, a ready PR holds only its own task\'s new G1 build, naming it and its find step', () => {
   const fx = fixture();
-  fx.ready(300);
+  fx.ready(300, `Refs #${TASK}`);
   const before = snapshotOf(fx);
   const run = fx.assign('G1', 'g1-a1');
-  fx.refuses(run, 'LAND_FIRST', 'one ready');
-  assert.match(run.error.message, /ready PRs land before new builds, and #300 waits to land: #300 at 0300030 \(`node "[^"`]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --pr 300 --out <file>`\)/);
+  fx.refuses(run, 'LAND_FIRST', 'its own ready PR');
+  assert.match(run.error.message, /a ready PR holds its own task's next build, and #424's #300 waits to land: #300 at 0300030 \(`node "[^"`]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --pr 300 --out <file>`\)\. Builds on other tasks may start beside it\./);
   // The installed copy by its absolute path, never the checkout's repo/scripts path (it runs only inside the Toolkit repository).
   assert.doesNotMatch(run.error.message, /node repo\/scripts\//);
-  assert.match(run.error.message, /Open task work is 1 of 8 \(PRs #300\)\./);
+  assert.match(run.error.message, /Open task work is 1 of 9 \(PRs #300\)\./);
   assert.equal(snapshotOf(fx), before, 'nothing written');
+  const other = fx.assign('G1', 'g1-b1', { issue: OTHER });
+  assert.equal(other.error, null, `another task builds beside it: ${other.error?.message}`);
+  // A ready PR the task tracks holds it too, with no reference line in its body.
+  fx.ready(301, 'No reference line.');
+  fx.setGate(BUILDS[0], { role: 'G2', state: 'RETIRED', assignment: { id: 'g2-old', role: 'G2' } }, { pr: { ...fx.child(BUILDS[0]).pr, number: 301 } });
+  fx.refuses(fx.assign('G1', 'g1-c1', { issue: BUILDS[0] }), 'LAND_FIRST', 'a tracked ready PR');
+  assert.equal(fx.assign('G1', 'g1-d1', { issue: BUILDS[1] }).error, null, 'a third task builds beside both');
 });
 
 test('M1 row 7: a ready PR held on purpose at its head (its landing finding disposed) holds no build', () => {
   const fx = fixture();
-  fx.ready(300);
+  fx.ready(300, `Refs #${TASK}\nRefs #${OTHER}`);
+  fx.refuses(fx.assign('G1', 'g1-a0'), 'LAND_FIRST', 'its own ready PR, before the hold');
   new state.Reconciler({ store: fx.store, reader: new state.ProgrammeGraphReader({ transport: fx.github, repository: REPOSITORY }), mutator: new state.GitHubMutator({ transport: fx.github, repository: REPOSITORY }),
     binding: fx.binding, writer: state.refreshWriter(fx.parent()), toolkitVersion: '3.9.0', refreshFacts: true, now: () => new Date(fx.github.clock).toISOString() }).run({ apply: true });
   const finding = fx.parent().attention.find(entry => entry.code === 'LAND_DUE' && entry.issue === 300);
@@ -233,7 +243,7 @@ test('M1 rows 12, 13: superseding a live G1 is its successor and starts; a G1 su
   const run = fx.assign('G1', 'g1-next', { extra: ['--supersede', '--reason', 'session lost'] });
   assert.equal(run.error, null, run.error?.message);
   fx.setGate(OTHER, { role: 'G2', state: 'ACTIVE', assignment: { id: 'g2-live', role: 'G2' } });
-  fx.refuses(fx.assign('G1', 'g1-other', { issue: OTHER, extra: ['--supersede', '--reason', 'build again'] }), 'LAND_FIRST', 'G1 over a live G2');
+  fx.refuses(fx.assign('G1', 'g1-other', { issue: OTHER, extra: ['--supersede', '--reason', 'build again'] }), 'OPEN_PR_CAP', 'G1 over a live G2');
 });
 
 test('M1 row 12b: only a G1 still being built (ASSIGNED or ACTIVE) has a successor; a new G1 over a submitted or owner-waiting G1 is held', () => {
@@ -245,7 +255,7 @@ test('M1 row 12b: only a G1 still being built (ASSIGNED or ACTIVE) has a success
     const before = snapshotOf(fx);
     const run = fx.assign('G1', 'g1-next', { extra: ['--supersede', '--reason', 'next slice'] });
     if (!held) { assert.equal(run.error, null, `${gateState}: ${run.error?.message}`); continue; }
-    fx.refuses(run, 'LAND_FIRST', `G1 over a ${gateState} G1`);
+    fx.refuses(run, 'OPEN_PR_CAP', `G1 over a ${gateState} G1`);
     assert.equal(snapshotOf(fx), before, `${gateState}: nothing written`);
   }
 });
@@ -256,13 +266,13 @@ test('M1 row 24: G1 gates left live on finished tasks (DONE or RETIRED) are no b
   fx.setGate(430, { role: 'G1', state: 'ASSIGNED', assignment: { id: 'g1-430-old', role: 'G1' } }, { lifecycle: 'DONE' });
   fx.setGate(431, { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-431-old', role: 'G1' } }, { lifecycle: 'RETIRED' });
   fx.setGate(432, { role: 'G1', state: 'SUBMITTED', assignment: { id: 'g1-432-old', role: 'G1' } }, { lifecycle: 'DONE' });
-  assert.equal(fx.assign('G1', 'g1-a1').error, null, 'five open PRs and no running build: assigned');
+  assert.equal(fx.assign('G1', 'g1-a1').error, null, 'six open PRs and no running build: assigned');
   // #424's new build counts; at the cap the hold names the leftover gates it did not count, beside the
   // step that clears a counted build no longer running.
-  fx.openPrs(2, 106);
+  fx.openPrs(2, 107);
   const run = fx.assign('G1', 'g1-b1', { issue: OTHER });
-  fx.refuses(run, 'OPEN_PR_CAP', 'seven PRs and one build');
-  assert.match(run.error.message, /open task work is 8 of 8 \(PRs #101, #102, #103, #104, #105, #106, #107; builds with no PR yet on #424; not counted: G1 gates left live on finished tasks #430, #431, #432\)/);
+  fx.refuses(run, 'OPEN_PR_CAP', 'eight PRs and one build');
+  assert.match(run.error.message, /open task work is 9 of 9 \(PRs #101, #102, #103, #104, #105, #106, #107, #108; builds with no PR yet on #424; not counted: G1 gates left live on finished tasks #430, #431, #432\)/);
   assert.match(run.error.message, /programme\.cjs" interrupt --issue <n>/);
 });
 
@@ -283,10 +293,10 @@ test('M1 rows 14, 15: an open list that cannot be read refuses a G1 build with a
 test('M1 rows 16, 17 (owner pick 4): no programme file turns the cap off or changes it', () => {
   const base = { schema: state.SCHEMA.bindingV2, repository: REPOSITORY, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
     store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${REPOSITORY}/` }, required_checks: ['validate'] };
-  for (const value of ['off', 20, 0, 8, '8']) {
+  for (const value of ['off', 20, 0, 8, 9, '9']) {
     assert.throws(() => state.validateBinding({ ...base, task_prs: { open_cap: value } }), /task_prs may hold only auto_merge/, `open_cap ${JSON.stringify(value)}`);
   }
-  assert.equal(OPEN_PR_CAP, 8);
+  assert.equal(OPEN_PR_CAP, 9);
 });
 
 test('M1 rows 18-20: reopening an accepted gate into a G1 build is held; with --for-pr, or a submitted gate sent back, it is not', () => {
@@ -440,13 +450,15 @@ test('the caps disagree: the lane cap always comes first, and the PR cap never g
 test('S2: load says what assign decides, from the same read: may start, at the cap, a ready PR waiting', () => {
   const shapes = [
     ['under the cap, nothing ready', fx => fx.openPrs(3), false, null,
-      'Open task work: 3 of 8 (3 PRs #101, #102, #103, 0 builds with no PR yet); new builds may start'],
+      'Open task work: 3 of 9 (3 PRs #101, #102, #103, 0 builds with no PR yet); new builds may start'],
     ['at the cap', fx => fx.openPrs(OPEN_PR_CAP), true, 'OPEN_PR_CAP',
-      'Open task work: 8 of 8 (8 PRs #101, #102, #103, #104, #105, #106, #107, #108, 0 builds with no PR yet); new builds wait (at the cap, until it drops below 8)'],
-    ['a ready PR waits', fx => { fx.openPrs(1); fx.ready(300); }, true, 'LAND_FIRST',
-      'Open task work: 2 of 8 (2 PRs #101, #300, 0 builds with no PR yet); new builds wait (1 ready PR #300 waits to land first)'],
+      'Open task work: 9 of 9 (9 PRs #101, #102, #103, #104, #105, #106, #107, #108, #109, 0 builds with no PR yet); new builds wait (at the cap, until it drops below 9)'],
+    ['a ready PR of the task waits', fx => { fx.openPrs(1); fx.ready(300, `Refs #${TASK}`); }, false, 'LAND_FIRST',
+      'Open task work: 2 of 9 (2 PRs #101, #300, 0 builds with no PR yet); new builds may start; 1 ready PR #300 (task #424) waits to land first, holding only its own task\'s next build'],
+    ['a ready PR of another task waits', fx => { fx.openPrs(1); fx.ready(300); }, false, null,
+      'Open task work: 2 of 9 (2 PRs #101, #300, 0 builds with no PR yet); new builds may start; 1 ready PR #300 (task #1100) waits to land first, holding only its own task\'s next build'],
     ['builds with no PR', fx => { fx.openPrs(1); for (const issue of BUILDS) fx.setGate(issue, { role: 'G1', state: 'ACTIVE', assignment: { id: `g1-${issue}`, role: 'G1' } }); }, false, null,
-      'Open task work: 4 of 8 (1 PR #101, 3 builds with no PR yet on #430, #431, #432); new builds may start'],
+      'Open task work: 4 of 9 (1 PR #101, 3 builds with no PR yet on #430, #431, #432); new builds may start'],
   ];
   for (const [what, setup, wait, code, line] of shapes) {
     const fx = fixture();
@@ -466,12 +478,13 @@ test('S2: load says what assign decides, from the same read: may start, at the c
 test('S2: load names each ready PR with its find step', () => {
   const fx = fixture();
   fx.ready(300);
-  fx.ready(301);
+  fx.ready(301, `Refs #${TASK}`);
   const load = fx.load();
-  assert.deepEqual(load.ready, [{ number: 300, head: sha(300) }, { number: 301, head: sha(301) }]);
+  assert.deepEqual(load.ready, [{ number: 300, head: sha(300), tasks: [1100] }, { number: 301, head: sha(301), tasks: [TASK] }]);
+  assert.deepEqual(load.held, [TASK, 1100]);
   assert.equal(load.steps.length, 2);
   load.steps.forEach((step, index) => assert.match(step, new RegExp(`^#30${index} at 030${index}030 is ready to land: node "[^"]+/repo/scripts/toolkit-merge-train\\.cjs" find --pr 30${index} --out <file>$`)));
-  assert.match(load.line, /new builds wait \(2 ready PRs #300, #301 wait to land first\)$/);
+  assert.match(load.line, /new builds may start; 2 ready PRs #300 \(task #1100\), #301 \(task #424\) wait to land first, holding only their own task's next build$/);
 });
 
 test('S2: a load read that fails names why and exits 2, never a guessed load; load takes only --json', () => {
@@ -503,7 +516,7 @@ test('S2: find prints the same load line under its result; a load it cannot read
   const found = train.run(['find', '--out', path.join(f.root, 'found.json'), '--live', live], f.repo, { ...f.opts, programmeDeps: fx.deps() });
   assert.equal(found.ok, true);
   assert.equal(found.load, fx.load().line);
-  assert.match(found.load, /^Open task work: 8 of 8 .*new builds wait \(at the cap, until it drops below 8\)$/);
+  assert.match(found.load, /^Open task work: 9 of 9 .*new builds wait \(at the cap, until it drops below 9\)$/);
   fx.failOpenList = true;
   const unread = train.run(['find', '--out', path.join(f.root, 'found.json'), '--live', live], f.repo, { ...f.opts, programmeDeps: fx.deps() });
   assert.equal(unread.ok, true);
@@ -516,7 +529,7 @@ test('S2: find prints the same load line under its result; a load it cannot read
 // lifecycle and is a running build, so it counts whatever the class. Red on the parent: BuildCapReader
 // read the class first (isFinished), so the COMPLETED build dropped out and a new build on #425 was
 // assigned at a load of 8. A G1 gate left live on a task whose lifecycle is DONE still counts as nothing.
-// A follow-up G1 on #430 (class `cls`, lifecycle DONE before the assign, ACTIVE after), then seven open PRs.
+// A follow-up G1 on #430 (class `cls`, lifecycle DONE before the assign, ACTIVE after), then eight open PRs.
 function followUpBuild(cls) {
   const fx = fixture();
   fx.store.mutate('parent', 421, { writer: controller, change: doc => ({ ...doc, outcomes: doc.outcomes.map(outcome => (outcome.issue === 430 ? { ...outcome, class: cls } : outcome)) }) });
@@ -533,8 +546,8 @@ const taskDoneAgain = fx => fx.store.mutate('child', 430, { writer: controller, 
 for (const cls of ['COMMITTED', 'COMPLETED']) {
   test(`PR 1905 G2 L4: a running G1 on a task of class ${cls} counts toward the cap at assign`, () => {
     const fx = followUpBuild(cls);
-    fx.refuses(fx.assign('G1', 'g1-425', { issue: OTHER }), 'OPEN_PR_CAP', `${cls}: seven PRs and the #430 build`);
-    // Once its task is DONE again, its left-over live gate counts as nothing: seven, so a build starts.
+    fx.refuses(fx.assign('G1', 'g1-425', { issue: OTHER }), 'OPEN_PR_CAP', `${cls}: eight PRs and the #430 build`);
+    // Once its task is DONE again, its left-over live gate counts as nothing: eight, so a build starts.
     taskDoneAgain(fx);
     const run = fx.assign('G1', 'g1-425', { issue: OTHER });
     assert.equal(run.error, null, `${cls}: ${run.error?.message}`);
@@ -542,9 +555,9 @@ for (const cls of ['COMMITTED', 'COMPLETED']) {
 
   test(`PR 1905 G2 L4: the load line counts a running G1 on a task of class ${cls}, and names it once its task is DONE`, () => {
     const fx = followUpBuild(cls);
-    assert.match(fx.load().line, /^Open task work: 8 of 8 \(7 PRs [^;]*, 1 build with no PR yet on #430\); new builds wait \(at the cap, until it drops below 8\)$/, cls);
+    assert.match(fx.load().line, /^Open task work: 9 of 9 \(8 PRs [^;]*, 1 build with no PR yet on #430\); new builds wait \(at the cap, until it drops below 9\)$/, cls);
     taskDoneAgain(fx);
-    assert.match(fx.load().line, /^Open task work: 7 of 8 \(7 PRs [^;]*, 0 builds with no PR yet; not counted: G1 gates left live on finished tasks #430\); new builds may start$/, cls);
+    assert.match(fx.load().line, /^Open task work: 8 of 9 \(8 PRs [^;]*, 0 builds with no PR yet; not counted: G1 gates left live on finished tasks #430\); new builds may start$/, cls);
   });
 }
 
