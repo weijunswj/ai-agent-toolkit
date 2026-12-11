@@ -235,4 +235,4 @@ function rawEntries(text) {
   return out;
 }
 
-module.exports = Object.freeze({ RefreshProof, commitLine, scopeWithProof });
+module.exports = Object.freeze({ RefreshProof, commitLine, landCommand, scopeWithProof });

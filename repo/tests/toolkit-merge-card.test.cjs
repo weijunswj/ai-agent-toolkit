@@ -99,6 +99,9 @@ test('who may approve a merge by card: only a chat the user started, fresh or re
       assert.equal(noted, counts);
       if (counts) {
         assert.match(answered.context, /recorded the user's tap on Merge as one approval for owner\/a#618 at 62405ebd4c27859d66036e18f13c856c645d366d/);
+        // The step after the tap names the exact shape the hold lets through, never "the same merge",
+        // which could be a shape auto mode refused (red before: "Run the same merge again").
+        assert.ok(answered.context.includes(`Run the merge again as exactly gh pr merge 618 --merge --match-head-commit ${SHA}, alone in owner/a's own folder`));
         assert.deepEqual(stored(ctx).map(({ repository, pr, sha, card: byCard }) => [repository, pr, sha, byCard]), [['owner/a', 618, SHA, true]]);
         assert.equal(merge(ctx, session), null, 'the approved merge passes');
         assert.match(merge(ctx, session).deny, /no unused approval/, 'one tap is one merge');
@@ -109,6 +112,27 @@ test('who may approve a merge by card: only a chat the user started, fresh or re
       }
     });
   }
+});
+
+// A merge auto mode refused, answered on its retry: the hold reaches this answer only for a merge it
+// already lets through whose shape kept the host allow away, so the exact shape leads and the card is
+// the fallback. Red before: the card came first, asking the owner for an approval the hold did not need.
+test('a refused merge is answered with its exact shape first and the card as the fallback', t => {
+  const ctx = context(t);
+  const session = SESSIONS['a chat the user started'](ctx);
+  const options = { ...ctx.options, environment: session.environment, host: 'claude' };
+  const refused = command => hold.refusedMergeAnswer({ cwd: ctx.repo, session_id: session.id, tool_name: 'Bash', tool_input: { command } }, options).deny;
+  const exact = `gh pr merge 618 --merge --match-head-commit ${SHA}`;
+  const answer = refused(`gh pr merge 618 --repo owner/a --merge --match-head-commit ${SHA}`);
+  const lead = answer.indexOf(`Run exactly this instead, alone in the repository's own folder: ${exact}.`);
+  assert.ok(lead > 0, answer);
+  assert.ok(answer.indexOf('"question":"Merge owner/a#618 at 62405eb?"') > lead, 'the card is the fallback');
+  assert.match(answer, /After the tap is recorded, run that exact command, not the refused one\./);
+  // Auto mode refused the exact shape itself: naming it again would loop, so the card leads.
+  const same = refused(exact);
+  assert.doesNotMatch(same, /Run exactly this instead/);
+  assert.match(same, /refused the exact merge shape this hold lets through/);
+  assert.ok(same.includes('"question":"Merge owner/a#618 at 62405eb?"'));
 });
 
 test('a tap approves one pull request at one head; Not now approves nothing and withdraws an unused approval', t => {

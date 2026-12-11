@@ -518,7 +518,7 @@ const FINDING_CODES = Object.freeze({
   PR_RED_UNOWNED: { source: 'reconcile', net: true, no_dispose: true, ack_max_hours: 24, next_action: 'Controller: read the failing job attention names under Open PRs (gh pr checks <n>) and put its cause in the ack, then fix it or rerun every job of that run, never `--failed`' },
   // A bot's pull request (the shard timings refresh, a source-watch notice; not a dependency update,
   // which its own workflow lands) that no task owns, raised on the first sweep that sees it.
-  BOT_PR_OPEN: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: today, run `node repo/scripts/toolkit-merge-train.cjs find --pr <n>`: when it can land (a scripted carry the auto-merge check accepts), bring it up to date with main (`gh pr update-branch <n>`) and land it once green, with one notice after; else hand it to the task that acts on it (its `Refs` line) today' },
+  BOT_PR_OPEN: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: today, run `node <Toolkit>/repo/scripts/toolkit-merge-train.cjs find --pr <n> --out <file>`: when it can land (a scripted carry the auto-merge check accepts), bring it up to date with main (`gh pr update-branch <n>`), and once green run `node <Toolkit>/repo/scripts/toolkit-auto-merge-eligible.cjs --base origin/<default branch> --head <its full head> --body-file <file holding its body>` alone and land it only on exit 0, with one notice after; else hand it to the task that acts on it (its `Refs` line) today' },
   // A dependency update (DEPENDENCY_BOTS) that no task owns and that auto-merge is not landing (row 11,
   // INT-TK421-1504): the merged programme file leaves Dependabot off, or it is patch-minor and the pull
   // request is still not armed an hour after it opened (its workflow left it for the owner with one
@@ -529,7 +529,7 @@ const FINDING_CODES = Object.freeze({
   // Act-only (owner decision of 30 Nov 2026): on the work queue, so it takes no acknowledgement; it clears
   // when the pull request boards, or once disposed with the recorded reason it cannot (its own review
   // failed, or the owner said hold).
-  TRAIN_BOARD_DUE: { source: 'reconcile', queue: true, callout_now: true, next_action: 'Controller: board it this turn (`node repo/scripts/toolkit-merge-train.cjs find --pr <n>`): it joins the last train (`join`) or starts the next behind it, never waiting alone for its own bump and CI. If it cannot board (its review failed, or the owner said hold), dispose it with that reason' },
+  TRAIN_BOARD_DUE: { source: 'reconcile', queue: true, callout_now: true, next_action: 'Controller: board it this turn (`node <Toolkit>/repo/scripts/toolkit-merge-train.cjs find --pr <n> --out <file>`): it joins the last train (`join`) or starts the next behind it, never waiting for its own bump and CI. If it cannot board (review failed, owner hold), dispose it with that reason' },
   // A builder's READY return is recorded at a head and no review is assigned or started for it (row 10,
   // INT-TK421-1449): act-only, on the work queue; it clears once a G2 is assigned or a verdict names that
   // head, or by a dispose with the reason it cannot be reviewed yet.
@@ -539,7 +539,7 @@ const FINDING_CODES = Object.freeze({
   MERGE_WAIT_IDLE: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: a merge waiting for the owner\'s card holds nothing. This turn, start the named task\'s gate stacked on that pull request\'s branch (its PR targets that branch and is retargeted to main once it lands); while every lane is in use (the turn-end check says so), start it when a lane frees. Ack it only for a deliberate pause, such as the usage pace, with the reason' },
   // A pull request ready to land while main is free and nothing is landing (landing-route.cjs): one
   // ready merges alone, two or more go as one train. Act-only, like TRAIN_BOARD_DUE.
-  LAND_DUE: { source: 'reconcile', queue: true, callout_now: true, next_action: 'Controller: land it this turn (`node repo/scripts/toolkit-merge-train.cjs find --pr <n>`): one ready PR merges alone, two or more go as one train; put up the owner\'s merge card if it waits for one. If it cannot land (its review failed, or the owner said hold), dispose it with that reason' },
+  LAND_DUE: { source: 'reconcile', queue: true, callout_now: true, next_action: 'Controller: land it this turn (`node <Toolkit>/repo/scripts/toolkit-merge-train.cjs find --pr <n> --out <file>`): one ready PR merges alone (auto-merge: once `toolkit-auto-merge-eligible.cjs` exits 0 at its head, else merge card), 2+ as one train. If it cannot land, dispose it with that reason' },
   // The default branch's head with a required check (every check when none is required) failed, read
   // from the boarding read: the backstop for a landing whose landed check (toolkit-landed-check.cjs) was
   // missed, a lone merge or a merge outside a train (5 Dec 2026: main went red after a lone merge and

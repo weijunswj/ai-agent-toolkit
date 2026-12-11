@@ -110,6 +110,8 @@ const reviewCap = require('../../skills/github-program-reconciler/scripts/review
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
 
 const { VERDICT } = g2;
+// The commands its next steps name, by the managed checkout's absolute path (toolkit-landing-commands.cjs).
+const landing = new (require('./toolkit-landing-commands.cjs').LandingCommands)();
 const BUMP = /^Bump: (patch|minor|major|none)[ \t]*$/gm;
 const UAT = /^UAT: (?:NOT_REQUIRED|OWNER_TEST_NEEDED|PASSED)\b[^\r\n]*$/m;
 const LINK = /^(?:Closes|Fixes|Resolves|Refs) #\d+$/;
@@ -582,14 +584,14 @@ function find(cwd, options, maxMembers) {
   }
   if (!members.length || plan.route === 'LAND_ALONE') {
     return { ok: true, written: false, ready: members.map(member => `#${member.pr}`), skipped, main_ci: mainCi,
-      next: members.length ? [`merge #${members[0].pr} alone: one ready pull request makes no train while nothing is landing`]
+      next: members.length ? [`${landing.alone({ pr: members[0].pr, head: members[0].head, base: `origin/${branch}` })}: one ready pull request makes no train while nothing is landing`]
         : later.length ? [`train #${tip.pr} is full: ${later.join(', ')} start${later.length === 1 ? 's' : ''} the next train behind it (find --next-train)`] : [] };
   }
   if (!options.out) throw new Error('--out is required');
   if (plan.route === 'JOIN') {
     const join = { pr: tip.pr, branch: tip.branch, head: tip.head };
     fs.writeFileSync(options.out, `${JSON.stringify({ repository, join, members }, null, 2)}\n`);
-    const next = [`join ${members.map(member => `#${member.pr}`).join(', ')} to train #${tip.pr} (${tip.branch} at ${tip.head.slice(0, 12)}; ${tip.base === branch ? `${state}, so it still takes joiners` : 'it waits behind another train'}): fetch it, then node repo/scripts/toolkit-merge-train.cjs join --manifest <train #${tip.pr}'s manifest> --add ${options.out}; push it (no force) and its CI runs again`];
+    const next = [`join ${members.map(member => `#${member.pr}`).join(', ')} to train #${tip.pr} (${tip.branch} at ${tip.head.slice(0, 12)}; ${tip.base === branch ? `${state}, so it still takes joiners` : 'it waits behind another train'}): fetch it, then ${landing.train('join', `--manifest <train #${tip.pr}'s manifest> --add ${options.out}`)}; push it (no force) and its CI runs again`];
     if (others.length) next.push(`${others.map(entry => `#${entry.pr}`).join(', ')} ${others.length > 1 ? 'are' : 'is'} also open on a chain of its own: this joins the newest, #${tip.pr}`);
     if (later.length) next.push(`train #${tip.pr} is full: ${later.join(', ')} start${later.length === 1 ? 's' : ''} the next train behind it (find --next-train)`);
     return { ok: true, written: true, out: options.out, ready: members.map(member => `#${member.pr}`), skipped, main_ci: running ? 'running' : 'done', join, next };

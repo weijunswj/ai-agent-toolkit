@@ -154,11 +154,13 @@ function openPrLoad({ open = [], builds = [], repository, isBot }) {
 // `load` is openPrLoad's; `ready` the ready pull requests left waiting: { number, head }; `skipped` the
 // tasks whose G1 gate is still live though the task is finished, which count as nothing; `interruptStep`
 // the runnable interrupt command the caller builds (programmeCommand), which clears a counted build that
-// is no longer running. The message names the count, what counts, what is left out and what to land, that
-// step when a build is counted, and that fix rounds, G2 and G0 need no room under it (the lane cap still holds them).
-function buildRefusal({ load, ready = [], skipped = [], interruptStep = null, cap = OPEN_PR_CAP }) {
+// is no longer running; `findStep` the caller's merge train find, args => command (findCommand). The message
+// names the count, what counts, what is left out and what to land, that step when a build is counted, and that
+// fix rounds, G2 and G0 need no room under it (the lane cap still holds them).
+function buildRefusal({ load, ready = [], skipped = [], interruptStep = null, findStep = null, cap = OPEN_PR_CAP }) {
   const over = atCap(load, cap);
   if (!ready.length && !over) return null;
+  needsFind(findStep);
   const list = numbers => numbers.map(number => `#${number}`).join(', ');
   const counted = [load.prs.length ? `PRs ${list(load.prs)}` : 'no PRs', ...(load.builds.length ? [`builds with no PR yet on ${list(load.builds)}`] : [])].join('; ');
   const left = skipped.length ? `; not counted: G1 gates left live on finished tasks ${list(skipped)}` : '';
@@ -166,11 +168,15 @@ function buildRefusal({ load, ready = [], skipped = [], interruptStep = null, ca
   const clear = load.builds.length && interruptStep ? ` A counted build that is no longer running is cleared with \`${interruptStep}\`.` : '';
   const rest = 'A fix round, main merge or CI fix on an open PR starts with --for-pr <n>; a G2 reviews work its PR already counts, and G0 is outside this cap, though every start still needs a free lane. Nothing was written.';
   if (ready.length) {
-    const land = ready.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} (\`node repo/scripts/toolkit-merge-train.cjs find --pr ${entry.number}\`)`).join(', ');
+    const land = ready.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} (\`${findStep(`--pr ${entry.number}`)}\`)`).join(', ');
     return { code: 'LAND_FIRST', message: `G1 build not assigned: ready PRs land before new builds, and ${list(ready.map(entry => entry.number))} ${ready.length === 1 ? 'waits' : 'wait'} to land: ${land}. ${work}${over ? ', at the cap, so new builds also wait for that to drop' : ''}. ${rest}` };
   }
-  return { code: 'OPEN_PR_CAP', message: `G1 build not assigned: ${work.charAt(0).toLowerCase()}${work.slice(1)}, at the cap, so new builds wait until it drops below ${cap}. Land or close open PRs first (\`node repo/scripts/toolkit-merge-train.cjs find\` names the ready ones).${clear} ${rest}` };
+  return { code: 'OPEN_PR_CAP', message: `G1 build not assigned: ${work.charAt(0).toLowerCase()}${work.slice(1)}, at the cap, so new builds wait until it drops below ${cap}. Land or close open PRs first (\`${findStep('')}\` names the ready ones).${clear} ${rest}` };
 }
+
+// A printed find step must be the installed copy's command (toolkit-landing-commands.cjs train), never a
+// checkout's repo/scripts path, which exists only in the Toolkit repository: the caller passes it in.
+function needsFind(findStep) { if (typeof findStep !== 'function') throw new TypeError('findStep (args => the installed merge train find) is required to name a ready PR or the cap'); }
 
 // Whether the open task work is at the cap: buildRefusal and loadReport both ask here, so the refusal at
 // assign and the load line can never disagree.
@@ -179,9 +185,10 @@ function atCap(load, cap = OPEN_PR_CAP) { return load.count >= cap; }
 // The load line and the ready steps the merge train's `load` and `find` print and the controller check's
 // `landing` row shows, from the same read assign makes (openPrLoad, the ready PRs, the skipped tasks):
 // { count, cap, prs, builds, skipped, ready, wait, line, steps }. `wait` is true exactly when buildRefusal
-// would refuse a new build. The line names every ready PR, and each gets its `find --pr` step, as the
-// refusal names it.
-function loadReport({ load, ready = [], skipped = [], cap = OPEN_PR_CAP }) {
+// would refuse a new build. The line names every ready PR, and each gets its `find --pr` step from
+// `findStep` (as buildRefusal's), as the refusal names it.
+function loadReport({ load, ready = [], skipped = [], findStep = null, cap = OPEN_PR_CAP }) {
+  if (ready.length) needsFind(findStep);
   const list = numbers => numbers.map(number => `#${number}`).join(', ');
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const over = atCap(load, cap);
@@ -194,7 +201,7 @@ function loadReport({ load, ready = [], skipped = [], cap = OPEN_PR_CAP }) {
     `${plural(load.builds.length, 'build')} with no PR yet${load.builds.length ? ` on ${list(load.builds)}` : ''}`].join(', ');
   const left = skipped.length ? `; not counted: G1 gates left live on finished tasks ${list(skipped)}` : '';
   const line = `Open task work: ${load.count} of ${cap} (${counted}${left}); ${wait ? `new builds wait (${why})` : 'new builds may start'}`;
-  const steps = ready.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} is ready to land: node repo/scripts/toolkit-merge-train.cjs find --pr ${entry.number}`);
+  const steps = ready.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} is ready to land: ${findStep(`--pr ${entry.number}`)}`);
   return { count: load.count, cap, prs: [...load.prs], builds: [...load.builds], skipped: [...skipped], ready: ready.map(entry => ({ number: entry.number, head: entry.head || null })), wait, line, steps };
 }
 

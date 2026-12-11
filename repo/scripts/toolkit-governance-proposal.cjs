@@ -621,18 +621,34 @@ class GitHubProposalTransport {
     return { number: pr.number, url: pr.html_url, head: result.commit.sha };
   }
   // The open programme file update of this repository's own (publishProgrammeUpdate), or null:
-  // { number, url, ref, head, text }, where text is the programme file on its head, or null when it
-  // cannot be read.
+  // { number, url, ref, head, text, base, behind }, where text is the programme file on its head, or
+  // null when it cannot be read, base is the branch it merges into, and behind is how many commits that
+  // branch holds that the update's head does not (null when the compare cannot be read). An update
+  // behind its base cannot merge where the ruleset requires branches to be up to date (10 Dec 2026: an
+  // update named ready was refused by GitHub as behind main).
   openProgrammeUpdate(repository) {
     this.#auth();
-    const prs = this.#api(`repos/${repository}/pulls?state=open&per_page=100`, undefined, null, 'map({number, url: .html_url, ref: .head.ref, repo: .head.repo.full_name, sha: .head.sha})');
+    const prs = this.#api(`repos/${repository}/pulls?state=open&per_page=100`, undefined, null, 'map({number, url: .html_url, ref: .head.ref, repo: .head.repo.full_name, sha: .head.sha, base: .base.ref})');
     if (!Array.isArray(prs) || prs.length === 100) fail('PROPOSAL_LIST_INCOMPLETE');
     const found = prs.find(pr => String(pr.repo).toLowerCase() === repository.toLowerCase() && UPDATE_BRANCH.test(String(pr.ref)));
     if (!found) return null;
     const head = SHA.test(String(found.sha)) ? found.sha : null;
     const file = head ? this.#optional(`repos/${repository}/contents/${cache.BINDING_PATH}?ref=${head}`) : null;
     const text = file && file.type === 'file' && file.encoding === 'base64' && typeof file.content === 'string' ? Buffer.from(file.content, 'base64').toString('utf8') : null;
-    return { number: found.number, url: found.url, ref: found.ref, head, text };
+    const base = typeof found.base === 'string' && found.base ? found.base : null;
+    let behind = null;
+    if (head && base) {
+      try { const compared = this.#optional(`repos/${repository}/compare/${encodeURIComponent(base)}...${head}`); behind = Number.isSafeInteger(compared?.behind_by) ? compared.behind_by : null; } catch { behind = null; }
+    }
+    return { number: found.number, url: found.url, ref: found.ref, head, text, base, behind };
+  }
+  // Brings the open programme file update (`open`, from openProgrammeUpdate) up to date with its base
+  // branch, through GitHub's own update for that pull request, only while its head is still the one
+  // read. Returns true when GitHub accepted it; throws when it did not.
+  updateProgrammeUpdate(repository, open) {
+    if (!UPDATE_BRANCH.test(String(open?.ref)) || !SHA.test(String(open?.head)) || !Number.isInteger(open?.number)) fail('PROPOSAL_BRANCH_CHANGED');
+    this.#api(`repos/${repository}/pulls/${open.number}/update-branch`, { expected_head_sha: open.head }, 'PUT');
+    return true;
   }
   // This repository's own open Toolkit refresh pull request (toolkit-cloud-workflows-refresh.cjs) and
   // the checks of Toolkit's own (OWN_CHECKS) its head defines: { number, url, checks }, or null when
@@ -659,7 +675,7 @@ class GitHubProposalTransport {
     const head = `toolkit/programme-update-${key(text + base.object.sha)}`;
     const owner = repository.split('/')[0];
     const same = this.#api(`repos/${repository}/pulls?state=open&head=${encodeURIComponent(`${owner}:${head}`)}`);
-    if (Array.isArray(same) && same[0]?.number) return { number: same[0].number, url: same[0].html_url, head: same[0].head?.sha || null };
+    if (Array.isArray(same) && same[0]?.number) return { number: same[0].number, url: same[0].html_url, head: same[0].head?.sha || null, base: branch };
     // Another update still open is the one to merge or close, never a second beside it.
     const waiting = this.openProgrammeUpdate(repository);
     if (waiting) throw Object.assign(new Error('UPDATE_PR_OPEN'), { code: 'UPDATE_PR_OPEN', url: waiting.url });
@@ -668,7 +684,7 @@ class GitHubProposalTransport {
     const result = this.#api(`repos/${repository}/contents/${cache.BINDING_PATH}`, { message: UPDATE_TITLE, content: Buffer.from(text).toString('base64'), branch: head, sha: current.sha }, 'PUT');
     if (!SHA.test(result.commit?.sha || '')) fail('PROPOSAL_COMMIT_INVALID');
     const pr = this.#api(`repos/${repository}/pulls`, { title: UPDATE_TITLE, head, base: branch, body: updateBody(mergedText, text, update) });
-    return { number: pr.number, url: pr.html_url, head: result.commit.sha };
+    return { number: pr.number, url: pr.html_url, head: result.commit.sha, base: branch };
   }
   // An update still open (`open`, from openProgrammeUpdate) that sets less than this Toolkit derives,
   // since an older Toolkit made it: its programme file becomes `text`, built from the exact merged text,
@@ -676,7 +692,7 @@ class GitHubProposalTransport {
   // The failure this prevents: an open update that set an older min_toolkit was named as the step, so
   // after the owner merged it the file was still behind and a second update followed.
   raiseProgrammeUpdate(repository, open, mergedText, text, update) {
-    this.#bindingBase(repository, mergedText);
+    const { branch } = this.#bindingBase(repository, mergedText);
     if (!UPDATE_BRANCH.test(String(open?.ref)) || !SHA.test(String(open?.head)) || !Number.isInteger(open?.number)) fail('PROPOSAL_BRANCH_CHANGED');
     // Its branch must still be the head that was read, so a commit pushed since is never written over.
     if (this.#api(`repos/${repository}/git/ref/heads/${open.ref}`).object?.sha !== open.head) fail('PROPOSAL_BRANCH_CHANGED');
@@ -685,7 +701,7 @@ class GitHubProposalTransport {
     const result = this.#api(`repos/${repository}/contents/${cache.BINDING_PATH}`, { message: UPDATE_TITLE, content: Buffer.from(text).toString('base64'), branch: open.ref, sha: file.sha }, 'PUT');
     if (!SHA.test(result.commit?.sha || '')) fail('PROPOSAL_COMMIT_INVALID');
     this.#api(`repos/${repository}/pulls/${open.number}`, { title: UPDATE_TITLE, body: updateBody(mergedText, text, update) }, 'PATCH');
-    return { number: open.number, url: open.url, head: result.commit.sha };
+    return { number: open.number, url: open.url, head: result.commit.sha, base: branch };
   }
   // The one turn-on pull request; a turn-off is publishOff.
   publish(repository, binding, wanted) {
