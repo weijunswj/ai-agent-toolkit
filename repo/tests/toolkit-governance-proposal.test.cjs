@@ -70,8 +70,10 @@ test('no prepares the minimal off file; yes refuses missing or foreign adoption'
   for (const binding of [null, {}, { schema: 'toolkit.programme-binding.v2', repository: 'example-owner/foreign', governance: 'disabled' }]) assert.throws(() => f.owner.prepare(f.cwd, yes.run, binding), /ADOPTION_INCOMPLETE/);
   assert.throws(() => f.owner.prepare(f.cwd, '0'.repeat(32)), /RECEIPT_REQUIRED/);
 });
-// Every retired key is a version 2 key, so only a version 2 binding can carry one: a version 1 file
-// that holds one is invalid to every reader and never reaches a turn-on.
+// Every retired key is a version 2 key. Every reader refuses a version 1 file that holds one, but the
+// guided setup converts the raw file to version 2 before the key is dropped, so such a file still turns
+// on, without the key (pinned in toolkit-governance-adopt.test.cjs). The drop itself is the same either
+// way, so it is tested here on version 2.
 test('a yes proposal leaves out a retired key (ci_shards) from a v2 binding, and keeps a binding without it as it is', t => {
   const f = fixture(t), yes = f.owner.request(f.cwd, 'yes', run);
   const v2 = prepareAdoption(f);
