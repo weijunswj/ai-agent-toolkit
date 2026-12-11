@@ -1141,6 +1141,12 @@ test('a secret-shaped key is named only as such wherever a problem or refusal li
     assert.equal(fieldProblems.some(leaks), false, name);
     const rowProblems = rows.rowsProblems({ record: '5', set_at: '2026-12-01T00:00:00Z', taken: null, items: [{ id: 1, slice: 'S1', text: 'a', [key]: true }] }, { secret: text => state.SECRET_SHAPES.some(([, pattern]) => pattern.test(text)) });
     assert.deepEqual(rowProblems, ['row 1 has fields it does not know: a secret-shaped key'], name);
+    // A top-level key of the rows document, read by the reader and through a stored child's private.rows.
+    const rowsDoc = { record: '5', set_at: '2026-12-01T00:00:00Z', taken: null, items: [{ id: 1, slice: 'S1', text: 'a' }], [key]: true };
+    assert.deepEqual(rows.rowsProblems(rowsDoc, { secret: text => state.SECRET_SHAPES.some(([, pattern]) => pattern.test(text)) }), ['has fields it does not know: a secret-shaped key'], name);
+    const stored = state.validateChild({ ...child(), private: { ...child().private, rows: rowsDoc } });
+    assert.ok(stored.includes('private.rows has fields it does not know: a secret-shaped key'), `${name}: ${stored.join('; ')}`);
+    assert.equal(stored.some(leaks), false, name);
     for (const patch of [{ [key]: 1 }, { outcome: { issue: 423, [key]: 1 } }]) {
       assert.throws(() => state.applyPatch('parent', heldParent(), patch), error => error.code === 'PATCH_REFUSED' && error.message.includes('a secret-shaped key') && !leaks(error.message), name);
     }
