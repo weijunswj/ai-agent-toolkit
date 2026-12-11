@@ -163,12 +163,12 @@ test('active source locks allow one source mapping to different root surfaces', 
   }
 });
 
-test('the six canonical active source locks pass unchanged', () => {
+test('the seven canonical active source locks pass unchanged', () => {
   const cwd = copyRepo();
   try {
     const result = runAudit(cwd);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /passed for 6 lock file\(s\)/);
+    assert.match(result.stdout, /passed for 7 lock file\(s\)/);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
   }
@@ -188,6 +188,102 @@ test('the official n8n skills are an exact pinned copy under repo/contracts/thir
   assert.equal(folders.size, 15);
   for (const excluded of ['hooks/hooks.json', '.claude-plugin/plugin.json', '.codex-plugin/plugin.json', 'package.json']) {
     assert.equal(lock.files.find((file) => file.source_path === excluded)?.mode, 'excluded', excluded);
+  }
+});
+
+// A third-party upstream may keep its own skill in a skills/ folder, the same top-level name as
+// Toolkit's published surface. An active, attributed, watched third-party lock may name such a
+// path for a file Toolkit adapted or left out. Every other skills/ source_path keeps the refusal
+// that stops a lock passing off Toolkit's own skills/ files as upstream provenance.
+test('a skills/ source_path is allowed only for an outside upstream on an active third-party lock, adapted or excluded', () => {
+  const cwd = copyRepo();
+  const scratchLock = 'repo/source-watch/provenance/example-skill/SOURCE-LOCK.json';
+  const rootSurfaceRefusal = /root-surface source_path is allowed only for retired same-repo migrations/;
+  try {
+    fs.mkdirSync(path.join(cwd, path.dirname(scratchLock)), { recursive: true });
+    const base = {
+      source_repo: 'example-owner/example-skill',
+      source_ref: 'main',
+      source_commit: 'b'.repeat(40),
+      source_lifecycle: 'active',
+      source_role: 'third_party_attribution_source',
+      source_update_policy: 'manual_review_required',
+      public_attribution_required: true,
+      watch_path: 'skills/x',
+      files: [
+        {
+          mode: 'adapted',
+          source_path: 'skills/x/SKILL.md',
+          root_surface_path: 'skills/frontend-art-direction/references/component-patterns.md',
+          source_blob_sha: 'c'.repeat(40),
+          notes: 'Scratch adapted entry for the audit test.'
+        },
+        { mode: 'excluded', source_path: 'skills/x/references/y.md', notes: 'Scratch excluded entry for the audit test.' }
+      ]
+    };
+    const write = (mutate = () => {}) => {
+      const lock = JSON.parse(JSON.stringify(base));
+      mutate(lock);
+      fs.writeFileSync(path.join(cwd, scratchLock), `${JSON.stringify(lock, null, 2)}\n`, 'utf8');
+      return runAudit(cwd);
+    };
+    const refused = (why, mutate) => {
+      const result = write(mutate);
+      assert.notEqual(result.status, 0, why);
+      assert.match(result.stderr, rootSurfaceRefusal, why);
+      return result;
+    };
+
+    const allowed = write();
+    assert.equal(allowed.status, 0, allowed.stderr);
+    assert.match(allowed.stdout, /passed for 8 lock file\(s\)/);
+
+    // Toolkit's own repository, in any letter case, and any source_repo that is not a plain
+    // owner/name pair, keeps the refusal.
+    for (const repo of ['weijunswj/ai-agent-toolkit', 'WeiJunSWJ/AI-Agent-Toolkit', ' weijunswj/ai-agent-toolkit',
+      'weijunswj/ai-agent-toolkit ', 'github.com/weijunswj/ai-agent-toolkit', 'https://github.com/weijunswj/ai-agent-toolkit',
+      'weijunswj/ai-agent-toolkit.git', 'weijunswj/ai-agent-toolkit.GIT', `weijunswj/ai-agent-t${String.fromCodePoint(0x043e)}olkit`,
+      'example-owner/example-skill/extra', 'example-owner', '../example-skill', 'example-owner/..', 'example-owner/.',
+      'example owner/example-skill', '-owner/example-skill']) {
+      refused(`source_repo ${JSON.stringify(repo)}`, (lock) => { lock.source_repo = repo; });
+    }
+    // Only adapted and excluded entries: an exact copy, a missing mode (read as exact) and an
+    // unknown mode keep the refusal.
+    refused('exact entry under skills/', (lock) => {
+      lock.files[0].mode = 'exact';
+      delete lock.files[0].notes;
+    });
+    refused('entry with no mode', (lock) => {
+      delete lock.files[0].mode;
+    });
+    refused('unknown mode', (lock) => { lock.files[1].mode = 'inspired'; });
+    // Only an active third-party attribution lock.
+    refused('public attribution not required', (lock) => { lock.public_attribution_required = false; });
+    refused('update policy none', (lock) => { lock.source_update_policy = 'none'; });
+    refused('retired lock', (lock) => {
+      delete lock.watch_path;
+      Object.assign(lock, {
+        source_lifecycle: 'retired_after_migration', source_role: 'migration_provenance_only',
+        source_update_policy: 'none', public_attribution_required: false
+      });
+    });
+    refused('retired but still third-party', (lock) => {
+      delete lock.watch_path;
+      lock.source_lifecycle = 'retired_after_migration';
+    });
+    // The bare folder name is never a file path.
+    refused('bare skills', (lock) => {
+      lock.files[1].source_path = 'skills';
+      delete lock.watch_path;
+    });
+    // Non-canonical forms are still refused by the path reader before this rule.
+    for (const sourcePath of ['skills/x/../x/SKILL.md', './skills/x/SKILL.md', 'skills//x/SKILL.md', 'skills\\x\\SKILL.md']) {
+      const result = write((lock) => { lock.files[0].source_path = sourcePath; });
+      assert.notEqual(result.status, 0, sourcePath);
+      assert.match(result.stderr, /source_path .*(canonical|path segments|backslashes)/, sourcePath);
+    }
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
   }
 });
 

@@ -1,0 +1,34 @@
+{
+  "source_repo": "thinhledev/smooth-ux",
+  "source_ref": "main",
+  "source_commit": "0ef135e5738ab465c7a2ab1bbe6a2972c1041f99",
+  "source_lifecycle": "active",
+  "source_role": "third_party_attribution_source",
+  "source_update_policy": "manual_review_required",
+  "public_attribution_required": true,
+  "watch_path": "skills/smooth-ux",
+  "watch_also": [
+    "LICENSE"
+  ],
+  "files": [
+    {
+      "mode": "adapted",
+      "source_path": "skills/smooth-ux/SKILL.md",
+      "root_surface_path": "skills/frontend-art-direction/references/component-patterns.md",
+      "source_blob_sha": "786a5003b984632288de7ef6be9a5527c8c15a69",
+      "notes": "Re-authored by Toolkit, no text copied verbatim; changed by AI Agent Toolkit. Taken (section Responsiveness, and the reconciled Loading states line): every control answers when pressed, while working and when done; busy keeps full strength, a progress cursor and its width yet blocks a repeat press; show the result early only for foreseeable, undoable actions (toggles, dismiss, reorder, rename, a confirmed delete) and restore it on failure; never for create, publish, pay, upload, credit-spending or server-validated work, and stay busy until a redirect leaves; one failure report, inline or toast; route changes answer at once; transform and opacity only, no fade on the first page load, reduced motion keeps work indicators as a slow fade; busy and done labels. Recast stack-neutral. Not taken: the audit grep recipe and question step, the motion token values, the React and Next.js specifics and the parallel-subagent split."
+    },
+    {
+      "mode": "adapted",
+      "source_path": "skills/smooth-ux/SKILL.md",
+      "root_surface_path": "skills/frontend-art-direction/references/frontend-quality-rubric.md",
+      "source_blob_sha": "786a5003b984632288de7ef6be9a5527c8c15a69",
+      "notes": "Re-authored by Toolkit, no text copied verbatim; changed by AI Agent Toolkit. Taken: one minimum-bar line that interaction states show responsiveness (each control reacts when pressed, while busy and when done, and no server-decided action looks finished before the server confirms it), pointing at the Responsiveness section."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "skills/smooth-ux/references/primitives.md",
+      "notes": "React, Next.js and CSS code templates (tokens, Button, useAction, toasts, link pending, page fade, skeleton components, optimistic toggle, pending-removal store); read in full for the vet. Toolkit ships design guidance, not components, and the code has a context cost; nothing copied."
+    }
+  ]
+}

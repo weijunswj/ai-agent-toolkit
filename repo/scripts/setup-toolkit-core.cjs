@@ -1671,11 +1671,12 @@ function claudeTopologyDefaultState(profile, depth) {
 }
 
 // What Claude Code's plugin registry and user settings say about Toolkit: installed, where it runs
-// from, the version of that folder, whether it is turned on, and whether Claude Code holds exactly
-// one install record. Claude Code runs Toolkit in place from the folder, so its manifest is the
-// version that runs; the record keeps the version and commit of its first install, which change
-// nothing (measured on Claude Code 2.1.310), so only a missing or duplicate record counts as a
-// change. Reads files only; no Claude session is launched.
+// from, the version of that folder, the version its one install record holds (its registration),
+// whether it is turned on, and whether that record is current. Claude Code runs Toolkit in place
+// from the folder, so its manifest is the version that runs; the record keeps the version of its
+// install until `claude plugin update` rewrites it (Claude Code 2.1.329), so a record at another
+// version, or a missing or duplicate record, is a change Install or refresh makes. Reads files only;
+// no Claude session is launched.
 function claudePluginInstallState(registry) {
   const install = registry.toolkitInstall();
   let version = '';
@@ -1683,11 +1684,14 @@ function claudePluginInstallState(registry) {
     try { version = JSON.parse(fs.readFileSync(path.join(install.runningRoot, '.claude-plugin', 'plugin.json'), 'utf8').replace(/^﻿/, '')).version || ''; }
     catch { version = ''; }
   }
+  // One record names the registration; none or several name none.
+  const registeredVersion = install.installed && install.records.length === 1 ? String(install.records[0].version || 'unknown') : '';
   return {
     installed: install.installed,
     runningRoot: install.runningRoot,
     version,
-    recordCurrent: Boolean(install.installed && install.records.length === 1),
+    registeredVersion,
+    recordCurrent: Boolean(registeredVersion && registeredVersion === version),
     enabled: registry.toolkitEnabled(),
   };
 }
@@ -1705,6 +1709,7 @@ function claudePluginUnchanged(current, args) {
 // Why Claude Code's install records need rewriting, in a few words.
 function claudePluginRecordLag(install) {
   if (install.recordCurrent !== false) return '';
+  if (install.registeredVersion && install.registeredVersion !== install.version) return `its registration is stale at ${install.registeredVersion}`;
   return 'Claude Code holds more than one install record for it';
 }
 
@@ -1715,7 +1720,7 @@ function claudePluginCurrent(current, args) {
   if (install?.installed === true) {
     const state = install.enabled === false ? 'turned off' : install.enabled === true ? 'turned on' : 'on or off unknown';
     const lag = claudePluginRecordLag(install);
-    return `Claude Code runs Toolkit ${install.version || '(version unknown)'} (${state}); this Toolkit copy is ${current.nativePlugin.manifest_version || 'unknown'}.${lag ? ` ${lag}, so Install or refresh rewrites it.` : ''}`;
+    return `Claude Code runs Toolkit ${install.version || '(version unknown)'} (${state}); this Toolkit copy is ${current.nativePlugin.manifest_version || 'unknown'}.${lag ? ` ${lag.charAt(0).toUpperCase()}${lag.slice(1)}, so Install or refresh rewrites it.` : ''}`;
   }
   return 'Setup checks the Claude Code Toolkit plugin after you answer, and installs or refreshes it only if needed.';
 }
@@ -3501,7 +3506,9 @@ function nativePluginRebindFailure(platform, phase, result, helperArgs) {
   ].join('\n'));
 }
 
-function runNativePluginJsonPhase({ platform, phase, label, args, cwd, timeout, allowRefreshRequired = false }) {
+// summaryExitCodes: non-zero exits whose helper still prints its JSON summary (the Claude helper's
+// stale-registration exit); with allowRefreshRequired such a verification asks for the refresh instead.
+function runNativePluginJsonPhase({ platform, phase, label, args, cwd, timeout, allowRefreshRequired = false, summaryExitCodes = [] }) {
   let result;
   try {
     result = runCommand(label, process.execPath, args, {
@@ -3513,7 +3520,12 @@ function runNativePluginJsonPhase({ platform, phase, label, args, cwd, timeout, 
   } catch (error) {
     throw nativePluginPhaseFailure(platform, phase, {}, error);
   }
-  if (result.status !== 0) {
+  const summaryExit = result.status !== 0 && summaryExitCodes.includes(result.status);
+  if (summaryExit && allowRefreshRequired) {
+    console.log(`${platform} native plugin verification: the plugin runs current, but its registration is stale; approved refresh updates it.`);
+    return null;
+  }
+  if (result.status !== 0 && !summaryExit) {
     if (allowRefreshRequired) {
       console.log(`${platform} native plugin verification: current source identity was not established; approved refresh is required.`);
       return null;
@@ -3554,25 +3566,6 @@ function readJsonFile(filePath) {
 
 // Claude Code installs show no hook trust prompt (seen on 2.1.304 to 2.1.309), so setup asks for none.
 const CLAUDE_HOOK_TRUST_ACTION = 'none: Claude Code has no separate trust step for plugin hooks; an enabled plugin\'s hooks run in sessions started after it is installed';
-
-function verifyCurrentClaudeNativeEnforcement(args) {
-  const metadata = verifyClaudeNativePluginMetadata(args);
-  const result = runCommand(
-    'node repo/scripts/setup-claude-toolkit-plugin.cjs --verify --json',
-    process.execPath,
-    setupClaudeArgs(args, '--verify'),
-    { cwd: args.repoRoot, capture: true, timeout: claudeSetupBudgets(args.claudeCli).verify, allowFailure: true, quiet: true }
-  );
-  if (result.status !== 0) {
-    return { ...metadata, status: 'needs-review', current: false, enforcement_verified: false, detail: (result.stderr || result.stdout || '').trim() };
-  }
-  try {
-    const summary = parseJsonFromOutput(result.stdout);
-    return { ...metadata, ...summary, status: 'already fresh' };
-  } catch (error) {
-    return { ...metadata, status: 'invalid', current: false, enforcement_verified: false, detail: error.message };
-  }
-}
 
 // Static fallbacks match the helper's one precedence-selected CLI probe and
 // are used only when the sibling helper cannot be loaded for derived budgets.
@@ -3934,6 +3927,7 @@ function printFinalSummary({ args, current, managed, localClone, nativeCache, de
     console.log(`Claude expected Toolkit version: ${unknown(nativeCache.expected_version)}`);
     console.log(`Claude manifest Toolkit version: ${unknown(nativeCache.manifest_version)}`);
     console.log(`Claude plugin status: ${unknown(nativeCache.status)}`);
+    if (nativeCache.registration_line) console.log(nativeCache.registration_line);
     if (nativeCache.scope) console.log(`Claude plugin install scope: ${nativeCache.scope}`);
     console.log(`Claude Code in a terminal: ${unknown(nativeCache.manifest_version)} (runs from this PC's Toolkit folder)`);
     console.log(`Claude app: ${claudeAppCopyLine(claudeAccountToolkitVersion(claudeAccountPluginFolders()), nativeCache.manifest_version)}`);
@@ -4252,10 +4246,10 @@ const {
 const {
   inspectClaudeNativePluginStatePreApproval, resolveClaudeTopology, claudeSettingsOutcome,
   claudeSettingQuestions, applyClaudeUserSettings, applyClaudeSubagentDepth, applyClaudeAgentControl, setupClaudeArgs,
-  runClaudeNativePluginSetup, verifyClaudeNativePluginMetadata, runClaudeInstallCheck
+  runClaudeNativePluginSetup, verifyCurrentClaudeNativeEnforcement, verifyClaudeNativePluginMetadata, runClaudeInstallCheck
 } = defineClaudeSetup({
   CLAUDE_HOOK_TRUST_ACTION, SUBAGENT_DEPTH_FOR_TOPOLOGY, claudeSetupBudgets,
-  expectedToolkitVersion, nodeScriptArgs, readJsonFile, resolvedQuestion, runNativePluginJsonPhase,
+  expectedToolkitVersion, nodeScriptArgs, parseJsonFromOutput, readJsonFile, resolvedQuestion, runCommand, runNativePluginJsonPhase,
   scriptRootForReadOnlyProbe, setupGlobalRules, unknown, wizardChoice
 });
 
@@ -4322,6 +4316,7 @@ module.exports = {
   plannedQuestionBank,
   applySetupChoices,
   claudePluginInstallState,
+  runClaudeNativePluginSetup,
   setupPlan,
   canPreserveManagedCheckout,
   main
