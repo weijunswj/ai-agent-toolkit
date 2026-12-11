@@ -11,7 +11,7 @@
 // string does today; it narrows that word to named writes, a time limit and a trail. It never
 // claims, takes over, creates the parent or moves the state.
 const crypto = require('node:crypto');
-const { ProgrammeError, ATTENTION_NOTE_LIMIT, DUE_TIME } = require('./programme-state.cjs');
+const { ProgrammeError, ATTENTION_NOTE_LIMIT, DUE_TIME, keyNames } = require('./programme-state.cjs');
 
 const SCHEMA = 'toolkit.programme-holder-order.v1';
 const MAX_OPS = 60;
@@ -63,7 +63,7 @@ function checkOp(op, at) {
   if (!shape) throw refuse(`write ${at + 1} is ${JSON.stringify(op.command)}; an order carries only ${Object.keys(OPS).join(', ')}`);
   const fields = Object.keys(op).filter(key => key !== 'command');
   const unknown = fields.filter(key => !shape.required.includes(key) && !shape.optional.includes(key));
-  if (unknown.length) throw refuse(`write ${at + 1} (${op.command}) has unknown field ${unknown[0]}`);
+  if (unknown.length) throw refuse(`write ${at + 1} (${op.command}) has unknown field ${keyNames(unknown.slice(0, 1))}`);
   const missing = shape.required.filter(key => op[key] === undefined);
   if (missing.length) throw refuse(`write ${at + 1} (${op.command}) needs ${missing.join(', ')}`);
   if (op.issue !== undefined && !(Number.isSafeInteger(op.issue) && op.issue > 0)) throw refuse(`write ${at + 1} needs a whole issue number`);
@@ -113,7 +113,7 @@ function validateOrder(order, { nowMs = Date.now } = {}) {
   if (!order || typeof order !== 'object' || Array.isArray(order)) throw refuse('it must be a JSON object');
   const keys = Object.keys(order);
   const unknown = keys.filter(key => !KEYS.includes(key));
-  if (unknown.length) throw refuse(`unknown field ${unknown[0]}`);
+  if (unknown.length) throw refuse(`unknown field ${keyNames(unknown.slice(0, 1))}`);
   const missing = KEYS.filter(key => order[key] === undefined);
   if (missing.length) throw refuse(`it needs ${missing.join(', ')}`);
   if (order.schema !== SCHEMA) throw refuse(`its schema must be ${SCHEMA}`);
