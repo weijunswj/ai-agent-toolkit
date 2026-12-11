@@ -39,7 +39,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { STORE_PUSH_MESSAGE, SHELLS, ShellCall, absoluteShellPath, githubSlug, assignVariable, assignmentOf, folderWord, commandWord, mentions, plainGitLine, runsProgram, shellCommands, shellOf, shellPath, shellReadings, spellingReadings } = require('./toolkit-shell-call.cjs');
+const { STORE_PUSH_MESSAGE, SHELLS, ShellCall, braceBudget, absoluteShellPath, githubSlug, assignVariable, assignmentOf, folderWord, commandWord, mentions, plainGitLine, runsProgram, shellCommands, shellOf, shellPath, shellReadings, spellingReadings } = require('./toolkit-shell-call.cjs');
 
 const MESSAGE = 'Remove the AI attribution trailers, session links and generated footers, then retry.';
 const ATTRIBUTION_PATTERNS = Object.freeze([
@@ -429,21 +429,23 @@ function forceRefusal(command, cwd, depth = 0, registryOptions = {}, shell = nul
 // Calls `judge(git)` for each git command in a shell command line, with the folder it runs in, and
 // returns the first refusal (a git -C limit refusal included), or ''. A cd earlier in the same line
 // moves the folder; a quoted command handed to a shell is read too, up to two levels deep. The line is
-// read with each of its quotings (quotings).
-function eachGitCommand(command, cwd, depth, shell, quoting, judge) {
+// read with each of its quotings (quotings). `braces` is the brace budget a nested read shares with the
+// line around it (braceBudget); each top-level reading has its own.
+function eachGitCommand(command, cwd, depth, shell, quoting, judge, braces) {
   const text = String(command || '');
   if (text.length > MAX_COMMAND_CHARS || !mentions(/\bgit\b/i, text)) return '';
   const readings = quotings(text, quoting);
   if (readings.length > 1) {
     for (const powershell of readings) {
-      const refused = eachGitCommand(text, cwd, depth, shell, powershell ? 'powershell' : 'posix', judge);
+      const refused = eachGitCommand(text, cwd, depth, shell, powershell ? 'powershell' : 'posix', judge, braces);
       if (refused) return refused;
     }
     return '';
   }
   const [powershell] = readings;
+  const budget = braces || braceBudget(text);
   let root = cwd || process.cwd();
-  for (const current of withVariables(shellCommands(text, { powershell }), shell)) {
+  for (const current of withVariables(shellCommands(text, { powershell, braces: budget }), shell)) {
     if (LOCATION_COMMAND.test(current.words[0])) {
       const target = locationTarget(current.words);
       if (target) root = shellPath(root, target);
@@ -456,7 +458,7 @@ function eachGitCommand(command, cwd, depth, shell, quoting, judge) {
     if (depth < 2 && SHELLS.test(current.words[0])) {
       for (const word of current.words.slice(1)) {
         if (/\s/.test(word) && mentions(/\bgit\b/i, word)) {
-          const nested = eachGitCommand(word, root, depth + 1, null, nestedQuoting(current.words[0], powershell), judge);
+          const nested = eachGitCommand(word, root, depth + 1, null, nestedQuoting(current.words[0], powershell), judge, budget);
           if (nested) return nested;
         }
       }
@@ -651,7 +653,7 @@ function branchCreated(sub, args) {
 // reading starts from its own copy of `preceding`, and the steps either adds go on for the rest of the
 // line around it. `detail` adds each target's destinations and named repository (pushTarget,
 // pullRequestCreate).
-function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = true, shell = null, quoting = 'posix', detail = false) {
+function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = true, shell = null, quoting = 'posix', detail = false, braces = null) {
   const text = String(command || '');
   const found = [];
   if (text.length > MAX_COMMAND_CHARS || !mentions(/\b(?:git|gh)\b/i, text)) return found;
@@ -660,7 +662,7 @@ function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = tr
     const added = [];
     for (const powershell of readings) {
       const own = preceding.slice();
-      found.push(...outgoingChanges(text, cwd, depth, own, confirmed, shell, powershell ? 'powershell' : 'posix', detail));
+      found.push(...outgoingChanges(text, cwd, depth, own, confirmed, shell, powershell ? 'powershell' : 'posix', detail, braces));
       for (const step of own.slice(preceding.length)) {
         if (!added.some((seen) => JSON.stringify(seen) === JSON.stringify(step))) added.push(step);
       }
@@ -670,10 +672,11 @@ function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = tr
   }
   const [powershell] = readings;
   const plainGit = depth === 0 && plainGitLine(text);
+  const budget = braces || braceBudget(text);
   let root = cwd || process.cwd();
   const withPreceding = (target) => (preceding.length ? { ...target, preceding: preceding.slice() } : target);
   const marked = (entry, known) => (known ? entry : { ...entry, folderConfirmed: false });
-  for (const read of withVariables(shellCommands(text, { powershell }), shell)) {
+  for (const read of withVariables(shellCommands(text, { powershell, braces: budget }), shell)) {
     const current = withoutStopParsing(read, text);
     if (/^(?:cd|pushd|set-location|sl)$/i.test(current.words[0]) && current.words.length === 2) {
       root = shellPath(root, current.words[1]);
@@ -696,7 +699,7 @@ function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = tr
     if (pullRequest) found.push(withPreceding(marked(pullRequest, confirmed)));
     if (depth < 2 && SHELLS.test(current.words[0])) {
       for (const word of current.words.slice(1)) {
-        if (/\s/.test(word) && mentions(/\b(?:git|gh)\b/i, word)) found.push(...outgoingChanges(word, root, depth + 1, preceding, confirmed, null, nestedQuoting(current.words[0], powershell), detail));
+        if (/\s/.test(word) && mentions(/\b(?:git|gh)\b/i, word)) found.push(...outgoingChanges(word, root, depth + 1, preceding, confirmed, null, nestedQuoting(current.words[0], powershell), detail, budget));
       }
     }
   }

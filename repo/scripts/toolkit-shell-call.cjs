@@ -132,11 +132,11 @@ const SHELLS = /(?:^|[\\/])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|invo
 // A cmd script (`cmd: true`) has no backslash or backtick escapes, single quotes or # comments.
 // A command cut by an opening parenthesis is marked `opensGroup`: in PowerShell its next argument
 // is the group's value, which this reader does not see.
-function shellCommands(text, { powershell = false, uncertainShell = false, cmd = false } = {}) {
+function shellCommands(text, { powershell = false, uncertainShell = false, cmd = false, braces = braceBudget(text) } = {}) {
   const commands = [];
   let words = []; let offsets = []; let expanding = []; let expands = false; let word = ''; let started = false; let quote = ''; let offset = 0; let braced = false;
-  // One brace budget for the whole text, shared by every braced word (braceWords).
-  const braces = { left: 8 * text.length + 65536 };
+  // One brace budget for the whole text, shared by every braced word (braceWords). A caller that reads
+  // parts of one command (nested scripts, segments) passes the command's own budget in `braces`.
   const finishWord = () => {
     if (started) for (const piece of braced ? braceWords(word, braces) : [word]) { words.push(piece); offsets.push(offset); expanding.push(expands); }
     word = ''; started = false; expands = false; braced = false;
@@ -207,11 +207,14 @@ function firstBraceGroup(word) {
 // A word with bash's brace expansion done, outer groups first and left to right: `{git,push}` is
 // `git push`, `pu{sh,}` is `push pu`, `{{a,b},c}` is `a b c` and `g{h..h}` is gh. An empty
 // result is dropped. Alternatives are built one at a time, so a word keeps its first MAX_BRACE_WORDS
-// words. Every word of one reading spends one shared budget (`braces.left`, linear in the text):
-// each string built or scanned costs its length plus one, an empty one too. When the budget runs out
-// before a word is read, the reading throws BRACE_LIMIT, so the checks treat the command as unreadable
-// and refuse it where it may commit, push or merge, instead of reading part of it or running out of time.
+// words. Every word of one command spends one shared budget (`braces.left`, braceBudget: linear in
+// the command's text), however many reading calls read its parts (nested scripts, segments, heredoc
+// headers): each string built or scanned costs its length plus one, an empty one too. When the budget
+// runs out before a word is read, the reading throws BRACE_LIMIT, so the checks treat the command as
+// unreadable and refuse it where it may commit, push or merge, instead of reading part of it or
+// running out of time.
 const MAX_BRACE_WORDS = 64;
+const braceBudget = (text) => ({ left: 8 * String(text).length + 65536 });
 const BRACE_LIMIT = 'Toolkit could not read this shell command: its brace expansions ({a,b}) are too many or nested too deeply to read in time, so it was refused. Write the words out in full.';
 const braceLimit = () => Object.assign(new Error(BRACE_LIMIT), { code: 'SHELL_BRACE_LIMIT' });
 function braceWords(word, braces) {
@@ -546,7 +549,7 @@ function documentOpening(line, state) {
 }
 
 // Read documents once by lines, preserving the command on both sides of the opener.
-function readScript(text, { powershell = false, interpolation = false, cmd = false, uncertainShell = false, codexBash = false, pipedOut = false } = {}) {
+function readScript(text, { powershell = false, interpolation = false, cmd = false, uncertainShell = false, codexBash = false, pipedOut = false, braces = braceBudget(text) } = {}) {
   const docs = new Map(); const nested = [];
   const lines = text.split(/\r?\n/); const lastExact = new Map(); const lastTabbed = new Map();
   lines.forEach((line, i) => { lastExact.set(line, i); lastTabbed.set(line.replace(/^\t+/, ''), i); });
@@ -564,12 +567,12 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
           const key = `__${here ? 'herestr' : 'heredoc'}_${docs.size}__`;
           const literal = here ? here[1] === "'" || !/[$`]/.test(body) : Boolean(doc[2] || doc[4]) || !/[$`]/.test(body);
           docs.set(key, { value: body, literal });
-          if (!literal) nested.push(...readScript(body, { powershell, interpolation: true }).nested);
+          if (!literal) nested.push(...readScript(body, { powershell, interpolation: true, braces }).nested);
           if (here) line = line.slice(0, here.index) + `'${key}'`;
           else {
             const header = line.slice(0, doc.index) + ' ' + line.slice(doc.index + doc[0].length);
             // Any shell on the header can consume this document, including pipelines and chains.
-            if (shellCommands(header).some(command => SHELLS.test(unwrap(command).words[0] || ''))) nested.push(body);
+            if (shellCommands(header, { braces }).some(command => SHELLS.test(unwrap(command).words[0] || ''))) nested.push(body);
             line = line.slice(0, doc.index) + ` ${key} ` + line.slice(doc.index + doc[0].length);
           }
           n = end;
@@ -949,8 +952,10 @@ function executableCommands(text, depth = 0, context = {}) {
     if (typeof text === 'string' && !/\bgh\b/i.test(text)) return [];
     throw new Error('Executable command read bound exceeded.');
   }
-  // One budget for the reordered -c readings of this whole text, however deeply they nest.
+  // One budget for the reordered -c readings of this whole text, however deeply they nest, and one
+  // brace budget for every reading of its parts (nested and placed scripts, heredoc headers).
   if (!context.placements) context = { ...context, placements: { steps: 2048, chars: 2 * 1024 * 1024 } };
+  if (!context.braces) context = { ...context, braces: braceBudget(text) };
   if (context.uncertainShell || context.cmd) text = text.replace(/\^\r?\n/g, ' ');
   const { clean, docs, nested } = readScript(text, context);
   // pipedOut belongs to this text alone, not to the scripts read inside it.
@@ -1194,4 +1199,4 @@ function githubSlug(url) {
   return match ? match[1].toLowerCase() : null;
 }
 
-module.exports = Object.freeze({ GUARDED_SCREEN: GUARDED, commandWord, mentions, runsProgram, spellingReadings, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, shellCommands, shellOf, shellPath, shellReadings });
+module.exports = Object.freeze({ GUARDED_SCREEN: GUARDED, braceBudget, commandWord, mentions, runsProgram, spellingReadings, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, shellCommands, shellOf, shellPath, shellReadings });
