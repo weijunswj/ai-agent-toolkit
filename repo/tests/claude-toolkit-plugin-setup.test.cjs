@@ -1193,35 +1193,365 @@ test('a plugin list that reports another running folder or folder version is not
   assert.match(state.errors.join('\n'), /does not list the version of the folder it runs/);
 });
 
-// Measured on Claude Code 2.1.310: a directory-marketplace plugin runs in place, a new version in
-// its folder takes effect without `claude plugin update`, and the install record keeps the version
-// and commit of its first install. Setup therefore never updates a plugin Claude Code runs in place.
-test('a plugin Claude Code runs in place from the managed checkout is current whatever its install record says', () => {
-  const list = installedList({ version: '2.3.0' });
+// Measured on Claude Code 2.1.329 (11 Dec 2026, isolated zero-spend probe): a directory-marketplace
+// plugin runs in place at its folder's version, but its install record (the registration) keeps the
+// version and cache copy of its install until `claude plugin update` rewrites it. The copy Claude Code
+// runs is current; its registration is stale, and setup says so and updates it.
+test('a plugin Claude Code runs in place with a lagging install record runs current but its registration is stale', () => {
+  const old = releasesFrom(expectedVersion(), -2);
+  const list = installedList({ version: old });
   list.installed[0].readFromFolder = repoRoot;
   list.installed[0].folderVersion = expectedVersion();
   let state = setup.evaluateClaudeToolkitPluginState(list, { repoRoot });
-  assert.deepEqual(state.errors, []);
+  assert.deepEqual(state.errors, [], 'the copy Claude Code runs is current and enforced');
   assert.equal(state.ok, true);
-  assert.equal(state.canUpdateInPlace, false);
+  assert.equal(state.registeredVersion, old);
+  assert.equal(state.registrationCurrent, false);
+  assert.equal(state.registrationStale, true);
+  assert.equal(state.canUpdateInPlace, true, 'plugin update rewrites the lagging registration');
+  assert.match(state.registrationError, new RegExp(`registration still says ${escapeRegExp(old)} \\(stale\\)`));
 
-  // The current list shape names no source path: the registry proves the marketplace folder, and
-  // the record's old version and commit no longer matter.
-  const pathLess = [{ id: `${setup.TOOLKIT_PLUGIN_NAME}@${setup.TOOLKIT_MARKETPLACE_NAME}`, version: '2.3.0', scope: 'user', enabled: true,
-    installPath: path.join(tmpRoot(), 'cache', '2.3.0'), readFromFolder: repoRoot, folderVersion: expectedVersion() }];
+  // The current list shape names no source path: the registry proves the marketplace folder; the
+  // record's old version is the registration, reported stale.
+  const pathLess = [{ id: `${setup.TOOLKIT_PLUGIN_NAME}@${setup.TOOLKIT_MARKETPLACE_NAME}`, version: old, scope: 'user', enabled: true,
+    installPath: path.join(tmpRoot(), 'cache', old), readFromFolder: repoRoot, folderVersion: expectedVersion() }];
   const registryState = {
     knownMarketplaces: { [setup.TOOLKIT_MARKETPLACE_NAME]: { source: { source: 'directory', path: repoRoot } } },
-    installedPlugins: { plugins: { [pathLess[0].id]: [{ scope: 'user', version: '2.3.0', installPath: pathLess[0].installPath, gitCommitSha: 'b'.repeat(40) }] } },
+    installedPlugins: { plugins: { [pathLess[0].id]: [{ scope: 'user', version: old, installPath: pathLess[0].installPath, gitCommitSha: 'b'.repeat(40) }] } },
     repoCommit: 'a'.repeat(40)
   };
   state = setup.evaluateClaudeToolkitPluginState(pathLess, { repoRoot, registryState });
   assert.deepEqual(state.errors, []);
   assert.equal(state.ok, true);
   assert.equal(state.sourceIdentity, 'claude-plugin-registry');
+  assert.equal(state.registrationStale, true);
+  assert.equal(state.canUpdateInPlace, true);
+
+  // A record that matches the folder is a current registration, with nothing to update.
+  const current = [{ ...pathLess[0], version: expectedVersion() }];
+  const currentRegistry = { ...registryState, installedPlugins: { plugins: { [pathLess[0].id]: [{ ...registryState.installedPlugins.plugins[pathLess[0].id][0], version: expectedVersion() }] } } };
+  state = setup.evaluateClaudeToolkitPluginState(current, { repoRoot, registryState: currentRegistry });
+  assert.equal(state.ok, true);
+  assert.equal(state.registrationCurrent, true);
+  assert.equal(state.registrationStale, false);
+  assert.equal(state.canUpdateInPlace, false);
 
   // The marketplace folder must still be the managed checkout.
   state = setup.evaluateClaudeToolkitPluginState(pathLess, { repoRoot, registryState: { ...registryState, knownMarketplaces: {} } });
   assert.equal(state.ok, false);
+  assert.equal(state.canUpdateInPlace, false, 'a wrong source goes through the full install path, never plugin update');
+});
+
+// --- Registration matrix (G0 plan for refresh keeping the registered copy current, section 3) ---
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// A version `steps` minor releases from `version` (negative: older).
+function releasesFrom(version, steps) {
+  const [major, minor] = version.split('.').map(Number);
+  if (minor + steps >= 0) return `${major}.${minor + steps}.0`;
+  return `${major - 1}.${minor + steps + 100}.0`;
+}
+
+const REGISTRY_FAKE_PLUGIN_ID = `${setup.TOOLKIT_PLUGIN_NAME}@${setup.TOOLKIT_MARKETPLACE_NAME}`;
+const ZERO_CALLS = Object.freeze({ update: 0, install: 0, uninstall: 0, marketplaceAdd: 0 });
+
+function registryPaths(stateDir) {
+  const configDir = path.join(stateDir, '.claude');
+  const pluginsDir = path.join(configDir, 'plugins');
+  return {
+    configDir,
+    pluginsDir,
+    installed: path.join(pluginsDir, 'installed_plugins.json'),
+    known: path.join(pluginsDir, 'known_marketplaces.json'),
+    settings: path.join(configDir, 'settings.json'),
+    calls: path.join(stateDir, 'calls.json'),
+    cacheFor: (version) => path.join(pluginsDir, 'cache', setup.TOOLKIT_MARKETPLACE_NAME, setup.TOOLKIT_PLUGIN_NAME, version),
+    backupDir: path.join(stateDir, '.ai-agent-toolkit', 'backups', 'claude-settings'),
+  };
+}
+
+// A fake Claude Code CLI that keeps the registry files Claude Code 2.1.329 keeps (G0 probes):
+// known_marketplaces.json and installed_plugins.json under <CLAUDE_CONFIG_DIR>/plugins, a cache copy
+// per registered version, and a path-less `plugin list --json` entry with installPath (the record's
+// copy), readFromFolder (the marketplace folder it runs) and folderVersion. `plugin update` rewrites a
+// lagging record to the folder version, writes a new cache copy and marks the old one `.orphaned_at`;
+// when current it changes nothing. `plugin install` on an installed id changes nothing.
+//   recordVersion   the registered version at the start
+//   updateNoop      update exits 0 and changes nothing (a CLI that leaves the record stale)
+//   installStale    a fresh install registers recordVersion again (the fallback still stale)
+//   corruptRegistry update crashes after writing invalid JSON to installed_plugins.json, and later
+//                   install or uninstall commands refuse the unreadable registry
+function writeRegistryFakeClaude(stateDir, options = {}) {
+  const paths = registryPaths(stateDir);
+  const recordVersion = options.recordVersion || expectedVersion();
+  const stamp = '2026-11-22T16:50:20.000Z';
+  writeJson(paths.known, { [setup.TOOLKIT_MARKETPLACE_NAME]: { source: { source: 'directory', path: repoRoot }, installLocation: repoRoot, lastUpdated: stamp } });
+  writeJson(paths.installed, { version: 2, plugins: { [REGISTRY_FAKE_PLUGIN_ID]: [{
+    scope: 'user', installPath: paths.cacheFor(recordVersion), version: recordVersion, installedAt: stamp, lastUpdated: stamp, gitCommitSha: 'b'.repeat(40),
+  }] } });
+  writeJson(path.join(paths.cacheFor(recordVersion), '.claude-plugin', 'plugin.json'), { name: setup.TOOLKIT_PLUGIN_NAME, version: recordVersion });
+  writeJson(paths.settings, { enabledPlugins: { [REGISTRY_FAKE_PLUGIN_ID]: true } });
+  writeJson(paths.calls, { ...ZERO_CALLS });
+  const script = path.join(stateDir, 'fake-claude-registry.cjs');
+  fs.writeFileSync(script, `'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const options = ${JSON.stringify({ recordVersion, updateNoop: Boolean(options.updateNoop), installStale: Boolean(options.installStale), corruptRegistry: Boolean(options.corruptRegistry) })};
+const id = ${JSON.stringify(REGISTRY_FAKE_PLUGIN_ID)};
+const market = ${JSON.stringify(setup.TOOLKIT_MARKETPLACE_NAME)};
+const configDir = process.env.CLAUDE_CONFIG_DIR;
+const pluginsDir = path.join(configDir, 'plugins');
+const files = { installed: path.join(pluginsDir, 'installed_plugins.json'), known: path.join(pluginsDir, 'known_marketplaces.json'),
+  settings: path.join(configDir, 'settings.json'), calls: ${JSON.stringify(paths.calls)} };
+const cacheFor = (version) => path.join(pluginsDir, 'cache', market, ${JSON.stringify(setup.TOOLKIT_PLUGIN_NAME)}, version);
+const read = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } };
+const write = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\\n'); };
+const count = (name) => { const calls = read(files.calls, {}); calls[name] = (calls[name] || 0) + 1; write(files.calls, calls); };
+const folder = () => read(files.known, {})[market]?.source?.path || '';
+const folderVersion = () => read(path.join(folder(), '.claude-plugin', 'plugin.json'), {}).version || '';
+const registry = () => read(files.installed, { version: 2, plugins: {} });
+const writeCopy = (version) => write(path.join(cacheFor(version), '.claude-plugin', 'plugin.json'), { name: 'ai-agent-toolkit', version });
+const args = process.argv.slice(2);
+const registryUnreadable = () => { try { JSON.parse(fs.readFileSync(files.installed, 'utf8')); return false; } catch { return true; } };
+if (args[0] === 'plugin' && ['install', 'uninstall'].includes(args[1]) && options.corruptRegistry && registryUnreadable()) {
+  count(args[1]);
+  process.stderr.write('Failed to read installed_plugins.json\\n');
+  process.exit(1);
+}
+const now = new Date().toISOString();
+if (args[0] === '--version') { process.stdout.write('2.1.329 (Claude Code)\\n'); process.exit(0); }
+if (args[0] === 'plugin' && args[1] === 'list') {
+  const records = registry().plugins[id] || [];
+  const enabled = read(files.settings, {}).enabledPlugins?.[id] !== false;
+  process.stdout.write(JSON.stringify(records.map((record) => ({ id, version: record.version, scope: record.scope, enabled,
+    installPath: record.installPath, readFromFolder: folder(), folderVersion: folderVersion(), installedAt: record.installedAt,
+    lastUpdated: record.lastUpdated, projectEnabled: false })), null, 2) + '\\n');
+  process.exit(0);
+}
+if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'add') {
+  count('marketplaceAdd');
+  write(files.known, { [market]: { source: { source: 'directory', path: args[3] }, installLocation: args[3], lastUpdated: now } });
+  process.exit(0);
+}
+if (args[0] === 'plugin' && args[1] === 'update') {
+  count('update');
+  const state = registry();
+  const record = (state.plugins[id] || [])[0];
+  if (!record) { process.stderr.write('Plugin not installed\\n'); process.exit(1); }
+  if (options.corruptRegistry) { fs.writeFileSync(files.installed, '{invalid'); process.stderr.write('Failed to save installed_plugins.json\\n'); process.exit(1); }
+  if (options.updateNoop || record.version === folderVersion()) {
+    process.stdout.write(id + ' is read from its folder: nothing to update.\\n');
+    process.exit(0);
+  }
+  const target = folderVersion();
+  writeCopy(target);
+  fs.writeFileSync(path.join(record.installPath, '.orphaned_at'), String(Date.now()));
+  Object.assign(record, { version: target, installPath: cacheFor(target), lastUpdated: now, gitCommitSha: 'c'.repeat(40) });
+  write(files.installed, state);
+  process.stdout.write('Plugin "ai-agent-toolkit" updated from ' + options.recordVersion + ' to ' + target + ' for scope user.\\n');
+  process.exit(0);
+}
+if (args[0] === 'plugin' && args[1] === 'uninstall') {
+  count('uninstall');
+  const state = registry();
+  delete state.plugins[id];
+  write(files.installed, state);
+  const settings = read(files.settings, {});
+  if (settings.enabledPlugins) delete settings.enabledPlugins[id];
+  write(files.settings, settings);
+  process.exit(0);
+}
+if (args[0] === 'plugin' && args[1] === 'install') {
+  count('install');
+  const state = registry();
+  if ((state.plugins[id] || []).length) { process.stdout.write('already installed\\n'); process.exit(0); }
+  const version = options.installStale ? options.recordVersion : folderVersion();
+  writeCopy(version);
+  state.plugins[id] = [{ scope: 'user', installPath: cacheFor(version), version, installedAt: now, lastUpdated: now, gitCommitSha: 'c'.repeat(40) }];
+  write(files.installed, state);
+  const settings = read(files.settings, {});
+  settings.enabledPlugins = { ...(settings.enabledPlugins || {}), [id]: true };
+  write(files.settings, settings);
+  process.exit(0);
+}
+process.stderr.write('unexpected fake claude args: ' + args.join(' ') + '\\n');
+process.exit(9);
+`, 'utf8');
+  return script;
+}
+
+const readCalls = (stateDir) => readJsonFile(registryPaths(stateDir).calls);
+const registeredRecord = (stateDir) => readJsonFile(registryPaths(stateDir).installed).plugins[REGISTRY_FAKE_PLUGIN_ID]?.[0];
+function readJsonFile(file) { return JSON.parse(fs.readFileSync(file, 'utf8')); }
+const FAST_FALLBACK_ENV = () => ({ ...process.env, CLAUDE_TOOLKIT_CLAUDE_PLUGIN_MUTATION_DEADLINE_MS: '1500', CLAUDE_TOOLKIT_CLAUDE_PLUGIN_MUTATION_POLL_MS: '50' });
+
+// Matrix row 2 (verify): the main case, a registration two releases behind the folder Claude Code runs.
+test('--verify reports a registration two releases behind as stale and refresh-required, changing nothing', () => {
+  const stateDir = tmpRoot();
+  const old = releasesFrom(expectedVersion(), -2);
+  const fake = writeRegistryFakeClaude(stateDir, { recordVersion: old });
+  const before = fs.readFileSync(registryPaths(stateDir).installed);
+  const result = runSetup('--verify', fake);
+  assert.equal(result.status, setup.REGISTRATION_STALE_EXIT, result.stderr);
+  assert.notEqual(result.status, 0);
+  const summary = JSON.parse(result.stdout);
+  assert.equal(summary.version, expectedVersion(), 'version stays the running version');
+  assert.equal(summary.registered_version, old);
+  assert.equal(summary.registration_current, false);
+  assert.equal(summary.current, true, 'the copy Claude Code runs is current');
+  assert.match(result.stderr, new RegExp(`registration still says ${escapeRegExp(old)} \\(stale\\)`));
+  assert.doesNotMatch(result.stdout + result.stderr, /\bfresh\b/i);
+  assert.deepEqual(readCalls(stateDir), ZERO_CALLS);
+  assert.deepEqual(fs.readFileSync(registryPaths(stateDir).installed), before);
+});
+
+// Matrix row 2 (write): one plugin update brings the registration current; Claude Code marks the old copy
+// and Toolkit leaves it for Claude Code's own cleanup (owner answer 1A).
+test('--write updates a registration two releases behind with one plugin update and reports the old copy marked orphaned', () => {
+  const stateDir = tmpRoot();
+  const paths = registryPaths(stateDir);
+  const old = releasesFrom(expectedVersion(), -2);
+  const fake = writeRegistryFakeClaude(stateDir, { recordVersion: old });
+  const originalRegistry = fs.readFileSync(paths.installed);
+  const result = runSetup('--write', fake);
+  assert.equal(result.status, 0, result.stderr);
+  const summary = JSON.parse(result.stdout);
+  assert.equal(summary.registered_version, expectedVersion());
+  assert.equal(summary.registration_current, true);
+  assert.deepEqual(summary.previous_registration, { version: old, install_path: paths.cacheFor(old), orphaned: true });
+  assert.deepEqual(readCalls(stateDir), { ...ZERO_CALLS, update: 1 });
+  const record = registeredRecord(stateDir);
+  assert.equal(record.version, expectedVersion());
+  assert.equal(record.installPath, paths.cacheFor(expectedVersion()));
+  assert.ok(fs.existsSync(path.join(paths.cacheFor(old), '.orphaned_at')), 'Claude Code marked the old copy');
+  assert.ok(fs.existsSync(paths.cacheFor(old)), 'Toolkit never deletes inside the plugin cache');
+  // The registry file was backed up with its exact previous bytes before the update.
+  const backups = fs.readdirSync(paths.backupDir).filter((name) => name.startsWith('installed_plugins-native-'));
+  assert.equal(backups.length, 1, fs.readdirSync(paths.backupDir).join(', '));
+  assert.deepEqual(fs.readFileSync(path.join(paths.backupDir, backups[0])), originalRegistry);
+
+  const again = runSetup('--verify', fake);
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(JSON.parse(again.stdout).registration_current, true);
+  assert.equal(readCalls(stateDir).update, 1, 'verify never updates');
+});
+
+// Matrix row 1: a current registration needs no CLI mutation, so no 26 MB copy is written per refresh.
+test('--write on a current registration runs no plugin command and takes no backup', () => {
+  const stateDir = tmpRoot();
+  const fake = writeRegistryFakeClaude(stateDir, { recordVersion: expectedVersion() });
+  const result = runSetup('--write', fake);
+  assert.equal(result.status, 0, result.stderr);
+  const summary = JSON.parse(result.stdout);
+  assert.equal(summary.registered_version, expectedVersion());
+  assert.equal(summary.registration_current, true);
+  assert.equal(summary.previous_registration, undefined);
+  assert.deepEqual(readCalls(stateDir), ZERO_CALLS);
+  assert.equal(fs.existsSync(registryPaths(stateDir).backupDir), false);
+});
+
+// Matrix row 3: a record newer than the folder is never downgraded; it is reported stale.
+test('--write never downgrades a registration newer than the folder and reports it stale', () => {
+  const stateDir = tmpRoot();
+  const newer = releasesFrom(expectedVersion(), 2);
+  const fake = writeRegistryFakeClaude(stateDir, { recordVersion: newer });
+  const before = fs.readFileSync(registryPaths(stateDir).installed);
+  const result = runSetup('--write', fake);
+  assert.equal(result.status, setup.REGISTRATION_STALE_EXIT, result.stderr);
+  assert.match(result.stderr, /Refusing downgrade/);
+  assert.match(result.stderr, new RegExp(`registration still says ${escapeRegExp(newer)} \\(stale\\)`));
+  const summary = JSON.parse(result.stdout);
+  assert.equal(summary.registered_version, newer);
+  assert.equal(summary.registration_current, false);
+  assert.deepEqual(readCalls(stateDir), ZERO_CALLS);
+  assert.deepEqual(fs.readFileSync(registryPaths(stateDir).installed), before);
+});
+
+// Matrix row "update exits 0 but record unchanged": the fallback runs; still stale after it is reported with both versions.
+test('an update that leaves the registration stale falls back to reinstall, and a fallback still stale names both versions', () => {
+  const old = releasesFrom(expectedVersion(), -2);
+
+  let stateDir = tmpRoot();
+  let fake = writeRegistryFakeClaude(stateDir, { recordVersion: old, updateNoop: true });
+  let result = runSetup('--write', fake, [], { env: FAST_FALLBACK_ENV() });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /plugin update did not produce a verified current install before its deadline, falling back to uninstall \+ reinstall/);
+  assert.equal(JSON.parse(result.stdout).registration_current, true);
+  assert.deepEqual(readCalls(stateDir), { update: 1, uninstall: 1, marketplaceAdd: 1, install: 1 });
+  assert.equal(registeredRecord(stateDir).version, expectedVersion());
+
+  stateDir = tmpRoot();
+  fake = writeRegistryFakeClaude(stateDir, { recordVersion: old, updateNoop: true, installStale: true });
+  result = runSetup('--write', fake, [], { env: FAST_FALLBACK_ENV() });
+  assert.equal(result.status, setup.REGISTRATION_STALE_EXIT, result.stderr);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, new RegExp(`runs Toolkit ${escapeRegExp(expectedVersion())} .*registration still says ${escapeRegExp(old)} \\(stale\\)`));
+  const summary = JSON.parse(result.stdout);
+  assert.equal(summary.registered_version, old);
+  assert.equal(summary.registration_current, false);
+  assert.equal(summary.version, expectedVersion());
+  assert.deepEqual(readCalls(stateDir), { update: 1, uninstall: 1, marketplaceAdd: 1, install: 1 });
+});
+
+// Matrix row "update fails after writing": installed_plugins.json gets the same backup and exact restore as settings.json.
+test('a plugin update that leaves installed_plugins.json unreadable restores its exact bytes and names the backup', () => {
+  const stateDir = tmpRoot();
+  const paths = registryPaths(stateDir);
+  const fake = writeRegistryFakeClaude(stateDir, { recordVersion: releasesFrom(expectedVersion(), -2), corruptRegistry: true });
+  const original = Buffer.from(fs.readFileSync(paths.installed, 'utf8').replace(/\n/g, '\r\n'));
+  fs.writeFileSync(paths.installed, original);
+  const result = runSetup('--write', fake);
+  assert.equal(result.status, 1, result.stderr || result.stdout);
+  assert.match(result.stderr, /Claude Code plugin registry failed the JSON read-back check\. The previous file was restored exactly\. Backup: /);
+  assert.deepEqual(fs.readFileSync(paths.installed), original);
+  const backup = /Backup: (.+?installed_plugins-native-[^\s]+\.json\.original)/.exec(result.stderr)?.[1];
+  assert.ok(backup, result.stderr);
+  assert.deepEqual(fs.readFileSync(backup), original);
+});
+
+// Matrix rows 1 to 3 through setup's own Claude plugin step: the result names the registered version.
+function runCorePluginStep(stateDir, fake) {
+  const runner = path.join(stateDir, 'run-core-step.cjs');
+  fs.writeFileSync(runner, `'use strict';
+const core = require(${JSON.stringify(path.join(repoRoot, 'repo', 'scripts', 'setup-toolkit-core.cjs'))});
+const result = core.runClaudeNativePluginSetup({ repoRoot: ${JSON.stringify(repoRoot)}, claudeCli: ${JSON.stringify(fake)} });
+process.stdout.write('\\nCORE-RESULT ' + JSON.stringify(result) + '\\n');
+`, 'utf8');
+  const env = { ...process.env, HOME: stateDir, USERPROFILE: stateDir, CLAUDE_CONFIG_DIR: registryPaths(stateDir).configDir,
+    CLAUDE_TOOLKIT_CLAUDE_PLUGIN_MUTATION_DEADLINE_MS: '8000', CLAUDE_TOOLKIT_CLAUDE_PLUGIN_MUTATION_POLL_MS: '50' };
+  const result = spawnSync(process.execPath, [runner], { cwd: repoRoot, encoding: 'utf8', timeout: 120000, windowsHide: true, env });
+  const line = (result.stdout || '').split(/\r?\n/).find((entry) => entry.startsWith('CORE-RESULT '));
+  assert.ok(line, `${result.stdout}\n${result.stderr}`);
+  return JSON.parse(line.slice('CORE-RESULT '.length));
+}
+
+test("setup's Claude plugin step reports the registered version, never the expected one by default", () => {
+  let stateDir = tmpRoot();
+  const newer = releasesFrom(expectedVersion(), 2);
+  let result = runCorePluginStep(stateDir, writeRegistryFakeClaude(stateDir, { recordVersion: newer }));
+  assert.equal(result.installed_version, newer);
+  assert.equal(result.registered_version, newer);
+  assert.equal(result.registration_current, false);
+  assert.equal(result.status, 'registration stale');
+  assert.equal(result.current, true, 'the copy Claude Code runs is still current');
+
+  stateDir = tmpRoot();
+  const old = releasesFrom(expectedVersion(), -2);
+  result = runCorePluginStep(stateDir, writeRegistryFakeClaude(stateDir, { recordVersion: old }));
+  assert.equal(result.status, 'installed this run');
+  assert.equal(result.installed_version, expectedVersion());
+  assert.equal(result.registration_current, true);
+  assert.deepEqual(result.previous_registration, { version: old, install_path: registryPaths(stateDir).cacheFor(old), orphaned: true });
+
+  stateDir = tmpRoot();
+  result = runCorePluginStep(stateDir, writeRegistryFakeClaude(stateDir, { recordVersion: expectedVersion() }));
+  assert.equal(result.status, 'already fresh');
+  assert.equal(result.installed_version, expectedVersion());
+  assert.equal(result.registration_current, true);
+  assert.deepEqual(readCalls(stateDir), ZERO_CALLS);
 });
 
 test('the one Claude plugin registry reader follows CLAUDE_CODE_PLUGIN_CACHE_DIR and needs a directory marketplace plus an install record', () => {

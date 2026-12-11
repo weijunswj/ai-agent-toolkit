@@ -1,0 +1,6 @@
+### Fixed
+
+- **Refresh keeps Claude Code's registration of Toolkit current:** Claude Code runs Toolkit from the managed checkout, but its install record (the registration) kept the version of its install, so `refresh toolkit` reported a registration many releases old as fresh. Setup now reads the registered version beside the version Claude Code runs; when the registration lags, refresh runs `claude plugin update` through the checked update path (uninstall and reinstall only as its fallback) and never rewrites a registration newer than the managed checkout.
+- **Stale is never reported as fresh:** the setup summary, the plugin question's Current text and the install check name the registered version and say stale when it differs. A registration still stale after refresh is action required, naming both versions and the fix.
+- **Old cache copy left to Claude Code:** after an update, the install check says whether Claude Code marked the old copy in its plugin cache as orphaned; its own cleanup removes it, and Toolkit never deletes inside that cache.
+- **Registry file guarded:** every Claude Code plugin change now backs up `installed_plugins.json` too and restores its exact bytes if it no longer reads as JSON, naming the backup.
