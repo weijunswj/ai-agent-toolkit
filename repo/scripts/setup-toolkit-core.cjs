@@ -4035,6 +4035,17 @@ function runCodexHelperAgents(presets = RetiredHelperPresets.forApp('codex'), no
   return result;
 }
 
+// The host's native plugin step for the owner's plugin answer: install or refresh, or verify only.
+function nativePluginSetup(args) {
+  if (args.host !== 'claude-code') {
+    // With no Codex home the question is not shown, and setup installs as before.
+    const choice = args.setupChoices.codexPluginBehavior || 'install';
+    if (choice === 'install') return runCodexNativePluginSetup(args);
+    return codexPluginFromFiles(args, choice === 'keep' ? 'kept' : 'instructions only');
+  }
+  return args.setupChoices.claudePluginBehavior === 'install' ? runClaudeNativePluginSetup(args) : verifyCurrentClaudeNativeEnforcement(args);
+}
+
 // One approved setup execution: collects current state and answers, verifies the
 // managed checkout and native plugin, refreshes direct-agent capability, then runs
 // validation, bridge sync/audit and delegation control in that order.
@@ -4056,17 +4067,6 @@ class ToolkitSetupExecution {
     printSetupChecklist(setupPlan(this.#args));
     const warning = activeToolkitWarning(this.#args);
     if (warning) console.warn(`WARNING: ${warning}`);
-  }
-
-  #nativePluginSetup() {
-    const args = this.#args;
-    if (args.host !== 'claude-code') {
-      // With no Codex home the question is not shown, and setup installs as before.
-      const choice = args.setupChoices.codexPluginBehavior || 'install';
-      if (choice === 'install') return runCodexNativePluginSetup(args);
-      return codexPluginFromFiles(args, choice === 'keep' ? 'kept' : 'instructions only');
-    }
-    return args.setupChoices.claudePluginBehavior === 'install' ? runClaudeNativePluginSetup(args) : verifyCurrentClaudeNativeEnforcement(args);
   }
 
   async execute() {
@@ -4109,7 +4109,7 @@ class ToolkitSetupExecution {
       && ['one-helper', 'custom', 'remove'].includes(args.setupChoices.codexHelperCapacity);
     const repairedDelegation = zeroRepair ? await applyHostDelegationControl(args, this.#current) : null;
     if (repairedDelegation?.changed) console.log(`The approved zero-helper repair was applied before Codex plugin setup. Backup: ${repairedDelegation.backup_metadata_path}`);
-    const nativeCache = this.#nativePluginSetup();
+    const nativeCache = nativePluginSetup(args);
     runLiteValidation(args, this.#validationResults);
     writeBridgePreferences(args);
     const audit = runBridgeAudit(args);
@@ -4317,6 +4317,7 @@ module.exports = {
   applySetupChoices,
   claudePluginInstallState,
   runClaudeNativePluginSetup,
+  nativePluginSetup,
   setupPlan,
   canPreserveManagedCheckout,
   main
