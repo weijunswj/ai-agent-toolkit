@@ -8,6 +8,7 @@
 - [ ] Pending - Confirm public/private exposure; keep databases, caches, and admin ports private by default.
 - [!] Needs owner approval - Approve custom domain, SSL, DNS, production env vars, and production deploy target.
 - [ ] Pending - Confirm no secrets are committed.
+- [ ] Pending - Before a production deploy: the same revision runs on a test app and owner UAT passed there, as [release UAT](../../external-operation-preflight/references/release-uat.md) in `external-operation-preflight` says.
 - [ ] Pending - Deploy after approval.
 - [ ] Pending - Run healthcheck and inspect logs without printing secrets.
 - [ ] Pending - Record rollback plan and deployment evidence report under `docs/hostinger-coolify/` or the repo's documented Hostinger/Coolify docs path.

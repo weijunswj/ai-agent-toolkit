@@ -15,7 +15,7 @@
 // Exit codes: 0 PASS; 2 FAIL; 1 usage error or unreadable file.
 
 const { findSecrets } = require('./preflight-check.cjs');
-const { SECRET_ENV_NAME, readJson } = require('./rehearsal-map-check.cjs');
+const { SECRET_ENV_NAME, printable, readJson } = require('./rehearsal-map-check.cjs');
 
 const SETTINGS_SCHEMA = 'toolkit.release-settings.v1';
 const NAMES_SCHEMA = 'toolkit.app-env-names.v1';
@@ -23,9 +23,6 @@ const RESULT_SCHEMA = 'toolkit.release-settings-check.v1';
 const SETTINGS_KEYS = Object.freeze(['schema', 'settings', 'secret_names']);
 const NAMES_KEYS = Object.freeze(['schema', 'names']);
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
-// Only an upper-case snake case name is printed; any other name, such as a value pasted into a name
-// list, is reported by its place.
-const SHOWN_NAME = /^[A-Z][A-Z0-9_]*$/;
 
 const REASONS = Object.freeze({
   SETTINGS_INVALID: 'SETTINGS_INVALID',
@@ -51,8 +48,9 @@ function closedKeys(value, keys, where, reasons) {
   }
 }
 
+// A name is printed only under the map checker's printed-name rule; any other is reported by place.
 function entry(name, place) {
-  return { name, place, shown: SHOWN_NAME.test(name) ? name : place };
+  return { name, place, shown: printable(name) ? name : place };
 }
 
 // A list of unique env key names, each with its place; each bad entry is named by place only.

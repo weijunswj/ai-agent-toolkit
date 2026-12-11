@@ -74,7 +74,7 @@ Use only these statuses in checklists and reports:
 
 ## Coolify Deploy Flow
 
-Confirm repository, branch, Dockerfile or buildpack path, app healthcheck endpoint, required env vars, persistent volumes, public/private exposure, custom domain, SSL, and no committed secrets. Deploy only after owner approval when the target is production. Run healthchecks, inspect logs without printing secrets, then record the rollback plan and deployment evidence report under `docs/hostinger-coolify/` or the repo's documented Hostinger/Coolify docs path.
+Confirm repository, branch, Dockerfile or buildpack path, app healthcheck endpoint, required env vars, persistent volumes, public/private exposure, custom domain, SSL, and no committed secrets. Deploy only after owner approval when the target is production, and only a revision that ran on a test app and passed owner UAT there, as [release UAT](../../external-operation-preflight/references/release-uat.md) in `external-operation-preflight` says. Run healthchecks, inspect logs without printing secrets, then record the rollback plan and deployment evidence report under `docs/hostinger-coolify/` or the repo's documented Hostinger/Coolify docs path.
 
 ## Maintenance And Incident Standard
 

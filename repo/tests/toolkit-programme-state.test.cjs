@@ -139,6 +139,25 @@ test('the JSON schemas and the runtime validator agree on valid and invalid docu
 // #1808 S6 (readers first): a FREEZE_HELD finding may carry its reasons as fixed kinds, with the open PR
 // numbers for `open_prs`, and nothing else; the runtime validator and the parent schema agree. Red on
 // main 7adbb22: both refuse any FREEZE_HELD diagnostics.
+// The held-package list (dependency_updates.hold): packages whose Dependabot updates never auto-merge,
+// so a governed repository holds a vetted package without ignoring its updates. The schema and the
+// reader agree on every shape. Red on the base: both refuse the key (additionalProperties false).
+test('the held-package list reads only as a list of plain package names, in a version 2 binding', () => {
+  const validateBinding = new Ajv2020({ strict: false, allErrors: true }).compile(schema('binding-v2.schema.json'));
+  const base = state.withoutRetiredKeys(JSON.parse(fs.readFileSync(path.join(ROOT, '.github', 'toolkit-programme.json'), 'utf8')));
+  const withHold = hold => ({ ...base, dependency_updates: { ...base.dependency_updates, hold } });
+  for (const hold of [[], ['acorn'], ['acorn', '@types/node', 'github.com/org/module', 'org.example:artifact', 'actions/checkout', 'Newtonsoft.Json'], ['a'.repeat(214)]]) {
+    assert.equal(validateBinding(withHold(hold)), true, `${JSON.stringify(hold)}: ${JSON.stringify(validateBinding.errors)}`);
+    assert.deepEqual(state.validateBinding(withHold(hold)).dependency_updates.hold, hold);
+  }
+  for (const hold of ['acorn', { acorn: true }, 1, null, true, [1], [''], ['ac orn'], ['acorn;id'], ['$(id)'], ['`id`'], ['a|b'], ['-acorn'], ['a'.repeat(215)], ['acorn', 'acorn'], ['acorn\nid'], ['acorn\n'], ['acсorn']]) {
+    assert.equal(validateBinding(withHold(hold)), false, JSON.stringify(hold));
+    assert.throws(() => state.validateBinding(withHold(hold)), /dependency_updates\.hold must be a list of package names, each listed once, in a version 2 binding/, JSON.stringify(hold));
+  }
+  const v1 = { schema: state.SCHEMA.binding, repository: 'acme/app', parent_issue: 421, record_prefix: 'INT-TK421-', writer_prefix: 'INT-TK421-', dependency_updates: { auto_merge: 'off', hold: ['acorn'] } };
+  assert.throws(() => state.validateBinding(v1), error => error.details.errors.includes('dependency_updates.hold must be a list of package names, each listed once, in a version 2 binding'), 'a version 1 binding carries no held-package list');
+});
+
 test('red-first S6-5: FREEZE_HELD diagnostics are fixed reason kinds and PR numbers only, in the validator and the schema', () => {
   const validateParent = new Ajv2020({ strict: false, allErrors: true }).compile(schema('parent-state-v1.schema.json'));
   const base = state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes: [outcome] });

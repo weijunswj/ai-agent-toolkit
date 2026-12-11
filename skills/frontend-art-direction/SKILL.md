@@ -259,7 +259,7 @@ Review implemented UI against:
 - Optimize images, fonts, charts, and above-the-fold content.
 - Avoid layout shift from late-loading media or dynamic content.
 - Do not add remote fonts, embeds, analytics, or third-party scripts without approval.
-- Keep motion short, purposeful, and disabled when reduced motion is requested.
+- Keep motion short and purposeful. When reduced motion is requested, disable it, but keep work indicators as a slow fade.
 
 ## Output formats
 

@@ -171,7 +171,8 @@ class ToolkitInstallHealthCheck {
   // registration_current, registration_fix, previous_registration? } from setup. The registration is the
   // app's install record for the plugin; a stale one does not stop the hooks (the app runs the managed
   // checkout), but it is never reported as current: a registration still stale after setup is
-  // action-required, naming the fix command the app's adapter gives.
+  // action-required, naming the fix command the app's adapter gives. updated_this_run means this run
+  // changed the copy the app runs, so only it asks for a new session; a registration update alone does not.
   #plugin(plugin) {
     const label = 'Claude Code plugin';
     if (plugin.installed !== true || plugin.current !== true) {
@@ -188,15 +189,17 @@ class ToolkitInstallHealthCheck {
         `Toolkit ${this.#expectedVersion} runs from the managed checkout, but its registration still says ${registered} (stale).`,
         `Run \`refresh toolkit\`${plugin.registration_fix ? `; if it stays stale, run \`${plugin.registration_fix}\`` : ''}.`);
     }
+    const previous = plugin.previous_registration;
+    const oldCopy = previous ? ` ${previous.orphaned === true
+      ? `The old ${previous.version} copy in the plugin cache is marked orphaned; the app's own cleanup removes it.`
+      : `The old ${previous.version} copy in the plugin cache is not marked orphaned; Toolkit leaves it in place.`}` : '';
     if (plugin.updated_this_run === true) {
-      const previous = plugin.previous_registration;
-      const replaced = previous ? ` Its registration is now ${registered} (was ${previous.version}). ${previous.orphaned === true
-        ? `The old ${previous.version} copy in the plugin cache is marked orphaned; the app's own cleanup removes it.`
-        : `The old ${previous.version} copy in the plugin cache is not marked orphaned; Toolkit leaves it in place.`}` : '';
+      const replaced = previous ? ` Its registration is now ${registered} (was ${previous.version}).${oldCopy}` : '';
       return this.#check('plugin', label, STATUS.RESTART, `Toolkit ${this.#expectedVersion} was installed this run.${replaced}`,
         `Start a new Claude Code session, and close sessions opened before the update, so it loads Toolkit ${this.#expectedVersion}. After that, each session start rechecks the update record, the retired helper files, global rules and depth setting, and reports only a problem.`);
     }
-    return this.#check('plugin', label, STATUS.PASSED, `Claude Code runs Toolkit ${this.#expectedVersion} from the managed checkout; its registration is ${registered}.`);
+    const registration = previous ? `its registration was updated this run from ${previous.version} to ${registered}.${oldCopy}` : `its registration is ${registered}.`;
+    return this.#check('plugin', label, STATUS.PASSED, `Claude Code runs Toolkit ${this.#expectedVersion} from the managed checkout; ${registration}`);
   }
 
   // A recorded version newer than this install makes later session starts refuse to run.
