@@ -522,3 +522,14 @@ test('a governed fixture\'s min_toolkit flagged is the plugin copy\'s newest rel
   const plainRoot = pluginWith('plain', '# Changelog\n\n## 3.9.2\n\n### Fixed\n\n- **a:** b\n');
   assert.throws(() => new pack.Fixture(fs.mkdtempSync(path.join(scratch, 'row-')), { repo: { governance: 'enabled', name: 'plain', min_toolkit: 'flagged' } }, { pluginRoot: plainRoot }), /names no release older copies must update to/);
 });
+
+test('gate rows read their pinned model from the stack registry, in both spellings, and an unknown route throws', () => {
+  const gateRoute = require('../scripts/toolkit-gate-route.cjs');
+  const registry = gateRoute.loadRegistry();
+  const pin = gateRoute.pinFor(registry, 'owner-claude', 'DISCOVERY');
+  assert.equal(pack.pinnedModel('owner-claude', 'DISCOVERY', false), pin.model, 'the Route line spelling is the registry pin');
+  const host = pack.pinnedModel('owner-claude', 'DISCOVERY', true);
+  assert.match(host, /^claude-/, 'the transcript spelling is the host id');
+  assert.equal(gateRoute.registryModel(host), pin.model, 'which the gate route check reads back as the pin');
+  assert.throws(() => pack.pinnedModel('owner-claude', 'NO_SUCH_MEMBER', false), /no route owner-claude\/NO_SUCH_MEMBER/);
+});
