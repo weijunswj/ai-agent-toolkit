@@ -14,7 +14,8 @@
 //     resolve fails closed) has no `policy` or `library` row;
 //   - a require or node child process anywhere a hook reaches (the owner-merge graph, through
 //     boundaries, that toolkit-auto-merge-eligible.cjs walks at merge time) cannot be followed and is
-//     not declared in `dynamic_requires` or `dynamic_spawns` with the matching count;
+//     not declared in `dynamic_requires` or `dynamic_spawns` with each site in the walker's own words
+//     (`sites`, and a `count` that matches them);
 //   - a `policy` or `library` module holds a harness's vocabulary: a tool name as a whole string
 //     literal or regular-expression word, a CLAUDE_ or CODEX_ name, a hook output field, or a
 //     comparison with `host`;
@@ -32,7 +33,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { SCOPE, TreeReader, graph, hookEntriesOf, tokenize } = require('./toolkit-hook-graph.cjs');
+const { SCOPE, TreeReader, graph, hookEntriesOf, siteMismatch, tokenize } = require('./toolkit-hook-graph.cjs');
 const { diffBase } = require('./toolkit-diff-base.cjs');
 
 const SCHEMA = 'toolkit-hook-scope/v1';
@@ -226,11 +227,15 @@ function check(root, { baseScope = null, trackedFiles } = {}) {
   const declaredSpawns = new Map();
   for (const [key, found, into, what] of [['dynamic_requires', unresolved, declared, 'require(s)'], ['dynamic_spawns', unresolvedSpawns, declaredSpawns, 'child process(es)']]) {
     for (const item of scope[key] || []) {
-      if (!isText(item?.file) || !Number.isInteger(item?.count) || !Array.isArray(item?.loads) || !isText(item?.reason)) { errors.push(`every ${key} item needs file, count, loads and reason`); continue; }
+      if (!isText(item?.file) || !Number.isInteger(item?.count) || !Array.isArray(item?.sites) || !item.sites.every(isText) || !Array.isArray(item?.loads) || !isText(item?.reason)) { errors.push(`every ${key} item needs file, count, sites, loads and reason`); continue; }
       into.set(item.file, item);
       for (const load of item.loads) if (!isText(load) || !fs.existsSync(path.join(root, load))) errors.push(`${key} ${item.file} loads ${load}, which is missing`);
       const actual = found.get(item.file)?.length ?? 0;
       if (actual !== item.count) errors.push(`${key} ${item.file} declares ${item.count} ${what} the check cannot follow, but it has ${actual}: ${actual ? 'declare each one' : 'remove the item'}`);
+      // `count` stays beside `sites` for older Toolkit copies, which match declarations by count.
+      if (item.count !== item.sites.length) errors.push(`${key} ${item.file}: count ${item.count} is not the ${item.sites.length} site(s) it lists`);
+      const mismatch = actual ? siteMismatch(key, item, found.get(item.file)) : null;
+      if (mismatch) errors.push(mismatch);
     }
   }
   for (const item of scope.boundaries || []) {
