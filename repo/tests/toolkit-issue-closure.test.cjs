@@ -892,6 +892,24 @@ for (const [label, train, expected, reason] of [
   if (expected === 'refused') assert.match(result.reason, /merged PR #970,/);
   if (reason) assert.match(result.reason, reason);
 });
+// G2 on PR 1821 (L3): a member the train carried inside another member's head has no merge of its own, so
+// the train proof counts its row as boarded only when the row says which member carried it, that member
+// boarded, and GitHub shows that member's head holds the carried head. Red on 3d869fd: the carried row kept
+// the hold.
+const CARRIED_970 = by => ({ ...TRAIN_970, body: TRAIN_970.body.replace(/^(\| #947 \| `7{40}` \| NORMAL \| patch \| PASS) \|$/m, `$1 (carried by #${by}: its head holds #947's) |`) });
+for (const [label, train, holds, expected] of [
+  ['a carried row whose carrier boarded and holds it', CARRIED_970(948), 'ahead', 'allowed'],
+  ['a carried row whose carrier head is the carried head', CARRIED_970(948), 'identical', 'allowed'],
+  ['a carried row whose carrier does not hold it', CARRIED_970(948), 'diverged', 'refused'],
+  ['a carried row naming a member that never boarded', CARRIED_970(951), 'ahead', 'refused'],
+  ['a carried-looking row naming itself', CARRIED_970(947), 'ahead', 'refused'],
+]) test(`closure matrix B: a merged train with ${label}: ${expected}`, () => {
+  const guard = timelineGuard([{ ...train, chain: [['board', H948], ['bump']] }, MEMBER_947]);
+  guard.github.intercept(call => (call.method === 'GET' && call.path === `repos/${repo}/compare/${H947}...${H948}?per_page=1` ? { status: 200, json: { status: holds } } : undefined));
+  const result = guard.checkTexts(['Closes #1']);
+  assert.equal(result.status, expected, result.reason);
+  if (expected === 'refused') assert.match(result.reason, /merged PR #970,/);
+});
 test('closure matrix B: a train read past the request budget is an unknown', () => {
   const guard = timelineGuard([{ ...TRAIN_970, chain: [['board', H948], ['board', H947], ['bump']] }, MEMBER_947]);
   guard.maxRequests = 6;

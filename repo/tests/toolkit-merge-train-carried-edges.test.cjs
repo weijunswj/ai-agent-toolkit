@@ -97,6 +97,51 @@ test('a stacked build names a member already on the train below as landing with 
   assert.deepEqual(result.boarded, [3]);
   assert.deepEqual(result.ejected.map(row => [row.pr, row.reason]), [[1, 'already on the train this one stacks on']]);
   assert.deepEqual(result.next, ['#1: it lands with that train; drop it from this one (already on the train this one stacks on)']);
+  // build prints them under "Ejected, still owed:" (G2 on PR 1814, L7).
+  assert.match(require('../scripts/toolkit-merge-train.cjs').render(result), /^Ejected, still owed:\n- #1: it lands with that train; drop it from this one/m);
+});
+
+// G2 on PR 1821 (L2): an open pull request inside a candidate that build ejects for a conflict is not in the
+// train, so build boards the rest. Red on 3d869fd: build refused the whole train, naming #9 inside #1.
+test('build boards the rest when an unlisted pull request sits inside a candidate it ejects for a conflict', t => {
+  const f = fixture(t);
+  const base = commitOn(f, 'pr-9', f.main, { 'base.txt': 'base\n' });
+  const one = commitOn(f, 'pr-1', base, { 'a.txt': 'one\nTWO from 1\nthree\n' });
+  f.git('switch', '--quiet', 'main');
+  f.write('a.txt', 'one\nTWO on main\nthree\n');
+  f.git('add', '--all');
+  f.git('commit', '--quiet', '-m', 'main moves on');
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const { result, manifest } = buildTrain(f, [f.member(1, one), f.member(2, two)], { live: openPulls(f, 'open', [[9, base], [1, one], [2, two]]) });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(result.boarded, [2]);
+  assert.deepEqual(result.ejected.map(row => row.pr), [1]);
+  assert.match(result.ejected[0].reason, /^conflicts with the train/);
+  assert.equal(f.git('rev-parse', 'toolkit-train/one'), result.head);
+  assert.equal(run(f, 'verify', '--manifest', path.join(f.root, 'one.json'), '--head', result.head, '--main', 'main').ok, true);
+  assert.deepEqual(manifest.members.map(member => member.pr), [2]);
+  // #9 inside a member that boards still refuses, and the branch is left as it was.
+  const holds = commitOn(f, 'pr-3', base, { 'd.txt': 'd\n' });
+  const refused = buildTrain(f, [f.member(3, holds)], { live: openPulls(f, 'held', [[9, base], [3, holds]]) });
+  assert.equal(refused.result.ok, false);
+  assert.match(refused.result.problems.join('\n'), /^#9 is open and not on this train's manifest, but its head [0-9a-f]{12} is inside the train \(#3's head holds it\)/);
+  assert.equal(f.git('rev-parse', 'toolkit-train/one'), result.head, 'a refused build leaves the branch where it was');
+});
+
+// G2 on PR 1821 (L4): carried pull requests count toward the cap in build and join, as find counts them in
+// an open train's room. Red on 3d869fd: both took one more than the cap with a carried pull request aboard.
+test('build and join count carried pull requests toward the train cap', t => {
+  const f = fixture(t);
+  const { MAX_MEMBERS } = require('../scripts/toolkit-merge-train.cjs');
+  const member = n => f.member(n, n.toString(16).padStart(40, '0'));
+  const members = Array.from({ length: MAX_MEMBERS }, (_, index) => member(index + 1));
+  const carried = [{ ...member(MAX_MEMBERS + 1), by: 2 }];
+  assert.throws(() => run(f, 'build', '--manifest', f.manifestFile({ members, carried }, 'full-in.json'), '--branch', 'toolkit-train/full', '--main', 'main', '--live', f.noTrains),
+    new RegExp(`a train holds at most ${MAX_MEMBERS} pull requests, carried ones included; this manifest lists ${MAX_MEMBERS + 1}: board the rest on the next train$`));
+  const train = f.manifestFile({ members: members.slice(1), carried }, 'train.json');
+  const add = f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: f.main }, members: [member(MAX_MEMBERS + 2)] }, 'add.json');
+  assert.throws(() => run(f, 'join', '--manifest', train, '--add', add, '--main', 'main', '--live', f.noTrains),
+    new RegExp(`a train holds at most ${MAX_MEMBERS} pull requests, carried ones included; this one has ${MAX_MEMBERS}: the rest start the next train \\(find --next-train\\)$`));
 });
 
 test('a pull request built on an ejected head boards once main restores that change', t => {
