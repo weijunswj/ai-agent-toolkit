@@ -17,6 +17,9 @@ const MAX_LINE = 160;
 const HOOK_FILES = Object.freeze({ 'claude-plugin': '.claude-plugin/hooks/hooks.json', 'codex-plugin': '.codex-plugin/hooks/hooks.json', repo: '.claude-plugin/hooks/hooks.json' });
 const SKILL_FILE = /^skills\/[^/]+\/SKILL\.md$/;
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
+// Said once, when a move finds that no setup run on this computer recorded the settings it showed (setup
+// ran before Toolkit recorded them), so newer settings cannot be counted.
+const UNRECORDED_SETTINGS = "Toolkit settings may have been added since this computer's last setup: tell the user once to say setup toolkit to see them.";
 
 function compare(left, right) {
   const a = SEMVER.exec(left), b = SEMVER.exec(right);
@@ -53,8 +56,9 @@ function homeRelative(file, environment) {
 
 // `git(args)` returns { ok, stdout } for a git command in the checkout. `hooksRunCheckout` is true
 // when this session's hooks run from the checkout itself (Claude Code running Toolkit in place), so
-// the next hook call already runs the new scripts. Returns '' when the run moved nothing.
-function updateNotice({ git, fromCommit, toCommit, changedFiles = [], syncSource = 'claude-plugin', hooksRunCheckout = false, environment = process.env, unsetSettings = {} }) {
+// the next hook call already runs the new scripts. `unrecordedSettings` is true on the one move that
+// found no setup rows recorded on this computer (UNRECORDED_SETTINGS). Returns '' when the run moved nothing.
+function updateNotice({ git, fromCommit, toCommit, changedFiles = [], syncSource = 'claude-plugin', hooksRunCheckout = false, environment = process.env, unsetSettings = {}, unrecordedSettings = false }) {
   if (!fromCommit || !toCommit || fromCommit === toCommit) return '';
   const show = (commit, file) => { const result = git(['show', `${commit}:${file}`]); return result.ok ? result.stdout : ''; };
   const versionAt = (commit) => { try { return JSON.parse(show(commit, VERSION_FILE)).version || ''; } catch { return ''; } };
@@ -67,6 +71,7 @@ function updateNotice({ git, fromCommit, toCommit, changedFiles = [], syncSource
   if (hooksRunCheckout) lines.push("Toolkit's hook scripts in this session run the new code from the next tool call.");
   const unset = unsetSettingsPhrase(unsetSettings);
   if (unset) lines.push(unset);
+  if (unrecordedSettings === true) lines.push(UNRECORDED_SETTINGS);
   const titles = changesBetween(show(toCommit, CHANGELOG), from, to);
   if (titles.length) {
     lines.push(`What changed (${CHANGELOG}):`);
@@ -104,4 +109,4 @@ function unsetSettingsPhrase(unset) {
   }).join(' ');
 }
 
-module.exports = Object.freeze({ MAX_CHANGES, changesBetween, unsetSettingsPhrase, updateNotice });
+module.exports = Object.freeze({ MAX_CHANGES, UNRECORDED_SETTINGS, changesBetween, unsetSettingsPhrase, updateNotice });

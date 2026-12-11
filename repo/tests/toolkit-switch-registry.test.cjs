@@ -4,7 +4,8 @@
 // choice, MANDATORY with governance, a listed exception or not a switch. The failure this prevents: a
 // release added a programme file key or a setup row nobody was asked about or shown (setup wrote
 // dependency_updates as off silently, and never wrote the tidy-up keys, so SQAG kept 19 finished tasks).
-// It reads the real sources and fails when one has no entry, when an entry names a question, step or
+// It reads the real sources (the computer's bridge state keys and the keys only a version 1 programme
+// file has included) and fails when one has no entry, when an entry names a question, step or
 // row the code no longer has, when an exception has no reason, when a MANDATORY item nobody is asked
 // about or shown is neither silent nor gives its reason, when a programme file value list changes without
 // its entry, or when the silent list grows. It lives in repo/tests, so governed repositories
@@ -18,10 +19,11 @@ const test = require('node:test');
 const ROOT = path.resolve(__dirname, '../..');
 const REGISTRY = path.join(ROOT, 'repo/contracts/toolkit-switches.json');
 const SCHEMA = path.join(ROOT, 'repo/contracts/programme-state/binding-v2.schema.json');
+const SCHEMA_V1 = path.join(ROOT, 'repo/contracts/programme-state/binding-v1.schema.json');
 
 // Silent today: settings nobody chose and nobody is shown. Entries may leave this list as slices land,
 // never join it.
-const FROZEN_SILENT = Object.freeze(['finished-task-tidy-up', 'dependabot-auto-merge', 'dependabot-actions', 'state-branch', 'projection', 'visibility-change', 'release-data-updates']);
+const FROZEN_SILENT = Object.freeze(['finished-task-tidy-up', 'dependabot-auto-merge', 'dependabot-actions', 'state-branch', 'projection']);
 const KINDS = Object.freeze(['owner-choice', 'mandatory', 'exception', 'not-a-switch']);
 const SIDES = Object.freeze({ repository: 'repositories', computer: 'computers' });
 // The only places an entry may say it is asked or shown, each with the source that must hold the name.
@@ -84,11 +86,20 @@ function controllerSettings() {
   return new Set([...list[1].matchAll(/'([a-z_]+)'/g)].map(match => match[1]));
 }
 
+// The keys of the computer's Toolkit state file (the hub's state.json), as the bridge writes a fresh one.
+function bridgeKeys() {
+  return new Set(Object.keys(require('../scripts/toolkit-local-bridge.cjs').defaultState()));
+}
+
 // What the code has that the registry must cover.
 function sources() {
   const byApp = bankRowsByApp();
+  const binding = bindingLeaves(read(SCHEMA));
   return {
-    binding: bindingLeaves(read(SCHEMA)),
+    binding,
+    // Keys a version 1 programme file has and version 2 does not: still read, so still listed.
+    bindingV1: new Set([...bindingLeaves(read(SCHEMA_V1)).keys()].filter(name => !binding.has(name))),
+    bridge: bridgeKeys(),
     bank: bankRows(byApp),
     bankByApp: byApp,
     claude: require('../scripts/toolkit-claude-user-settings.cjs').SETTINGS.map(spec => spec.id),
@@ -158,7 +169,8 @@ function gaps(registry, have) {
       if (covered.has(key)) out.push(`${key}: in both ${covered.get(key)} and ${id}`);
       covered.set(key, id);
       const [source, name] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
-      const exists = source === 'binding' ? have.binding.has(name) : source === 'bank' ? have.bank.has(name) : source === 'controller' ? have.controller.has(name) : null;
+      const exists = source === 'binding' ? have.binding.has(name) : source === 'binding-v1' ? have.bindingV1.has(name) : source === 'bank' ? have.bank.has(name)
+        : source === 'controller' ? have.controller.has(name) : source === 'bridge' ? have.bridge.has(name) : null;
       if (exists === null) out.push(`${id}: key ${key} has no known prefix`);
       else if (!exists) out.push(`${id}: key ${key} no longer exists`);
     }
@@ -173,6 +185,8 @@ function gaps(registry, have) {
   for (const id of have.bank) if (!covered.has(`bank:${id}`)) out.push(`setup bank row ${id} has no entry`);
   for (const id of have.claude) if (!have.bank.has(`claude-setting-${id}`)) out.push(`Claude Code setting ${id} has no setup bank row`);
   for (const name of have.controller) if (!covered.has(`controller:${name}`)) out.push(`controller setting ${name} has no entry`);
+  for (const name of have.bindingV1) if (!covered.has(`binding-v1:${name}`)) out.push(`version 1 programme file key ${name} has no entry`);
+  for (const name of have.bridge) if (!covered.has(`bridge:${name}`)) out.push(`computer state key ${name} has no entry`);
   // Setup steps that ask nothing and governance rows that show no setting carry their reason instead.
   for (const [list, source, words] of [['action_steps', 'journey', 'setup step'], ['report_rows', 'rows', 'governance row']]) {
     for (const [name, reason] of Object.entries(registry[list] || {})) {
@@ -360,4 +374,48 @@ test('an entry naming a key the code no longer has, or a catch-up path that does
   assert.ok(found.includes('controller setting live_lanes has no entry'), found.join('\n'));
   assert.ok(found.includes('update-source: catch-up path "binding-pr" does not cover computers'), found.join('\n'));
   assert.ok(found.includes('governance: catch-up path "sometimes" is not listed'), found.join('\n'));
+});
+
+// The computer's state file holds owner choices (the update source, update reports, Codex's limit),
+// always-on keys kept for older copies, retired keys and the bridge's own records: each is named by an
+// entry. Red on the parent: the test never read the state file, so a key could land unnamed.
+test('a computer state key the bridge writes without an entry fails, naming it, and every key is named today', () => {
+  const have = sources();
+  assert.ok(have.bridge.has('repo_path') && have.bridge.has('setup_rows_seen'), 'the bridge state keys are read');
+  have.bridge.add('a_new_state_key');
+  assert.deepEqual(gaps(fresh(), have), ['computer state key a_new_state_key has no entry']);
+  const registry = fresh();
+  entry(registry, 'update-reports').keys = entry(registry, 'update-reports').keys.filter(key => key !== 'bridge:update_report_enabled');
+  entry(registry, 'computer-records').keys.push('bridge:gone_key');
+  assert.deepEqual(gaps(registry, sources()), ['computer-records: key bridge:gone_key no longer exists', 'computer state key update_report_enabled has no entry']);
+});
+
+test('a key only a version 1 programme file has needs an entry too', () => {
+  const have = sources();
+  assert.deepEqual([...have.bindingV1].sort(), ['parent_issue', 'record_prefix', 'writer_prefix']);
+  const registry = fresh();
+  entry(registry, 'programme-file-v1').keys = ['binding-v1:parent_issue', 'binding-v1:record_prefix', 'binding-v1:schema'];
+  assert.deepEqual(gaps(registry, have), ['programme-file-v1: key binding-v1:schema no longer exists', 'version 1 programme file key writer_prefix has no entry']);
+});
+
+// Owner, 9 Dec 2026 (2A): the two built entries leave the silent list with their reasons; the rest stay.
+test('visibility change and release data updates are no longer silent: each says what runs today and why it needs no question or row', () => {
+  const registry = fresh();
+  for (const id of ['visibility-change', 'release-data-updates']) {
+    assert.equal(registry.silent.includes(id), false, id);
+    assert.match(entry(registry, id).reason, /\S/, id);
+    assert.doesNotMatch(entry(registry, id).default, /today|nobody/, `${id}: the default says what runs, not what did not`);
+  }
+  delete entry(registry, 'visibility-change').reason;
+  assert.deepEqual(gaps(registry, sources()), ['visibility-change: mandatory, neither asked nor shown, is not on the silent list and gives no reason']);
+});
+
+// The repository's own CI data files Toolkit reads each have an entry saying why they stay the repository's.
+test('the risk tier list and the CI check-up settings are listed with their reasons', () => {
+  const registry = fresh();
+  for (const [id, file] of [['risk-tiers-file', '.github/toolkit-risk-tiers.json'], ['ci-checkup-file', '.github/ci-checkup.json']]) {
+    assert.equal(entry(registry, id)?.kind, 'exception', id);
+    assert.ok(entry(registry, id).home.includes(file), id);
+    assert.match(entry(registry, id).reason, /\S/, id);
+  }
 });
