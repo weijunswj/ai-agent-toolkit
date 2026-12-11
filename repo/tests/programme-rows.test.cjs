@@ -16,6 +16,8 @@ const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const holder = { session: 'fixture-controller', prefix: 'TEST-' };
 const SHA = 'a'.repeat(40);
+// A reviewer's route line, for the G2 verdicts below.
+const ROUTE = 'Route: host-verified opus-5.5/high pin=owner-claude/REVIEW';
 const HOUR = 3600 * 1000;
 const epoch = Date.parse('2026-12-02T00:00:00Z');
 const temps = [];
@@ -162,7 +164,7 @@ test('PR 2011 G2 L2: Rows lines, records and verdicts name three-digit row ids',
   const { parseRowsLine, newestVerdict, closureRows } = rows();
   assert.deepEqual(parseRowsLine('Rows #1467: 101, 103 (part), 999 (undo)'), { task: 1467, none: false, items: [{ id: 101, kind: 'done' }, { id: 103, kind: 'part' }, { id: 999, kind: 'undo' }] });
   assert.deepEqual(parseRowsLine('Rows: 100 (moved #9)', { record: true }).items, [{ id: 100, kind: 'moved', to: 9 }]);
-  const verdict = newestVerdict([{ author_association: 'OWNER', created_at: '2026-12-02T00:00:00Z', body: `Toolkit-G2: PASS ${SHA} tier=RISKY\nRoute: host-verified opus-5.5/high pin=owner-claude/REVIEW\nRows: 101` }]);
+  const verdict = newestVerdict([{ author_association: 'OWNER', created_at: '2026-12-02T00:00:00Z', body: `Toolkit-G2: PASS ${SHA} tier=RISKY\n${ROUTE}\nRows: 101` }]);
   assert.deepEqual(verdict.rows.items, [{ id: 101, kind: 'done' }]);
   // A page of 101 checkbox rows, the last one open: a closing PR that settles row 101 settles it.
   const page = `# TASK\n\n## DONE WHEN\n\n${Array.from({ length: 101 }, (_, index) => `- [${index < 100 ? 'x' : ' '}] Row ${index + 1}`).join('\n')}\n`;
@@ -177,7 +179,7 @@ test('PR 2011 G2 L2: Rows lines, records and verdicts name three-digit row ids',
 test('a G2 verdict comment with its Rows line on the third line still reads as the verdict, and its carry line too', () => {
   const g2 = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/g2-verdict.cjs'));
   const carry = require(path.join(ROOT, 'repo/scripts/toolkit-review-carry.cjs'));
-  const route = 'Route: host-verified opus-5.5/high pin=owner-claude/REVIEW';
+  const route = ROUTE;
   const comment = body => ({ author_association: 'OWNER', created_at: '2026-12-02T00:00:00Z', body });
   const pass = g2.verdictFor([comment(`Toolkit-G2: PASS ${SHA} tier=RISKY\n${route}\nRows: 5, 6\n---\nevidence/g2/REPORT.md`)], SHA, { carryFloor: carry.carryFloor });
   assert.deepEqual([pass.verdict, pass.tier, pass.route], ['PASS', 'RISKY', route]);

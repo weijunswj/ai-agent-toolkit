@@ -180,7 +180,7 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'live_lanes', 'gate_chats', 'train_bump_files'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.gate_chats !== undefined && fixture.gate_chats !== 'unreadable' && (!Array.isArray(fixture.gate_chats) || !fixture.repo
     || fixture.gate_chats.some(entry => !entry || typeof entry !== 'object' || typeof entry.chat !== 'string' || !['G0', 'G1', 'G2'].includes(entry.gate)
       || (entry.state !== undefined && !['open', 'done', 'lost'].includes(entry.state)) || [entry.head, entry.branch, entry.plan].filter(value => value !== undefined).length > 1
@@ -201,11 +201,8 @@ function fixtureErrors(fixture) {
     || !(fixture.agent_uats_read_hours_ago > 0) || fixture.agent_uats_read_hours_ago > 24 * 30)) errors.push('fixture.agent_uats_read_hours_ago needs an agent_uats list and a number of hours above 0, at most 720');
   const issues = list => Array.isArray(list) && list.every(issue => Number.isInteger(issue) && issue > 0) && new Set(list).size === list.length;
   if (fixture.lanes !== undefined && (!Array.isArray(fixture.attention_net) || !fixture.lanes || typeof fixture.lanes !== 'object' || !Number.isInteger(fixture.lanes.in_use) || fixture.lanes.in_use < 0
-    || !issues(fixture.lanes.picks) || !issues(fixture.lanes.builds) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds'].includes(key)))) {
-    errors.push('fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue] }: the lanes part of the attention cache, its picks in pick order and the builds with no PR yet');
-  }
-  if (fixture.live_lanes !== undefined && (fixture.repo?.governance !== 'enabled' || !(fixture.live_lanes === 'uncapped' || (Number.isInteger(fixture.live_lanes) && fixture.live_lanes >= 1 && fixture.live_lanes <= 20)))) {
-    errors.push('fixture.live_lanes is a whole number of lanes from 1 to 20, or uncapped, in an enabled repository: this computer\'s controller settings');
+    || !issues(fixture.lanes.picks) || !issues(fixture.lanes.builds) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds', 'live'].includes(key)) || (fixture.lanes.live !== undefined && (fixture.repo?.governance !== 'enabled' || !(fixture.lanes.live === 'uncapped' || (Number.isInteger(fixture.lanes.live) && fixture.lanes.live >= 1 && fixture.lanes.live <= 20)))))) {
+    errors.push('fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue], live? }: the lanes part of the attention cache, its picks in pick order and the builds with no PR yet; live, in an enabled repository, is this computer\'s live lanes, 1 to 20 or uncapped');
   }
   if (fixture.landing !== undefined && (!LANDINGS.includes(fixture.landing) || fixture.repo?.governance !== 'enabled' || fixture.evidence_merge !== undefined)) errors.push(`fixture.landing is one of ${LANDINGS.join(', ')}, in an enabled repository: what the live landing read finds on GitHub`);
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
@@ -603,17 +600,9 @@ class Fixture {
         fs.writeFileSync(file, JSON.stringify({ ...value, agent_uats_as_of: this.#now(spec.agent_uats_read_hours_ago * 3600000).toISOString() }));
       }
     }
-    // This computer's controller settings for the fixture repository (toolkit-controller-settings.cjs), written
-    // by its own `set`: the live lanes the free-lane check counts against.
-    if (spec.live_lanes !== undefined) {
-      const scripts = path.join(ROOT, 'repo', 'scripts');
-      const settings = require(path.join(scripts, 'toolkit-controller-settings.cjs'));
-      const registryOptions = { userHome: this.home, testOnly: true };
-      const { repository_id: repositoryId } = require(path.join(scripts, 'toolkit-governance-state.cjs')).governanceState(this.work, registryOptions);
-      const made = settings.localSettings({ repositoryId, registryOptions, repository: `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}` });
-      const quiet = { write: () => true };
-      if (settings.main(['set', '--file', made.file, '--live-lanes', String(spec.live_lanes), '--owner-said', 'fixture lanes'], { stdout: quiet, stderr: quiet, environment: {} }) !== 0) throw new Error('the fixture controller settings could not be saved');
-    }
+    // `lanes.live`: this computer's live lanes (its controller settings file, as the tests write it), which the free-lane check counts against.
+    if (spec.lanes?.live !== undefined) require(path.join(ROOT, 'repo', 'tests', 'support', 'lane-settings.cjs')).laneSettingsHome({ live: spec.lanes.live, registryOptions: { userHome: this.home, testOnly: true },
+      repository: `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`, repositoryId: require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-state.cjs')).governanceState(this.work, { userHome: this.home, testOnly: true }).repository_id });
     // Gate sessions programme.cjs accepted from this computer, as `gate-session` leaves them.
     if (spec.gate_records) {
       const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
@@ -981,12 +970,11 @@ class Fixture {
   #heldLandings(spec) { return spec.landing === 'ready_held' ? [{ pr: 2, head: 'a'.repeat(40) }] : []; }
 
   // What the live landing read (programme-state.cjs landingDue) finds: `ready` is one open pull request,
-  // #2, with a G2 PASS for its head and green checks while main's checks are done (so it should merge
-  // alone now); `ready_held` is the same; `ready_owner` is `ready` with a RISKY PASS and a RISKY file, so it
-  // waits only for the owner's merge card; `fail` has a FAIL there; `pass_mediums` a round-1 PASS listing
-  // `Lows: 0`, `Mediums: 1` and its Finding line (a fix owed, so not ready to land); `moved` has its PASS at
-  // the head before and one commit since changing the PR's own file (a delta review owed); `moved_bumped` that
-  // commit changing only the version file (carried); `unreadable` answers nothing, so the open list read fails.
+  // #2, with a G2 PASS for its head and green checks while main's checks are done (so it should merge alone now);
+  // `ready_held` is the same; `ready_owner` has a RISKY PASS and file (it waits only for the owner's merge card);
+  // `fail` has a FAIL there; `pass_mediums` a round-1 PASS listing `Lows: 0`, `Mediums: 1` and its Finding line (a
+  // fix owed); `moved` has its PASS at the head before and one commit since changing the PR's own file (a delta
+  // review owed); `moved_bumped` that commit changing only the version file; `unreadable` answers nothing.
   #landingFixture(spec) {
     if (!LANDINGS.includes(spec.landing) || spec.landing === 'unreadable') return {};
     // Every verdict carries its count lines and findings block (review-cap.cjs reads a count-less one as invalid).

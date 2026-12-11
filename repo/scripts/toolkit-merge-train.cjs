@@ -26,10 +26,9 @@
 //
 // load only reads: the open-PR cap's load (INT-TK421-1643), the very read `programme.cjs assign` refuses a
 // new G1 build from (programme.cjs buildLoadOf, landing-route.cjs loadReport). It prints one line,
-// `Open task work: <n> of 9 (...); new builds wait (...)` or `...; new builds may start`, with any ready pull
-// requests and the tasks each holds after it (a ready PR holds only its own task's next build), then each ready
-// pull request with its `find --pr <n>` step; --json gives { ok, governance, count, cap, prs, builds,
-// skipped, ready, wait, line, steps }. Where Toolkit's GitHub governance is off there is no cap: it says
+// `Open task work: <n> of 9 (...); new builds wait (...)` or `...; new builds may start`, then any ready PRs
+// with the task each holds (only its own task's next build), and each with its `find --pr <n>` step; --json gives { ok, governance, count, cap, prs, builds,
+// skipped, ready, held, wait, line, steps }. Where Toolkit's GitHub governance is off there is no cap: it says
 // so (governance "off", wait false). A read that fails exits 2. find prints the same line as `load:`
 // under its own result (with --live, only when the caller brings the programme read too); a load that
 // could not be read there is named, and find goes on, since assign still refuses on its own read.
