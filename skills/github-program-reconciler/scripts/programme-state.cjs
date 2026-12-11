@@ -230,7 +230,7 @@ function checkShape(errors, value, shape, at) {
   if (!isObject(value)) return;
   const { all, optional: notRequired = [] } = typeof shape === 'string' ? SHAPES[shape] : shape;
   const unknown = Object.keys(value).filter(key => !all.includes(key));
-  if (unknown.length) errors.push(`${at} has unknown field(s): ${unknown.join(', ')}`);
+  if (unknown.length) errors.push(`${at} has unknown field(s): ${keyNames(unknown)}`);
   const missing = all.filter(key => !notRequired.includes(key) && !Object.hasOwn(value, key));
   if (missing.length) errors.push(`${at} is missing ${missing.join(', ')}`);
 }
@@ -256,6 +256,9 @@ function screenSecrets(errors, value, at) {
   else if (isObject(value)) for (const [key, entry] of Object.entries(value)) { screenSecrets(errors, key, `${at} key`); screenSecrets(errors, entry, `${at}.${key}`); }
 }
 const secretShaped = text => SECRET_SHAPES.some(([, pattern]) => pattern.test(String(text || '')));
+// Key names for a problem or refusal message: a secret-shaped key is named only as such, so a message
+// that lists keys never repeats a secret pasted in as one.
+const keyNames = keys => keys.map(key => (secretShaped(key) ? 'a secret-shaped key' : key)).join(', ');
 const optional = (value, test) => value === null || value === undefined || test(value);
 const isInt = (value, min = 0) => Number.isInteger(value) && value >= min;
 const isText = value => typeof value === 'string' && value.length > 0;
@@ -2070,7 +2073,7 @@ function validateBinding(binding) {
       }
       check(errors, binding.detach_finished_children === undefined || typeof binding.detach_finished_children === 'boolean', 'detach_finished_children must be true or false');
       const unknown = Object.keys(binding).filter(key => !BINDING_V2_KEYS.includes(key));
-      check(errors, unknown.length === 0, `${unknown.join(', ')} ${unknown.length === 1 ? 'is' : 'are'} not a version 2 binding key`);
+      check(errors, unknown.length === 0, `${keyNames(unknown)} ${unknown.length === 1 ? 'is' : 'are'} not a version 2 binding key`);
       if (binding.state !== undefined) validateStateBlock(errors, binding);
       check(errors, ['enabled', 'disabled'].includes(binding.governance), 'governance must be enabled or disabled');
       enabled = binding.governance === 'enabled';
@@ -2706,7 +2709,7 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
   if (!isObject(patch)) throw new ProgrammeError('USAGE', 'The patch must be a JSON object.');
   const allowed = kind === 'parent' ? PATCHABLE_PARENT_FIELDS : PATCHABLE_CHILD_FIELDS;
   const refused = Object.keys(patch).filter(key => !allowed.includes(key));
-  if (refused.length) throw new ProgrammeError('PATCH_REFUSED', `These fields cannot be patched: ${refused.join(', ')}. Allowed: ${allowed.join(', ')}.`);
+  if (refused.length) throw new ProgrammeError('PATCH_REFUSED', `These fields cannot be patched: ${keyNames(refused)}. Allowed: ${allowed.join(', ')}.`);
   // Rows are set only by the rows command, which checks the scope record and keeps ids permanent.
   if (kind === 'child' && isObject(patch.private) && Object.hasOwn(patch.private, 'frozen')) {
     throw new ProgrammeError('PATCH_REFUSED', 'private.frozen cannot be patched: the sweep records it from a frozen page and takes it away once the page is open again.');
@@ -2794,7 +2797,7 @@ function applyOutcomePatch(outcomes, patch) {
   if (!isObject(patch) || !isInt(patch.issue, 1)) throw new ProgrammeError('USAGE', "An outcome patch needs the task's issue number: { \"issue\": <n>, ...fields }.");
   const at = catalogueIndex(outcomes, patch.issue);
   const refused = Object.keys(patch).filter(key => key !== 'issue' && !OUTCOME_PATCH_FIELDS.includes(key));
-  if (refused.length) throw new ProgrammeError('PATCH_REFUSED', `An outcome patch cannot set ${refused.join(', ')}. It sets ${OUTCOME_PATCH_FIELDS.join(', ')}; change anything else with a whole outcomes patch.`);
+  if (refused.length) throw new ProgrammeError('PATCH_REFUSED', `An outcome patch cannot set ${keyNames(refused)}. It sets ${OUTCOME_PATCH_FIELDS.join(', ')}; change anything else with a whole outcomes patch.`);
   if (patch.order === null) throw new ProgrammeError('PATCH_REFUSED', 'The order cannot be removed: every task has one.');
   const next = outcomes.map(outcome => clone(outcome));
   for (const [key, value] of Object.entries(patch)) {
@@ -12452,7 +12455,7 @@ module.exports = Object.freeze({
   graphRow, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
-  RELEASE_UPDATES, runReleaseUpdates, SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, cacheNet, findingText, attentionDigest, bodySizeDiagnostics,
+  RELEASE_UPDATES, runReleaseUpdates, SECRET_SHAPES, screenSecrets, keyNames, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, cacheNet, findingText, attentionDigest, bodySizeDiagnostics,
   RefreshBudget, REFRESH_BUDGET_MS, PASS_BUDGETS, PAGE_RESERVE_MS, END_RESERVE_MS, AGAIN_RESERVE_MS, validatePassDiagnostics,
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,

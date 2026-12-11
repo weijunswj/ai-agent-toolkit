@@ -90,7 +90,20 @@ Use these patterns as implementation planning guidance. Reuse existing project c
 - Use skeletons for predictable layouts.
 - Use progress indicators for longer operations.
 - Avoid layout shift.
-- Disable risky duplicate actions during submission.
+- Block a second submit of a risky action while the first runs, using the busy state below rather than a faded disabled control.
+
+## Responsiveness
+
+- Every control answers three times: the moment it is pressed, while its work runs, and when the result is in.
+- Busy is not disabled: a working control keeps full strength, a progress cursor and its resting width, so nothing beside it moves, and it still ignores a repeat press.
+- Show the result before the server replies only when the outcome can be foreseen and easily undone: toggles, dismissing, reordering, renaming, and a delete the user already confirmed. The server's answer then replaces the guess; on failure, restore the earlier state and say why.
+- Never guess for create, publish, pay, upload or work that spends credits or that the server must validate: stay busy until the real answer comes, and for a redirect until the page has left.
+- Report a failure once: beside its control while that control is visible, else in a toast. No toast for a change the screen already shows.
+- Route changes answer at once: a pending mark on the clicked link, then a placeholder shaped like the page.
+- Animate only transform and opacity, and keep it short. Never fade in the first page load: an invisible page delays first paint. With reduced motion, drop movement but keep work indicators as a slow fade.
+- Busy labels use the -ing verb ("Saving..."), done labels the past tense ("Saved"), and an error names what failed and how things stand now.
+
+Adapted from Smooth UX by Thinh Le (https://github.com/thinhledev/smooth-ux, commit 0ef135e), MIT. Re-authored and changed by AI Agent Toolkit.
 
 ## Error states
 

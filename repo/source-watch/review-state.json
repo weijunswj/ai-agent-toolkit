@@ -30,6 +30,17 @@
       "owning_tracker": "#473"
     },
     {
+      "target_key": "source-lock:repo/source-watch/provenance/smooth-ux",
+      "target_kind": "source_lock",
+      "repository": "thinhledev/smooth-ux",
+      "ref": "main",
+      "source_lock_path": "repo/source-watch/provenance/smooth-ux/SOURCE-LOCK.json",
+      "reviewed_through_sha": "0ef135e5738ab465c7a2ab1bbe6a2972c1041f99",
+      "reviewed_at": "2026-12-11",
+      "disposition": "NO_ACTION",
+      "owning_tracker": "#1336"
+    },
+    {
       "target_key": "source-lock:repo/source-watch/provenance/traction-humanize-writing",
       "target_kind": "source_lock",
       "repository": "Traction-AI-Labs/skills",

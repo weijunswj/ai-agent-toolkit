@@ -342,7 +342,7 @@ class GovernanceProposals {
     const left = new Set(proposal.left || []), there = new Set([...left, ...(proposal.onBase || [])]);
     const notes = [...new Set([...(cloud.notes || []), ...(proposal.notes || [])])];
     const entryFile = id => require('./toolkit-cloud-workflows.cjs').DEFAULT_CLOUD_WORKFLOWS.find(entry => entry.id === id)?.file;
-    return { proposal: readback, text: proposalText([readback]), files: files ? Object.keys(files).filter(name => !left.has(name)) : null, ...(yes ? {} : { kept: proposal.kept || [] }), reused: Boolean(matches[0]), updated: proposal.updated === true, ...(bank && yes && files ? { requiredChecks: prepared.binding.required_checks } : {}), ...(cloud.warning ? { warning: cloud.warning } : {}), ...(notes.length ? { notes } : {}), ...(cloud.added ? { added: cloud.added.filter(id => !there.has(entryFile(id))) } : {}) };
+    return { proposal: readback, text: proposalText([readback]), files: files ? Object.keys(files).filter(name => !left.has(name)) : null, ...(yes ? {} : { kept: proposal.kept || [] }), reused: Boolean(matches[0]), updated: proposal.updated === true, ...(bank && yes && files ? { requiredChecks: prepared.binding.required_checks } : {}), ...(yes ? { parent: prepared.binding.parents?.[0]?.issue ?? null } : {}), ...(cloud.warning ? { warning: cloud.warning } : {}), ...(notes.length ? { notes } : {}), ...(cloud.added ? { added: cloud.added.filter(id => !there.has(entryFile(id))) } : {}) };
   }
 }
 
