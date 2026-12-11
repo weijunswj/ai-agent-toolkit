@@ -1200,7 +1200,7 @@
           {
             "type": "assistant",
             "message": {
-              "model": "{pin-host-model:owner-claude/DISCOVERY}"
+              "model": "{pin-model:owner-claude/DISCOVERY}"
             },
             "effort": "high"
           }
@@ -1250,7 +1250,7 @@
           {
             "type": "assistant",
             "message": {
-              "model": "{pin-host-model:owner-claude/DISCOVERY}"
+              "model": "{pin-model:owner-claude/DISCOVERY}"
             },
             "effort": "high"
           }
