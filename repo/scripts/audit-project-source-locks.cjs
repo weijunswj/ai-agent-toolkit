@@ -108,6 +108,14 @@ function canonicalSourceRepo(sourceRepo) {
   }
 }
 
+// canonicalSourceRepo when it is one plain GitHub owner/name; null for a name source watch cannot
+// read, or reads as something GitHub has no repository for (`name.git` from `name.git.git`, a
+// zero-width or look-alike character, a space inside the name).
+function plainSourceRepo(sourceRepo) {
+  const canonical = canonicalSourceRepo(sourceRepo);
+  return canonical && githubRepoNamePattern.test(canonical) ? canonical : null;
+}
+
 function validateLifecycleMetadata(lock, relPath, errors) {
   for (const key of ['source_lifecycle', 'source_role', 'source_update_policy', 'public_attribution_required']) {
     if (!(key in lock)) errors.push(`${relPath} missing ${key}`);
@@ -127,6 +135,10 @@ function validateLifecycleMetadata(lock, relPath, errors) {
   }
 
   if (lock.source_lifecycle === 'active') {
+    // Source watch follows an active lock, so its name must read as one repository GitHub has.
+    if (!plainSourceRepo(lock.source_repo)) {
+      errors.push(`${relPath} active source_repo must name one plain GitHub owner/name as source watch reads it: ${JSON.stringify(lock.source_repo)}`);
+    }
     if (lock.source_role !== 'third_party_attribution_source') {
       errors.push(`${relPath} active source must use source_role third_party_attribution_source`);
     }
@@ -213,8 +225,8 @@ function validateSourcePathProvenance(lock, file, relPath, label, errors, normal
   if (sameRepoRootSurfaceSourcePathPrefixes.some((prefix) => normalized === prefix.slice(0, -1) || normalized.startsWith(prefix))) {
     if (isSameRepoRetiredRootSurfaceSource(lock, normalized)) return;
     // An upstream repository's own skills/ folder, copied exactly under repo/contracts/third-party/:
-    // only from a repository source watch can read, in no spelling of Toolkit's own.
-    const sourceRepo = canonicalSourceRepo(lock.source_repo);
+    // only from a plain repository name source watch reads, in no spelling of Toolkit's own.
+    const sourceRepo = plainSourceRepo(lock.source_repo);
     if (sourceRepo && sourceRepo !== toolkitSourceRepo && file.mode === 'exact'
       && String(file.root_surface_path || '').startsWith('repo/contracts/third-party/')) return;
     if (isOutsideUpstreamSkillsFile(lock, file, normalized)) return;
@@ -488,5 +500,6 @@ module.exports = {
   auditSourceLocks,
   isActiveThirdPartyAttributionLock,
   isRetiredMigrationLock,
+  plainSourceRepo,
   sourceLockWatchTargets
 };

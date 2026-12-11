@@ -10,12 +10,24 @@ from core import CSV_CONFIG, DATA_DIR, search
 
 
 REASONING_FILE = "ui-reasoning.csv"
-# A Toolkit change: a product whose ui-reasoning rules ask for a geographic map (a rule constraint
-# with a `map` part, such as map-attribution, tracking-map or map-integration) carries every Maps row
+# A Toolkit change: a product whose ui-reasoning row names a geographic map carries every Maps row
 # of ux-guidelines.csv, so keyboard pan, visible attribution and colour-blind ramps reach the output
-# instead of staying constraint names. A seat map is a seating chart, not a tiled map, so it carries none.
+# instead of staying constraint names. The map is named by a rule constraint with a `map` part (such
+# as map-attribution, tracking-map or map-integration) or by the word `map` in the row's own text (a
+# map colour, a map/list toggle). A seat map is a seating chart and a heat map a chart style, not
+# tiled maps, so they carry none.
 MAP_RULES_CATEGORY = "Maps"
-_NOT_GEOGRAPHIC_MAPS = frozenset({"constraint:seat-map"})
+_NOT_GEOGRAPHIC_MAP_KINDS = frozenset({"seat", "heat"})
+_MAP_TEXT_FIELDS = (
+    "UI_Category",
+    "Recommended_Pattern",
+    "Style_Priority",
+    "Color_Mood",
+    "Typography_Mood",
+    "Key_Effects",
+    "Anti_Patterns",
+    "Reasoning",
+)
 SEARCH_CONFIG = {
     "product": 1,
     "style": 3,
@@ -462,6 +474,7 @@ def _reasoning_for(category):
             "key_effects": "Subtle hover transitions",
             "anti_patterns": "",
             "decision_rules": {},
+            "names_a_map": False,
             "severity": "MEDIUM",
         }
 
@@ -478,21 +491,30 @@ def _reasoning_for(category):
         "key_effects": rule.get("Key_Effects", ""),
         "anti_patterns": rule.get("Anti_Patterns", ""),
         "decision_rules": decision_rules,
+        "names_a_map": any(_names_a_map(rule.get(field, "")) for field in _MAP_TEXT_FIELDS),
         "severity": rule.get("Severity", "MEDIUM"),
     }
+
+
+def _names_a_map(text):
+    # `map` as a whole word ("map/list toggle", "Map Dark"), unless a seat or heat map.
+    words = re.findall(r"[a-z]+", str(text).lower())
+    return any(
+        word == "map" and (index == 0 or words[index - 1] not in _NOT_GEOGRAPHIC_MAP_KINDS)
+        for index, word in enumerate(words)
+    )
 
 
 def _asks_for_a_map(decision_rules):
     for constraints in decision_rules.values():
         for constraint in constraints if isinstance(constraints, list) else []:
-            name = str(constraint)
-            if name not in _NOT_GEOGRAPHIC_MAPS and "map" in name.split(":", 1)[-1].split("-"):
+            if _names_a_map(str(constraint).split(":", 1)[-1]):
                 return True
     return False
 
 
-def _map_rules(decision_rules):
-    if not _asks_for_a_map(decision_rules):
+def _map_rules(decision_rules, names_a_map=False):
+    if not (names_a_map or _asks_for_a_map(decision_rules)):
         return []
     with (DATA_DIR / CSV_CONFIG["ux"]["file"]).open("r", encoding="utf-8", newline="") as handle:
         rows = [row for row in csv.DictReader(handle) if row.get("Category") == MAP_RULES_CATEGORY]
@@ -625,7 +647,7 @@ def generate_design_system(query, project_name=None):
         },
         "anti_patterns": reasoning.get("anti_patterns", ""),
         "decision_rules": reasoning.get("decision_rules", {}),
-        "map_rules": _map_rules(reasoning.get("decision_rules", {})),
+        "map_rules": _map_rules(reasoning.get("decision_rules", {}), reasoning.get("names_a_map", False)),
         "severity": reasoning.get("severity", "MEDIUM"),
     }
 
