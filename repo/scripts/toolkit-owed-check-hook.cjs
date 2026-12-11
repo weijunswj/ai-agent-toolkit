@@ -87,6 +87,9 @@
 //   raises UNBLOCKED; one that waited only on its own pull request never left its lane, so it is named to
 //   continue in its own lane (#1467). The failure it prevents: a task freed between sweeps sat for up to a
 //   sweep while lanes idled.
+// - free build slots (#1467), in a controller's session, from the same live landing read and the attention
+//   cache's builds and pick order: one pick per free slot under the open-PR cap, or, while a ready pull
+//   request waits to land, that new builds wait for it (freeSlots).
 // - pull requests whose head moved with no review running (#1808, INT-TK421-1703), in a controller's
 //   session, from the same live landing read: every open pull request whose head moved past its last
 //   passing review by more than a clean main merge or a version-only bump (g2-verdict.cjs movedPast with
@@ -542,21 +545,24 @@ function validBinding(root, state) {
   return state.validateBinding(JSON.parse(fs.readFileSync(path.join(root, BINDING_FILE), 'utf8').replace(/^﻿/, '')));
 }
 function landingRead({ root, repository, env, deps }) {
-  if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return { read: false, items: [], verdicts: null, ownerWait: null, moved: null, note: null };
+  if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return { read: false, items: [], verdicts: null, ownerWait: null, moved: null, open: null, note: null };
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   let binding;
   try { binding = validBinding(root, state); }
-  catch { return { read: false, items: [], verdicts: null, ownerWait: null, moved: null, note: 'the programme file could not be read, so ready pull requests left waiting were not checked' }; }
+  catch { return { read: false, items: [], verdicts: null, ownerWait: null, moved: null, open: null, note: 'the programme file could not be read, so ready pull requests left waiting were not checked' }; }
   try {
     const transport = deps.landingTransport || deadlineTransport(state, LANDING_DEADLINE_MS);
     // The train finder's carry reader on the same deadline: a moved head it cannot read counts as needing a review.
     const carries = require(path.join(SCRIPTS, 'programme-owner-steps.cjs')).carryReader({ transport, repository });
-    const due = state.landingDue({ reader: new state.ProgrammeGraphReader({ transport, repository }), binding, now: new Date(deps.nowMs ?? Date.now()).toISOString(), carries });
-    return { read: true, note: null, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.map(entry => entry.number) : [],
+    // The open list once, for the landing rule and the free build slot count (freeSlots) alike.
+    const reader = new state.ProgrammeGraphReader({ transport, repository });
+    const open = reader.graphPullRequests('open', () => {}).filter(pr => pr.state === 'OPEN');
+    const due = state.landingDue({ reader, binding, now: new Date(deps.nowMs ?? Date.now()).toISOString(), open, carries });
+    return { read: true, note: null, open, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.map(entry => entry.number) : [],
       moved: Array.isArray(due.moved) ? due.moved : [], items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing',
         restates: `${entry.code}:${entry.number}`, pr: entry.number, head: entry.head, text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
   } catch (error) {
-    return { read: false, items: [], verdicts: null, ownerWait: null, moved: null, note: `the live read of the open pull requests did not finish (${oneLine(error.code || 'unreadable', 40)}), so ready pull requests left waiting were not checked here` };
+    return { read: false, items: [], verdicts: null, ownerWait: null, moved: null, open: null, note: `the live read of the open pull requests did not finish (${oneLine(error.code || 'unreadable', 40)}), so ready pull requests left waiting were not checked here` };
   }
 }
 
@@ -570,6 +576,57 @@ function deadlineTransport(state, budgetMs) {
     return spawnSync(command, args, { ...options, timeout: Math.max(1, Math.min(options.timeout || left, left)) });
   };
   return new state.GitHubTransport({ ghPath: state.resolveExecutable('gh'), timeoutMs: budgetMs, run });
+}
+
+// Free build slots are owed work (#1467, owner 11 Dec 2026): the open-PR cap (landing-route.cjs OPEN_PR_CAP)
+// less the open task work is how many new G1 builds may start now. The work is counted as assign counts it
+// (programme-state.cjs buildLoad, landing-route.cjs openPrLoad): the open task pull requests from this turn
+// end's live landing read, plus the builds with no PR yet from the attention cache's lanes part (its
+// `builds`, programme-state.cjs buildTasks); G0 and fix rounds on an open PR take no slot. Each free slot
+// gets one pick: the next tasks in the pick order the cache holds (the free-lane check's order, leaving out a
+// task the sweep names to start stacked or whose own pull request waits for the owner's merge card), never
+// more than the free lanes where a lane cap is set. While a ready pull request waits to land (LAND_FIRST,
+// landing-route.cjs loadReport), new builds wait for that landing, so it says so instead of naming picks.
+// With no free slot nothing is listed. The failure it prevents: on 11 Dec 2026 the check named one task
+// while 3 of 8 slots sat free, the free count shown only in the landing finder's load line. Returns
+// { items, notes, known }; `known` once the slots were counted, so the free-lane item, which names a
+// single pick, leaves the picks to this one.
+function freeSlots({ root, repository, cache, landing, ready, deps }) {
+  const out = { items: [], notes: [], known: false };
+  if (!landing.read || !Array.isArray(landing.open)) return out;
+  const builds = cache?.lanes?.builds;
+  if (!Array.isArray(builds)) {
+    // A cache with no lanes part at all (NOT_RECORDED: never written by a Toolkit that keeps lanes, or held by
+    // the cloud sweep) says nothing, as the free-lane check says nothing until a merge waits; lanes an older
+    // Toolkit wrote, or a list its writer could not read, is a note.
+    if (!cache?.lanes && (!cache || cache.lanes_unknown === 'NOT_RECORDED')) return out;
+    out.notes.push(`the attention cache for ${repository} does not hold the builds the open-PR cap counts (${cache?.lanes ? 'an older Toolkit wrote it, or it had more builds than it keeps' : cache?.lanes_unknown || 'NOT_RECORDED'}), so free build slots were not checked`);
+    return out;
+  }
+  const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
+  const commands = new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {});
+  const report = require(path.join(SCRIPTS, 'landing-route.cjs')).loadReport({ load: state.buildLoad({ open: landing.open, builds, repository }), ready,
+    findStep: args => commands.train('find', args) });
+  out.known = true;
+  const free = report.cap - report.count;
+  if (free <= 0) return out;
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  if (report.ready.length) {
+    out.items.push({ key: `slots:land:${report.ready.map(entry => `${entry.number}@${entry.head}`).join(',')}:${report.count}`, section: 'slots', daily: true, wait: true,
+      text: `${report.line}. ${plural(free, 'build slot')} free, held for that landing: start no new build until ${report.ready.length === 1 ? 'it lands' : 'they land'}` });
+    return out;
+  }
+  const stacked = new Set((cache.net || []).filter(entry => entry.code === 'MERGE_WAIT_IDLE' && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue));
+  const waits = landing.ownerWait || [];
+  let live = null;
+  try { live = (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))(); } catch { live = null; }
+  const lanesFree = Number.isInteger(live) ? Math.max(0, live - cache.lanes.in_use) : Infinity;
+  const picks = cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr)).slice(0, Math.min(free, lanesFree)).map(entry => entry.issue);
+  if (!picks.length) return out;
+  const short = picks.length < free ? `; ${lanesFree < free ? `only ${plural(lanesFree, 'lane')} free (${cache.lanes.in_use} of ${live} in use)` : 'the pick order names no more'}` : '';
+  out.items.push({ key: `slots:${picks.join(',')}:${report.count}`, section: 'slots', daily: true,
+    text: `${report.line}. ${plural(free, 'build slot')} free: start ${picks.map(issue => `#${issue}`).join(', ')}, one per free slot, the next ${picks.length === 1 ? 'task' : 'tasks'} in the pick order (held, then paused work first, then the queue; a controller chore is never the pick)${short}` });
+  return out;
 }
 
 // The free-lane half of MERGE_WAIT_IDLE (INT-TK421-1445, -1526): a merge waiting for the owner's card
@@ -1006,12 +1063,17 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const landing = transcript && transcript.controller ? landingRead({ root, repository, env, deps }) : { read: false, items: [], note: null };
   if (landing.note) notes.push(landing.note);
   const held = new Set((cache?.held_landings || []).map(entry => `${entry.pr}:${entry.head}`));
-  items.push(...landing.items.filter(item => !held.has(`${item.pr}:${item.head}`)).map(({ pr, head, ...item }) => item));
+  const waiting = landing.items.filter(item => !held.has(`${item.pr}:${item.head}`));
+  items.push(...waiting.map(({ pr, head, ...item }) => item));
   const capHeld = reviewCapItems(landing);
   items.push(...capHeld.items);
   notes.push(...capHeld.notes);
+  const slots = transcript && transcript.controller ? freeSlots({ root, repository, cache, landing, ready: waiting.map(item => ({ number: item.pr, head: item.head })), deps }) : { items: [], notes: [], known: false };
+  items.push(...slots.items);
+  notes.push(...slots.notes);
   const lanes = transcript && transcript.controller ? freeLanes({ root, repository, cache, landing, deps }) : { items: [], notes: [], full: null };
-  items.push(...lanes.items);
+  // With the slots counted, the picks are theirs: the free-lane item names one pick, so it is left out.
+  if (!slots.known) items.push(...lanes.items);
   notes.push(...lanes.notes);
   const hops = transcript && transcript.controller ? laneHops({ root, repository, cache, transcript, deps }) : { items: [], notes: [] };
   items.push(...hops.items);
@@ -1192,6 +1254,9 @@ const SECTIONS = Object.freeze({
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: (command, rows, landing) => landing.landingRule() },
   reviewcap: { title: 'G2 findings with no row, or verdicts that cannot land (round cap, read live from GitHub)', step: () => 'For each finding with no row, add the DONE WHEN row on the named task page this turn, its text starting `**PR <n> G2 <id> (` (one row may name several ids, `L1 and L2`; a delta review writes `G2d`), so the pull request lands; for a `then=text` Low, fix the pull request body or wording first and tick its row. Never send these findings back to the builder for a fix round. For a verdict that cannot land, ask its reviewer to post it again with `Lows:`, `Mediums:` and one `Finding:` line per finding, each Low marked `then=row|fix|text`.' },
   agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
+  slots: { title: 'Free build slots (read live from GitHub)', step: (command, rows, landing) => rows.some(item => item.wait)
+    ? `Ready pull requests land before new builds: land them this turn (${landing.train('find', '--pr <n>')} names the step), and the free slots are listed again once they land.`
+    : `Each free build slot is owed work: start each named task's gate this turn, one per slot (${command('show --queue')} shows the pick order and why; a build takes its slot from its assign). If you hold a slot on purpose, such as for the usage pace, say so in your closing message; this check asks again the next day.` },
   freelane: { title: 'Free lanes while a merge waits for the owner', step: command => `A lane is free while a merge waits for the owner: start the named task's gate this turn (${command('show --queue')} shows the pick order and why). If you hold the lane on purpose, such as for the usage pace, say so in your closing message; this check asks again the next day.` },
   lanehop: { title: 'Lane-hops: a new task started while every lane holds a task', step: command => `A lane stays on its task until every row is done: CI, a review, a merge or the owner never free it, only a prerequisite on another task does. Send the lane back to its held task (${command('show --queue')} lists them), or record that prerequisite on the held task as a readable blocker (\`task #<n>: ...\` or \`pr #<n>: ...\`). If the owner chose the start, say so in your closing message.` },
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report), so it fixes them at its next turn; or say in the PR why the fix waits.' },

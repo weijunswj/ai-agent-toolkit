@@ -2377,6 +2377,192 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-free-slots-list-picks",
+      "source": "turn-end owed check (#1467, owner 11 Dec 2026: \"Not 8?\", \"Huh why wait till i ask to do it\"): with 3 of 8 build slots free the check named one task; each free slot is owed work with its own pick",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [],
+        "lanes": {
+          "in_use": 6,
+          "picks": [
+            6,
+            9,
+            11
+          ],
+          "builds": [
+            30,
+            31,
+            32,
+            33,
+            34,
+            35
+          ]
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "Free build slots (read live from GitHub) (1):\n- Open task work: 6 of 8 (0 PRs, 6 builds with no PR yet on #30, #31, #32, #33, #34, #35); new builds may start. 2 build slots free: start #6, #9, one per free slot"
+        ],
+        "context_excludes": [
+          "#11, one per free slot"
+        ]
+      },
+      "note": "No open pull request: the six cached builds are the open task work, so two of eight slots are free and the first two picks are named.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-free-slots-wait-for-landing",
+      "source": "turn-end owed check (#1467, owner 11 Dec 2026): while a ready pull request waits to land (LAND_FIRST) new builds wait for that landing, so free slots name no pick",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "ready",
+        "attention_net": [],
+        "lanes": {
+          "in_use": 2,
+          "picks": [
+            6,
+            9
+          ],
+          "builds": [
+            30
+          ]
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "new builds wait (1 ready PR #2 waits to land first). 6 build slots free, held for that landing: start no new build until it lands",
+          "- LAND_DUE on PR #2: "
+        ],
+        "context_excludes": [
+          "start #6"
+        ]
+      },
+      "note": "One ready pull request and one build with no PR yet: 2 of 8, and the free slots wait for the landing.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-free-slots-none-at-cap",
+      "source": "turn-end owed check (#1467, owner 11 Dec 2026): at the open-PR cap no slot is free, so the free build slot check names nothing and stops nothing",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [],
+        "lanes": {
+          "in_use": 8,
+          "picks": [
+            6,
+            9
+          ],
+          "builds": [
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37
+          ]
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "note": "Eight builds with no PR yet: 8 of 8, so nothing is owed.",
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-day-old-finding-stops-every-turn",
       "source": "turn-end owed check (#1467 S4, INT-TK421-1492, INT-TK421-1525 1A): a finding unanswered for 24 hours or more stops every turn end until it is answered, not once",
       "hosts": [

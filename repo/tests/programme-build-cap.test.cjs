@@ -97,6 +97,26 @@ function fixture({ uatOwed = false, lanePrefix = null } = {}) {
 
 const snapshotOf = fx => JSON.stringify(fx.child(TASK));
 
+// #1467 (owner, 11 Dec 2026: free build slots are owed work): the turn-end check reads the builds and the
+// picks from this computer's attention cache. `attention` writes the builds as assign counts them
+// (programme-state.cjs buildTasks), and each accepted assign or interrupt patches that task at once, so a
+// task started this turn takes its slot and is not named again. Red on the parent: the cache held no builds.
+test('free slots: attention caches the builds assign counts; assign and interrupt patch the task at once', () => {
+  const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+  const fx = fixture();
+  fx.setGate(BUILDS[0], { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-b0', role: 'G1' } });
+  assert.equal(fx.run(['attention'], { as: [] }).error, null);
+  const lanes = () => cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes;
+  assert.deepEqual(lanes().builds, [{ issue: BUILDS[0], pr: null }]);
+  assert.equal(lanes().picks.some(entry => entry.issue === TASK), true, 'the task is a pick before its start');
+  const assigned = fx.assign('G1', 'g1-a1');
+  assert.equal(assigned.error, null, assigned.error?.message);
+  assert.deepEqual(lanes().builds, [{ issue: TASK, pr: null }, { issue: BUILDS[0], pr: null }]);
+  assert.equal(lanes().picks.some(entry => entry.issue === TASK), false, 'a task started this turn is no pick');
+  assert.equal(fx.run(['interrupt', '--issue', String(TASK), '--reason', 'next gate']).error, null);
+  assert.deepEqual(lanes().builds, [{ issue: BUILDS[0], pr: null }], 'an interrupted build frees its slot');
+});
+
 test('M1 rows 1, 2: G0 and G2 start over the cap and beside a ready PR, and read nothing', () => {
   const fx = fixture();
   fx.openPrs(OPEN_PR_CAP + 1);
