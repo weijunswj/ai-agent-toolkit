@@ -77,6 +77,9 @@ const BINDING_FILE = path.join('.github', 'toolkit-programme.json');
 const SHA40 = /^[0-9a-f]{40}$/;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const PREFIX = /^[A-Za-z0-9._-]{1,40}$/;
+// A package name in dependency_updates.hold, in any ecosystem Dependabot reports (npm scopes, Go and
+// Actions paths, Maven group:artifact). The dependency auto-merge workflow reads the same pattern.
+const HELD_PACKAGE = /^[A-Za-z0-9@][A-Za-z0-9@\/._~:-]{0,213}$/;
 const CLASSES = ['COMMITTED', 'OPTIONAL', 'COMPLETED', 'RETIRED'];
 // Work-order inputs on an outcome (queueStep): `priority` P0 or P1 (none is normal work) and the
 // controller's `size` judgement after evaluating the task (none is unknown, never guessed quick).
@@ -2112,8 +2115,11 @@ function validateBinding(binding) {
     check(errors, optional(binding.paid_security, value => ['off', 'on'].includes(value)), 'paid_security must be off or on');
     const updates = binding.dependency_updates;
     if (updates !== undefined) {
-      check(errors, isObject(updates) && Object.keys(updates).every(key => ['auto_merge', 'github_actions'].includes(key)), 'dependency_updates may hold only auto_merge and github_actions');
+      check(errors, isObject(updates) && Object.keys(updates).every(key => ['auto_merge', 'github_actions', 'hold'].includes(key)), 'dependency_updates may hold only auto_merge, github_actions and hold');
       check(errors, isObject(updates) && optional(updates.auto_merge, value => ['off', 'patch-minor'].includes(value)) && optional(updates.github_actions, value => ['auto-merge', 'owner'].includes(value)), 'dependency_updates.auto_merge must be off or patch-minor, and github_actions auto-merge or owner');
+      // The held-package list: packages whose Dependabot updates never auto-merge, whatever auto_merge
+      // says, so a vetted package waits for its vet and the owner's merge (dependency-auto-merge.yml).
+      check(errors, !isObject(updates) || updates.hold === undefined || (v2 && Array.isArray(updates.hold) && updates.hold.every(name => typeof name === 'string' && HELD_PACKAGE.test(name)) && new Set(updates.hold).size === updates.hold.length), 'dependency_updates.hold must be a list of package names, each listed once, in a version 2 binding');
     }
     // The repository's task auto-merge switch (a missing key is off) and merge train switch (a
     // missing key is on, but only while governance is enabled).

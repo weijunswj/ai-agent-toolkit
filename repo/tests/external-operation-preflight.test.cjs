@@ -1401,6 +1401,43 @@ test('traffic move: bind with last_live adds the receiving app\'s revision read-
   }
 });
 
+// PR 1917 G2 L2: a last-live read-back compared only the artefact name, which a moved version tag still matches.
+test('last live: a version-tag artefact asks for the exact build by digest or commit', async (t) => {
+  const tag = 'build:20261025.3';
+  const tagged = { source_sha: SOURCE, artefact: tag, last_live: true };
+  const exactLines = (result) => result.required_read_back.filter((line) => line.includes(tag) && /digest or commit/.test(line) &&
+    /the last live build/.test(line));
+  await t.test('a rollback gets a notice and an after-the-action digest read-back', () => {
+    const result = run(livePlan({ action: 'rollback', revision: tagged, release_uat: undefined }));
+    assert.equal(result.verdict, 'ALLOW_WITH_NOTICE', JSON.stringify(result));
+    assert.ok(result.notices.some((notice) => notice.includes(tag) && /no digest or full commit SHA/.test(notice) && /the last live build/.test(notice)),
+      JSON.stringify(result.notices));
+    const lines = exactLines(result);
+    assert.equal(lines.length, 1, JSON.stringify(result.required_read_back));
+    assert.match(lines[0], /^after the action:/);
+  });
+  for (const action of SPEC_TRAFFIC_ACTIONS) {
+    await t.test(`a ${action} reads the exact build back before the move, else stops, and after it`, () => {
+      const result = run(trafficPlan(action, 'app', { revision: tagged }));
+      assert.equal(result.verdict, 'ALLOW_WITH_NOTICE', JSON.stringify(result));
+      const lines = exactLines(result);
+      const before = lines.findIndex((line) => /^before the action:/.test(line) && /receiving the traffic/.test(line) && /stop/.test(line));
+      const after = lines.findIndex((line) => /^after the action:/.test(line));
+      assert.ok(before >= 0 && after > before, JSON.stringify(result.required_read_back));
+    });
+  }
+  for (const [name, artefact] of [['an image digest', ARTEFACT], ['a full commit SHA', `git:${COMMIT_40}`]]) {
+    await t.test(`${name} stays plain ALLOW with no exact-build notice`, () => {
+      const revision = { source_sha: SOURCE, artefact, last_live: true };
+      for (const value of [livePlan({ action: 'rollback', revision, release_uat: undefined }), trafficPlan('bind', 'app', { revision })]) {
+        const result = run(value);
+        assert.equal(result.verdict, 'ALLOW', JSON.stringify(result));
+        assert.ok(!result.required_read_back.some((line) => /digest or commit/.test(line)), JSON.stringify(result.required_read_back));
+      }
+    });
+  }
+});
+
 test('traffic move: data-store kinds stay exempt; hostile kind spellings count as serving', async (t) => {
   for (const action of SPEC_TRAFFIC_ACTIONS) {
     for (const kind of SPEC_DATA_STORE_KINDS) {
