@@ -74,6 +74,8 @@ Review the surfaces that match the repo type:
 - Data/tooling repos: CLI behavior, dry-runs, fixtures, schemas, generated outputs, idempotency, failure modes, validation commands, and artifact freshness.
 - Mixed products: combine the relevant checks and call out any unverified or deferred surface.
 
+For an app that deploys live, use the repository's release UAT checklist as its click-through list (the file a live deploy plan's `agent_uat.checklist` names, often `docs/release-uat-checklist.md`). With none, offer to create one from [the template](templates/release-uat-checklist.template.md); writing it is a repository change that needs its own approval.
+
 For UI projects, use browser/click-through verification where available, preferably Playwright or screenshots when practical and approved. For backend, data, or tooling projects, use targeted tests, fixtures, CLI dry-runs, schemas, output checks, and error-path checks where applicable.
 
 Review at minimum:
