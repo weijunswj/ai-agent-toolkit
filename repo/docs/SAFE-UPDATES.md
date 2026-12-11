@@ -73,7 +73,7 @@ Current source-watch output is a review notification only. Advisory target entri
 
 To refresh an active source lock after a reviewed notice, clone the upstream repository and run `node repo/scripts/refresh-source-lock.cjs --lock <SOURCE-LOCK.json> --clone <clone> --commit <full SHA>`. It reads the clone with git only and prints the plan; `--write` copies exact files byte for byte, moves their pins and the lock's commit, drops exclusions for files upstream removed, and lists new upstream files beside tracked ones as excluded, so adopting one stays a separate choice. It refuses `--write` while an exact or adapted file has gone upstream, and while an adapted file changed upstream until the adaptation is ported by hand and `--adapted-reviewed` confirms it. Then run `npm run audit:source-locks` and the skill's own tests.
 
-Active third-party source locks must use `source_lifecycle: "active"`, `source_role: "third_party_attribution_source"`, `source_update_policy: "manual_review_required"`, `public_attribution_required: true`, and a full 40-character `source_commit` SHA. An active lock may add `watch_path`: a canonical repo-relative POSIX path (letters, digits and `. _ @ + -` in each segment, no `..`) that covers every tracked `source_path`. A lock with `watch_path` may also add `watch_also`: a list of 1 to 4 upstream paths by the same rules, each named once, none inside or containing `watch_path` or another entry, meant for the root `LICENSE` and `NOTICE` files. `npm run audit:source-locks` refuses any other value of either key, and the notifier stops before its first request on one. Retired internal source locks are historical provenance only and are not scheduled-watch targets.
+Active third-party source locks must use `source_lifecycle: "active"`, `source_role: "third_party_attribution_source"`, `source_update_policy: "manual_review_required"`, `public_attribution_required: true`, and a full 40-character `source_commit` SHA. An active lock may add `watch_path`: a canonical repo-relative POSIX path (letters, digits and `. _ @ + -` in each segment, no `..`) that covers every tracked `source_path`. A lock with `watch_path` may also add `watch_also`: a list of 1 to 4 upstream paths by the same rules, each named once, none inside or containing `watch_path` or another entry, meant for the root `LICENSE` and `NOTICE` files. `npm run audit:source-locks` refuses any other value of either key, and the notifier stops before its first request on one. A `source_path` under `skills/` is refused, so no lock passes off Toolkit's own published skills as upstream, except for a retired same-repo migration, an exact upstream copy under `repo/contracts/third-party/`, or an `adapted` or `excluded` entry of an active third-party lock whose `source_repo` is a plain `owner/name` other than Toolkit's own (an upstream that keeps its skill in its own `skills/` folder). Retired internal source locks are historical provenance only and are not scheduled-watch targets.
 
 For `nextlevelbuilder/ui-ux-pro-max-skill`, the allowlist is:
 
@@ -126,6 +126,13 @@ For `youdede/toolkit`, source watch follows `plugins/infrastructure-change-readi
 - `NOTICE`
 
 The Infrastructure change readiness source stays re-authored preflight reference text only. Future reviews must not adopt its two subagents, its finding record (severity scale, confidence labels, falsifier), its reply-path and output-contract boilerplate, or anything outside the plugin folder (hooks, packs, scripts), without a separate approved source update.
+
+For `thinhledev/smooth-ux`, source watch follows `skills/smooth-ux` and the root `LICENSE` only, and the allowlist is:
+
+- `skills/smooth-ux/SKILL.md`
+- `LICENSE`
+
+The Smooth UX source stays re-authored frontend reference text only. Future reviews must not adopt its code templates (`references/primitives.md`), its audit recipe and question step, its parallel-subagent split, or its README install text and referral link, without a separate approved source update.
 
 ## AI Review
 
