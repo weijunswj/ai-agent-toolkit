@@ -49,8 +49,7 @@
 // A carried pull request boards inside another member's head instead of by a merge of its own; GitHub
 // marks it merged with the train, so it counts like a member in the bump level, tier, body lines and
 // land's live checks, and leaves the train only by a rebuild (eject refuses it and its carrier).
-// build and join take at most the train's cap of pull requests, carried ones included (find counts them in an
-// open train's room too); body copies every member's pack_changes under one "## Pack changes".
+// build and join cap the pull requests, carried ones included; body copies pack_changes under one "## Pack changes".
 // With an owner-test member, body writes one `Agent UAT: PASSED (#n: <evidence>; ...)` line naming each
 // such member's own evidence, and refuses (exit 1) when one has no agent_uat, never claiming a pass.
 // With no bump_command, a repository holding repo/scripts/bump-version.cjs uses the line above and
@@ -64,10 +63,9 @@
 // main or on the train it stacks on, then runs the bump command and commits the result. A listed pull
 // request whose head a boarded member's head holds (one that boarded earlier, or a later one that
 // carries a member ejected for a conflict) boards as carried by the first such member. Before it
-// builds, build reads the open pull requests (gh api, or --live in find's format); once the members
-// boarded it refuses, leaving --branch as it was, while one it does not list has its head inside a
-// boarded or carried head and not on the train base (a stowaway GitHub would mark merged; one inside a
-// candidate build ejected is not in the train), naming it and the find line with it added, or, for a rebuild of an open train (and at
+// builds, build reads the open pull requests (gh api, or --live in find's format); after boarding it refuses,
+// leaving --branch as it was, while one it does not list has its head inside a boarded or carried head and
+// not on the train base (a stowaway GitHub would mark merged; an ejected candidate's is not), naming it and the find line with it added, or, for a rebuild of an open train (and at
 // land), the step that boards it: find for it alone, add the entry it writes to the train's manifest,
 // rebuild; an unreadable list refuses too. --onto another train's head combines new
 // members while that train waits on CI: such a stacked train takes no bump and cannot land until
@@ -581,12 +579,8 @@ function listedOn(body) {
 
 function build(cwd, manifest, options) {
   const branch = safeRef(options.branch || '', '--branch');
-  // Carried pull requests count toward the cap like members: GitHub marks them merged with the train, and
-  // find counts them in an open train's room (its member table lists them).
-  const count = landing(manifest).length;
-  if (count > MAX_MEMBERS) {
-    throw new TrainError(`a train holds at most ${MAX_MEMBERS} pull requests, carried ones included; this manifest lists ${count}: board the rest on the next train`, 1);
-  }
+  const count = landing(manifest).length; // carried count too: GitHub marks them merged with the train, as find counts them
+  if (count > MAX_MEMBERS) throw new TrainError(`a train holds at most ${MAX_MEMBERS} pull requests, carried ones included; this manifest lists ${count}: board the rest on the next train`, 1);
   // The train is made in a temporary worktree (makeTrain), never in the caller's checkout, so the
   // branch must not be checked out anywhere: git would refuse to move it there, or move it under that
   // checkout's files.
@@ -613,13 +607,11 @@ function build(cwd, manifest, options) {
   // A carried pull request from an earlier build boards again as a candidate after the members. What an
   // earlier build rebuilt is judged again by this one's merges.
   const candidates = landing(manifest).map(({ by, regenerated, ...entry }) => entry);
-  // Rows the input lists as ejected are not candidates: one still open inside a candidate that boards is a
-  // stowaway, so a rebuild from a built manifest re-judges it through find rather than leaving it uncounted.
+  // Rows listed as ejected are not candidates: one still open inside a boarded candidate is a stowaway, re-judged by find.
   const listed = new Set(candidates.map(entry => entry.pr));
   // Rebuilding an open train (this branch is its head): find skips that train's members, so the step
   // printed for an unlisted pull request is a rebuild of this manifest with its entry added.
   const own = finder.openTrains(open.pulls, open.repository).some(entry => entry.branch === branch);
-  const unlisted = { open, listed, rebuild: own ? { manifest: options.manifest, branch } : null };
   // A stacked build reads which pull requests the train below lists, so one inside that train but not
   // on its list is never told it lands with it (that train's land refuses it).
   const below = under ? listedOn((open.pulls.find(pull => pull && pull.number === under.pr) || {}).body) : null;
@@ -628,14 +620,11 @@ function build(cwd, manifest, options) {
   delete manifest.carried;
   if (!stacked) delete manifest.onto;
   if (separate) manifest.separate = separate;
-  return inScratchTree(cwd, onto, tree => makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, separate, under, below, unlisted }));
+  return inScratchTree(cwd, onto, tree => makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, separate, under, below, unlisted: { open, listed, rebuild: own ? { manifest: options.manifest, branch } : null } }));
 }
 
-// The train itself, made in `tree` (a temporary worktree of `cwd`'s repository, detached at `onto`): each
-// member merged and the bump committed, then --branch is set to the result. Open pull requests the train
-// would hold but does not list (`unlisted`: the open pull requests, the listed ones and the rebuild step)
-// are looked for once the members boarded, in the boarded and carried heads only, so one inside a
-// candidate this build ejected leaves the rest boarding; any found refuses and leaves --branch as it was.
+// The train, built detached at `onto` in `tree` (a temporary worktree of `cwd`): members merged, `unlisted` open PRs
+// sought in boarded and carried heads only (any found refuses, --branch untouched), bump committed, --branch set last.
 function makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, separate, under, below = null, unlisted }) {
   const boarded = [];
   const ejected = [];
@@ -673,12 +662,13 @@ function makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, 
     carried.push({ ...rest, by: by.pr });
     ejected.splice(ejected.indexOf(entry), 1);
   }
-  // In manifest order, so a refusal names the first member whose head holds the unlisted pull request.
   const aboard = new Set([...boarded, ...carried].map(entry => entry.pr));
-  const holders = manifest.members.filter(member => aboard.has(member.pr));
+  const holders = manifest.members.filter(member => aboard.has(member.pr)); // manifest order: a refusal names the first holder
   const found = holders.length ? stowaways(cwd, unlisted.open, onto, holders, { listed: unlisted.listed, aboard, rebuild: unlisted.rebuild }) : [];
   if (found.length) return { ok: false, branch, main, onto, stacked, boarded: [], ejected: [], problems: found };
   const setBranch = () => git(cwd, ['branch', '--force', branch, git(tree, ['rev-parse', 'HEAD']).stdout]);
+  const out = { ...manifest, members: boarded, ...(carried.length ? { carried } : {}), ejected: ejected.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason })), stacked: stacked || undefined };
+  if (options.out) fs.writeFileSync(options.out, `${JSON.stringify(out, null, 2)}\n`);
   let bump = null;
   const level = trainLevel([...boarded, ...carried]);
   if (boarded.length && !stacked) {
@@ -690,8 +680,6 @@ function makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, 
         git(tree, ['reset', '--quiet', '--hard', 'HEAD'], { allowFail: true });
         git(tree, ['clean', '--quiet', '-fd'], { allowFail: true });
         setBranch();
-        const out = { ...manifest, members: boarded, ...(carried.length ? { carried } : {}), ejected: ejected.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason })), stacked: stacked || undefined };
-        if (options.out) fs.writeFileSync(options.out, `${JSON.stringify(out, null, 2)}\n`);
         return {
           ok: false, branch, head: git(tree, ['rev-parse', 'HEAD']).stdout, main, onto, stacked, level, bump: null,
           boarded: boarded.map(member => member.pr), ejected: out.ejected, next: ejectedNext(out.ejected, under),
@@ -707,8 +695,6 @@ function makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, 
   }
   setBranch();
   const head = git(tree, ['rev-parse', 'HEAD']).stdout;
-  const out = { ...manifest, members: boarded, ...(carried.length ? { carried } : {}), ejected: ejected.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason })), stacked: stacked || undefined };
-  if (options.out) fs.writeFileSync(options.out, `${JSON.stringify(out, null, 2)}\n`);
   return {
     ok: boarded.length > 0, branch, head, main, onto, stacked, level, bump, boarded: boarded.map(member => member.pr), carried: carried.map(entry => entry.pr), ejected: out.ejected,
     ...(separate ? { separate } : {}), next: ejectedNext(out.ejected, under), steps: under && boarded.length ? stackSteps(under, branch, options) : [],
@@ -775,7 +761,6 @@ function join(cwd, manifest, options) {
   const aboard = new Set(landing(manifest).map(member => member.pr));
   const joiners = add.members.filter(member => !aboard.has(member.pr));
   if (!joiners.length) throw new TrainError('every pull request in --add is already on this train', 1);
-  // Carried pull requests count toward the cap, as in build and in find's room for joiners.
   if (aboard.size + joiners.length > MAX_MEMBERS) throw new TrainError(`a train holds at most ${MAX_MEMBERS} pull requests, carried ones included; this one has ${aboard.size}: the rest start the next train (find --next-train)`, 1);
   const holder = checkedOut(cwd, branch);
   if (holder) throw new TrainError(`${branch} is checked out in ${holder.tree}; switch that checkout to another branch first (join works in a temporary worktree of its own)`);
@@ -1492,7 +1477,6 @@ function memberUatProblem(member, facts) {
     if (member.agent_uat === undefined) return `#${member.pr}: owes an owner test, but the manifest records no Agent UAT: PASSED line for it: rebuild the manifest from find, which reads its line`;
     const agent = autoMerge.agentUatVerdict(facts.body);
     if (!agent.passed) return `#${member.pr}: its live body has no Agent UAT: PASSED (<evidence>) line (has ${agent.has}), though the manifest records one: put the line back, or rebuild the manifest from find`;
-    // The train body names the manifest's evidence, so live evidence that changed since find refuses.
     if (agent.line !== autoMerge.agentUatVerdict(member.agent_uat).line) return `#${member.pr}: its live Agent UAT: PASSED line names other evidence than the manifest records, so the train body would name old evidence: copy its live line into the manifest's agent_uat for #${member.pr}, then update the train pull request body from body`;
   }
   return null;
@@ -1758,10 +1742,6 @@ function run(argv, cwd = process.cwd(), { registryOptions, programmeDeps } = {})
   return land(cwd, manifest, options);
 }
 
-function print(result, json) {
-  process.stdout.write(json ? `${JSON.stringify(result, null, 2)}\n` : render(result));
-}
-
 // A result as the command prints it without --json.
 function render(result) {
   if (result.body) return result.body;
@@ -1783,7 +1763,7 @@ if (require.main === module) {
   const json = process.argv.includes('--json');
   try {
     const result = run(process.argv.slice(2));
-    print(result, json);
+    process.stdout.write(json ? `${JSON.stringify(result, null, 2)}\n` : render(result));
     process.exitCode = result.ok ? 0 : 1;
   } catch (error) {
     const code = error instanceof TrainError ? error.code : 2;
