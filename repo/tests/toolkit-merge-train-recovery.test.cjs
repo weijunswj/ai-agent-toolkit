@@ -97,7 +97,7 @@ test('M2: land and a rebuild of an open train name that step for an unlisted pul
   const trainPull = { number: 50, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: head, ref: 'toolkit-train/one', repo: { full_name: 'example/repo' } }, body: train.body(train.checkManifest(read(first.out))) };
   const pulls = [...JSON.parse(fs.readFileSync(openPulls(f, 'open', [[7, j], [2, m]]), 'utf8')).pulls, trainPull];
   const live = path.join(f.root, 'live.json');
-  fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live(head, checkFacts.GREEN), 50: { state: 'OPEN', head }, 2: { state: 'OPEN', head: m, body: MEMBER_BODY }, pulls }));
+  fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live(head, checkFacts.GREEN), 50: { state: 'OPEN', head }, 2: { state: 'OPEN', head: m, body: MEMBER_BODY }, viewer: 'example-builder', pulls }));
   const step = `run find for it alone (node "${TRAIN}" find --pr 7 --out <file>), add the member entry it writes for #7 to the members in ${first.out}, then rebuild the train with it (node "${TRAIN}" build --manifest ${first.out} --branch toolkit-train/one --out ${first.out}), where it boards as carried; or close #7 or push its next commit first`;
   const inside = `#7 is open and not on this train's manifest, but its head ${j.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. To board it, ${step}`;
   const landed = run(f, 'land', '--manifest', first.out, '--pr', '50', '--head', head, '--main', 'main', '--live', live);
@@ -141,7 +141,7 @@ test('M3: land refuses a row ejected before boarding whose live head moved insid
   const live = path.join(f.root, 'live.json');
   // #4's author drops the conflicting commit: its live head is o4, which #2's head holds.
   const pulls = JSON.parse(fs.readFileSync(openPulls(f, 'later', [[4, o4], [2, m]]), 'utf8')).pulls;
-  fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live(head, checkFacts.GREEN), 70: { state: 'OPEN', head }, 2: { state: 'OPEN', head: m, body: MEMBER_BODY }, pulls }));
+  fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live(head, checkFacts.GREEN), 70: { state: 'OPEN', head }, 2: { state: 'OPEN', head: m, body: MEMBER_BODY }, viewer: 'example-builder', pulls }));
   const landed = run(f, 'land', '--manifest', out, '--pr', '70', '--head', head, '--main', 'main', '--live', live);
   assert.equal(landed.ok, false, 'main landed the train and GitHub marked #4 merged, uncounted');
   assert.deepEqual(landed.problems, [`#4 is listed as ejected (it never boarded), but its live head ${o4.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. To board it, run find for it alone (node "${TRAIN}" find --pr 4 --out <file>), add the member entry it writes for #4 to the members in ${out}, then rebuild the train with it (node "${TRAIN}" build --manifest ${out} --branch <train #70's branch> --out ${out}), where it boards as carried; or close #4 or push its next commit first`]);
