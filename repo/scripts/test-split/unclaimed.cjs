@@ -3,7 +3,9 @@
 // The unclaimed-tests check of the test-split engine: tests a repository holds that no bound runner
 // piece runs, so CI would never run them. It reads only tracked files, through four signals:
 //
-//   1. a file named like a test (test_*.py, *.spec.ts, *_test.go and the like) that no piece claims;
+//   1. a file named like a test (test_*.py, *.spec.ts, *_test.go and the like), or one a bound
+//      piece's own test tool would run (unittest discover in a package below its folder), that no
+//      piece claims;
 //   2. a test config (pytest.ini, conftest.py, vitest.config.*, jest.config.* and the like) for a
 //      test tool no bound piece runs;
 //   3. a test tool named in a dependency or project file (package.json, pyproject.toml,
@@ -168,9 +170,32 @@ function globPattern(glob) {
   return new RegExp(`^${source}$`);
 }
 
-// The text as the scan reads it: quotes and backslashes gone, every line break a plain LF.
+// Lines that end in a shell line continuation (a backslash, or PowerShell's backtick) joined to the
+// next, as the shell runs them; each joined line leaves an empty line behind, so later lines keep
+// their numbers.
+function joinContinued(text) {
+  const out = [];
+  let held = [];
+  const flush = () => {
+    if (!held.length) return;
+    out.push(held.join(' '));
+    for (let left = held.length - 1; left > 0; left -= 1) out.push('');
+    held = [];
+  };
+  for (const line of text.split('\n')) {
+    const trimmed = line.trimEnd();
+    const continued = trimmed.endsWith('\\') || trimmed.endsWith('`');
+    held.push(continued ? trimmed.slice(0, -1) : line);
+    if (!continued) flush();
+  }
+  flush();
+  return out.join('\n');
+}
+
+// The text as the scan reads it: every line break a plain LF, continued lines joined, then quotes and
+// backslashes gone.
 function scanText(text) {
-  return String(text).replace(/\r\n|[\r\u0085\u2028\u2029]/g, '\n').replace(/^\ufeff/, '').replace(/["'`\\]/g, '');
+  return joinContinued(String(text).replace(/\r\n|[\r\u0085\u2028\u2029]/g, '\n').replace(/^\ufeff/, '')).replace(/["'`\\]/g, '');
 }
 
 // The 1-based line of a position in a scanned text.
@@ -219,11 +244,11 @@ function packageFindings(file, text, runs, engineCommand) {
         findings.push({ file, text: `script "${name}" is not a string, so it cannot be read` });
         continue;
       }
+      // A script that starts with the engine command runs the engine; what follows it is still read.
       const engine = engineCommand && (command === engineCommand || command.startsWith(`${engineCommand} `));
-      if (engine) continue;
-      const tests = toolsIn(command, TEST_COMMANDS);
+      const tests = toolsIn(engine ? command.slice(engineCommand.length) : command, TEST_COMMANDS);
       if (tests.length) findings.push({ file, text: `script "${name}" runs ${tests.map((item) => item.tool).join(', ')} outside the shard engine` });
-      else if (/^test(?::|$)/.test(name) && command !== NO_TEST_SCRIPT) findings.push({ file, text: `script "${name}" is a test script that does not run the shard engine${engineCommand ? ` (${engineCommand})` : ''}` });
+      else if (!engine && /^test(?::|$)/.test(name) && command !== NO_TEST_SCRIPT) findings.push({ file, text: `script "${name}" is a test script that does not run the shard engine${engineCommand ? ` (${engineCommand})` : ''}` });
     }
   }
   return findings;
@@ -233,8 +258,10 @@ function packageFindings(file, text, runs, engineCommand) {
 // ignores. paths: the tracked repo-relative paths; readText(path): a tracked file's text, or null when
 // it cannot be read (a finding); claimed: the units the bound pieces claim; pieceIds: the bound
 // pieces' ids; ignores: [{ glob, reason }]; engineCommand: the command that runs the shard engine,
-// which a package.json test script may run.
-function unclaimedTests({ paths, readText, claimed, pieceIds, ignores = [], engineCommand = null }) {
+// which a package.json test script may run; toolTests: [{ file, tool }], the tracked files a bound
+// piece's own test tool would run as tests (a folder's packages for unittest), each a finding until
+// claimed.
+function unclaimedTests({ paths, readText, claimed, pieceIds, ignores = [], engineCommand = null, toolTests = [] }) {
   const errors = ignoreErrors(ignores);
   if (errors.length) return errors;
   const units = new Set(claimed);
@@ -244,10 +271,14 @@ function unclaimedTests({ paths, readText, claimed, pieceIds, ignores = [], engi
     const text = readText(file);
     return typeof text === 'string' ? text : null;
   };
+  const toolFiles = new Map(toolTests.map(({ file, tool }) => [file, tool]));
   const findings = [];
   for (const file of [...paths].sort()) {
     const base = path.posix.basename(file);
-    if (TEST_FILE_NAMES.some((pattern) => pattern.test(base)) && !units.has(file)) findings.push({ file, text: 'is named like a test file, and no runner piece claims it' });
+    if (!units.has(file)) {
+      if (TEST_FILE_NAMES.some((pattern) => pattern.test(base))) findings.push({ file, text: 'is named like a test file, and no runner piece claims it' });
+      else if (toolFiles.has(file)) findings.push({ file, text: `is a file ${toolFiles.get(file)} would run as a test, and no runner piece claims it` });
+    }
     for (const [pattern, tool] of CONFIG_NAMES) {
       if (pattern.test(base) && !runs(tool)) findings.push({ file, tool, text: `is a ${tool} test config, and no ${tool} runner piece is bound` });
     }

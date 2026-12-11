@@ -262,6 +262,19 @@ function unittestPiece({ dirs, python = defaultPython() } = {}) {
     discover(root) {
       return entries(root).filter(({ entry }) => entry.isFile()).map(({ rel }) => rel).sort();
     },
+    // The tracked files `discover -s <folder>` would run as tests, units or not: in a folder or in a
+    // package below it (each folder down from it holding an __init__.py), named like a test in any
+    // case, as discover's -p match ignores case on Windows. The unclaimed-tests check names each one
+    // no piece claims. paths: tracked repo-relative paths with forward slashes.
+    toolTests(paths) {
+      const tracked = new Set(paths);
+      return paths.filter((file) => folders.some((dir) => {
+        if (!file.startsWith(`${dir}/`)) return false;
+        const parts = file.slice(dir.length + 1).split('/');
+        if (!/^test.*\.py$/i.test(parts[parts.length - 1])) return false;
+        return parts.slice(0, -1).every((_, index) => tracked.has(`${dir}/${parts.slice(0, index + 1).join('/')}/__init__.py`));
+      })).sort();
+    },
     // Entries named like a test that would not run as one unit: not a regular file, a name Python
     // cannot import, or a name discover -p would also match in a package below the folder. Every
     // runner mode refuses to run while one exists.

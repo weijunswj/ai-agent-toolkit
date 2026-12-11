@@ -12,7 +12,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { globPattern, ignoreErrors, unclaimedTests } = require('../scripts/test-split/unclaimed.cjs');
-const { unittestPiece } = require('../scripts/test-split/pieces/unittest.cjs');
+const { defaultPython, unittestPiece } = require('../scripts/test-split/pieces/unittest.cjs');
 const nodeTest = require('../scripts/test-split/pieces/node-test.cjs');
 const engine = require('../scripts/test-split/engine.cjs');
 const shards = require('../scripts/ci-test-shards.cjs');
@@ -22,8 +22,8 @@ const hostile = require('./support/hostile-inputs.cjs');
 const ENGINE = 'node repo/scripts/run-tests.cjs';
 
 // The check over an in-memory repository: files maps each tracked path to its text.
-function check(files, { claimed = [], pieceIds = ['node-test'], ignores = [], engineCommand = ENGINE } = {}) {
-  return unclaimedTests({ paths: Object.keys(files), readText: (file) => files[file], claimed, pieceIds, ignores, engineCommand });
+function check(files, { claimed = [], pieceIds = ['node-test'], ignores = [], engineCommand = ENGINE, toolTests = [] } = {}) {
+  return unclaimedTests({ paths: Object.keys(files), readText: (file) => files[file], claimed, pieceIds, ignores, engineCommand, toolTests });
 }
 
 function sink() {
@@ -77,6 +77,13 @@ test('signal 3: test tools in dependency and project files, and package.json tes
     'package.json script "ci" runs vitest outside the shard engine',
     'package.json script "test" is a test script that does not run the shard engine (node repo/scripts/run-tests.cjs)',
     'package.json script "test:e2e" runs playwright outside the shard engine',
+  ]);
+  // A script that starts with the engine runs it, and what follows it is still read (PR 2016 G2 L2);
+  // the engine command must end at a space, so a longer script name does not count as the engine.
+  assert.deepEqual(check({ 'package.json': pkg({ scripts: { test: `${ENGINE} --all && jest`, 'test:py': `${ENGINE} --all && python -m pytest`, 'test:x': `${ENGINE}x --all`, 'test:ok': `${ENGINE} --shard linux-1 --os linux` } }) }), [
+    'package.json script "test" runs jest outside the shard engine',
+    'package.json script "test:py" runs pytest outside the shard engine',
+    'package.json script "test:x" is a test script that does not run the shard engine (node repo/scripts/run-tests.cjs)',
   ]);
   // Python, Go and Ruby project files are read whole: any mention of a test tool is a finding.
   assert.deepEqual(check({
@@ -142,12 +149,27 @@ test('signal 4 reads the whole file: quotes, backslashes, folded lines and any l
   for (const step of ['py"test" -q', "p'y't'e's't", 'go \\\n  test ./...', '>-\n          go\n          test ./...', 'npm run "test"']) {
     assert.equal(check({ '.github/workflows/ci.yml': `jobs:\n  a:\n    steps:\n      - run: ${step}\n` }).length, 1, step);
   }
+  // A shell line continuation (a backslash, or PowerShell's backtick, before the line end) joins the
+  // lines the per-line commands read, at the step's first line; later lines keep their numbers
+  // (PR 2016 G2 L1).
+  const continued = [
+    ['node \\\n            --test repo/tests', 'node-test'],
+    ['node --experimental-vm-modules \\  \r\n            --test repo/tests', 'node-test'],
+    ['mvn -B \\\n            test', 'jvm-test'],
+    ['./gradlew `\n            check', 'jvm-test'],
+  ];
+  for (const [step, tool] of continued) {
+    assert.deepEqual(check({ '.github/workflows/ci.yml': `jobs:\n  a:\n    steps:\n      - run: |\n          ${step}\n      - run: npm test\n` }), [
+      `.github/workflows/ci.yml line 5 runs ${tool} tests outside the shard engine, so they run twice or unchecked`,
+      '.github/workflows/ci.yml line 7 runs npm-test tests outside the shard engine, so they run twice or unchecked',
+    ], step);
+  }
   const base = 'jobs:\n  a:\n    steps:\n      # a comment\n      - run: echo hi\n      - run: pytest -q\n';
   hostile.expectDefaultDeny(assert, (text) => check({ '.github/workflows/ci.yml': text }).length === 0, [...hostile.variants(base), { id: 'lf', text: base }]);
   // A comment naming a test tool is a finding too: the scan cannot tell a comment from a step.
   assert.equal(check({ '.github/workflows/ci.yml': '# we used to run jest here\njobs: {}\n' }).length, 1);
   // The scan's time grows with the file, not faster: long runs of option-like text after `node` included.
-  for (const unit of ['--\t-', 'node -a ', 'mvn -a ', 'make -a ', 'npm run ', 'go ', '-m ', 'unittest ']) {
+  for (const unit of ['--\t-', 'a \\\n', 'a `\n', 'node -a ', 'mvn -a ', 'make -a ', 'npm run ', 'go ', '-m ', 'unittest ']) {
     const result = hostile.timing((text) => check({ '.github/workflows/ci.yml': text }), (size) => `run: node ${unit.repeat(Math.ceil(size / unit.length))}`);
     assert.ok(result.ok, `${JSON.stringify(unit)}: ${result.message}`);
   }
@@ -205,6 +227,59 @@ test('a test file in a package below a unittest folder is unclaimed until a piec
   assert.deepEqual(claimed, ['tests/test_top.py']);
   assert.deepEqual(check(files, { claimed, pieceIds: ['unittest'] }), ['tests/sub/test_inner.py is named like a test file, and no runner piece claims it']);
   assert.deepEqual(check(files, { claimed, pieceIds: ['unittest'], ignores: [{ glob: 'tests/sub/**', reason: 'run by the package suite' }] }), []);
+});
+
+// PR 2016 G2 M1: discover -s <folder> also runs test*.py files of any case in packages below the
+// folder, names signal 1 does not cover (testinner.py, tests.py). The unittest piece lists the files
+// its discover would run, and the check names each one no piece claims; real Python's discover runs
+// nothing outside the claimed and named files. Run through the gate command in a git repository.
+test('every file unittest discover would run below a bound folder is claimed or named', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-unclaimed-m1-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const testCase = 'import unittest\n\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        pass\n';
+  const files = {
+    'tests/test_top.py': testCase,
+    'tests/Test_Upper.py': testCase,
+    'tests/sub/__init__.py': '',
+    'tests/sub/helper.py': '',
+    'tests/sub/test_named.py': testCase,
+    'tests/sub/testinner.py': testCase,
+    'tests/sub/tests.py': testCase,
+    'tests/sub/deeper/__init__.py': '',
+    'tests/sub/deeper/testdeep.py': testCase,
+    'tests/sub/nopkg/testx.py': testCase,
+    'tests/data/testdata.py': testCase,
+  };
+  for (const [file, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), text);
+  }
+  const piece = unittestPiece({ dirs: ['tests'], python: 'python' });
+  const claimed = engine.discoverUnits(root, [piece]).units;
+  assert.deepEqual(claimed, ['tests/test_top.py']);
+  const toolTests = piece.toolTests(Object.keys(files)).map((file) => ({ file, tool: 'unittest' }));
+  const named = [
+    'tests/Test_Upper.py is a file unittest would run as a test, and no runner piece claims it',
+    'tests/sub/deeper/testdeep.py is a file unittest would run as a test, and no runner piece claims it',
+    'tests/sub/test_named.py is named like a test file, and no runner piece claims it',
+    'tests/sub/testinner.py is a file unittest would run as a test, and no runner piece claims it',
+    'tests/sub/tests.py is a file unittest would run as a test, and no runner piece claims it',
+  ];
+  assert.deepEqual(check(files, { claimed, pieceIds: ['unittest'], toolTests }), named);
+  // Real Python: every module discover runs is claimed or named, and it does run the package files.
+  const run = spawnSync(defaultPython(), ['-m', 'unittest', 'discover', '-v', '-s', 'tests'], { cwd: root, encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } });
+  assert.equal(run.status, 0, run.stderr);
+  const ran = [...run.stderr.matchAll(/^test_it \(([\w.]+)\.T\.test_it\) \.\.\. ok$/gm)].map((match) => `tests/${match[1].replace(/\./g, '/')}.py`).sort();
+  assert.ok(ran.includes('tests/sub/testinner.py') && ran.includes('tests/sub/deeper/testdeep.py'), ran.join(', '));
+  const answered = new Set([...claimed, ...named.map((line) => line.split(' ')[0])]);
+  assert.deepEqual(ran.filter((file) => !answered.has(file)), []);
+  // The gate command passes the piece's list to the check.
+  const git = (...args) => assert.equal(spawnSync('git', args, { cwd: root, encoding: 'utf8' }).status, 0);
+  git('init', '-q');
+  git('add', '.');
+  const err = sink();
+  assert.equal(runTests.main(['--unclaimed'], { root, out: sink(), err, pieces: [piece], ignores: [] }), 1);
+  assert.deepEqual(err.text().split('\n- ').slice(1).map((line) => line.trimEnd()), named);
 });
 
 // The gate command end to end in a git repository: tracked files only, a plain message naming the
