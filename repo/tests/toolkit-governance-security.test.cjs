@@ -870,6 +870,8 @@ const UNREADABLE_HOLDS = [
   ['an object', { acorn: true }], ['a string', 'acorn'], ['a number', 1], ['null', null], ['false', false], ['a number in the list', [1]],
   ['an empty name', ['']], ['a space', ['ac orn']], ['a command', ['acorn;id']], ['a substitution', ['$(id)']], ['backticks', ['`id`']],
   ['a pipe', ['a|b']], ['a leading dash', ['-acorn']], ['too long', ['a'.repeat(215)]],
+  // jq's regex $ also matches before a final newline, so the reader must anchor at the very end.
+  ['a trailing newline', ['acorn\n']],
   ...hostile.cases(['invisible'], ['text']).map(shape => [shape.id, [`acorn${shape.text}`]]),
   ...hostile.cases(['continued-lines'], ['shell']).map(shape => [shape.id, [shape.text]]),
 ].map(([label, hold]) => ({ id: `H-unreadable ${label}`, env: { FAKE_BINDING: holding(hold), UPDATED_DEPENDENCIES: updates('acorn') }, expect: { armed: false, commented: true, said: UNREADABLE_SAID } }));

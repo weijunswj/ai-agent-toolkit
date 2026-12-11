@@ -150,7 +150,7 @@ test('the held-package list reads only as a list of plain package names, in a ve
     assert.equal(validateBinding(withHold(hold)), true, `${JSON.stringify(hold)}: ${JSON.stringify(validateBinding.errors)}`);
     assert.deepEqual(state.validateBinding(withHold(hold)).dependency_updates.hold, hold);
   }
-  for (const hold of ['acorn', { acorn: true }, 1, null, true, [1], [''], ['ac orn'], ['acorn;id'], ['$(id)'], ['`id`'], ['a|b'], ['-acorn'], ['a'.repeat(215)], ['acorn', 'acorn'], ['acorn\nid'], ['acсorn']]) {
+  for (const hold of ['acorn', { acorn: true }, 1, null, true, [1], [''], ['ac orn'], ['acorn;id'], ['$(id)'], ['`id`'], ['a|b'], ['-acorn'], ['a'.repeat(215)], ['acorn', 'acorn'], ['acorn\nid'], ['acorn\n'], ['acсorn']]) {
     assert.equal(validateBinding(withHold(hold)), false, JSON.stringify(hold));
     assert.throws(() => state.validateBinding(withHold(hold)), /dependency_updates\.hold must be a list of package names, each listed once, in a version 2 binding/, JSON.stringify(hold));
   }
