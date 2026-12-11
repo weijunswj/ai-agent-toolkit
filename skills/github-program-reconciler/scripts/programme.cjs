@@ -833,12 +833,14 @@ function ownerDoneWhenBackfill(root, { apply = false } = {}, deps = {}) {
   return runDoneWhenBackfill(openContext({ command: 'done-when-rows', 'repo-root': root, ...(apply ? { apply: true } : {}) }, deps), { apply });
 }
 
-// The parent document, for governance setup and the summary's Controller row: { holder } with the
-// holding session's name (null when unheld), or null when there is no parent document yet. Read only.
+// The parent document, for governance setup, the summary's Controller row and memory tidy: { holder,
+// epoch } with the holding session's name (null when unheld) and the fence epoch (null when absent),
+// or null when there is no parent document yet. Read only.
 function ownerParentHolder(root, deps = {}) {
   const context = openContext({ command: 'show', parent: true, 'repo-root': root }, deps);
   const { doc } = context.store.read('parent', context.binding.parent_issue);
-  return doc ? { holder: doc.fence?.holder_session || null } : null;
+  if (!doc) return null;
+  return { holder: doc.fence?.holder_session || null, epoch: Number.isSafeInteger(doc.fence?.epoch) ? doc.fence.epoch : null };
 }
 
 function readParent(context) {

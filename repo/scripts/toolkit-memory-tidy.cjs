@@ -29,17 +29,30 @@
 // memory, with why). A note goes only with a quote this release holds verbatim in its rules, docs,
 // skills or hooks (or, for outdated, a Toolkit path the note names that this release lacks).
 //
-// Workaround notes: a note that works around a bug names the task that fixes it in one line,
-// `Works around: <owner>/<repo>#<n>, Toolkit <x.y.z>` (a bare `#<n>` is this repository's). check
-// reads that line with a default-deny reader (anything else is no tie) and makes one bounded GitHub
-// read (at most 20 issues, through gh, of this repository's own issues) of the tied issues; a note
-// whose issue has closed is flagged `issue-closed`. A failed read, or an issue GitHub cannot resolve,
-// is one visible note and flags nothing for it. verify reads the same issues again and refuses flags
-// GitHub does not show now, so an edited worksheet cannot mark an open tie as closed. The agent double-checks that the fix shipped in this release before it judges a flagged
-// note out of date (with this release's quote or a path it lacks); the owner's list marks the note,
-// and it goes only on the owner's pick and yes to the exact preview, like every other note. The failure
-// it prevents: a note written to work around a bug outlives the fix, so agents keep working around a
-// bug that is gone.
+// Reading: each verdict carries `read`, 6 or more words copied from the note's body that are not in
+// its description or name; it is null only when check found the body adds no such words (body_new
+// false), and the owner's list says so. The failure it prevents: verdicts written from the index
+// descriptions alone, with no note opened.
+//
+// Workaround notes: a note that works around a bug names the task that fixes it,
+// `Works around: <owner>/<repo>#<n>, Toolkit <x.y.z>` (a bare `#<n>` is this repository's), anywhere
+// in the note (at most 5 ties, outside code). check reads each tie with a default-deny reader
+// (another form counts as unread and is listed) and makes one bounded GitHub read (at most 20
+// issues, through gh, of this repository's own issues); a note whose issue has closed is flagged
+// `issue-closed`. A failed read, or an issue GitHub cannot resolve, is one visible note and flags
+// nothing for it. verify reads the same issues again and refuses flags GitHub does not show now. The
+// agent checks that the fix shipped in this release before it judges a flagged note out of date.
+// The failure it prevents: a note written to work around a bug outlives the fix.
+//
+// Programme facts: check also flags a note (or its MEMORY.md line) that names an earlier controller
+// writer or epoch than the parent document holds (`controller-superseded`), a lane count other than
+// this computer's controller settings (`lane-count`), or a Toolkit path this release lacks
+// (`missing-path`), with what each names; facts it cannot read are one visible note and flag
+// nothing. verify reads them again and refuses flags that differ. A flag never removes a note: the
+// agent judges it, an outdated verdict may cite a confirmed controller or lane flag as `{ flag }`
+// evidence, and a rewrite may replace the note's MEMORY.md line too (`index_line`). Every change
+// goes only on the owner's pick and yes to the exact preview. The failure it prevents: a note that
+// contradicts the current holder, lane setting or release keeps steering later chats.
 //
 // Scope: only the memory folders of the repository it runs for (by Git identity), never another
 // repository's, a parent folder's, Projects or Codex. It writes no file outside those memory folders
@@ -69,9 +82,10 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { findBlocks } = require('./toolkit-managed-block.cjs');
+const noteFacts = require('./toolkit-memory-tidy-facts.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const SCHEMA = 'toolkit-memory-tidy/1';
+const SCHEMA = 'toolkit-memory-tidy/2';
 const MANIFEST_SCHEMA = 'toolkit-memory-tidy-backup/1';
 const INDEX = 'MEMORY.md';
 const START_LINES = 200;
@@ -103,15 +117,16 @@ const HOOK_SCRIPT = /^repo\/scripts\/[A-Za-z0-9._-]*(?:hook|guard)[A-Za-z0-9._-]
 const RELATIVE_PATH = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
 const TOOLKIT_PATH = /^(?:repo|skills|\.claude-plugin|\.codex-plugin)\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
 const ROUTE = /^(?:#[1-9][0-9]{0,6}|new)$/;
-// Control and format characters (zero-width, direction and byte-order marks), line and paragraph
-// separators, surrogates and private-use characters.
-const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Co}]/u;
-// A workaround note's tie line: a line that starts `Works around:` (after an optional list marker or
-// bold), and the one exact form it must have. ASCII only, so look-alike letters and spaces never pass.
-const TIE_START = /^(?:[-*+] )?(?:\*\*)?Works around:/;
-const TIE = /^(?:[-*+] )?(?:\*\*)?Works around:(?:\*\*)? (?:([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100}))?#([1-9][0-9]{0,6})(?:, Toolkit [0-9]{1,4}\.[0-9]{1,5}\.[0-9]{1,6})?\.?$/;
+const { INVISIBLE, tiesOf } = noteFacts;
 const TIES_READ = 20;
-const TIE_FLAGS = Object.freeze(['issue-closed']);
+// What check flags on a note, in this order: a closed fix task, an earlier controller or epoch, a lane
+// count other than this computer's setting, a Toolkit path this release lacks. A flag never removes
+// a note; it marks it in the owner's list.
+const NOTE_FLAGS = Object.freeze(['issue-closed', 'controller-superseded', 'lane-count', 'missing-path']);
+const PROGRAMME_FLAGS = NOTE_FLAGS.slice(1);
+// Flags an outdated verdict may cite as its evidence ({ flag }), once verify confirms them again.
+const EVIDENCE_FLAGS = Object.freeze(['controller-superseded', 'lane-count']);
+const FLAG_WORDS = Object.freeze({ 'controller-superseded': 'an earlier controller', 'lane-count': 'another lane count', 'missing-path': 'a Toolkit path this release lacks' });
 
 class TidyError extends Error {
   constructor(code, message) { super(message); this.code = code; }
@@ -130,6 +145,8 @@ const projectName = folder => folder.replace(/[^A-Za-z0-9]/g, '-');
 const folderId = folder => `f${sha(canon(folder)).slice(0, 8)}`;
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 const kb = bytes => `${(bytes / 1024).toFixed(1)} KB`;
+// A failed read's reason for a visible note: its error code, else the start of its message.
+const reasonOf = error => (error && /^[A-Z][A-Z0-9_]{2,60}$/.test(String(error.code)) ? error.code : String((error && error.message) || 'no answer').slice(0, 80));
 const quoteBlock = text => String(text).replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n').map(line => (line ? `> ${line}` : '>')).join('\n');
 
 function normOrigin(url) {
@@ -187,19 +204,6 @@ function frontmatter(text) {
     if (top) { section = top[2].trim() === '' ? top[1] : null; if (!section) fields[top[1]] = unquote(top[2]); } else if (nested && section) fields[`${section}.${nested[1]}`] = unquote(nested[2]);
   }
   return { name: fields.name || null, description: fields.description || null, type: fields.type || fields['metadata.type'] || null };
-}
-
-// The fix a note is tied to: { repository: 'owner/repo' or null (this repository), issue }, read
-// from its one `Works around:` line (its Toolkit version is for the reader of the note). No such
-// line, two of them, or one in any other form: null.
-function tieOf(text) {
-  const lines = String(text).split('\n').map(line => line.replace(/\r$/, ''));
-  const candidates = lines.filter(line => TIE_START.test(line));
-  if (candidates.length !== 1) return null;
-  const match = TIE.exec(candidates[0]);
-  if (!match) return null;
-  const [, owner, name, issue] = match;
-  return { repository: owner ? `${owner}/${name}` : null, issue: Number(issue) };
 }
 
 // One gh GraphQL request for the state of each named issue: `asks` is [{ owner, name, numbers }].
@@ -313,15 +317,27 @@ function readFolder(folder) {
 
 // ---- The worksheet reader: default-deny over the fixed schema ----
 
-// `tie` is a fact read again from the note; `flags` is what check's GitHub read found, kept as written.
-const NOTE_KEYS = ['n', 'folder', 'file', 'sha256', 'bytes', 'name', 'description', 'type', 'indexed', 'links_in', 'links_out', 'tie', 'flags', 'verdict', 'gist', 'why', 'evidence', 'gap', 'move', 'rewrite'];
-const NOTE_FACTS = NOTE_KEYS.slice(0, 12);
+// `ties`, `ties_unread` and `body_new` are facts read again from the note; `flags` and `named` are
+// what check found against GitHub, the programme's facts and this release, confirmed again by verify;
+// `read` is the agent's quote from the note's body, proving it was opened.
+const NOTE_KEYS = ['n', 'folder', 'file', 'sha256', 'bytes', 'name', 'description', 'type', 'indexed', 'links_in', 'links_out', 'ties', 'ties_unread', 'body_new', 'flags', 'named', 'verdict', 'gist', 'read', 'why', 'evidence', 'gap', 'move', 'rewrite', 'index_line'];
+const NOTE_FACTS = NOTE_KEYS.slice(0, 14);
 const INDEX_KEYS = ['n', 'folder', 'kind', 'line', 'target', 'line_sha256', 'fixable', 'verdict'];
 const INDEX_FACTS = INDEX_KEYS.slice(0, 7);
 const FOLDER_KEYS = ['id', 'path', 'kind', 'index_sha256'];
-const TOP_KEYS = ['schema', 'run', 'release', 'repository', 'folders', 'notes', 'index', 'workarounds'];
+const TOP_KEYS = ['schema', 'run', 'release', 'repository', 'folders', 'notes', 'index', 'workarounds', 'programme'];
+const PROGRAMME_KEYS = ['holder', 'epoch', 'lanes', 'note'];
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 const exactKeys = (value, keys) => isObject(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+
+// A row's flags and what each names, as check writes them: known flags in their fixed order, each
+// with 1 to 10 plain names, and a closed-issue flag only on a tied note.
+function validFlags(row) {
+  const { flags, named } = row;
+  if (!Array.isArray(flags) || !isObject(named) || JSON.stringify(flags) !== JSON.stringify(NOTE_FLAGS.filter(flag => flags.includes(flag)))) return false;
+  if (Object.keys(named).length !== flags.length || !flags.every(flag => Array.isArray(named[flag]) && named[flag].length >= 1 && named[flag].length <= 10 && named[flag].every(item => plain(item, 200)))) return false;
+  return !flags.includes('issue-closed') || (Array.isArray(row.ties) && row.ties.length > 0);
+}
 
 function readWorksheetFile(file) {
   let bytes;
@@ -329,6 +345,7 @@ function readWorksheetFile(file) {
   if (bytes.length > MAX_WORKSHEET) throw new TidyError('TIDY_WORKSHEET', 'The worksheet is over 5 MB.');
   let sheet;
   try { sheet = JSON.parse(STRICT_UTF8.decode(bytes)); } catch { throw new TidyError('TIDY_WORKSHEET', 'The worksheet is not valid UTF-8 JSON.'); }
+  if (isObject(sheet) && sheet.schema === 'toolkit-memory-tidy/1') throw new TidyError('TIDY_WORKSHEET', 'This worksheet is from an earlier memory tidy (toolkit-memory-tidy/1). Run check again.');
   if (!exactKeys(sheet, TOP_KEYS) || sheet.schema !== SCHEMA || typeof sheet.run !== 'string' || !CODE.test(sheet.run)) throw new TidyError('TIDY_WORKSHEET', 'The worksheet is not one this tool wrote (schema, run id or top-level fields differ). Run check again.');
   if (![sheet.folders, sheet.notes, sheet.index].every(Array.isArray)) throw new TidyError('TIDY_WORKSHEET', 'The worksheet lists are missing.');
   return sheet;
@@ -337,13 +354,18 @@ function readWorksheetFile(file) {
 // ---- The owner object ----
 
 class MemoryTidy {
-  #root; #repoRoot; #environment; #home; #configDir; #now; #files; #refused; #issues;
+  #root; #repoRoot; #environment; #home; #configDir; #now; #files; #refused; #issues; #programme; #lanes;
 
   // `files` holds the file operations apply and restore write with (write, remove); `refused` says
   // which sessions may not write (toolkit-controller-settings.cjs refusedSession by default); `issues`
-  // reads issue states for check (readIssueStates, one gh request, by default).
-  constructor({ root = ROOT, repoRoot = process.cwd(), environment = process.env, now = () => new Date(), files = null, refused = null, issues = readIssueStates } = {}) {
+  // reads issue states for check (readIssueStates, one gh request, by default); `programme` reads the
+  // parent's { holder, epoch } for a checkout (programme.cjs ownerParentHolder by default; null with
+  // no parent document, throws when it cannot be read); `lanes` reads this computer's live lanes for a
+  // checkout (toolkit-controller-settings.cjs liveLanes by default; null with no settings file).
+  constructor({ root = ROOT, repoRoot = process.cwd(), environment = process.env, now = () => new Date(), files = null, refused = null, issues = readIssueStates, programme = noteFacts.readProgramme, lanes = noteFacts.readLiveLanes } = {}) {
     this.#issues = issues;
+    this.#programme = programme;
+    this.#lanes = lanes;
     this.#root = root;
     this.#repoRoot = repoRoot;
     this.#environment = environment;
@@ -495,22 +517,70 @@ class MemoryTidy {
     return full;
   }
 
-  // The worksheet rows for the folders as they are now.
+  // The worksheet rows for the folders as they are now, and each note's text as the flags read it
+  // (`texts`, by row number: the note whole plus its MEMORY.md lines, which load in every chat).
   #sheetFacts(folders) {
     const notes = [];
     const index = [];
     const folderRows = [];
+    const texts = [];
     for (const folder of folders) {
       const { index: file, notes: read } = readFolder(folder.path);
       folderRows.push({ id: folder.id, path: folder.path, kind: folder.kind, index_sha256: file ? sha(file.bytes) : null });
+      const lines = file ? indexLines(file.text) : [];
       for (const note of read) {
-        notes.push({ n: 0, folder: folder.id, file: note.file, sha256: sha(note.bytes), bytes: note.bytes.length, name: note.front ? note.front.name : null, description: note.front ? note.front.description : null, type: note.front ? note.front.type : null, indexed: !indexProblems(file, read).some(row => row.kind === 'unindexed' && row.target === note.file), links_in: note.links_in, links_out: note.links_out, tie: tieOf(note.text) });
+        const { ties, unread } = tiesOf(note.text);
+        notes.push({ n: 0, folder: folder.id, file: note.file, sha256: sha(note.bytes), bytes: note.bytes.length, name: note.front ? note.front.name : null, description: note.front ? note.front.description : null, type: note.front ? note.front.type : null, indexed: !indexProblems(file, read).some(row => row.kind === 'unindexed' && row.target === note.file), links_in: note.links_in, links_out: note.links_out, ties, ties_unread: unread, body_new: noteFacts.bodyNew(note.text, note.front) });
+        texts.push([note.text, ...lines.filter(entry => entry.targets.includes(note.file)).map(entry => entry.text)].join('\n'));
       }
       for (const row of indexProblems(file, read)) index.push({ n: 0, folder: folder.id, ...row });
     }
     notes.forEach((row, at) => { row.n = at + 1; });
     index.forEach((row, at) => { row.n = notes.length + at + 1; });
-    return { folders: folderRows, notes, index };
+    return { folders: folderRows, notes, index, texts: new Map(notes.map((row, at) => [row.n, texts[at]])) };
+  }
+
+  // What check flags on each note, read now: { rows: Map of row number to { flags, named }, workarounds
+  // (the GitHub read's record), issueFailure (why that read gave no answer, or null), programme (the
+  // record of the programme's facts, and which of them could be read) }.
+  #findings(facts, repository) {
+    const issues = this.#closedTies(facts.notes, repository);
+    const programme = this.#programmeFacts(repository);
+    const rows = new Map();
+    for (const row of facts.notes) {
+      const text = facts.texts.get(row.n);
+      const named = {};
+      if (issues.closed.has(row.n)) named['issue-closed'] = issues.closed.get(row.n);
+      if (programme.controller) named['controller-superseded'] = noteFacts.controllerNamed(text, programme.record);
+      if (programme.lanes) named['lane-count'] = noteFacts.lanesNamed(text, programme.record.lanes);
+      named['missing-path'] = noteFacts.missingPaths(text, this.#root, TOOLKIT_PATH);
+      for (const flag of NOTE_FLAGS) if (named[flag] && !named[flag].length) delete named[flag];
+      rows.set(row.n, { flags: NOTE_FLAGS.filter(flag => named[flag]), named });
+    }
+    return { rows, workarounds: issues.workarounds, issueFailure: issues.failure, programme };
+  }
+
+  // The programme's facts for this repository: the parent's holder and epoch, and this computer's
+  // live lanes. Facts that cannot be read flag nothing of their kind and say so in the record's note.
+  #programmeFacts(repository) {
+    const notes = [];
+    let holder = null;
+    let epoch = null;
+    let failure = null;
+    let parent;
+    try { parent = this.#programme(repository.main); } catch (error) { failure = `the programme could not be read (${reasonOf(error)})`; }
+    if (!failure && parent !== null && parent !== undefined && !(isObject(parent) && (parent.holder === null || (typeof parent.holder === 'string' && /^[A-Za-z0-9._-]{1,100}$/.test(parent.holder))))) failure = 'the programme could not be read (an answer this tool does not read)';
+    if (failure) notes.push(`the controller and epoch were not checked: ${failure}`);
+    else if (parent === null || parent === undefined) notes.push('the controller and epoch were not checked: this repository has no programme parent document');
+    else if (!parent.holder) notes.push('the controller and epoch were not checked: no controller holds the parent');
+    else { holder = parent.holder; epoch = Number.isSafeInteger(parent.epoch) && parent.epoch >= 0 ? parent.epoch : null; }
+    let lanes = null;
+    try {
+      const value = this.#lanes(repository.main);
+      if (value === 'uncapped' || (Number.isSafeInteger(value) && value > 0)) lanes = value;
+      else notes.push(value === null || value === undefined ? 'lane counts were not checked: this computer has no controller settings file for this repository' : 'lane counts were not checked: the controller settings could not be read');
+    } catch { notes.push('lane counts were not checked: the controller settings could not be read'); }
+    return { record: { holder, epoch, lanes, note: notes.join('; ') || null }, controller: holder !== null, lanes: lanes !== null, failure };
   }
 
   check({ out, include = [] }) {
@@ -524,16 +594,17 @@ class MemoryTidy {
       folders.push({ ...match, kind: 'included' });
     }
     const facts = this.#sheetFacts(folders);
-    const { closed, workarounds } = this.#closedTies(facts.notes, found.repository);
+    const findings = this.#findings(facts, found.repository);
     const sheet = {
       schema: SCHEMA,
       run: crypto.randomBytes(8).toString('hex'),
       release,
       repository: { main: found.repository.main, origin: found.repository.origin() },
       folders: facts.folders,
-      notes: facts.notes.map(row => ({ ...row, flags: closed.has(row.n) ? ['issue-closed'] : [], verdict: null, gist: null, why: null, evidence: null, gap: null, move: null, rewrite: null })),
+      notes: facts.notes.map(row => ({ ...row, ...findings.rows.get(row.n), verdict: null, gist: null, read: null, why: null, evidence: null, gap: null, move: null, rewrite: null, index_line: null })),
       index: facts.index.map(row => ({ ...row, verdict: null })),
-      workarounds,
+      workarounds: findings.workarounds,
+      programme: findings.programme.record,
     };
     fs.mkdirSync(path.dirname(target), { recursive: true });
     try { fs.writeFileSync(target, `${JSON.stringify(sheet, null, 2)}\n`, { flag: 'wx' }); } catch (error) {
@@ -554,25 +625,27 @@ class MemoryTidy {
     return { owner, name };
   }
 
-  // Which note rows are tied to an issue that has closed, from one bounded read; the worksheet's
-  // `workarounds` record: { tied, read, closed, note } (note says why issues were not checked, or
-  // null); and `failure`, the reason when the read gave no answer.
+  // Which note rows are tied to an issue that has closed, from one bounded read: `closed`, a Map of
+  // row number to the closed ties as written (such as #12); the worksheet's `workarounds` record:
+  // { tied, read, closed, note } (note says why issues were not checked, or null); and `failure`, the
+  // reason when the read gave no answer.
   #closedTies(notes, repository) {
-    const closed = new Set();
-    const tied = notes.filter(row => row.tie);
+    const closed = new Map();
+    const tied = notes.filter(row => row.ties.length);
     const record = (read, note, failure = null) => ({ closed, failure, workarounds: { tied: tied.length, read, closed: closed.size, note } });
     if (!tied.length) return record(0, null);
     const wanted = new Map();
-    let skipped = 0;
+    const skipped = new Set();
     for (const row of tied) {
-      const where = MemoryTidy.#tieRepository(row.tie, repository);
-      if (!where) { skipped += 1; continue; }
-      const key = `${where.owner}/${where.name}#${row.tie.issue}`;
-      if (!wanted.has(key) && wanted.size >= TIES_READ) { skipped += 1; continue; }
-      if (!wanted.has(key)) wanted.set(key, { ...where, number: row.tie.issue, rows: [] });
-      wanted.get(key).rows.push(row.n);
+      for (const tie of row.ties) {
+        const where = MemoryTidy.#tieRepository(tie, repository);
+        const key = where && `${where.owner}/${where.name}#${tie.issue}`;
+        if (!where || (!wanted.has(key) && wanted.size >= TIES_READ)) { skipped.add(row.n); continue; }
+        if (!wanted.has(key)) wanted.set(key, { ...where, number: tie.issue, rows: [] });
+        wanted.get(key).rows.push([row.n, tieText(tie)]);
+      }
     }
-    const skippedNote = skipped ? `${plural(skipped, 'tied note')} named an issue this tool does not read (another repository, or past the first ${TIES_READ} issues), so they were not checked` : null;
+    const skippedNote = skipped.size ? `${plural(skipped.size, 'tied note')} named an issue this tool does not read (another repository, or past the first ${TIES_READ} issues), so they were not checked` : null;
     if (!wanted.size) return record(0, skippedNote);
     const asks = [];
     for (const entry of wanted.values()) {
@@ -585,7 +658,11 @@ class MemoryTidy {
       const reason = String(error.message || error.code || 'no answer').slice(0, 80);
       return record(0, `closed issues were not checked: the GitHub read failed (${reason}), so no note is flagged`, reason);
     }
-    for (const [key, entry] of wanted) if (answer.states.get(key) === 'CLOSED') for (const n of entry.rows) closed.add(n);
+    for (const [key, entry] of wanted) {
+      if (answer.states.get(key) !== 'CLOSED') continue;
+      for (const [n, text] of entry.rows) closed.set(n, [...(closed.get(n) || []), text]);
+    }
+    for (const [n, list] of closed) closed.set(n, notes.find(row => row.n === n).ties.map(tieText).filter(text => list.includes(text)));
     const unread = Number.isSafeInteger(answer.unread) ? answer.unread : 0;
     const unresolved = !unread ? null : unread >= wanted.size
       ? `GitHub could not resolve any of the ${wanted.size} tied issues (a number or repository it does not find), so none was checked`
@@ -619,9 +696,11 @@ class MemoryTidy {
     const problems = [];
     const work = sheet.workarounds;
     if (!exactKeys(work, ['tied', 'read', 'closed', 'note']) || ![work.tied, work.read, work.closed].every(Number.isSafeInteger) || !(work.note === null || plain(work.note, 400))) problems.push('The workarounds record is not the one check wrote. Run check again.');
+    const record = sheet.programme;
+    if (!exactKeys(record, PROGRAMME_KEYS) || !(record.holder === null || plain(record.holder, 100)) || !(record.epoch === null || Number.isSafeInteger(record.epoch))
+      || !(record.lanes === null || record.lanes === 'uncapped' || Number.isSafeInteger(record.lanes)) || !(record.note === null || plain(record.note, 600))) problems.push('The programme record is not the one check wrote. Run check again.');
     for (const row of sheet.notes) {
-      const flags = row.flags;
-      if (!Array.isArray(flags) || flags.length > TIE_FLAGS.length || flags.some(flag => !TIE_FLAGS.includes(flag)) || new Set(flags).size !== flags.length || (flags.length && !row.tie)) problems.push(`Row ${row.n} (${row.file}): its flags are not the ones check wrote. Run check again.`);
+      if (!validFlags(row)) problems.push(`Row ${row.n} (${row.file}): its flags are not the ones check wrote. Run check again.`);
       problems.push(...this.#noteProblems(row, folders));
     }
     for (const row of sheet.index) {
@@ -629,7 +708,7 @@ class MemoryTidy {
       else if (!['fix', 'keep'].includes(row.verdict)) problems.push(`Row ${row.n}: an index row's verdict is fix or keep.`);
     }
     if (problems.length) throw new TidyError('TIDY_VERDICTS', `The worksheet is not ready, so nothing is shown to the owner:\n${problems.map(problem => `- ${problem}`).join('\n')}`);
-    return { sheet, folders, plan: code16({ run: sheet.run, release: sheet.release, folders: sheet.folders, notes: sheet.notes, index: sheet.index }) };
+    return { sheet, folders, now, plan: code16({ run: sheet.run, release: sheet.release, folders: sheet.folders, notes: sheet.notes, index: sheet.index, programme: sheet.programme }) };
   }
 
   #noteText(row, folders) {
@@ -642,6 +721,20 @@ class MemoryTidy {
     const out = [];
     if (!Object.hasOwn(VERDICTS, row.verdict)) return [`${at}: give exactly one verdict: ${VERDICT_ORDER.join(', ')}.`];
     if (!plain(row.gist, 240)) out.push(`${at}: the gist is one line of plain text, up to 240 characters.`);
+    const text = this.#noteText(row, folders);
+    const unread = noteFacts.readProblem(row.read, text, frontmatter(text), row.body_new === true);
+    if (unread) {
+      out.push({
+        'description-only': `${at}: the note's body holds no 6 words in a row beyond its description, so read is null.`,
+        missing: `${at}: give read, 6 or more words copied from the note's body (not its description), to show the note was opened.`,
+        'not-opened': `${at}: the read quote is not in the note's body, or only repeats its description, so the note was not opened. Copy 6 or more words from the body.`,
+      }[unread]);
+    }
+    if (row.index_line !== null) {
+      const links = typeof row.index_line === 'string' ? indexLines(row.index_line)[0].targets : [];
+      if (row.verdict !== 'outdated' || typeof row.rewrite !== 'string') out.push(`${at}: index_line goes only with a rewrite of an outdated note; leave it null.`);
+      else if (!plain(row.index_line, 500) || links.length !== 1 || links[0] !== row.file) out.push(`${at}: an index_line is the note's whole new MEMORY.md line: one line of plain text that links this note and no other.`);
+    }
     const wants = { default: ['evidence'], outdated: ['evidence', 'rewrite'], 'repo-fact': ['move'], 'owner-preference': [], gap: ['gap'], keep: ['why'] }[row.verdict];
     for (const key of ['why', 'evidence', 'gap', 'move', 'rewrite']) if (row[key] !== null && !wants.includes(key)) out.push(`${at}: ${key} does not go with the verdict ${row.verdict}; leave it null.`);
     if (row.verdict === 'keep' && !plain(row.why, 240)) out.push(`${at}: kept as memory needs a one-line why.`);
@@ -671,7 +764,13 @@ class MemoryTidy {
       if (!this.#noteText(row, folders).includes(missing)) return [`${at}: the note does not name ${missing}, so it does not rely on it.`];
       return [];
     }
-    if (!exactKeys(evidence, ['file', 'quote'])) return [`${at}: ${row.verdict === 'outdated' ? 'evidence is { file, quote } or { missing_path }' : 'evidence is { file, quote }'}.`];
+    // A flag verify confirms again (an earlier controller, another lane count) is evidence on its own.
+    if (row.verdict === 'outdated' && exactKeys(evidence, ['flag'])) {
+      if (!EVIDENCE_FLAGS.includes(evidence.flag)) return [`${at}: evidence is { file, quote }, { missing_path } or { flag } with ${EVIDENCE_FLAGS.join(' or ')}.`];
+      if (!Array.isArray(row.flags) || !row.flags.includes(evidence.flag)) return [`${at}: the evidence flag ${evidence.flag} is not on this row, so it cannot stand as evidence.`];
+      return [];
+    }
+    if (!exactKeys(evidence, ['file', 'quote'])) return [`${at}: ${row.verdict === 'outdated' ? 'evidence is { file, quote }, { missing_path } or { flag }' : 'evidence is { file, quote }'}.`];
     const { file, quote } = evidence;
     if (typeof file !== 'string' || !RELATIVE_PATH.test(file) || file.split('/').includes('..')
       || !(EVIDENCE_ROOTS.some(rootPath => file.startsWith(rootPath)) || HOOK_SCRIPT.test(file)) || EVIDENCE_EXCLUDED.some(excluded => file === excluded || file.startsWith(excluded))) {
@@ -688,8 +787,8 @@ class MemoryTidy {
   }
 
   verify({ worksheet }) {
-    const { sheet, folders, plan } = this.#checked(worksheet);
-    this.#confirmFlags(sheet);
+    const { sheet, folders, plan, now } = this.#checked(worksheet);
+    this.#confirmFindings(sheet, now);
     const list = ownerList(sheet, folders, plan);
     const summaryFile = this.#requireLocalPath(path.join(path.dirname(path.resolve(worksheet)), 'store-summary.md'), 'store summary');
     const summary = storeSummary(sheet, plan, this.#now());
@@ -704,19 +803,26 @@ class MemoryTidy {
     return { plan, list, summaryFile, counts: countsLine(sheet) };
   }
 
-  // The worksheet's flags must be what GitHub shows now: the same bounded read as check. A flag that
-  // cannot be confirmed (the read fails) or that differs refuses, so the owner's list never marks an
-  // open tie as closed. A sheet with no flags and a failed read needs nothing confirmed.
-  #confirmFlags(sheet) {
-    if (!sheet.notes.some(row => row.tie)) return;
-    const now = this.#closedTies(sheet.notes, this.find().repository);
-    const flagged = sheet.notes.some(row => row.flags.length);
-    if (now.failure) {
-      if (flagged) throw new TidyError('TIDY_STALE', `The workaround flags could not be confirmed on GitHub (${now.failure}). Run check again when GitHub can be read.`);
-      return;
+  // The worksheet's flags must be what check would find now: the same bounded GitHub read, the
+  // programme's facts and this release, read again. A flag that cannot be confirmed (its read fails)
+  // or that differs refuses, so the owner's list never marks a note by an edited or stale flag. A
+  // sheet with no flags of a kind needs nothing of that kind confirmed when its read fails.
+  #confirmFindings(sheet, facts) {
+    const now = this.#findings(facts, this.find().repository);
+    const kindOf = (row, kinds) => JSON.stringify(kinds.map(flag => [row.flags.includes(flag), row.named[flag] || null]));
+    const differing = (kinds, nowRow) => sheet.notes.filter(row => kindOf(row, kinds) !== kindOf(nowRow(row), kinds)).map(row => row.file);
+    if (now.issueFailure) {
+      if (sheet.notes.some(row => row.flags.includes('issue-closed'))) throw new TidyError('TIDY_STALE', `The workaround flags could not be confirmed on GitHub (${now.issueFailure}). Run check again when GitHub can be read.`);
+    } else {
+      const differ = differing(['issue-closed'], row => now.rows.get(row.n));
+      if (differ.length) throw new TidyError('TIDY_STALE', `The workaround flags differ from what GitHub shows now (${differ.join(', ')}). Run check again.`);
     }
-    const differ = sheet.notes.filter(row => row.flags.includes('issue-closed') !== now.closed.has(row.n)).map(row => row.file);
-    if (differ.length) throw new TidyError('TIDY_STALE', `The workaround flags differ from what GitHub shows now (${differ.join(', ')}). Run check again.`);
+    if (now.programme.failure && sheet.notes.some(row => row.flags.includes('controller-superseded'))) throw new TidyError('TIDY_STALE', `The programme flags could not be confirmed (${now.programme.failure}). Run check again when they can be read.`);
+    const differ = differing(PROGRAMME_FLAGS, row => now.rows.get(row.n));
+    if (differ.length) throw new TidyError('TIDY_STALE', `The programme flags differ from this repository's programme facts and this release now (${differ.join(', ')}). Run check again.`);
+    const record = now.programme.record;
+    const same = sheet.programme.lanes === record.lanes && (!now.programme.controller || (sheet.programme.holder === record.holder && sheet.programme.epoch === record.epoch));
+    if (!same) throw new TidyError('TIDY_STALE', 'The programme record is not what this repository\'s programme facts show now. Run check again.');
   }
 
   // ---- preview ----
@@ -762,6 +868,15 @@ class MemoryTidy {
         if (!change.drops.some(drop => drop.line === entry.line)) change.drops.push({ line: entry.line, text: entry.text, why: row.kind === 'duplicate' ? `links ${row.target} again` : `links ${row.target}, which is not there` });
       }
       change.drops.sort((a, b) => a.line - b.line);
+      // A rewrite's new MEMORY.md line takes the place of the one line that links only that note.
+      change.swaps = [];
+      for (const entry of change.rewrites.filter(item => item.row.index_line !== null)) {
+        const linking = lines.filter(line => line.targets.includes(entry.row.file));
+        if (linking.length !== 1 || linking[0].targets.length !== 1 || change.drops.some(drop => drop.line === linking[0].line)) {
+          throw new TidyError('TIDY_PICK', `${INDEX} has ${plural(linking.length, 'line')} linking ${entry.row.file}${linking.length === 1 ? ', and it links other notes too' : ''}, so its line cannot be swapped for the new one. Edit ${INDEX} by hand first, or leave index_line null.`);
+        }
+        if (linking[0].text !== entry.row.index_line) change.swaps.push({ line: linking[0].line, text: linking[0].text, next: entry.row.index_line, file: entry.row.file });
+      }
       for (const note of notes) {
         if (gone.has(note.file)) continue;
         const dangling = change.removes.filter(entry => note.links_out.includes(byFile.get(entry.row.file).link_name)).map(entry => entry.row.file);
@@ -780,6 +895,7 @@ class MemoryTidy {
         rewrites: change.rewrites.map(entry => [entry.row.file, sha(entry.before), sha(entry.after)]),
         held: change.held.map(entry => entry.row.file),
         drops: change.drops.map(drop => [drop.line, sha(drop.text)]),
+        swaps: change.swaps.map(swap => [swap.line, sha(swap.text), sha(swap.next)]),
       })),
     });
     return { changes: plans, preview };
@@ -884,9 +1000,13 @@ class MemoryTidy {
     change.problemsBefore = indexProblems(index, notes).filter(row => ['missing', 'unindexed', 'duplicate'].includes(row.kind)).map(row => `${row.kind} ${row.target}`);
     const byFile = new Map(notes.map(note => [note.file, note]));
     for (const entry of change.rewrites) this.#files.write(path.join(folder, entry.row.file), byFile.get(entry.row.file).bytes, Buffer.from(entry.after));
-    if (change.drops.length) {
+    if (change.drops.length || change.swaps.length) {
       const dropped = new Set(change.drops.map(drop => drop.line));
-      const kept = index.text.split('\n').filter((line, at) => !dropped.has(at + 1));
+      const swapped = new Map(change.swaps.map(swap => [swap.line, swap.next]));
+      const kept = index.text.split('\n').flatMap((line, at) => {
+        if (dropped.has(at + 1)) return [];
+        return swapped.has(at + 1) ? [`${swapped.get(at + 1)}${line.endsWith('\r') ? '\r' : ''}`] : [line];
+      });
       this.#files.write(path.join(folder, INDEX), index.bytes, Buffer.from(kept.join('\n')));
     }
     for (const entry of change.removes) {
@@ -1009,6 +1129,22 @@ function countsLine(sheet) {
   return `${plural(sheet.notes.length, 'note')} in ${plural(sheet.folders.length, 'folder')}: ${counts.map(([verdict, count]) => `${count} ${VERDICTS[verdict].toLowerCase()}`).join(', ') || 'none'}; ${plural(sheet.index.length, 'index row')}.`;
 }
 
+// The owner's list lines for a note's flags, in flag order. A missing path the note's evidence
+// already shows is not repeated.
+function flagLines(row, programme) {
+  const named = row.named || {};
+  const out = [];
+  if (named['issue-closed']) {
+    const closed = named['issue-closed'];
+    out.push(`  - **Its fix task${closed.length > 1 ? 's' : ''} ${closed.join(', ')} ${closed.length > 1 ? 'have' : 'has'} closed**${row.verdict === 'outdated' ? ' and the agent checked that this release has the fix' : ''}`);
+  }
+  if (named['controller-superseded']) out.push(`  - **Names an earlier controller:** ${named['controller-superseded'].join(', ')} (the parent is held by ${programme.holder}${programme.epoch === null ? '' : ` at epoch ${programme.epoch}`})`);
+  if (named['lane-count']) out.push(`  - **Names a different lane count:** ${named['lane-count'].join('; ')} (this computer's controller settings: ${programme.lanes === 'uncapped' ? 'no lane cap' : `${programme.lanes} live lanes`})`);
+  const paths = (named['missing-path'] || []).filter(item => !(row.evidence && row.evidence.missing_path === item));
+  if (paths.length) out.push(`  - **Names a Toolkit path this release lacks:** ${paths.map(item => `\`${item}\``).join(', ')}`);
+  return out;
+}
+
 function ownerList(sheet, folders, plan) {
   const many = folders.length > 1;
   const where = row => (many ? ` (${FOLDER_KINDS[folders.find(folder => folder.id === row.folder).kind]})` : '');
@@ -1022,11 +1158,12 @@ function ownerList(sheet, folders, plan) {
       const action = actionOf(row);
       if (action !== 'keep') pickable.push(row.n);
       out.push(`- **${row.n}. ${row.file}**${where(row)}: ${row.gist}`);
-      if (row.flags && row.flags.includes('issue-closed')) out.push(`  - **Its fix task ${tieText(row.tie)} has closed**${verdict === 'outdated' ? ' and the agent checked that this release has the fix' : ''}`);
+      if (row.body_new === false) out.push('  - **Its body adds nothing quotable to its description**');
+      out.push(...flagLines(row, sheet.programme));
       if (row.evidence && row.evidence.quote) out.push(`  - **Toolkit already says:** "${fold(row.evidence.quote)}" (\`${row.evidence.file}\`)`);
       if (row.evidence && row.evidence.missing_path) out.push(`  - **Toolkit no longer has:** \`${row.evidence.missing_path}\`, which this note relies on`);
       if (verdict === 'default' || (verdict === 'outdated' && action === 'remove')) out.push('  - **If you pick it:** the note goes');
-      if (action === 'rewrite') out.push('  - **If you pick it:** the note is rewritten; you see the new text before anything changes');
+      if (action === 'rewrite') out.push(`  - **If you pick it:** the note is rewritten${row.index_line ? `, and its ${INDEX} line with it` : ''}; you see the new text before anything changes`);
       if (verdict === 'repo-fact') out.push(row.move ? `  - **If you pick it:** the note goes once \`${row.move.file}\` on the default branch holds "${row.move.line}" (a normal reviewed change; this tool never writes it)` : '  - **Stays** as memory');
       if (verdict === 'owner-preference') out.push('  - **Stays unless you pick it:** it is yours to decide; Toolkit never moves or writes it');
       if (verdict === 'gap') out.push(`  - **Stays until Toolkit fixes it:** ${row.gap.failure} (${row.gap.route === 'new' ? 'a new Toolkit issue' : `Toolkit ${row.gap.route}`})`);
@@ -1060,7 +1197,9 @@ function storeSummary(sheet, plan, now) {
     if (row.rewrite) line += '; proposed rewrite';
     if (row.move) line += `; moves to the repository's \`${row.move.file}\` once it holds the line`;
     if (row.gap) line += `; routed to ${row.gap.route === 'new' ? 'a new Toolkit issue' : row.gap.route}`;
-    if (row.flags && row.flags.includes('issue-closed')) line += `; its fix task ${tieText(row.tie)} has closed`;
+    if (row.evidence && row.evidence.flag) line += `. Flag: ${row.evidence.flag}`;
+    if (row.index_line) line += ` with its ${INDEX} line`;
+    if (row.named && row.named['issue-closed']) line += `; its fix task ${row.named['issue-closed'].join(', ')} has closed`;
     out.push(/[."]$/.test(line) ? line : `${line}.`);
   }
   if (sheet.index.length) {
@@ -1085,6 +1224,8 @@ function previewText(sheet, changes, picks, preview, backupDir) {
       out.push('', `**Rewritten: ${entry.row.n}. ${entry.row.file}** (\`${path.join(change.folder.path, entry.row.file)}\`)`, `- **Why:** ${VERDICTS[entry.row.verdict]}`, '- **Lines that change:**');
       for (const line of before.filter(text => text.trim() && !after.includes(text))) out.push(`  - **Goes:** ${line}`);
       for (const line of after.filter(text => text.trim() && !before.includes(text))) out.push(`  - **Comes in:** ${line}`);
+      const swap = change.swaps.find(item => item.file === entry.row.file);
+      if (swap) out.push(`- **Its ${INDEX} line:**`, `  - **Goes:** ${swap.text}`, `  - **Comes in:** ${swap.next}`);
       out.push('- **Its full text now:**', '', quoteBlock(entry.before), '', '- **Its full text after:**', '', quoteBlock(entry.after));
     }
     for (const entry of change.held) {
@@ -1112,6 +1253,7 @@ function appliedText(done, preview) {
     out.push('', `**${change.folder.path}**`);
     if (change.removes.length) out.push(`- **Removed:** ${change.removes.map(entry => entry.row.file).join(', ')}`);
     if (change.rewrites.length) out.push(`- **Rewritten:** ${change.rewrites.map(entry => entry.row.file).join(', ')}`);
+    if (change.swaps.length) out.push(`- **${INDEX} lines rewritten:** ${change.swaps.length}`);
     if (change.drops.length) out.push(`- **${INDEX} lines removed:** ${change.drops.length}`);
     if (change.held.length) out.push(`- **Held (new home lacks the line):** ${change.held.map(entry => entry.row.file).join(', ')}`);
     if (change.links.length) out.push(`- **[[links]] now pointing at a removed note:** ${change.links.map(link => `${link.file} (${link.to.join(', ')})`).join('; ')}`);
@@ -1127,6 +1269,7 @@ function applySummary(done, preview, now) {
     const bits = [];
     if (change.removes.length) bits.push(`removed ${change.removes.map(entry => entry.row.file).join(', ')}`);
     if (change.rewrites.length) bits.push(`rewrote ${change.rewrites.map(entry => entry.row.file).join(', ')}`);
+    if (change.swaps.length) bits.push(`rewrote ${plural(change.swaps.length, 'index line')}`);
     if (change.drops.length) bits.push(`removed ${plural(change.drops.length, 'index line')}`);
     if (change.held.length) bits.push(`held ${change.held.map(entry => entry.row.file).join(', ')}`);
     parts.push(`${change.folder.id}: ${bits.join('; ') || 'nothing'}${backup ? `; backup ${change.folder.id}/${preview}` : ''}`);
@@ -1166,10 +1309,10 @@ function parseArgs(argv) {
   return options;
 }
 
-function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = process.stderr, environment = process.env, root = ROOT, now, files, refused, issues } = {}) {
+function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = process.stderr, environment = process.env, root = ROOT, now, files, refused, issues, programme, lanes } = {}) {
   let options;
   try { options = parseArgs(argv); } catch (error) { stderr.write(`${error.message}\n`); return 2; }
-  const tidy = new MemoryTidy({ root, repoRoot: options['repo-root'] || process.cwd(), environment, now, files, refused, issues });
+  const tidy = new MemoryTidy({ root, repoRoot: options['repo-root'] || process.cwd(), environment, now, files, refused, issues, programme, lanes });
   try {
     const say = text => stdout.write(`${text}\n`);
     switch (options.command) {
@@ -1178,8 +1321,12 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
         const { file, sheet } = tidy.check({ out: options.out, include: options.include });
         say(`Worksheet written: ${file}\n${plural(sheet.notes.length, 'note')} and ${plural(sheet.index.length, 'index row')} to judge, against Toolkit ${sheet.release.version}. Fill one verdict per note, then run verify. Compare ${sheet.release.version} with the Toolkit version your session started with; if they differ, refresh first.`);
         const flagged = sheet.notes.filter(row => row.flags.includes('issue-closed'));
-        if (flagged.length) say(`Workaround notes whose fix task has closed: ${flagged.map(row => `${row.n}. ${row.file} (${tieText(row.tie)})`).join(', ')}. Check that the fix shipped in this release before you list it: if it did, give the note the outdated verdict with this release's quote or the path it lacks, and the owner's list marks it; if not, judge it as usual. Nothing goes until the owner picks it and says yes to the exact preview.`);
-        if (sheet.workarounds.note) say(`Note: ${sheet.workarounds.note}.`);
+        if (flagged.length) say(`Workaround notes whose fix task has closed: ${flagged.map(row => `${row.n}. ${row.file} (${row.named['issue-closed'].join(', ')})`).join(', ')}. Check that the fix shipped in this release before you list it: if it did, give the note the outdated verdict with this release's quote or the path it lacks, and the owner's list marks it; if not, judge it as usual. Nothing goes until the owner picks it and says yes to the exact preview.`);
+        const unreadTies = sheet.notes.filter(row => row.ties_unread);
+        if (unreadTies.length) say(`Notes that say Works around in a form this tool cannot read: ${unreadTies.map(row => `${row.n}. ${row.file}`).join(', ')}. When one names the task that fixes it, it reads as \`Works around: <owner>/<repo>#<n>, Toolkit <x.y.z>\`; the agent may fix the line by an ordinary edit.`);
+        const contradicting = sheet.notes.filter(row => row.flags.some(flag => PROGRAMME_FLAGS.includes(flag)));
+        if (contradicting.length) say(`Notes that disagree with this repository's programme facts or this release: ${contradicting.map(row => `${row.n}. ${row.file} (${row.flags.filter(flag => PROGRAMME_FLAGS.includes(flag)).map(flag => FLAG_WORDS[flag]).join(', ')})`).join(', ')}. Read each one whole and judge it as usual: a flag never removes a note. For an earlier controller or another lane count, the outdated verdict may cite { "flag": "<that flag>" } and either remove the note or rewrite it to the current facts, with index_line for its new ${INDEX} line; the owner's list marks each one, and nothing changes until the owner picks it and says yes to the exact preview.`);
+        for (const note of [sheet.workarounds.note, sheet.programme.note]) if (note) say(`Note: ${note}.`);
         return 0;
       }
       case 'verify': {
@@ -1205,4 +1352,4 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
 }
 
 if (require.main === module) process.exitCode = main();
-module.exports = Object.freeze({ MemoryTidy, VERDICTS, folderId, frontmatter, indexLines, indexProblems, normOrigin, projectName, readIssueStates, tieOf, main });
+module.exports = Object.freeze({ MemoryTidy, VERDICTS, folderId, frontmatter, indexLines, indexProblems, normOrigin, projectName, readIssueStates, tiesOf, main });
