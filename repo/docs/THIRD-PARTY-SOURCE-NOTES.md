@@ -56,6 +56,32 @@ Toolkit re-authored, in its own words, parts of the skill and its pattern list i
 
 License: MIT. Public attribution is required; the adapted text says it was changed by AI Agent Toolkit.
 
+## Infrastructure Change Readiness
+
+The external `youdede/toolkit` project (folder `plugins/infrastructure-change-readiness`) is used only as an attribution source for live-change guidance Toolkit re-authored into the `external-operation-preflight` references.
+
+The active lock at `repo/source-watch/provenance/youdede-infrastructure-change-readiness/SOURCE-LOCK.json` records the upstream repo, ref, pinned commit, file pins, attribution requirement, the watched folder and root licence and notice files, and the manual-review update policy.
+
+Reviewed source:
+
+- `youdede/toolkit`, `plugins/infrastructure-change-readiness` at commit `bba6bf933400e9fa6c71b58f1d48ecc8dd8907e7` (tag `v0.9.0`, plugin version 1.0.1)
+- The skill file, both agent files, plugin README, licence, notice and manifest
+- Reviewed date: 2026-12-08
+
+### What Was Used
+
+Toolkit re-authored, in its own words, the staged phases (create, expand, migrate, contract, delete) with what each stage states, the split and no-reversibility-from-config rules and a short list of plan red flags into `skills/external-operation-preflight/references/staged-change.md`, and the recovery objective lines (RPO apart from RTO, the whole recovery chain) into the Recovery objectives section of `references/backup-and-recovery.md`. `self-hosted-service-safety` points to both.
+
+### What Was Not Used
+
+- The two subagents, rejected: Toolkit ships no such reviewers, and its G2 review has no helpers.
+- The finding record (severity scale, Demonstrated / Supported / Suspected confidence, falsifier), rejected for now: changing how findings are written is a gate-rules change outside this source.
+- The output-contract headings, reply paths and embedded-instruction boilerplate, rejected: generic prompt scaffolding with a context cost.
+- The objective x control x exercise matrix: too heavy for the reference.
+- The manifest, icon and README install text, and everything outside the plugin folder (hooks, packs, scripts).
+
+License: MIT, with a NOTICE file. Public attribution is required; the adapted text says it was changed by AI Agent Toolkit.
+
 ## Truthstone Practices
 
 The external `tohin003/Truthstone` project (folder `plugins/truthstone-practices`) is used only as an attribution source for practice text Toolkit re-authored into its playbooks.
