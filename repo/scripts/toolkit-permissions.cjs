@@ -174,6 +174,43 @@ const ASK_NETS = Object.freeze({
   'gh-issue-comment': [{ after: '*--delete-last*', why: 'Deleting a comment is a delete.' }],
 });
 
+// ---- commands Toolkit names for an agent to run -------------------------------------------------
+
+// Shell text that turns one command into more than one or sends its output elsewhere. An allow line
+// matches a command run alone, so a step named with any of these goes to auto mode's own check
+// instead (10 Dec 2026: a piped train `land` was refused there).
+const NOT_ALONE = /[|&;<>`\r\n]|\$\(/;
+
+// Whether a Claude Code allow line (`Bash(<pattern>)` or `PowerShell(<pattern>)`) matches `command`, as
+// the host reads its wildcard: `*` stands for any text, everything else is literal.
+function allowLineMatches(line, command) {
+  const match = /^(?:Bash|PowerShell)\(([\s\S]*)\)$/.exec(String(line));
+  if (!match || typeof command !== 'string') return false;
+  const pattern = match[1].split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s\\S]*');
+  return new RegExp(`^${pattern}$`).test(command);
+}
+
+// The exact command a Toolkit line names for a script row the blocks allow (train-land, refresh-land):
+// node, the managed checkout's copy of the script by its absolute path in forward slashes inside double
+// quotes (managedToolkitFile, the path the block pins), the row's subcommand and `rest`, run alone. It
+// is built from the same row the block prints its allow lines from, so the command an agent is told to
+// run and the owner's allow line cannot drift apart (the failure: a landing step named by the
+// checkout's `repo/scripts/...` path, or piped, was refused by auto mode before the merge card could
+// show). Throws for a row the table does not hold, for `rest` that adds a pipe, redirection or second
+// command, and for a command none of the row's forms matches.
+function allowedCommand(id, rest = '', { userHome } = {}) {
+  const row = ROWS.find(entry => entry.id === id && entry.kind === 'script');
+  if (!row) throw new Error(`No allowed script row ${id}.`);
+  // A `<word>` placeholder in a printed step (`--manifest <file>`) is text the agent fills in, not a
+  // redirection.
+  if (NOT_ALONE.test(String(rest).replace(/<[^<>\r\n]+>/g, 'x'))) throw new Error(`${id}: the command must run alone, with no pipe, redirection or second command.`);
+  const script = require('./toolkit-user-state.cjs').managedToolkitFile(row.script, userHome ? { userHome } : {}).replace(/\\/g, '/');
+  const base = `node ${quoted(script)}${row.sub ? ` ${row.sub}` : ''}`;
+  const command = rest ? `${base} ${rest}` : base;
+  if (!(row.forms || [' *']).some(form => allowLineMatches(`Bash(${base}${form})`, command))) throw new Error(`${id}: ${command} matches none of its allow lines.`);
+  return command;
+}
+
 // The plain-English table `toolkit permissions` prints first: one row per Toolkit command a block
 // allows, what it lets an agent do, what still asks and what still checks it. Every allowed row
 // belongs to one group here; a test holds that, so a new row needs its explanation.
@@ -593,6 +630,6 @@ function permissionsState(root, { host = require('./agent-host-markers.cjs').det
 }
 
 // Exports first: --apply loads toolkit-permissions-apply.cjs, which reads PermissionBlocks from here.
-module.exports = Object.freeze({ CLI_MARK, AUTO_MODE_MARK, AUTO_MODE_ALLOW, RETIRED_SCRIPTS, USAGE, nodeScript, shippedScripts, oldToolkitLine, ruleKeys, PermissionBlocks, permissionsState, linesPlaces, PermissionsError, applyLine, permissionsTable, TABLE_GROUPS, ROWS, ASK_NETS, NEVER, GUARDS, githubSlug, PROGRAMME_ALLOW, PROGRAMME_ASK, safePath, parseArgs, main });
+module.exports = Object.freeze({ CLI_MARK, AUTO_MODE_MARK, AUTO_MODE_ALLOW, RETIRED_SCRIPTS, USAGE, allowedCommand, allowLineMatches, nodeScript, shippedScripts, oldToolkitLine, ruleKeys, PermissionBlocks, permissionsState, linesPlaces, PermissionsError, applyLine, permissionsTable, TABLE_GROUPS, ROWS, ASK_NETS, NEVER, GUARDS, githubSlug, PROGRAMME_ALLOW, PROGRAMME_ASK, safePath, parseArgs, main });
 
 if (require.main === module) Promise.resolve(main()).then((code) => { process.exitCode = code; });

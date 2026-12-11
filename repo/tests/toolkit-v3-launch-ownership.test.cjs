@@ -28,9 +28,10 @@ test('(a) no Toolkit-shipped root entrypoint installs a root model or effort loc
       assert.doesNotMatch(hook.command, /--model|--effort|gate-session-launcher|EFFORT_LEVEL/, `${rel}: Stop ${hook.command}`);
     }
     for (const entry of hooks.UserPromptSubmit) for (const hook of entry.hooks) assert.doesNotMatch(hook.command, /--model|--effort|gate-session-launcher|EFFORT_LEVEL/, `${rel}: UserPromptSubmit`);
-    for (const entry of hooks.PostToolUseFailure || []) for (const hook of entry.hooks) assert.doesNotMatch(hook.command, /--model|--effort|gate-session-launcher|EFFORT_LEVEL/, `${rel}: PostToolUseFailure`);
-    // Claude Code alone sends a refused start_session to PostToolUseFailure (the start_session hook's refusal context).
-    const reviewed = rel.startsWith('.claude-plugin') ? ['PostToolUse', 'PostToolUseFailure', 'PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit'] : ['PostToolUse', 'PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit'];
+    for (const entry of [...(hooks.PostToolUseFailure || []), ...(hooks.PermissionDenied || [])]) for (const hook of entry.hooks) assert.doesNotMatch(hook.command, /--model|--effort|gate-session-launcher|EFFORT_LEVEL/, `${rel}: PostToolUseFailure or PermissionDenied`);
+    // Claude Code alone sends a refused start_session to PostToolUseFailure (the start_session hook's refusal context)
+    // and an auto mode refusal to PermissionDenied (the governance hook's refused landing note).
+    const reviewed = rel.startsWith('.claude-plugin') ? ['PermissionDenied', 'PostToolUse', 'PostToolUseFailure', 'PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit'] : ['PostToolUse', 'PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit'];
     assert.deepEqual(Object.keys(hooks).sort(), reviewed, `${rel}: only the reviewed hook events`);
   }
   for (const rel of ['.claude-plugin/plugin.json', '.codex-plugin/plugin.json']) {

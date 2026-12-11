@@ -14,6 +14,7 @@ const test = require('node:test');
 const checkFacts = require('./support/check-facts.cjs');
 const { fixture, built, MEMBER_BODY } = require('./support/merge-train-fixture.cjs');
 const { buildTrain, commitOn, mergedOn, openPulls, read, run } = require('./support/merge-train-carried.cjs');
+const TRAIN = new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().script('toolkit-merge-train.cjs');
 
 const ejectFrom = (f, out, branch, pr) => run(f, 'eject', '--manifest', out, '--branch', branch, '--pr', String(pr), '--reason', 'failed review', '--main', 'main');
 
@@ -48,7 +49,7 @@ test('join refuses a joiner inside a member that boarded before the join, and le
     const add = f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: first.result.head }, members: [f.member(7, j, { bump })] }, `add-${bump}.json`);
     const joined = run(f, 'join', '--manifest', first.out, '--add', add, '--main', 'main', '--live', openPulls(f, `open-${bump}`, [[7, j], [2, m]]));
     assert.equal(joined.ok, false, `main carried #7 (${bump}) and the joined train no longer verified`);
-    assert.deepEqual(joined.problems, ['nothing joined', `#7 is inside #2, which boarded before this join, so it cannot join this train. To board it, run find for it alone (node repo/scripts/toolkit-merge-train.cjs find --pr 7 --out <file>), add the member entry it writes for #7 to the members in ${first.out}, then rebuild the train with it (node repo/scripts/toolkit-merge-train.cjs build --manifest ${first.out} --branch toolkit-train/one --out ${first.out}), where it boards as carried`]);
+    assert.deepEqual(joined.problems, ['nothing joined', `#7 is inside #2, which boarded before this join, so it cannot join this train. To board it, run find for it alone (node "${TRAIN}" find --pr 7 --out <file>), add the member entry it writes for #7 to the members in ${first.out}, then rebuild the train with it (node "${TRAIN}" build --manifest ${first.out} --branch toolkit-train/one --out ${first.out}), where it boards as carried`]);
     assert.equal(f.git('rev-parse', 'toolkit-train/one'), first.result.head);
     assert.equal(fs.readFileSync(first.out, 'utf8'), before);
   }
@@ -65,7 +66,7 @@ test('build counts a row the input lists as ejected as unlisted, so a rebuild ne
   const { result, manifest } = buildTrain(f, [f.member(2, b)], { live: openPulls(f, 'open', [[1, a], [2, b]]),
     extra: { ejected: [{ pr: 1, head: a, reason: 'conflicts with the train; land it on its own or rejoin after a delta review of the resolution' }] } });
   assert.equal(result.ok, false, 'main built and verified a train that GitHub would mark #1 merged with, uncounted');
-  assert.deepEqual(result.problems, [`#1 is open and not on this train's manifest, but its head ${a.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. Run find with it added (node repo/scripts/toolkit-merge-train.cjs find --pr 1,2), then build again; or move #2 off it`]);
+  assert.deepEqual(result.problems, [`#1 is open and not on this train's manifest, but its head ${a.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. Run find with it added (node "${TRAIN}" find --pr 1,2 --out <file>), then build again; or move #2 off it`]);
   assert.equal(manifest, null);
 });
 

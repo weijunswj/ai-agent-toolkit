@@ -637,13 +637,16 @@ function refuseNewBuild(context, parentDoc, { issue, role, forPr = null, success
       return;
     }
     const interruptStep = require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('interrupt --issue <n> --reason <why>');
-    refusal = buildRefusal({ ...buildCapRead(context, parentDoc, deps), interruptStep });
+    refusal = buildRefusal({ ...buildCapRead(context, parentDoc, deps), interruptStep, findStep: findCommand });
   } catch (error) {
     if (!error.code || error.code === 'USAGE') throw error;
     throw new ProgrammeError('READ_FAILED', `G1 build not assigned: the live read of the open PRs and task states did not finish (${error.code}), so the open-PR cap and the ready PRs could not be checked. Nothing was written; run it again.`);
   }
   if (refusal) throw new ProgrammeError(refusal.code, refusal.message);
 }
+
+// The merge train's find as this computer runs it, by the installed copy's absolute path.
+function findCommand(args) { return new (require('../../../repo/scripts/toolkit-landing-commands.cjs').LandingCommands)().train('find', args); }
 
 function buildCapReader(context, deps) {
   return new state.BuildCapReader({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }),
@@ -664,7 +667,7 @@ function buildCapRead(context, parentDoc, deps) {
 // cap there) and what the reads throw.
 function buildLoadOf(root, deps = {}) {
   const context = openContext({ command: 'show', 'repo-root': root }, deps);
-  const report = require('./landing-route.cjs').loadReport(buildCapRead(context, readParent(context), deps));
+  const report = require('./landing-route.cjs').loadReport({ ...buildCapRead(context, readParent(context), deps), findStep: findCommand });
   return { repository: context.repository, ...report };
 }
 
