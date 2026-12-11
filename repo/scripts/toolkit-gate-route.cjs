@@ -692,7 +692,10 @@ function chatEffects(input, verdicts) {
 // Why this declared gate's call is for another job than its chat's (toolkit-gate-chats.cjs), or null.
 // The check fails open with a note in `notes`, except for a G2 comment that may be a second verdict: one
 // whose chat record exists and cannot be read (the policy), one whose body cannot be read, and a
-// verdict when the check cannot run.
+// verdict when the check cannot run; and except for a call that may carry a chat effect (CHAT_EFFECT)
+// whose brace expansions the shell reader cannot read in time (SHELL_BRACE_LIMIT): the reader worked,
+// the command is what cannot be read, so a padded bind or save under another job cannot pass.
+const CHAT_BRACE_LIMIT = 'Toolkit gate chat check: this call may push, open a pull request, bind a plan or save evidence, and its brace expansions ({a,b}) are too many or nested too deeply to read in time, so Toolkit cannot tell which job it is for and it was refused. Write the words out in full.';
 function gateChatProblem(input, decision, { environment = process.env, notes = [], gateChats } = {}) {
   if (!['G0', 'G1', 'G2'].includes(decision.gate)) return null;
   try {
@@ -708,6 +711,8 @@ function gateChatProblem(input, decision, { environment = process.env, notes = [
     notes.push(...(result.notes || []));
     return result.deny || null;
   } catch (error) {
+    const command = input && input.tool_input && input.tool_input.command;
+    if (error && error.code === 'SHELL_BRACE_LIMIT' && typeof command === 'string' && CHAT_EFFECT.test(command)) return CHAT_BRACE_LIMIT;
     // A possible second verdict refuses, as an unreadable record does (owner decision); the rest passes with a note.
     let verdict = false;
     if (decision.gate === 'G2') { try { const read = verdictHeads(input); verdict = read.unread || read.heads.length > 0; } catch { verdict = true; } }
