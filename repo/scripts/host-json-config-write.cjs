@@ -18,12 +18,17 @@ class HostJsonConfigWrite {
     } finally { fs.rmSync(temp, { force: true }); }
   }
 
-  // Native plugin commands also write settings.json. They own the new values;
-  // Toolkit still owns backup, post-command JSON read-back and exact rollback.
+  // What the messages call the file: Claude Code settings unless the caller names another file
+  // (for example Claude Code's plugin registry, installed_plugins.json).
+  get #label() { return this.#options.label || 'Claude Code settings'; }
+
+  // Native plugin commands also write settings.json and installed_plugins.json. They own the new
+  // values; Toolkit still owns backup, post-command JSON read-back and exact rollback. The backup is
+  // named after the file, so settings.json keeps its settings-native-* name.
   #captureExternal() {
     const original = fs.existsSync(this.#file) ? fs.readFileSync(this.#file) : null;
     fs.mkdirSync(this.#backupDir, { recursive: true, mode: 0o700 });
-    const backup = path.join(this.#backupDir, `settings-native-${crypto.randomUUID()}.json.original`);
+    const backup = path.join(this.#backupDir, `${path.basename(this.#file, '.json')}-native-${crypto.randomUUID()}.json.original`);
     fs.writeFileSync(backup, original || Buffer.alloc(0), { flag: 'wx', mode: 0o600 });
     return { original, backup };
   }
@@ -43,8 +48,8 @@ class HostJsonConfigWrite {
           this.#atomic(original);
         }
         if (original === null ? fs.existsSync(this.#file) : !fs.readFileSync(this.#file).equals(original)) throw new Error();
-      } catch { throw new Error(`Claude Code settings failed the JSON read-back check and automatic rollback failed. Backup: ${backup}.`); }
-      throw new Error(`Claude Code settings failed the JSON read-back check. ${original === null ? 'The setup-created file was removed.' : 'The previous file was restored exactly.'} Backup: ${backup}. Native plugin or cache changes may remain; inspect the plugin state before retrying.`);
+      } catch { throw new Error(`${this.#label} failed the JSON read-back check and automatic rollback failed. Backup: ${backup}.`); }
+      throw new Error(`${this.#label} failed the JSON read-back check. ${original === null ? 'The setup-created file was removed.' : 'The previous file was restored exactly.'} Backup: ${backup}. Native plugin or cache changes may remain; inspect the plugin state before retrying.`);
     }
   }
 

@@ -4,43 +4,11 @@ require('./toolkit-test-temp-guard.cjs'); // private temp; fails if real update 
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 
-const repoRoot = path.resolve(__dirname, '..', '..');
-const setup = require('../scripts/setup-claude-toolkit-plugin.cjs');
+const { repoRoot, setup, tmpRoot, writeJson, expectedVersion, installedList, runSetup } = require('./support/claude-plugin-run.cjs');
 const { controllerFiles } = require('./support/controller-text.cjs');
-
-function tmpRoot() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'claude-toolkit-plugin-'));
-}
-
-function writeJson(filePath, value) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
-}
-
-function expectedVersion() {
-  return setup.readExpectedToolkitVersion(repoRoot);
-}
-
-function installedList(options = {}) {
-  const version = options.version || expectedVersion();
-  return {
-    installed: [
-      {
-        name: setup.TOOLKIT_PLUGIN_NAME,
-        marketplace: setup.TOOLKIT_MARKETPLACE_NAME,
-        version,
-        enabled: options.enabled !== false,
-        source: { path: options.sourcePath || repoRoot },
-        installPath: options.installPath || repoRoot
-      }
-    ]
-  };
-}
 
 function writeFakeClaude(stateDir, options = {}) {
   const fakeClaudeScript = path.join(stateDir, 'fake-claude.cjs');
@@ -225,35 +193,6 @@ process.exit(9);
 
 function readFakeClaudeState(stateDir) {
   return JSON.parse(fs.readFileSync(path.join(stateDir, 'state.json'), 'utf8'));
-}
-
-function runSetup(mode, fakeClaudePath, extraArgs = [], options = {}) {
-  // Short fixture-specific mutation deadlines and fast polling keep the
-  // verification-driven install/update loops from waiting real minutes.
-  const env = {
-    CLAUDE_TOOLKIT_CLAUDE_PLUGIN_MUTATION_DEADLINE_MS: '8000',
-    CLAUDE_TOOLKIT_CLAUDE_PLUGIN_MUTATION_POLL_MS: '50',
-    ...(options.env || process.env),
-    HOME: path.dirname(path.resolve(fakeClaudePath)),
-    USERPROFILE: path.dirname(path.resolve(fakeClaudePath)),
-    CLAUDE_CONFIG_DIR: path.join(path.dirname(path.resolve(fakeClaudePath)), '.claude'),
-  };
-  const args = [
-    path.join(repoRoot, 'repo', 'scripts', 'setup-claude-toolkit-plugin.cjs'),
-    mode,
-    '--json',
-    '--repo-root',
-    repoRoot,
-  ];
-  if (options.explicit !== false) args.push('--claude-cli', fakeClaudePath);
-  args.push(...extraArgs);
-  return spawnSync(process.execPath, args, {
-    cwd: options.cwd || repoRoot,
-    encoding: 'utf8',
-    timeout: 30000,
-    windowsHide: true,
-    env
-  });
 }
 
 test('Claude Toolkit plugin source validates manifest and marketplace wrapper', () => {
@@ -1191,37 +1130,6 @@ test('a plugin list that reports another running folder or folder version is not
   state = setup.evaluateClaudeToolkitPluginState(versioned, { repoRoot });
   assert.equal(state.ok, false);
   assert.match(state.errors.join('\n'), /does not list the version of the folder it runs/);
-});
-
-// Measured on Claude Code 2.1.310: a directory-marketplace plugin runs in place, a new version in
-// its folder takes effect without `claude plugin update`, and the install record keeps the version
-// and commit of its first install. Setup therefore never updates a plugin Claude Code runs in place.
-test('a plugin Claude Code runs in place from the managed checkout is current whatever its install record says', () => {
-  const list = installedList({ version: '2.3.0' });
-  list.installed[0].readFromFolder = repoRoot;
-  list.installed[0].folderVersion = expectedVersion();
-  let state = setup.evaluateClaudeToolkitPluginState(list, { repoRoot });
-  assert.deepEqual(state.errors, []);
-  assert.equal(state.ok, true);
-  assert.equal(state.canUpdateInPlace, false);
-
-  // The current list shape names no source path: the registry proves the marketplace folder, and
-  // the record's old version and commit no longer matter.
-  const pathLess = [{ id: `${setup.TOOLKIT_PLUGIN_NAME}@${setup.TOOLKIT_MARKETPLACE_NAME}`, version: '2.3.0', scope: 'user', enabled: true,
-    installPath: path.join(tmpRoot(), 'cache', '2.3.0'), readFromFolder: repoRoot, folderVersion: expectedVersion() }];
-  const registryState = {
-    knownMarketplaces: { [setup.TOOLKIT_MARKETPLACE_NAME]: { source: { source: 'directory', path: repoRoot } } },
-    installedPlugins: { plugins: { [pathLess[0].id]: [{ scope: 'user', version: '2.3.0', installPath: pathLess[0].installPath, gitCommitSha: 'b'.repeat(40) }] } },
-    repoCommit: 'a'.repeat(40)
-  };
-  state = setup.evaluateClaudeToolkitPluginState(pathLess, { repoRoot, registryState });
-  assert.deepEqual(state.errors, []);
-  assert.equal(state.ok, true);
-  assert.equal(state.sourceIdentity, 'claude-plugin-registry');
-
-  // The marketplace folder must still be the managed checkout.
-  state = setup.evaluateClaudeToolkitPluginState(pathLess, { repoRoot, registryState: { ...registryState, knownMarketplaces: {} } });
-  assert.equal(state.ok, false);
 });
 
 test('the one Claude plugin registry reader follows CLAUDE_CODE_PLUGIN_CACHE_DIR and needs a directory marketplace plus an install record', () => {

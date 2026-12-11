@@ -167,7 +167,11 @@ class ToolkitInstallHealthCheck {
     return { id, label, status, summary, ...(action ? { action } : {}) };
   }
 
-  // plugin: { installed, current, running_copy, updated_this_run } from setup.
+  // plugin: { installed, current, running_copy, updated_this_run, registered_version,
+  // registration_current, registration_fix, previous_registration? } from setup. The registration is the
+  // app's install record for the plugin; a stale one does not stop the hooks (the app runs the managed
+  // checkout), but it is never reported as current: a registration still stale after setup is
+  // action-required, naming the fix command the app's adapter gives.
   #plugin(plugin) {
     const label = 'Claude Code plugin';
     if (plugin.installed !== true || plugin.current !== true) {
@@ -178,11 +182,21 @@ class ToolkitInstallHealthCheck {
       return this.#check('plugin', label, STATUS.ACTION, 'Claude Code does not run Toolkit from the managed checkout.',
         'Run `setup toolkit` and choose to install or refresh the Claude Code plugin.');
     }
+    const registered = plugin.registered_version || 'unknown';
+    if (plugin.registration_current === false) {
+      return this.#check('plugin', label, STATUS.ACTION,
+        `Toolkit ${this.#expectedVersion} runs from the managed checkout, but its registration still says ${registered} (stale).`,
+        `Run \`refresh toolkit\`${plugin.registration_fix ? `; if it stays stale, run \`${plugin.registration_fix}\`` : ''}.`);
+    }
     if (plugin.updated_this_run === true) {
-      return this.#check('plugin', label, STATUS.RESTART, `Toolkit ${this.#expectedVersion} was installed this run.`,
+      const previous = plugin.previous_registration;
+      const replaced = previous ? ` Its registration is now ${registered} (was ${previous.version}). ${previous.orphaned === true
+        ? `The old ${previous.version} copy in the plugin cache is marked orphaned; the app's own cleanup removes it.`
+        : `The old ${previous.version} copy in the plugin cache is not marked orphaned; Toolkit leaves it in place.`}` : '';
+      return this.#check('plugin', label, STATUS.RESTART, `Toolkit ${this.#expectedVersion} was installed this run.${replaced}`,
         `Start a new Claude Code session, and close sessions opened before the update, so it loads Toolkit ${this.#expectedVersion}. After that, each session start rechecks the update record, the retired helper files, global rules and depth setting, and reports only a problem.`);
     }
-    return this.#check('plugin', label, STATUS.PASSED, `Claude Code runs Toolkit ${this.#expectedVersion} from the managed checkout.`);
+    return this.#check('plugin', label, STATUS.PASSED, `Claude Code runs Toolkit ${this.#expectedVersion} from the managed checkout; its registration is ${registered}.`);
   }
 
   // A recorded version newer than this install makes later session starts refuse to run.

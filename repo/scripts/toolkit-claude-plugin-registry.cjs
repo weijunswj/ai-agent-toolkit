@@ -20,6 +20,10 @@ const { samePath } = require('./toolkit-canonical-path.cjs');
 const TOOLKIT_PLUGIN_NAME = 'ai-agent-toolkit';
 const TOOLKIT_MARKETPLACE_NAME = 'ai-agent-toolkit-local';
 const TOOLKIT_PLUGIN_ID = `${TOOLKIT_PLUGIN_NAME}@${TOOLKIT_MARKETPLACE_NAME}`;
+// Exit code of setup-claude-toolkit-plugin.cjs when the copy Claude Code runs is current but Claude
+// Code's install record for it (its registration) is at another version: refresh required, with the
+// JSON summary still printed. Kept here so setup can read it without loading that script.
+const REGISTRATION_STALE_EXIT = 3;
 
 function readJsonIfExists(filePath) {
   let text;
@@ -96,4 +100,5 @@ module.exports = Object.freeze({
   TOOLKIT_PLUGIN_NAME,
   TOOLKIT_MARKETPLACE_NAME,
   TOOLKIT_PLUGIN_ID,
+  REGISTRATION_STALE_EXIT,
 });
