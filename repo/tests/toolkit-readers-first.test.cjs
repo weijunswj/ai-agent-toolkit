@@ -802,10 +802,10 @@ test('without its parser installed, the module loads and only the check against 
 });
 
 // The parser is the vetted release only (evidence store: evidence/vet-acorn/REPORT.md): an exact pin
-// with the vetted integrity, and Dependabot never raises an acorn pull request, so none can
-// auto-merge; a later version lands by hand after its own vet. Moving the pin means a new vet and
-// this test's values with it.
-test('acorn is pinned to its vetted release and Dependabot never moves it', () => {
+// with the vetted integrity, and the programme binding holds acorn, so Dependabot shows each new
+// version in a pull request of its own that never auto-merges; it lands through the owner's merge
+// after its own vet. Moving the pin means a new vet and this test's values with it.
+test('acorn is pinned to its vetted release and held from auto-merge', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
   assert.equal(manifest.devDependencies.acorn, '8.19.0', 'an exact version, never a range');
   assert.equal(manifest.dependencies?.acorn, undefined, 'a dev dependency only');
@@ -814,23 +814,29 @@ test('acorn is pinned to its vetted release and Dependabot never moves it', () =
   assert.equal(locked.dev, true);
   assert.equal(locked.resolved, 'https://registry.npmjs.org/acorn/-/acorn-8.19.0.tgz');
   assert.equal(locked.integrity, 'sha512-oJlA3XiRm7Cyk6qFD2Jn8ak9B7jSy0qy00ADO3+8dpT0LSjFihQYv4C02LFCSYJV3Q37xYwwRy5m+IpIiUzqWw==');
-  // The npm entry of .github/dependabot.yml ignores acorn for every version: a plain dependency-name
-  // ignore stops version and security pull requests alike, while one limited by update-types or
-  // versions would still let some through.
+  // The programme binding holds acorn, read by the same reader every Toolkit copy uses, so the
+  // dependency auto-merge workflow comments on an acorn update as held and never arms it.
+  const state = require(path.join(repoRoot, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs'));
+  const binding = state.validateBinding(JSON.parse(fs.readFileSync(path.join(repoRoot, '.github', 'toolkit-programme.json'), 'utf8')));
+  assert.ok((binding.dependency_updates?.hold || []).some(name => name.toLowerCase() === 'acorn'), 'the binding holds acorn');
+  // The npm entry of .github/dependabot.yml no longer ignores acorn (an ignore would hide each new
+  // version from its vet), and every npm group leaves acorn out, so an acorn update is a pull
+  // request of its own and holding it never holds the other packages' patch and minor updates.
   const config = fs.readFileSync(path.join(repoRoot, '.github', 'dependabot.yml'), 'utf8').replace(/\r\n/g, '\n');
   const npm = config.split(/\n(?= {2}- package-ecosystem:)/).find(block => /^ {2}- package-ecosystem: "npm"$/m.test(block));
   assert.ok(npm, 'the npm entry');
   const lines = npm.split('\n').filter(line => line.trim() && !line.trim().startsWith('#'));
-  const ignoreAt = lines.findIndex(line => line === '    ignore:');
-  assert.notEqual(ignoreAt, -1, 'the npm entry has an ignore list');
-  const ignored = [];
-  for (const line of lines.slice(ignoreAt + 1)) {
+  assert.ok(!lines.some(line => /dependency-name: "?acorn"?\s*$/.test(line)), 'acorn is not ignored');
+  const groupsAt = lines.findIndex(line => line === '    groups:');
+  assert.notEqual(groupsAt, -1, 'the npm entry has groups');
+  const groups = [];
+  for (const line of lines.slice(groupsAt + 1)) {
     if (!/^ {6}/.test(line)) break;
-    ignored.push(line);
+    if (/^ {6}\S/.test(line)) groups.push({ name: line.trim(), keys: [] });
+    else groups.at(-1).keys.push(line.trim());
   }
-  const at = ignored.findIndex(line => /^ {6}- dependency-name: "acorn"$/.test(line));
-  assert.notEqual(at, -1, `acorn is ignored: ${ignored.join(' | ')}`);
-  assert.ok(!/^ {8}\S/.test(ignored[at + 1] || ''), 'with no update-types or versions limit');
+  assert.ok(groups.length > 0, 'at least one npm group');
+  for (const group of groups) assert.ok(group.keys.includes('exclude-patterns: ["acorn"]'), `${group.name} leaves acorn out: ${group.keys.join(' | ')}`);
 });
 
 test('this repository passes its own readers-first check', () => {
