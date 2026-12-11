@@ -716,3 +716,62 @@ test('settings: a setting of the wrong type is reported by place when its name i
     }
   });
 });
+
+// ---- PR 2013 G2 fixes ----
+
+// PR 2013 G2 L1: a naming rule whose {...} part fills to a live name named live's resource.
+test('map: a naming rule that can fill to a live name fails, in-process and by the CLI', async (t) => {
+  const cases = [
+    ['a part that fills to the rest of a live name', 'rehearsal-database', 'app-{run}'],
+    ['parts between the letters of a live name', 'rehearsal-database', 'a{x}p{y}-db'],
+    ['a part that fills to everything after the first letter', 'rehearsal-database', 'a{run}'],
+    ['a nested part', 'rehearsal-database', 'app-f{{run}}s'],
+    ['other case', 'rehearsal-database', 'APP-{run}']
+  ];
+  for (const [name, id, spelling] of cases) {
+    await t.test(name, () => {
+      const map = mapExample();
+      resource(map, id).name = spelling;
+      const result = MAP.checkMap(map);
+      assert.equal(result.verdict, 'FAIL');
+      assert.equal(result.standing_ok_covers, null);
+      assert.ok(codes(result).includes(MAP.REASONS.REHEARSAL_NAME_IS_LIVE), JSON.stringify(result.reasons));
+    });
+  }
+  await t.test('a live naming rule is compared as a pattern too', () => {
+    const map = mapExample();
+    resource(map, 'rehearsal-ai-key').live_name = 'app-ai-{env}';
+    resource(map, 'rehearsal-ai-key').name = 'app-ai-rehearsal';
+    assert.ok(codes(MAP.checkMap(map)).includes(MAP.REASONS.REHEARSAL_NAME_IS_LIVE));
+  });
+  await t.test('by the CLI: exit 2 with the reason', () => {
+    const map = mapExample();
+    resource(map, 'rehearsal-database').name = 'app-{run}';
+    const run = cli(mapCheckerPath, [scratch(t, 'map.json', map)]);
+    assert.equal(run.status, 2, run.stderr);
+    assert.match(run.stdout, /REHEARSAL_NAME_IS_LIVE/);
+  });
+  await t.test('a rule that cannot fill to any live name passes, and so does the shipped example', () => {
+    for (const spelling of ['rehearsal-{run}-db', 'app-db-rehearsal-{run}', 'x{run}-db']) {
+      const map = mapExample();
+      resource(map, 'rehearsal-database').name = spelling;
+      const result = MAP.checkMap(map);
+      assert.equal(result.verdict, 'PASS', `${spelling}: ${JSON.stringify(result.reasons)}`);
+    }
+    assert.equal(MAP.checkMap(mapExample()).verdict, 'PASS');
+  });
+});
+
+// PR 2013 G2 L3: cleanup's rehearsal-bucket compare had no test of its own.
+test('map: cleanup naming a bucket rule that can fill to a live name gets CLEANUP_NOT_REHEARSAL', async (t) => {
+  for (const spelling of ['app-files{run}', 'app-f{x}s']) {
+    await t.test(spelling, () => {
+      const map = mapExample();
+      resource(map, 'rehearsal-bucket').name = spelling;
+      map.cleanup.buckets = [spelling];
+      const result = MAP.checkMap(map);
+      assert.ok(codes(result).includes(MAP.REASONS.CLEANUP_NOT_REHEARSAL), JSON.stringify(result.reasons));
+      assert.equal(result.standing_ok_covers, null);
+    });
+  }
+});
