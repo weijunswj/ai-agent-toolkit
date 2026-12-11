@@ -58,7 +58,11 @@ function registryPaths(stateDir) {
 //   installFails    install exits 1 and changes nothing (a reinstall that cannot complete)
 //   updateDisables  update turns the plugin off in settings.json and exits 1 (an update that breaks
 //                   the copy Claude Code runs)
-//   listFailsAfterUpdate  every `plugin list` after an update exits 1 (no state can be read after it)
+//   updateMovesSource  update points the marketplace at another folder and exits 1 (the plugin stays on
+//                   but fails setup's checks)
+//   listFailsAfterUpdate  every `plugin list` after an update acts exits 1 (no state can be read after it)
+//   updateDelayMs   update waits this long before it acts, as a real update does work before it writes,
+//                   so the helper's first `plugin list` reads the state from before the update
 function writeRegistryFakeClaude(stateDir, options = {}) {
   const paths = registryPaths(stateDir);
   const recordVersion = options.recordVersion || expectedVersion();
@@ -74,7 +78,7 @@ function writeRegistryFakeClaude(stateDir, options = {}) {
   fs.writeFileSync(script, `'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const options = ${JSON.stringify({ recordVersion, updateNoop: Boolean(options.updateNoop), installStale: Boolean(options.installStale), corruptRegistry: Boolean(options.corruptRegistry), updateFails: Boolean(options.updateFails), installFails: Boolean(options.installFails), updateDisables: Boolean(options.updateDisables), listFailsAfterUpdate: Boolean(options.listFailsAfterUpdate) })};
+const options = ${JSON.stringify({ recordVersion, updateNoop: Boolean(options.updateNoop), installStale: Boolean(options.installStale), corruptRegistry: Boolean(options.corruptRegistry), updateFails: Boolean(options.updateFails), installFails: Boolean(options.installFails), updateDisables: Boolean(options.updateDisables), listFailsAfterUpdate: Boolean(options.listFailsAfterUpdate), updateDelayMs: options.updateDelayMs || 0, updateMovesSource: Boolean(options.updateMovesSource) })};
 const id = ${JSON.stringify(REGISTRY_FAKE_PLUGIN_ID)};
 const market = ${JSON.stringify(setup.TOOLKIT_MARKETPLACE_NAME)};
 const configDir = process.env.CLAUDE_CONFIG_DIR;
@@ -113,12 +117,20 @@ if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'add') {
   process.exit(0);
 }
 if (args[0] === 'plugin' && args[1] === 'update') {
+  if (options.updateDelayMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, options.updateDelayMs);
   count('update');
   const state = registry();
   const record = (state.plugins[id] || [])[0];
   if (!record) { process.stderr.write('Plugin not installed\\n'); process.exit(1); }
   if (options.corruptRegistry) { fs.writeFileSync(files.installed, '{invalid'); process.stderr.write('Failed to save installed_plugins.json\\n'); process.exit(1); }
   if (options.updateFails) { process.stderr.write('Failed to update plugin\\n'); process.exit(1); }
+  if (options.updateMovesSource) {
+    const elsewhere = path.join(pluginsDir, 'elsewhere');
+    fs.mkdirSync(elsewhere, { recursive: true });
+    write(files.known, { [market]: { source: { source: 'directory', path: elsewhere }, installLocation: elsewhere, lastUpdated: now } });
+    process.stderr.write('Failed to update plugin\\n');
+    process.exit(1);
+  }
   if (options.updateDisables) {
     const settings = read(files.settings, {});
     settings.enabledPlugins = { ...(settings.enabledPlugins || {}), [id]: false };
@@ -303,17 +315,32 @@ test('--verify on a stale registration names the plugin update as the fix', () =
 });
 
 // PR 2020 G2 L2: when no `plugin list` read succeeds after the update, the helper cannot know the state,
-// so it reports it unknown and fails, never the state from before the update as current.
+// so it reports it unknown and fails, never the state from before the update as current. The update
+// waits before it acts, so the first read always succeeds with the state from before it (PR 2030 G2 M1).
 test('a registration-only lag with no state readable after the update reports unknown, not current', () => {
   const stateDir = tmpRoot();
-  const fake = writeRegistryFakeClaude(stateDir, { recordVersion: releasesFrom(expectedVersion(), -2), updateNoop: true, listFailsAfterUpdate: true });
+  const fake = writeRegistryFakeClaude(stateDir, { recordVersion: releasesFrom(expectedVersion(), -2), updateNoop: true, listFailsAfterUpdate: true, updateDelayMs: 600 });
   const result = runSetup('--write', fake, [], { env: FAST_FALLBACK_ENV() });
   assert.equal(result.status, 1, result.stderr);
   assert.equal(result.stdout.trim(), '', 'no summary claims the plugin current');
-  assert.match(result.stderr, /^FAIL: No Claude Code plugin list read succeeded after `claude plugin update`, so whether ai-agent-toolkit@ai-agent-toolkit-local is installed, turned on and current is unknown\./m);
+  assert.match(result.stderr, /^FAIL: No Claude Code plugin list read succeeded after `claude plugin update` finished, so whether ai-agent-toolkit@ai-agent-toolkit-local is installed, turned on and current is unknown\./m);
   assert.match(result.stderr, /Failed to list plugins/);
   assert.doesNotMatch(result.stderr, /setup leaves the plugin installed as Claude Code runs it|^STALE:/m);
   assert.deepEqual(readCalls(stateDir), { ...ZERO_CALLS, update: 1 }, 'never uninstalled');
+});
+
+// An update still running at the deadline leaves no read taken after it, so its state is unknown too,
+// even though every read while it ran succeeded.
+test('a registration-only lag whose update is still running at the deadline reports unknown, not current', () => {
+  const stateDir = tmpRoot();
+  const fake = writeRegistryFakeClaude(stateDir, { recordVersion: releasesFrom(expectedVersion(), -2), updateNoop: true, updateDelayMs: 5000 });
+  const result = runSetup('--write', fake, [], { env: FAST_FALLBACK_ENV() });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stdout.trim(), '');
+  assert.match(result.stderr, /^FAIL: No Claude Code plugin list read succeeded after `claude plugin update` finished/m);
+  assert.match(result.stderr, /did not produce a verified install within 1500ms/);
+  const calls = readCalls(stateDir);
+  assert.deepEqual([calls.uninstall, calls.marketplaceAdd, calls.install], [0, 0, 0], 'never uninstalled or reinstalled');
 });
 
 // An update that breaks the copy Claude Code runs on a registration-only lag fails loudly with the state
@@ -335,6 +362,19 @@ test('a registration-only lag whose update breaks the running copy fails loudly 
   assert.equal(next.status, 0, next.stderr);
   assert.deepEqual(readCalls(stateDir), { update: 1, uninstall: 1, marketplaceAdd: 1, install: 1 });
   assert.equal(JSON.parse(next.stdout).registration_current, true);
+});
+
+// PR 2030 G2 L1: an update that leaves the plugin on but failing setup's checks is worded by what is known,
+// never as a plugin Claude Code no longer runs.
+test('a registration-only lag whose update leaves the plugin on but failing its checks says only that', () => {
+  const stateDir = tmpRoot();
+  const fake = writeRegistryFakeClaude(stateDir, { recordVersion: releasesFrom(expectedVersion(), -2), updateMovesSource: true });
+  const result = runSetup('--write', fake, [], { env: FAST_FALLBACK_ENV() });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /^FAIL: .*not the managed Toolkit checkout/m);
+  assert.match(result.stderr, /^WARN: claude plugin update left the plugin turned on but failing setup's checks \(the FAIL lines\); this run does not reinstall it, and the next `refresh toolkit` reinstalls it: /m);
+  assert.doesNotMatch(result.stderr, /no longer runs it|setup leaves the plugin installed as Claude Code runs it/);
+  assert.deepEqual(readCalls(stateDir), { ...ZERO_CALLS, update: 1 });
 });
 
 // A plugin that is turned off is not a registration-only lag: the full install path runs, and an install
