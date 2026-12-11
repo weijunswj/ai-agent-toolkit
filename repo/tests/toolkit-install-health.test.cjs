@@ -97,12 +97,15 @@ test('the plugin check names the registered version and says stale, never curren
   assert.equal(current.status, STATUS.PASSED);
   assert.equal(byId(current, 'plugin').summary, `Claude Code runs Toolkit ${VERSION} from the managed checkout; its registration is ${VERSION}.`);
 
-  const stale = check.run({ plugin: plugin(root, { registered_version: '3.165.0', registration_current: false,
-    registration_fix: 'claude plugin update ai-agent-toolkit@ai-agent-toolkit-local --scope user' }), topology: 'root-only' });
-  assert.equal(stale.status, STATUS.ACTION);
-  assert.equal(byId(stale, 'plugin').summary, `Toolkit ${VERSION} runs from the managed checkout, but its registration still says 3.165.0 (stale).`);
-  assert.doesNotMatch(byId(stale, 'plugin').summary, /fresh|not enforced/);
-  assert.match(stale.actions[0], /Run `refresh toolkit`; if it stays stale, run `claude plugin update ai-agent-toolkit@ai-agent-toolkit-local --scope user`/);
+  // The fix is the app adapter's: the update when none ran, a reinstall by hand after one left it unchanged.
+  for (const action of ['Run `refresh toolkit`; if it stays stale, run `claude plugin update ai-agent-toolkit@ai-agent-toolkit-local --scope user`.',
+    'Reinstall the plugin by hand: `claude plugin uninstall ai-agent-toolkit@ai-agent-toolkit-local --scope user --keep-data`, then `claude plugin install ai-agent-toolkit@ai-agent-toolkit-local --scope user`.']) {
+    const stale = check.run({ plugin: plugin(root, { registered_version: '3.165.0', registration_current: false, registration_action: action }), topology: 'root-only' });
+    assert.equal(stale.status, STATUS.ACTION);
+    assert.equal(byId(stale, 'plugin').summary, `Toolkit ${VERSION} runs from the managed checkout, but its registration still says 3.165.0 (stale).`);
+    assert.doesNotMatch(byId(stale, 'plugin').summary, /fresh|not enforced/);
+    assert.equal(stale.actions[0], action);
+  }
 
   // Updated this run: restart-required, naming the new registration and the old copy Claude Code marked for its own cleanup.
   const updated = check.run({ plugin: plugin(root, { registered_version: VERSION, registration_current: true, updated_this_run: true,

@@ -77,9 +77,10 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         const scope = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-auto-merge-eligible.cjs'), 'utf8');
         assert.deepEqual([...scope.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-hook-graph.cjs'", "'./toolkit-governance-ready.cjs'"]);
         const hookGraph = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-hook-graph.cjs'), 'utf8');
-        // Its own loads are its top-level requires; the other `require(` texts are in its finding messages.
+        // Its own loads are its top-level requires, and the only `require(` texts in it (its finding
+        // messages name the call from the token they read).
         assert.deepEqual([...hookGraph.matchAll(/^const [^=]+= require\(([^)]*)\)/gm)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'"]);
-        assert.deepEqual([...hookGraph.matchAll(/\brequire\s*\(/g)].length, 5, 'three loads and two finding messages');
+        assert.deepEqual([...hookGraph.matchAll(/\brequire\s*\(/g)].length, 3, 'three loads and no other require text');
         // It takes only spawnSync from child_process and calls it once, for git (its other spawn and fork
         // texts are the names and messages of the edges it reads in other files).
         assert.match(hookGraph, /^const \{ spawnSync \} = require\('node:child_process'\);$/m);

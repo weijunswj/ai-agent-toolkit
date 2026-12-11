@@ -659,10 +659,11 @@ function terminateChild(child) {
   }
 }
 
+// The latest read decides: a list read that failed after a good one is reported, never the older state.
 function formatStateErrors(state, listError) {
+  if (listError) return listError.message;
   const errors = [...(state?.errors || []), ...(state?.registrationError ? [state.registrationError] : [])];
   if (errors.length) return errors.join('; ');
-  if (listError) return listError.message;
   return 'no installed-state verification was available';
 }
 
@@ -681,6 +682,10 @@ function mutationLingerWarning(args) {
 class ClaudePluginMutationOperation {
   #command; #mutationArgs; #options; #expectedSourceCommit = '';
   #deadlineMs; #pollMs; #startedAt; #child; #childExit = null; #childError = null; #lastState = null; #lastListError = null;
+  // The last state from a list read that started after the command exited: only it shows what the
+  // command left. An earlier read may predate the command's effect, and a command still running at the
+  // deadline leaves none (its state is unknown).
+  #stateAfterExit = null;
 
   constructor(command, mutationArgs, options = {}) {
     this.#command = command; this.#mutationArgs = mutationArgs; this.#options = options;
@@ -692,7 +697,7 @@ class ClaudePluginMutationOperation {
   get #verificationErrors() { return formatStateErrors(this.#lastState, this.#lastListError); }
 
   #failed(failure, childFailed, state = this.#lastState) {
-    return { ok: false, state, warning: '', childFailed, failure };
+    return { ok: false, state, stateAfterExit: this.#stateAfterExit, warning: '', childFailed, failure };
   }
 
   // Returns a failure result when the command cannot start, otherwise null.
@@ -711,6 +716,7 @@ class ClaudePluginMutationOperation {
   // One verification pass; returns the verified result or null to keep polling.
   async #pollOnce() {
     const options = this.#options;
+    const afterExit = Boolean(this.#childExit || this.#childError);
     try {
       const pluginList = runClaudeJson(this.#command, ['plugin', 'list', '--json']);
       this.#lastListError = null;
@@ -719,6 +725,7 @@ class ClaudePluginMutationOperation {
         expectedVersion: options.expectedVersion,
         repoCommit: this.#expectedSourceCommit
       });
+      if (afterExit) this.#stateAfterExit = this.#lastState;
       if (!fullyCurrent(this.#lastState)) return null;
       // The synchronous state poll starves the event loop, so a child that
       // already exited may not have had its exit event processed yet. Wait
@@ -894,6 +901,28 @@ function fullyCurrent(state) {
   return Boolean(state?.ok && !state.registrationStale);
 }
 
+// The fix for a registration still stale at the end of this run. Once this run's `claude plugin update`
+// left it unchanged, running the update again, directly or through refresh, cannot fix it.
+function registrationAction(state, scope, updateLeftItStale) {
+  if (state.registrationNewer) return `Update the managed Toolkit checkout to ${state.registeredVersion} or newer, or leave the newer registration as it is.`;
+  if (updateLeftItStale) {
+    return `This run's \`claude plugin update\` left the registration at ${state.registeredVersion || 'no version'}, so running it or \`refresh toolkit\` again will not fix it. `
+      + `Reinstall the plugin by hand: \`claude plugin uninstall ${pluginId()} --scope ${scope} --keep-data\`, then \`claude plugin install ${pluginId()} --scope ${scope}\`, then start a new Claude Code session.`;
+  }
+  return `Run \`refresh toolkit\`; if it stays stale, run \`claude plugin update ${pluginId()} --scope ${scope}\`.`;
+}
+
+// The warning for a registration-only lag whose update did not verify, by what the update left.
+function unverifiedUpdateWarning(state, failure) {
+  if (!state) return `claude plugin update ran, but no plugin list read succeeded after it finished: ${failure}`;
+  if (state.ok) return `claude plugin update did not bring the registration current, so setup leaves the plugin installed as Claude Code runs it: ${failure}`;
+  // Only a removed or turned-off plugin is known not to run; one still on may run, so say only what failed.
+  const outcome = !state.installed ? 'removed the plugin, so Claude Code no longer runs it'
+    : state.installed.enabled === false ? 'turned the plugin off, so Claude Code no longer runs it'
+      : 'left the plugin turned on but failing setup\'s checks (the FAIL lines)';
+  return `claude plugin update ${outcome}; this run does not reinstall it, and the next \`refresh toolkit\` reinstalls it: ${failure}`;
+}
+
 function claudeToolkitInstallCommands(repoRoot, scope = DEFAULT_SCOPE) {
   return [
     ['plugin', 'marketplace', 'add', repoRoot],
@@ -1010,6 +1039,7 @@ async function main(argv = process.argv.slice(2)) {
   const registrationOnlyLag = state.ok && state.registrationStale;
   const runningBefore = state.ok ? { version: runningVersion(state.installed), folder: pluginRunFolder(state.installed) } : null;
   let mutated = false;
+  let updateLeftItStale = false;
   if (options.write && !fullyCurrent(state) && !state.refusesDowngrade && (!state.ok || state.canUpdateInPlace)) {
     mutated = true;
     const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
@@ -1036,10 +1066,19 @@ async function main(argv = process.argv.slice(2)) {
           if (updateOutcome.warning) warnings.push(updateOutcome.warning);
         } else if (registrationOnlyLag) {
           // No uninstall + reinstall for a registration-only lag: a reinstall that cannot complete would
-          // leave a working plugin uninstalled. The latest verified state is reported: still stale is action
-          // required (owner answer 2A); a running copy the update broke fails loudly below.
-          if (updateOutcome.state) state = updateOutcome.state;
-          warnings.push(`claude plugin update did not bring the registration current, so setup leaves the plugin installed as Claude Code runs it: ${updateOutcome.failure}`);
+          // leave a working plugin uninstalled. The state read after the update is reported: still stale is
+          // action required (owner answer 2A); a running copy the update broke fails loudly below, and with
+          // no read after the update the state is unknown, never the state from before it. Only a read that
+          // started after the update exited counts: one taken while it ran may predate its effect.
+          const after = updateOutcome.stateAfterExit;
+          warnings.push(unverifiedUpdateWarning(after, updateOutcome.failure));
+          if (!after) {
+            for (const warning of warnings) console.error(`WARN: ${warning}`);
+            console.error(`FAIL: No Claude Code plugin list read succeeded after \`claude plugin update\` finished, so whether ${pluginId()} is installed, turned on and current is unknown. Run \`refresh toolkit\` again to recheck.`);
+            return 1;
+          }
+          state = after;
+          updateLeftItStale = state.ok && state.registrationStale;
         } else if (updateOutcome.childFailed) {
           warnings.push(`claude plugin update did not exit cleanly, falling back to uninstall + reinstall: ${updateOutcome.failure}`);
         } else {
@@ -1122,6 +1161,8 @@ async function main(argv = process.argv.slice(2)) {
     cache_path: cachePath,
     registered_version: state.registeredVersion,
     registration_current: !state.registrationStale,
+    // The fix for a stale registration, as setup's install check names it; empty when current.
+    registration_action: state.registrationStale ? registrationAction(state, options.scope, updateLeftItStale) : '',
     // Whether this run changed the copy Claude Code runs (installed, turned on, or another folder or
     // version), so open sessions need a new one; a registration-only update changes nothing they run.
     running_copy_changed: mutated && !(runningBefore && runningBefore.version === runningVersion(state.installed)
@@ -1140,9 +1181,7 @@ async function main(argv = process.argv.slice(2)) {
   for (const warning of warnings) console.error(`WARN: ${warning}`);
   if (state.registrationStale) {
     console.error(`STALE: ${state.registrationError}`);
-    console.error(state.registrationNewer
-      ? `Update the managed Toolkit checkout to ${state.registeredVersion} or newer, or leave the newer registration as it is.`
-      : `Run \`refresh toolkit\`; if it stays stale, run \`claude plugin update ${pluginId()} --scope ${options.scope}\`.`);
+    console.error(summary.registration_action);
   }
   if (options.json) console.log(JSON.stringify(summary, null, 2));
   else {
