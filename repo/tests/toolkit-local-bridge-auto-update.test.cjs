@@ -149,7 +149,7 @@ test('a move that brings a setup row an app\'s last setup run did not show is co
     for (const name of row.said) assert.equal((result.stdout.match(new RegExp(unsetLine(name).source, 'gm')) || []).length, 1, `${row.name}: ${name}`);
     assert.equal((result.stdout.match(/no value yet/g) || []).length, row.said.length, row.name);
     assert.equal(result.stdout.split(UNRECORDED_SETTINGS).length - 1, row.unrecorded ? 1 : 0, `${row.name}: the line for a computer with no setup rows recorded`);
-    assert.equal(state.setup_rows_unrecorded, row.unrecorded === true, row.name);
+    assert.equal(state.setup_rows_unrecorded, row.unrecorded ? 'said' : '', row.name);
   }
 });
 

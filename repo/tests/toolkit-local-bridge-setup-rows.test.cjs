@@ -38,7 +38,7 @@ test('a move on a computer with no setup rows recorded says once that settings m
   assert.match(first.stdout, NOTICE);
   assert.equal(first.stdout.split(UNRECORDED_SETTINGS).length - 1, 1, 'said once, on the move that found nothing recorded');
   assert.match(UNRECORDED_SETTINGS, /say setup toolkit/);
-  assert.equal(readJson(path.join(hub, 'state.json')).setup_rows_unrecorded, true);
+  assert.equal(readJson(path.join(hub, 'state.json')).setup_rows_unrecorded, 'said', 'marked said once the notice printed it');
   // A later move with still nothing recorded says nothing more.
   fs.writeFileSync(path.join(seed, 'NEWS.txt'), 'two\n');
   git(seed, ['commit', '-am', 'two']);
@@ -51,8 +51,42 @@ test('a move on a computer with no setup rows recorded says once that settings m
   const setup = spawnSync(process.execPath, [script, '--hub', hub, '--setup-rows-seen', 'claude-code', '--write'], { cwd: root, encoding: 'utf8', timeout: 120000, env: { ...process.env, HOME: root, USERPROFILE: root } });
   assert.equal(setup.status, 0, setup.stderr);
   const state = readJson(path.join(hub, 'state.json'));
-  assert.equal(state.setup_rows_unrecorded, false);
+  assert.equal(state.setup_rows_unrecorded, '');
   assert.ok(state.setup_rows_seen['claude-code'].length > 0);
+});
+
+// PR 2036 G2 L1: a move whose hand-over to the moved checkout's bridge fails prints no notice, so the
+// line is still owed: the next move that prints a notice says it, once. Red on fd8fc60: the failed move
+// had already marked it said, so no later move ever said it.
+test('a move that fails its hand-over prints no line and keeps it owed for the next notice', (t) => {
+  const root = tmpRoot(t);
+  const { origin, seed, managed } = staleManagedCheckout(root);
+  const seedBridge = path.join(seed, 'repo', 'scripts', 'toolkit-local-bridge.cjs');
+  const good = fs.readFileSync(seedBridge);
+  fs.writeFileSync(seedBridge, "'use strict';\nprocess.exit(3);\n");
+  git(seed, ['commit', '-am', 'a release whose bridge fails when run']);
+  git(seed, ['push', 'origin', 'main']);
+  installToolkit(root, managed);
+  const hub = recordCheckout(root, managed, origin);
+  const said = (out) => out.split(UNRECORDED_SETTINGS).length - 1;
+  const first = hook(root, hub, managed, { bridge: script });
+  assert.equal(readJson(path.join(hub, 'state.json')).last_repo_update_status, 'sync-delegation-failed', first.stdout + first.stderr);
+  assert.equal(said(first.stdout), 0, 'no notice, so no line');
+  assert.equal(readJson(path.join(hub, 'state.json')).setup_rows_unrecorded, 'owed', 'still owed');
+  fs.writeFileSync(seedBridge, good);
+  git(seed, ['commit', '-am', 'a fixed release']);
+  git(seed, ['push', 'origin', 'main']);
+  const second = hook(root, hub, managed, { bridge: script });
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, NOTICE);
+  assert.equal(said(second.stdout), 1, 'the next notice says the owed line');
+  assert.equal(readJson(path.join(hub, 'state.json')).setup_rows_unrecorded, 'said');
+  fs.writeFileSync(path.join(seed, 'NEWS.txt'), 'three\n');
+  git(seed, ['commit', '-am', 'three']);
+  git(seed, ['push', 'origin', 'main']);
+  const third = hook(root, hub, managed, { bridge: script });
+  assert.match(third.stdout, NOTICE);
+  assert.equal(said(third.stdout), 0, 'said once only');
 });
 
 // Row 10 (#1546, INT-TK421-1505): a release that changes a setup row's entry (its words, default or

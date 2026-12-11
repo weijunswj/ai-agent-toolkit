@@ -17,8 +17,8 @@ const MAX_LINE = 160;
 const HOOK_FILES = Object.freeze({ 'claude-plugin': '.claude-plugin/hooks/hooks.json', 'codex-plugin': '.codex-plugin/hooks/hooks.json', repo: '.claude-plugin/hooks/hooks.json' });
 const SKILL_FILE = /^skills\/[^/]+\/SKILL\.md$/;
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
-// Said once, when a move finds that no setup run on this computer recorded the settings it showed (setup
-// ran before Toolkit recorded them), so newer settings cannot be counted.
+// Said once, by the first notice after a move finds that no setup run on this computer recorded the
+// settings it showed (setup ran before Toolkit recorded them), so newer settings cannot be counted.
 const UNRECORDED_SETTINGS = "Toolkit settings may have been added since this computer's last setup: tell the user once to say setup toolkit to see them.";
 
 function compare(left, right) {
@@ -56,8 +56,9 @@ function homeRelative(file, environment) {
 
 // `git(args)` returns { ok, stdout } for a git command in the checkout. `hooksRunCheckout` is true
 // when this session's hooks run from the checkout itself (Claude Code running Toolkit in place), so
-// the next hook call already runs the new scripts. `unrecordedSettings` is true on the one move that
-// found no setup rows recorded on this computer (UNRECORDED_SETTINGS). Returns '' when the run moved nothing.
+// the next hook call already runs the new scripts. `unrecordedSettings` is true while the bridge owes
+// UNRECORDED_SETTINGS (no setup rows recorded on this computer, and no notice has printed it yet).
+// Returns '' when the run moved nothing.
 function updateNotice({ git, fromCommit, toCommit, changedFiles = [], syncSource = 'claude-plugin', hooksRunCheckout = false, environment = process.env, unsetSettings = {}, unrecordedSettings = false }) {
   if (!fromCommit || !toCommit || fromCommit === toCommit) return '';
   const show = (commit, file) => { const result = git(['show', `${commit}:${file}`]); return result.ok ? result.stdout : ''; };
