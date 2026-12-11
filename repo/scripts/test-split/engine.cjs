@@ -13,7 +13,9 @@
 // `command({ files, concurrency, resultsFile })` (the child process that runs the units and writes
 // one result record per line to resultsFile), `clockEnv(env, days)` (the environment that moves the
 // test clock; a piece that cannot move it has none), `readResults(resultsFile)` and `summaryFields()`
-// (fields every summary of the piece's runs carries; two pieces of one run never set the same one). A
+// (fields every summary of the piece's runs carries; two pieces of one run never set the same one),
+// and optionally `toolTests(paths)` (the tracked paths its own test tool would run as tests, units or
+// not, so the unclaimed-tests check names those it does not claim). A
 // result record is `{ file, counts, duration_ms }` per unit, or `{ skipped_test: { file, name, kind,
 // suite } }` per skipped or todo test; a unit that did not load has no record.
 //
@@ -741,6 +743,11 @@ function changedPaths(root, base) {
   return [...new Set([...committed, ...working].map((item) => item.trim().replace(/^"|"$/g, '')).filter(Boolean))];
 }
 
+// Every path git tracks in root, repo-relative with forward slashes.
+function trackedPaths(root) {
+  return git(root, ['ls-files', '-z']).split('\0').filter(Boolean);
+}
+
 // Every JSON summary under dir, nested folders included.
 function readSummaries(dir) {
   const found = [];
@@ -811,6 +818,7 @@ module.exports = Object.freeze({
   tempRootError,
   testedCommit,
   totalsLine,
+  trackedPaths,
   verifyCiSummaries,
   verifyCommit,
   writeJson,
