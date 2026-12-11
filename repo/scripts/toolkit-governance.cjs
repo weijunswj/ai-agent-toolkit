@@ -1296,7 +1296,7 @@ class ToolkitGovernanceCli {
   }
 
   // The controller's step when its turn-end check says the programme file is behind this Toolkit
-  // (toolkit-owed-check-hook.cjs programmeBehind, INT-TK421-1531): the programme file update, prepared
+  // (toolkit-owed-check-governance.cjs programmeBehind, INT-TK421-1531): the programme file update, prepared
   // with no question, since it holds only what Toolkit derives (min_toolkit moved to the newest release
   // older copies must update to, the required checks, Dependabot following the auto-merge answer); the
   // owner merges it with the merge
