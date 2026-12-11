@@ -14,7 +14,8 @@ const SKILL = 'skills/frontend-art-direction/SKILL.md';
 const REFERENCE = 'skills/frontend-art-direction/references/existing-design-sources.md';
 const README = 'skills/frontend-art-direction/README.md';
 const CONTRACT = 'skills/frontend-art-direction/references/design-md-contract.md';
-const FILES = [SKILL, REFERENCE, README, CONTRACT];
+const MATRIX = 'repo/docs/SKILL-SAFETY-MATRIX.md';
+const FILES = [SKILL, REFERENCE, README, CONTRACT, MATRIX];
 
 const tempFolders = [];
 test.after(() => { for (const dir of tempFolders) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -142,22 +143,22 @@ const PRESENT = [
     mutated: '## Mockup-driven implementation\n',
   },
   {
-    label: 'skill self-check screenshots every changed page at two widths',
+    label: 'skill self-check screenshots every changed page at two named widths',
     file: SKILL,
-    text: 'After building or changing pages, screenshot each changed page at desktop and mobile width in the host\'s own browser or screenshot tool.',
+    text: 'After building or changing pages, screenshot each changed page at desktop and mobile width (about 1280px and 375px) in the host\'s own browser or screenshot tool.',
     // The loop this replaced ran only after the user confirmed a mockup.
     mutated: 'Use this loop only after the user has confirmed a mockup or screenshot as the implementation target.',
   },
   {
     label: 'skill self-check compares with DESIGN.md and fixes what looks off',
     file: SKILL,
-    text: 'Compare it with `DESIGN.md` (or the sources found) and any confirmed mockup, fix what looks off and screenshot again.',
+    text: 'Compare it with `DESIGN.md` (or the sources found) and any confirmed mockup or screenshot, fix what looks off and screenshot again.',
     mutated: 'Compare it with any confirmed mockup.',
   },
   {
-    label: 'skill self-check keeps a confirmed mockup as the acceptance target',
+    label: 'skill self-check keeps a confirmed mockup or screenshot as the acceptance target',
     file: SKILL,
-    text: 'A confirmed mockup is the acceptance target: repeat until layout, spacing, type, colour, imagery and framing closely match it, keeping accessibility, security and app constraints.',
+    text: 'A confirmed mockup or screenshot is the acceptance target: repeat until layout, spacing, type, colour, imagery and framing closely match it, keeping accessibility, security and app constraints.',
     mutated: 'A confirmed mockup is a loose guide.',
   },
   {
@@ -167,9 +168,9 @@ const PRESENT = [
     mutated: 'Open any address the page needs, signing in where asked.',
   },
   {
-    label: 'skill self-check report line and skip line',
+    label: 'skill self-check report line and both skip forms',
     file: SKILL,
-    text: 'Report one `Design self-check:` line with what you checked and changed, or `Design self-check: skipped (no browser tool)`.',
+    text: 'Report one `Design self-check:` line with what you checked and changed, naming each page behind sign-in as `skipped (<page> needs sign-in)`, or `Design self-check: skipped (no browser tool)`.',
     mutated: 'Report the self-check when useful.',
   },
   {
@@ -181,7 +182,7 @@ const PRESENT = [
   {
     label: 'skill completion checklist names the self-check line',
     file: SKILL,
-    text: '- A `Design self-check:` line, with any confirmed mockup closely matched.',
+    text: '- A `Design self-check:` line, with any confirmed mockup or screenshot closely matched.',
     mutated: '- If a mockup or screenshot was confirmed as the implementation target, screenshot comparison was repeated until the UI closely matched it.',
   },
   {
@@ -277,20 +278,32 @@ const PRESENT = [
   {
     label: 'README self-check, report and skip line',
     file: README,
-    text: 'After building or changing pages, agents screenshot each changed page at desktop and mobile width in the host\'s own browser or screenshot tool (this skill ships no browser automation), compare it with `DESIGN.md` and any confirmed mockup, fix what looks off, and report a `Design self-check:` line, or `Design self-check: skipped (no browser tool)` when the host has none.',
+    text: 'After building or changing pages, agents screenshot each changed page at desktop and mobile width (about 1280px and 375px) in the host\'s own browser or screenshot tool (this skill ships no browser automation), compare it with `DESIGN.md` and any confirmed mockup or screenshot, fix what looks off, and report a `Design self-check:` line, or `Design self-check: skipped (no browser tool)` when the host has none.',
     mutated: 'When a mockup is confirmed, agents may screenshot the page and compare it.',
   },
   {
     label: 'README self-check opens only the app\'s own address',
     file: README,
-    text: 'They open only the app\'s own local or preview address, with no sign-in, other sites or real user data.',
+    text: 'They open only the app\'s own local or preview address, with no sign-in, other sites or real user data, and report each page behind sign-in as `skipped (<page> needs sign-in)`.',
     mutated: 'They open any address the page needs, signing in where asked.',
   },
   {
     label: 'README self-check safety posture row',
     file: README,
-    text: '| Design self-check | Screenshot only the app\'s own local or preview address with the host\'s own browser tool; no sign-in, other sites or real user data. |',
+    text: '| Design self-check | Screenshot only the app\'s own local or preview address with the host\'s own browser tool; no sign-in, other sites or real user data, and a page behind sign-in is reported as skipped. |',
     mutated: '| Design self-check | Screenshot any page the work touches. |',
+  },
+  {
+    label: 'safety matrix tooling cell names the browser self-check',
+    file: MATRIX,
+    text: 'The design self-check drives the host\'s own browser or screenshot tool on the app\'s own local or preview address; the skill ships no browser automation.',
+    mutated: 'The design self-check is documentation-only.',
+  },
+  {
+    label: 'safety matrix approval cell bounds the browser self-check',
+    file: MATRIX,
+    text: 'The design self-check browses only the app\'s own local or preview address without asking, with no sign-in, other sites or real user data, and reports a page behind sign-in as skipped; anything wider needs approval.',
+    mutated: 'The design self-check may browse any address and sign in where asked.',
   },
   {
     label: 'README generator approval names only the generator output folder',

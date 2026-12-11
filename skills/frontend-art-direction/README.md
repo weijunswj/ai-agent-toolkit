@@ -23,7 +23,7 @@ Before frontend visual changes, agents make one bounded pass for the repository'
 
 When material design work builds or redesigns an app with no `DESIGN.md` or `design.md`, agents ask the user once for a brand voice, design or site to follow, write `DESIGN.md` from the sources found, that reference and the generator's picks, and say so in the report. They never overwrite or rewrite an existing one this way.
 
-After building or changing pages, agents screenshot each changed page at desktop and mobile width in the host's own browser or screenshot tool (this skill ships no browser automation), compare it with `DESIGN.md` and any confirmed mockup, fix what looks off, and report a `Design self-check:` line, or `Design self-check: skipped (no browser tool)` when the host has none. They open only the app's own local or preview address, with no sign-in, other sites or real user data.
+After building or changing pages, agents screenshot each changed page at desktop and mobile width (about 1280px and 375px) in the host's own browser or screenshot tool (this skill ships no browser automation), compare it with `DESIGN.md` and any confirmed mockup or screenshot, fix what looks off, and report a `Design self-check:` line, or `Design self-check: skipped (no browser tool)` when the host has none. They open only the app's own local or preview address, with no sign-in, other sites or real user data, and report each page behind sign-in as `skipped (<page> needs sign-in)`.
 
 This compatibility path is documentation-only by default. Do not run `npx @google/design.md`, install `@google/design.md`, add package scripts, fetch remote assets, call external validators, or use upstream executable tooling unless the user explicitly approves that exact action and the target repo policy allows it.
 
@@ -97,5 +97,5 @@ See [INSTALL.md](INSTALL.md) for platform-specific paths.
 | Dark patterns | Ban fake urgency, deceptive opt-ins, hidden fees, and confusing unsubscribe flows. |
 | n8n and automation UI | Treat workflow triggers, credentials, executions, and destructive actions as high-risk controls. |
 | Design sources | Read the repository's existing design sources before visual changes; write a `DESIGN.md` only when the app has none, after one ask for a reference, and report it; never overwrite one or run upstream tooling without explicit approval. |
-| Design self-check | Screenshot only the app's own local or preview address with the host's own browser tool; no sign-in, other sites or real user data. |
+| Design self-check | Screenshot only the app's own local or preview address with the host's own browser tool; no sign-in, other sites or real user data, and a page behind sign-in is reported as skipped. |
 | Local generator | May be used proactively for design creation or revision only from the trusted installed skill path; require explicit approval for unverified paths or writes and keep any writes inside the documented output folder. |
