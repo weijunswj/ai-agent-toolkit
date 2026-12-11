@@ -1,12 +1,21 @@
 # Toolkit Changelog
 
-## 3.296.1
+## 3.297.0
+
+### Added
+
+- `toolkit memory tidy` now needs proof each note was opened: every verdict carries `read`, 6 or more words copied from the note's body that are not in its description, and `verify` refuses a sheet without it. A note whose body adds nothing to its description takes `read: null`, and the owner's list says so.
+- `check` flags a note, or its MEMORY.md line, that names an earlier controller writer or epoch than the programme's parent holds, a lane count other than this computer's controller settings, or a Toolkit path this release no longer has, with what each names. Facts it cannot read are one visible note and flag nothing; `verify` reads them again and refuses flags that differ. A flag never removes a note: the agent judges it, and an outdated verdict may cite a confirmed controller or lane flag as evidence.
+- A rewrite can also replace the note's MEMORY.md line (`index_line`), shown in the preview, so a controller takeover can offer its predecessor's takeover note rewritten to the current holder and epoch, line and all.
+
+### Changed
+
+- Memory tidy worksheets use schema `toolkit-memory-tidy/2`; a worksheet from the earlier schema is refused with "Run check again".
+- The programme parent reader returns the fence epoch beside the holder.
 
 ### Fixed
 
-- **Merge scope: more load and launch forms count:** the hook load graph, which decides which modules wait for the owner's merge, now follows `import()`, `module.require()` and a class that extends a required module; node started through a member read of its path (`process?.execPath`, `process['execPath']`, `require('node:process').execPath`, `(process).execPath`), a destructured `execPath`, `process.argv0`, `'node'` in a const or a template, a full path to node, or `cmd /c node`; `fork` and `Worker` under other names; and every script in one launch list (a preload and its main script, several test files). What it cannot follow (require held as a value, `createRequire`, a node command line in a const or joined with `+`, node's path held in a variable or a launch spec) makes the scope wait for the owner instead of passing silently. Some rarer forms are not followed yet, such as `fork` reached through a computed key or `bind`, `process.argv.at(0)`, and static ESM imports.
-- **Merge scope: a reused name no longer points at the wrong file:** a launch or require through a name now resolves only through the one `const` that binds it where it is used; a parameter (of a function, an arrow or a method, however the method is named), a `let` or a second binding of the same name leaves it unresolved, so the scope waits instead of following another binding's file.
-- **Hook scope declarations name each site:** every `dynamic_requires` and `dynamic_spawns` item in `repo/contracts/hooks/hook-scope.json` now lists its `sites` in the check's own words, and both the CI check and the merge scope match them exactly, so swapping a declared launch for another with the same count fails. `count` stays beside `sites` for older Toolkit copies, which match by count; a declaration from before sites, at an older merge base, is still held to its count.
+- `Works around:` ties are read anywhere in a note, such as mid-line after "How to apply", with an optional short parenthetical and up to 5 ties per note; before, only a line starting with it counted, so real workaround notes were never checked. A tie may sit in brackets. A mention in another form, or a second issue joined to a tie, is listed as unread and flags nothing.
 
 ## 3.296.0
 
