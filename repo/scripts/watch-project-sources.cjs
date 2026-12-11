@@ -41,6 +41,10 @@ const allowlists = {
     'plugins/truthstone-practices/LICENSE',
     'LICENSE'
   ],
+  'thinhledev/smooth-ux': [
+    'skills/smooth-ux/SKILL.md',
+    'LICENSE'
+  ],
   'youdede/toolkit': [
     'plugins/infrastructure-change-readiness/skills/plan-infrastructure-change/SKILL.md',
     'plugins/infrastructure-change-readiness/agents/infrastructure-change-reviewer.md',

@@ -28,7 +28,15 @@ const knownRetiredInternalSourceRepos = new Set([
 // SOURCE-LOCK source_path values must describe upstream repo paths, not the
 // Toolkit's local source-watch or published-surface layout.
 const toolkitLocalSourcePathPrefixes = ['repo/'];
+// A skills/ source_path would name Toolkit's own published surface as if it were upstream, so it
+// is refused except for a retired same-repo migration, an exact upstream copy under
+// repo/contracts/third-party/, or an outside upstream's own skills/ file that an active
+// third-party lock lists as adapted or excluded (isOutsideUpstreamSkillsFile).
 const sameRepoRootSurfaceSourcePathPrefixes = ['skills/'];
+const toolkitSourceRepo = 'weijunswj/ai-agent-toolkit';
+// A plain GitHub owner/name pair; anything else (a URL, a space, a .git suffix, a . or .. name,
+// a non-ASCII letter) is not read as an outside upstream.
+const githubRepoNamePattern = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\/(?!\.\.?$)(?!.*\.git$)[A-Za-z0-9._-]+$/i;
 // Exact third-party copies live with their skill (skills/) or, for skills setup copies into each app, under repo/contracts/third-party/.
 const rootSurfacePathPrefixes = ['skills/', 'repo/contracts/third-party/'];
 
@@ -163,9 +171,23 @@ function validateLifecycleMetadata(lock, relPath, errors) {
 }
 
 function isSameRepoRetiredRootSurfaceSource(lock, normalizedSourcePath) {
-  return lock.source_repo === 'weijunswj/ai-agent-toolkit' &&
+  return lock.source_repo === toolkitSourceRepo &&
     lock.source_lifecycle === 'retired_after_migration' &&
     sameRepoRootSurfaceSourcePathPrefixes.some((prefix) => normalizedSourcePath.startsWith(prefix));
+}
+
+// An outside upstream whose own skill sits in its skills/ folder: allowed only on an active,
+// attributed, manually reviewed third-party lock, from a plain owner/name repository that is not
+// Toolkit's own (GitHub names ignore letter case), for an adapted or excluded entry. The audit
+// still makes an adapted entry carry notes, a blob pin and an existing local file under skills/,
+// and an excluded entry carry notes and no local path.
+function isOutsideUpstreamSkillsFile(lock, file, normalizedSourcePath) {
+  return isActiveThirdPartyAttributionLock(lock) &&
+    typeof lock.source_repo === 'string' &&
+    githubRepoNamePattern.test(lock.source_repo) &&
+    lock.source_repo.toLowerCase() !== toolkitSourceRepo &&
+    normalizedSourcePath.startsWith('skills/') &&
+    (file.mode === 'adapted' || file.mode === 'excluded');
 }
 
 function validateSourcePathProvenance(lock, file, relPath, label, errors, normalizedSourcePath) {
@@ -177,8 +199,9 @@ function validateSourcePathProvenance(lock, file, relPath, label, errors, normal
   if (sameRepoRootSurfaceSourcePathPrefixes.some((prefix) => normalized === prefix.slice(0, -1) || normalized.startsWith(prefix))) {
     if (isSameRepoRetiredRootSurfaceSource(lock, normalized)) return;
     // An upstream repository's own skills/ folder, copied exactly under repo/contracts/third-party/.
-    if (lock.source_repo !== 'weijunswj/ai-agent-toolkit' && file.mode === 'exact'
+    if (lock.source_repo !== toolkitSourceRepo && file.mode === 'exact'
       && String(file.root_surface_path || '').startsWith('repo/contracts/third-party/')) return;
+    if (isOutsideUpstreamSkillsFile(lock, file, normalized)) return;
     errors.push(`${relPath} root-surface source_path is allowed only for retired same-repo migrations: ${label} uses ${file.source_path}`);
     return;
   }
