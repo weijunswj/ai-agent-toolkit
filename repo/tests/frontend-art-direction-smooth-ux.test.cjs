@@ -52,6 +52,13 @@ test('component patterns has a short, stack-neutral Responsiveness section after
   assert.ok(Buffer.byteLength(responsiveness) <= 1700, `Responsiveness section is ${Buffer.byteLength(responsiveness)} bytes`);
 });
 
+test('the SKILL.md performance gate keeps work indicators as a slow fade under reduced motion, as Responsiveness says', () => {
+  const gates = section(read(`${SKILL}/SKILL.md`), '## Performance gates');
+  const motion = gates.split('\n').filter((line) => /reduced motion/.test(line));
+  assert.equal(motion.length, 1, 'one reduced-motion line');
+  assert.match(motion[0], /When reduced motion is requested, disable it, but keep work indicators as a slow fade\./);
+});
+
 test('Loading states no longer says to disable submit controls without the busy rule, and the rubric names responsiveness', () => {
   const loading = section(read(PATTERNS), '## Loading states');
   assert.doesNotMatch(loading, /Disable risky duplicate actions during submission/);
