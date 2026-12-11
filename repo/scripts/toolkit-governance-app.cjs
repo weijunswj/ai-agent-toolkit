@@ -18,8 +18,9 @@ const { resolvePathExecutable } = require('./claude-process-launch.cjs');
 // token to a part of it (a test holds the workflows to it), and the cloud jobs contract names only
 // which of these each token takes. Actions (read) lets a token read the workflow runs at a head, which
 // the required-check readers need on a private repository (required-checks.cjs); the sweep's governed
-// token asks for it, so an App made before it was listed signs in there only once the owner accepts it
-// on the App's installation.
+// token asks for it, so an App made before it was listed signs in there only after two owner steps:
+// add Actions (read-only) in the App's own settings (Permissions, then save), then accept the new
+// permission on the App's installation.
 const APP = Object.freeze({
   variable: 'TOOLKIT_GOVERNANCE_APP_CLIENT_ID',
   secret: 'TOOLKIT_GOVERNANCE_APP_PRIVATE_KEY',

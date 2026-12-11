@@ -1,4 +1,4 @@
-# Toolkit dependency auto-merge v4. Toolkit governance copies this file into governed repositories;
+# Toolkit dependency auto-merge v5. Toolkit governance copies this file into governed repositories;
 # change the template in the Toolkit, not a copy.
 #
 # Turns on GitHub auto-merge, merge commit only, for Dependabot patch and minor updates. GitHub then
@@ -11,7 +11,8 @@
 # get one comment and stay open for the owner: major updates, minor
 # updates from a 0.x version and any update from a 0.0.x version, updates whose maintainers changed,
 # and GitHub Actions updates unless the binding sets github_actions to "auto-merge" (the default
-# keeps them for the owner). When anyone but Dependabot pushes to the pull request, re-runs it, or
+# keeps them for the owner). A package named in the binding's dependency_updates.hold list never
+# auto-merges, whatever the policy, and an unreadable list holds every update. When anyone but Dependabot pushes to the pull request, re-runs it, or
 # changes its base branch, auto-merge is turned off again and the owner is told; if that cannot be
 # confirmed, the job fails instead of saying so. GitHub starts no pull request workflow for a push
 # whose commit message asks to skip CI, so such a push does not turn auto-merge off; the required
@@ -80,6 +81,18 @@ jobs:
           if [ -z "$DEFAULT_BRANCH" ] || [ "$BASE" != "$DEFAULT_BRANCH" ]; then flag "it targets $BASE, not the default branch"; exit 0; fi
           if ! binding="$(gh api "repos/$REPOSITORY/contents/.github/toolkit-programme.json?ref=$DEFAULT_BRANCH" --jq '.content' | base64 -d)" || ! printf '%s' "$binding" | jq -e 'type == "object"' >/dev/null 2>&1; then
             flag "the programme binding on $DEFAULT_BRANCH could not be read, so the auto-merge policy is unknown"; exit 0
+          fi
+          # A held package never auto-merges, whatever the policy: it waits for its vet and the owner's
+          # merge. Names match in any letter case. Only no list, an empty one, or a list of plain names reads.
+          # The pattern ends in \z, not $: jq's $ also matches before a final newline.
+          if ! held="$(printf '%s' "$binding" | jq -c 'if .dependency_updates == null or ((.dependency_updates | type) == "object" and (.dependency_updates | has("hold") | not)) then [] elif (.dependency_updates | type) == "object" and (.dependency_updates.hold | type) == "array" and all(.dependency_updates.hold[]; type == "string" and test("^[A-Za-z0-9@][A-Za-z0-9@/._~:-]{0,213}\\z")) then .dependency_updates.hold | map(ascii_downcase) else error("unreadable") end' 2>/dev/null)"; then
+            flag "the held-package list in the programme binding could not be read"; exit 0
+          fi
+          if [ "$held" != "[]" ]; then
+            if ! hit="$(printf '%s' "${UPDATED_DEPENDENCIES:-[]}" | jq -r --argjson held "$held" 'if type == "array" and all(.[]; type == "object" and (.dependencyName | type) == "string") then ([.[].dependencyName | select(ascii_downcase as $name | any($held[]; . == $name))] | first // "") else error("unreadable") end' 2>/dev/null)"; then
+              flag "the updated packages could not be read, so the held-package list could not be checked"; exit 0
+            fi
+            if [ -n "$hit" ]; then flag "$hit is held in the programme binding: it needs its vet and the owner's merge"; exit 0; fi
           fi
           policy="$(printf '%s' "$binding" | jq -r '.dependency_updates.auto_merge // "off"' 2>/dev/null)" || policy=off
           actions="$(printf '%s' "$binding" | jq -r '.dependency_updates.github_actions // "owner"' 2>/dev/null)" || actions=owner
