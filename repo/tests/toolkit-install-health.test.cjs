@@ -114,6 +114,25 @@ test('the plugin check names the registered version and says stale, never curren
   assert.match(byId(unmarked, 'plugin').summary, /The old 3\.165\.0 copy in the plugin cache is not marked orphaned; Toolkit leaves it in place\./);
 });
 
+// A registration-only update (the copy Claude Code runs did not change) is named as such and asks for no
+// new session: open sessions already run that copy.
+test('a registration-only update is named as a registration update and asks for no restart', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-install-health-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const check = new ToolkitInstallHealthCheck({ toolkitRoot: root, expectedVersion: VERSION, hubPath: path.join(root, 'hub'),
+    helperPresets: NO_HELPER_FILES, globalRules: fakeGlobalRules(), depthSetting: { inspect: () => ({ state: 'claude-default' }) } });
+  const result = check.run({ plugin: plugin(root, { registered_version: VERSION, registration_current: true, updated_this_run: false,
+    previous_registration: { version: '3.165.0', install_path: path.join(root, 'cache', '3.165.0'), orphaned: true } }), topology: 'root-only' });
+  const entry = byId(result, 'plugin');
+  assert.equal(result.status, STATUS.PASSED);
+  assert.equal(entry.status, STATUS.PASSED);
+  assert.equal(entry.summary, `Claude Code runs Toolkit ${VERSION} from the managed checkout; its registration was updated this run from 3.165.0 to ${VERSION}. The old 3.165.0 copy in the plugin cache is marked orphaned; the app's own cleanup removes it.`);
+  assert.doesNotMatch(entry.summary, /was installed this run/);
+  assert.equal(entry.action, undefined);
+  assert.notEqual(entry.updated, true, 'no new-session notice for a registration-only update');
+  assert.deepEqual(result.actions, []);
+});
+
 test('a same-run install is restart-required, not passed and not action-required', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-install-health-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

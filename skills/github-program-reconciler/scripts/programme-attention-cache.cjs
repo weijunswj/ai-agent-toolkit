@@ -34,7 +34,9 @@
 //   number and its open pull request's number or null, and the open tasks whose next step is a controller
 //   chore (`chores`: the first few by issue, each with its chore kind, and how many in all), and the open tasks their lanes
 //   hold (`held`: issue numbers, lowest first, programme-state.cjs heldTasks; a lane stays on its task until every row is
-//   done, for the turn-end lane-hop check), with when they were read (`lanes_as_of`). Written with the owner steps; a list that could not be read
+//   done, for the turn-end lane-hop check), and the tasks the open-PR cap counts as builds (`builds`: each task number
+//   and the pull request number its document tracks or null, programme-state.cjs buildTasks; optional, an older cache
+//   holds none), for the turn-end free build slot check, with when they were read (`lanes_as_of`). Written with the owner steps; a list that could not be read
 //   is `lanes: null` with a reason code. Optional like `owner_steps`.
 // - the gate sessions `programme.cjs gate-session` recorded from this computer, one file per
 //   assignment: the host sessions by hash and whether the close is recorded. Only an accepted result
@@ -59,8 +61,9 @@ const OWNER_STEP_LIMIT = 200;
 const AGENT_UAT_LIMIT = 200;
 // At most this many builder entries are kept (one per task with an open pull request).
 const BUILDER_LIMIT = 200;
-// At most this many next tasks a free lane takes are kept.
-const LANE_PICKS = 5;
+// At most this many next tasks a free lane takes are kept: one per build slot (landing-route.cjs OPEN_PR_CAP),
+// so the turn-end check can name a pick for every free slot.
+const LANE_PICKS = require('./landing-route.cjs').OPEN_PR_CAP;
 // The controller's chores the lanes part holds at most (programme-state.cjs laneChores, given this limit), and
 // their kinds (programme-state.cjs CONTROLLER_CHORES; a test holds the two lists equal).
 const CHORES_LIMIT = 8;
@@ -202,9 +205,9 @@ function decidedOf(value) {
   return out;
 }
 
-// The lanes in use, the next tasks for a free lane, the controller's chores and the held tasks: { in_use,
-// picks: [{ issue, pr }], chores: { items: [{ issue, kind }], count }, held: [issue] or null }, when well
-// formed, else null. A cache an older Toolkit wrote has no `held`; that and `held: null` read as null (unknown, never none).
+// The lanes in use, the next tasks for a free lane, the controller's chores, the held tasks and the builds: { in_use,
+// picks: [{ issue, pr }], chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr }] or null },
+// when well formed, else null. A cache an older Toolkit wrote has no `held` or `builds`; that and null read as null (unknown, never none).
 function lanesOf(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || !Number.isSafeInteger(value.in_use) || value.in_use < 0) return null;
   if (!Array.isArray(value.picks) || value.picks.length > LANE_PICKS) return null;
@@ -226,7 +229,16 @@ function lanesOf(value) {
     if (!Array.isArray(value.held) || value.held.length > LANES_HELD_LIMIT || !value.held.every((issue, index) => positive(issue) && (index === 0 || issue > value.held[index - 1]))) return null;
     held = [...value.held];
   }
-  return { in_use: value.in_use, picks, chores: { items, count: chores.count }, held };
+  let builds = null;
+  if (Object.hasOwn(value, 'builds') && value.builds !== null) {
+    if (!Array.isArray(value.builds) || value.builds.length > BUILDER_LIMIT) return null;
+    builds = [];
+    for (const entry of value.builds) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !(entry.pr === null || positive(entry.pr)) || builds.some(other => other.issue === entry.issue)) return null;
+      builds.push({ issue: entry.issue, pr: entry.pr });
+    }
+  }
+  return { in_use: value.in_use, picks, chores: { items, count: chores.count }, held, builds };
 }
 
 // The lanes part of a cache file as read: { lanes, lanes_unknown, lanes_as_of }, as ownerStepsPart.
@@ -390,6 +402,26 @@ function patchBuilders(repository, issue, entries, deps = {}) {
   } catch { return false; }
 }
 
+// After an accepted controller write on one task, that task's part of the lanes: its build (`build`: its
+// buildTasks entry, or null when it is not a build), and, once it has a live gate (`started`), it leaves the
+// picks, so the turn-end free build slot check neither names a task started this turn nor counts its slot
+// as free. Nothing is written when the cache holds no readable lanes part or no builds list: the next
+// `attention` or refresh writes a whole one. Never throws.
+function patchLanes(repository, issue, { build = null, started = false } = {}, deps = {}) {
+  const file = cacheFile(repository, deps);
+  const before = readCache(repository, deps);
+  if (!file || !before?.lanes || !Array.isArray(before.lanes.builds) || !positive(issue) || (build !== null && build?.issue !== issue)) return false;
+  const builds = [...before.lanes.builds.filter(entry => entry.issue !== issue), ...(build ? [build] : [])].sort((a, b) => a.issue - b.issue);
+  const lanes = lanesOf({ ...before.lanes, picks: started ? before.lanes.picks.filter(entry => entry.issue !== issue) : before.lanes.picks, builds });
+  if (!lanes) return false;
+  if (JSON.stringify(lanes) === JSON.stringify(before.lanes)) return true;
+  try {
+    const { lanes: _lanes, ...value } = before;
+    writeAtomically(file, { ...value, lanes });
+    return true;
+  } catch { return false; }
+}
+
 // Replaces one task's prerequisite waits after an accepted controller write on it (`entries`: none, or
 // that task's one entry), as patchBuilders does. Never throws.
 function patchWaits(repository, issue, entries, deps = {}) {
@@ -549,4 +581,4 @@ function readGateSessions(repository, deps = {}) {
   return records;
 }
 
-module.exports = Object.freeze({ CACHE_SCHEMA, HOLDERS, HELD_LIMIT, LANE_PICKS, CHORES_LIMIT, LANES_HELD_LIMIT, CHORE_KINDS, lanesOf, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, BUILDER_LIMIT, OWNER_KINDS, agentUatsOf, agentUatDecidedAt, patchAgentUats, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, heldLandingsOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession, buildersOf, patchBuilders, WAIT_LIMIT, WAIT_ON_LIMIT, waitsOf, patchWaits });
+module.exports = Object.freeze({ CACHE_SCHEMA, HOLDERS, HELD_LIMIT, LANE_PICKS, CHORES_LIMIT, LANES_HELD_LIMIT, CHORE_KINDS, lanesOf, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, BUILDER_LIMIT, OWNER_KINDS, agentUatsOf, agentUatDecidedAt, patchAgentUats, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, heldLandingsOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession, buildersOf, patchBuilders, patchLanes, WAIT_LIMIT, WAIT_ON_LIMIT, waitsOf, patchWaits });

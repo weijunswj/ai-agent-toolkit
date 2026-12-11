@@ -1,5 +1,38 @@
 # Toolkit Changelog
 
+## 3.293.2
+
+### Fixed
+
+- **Source-lock audit ignores letter case in repository names:** a retired internal repository written in another letter case can no longer come back as an active upstream, on a `skills/` path or any other, and Toolkit's own repository in another case can no longer pass as an outside upstream whose `skills/` files are copied exactly under `repo/contracts/third-party/`.
+- **Frontend art direction reduced-motion line:** the skill's performance gate now says that when reduced motion is requested, motion is turned off but work indicators keep a slow fade, matching the Responsiveness guidance.
+
+## 3.293.1
+
+### Fixed
+
+- **A stale registration never uninstalls a working plugin:** when Claude Code runs Toolkit current and only its registration lags, and `claude plugin update` cannot bring it current, refresh no longer falls back to uninstall and reinstall. A reinstall that could not complete used to leave Toolkit uninstalled; refresh now leaves the plugin as Claude Code runs it and reports the registration as still stale (action required), naming both versions and the fix.
+- **A registration update asks for no new session:** when refresh rewrote only Claude Code's registration, the setup summary and install check said Toolkit "was installed this run" and asked for a new Claude Code session, though the copy Claude Code runs had not changed. They now name it as a registration update and ask for a new session only when the run changed the copy Claude Code runs.
+
+## 3.293.0
+
+### Added
+
+- **Free build slots are owed work:** the controller's turn-end owed check now counts free build slots (the open-PR cap less the open task pull requests and the builds with no PR yet, counted as `programme.cjs assign` counts them) and lists one pick per free slot, in the pick order the check already uses, so the controller fills every free slot that turn; where its own rules rank or reserve slots differently, it picks by those. While a ready pull request waits to land, it says new builds wait for that landing instead of naming picks. A merge waiting only for the owner's card still names its free lane unless the slots already named picks. With no free slot nothing is listed. The attention cache now keeps a pick per build slot and the builds the cap counts, and each accepted `assign`, `reopen`, `interrupt`, `update` or `return` updates that task's build and pick at once, so a task started this turn takes its slot and is not named again. A cache an older Toolkit wrote is a note until the next refresh.
+
+## 3.292.0
+
+### Changed
+
+- **Every deploy guide points to release UAT:** the secure CI/CD guide no longer says "staging first where possible". Every live deploy now runs on a test app first and passes end-to-end tests, agent UAT and owner UAT there at the same revision, and the production approval comes after that. The guide says how the owner gets the test app's link. The secure CI/CD skill, the Hostinger + Coolify deploy checklist, rollback template and production guide, and the self-hosted service safety skill each link the one release UAT page instead of restating it.
+- **Last-live moves ask for the exact build:** a rollback or traffic move to the last live revision whose artefact is a version tag or build number (no digest or full commit SHA) now gets a notice and a read-back of the build by digest or commit. A traffic move reads it back before the move too and stops if it differs, since a moved tag still matches by name.
+
+### Fixed
+
+- **Rehearsal checkers print fewer pasted values:** a key name is printed only when it is upper-case snake case with words of at most 12 characters, so an upper-case value with a word over 12 characters pasted into a name list, such as a one-time-password seed, is reported by its place. A value shaped like a name can still print, so values stay out of name lists. Both checkers share that one rule.
+- **Naming rules cannot hide a live name:** a rehearsal naming rule equal to a live name once its `{...}` parts are taken out, such as `app{run}` beside live `app`, fails as a live name, and an empty `{}` part is refused.
+- **Clearer name refusals:** a refused address form is told the bare-name rule (no address, path or prefixed id) instead of "must be a plain ASCII name".
+
 ## 3.291.0
 
 ### Added

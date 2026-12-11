@@ -3,6 +3,7 @@
 Target: `<app/service>`
 Current version: `<commit/image/config>`
 Rollback version: `<commit/image/config>`
+Release UAT: `<last live revision, or the test app and owner UAT reference for the revision going live>` ([release UAT](../../external-operation-preflight/references/release-uat.md))
 Database impact: `<none|forward-fix|restore required>`
 
 ## Approval Gate
