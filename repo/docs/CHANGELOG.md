@@ -1,5 +1,23 @@
 # Toolkit Changelog
 
+## 3.294.0
+
+### Added
+
+- **Unclaimed tests fail the gate:** a new gate command, `node repo/scripts/run-tests.cjs --unclaimed`, fails when the repository holds tests no runner piece claims, so CI would never run them. It reads tracked files only and names each one: a file named like a test (`test_*.py`, `*.spec.ts`, `*_test.go` and the like) or one a bound runner's own tool would run (for unittest, any `test*.py` in a package below its folder), a test config (`pytest.ini`, `conftest.py`, `vitest.config.*`, `jest.config.*` and the like), a test tool in a dependency or project file (`package.json`, `pyproject.toml`, `requirements*.txt`, `go.mod`, `Gemfile`), a `package.json` test script that does not run the shard engine, and a CI step under `.github` that runs a test command (`pytest`, `python -m unittest`, `go test`, `npm test`, `node --test` and the like, split over shell line continuations or not) outside the engine. A `package.json` script that starts with the engine command is still read after it. The answer is a runner piece that claims the tests, or an ignore with its reason; an ignore that matches nothing is a finding too.
+
+### Changed
+
+- **Toolkit's design-system generator tests run in the test shards:** Toolkit binds the Python unittest piece to `skills/frontend-art-direction/tools/design-system-generator/tests`, so its four test files run once per system in the shard legs and count in the CI check, in place of the gate's separate `run-design-tests.cjs` step.
+- **Python unittest piece:** a unit's run that holds a `FunctionTestCase` or a `DocFileSuite` file now gives that unit no result, since neither names the module it belongs to, so one shared by several units would be counted in each. Module, class and test names that are not ASCII are now read like ASCII ones, so a `TestCase` imported from a module named, for example, `modé` gives no result as an ASCII one does, and a unit's own non-ASCII class and test names count as its own.
+
+## 3.293.2
+
+### Fixed
+
+- **Source-lock audit ignores letter case in repository names:** a retired internal repository written in another letter case can no longer come back as an active upstream, on a `skills/` path or any other, and Toolkit's own repository in another case can no longer pass as an outside upstream whose `skills/` files are copied exactly under `repo/contracts/third-party/`.
+- **Frontend art direction reduced-motion line:** the skill's performance gate now says that when reduced motion is requested, motion is turned off but work indicators keep a slow fade, matching the Responsiveness guidance.
+
 ## 3.293.1
 
 ### Fixed

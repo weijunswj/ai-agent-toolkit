@@ -287,6 +287,72 @@ test('a skills/ source_path is allowed only for an outside upstream on an active
   }
 });
 
+// GitHub repository names ignore letter case, so the audit's name checks do too: a retired internal
+// repository written in another case cannot come back as an active upstream (on a skills/ path or
+// any other), and Toolkit's own repository in another case cannot pass as an outside upstream whose
+// skills/ files are copied exactly under repo/contracts/third-party/.
+test('repository names are compared without letter case: retired internal repositories and Toolkit itself', () => {
+  const cwd = copyRepo();
+  const scratchLock = 'repo/source-watch/provenance/example-skill/SOURCE-LOCK.json';
+  const retiredRefusal = /known retired internal source repo must stay retired_after_migration/;
+  const rootSurfaceRefusal = /root-surface source_path is allowed only for retired same-repo migrations/;
+  const n8nLock = JSON.parse(fs.readFileSync(path.join(cwd, 'repo/source-watch/provenance/n8n-io-skills/SOURCE-LOCK.json'), 'utf8'));
+  const exactCopy = n8nLock.files.find((file) => file.mode === 'exact' && file.source_path.startsWith('skills/'));
+  try {
+    fs.mkdirSync(path.join(cwd, path.dirname(scratchLock)), { recursive: true });
+    const write = (sourceRepo, files, watchPath) => {
+      const lock = {
+        source_repo: sourceRepo,
+        source_ref: 'main',
+        source_commit: 'b'.repeat(40),
+        source_lifecycle: 'active',
+        source_role: 'third_party_attribution_source',
+        source_update_policy: 'manual_review_required',
+        public_attribution_required: true,
+        watch_path: watchPath,
+        files
+      };
+      fs.writeFileSync(path.join(cwd, scratchLock), `${JSON.stringify(lock, null, 2)}\n`, 'utf8');
+      return runAudit(cwd);
+    };
+    const adapted = (sourcePath) => [{
+      mode: 'adapted',
+      source_path: sourcePath,
+      root_surface_path: 'skills/frontend-art-direction/references/component-patterns.md',
+      source_blob_sha: 'c'.repeat(40),
+      notes: 'Scratch adapted entry for the audit test.'
+    }];
+    const shapes = [['skills/ path', adapted('skills/x/SKILL.md'), 'skills/x'], ['docs/ path', adapted('docs/x.md'), 'docs']];
+
+    // Controls: an outside upstream passes on both paths.
+    for (const [label, files, watchPath] of shapes) {
+      const result = write('example-owner/example-skill', files, watchPath);
+      assert.equal(result.status, 0, `${label}: ${result.stderr}`);
+    }
+    for (const repo of ['weijunswj/ai-cicd-installer', 'WeiJunSWJ/ai-cicd-installer', 'weijunswj/AI-CICD-Installer',
+      'WEIJUNSWJ/CODEX-N8N-LOCAL-SETUP', 'weijunswj/N8n-Workflow-Templates']) {
+      for (const [label, files, watchPath] of shapes) {
+        const result = write(repo, files, watchPath);
+        assert.notEqual(result.status, 0, `${repo} on a ${label}`);
+        assert.match(result.stderr, retiredRefusal, `${repo} on a ${label}`);
+      }
+    }
+
+    // An exact copy of an upstream skills/ file under repo/contracts/third-party/: allowed for an
+    // outside upstream, refused for Toolkit's own repository in any letter case.
+    const exact = [{ ...exactCopy, source_path: 'skills/x/SKILL.md' }];
+    const outside = write('example-owner/example-skill', exact, 'skills/x');
+    assert.equal(outside.status, 0, outside.stderr);
+    for (const repo of ['weijunswj/ai-agent-toolkit', 'WeiJunSWJ/AI-Agent-Toolkit', 'WEIJUNSWJ/AI-AGENT-TOOLKIT']) {
+      const result = write(repo, exact, 'skills/x');
+      assert.notEqual(result.status, 0, repo);
+      assert.match(result.stderr, rootSurfaceRefusal, repo);
+    }
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 // watch_path names the one upstream folder source watch follows for a lock. It must be a plain
 // repo-relative POSIX path that covers every tracked source_path, or a change to a tracked file
 // outside it would never raise a notice.
