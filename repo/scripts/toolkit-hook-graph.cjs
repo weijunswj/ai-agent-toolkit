@@ -7,7 +7,7 @@
 // hook entry itself. Harness-neutral library code: it holds no harness's vocabulary.
 //
 // Edges, each followed without running anything:
-//   - a require (`require(...)`, `module.require(...)`) or `import(...)` whose argument is a string,
+//   - a load call (require, module.require or a dynamic import) whose argument is a string,
 //     `__dirname` or `__filename`, a name bound to such a value, or path.join / path.resolve (or bare
 //     join / resolve) of those; a required file that is not a script (a JSON file) is reached but not
 //     read. A name resolves only through the innermost `const` that binds it with an initializer, alone
