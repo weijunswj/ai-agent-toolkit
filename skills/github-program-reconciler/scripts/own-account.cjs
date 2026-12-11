@@ -68,6 +68,18 @@ function openerOf(pr) {
   return typeof login === 'string' && login ? login : null;
 }
 
+// Why pull requests `prs` may not board a merge train (`what` names them: 'train', or '' for members),
+// from the open list `pulls` (REST shape): each open one another account opened, or, while any is open,
+// the signed-in login unread. `readAccount()` is called only when one is open, so a train whose members
+// are not on the open list reads nothing more. [] when all may board.
+function aboardProblems(pulls, prs, readAccount, what = '') {
+  const listed = [...new Set(prs)].map(pr => pulls.find(pull => pull && pull.number === pr)).filter(Boolean);
+  if (!listed.length) return [];
+  const account = readAccount();
+  if (!account.known) return [`your GitHub login could not be read (${account.reason}), so no train boards, joins or lands its open pull requests: sign in with gh, then run it again`];
+  return listed.filter(pull => !account.actsOn(pull)).map(pull => `${what ? `${what} ` : ''}#${pull.number} was opened by ${openerOf(pull) || 'an account GitHub did not name'}, not ${account.login}: another account's pull request never boards, joins or carries a train of ours (one controller per GitHub account)`);
+}
+
 // Whether a bot opened the pull request: REST `user.type` Bot, or a login GitHub gives only to Apps
 // (`name[bot]`, or `app/name` as gh prints it).
 function botOpened(pr) {
@@ -91,4 +103,4 @@ function readSignedIn({ run, ghPath = 'gh' } = {}) {
   return OwnAccount.of(String(result.stdout || '').trim());
 }
 
-module.exports = { OwnAccount, commentAuthor, openerOf, readSignedIn };
+module.exports = { OwnAccount, aboardProblems, commentAuthor, openerOf, readSignedIn };

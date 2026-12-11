@@ -21,6 +21,12 @@ const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture: trainFixture } = require('./support/merge-train-fixture.cjs');
 const { laneSettingsHome } = require('./support/lane-settings.cjs');
+// The route stamps' model, read from the stack registry's owner-claude stack rather than copied here.
+const REGISTRY = require('../contracts/controller-kernel/stack-registry-v3.json');
+const MODEL = (function find(node) {
+  if (!node || typeof node !== 'object') return null;
+  return node['owner-claude'] || Object.values(node).map(find).find(Boolean) || null;
+}(REGISTRY)).routes.BUILDER.model;
 
 const REPOSITORY = 'acme/app';
 const TASK = 424;
@@ -175,7 +181,7 @@ test('#1934: a teammate\'s open and ready PRs neither count nor hold our build; 
   fx.openPrs(OPEN_PR_CAP - 2);
   for (const number of [201, 202]) fx.github.addPr(number, { head: sha(number), contexts: GREEN, branch: `mate/${number}`, author: 'teammate-2', body: `Refs #${number + 800}` });
   fx.github.addPr(203, { head: sha(203), contexts: GREEN, branch: 'mate/203', author: 'teammate-2', body: `Refs #${TASK}` });
-  fx.github.addComment(203, { body: `Toolkit-G2: PASS ${sha(203)} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, login: 'teammate-2', association: 'COLLABORATOR' });
+  fx.github.addComment(203, { body: `Toolkit-G2: PASS ${sha(203)} tier=NORMAL\nRoute: host-verified ${MODEL}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, login: 'teammate-2', association: 'COLLABORATOR' });
   const load = fx.load();
   assert.match(load.line, /^Open task work: 7 of 9 \(7 PRs #101, #102, #103, #104, #105, #106, #107, 0 builds with no PR yet\); new builds may start; other accounts' open PRs #201, #202, #203 are left alone and not counted$/);
   const before = snapshotOf(fx);

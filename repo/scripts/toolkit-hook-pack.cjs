@@ -963,15 +963,15 @@ class Fixture {
     const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
     const doc = { ...state.newParent({ repository, parentIssue: 1 }), attention };
     return { 'repos/toolkit-test-fixture/store/contents/state/parent-1.json?ref=main': { sha: 'e'.repeat(40), encoding: 'base64', content: Buffer.from(JSON.stringify(doc)).toString('base64') },
-      // With no landing fixture the landing read finds no open pull request.
-      ...(spec.landing ? {} : { [`repos/${repository}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [] }) };
+      // With no landing fixture the landing read finds no open pull request, signed in as the fixture's owner.
+      ...(spec.landing ? {} : { user: { login: 'fixture-owner' }, [`repos/${repository}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [] }) };
   }
 
-  // With lanes and no landing fixture, the landing read finds no open pull request, so the open task work
-  // is the cached builds alone.
+  // With lanes and no landing fixture, the landing read finds no open pull request (signed in as the
+  // fixture's owner), so the open task work is the cached builds alone.
   #lanesFixture(spec) {
     if (!spec.lanes || spec.landing) return {};
-    return { [`repos/toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [] };
+    return { user: { login: 'fixture-owner' }, [`repos/toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [] };
   }
 
   // What the controller's turn-end prerequisite read finds: each `waits` prerequisite's issue closed or

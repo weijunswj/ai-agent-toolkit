@@ -116,7 +116,7 @@ const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cj
 const { prClaims } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
 const reviewCap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
-const { OwnAccount, readSignedIn } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
+const { OwnAccount, aboardProblems, readSignedIn } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 
 const { VERDICT } = g2;
 // The commands its next steps name, by the managed checkout's absolute path (toolkit-landing-commands.cjs).
@@ -552,6 +552,15 @@ function readOpenPulls(cwd, repository, liveFile) {
   return { repository: slug, pulls: facts.pulls(), viewer: () => facts.viewer() };
 }
 
+// The open pull requests (readOpenPulls) for build and join, and `problem` when one about to board
+// (`boarding`: [prs, what] pairs, what 'train' or '' for members) was opened by another GitHub account or
+// the signed-in login is unread (own-account.cjs aboardProblems): a train carries only our own work.
+function openForBoarding(cwd, repository, liveFile, boarding = []) {
+  const open = readOpenPulls(cwd, repository, liveFile);
+  const theirs = boarding.flatMap(([prs, what]) => aboardProblems(open.pulls, prs, open.viewer, what));
+  return theirs.length ? { open, problem: theirs.join('; ') } : { open };
+}
+
 const PLAIN_REF = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const SHA40 = /^[0-9a-f]{40}$/;
 
@@ -640,4 +649,4 @@ function find(cwd, options, maxMembers) {
     ...(onto ? { onto } : {}), next };
 }
 
-module.exports = { VERDICT, BoardingFailures, GitHubFacts, LiveFacts, find, liveChecks, mainRunning, missingChecks, openTrains, packChanges, readCommitChecks, readOpenPulls, reviewFor, stackTip, stackedOn, verdictFor };
+module.exports = { VERDICT, BoardingFailures, GitHubFacts, LiveFacts, find, liveChecks, mainRunning, missingChecks, openForBoarding, openTrains, packChanges, readCommitChecks, readOpenPulls, reviewFor, stackTip, stackedOn, verdictFor };

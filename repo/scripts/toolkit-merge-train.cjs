@@ -515,27 +515,14 @@ function notRebuilt(merged) {
   return merged.listed ? `; its generated files were not rebuilt: ${String(merged.reason).replace(/\s+/g, ' ').slice(0, 120)}` : '';
 }
 
-// The open pull requests (finder.readOpenPulls), or the problem that refuses when they cannot be read:
-// a train never guesses that none is inside it.
-function openPulls(cwd, manifest, options, command) {
+// The open pull requests (finder.openForBoarding), or the problem that refuses when they cannot be read (a
+// train never guesses that none is inside it) or another account opened one of `boarding`.
+function openPulls(cwd, manifest, options, command, boarding = []) {
   try {
-    return { open: finder.readOpenPulls(cwd, manifest.repository, options.live) };
+    return finder.openForBoarding(cwd, manifest.repository, options.live, boarding);
   } catch (error) {
     return { problem: `could not read the open pull requests to check for unlisted ones inside the train (${error.message}): ${command} again online` };
   }
-}
-
-// Why pull requests `prs` (`what` names them: 'train', or '' for members) may not board, from the open
-// list (openPulls): each that is open and another GitHub account opened (one controller per account,
-// own-account.cjs, #1934: a train never carries, joins or lands another account's work), or, while any
-// is open, the signed-in login unread. The login is read only when one is open, so a train whose
-// members are not on the open list reads nothing more. [] when all may board.
-function othersAboard(open, prs, what = '') {
-  const listed = [...new Set(prs)].map(pr => open.pulls.find(pull => pull && pull.number === pr)).filter(Boolean);
-  if (!listed.length) return [];
-  const account = open.viewer();
-  if (!account.known) return [`your GitHub login could not be read (${account.reason}), so no train boards, joins or lands its open pull requests: sign in with gh, then run it again`];
-  return listed.filter(pull => !account.actsOn(pull)).map(pull => `${what ? `${what} ` : ''}#${pull.number} was opened by ${(pull.user && pull.user.login) || 'an account GitHub did not name'}, not ${account.login}: another account's pull request never boards, joins or carries a train of ours (one controller per GitHub account)`);
 }
 
 // Open pull requests the train would hold but does not list (stowaways): one whose head is inside one
@@ -611,10 +598,8 @@ function build(cwd, manifest, options) {
   if (!isAncestor(cwd, main, onto)) throw new TrainError('--onto must contain main; rebuild the earlier train on main first');
   const stacked = onto !== main;
   const refuse = problems => ({ ok: false, branch, main, onto, stacked, boarded: [], ejected: [], problems });
-  const { open, problem } = openPulls(cwd, manifest, options, 'build');
+  const { open, problem } = openPulls(cwd, manifest, options, 'build', [[landing(manifest).map(member => member.pr), '']]);
   if (problem) return refuse([problem]);
-  const theirs = othersAboard(open, landing(manifest).map(member => member.pr));
-  if (theirs.length) return refuse(theirs);
   if (!stacked && !separate) {
     const beside = trainsBeside(open, branch);
     if (beside.length) return refuse(beside);
@@ -786,11 +771,8 @@ function join(cwd, manifest, options) {
   const checked = verify(cwd, manifest, { main: options.main, head: start, stackedNoBump: true });
   if (!checked.ok) return { ok: false, branch, head: start, main, problems: ['the train does not verify at the head find saw, so nothing joined', ...checked.problems] };
   // An open pull request a joiner holds but neither manifest lists would land unseen with the train.
-  const { open, problem } = openPulls(cwd, manifest, options, 'join');
+  const { open, problem } = openPulls(cwd, manifest, options, 'join', [[[add.join.pr], 'train'], [joiners.map(member => member.pr), '']]);
   if (problem) return { ok: false, branch, head: start, main, problems: [problem] };
-  // Neither another account's train nor its pull requests: a train of ours joins only our own.
-  const theirs = [...othersAboard(open, [add.join.pr], 'train'), ...othersAboard(open, joiners.map(member => member.pr))];
-  if (theirs.length) return { ok: false, branch, head: start, main, problems: ['nothing joined', ...theirs] };
   // Listed, as at land: the train's rows, the joiners and members ejected after boarding. A row the train
   // ejected before it boarded is judged by its live head, so one moved inside a joiner is refused here.
   const before = new Set((manifest.ejected || []).filter(entry => !entry.merge).map(entry => entry.pr));
