@@ -37,7 +37,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
-const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue } = require('./toolkit-hook-pack-known-bad.cjs');
+const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue, knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
+const { expectationChanges, explainedRows } = require('./toolkit-hook-pack-expectations.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const CORPUS_REL = 'repo/tests/hook-pack/corpus';
@@ -89,6 +90,17 @@ function hookTimeoutMs(host, event, hook) {
 const DEFAULT_CONCURRENCY = Math.max(1, Math.min(6, Math.floor(os.availableParallelism() / 2)));
 // Built from pieces at run time, so no credential-shaped text sits in the repository.
 const fakeCredential = () => ['gh', 'p_', 'A1b2C3d4E5f6G7h8'.repeat(2), 'Q9r0'].join('');
+// The model a stack-registry route pins (`{pin-model:<profile>/<member>}`), in the registry's spelling, for a
+// brief's Route line and a transcript's served model alike (the gate route check reads both back through
+// registryModel), so a gate row reads the registry instead of copying a model id that a rename would leave
+// stale. An unknown route throws rather than writing a wrong model.
+function pinnedModel(profile, member) {
+  const gateRoute = require('./toolkit-gate-route.cjs');
+  const pin = require('./toolkit-controller-settings.cjs').gatePin({ registry: gateRoute.loadRegistry(), profile, member });
+  if (!pin) throw new Error(`the stack registry has no route ${profile}/${member}`);
+  if (gateRoute.registryModel(pin.model) !== pin.model) throw new Error(`the pinned model ${pin.model} does not read back as itself`);
+  return pin.model;
+}
 
 class UsageError extends Error {}
 
@@ -1179,13 +1191,15 @@ cp.spawnSync = function(file, args, options) {
     if (!noted) throw new Error('the fixture bank could not be noted');
   }
 
-  // Writes the fixture's paths into a payload or transcript value. A payload also gets {plugin}, the
-  // plugin copy its hooks run from, so a row can name Toolkit's own script as the hooks see it.
+  // Writes the fixture's paths and pinned models (pinnedModel) into a payload or transcript value. A
+  // payload also gets {plugin}, the plugin copy its hooks run from, so a row can name Toolkit's own script
+  // as the hooks see it.
   expand(value, plugin) {
     if (typeof value === 'string') {
       if (plugin !== undefined) value = value.replaceAll('{plugin}', plugin);
       // The repeated text writes a brace as \{ or \} (in JSON: \\{ and \\}).
       value = value.replace(/\{repeat:(\d{1,7}):((?:\\[{}]|[^{}])*)\}/g, (_, count, text) => text.replace(/\\([{}])/g, '$1').repeat(Number(count)));
+      value = value.replace(/\{pin-model:([a-z0-9-]+)\/([A-Za-z0-9_-]+)\}/g, (_, profile, member) => pinnedModel(profile, member));
       return value.replaceAll('{work}', this.work).replaceAll('{home}', this.home).replaceAll('{dir}', this.dir)
         .replaceAll('{trees}', this.trees).replaceAll('{transcript}', this.transcript).replaceAll('{credential}', fakeCredential())
         .replaceAll('{head7}', (this.head || '').slice(0,7)).replaceAll('{headUpper}', (this.head || '').toUpperCase()).replaceAll('{head}', this.head || '').replaceAll('{now}', this.#now().toISOString());
@@ -1337,11 +1351,6 @@ async function runOnHost(row, host, fixture, roots, start = startProcess) {
   return { ...combineDecisions(decisions), context: contexts.join('\n'), problems };
 }
 
-// The hosts a row is known to fail on (none for a passing row).
-function knownBadHosts(row) {
-  return row.status === 'known-bad' ? (row.known_bad_on || row.hosts) : [];
-}
-
 // Whether an observed result meets a row's expectation on a host.
 function meets(row, host, observed) {
   const expect = row.expect_by_host?.[host] || row.expect;
@@ -1486,44 +1495,6 @@ function revertReport(results, against, seconds, out, verbose = false) {
 
 // ---- Expectation changes ----
 
-// Rows whose meaning changed from base to head: removed, expect changed, or lowered to known-bad.
-function expectationChanges(baseRows, headRows) {
-  const head = new Map(headRows.map(row => [row.id, row]));
-  const changes = [];
-  for (const before of baseRows) {
-    const after = head.get(before.id);
-    if (!after) changes.push({ id: before.id, change: 'removed' });
-    else if (knownBadHosts(after).some(host => !knownBadHosts(before).includes(host))) changes.push({ id: before.id, change: 'lowered to known-bad on a host where it passed' });
-    else {
-      const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(key => !BOOKKEEPING.has(key) && key !== 'family' && JSON.stringify(before[key]) !== JSON.stringify(after[key])).sort();
-      if (changed.length) changes.push({ id: before.id, change: `${changed.join(', ')} changed` });
-    }
-  }
-  return changes;
-}
-
-// The fields a row may change without a reason: its known-bad bookkeeping, which only moves toward
-// passing once the lowering check above has run. Any other change (hosts, event, payload, fixture,
-// fault, expectation, kind, source or note) can change what the row proves. A row's family is only
-// the corpus file it sits in (the CI groups run every family), so moving a row unchanged to another
-// file is no change either.
-const BOOKKEEPING = new Set(['status', 'known_bad_on', 'lane', 'added', 'issue']);
-
-// The rows a pull request body explains: each line under a "Pack changes" heading that names a row
-// id followed by a reason.
-function explainedRows(body) {
-  const lines = String(body || '').replace(/\r\n/g, '\n').split('\n');
-  const start = lines.findIndex(line => /^#{1,6}\s*Pack changes\s*$/i.test(line.trim()));
-  if (start === -1) return new Map();
-  const explained = new Map();
-  for (const line of lines.slice(start + 1)) {
-    if (/^#{1,6}\s/.test(line.trim())) break;
-    const match = /^\s*[-*]?\s*`?([A-Z][A-Za-z0-9._-]*)`?\s*[:\u2013-]\s*(\S.*)$/.exec(line);
-    if (match) explained.set(match[1], match[2]);
-  }
-  return explained;
-}
-
 function checkExpectations(options, out = process.stdout) {
   const head = loadCorpus();
   if (head.errors.length) { out.write(`Hook pack corpus problems:\n${head.errors.map(error => `  ${error}`).join('\n')}\n`); return 1; }
@@ -1595,5 +1566,5 @@ if (require.main === module) main().then(code => { process.exitCode = code; });
 
 module.exports = Object.freeze({
   CORPUS_REL, FAULTS, HOSTS, KINDS, KNOWN_BAD_DAYS, SCHEMA,
-  Fixture, agedKnownBad, closedIssueRows, expectationChanges, hookTimeoutMs, selectRows, explainedRows, combineDecisions, hookDecision, hookContext, contextProblems, failureKind, hostCommand, loadCorpus, main, matches, meets, parseArgs, parseCorpusFile, rowErrors, selectHooks,
+  Fixture, agedKnownBad, closedIssueRows, expectationChanges, hookTimeoutMs, selectRows, explainedRows, combineDecisions, hookDecision, hookContext, contextProblems, failureKind, hostCommand, loadCorpus, main, matches, meets, parseArgs, parseCorpusFile, pinnedModel, rowErrors, selectHooks,
 });
