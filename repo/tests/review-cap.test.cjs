@@ -104,6 +104,10 @@ const ROWS = [
     tasks: pr => ({ 1: page(rows.map(([ids, tick]) => row(pr, ids, tick))) }), find, board, unrowed, unticked })),
   { row: 40, comments: [{ k: 1, result: 'FAIL', counts: [2, 0], findings: [F('L1', 'real', ' then=row'), F('L2', 'real', ' then=fix')] }, { counts: [1, 0], findings: [F('L4', 'real', ' then=row')] }], tasks: n => ({ 1: page([row(n, 'L4')]) }), find: /round-2 PASS lists L1 with no row on #\d+ \(L1 from an earlier round's verdict\)/, board: 'rows', unrowed: ['L1'], round: 2 },
   { row: 41, comments: [{ k: 1, result: 'FAIL', counts: [1, 1], findings: [F('L1', 'real', ' then=fix'), F('M1')] }, {}], find: 'ready', board: 'ready', round: 2 },
+  // PR 1823 G2 L2: a number Refs names that is a pull request has no task page, so its body's row tags count
+  // for neither reader. Red on 3d869fd: find read that pull request's body as a task page through the REST
+  // issues endpoint and landed the PR, while the sweep read it as an empty page.
+  { row: 42, pullTask: 2, comments: [{ k: 1 }, { counts: [1, 0], findings: [F('L1')] }], tasks: n => ({ 1: page([]), 2: page([row(n, 'L1')]) }), find: /round-2 PASS lists L1 with no row on #542 or #642/, board: 'rows', unrowed: ['L1'] },
 ];
 
 const prOf = spec => 100 + spec.row;
@@ -115,6 +119,8 @@ function bodyOf(spec) {
   const uat = spec.ownerTest ? 'UAT: OWNER_TEST_NEEDED (try it)' : 'UAT: NOT_REQUIRED (internal)';
   return [`Change ${n}.`, '', G1_STAMP, 'Bump: patch', uat, '', ...tasks.map(task => `Refs #${task}`)].join('\n');
 }
+// Whether a named number is a pull request on GitHub (`pullTask`: its index), not a task.
+const isPull = (spec, task) => Boolean(spec.pullTask) && task === taskOf(spec, spec.pullTask);
 const pagesOf = spec => (spec.tasks ? Object.entries(spec.tasks(prOf(spec))).map(([index, text]) => [taskOf(spec, Number(index)), text]) : (spec.noTask ? [] : [[taskOf(spec, 1), page([])]]));
 
 // The table through `find --live`: one run judges every row (a pull request is ready when it is not skipped).
@@ -132,7 +138,8 @@ function runFind(t) {
     pulls.push({ number: n, draft: false, base: { ref: 'main' }, head: { sha: head }, body: bodyOf(spec), title: `Change ${n}` });
     comments[n] = spec.comments.map(entry => ({ body: verdictBody({ n, ...entry }), author_association: entry.who || 'OWNER', created_at: iso(START + (minute += 1) * 60000), html_url: `https://example.test/c/${n}-${minute}` }));
     heads.push([head, [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }]]);
-    for (const [task, text] of pagesOf(spec)) if (typeof text === 'string') issues[task] = text;
+    // Each named number as GitHub's REST issues endpoint answers it: a pull request carries `pull_request`.
+    for (const [task, text] of pagesOf(spec)) if (typeof text === 'string') issues[task] = { number: task, body: text, ...(isPull(spec, task) ? { pull_request: { url: `https://example.test/pulls/${task}` } } : {}) };
   }
   const live = path.join(f.root, 'facts.json');
   fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', pulls, comments, ...checkFacts.liveAll(heads), files: Object.fromEntries(pulls.map(pull => [pull.number, ['b.txt']])), issues }));
@@ -156,7 +163,11 @@ function runBoard({ refuseTasks = false } = {}) {
     const n = prOf(spec);
     github.addPr(n, { head: spec.moved ? hx(n, 9) : hx(n), contexts: green, body: bodyOf(spec), createdAt: iso(START - 3600000) });
     for (const entry of spec.comments) github.addComment(n, { body: verdictBody({ n, ...entry }), association: entry.who || 'OWNER' });
-    for (const [task, text] of pagesOf(spec)) if (typeof text === 'string') github.addIssue(task, { body: text });
+    for (const [task, text] of pagesOf(spec)) {
+      if (typeof text !== 'string') continue;
+      if (isPull(spec, task)) github.addPr(task, { head: hx(task), body: text, merged: true, mergedAt: iso(START - 7200000) });
+      else github.addIssue(task, { body: text });
+    }
   }
   const due = state.landingDue({ reader: new state.ProgrammeGraphReader({ transport: github, repository }), binding, now: iso(START + 3600000) });
   return { due, verdict: n => (due.verdicts || []).find(entry => entry.number === n) || null, ready: new Set(due.ready.map(entry => entry.number)) };
