@@ -346,7 +346,7 @@
       "decision_reason": "Final readiness is a distinct cross-domain gate with stronger approval, evidence, and claim-boundary requirements than ordinary implementation or review.",
       "unique_value": "Forces lightweight preflight, explicit scope approval, transparent skipped or unavailable checks, durable readiness evidence, and small validated remediation batches without overclaiming production readiness.",
       "runtime_footprint": "Instruction-only entrypoint; heavy evidence and remediation remain in the target repository and load only after explicit confirmation.",
-      "local_assets": "Canonical README, SKILL.md, and host metadata only; target-repository docs, tests, browser tooling, and security capabilities provide run-specific evidence.",
+      "local_assets": "Canonical README, SKILL.md, host metadata, and templates/release-uat-checklist.template.md (the release UAT checklist a target repository copies to docs/release-uat-checklist.md); target-repository docs, tests, browser tooling, and security capabilities provide run-specific evidence.",
       "output_contract": "First return preflight and a confirmation question; after approval, maintain a repository-local readiness report covering scope, refs, validations, UI checks, security status, findings, gates, remediation, and unverified areas.",
       "anti_bloat_review": "The product is rejected for normal feature work, setup decisions, deployment execution, and narrow review; its trigger is explicit final readiness or completion language.",
       "safety_boundary": "Preflight only until explicit confirmation. Live systems, deployment, external services, destructive actions, credentials, customer data, payments, deep scans, and browser interaction require their own approvals.",
