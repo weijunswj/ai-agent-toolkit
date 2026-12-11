@@ -13,7 +13,7 @@
 //
 //   home lent (blocked, a borrower named)  -> BLOCKED, `lane lent to #<borrower>`; holds no lane
 //   borrower while its home stays lent      -> holds the lent lane like any held task, even while it is
-//                                              blocked itself (the lane waits idle; it is never lent on)
+//                                              blocked itself (the lane stays idle; it is never lent on)
 //   home unblocks                           -> held again, the first pick (the lane goes back to it once the
 //                                              borrowed gate ends: a running gate is never stopped)
 //   borrower once its home is not lent      -> holds no lane; the first pick for the next free lane, ahead
@@ -64,7 +64,7 @@ function laneFacts({ outcomes, docs, isHome, isActive, blocked, ended = () => nu
 }
 
 // Whether the task holds a lane it borrowed: its home is still lent. It holds it even while it is blocked
-// itself, since a borrowed lane is never lent on: the lane cap still counts it (the lane waits idle).
+// itself, since a borrowed lane is never lent on: the lane cap still counts it (the lane stays idle).
 function holdsBorrowed(issue, lanes) {
   const home = lanes?.borrowers?.get(issue);
   return home !== undefined && lanes.lent.has(home);
