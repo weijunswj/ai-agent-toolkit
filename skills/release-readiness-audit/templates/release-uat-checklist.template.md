@@ -24,4 +24,4 @@ One line per check. **Role** is who uses the feature (visitor, member, admin). *
 | U1 | `e2e` | Sign in | Member | 390 px, 1280 px | Test `<sign-in test name>` | The test passes on the test app at the release revision |
 | U2 | `agent-eye` | Dashboard layout | Member | 390 px, 768 px, 1280 px | Sign in and open the dashboard at each width | Nothing overlaps or is cut off; every control can be reached |
 | U3 | `agent-eye` | Empty state | Member | 390 px | Open a new account with no data | A short message says what to do first; no error or blank page |
-| U4 | `human-eye` | First impression | Visitor | 1280 px | Open the home page | It looks right and reads clearly to the owner |
+| U4 | `human-eye` | First impression | Visitor | 1280 px | Open the home page | The owner can say what the app is for and where to start within a few seconds, and nothing looks broken |
