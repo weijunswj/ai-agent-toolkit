@@ -24,13 +24,13 @@ const rows = () => require(path.join(ROOT, 'skills/github-program-reconciler/scr
 const PAGE = '# TASK\n\n## DONE WHEN\n\n- [x] Row one\n- [ ] Row two\n';
 
 // Task #2 (started) with merged PRs: `prs` is [{ number, body, mergedAt }].
-function fixture(prs) {
+function fixture(prs, { page = PAGE } = {}) {
   const github = new FakeGitHub({ repository: 'example.test/app', store: 'example.test/store' });
   const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 1, record_prefix: 'TEST-', writer_prefix: 'TEST-',
     store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'] };
   const outcomes = [{ issue: 2, label: 'Task 2', class: 'COMMITTED', parent: 1, order: 1 }];
   github.addIssue(1);
-  github.addIssue(2, { parent: 1, body: PAGE, createdAt: '2026-11-20T00:00:00Z' });
+  github.addIssue(2, { parent: 1, body: page, createdAt: '2026-11-20T00:00:00Z' });
   let now = epoch;
   const clock = () => new Date(now).toISOString();
   const store = new state.StateStore({ transport: github, store: binding.store, now: clock });
@@ -147,12 +147,31 @@ test('the reader: every form it takes, record-only kinds only on records, and no
   assert.deepEqual(parseRowsLine('Rows #1599: none'), { task: 1599, none: true, items: [] });
   assert.deepEqual(parseRowsLine('Rows #1599: 7 (moved #1256), 8 (dropped)', { record: true }), { task: 1599, none: false, items: [{ id: 7, kind: 'moved', to: 1256 }, { id: 8, kind: 'dropped' }] });
   for (const line of ['Rows: 7 (moved #1256)', 'Rows: 8 (dropped)']) assert.equal(parseRowsLine(line), null, `${line} only in a record`);
-  const near = ['rows: 5', 'Rows 5', 'Rows:5', 'Rows: 05', 'Rows: 0', 'Rows: 100', 'Rows: 5,6', 'Rows: 5, 5', 'Rows: 5 (Part)', 'Rows: none, 5', 'Rows: ', 'Rows #0: 5', 'Rows # 5: 1',
+  const near = ['rows: 5', 'Rows 5', 'Rows:5', 'Rows: 05', 'Rows: 0', 'Rows: 1000', 'Rows: 0101', 'Rows: 5,6', 'Rows: 5, 5', 'Rows: 5 (Part)', 'Rows: none, 5', 'Rows: ', 'Rows #0: 5', 'Rows # 5: 1',
     'Rows: five', 'Rows: 5.', `Rows: 5${String.fromCodePoint(0x200b)}`, `Rows: ${String.fromCodePoint(0xff15)}`, 'Rows: 5 (moved #0)', 'Rows: 5\nRows: 6', null];
   for (const line of near) assert.equal(parseRowsLine(line, { record: true }), null, JSON.stringify(line));
   hostile.expectDefaultDeny(assert, text => parseRowsLine(text, { record: true }) !== null, hostile.cases(hostile.FAMILIES, ['text']));
   hostile.expectDefaultDeny(assert, text => rows().prClaims(`${text}\nRefs #2`, { parent: 1 }).claims.size > 0,
     hostile.variants('Refs #2\n- Rows: 2').map(variant => ({ ...variant, family: 'line-breaks' })));
+});
+
+// PR 2011 G2 L2: a task page past 99 DONE WHEN rows (#1467 has more than 100) needs a Rows line, a record and a
+// verdict to name row 100 and later. Red on 3d869fd: the reader took ids 1 to 99, so `Rows: 101` read as a bad
+// claim and the merged PR raised ROWS_UNTICKED with its row ticked.
+test('PR 2011 G2 L2: Rows lines, records and verdicts name three-digit row ids', () => {
+  const { parseRowsLine, newestVerdict, closureRows } = rows();
+  assert.deepEqual(parseRowsLine('Rows #1467: 101, 103 (part), 999 (undo)'), { task: 1467, none: false, items: [{ id: 101, kind: 'done' }, { id: 103, kind: 'part' }, { id: 999, kind: 'undo' }] });
+  assert.deepEqual(parseRowsLine('Rows: 100 (moved #9)', { record: true }).items, [{ id: 100, kind: 'moved', to: 9 }]);
+  const verdict = newestVerdict([{ author_association: 'OWNER', created_at: '2026-12-02T00:00:00Z', body: `Toolkit-G2: PASS ${SHA} tier=RISKY\nRoute: host-verified opus-5.5/high pin=owner-claude/REVIEW\nRows: 101` }]);
+  assert.deepEqual(verdict.rows.items, [{ id: 101, kind: 'done' }]);
+  // A page of 101 checkbox rows, the last one open: a closing PR that settles row 101 settles it.
+  const page = `# TASK\n\n## DONE WHEN\n\n${Array.from({ length: 101 }, (_, index) => `- [${index < 100 ? 'x' : ' '}] Row ${index + 1}`).join('\n')}\n`;
+  assert.deepEqual(closureRows.open(page).ids, [101]);
+  assert.deepEqual([...closureRows.settled(['Closes #2\nRows: 101'], 'example.test/app', 2)], [101]);
+  // Through the reconcile pass: a merged PR naming ticked row 101 raises nothing.
+  const f = fixture([{ number: 22, body: 'Rows: 101\nRefs #2' }], { page: page.replace('- [ ] Row 101', '- [x] Row 101') });
+  f.pass();
+  assert.deepEqual(f.open(), []);
 });
 
 test('a G2 verdict comment with its Rows line on the third line still reads as the verdict, and its carry line too', () => {

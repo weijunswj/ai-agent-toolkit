@@ -236,7 +236,7 @@ test('find boards a round-1 PASS whose then=row Lows are rows on the named task'
   ]);
   const live = JSON.parse(fs.readFileSync(file, 'utf8'));
   // Each pull request names task number + 100 (pull()'s Refs line); 140 rows PR 40's L1, 141 has no row.
-  fs.writeFileSync(file, JSON.stringify({ ...live, issues: { 140: page([40]), 141: page([]), 142: page([42]) } }));
+  fs.writeFileSync(file, JSON.stringify({ ...live, issues: { 140: { body: page([40]) }, 141: { body: page([]) }, 142: { body: page([42]) } } }));
   const { result } = find(f, file);
   assert.deepEqual(result.ready, ['#40']);
   const reasons = Object.fromEntries(result.skipped.map(line => [line.slice(0, line.indexOf(': ')), line.slice(line.indexOf(': ') + 2)]));

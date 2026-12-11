@@ -163,3 +163,19 @@ test('S-8 a merge waiting only for the owner keeps its free-lane pick when the s
   assert.equal(slotsOf(p2), '');
   assert.match(sectionOf(p2, LANES), /PR #60 waits only for the owner's merge card: start #9, the next task in the pick order/);
 });
+
+// PR 2011 G2 L3: the other side of S-8. A ready RISKY pull request waiting only for the owner's card, held on
+// purpose at its head, holds no build slot, so the slot check names picks while the free-lane check also
+// fires; the free lane's pick is one of the slot picks, so the task is named once. Red on a copy whose
+// free-lane item is pushed whatever the slot check named: #9 is named twice.
+test('S-9 a held owner-wait landing: the slot picks name the free lane\'s task once', t => {
+  const fx = slotsCase(t, { prs: [21], builds: [{ issue: 30, pr: null }], picks: [{ issue: 6, pr: 60 }, ...PICKS.slice(1)] });
+  fx.github.addPr(60, { head: 'c'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), files: ['repo/scripts/a.cjs'] });
+  fx.github.addComment(60, { body: `Toolkit-G2: PASS ${'c'.repeat(40)} tier=RISKY\n${ROUTE}\nLows: 0\nMediums: 0`, association: 'OWNER' });
+  cache.writeCache(fx.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [], waits: [], lanes: fx.lanes, heldLandings: [{ pr: 60, head: 'c'.repeat(40) }], net: [] }, { home: fx.home, now: () => iso(NOW) });
+  const result = fx.run();
+  assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
+  assert.match(slotsOf(result), /3 of 8 .*5 build slots free, one start each: the pick order's next tasks are #9, #11, #14, #15, #17 \(/);
+  assert.equal(sectionOf(result, 'Free lanes while a merge waits for the owner'), '');
+  assert.equal(result.output.reason.match(/#9\b/g).length, 1, result.output.reason);
+});

@@ -2503,6 +2503,68 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-free-lane-with-builds-cached",
+      "source": "turn-end owed check (#1467, PR 2011 G2 M1 and L3): with builds cached, a ready RISKY pull request waiting only for the owner's merge card holds the build slots, so the slot check names no pick, and the free-lane item still names the next task",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "ready_owner",
+        "attention_net": [],
+        "lanes": {
+          "in_use": 1,
+          "picks": [
+            6,
+            9
+          ],
+          "builds": [
+            30
+          ]
+        },
+        "live_lanes": "uncapped"
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "held for that landing: start no new build until it lands (it waits only for the owner's merge card)",
+          "Free lanes while a merge waits for the owner (1):\n- no lane cap (1 in use) while PR #2 waits only for the owner's merge card: start #6, the next task in the pick order"
+        ],
+        "context_excludes": [
+          "the pick order's next task"
+        ]
+      },
+      "note": "One RISKY ready pull request and one build with no PR yet: the free slots wait for the landing and name no pick, so the free lane is named.",
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-free-slots-none-at-cap",
       "source": "turn-end owed check (#1467, owner 11 Dec 2026): at the open-PR cap no slot is free, so the free build slot check names nothing and stops nothing",
       "hosts": [
