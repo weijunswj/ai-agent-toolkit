@@ -125,7 +125,7 @@ test('every governance refusal and question an agent can see tells it never to a
   texts['resumed'] = hold(ctx).decide({ cwd: fresh, prompt: 'yes', sessionId: 'user' }).context;
   // Hook failures: the gate module itself may be what failed, so each hook spells the line out.
   const broken = { environment: {}, gate: { insideRepository: () => true, PromptHold: class { constructor() { throw new Error('broken'); } }, ToolGate: class { constructor() { throw new Error('broken'); } } } };
-  texts['Claude hook failure, prompt'] = claudeHook.respond('UserPromptSubmit', { cwd: repo, prompt: 'x', session_id: 'user' }, broken)?.hookSpecificOutput?.additionalContext;
+  texts['Claude hook failure, prompt'] = claudeHook.respond('UserPromptSubmit', { cwd: repo, prompt: 'x', session_id: 'user' }, broken)?.reason;
   texts['Claude hook failure, tool'] = claudeHook.respond('PreToolUse', { cwd: repo, tool_name: 'Bash', tool_input: { command: 'ls' } }, broken)?.hookSpecificOutput?.permissionDecisionReason;
   assert.equal(claudeHook.NEVER_OWNER, gate.NEVER_OWNER);
   assert.equal(codexHook.NEVER_OWNER, gate.NEVER_OWNER);

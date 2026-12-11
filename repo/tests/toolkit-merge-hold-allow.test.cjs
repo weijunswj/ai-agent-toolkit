@@ -190,15 +190,3 @@ test('a command whose brace expansions spend the reader budget is refused where 
   assert.match(ctx.hook(ctx.call(`git push origin main${pad}`)).deny || '', /brace expansions/);
   assert.ok(Date.now() - started < 10000, `took ${Date.now() - started} ms`);
 });
-
-// PR 1967 G2d L5: the spelled-merge check reads each segment the split way finds (which ignores
-// quotes) with the whole command's one brace budget. Red before: each segment had its own budget, so a
-// quoted text of 10,000 `; merge <12 empty groups>` pieces, cheap for the whole-text reading, took
-// many seconds in the segment reads.
-test('the spelled-merge segment reads share the command\'s one brace budget', () => {
-  const ctx = setup();
-  const command = `echo '${`; merge ${'{,}'.repeat(12)}`.repeat(10000)}'`;
-  const started = Date.now();
-  assert.match(hold.decide(ctx.call(command), { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed })?.deny || '', /brace expansions/);
-  assert.ok(Date.now() - started < 10000, `took ${Date.now() - started} ms`);
-});

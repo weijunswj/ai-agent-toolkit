@@ -12,7 +12,7 @@
 //
 // If the check itself fails (the guard module is missing or throws), commands the guard would have looked
 // at for attribution, and every push (whose credential check the guard runs), are refused with a plain
-// reason; every other command still runs, a plain git read of the repository included (plainRead). The hook is registered without `onFailure: "block"` on purpose:
+// reason; every other command still runs. The hook is registered without `onFailure: "block"` on purpose:
 // that would stop every shell command whenever the hook process could not start.
 const fs = require('node:fs');
 
@@ -86,19 +86,6 @@ function commandText(input) {
   try { return JSON.stringify(input?.tool_input ?? '') || ''; } catch { return ''; }
 }
 
-// A plain git read of this repository in Claude Code's Bash or PowerShell tool
-// (toolkit-plain-git-read.cjs, which loads nothing) neither commits nor pushes, so the screens above
-// do not hold it for words or a folder that name them (`git diff main...feature/push-fix`). False
-// when that reader cannot load either.
-const PLAIN_READ_TOOLS = new Set(['Bash', 'PowerShell']);
-function plainRead(input) {
-  try {
-    const args = input && PLAIN_READ_TOOLS.has(input.tool_name) ? input.tool_input : null;
-    if (!args || typeof args !== 'object' || typeof input.cwd !== 'string' || !input.cwd) return false;
-    return require('./toolkit-plain-git-read.cjs').plainGitRead(args.command, { folders: [input.cwd] });
-  } catch { return false; }
-}
-
 // Whether the folder this hook runs in is governed work. Unknown (the module cannot load) counts as
 // not governed, as the module's own errors do.
 function governedHere() {
@@ -119,7 +106,6 @@ function main(guard = () => require('./toolkit-attribution-guard.cjs')) {
   let decision;
   try { decision = guard().attributionDecision(input, { host: 'claude' }); }
   catch {
-    if (plainRead(input)) return 0;
     const text = commandText(input);
     if (mayCarryAttribution(text)) return refuse(CHECK_FAILED_REASON);
     return mayPush(text) ? refuse(PUSH_CHECK_FAILED_REASON) : 0;

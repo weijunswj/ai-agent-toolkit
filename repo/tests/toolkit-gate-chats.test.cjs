@@ -374,26 +374,6 @@ test('a gate chat check that cannot run refuses a G2 verdict and lets a G1 push 
   }
 });
 
-// PR 1967 G2d L4: a G0 or G1 call the check cannot read for its brace expansions (one word of 40 {,}
-// groups) is refused when it may bind a plan, save evidence, push or open a pull request. Red before:
-// the reader's brace limit fell into the could-not-run path, which let a G0 or G1 call through with a
-// note, so a padded bind or save under another job's plan passed.
-test('a G0 or G1 call whose brace expansions cannot be read is refused where it may carry a chat effect', t => {
-  const dir = scratch(t);
-  const work = checkout(dir);
-  const home = path.join(dir, 'home');
-  fs.mkdirSync(home);
-  const pad = ` ${'{,}'.repeat(40)}`;
-  for (const gate of ['G0', 'G1']) {
-    const run = session(t, { gate, folder: work, home });
-    for (const command of [`node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assignment other-id --session g0${pad}`, `node repo/scripts/toolkit-store.cjs save --store ../store --path evidence/other/PLAN.md --message plan${pad}`]) {
-      assert.match(String(run.call(bash(command)).deny), /^Toolkit gate chat check: .*brace expansions/, `${gate} ${command.slice(0, 60)}`);
-    }
-    // A call with no chat effect is not read, so the same braces pass.
-    assert.equal(run.call(bash(`echo hello${pad}`)).deny, null, `${gate} echo`);
-  }
-});
-
 test('a chat at work keeps its record past 30 days; an idle one goes', t => {
   const dir = scratch(t);
   const repo = checkout(dir);

@@ -39,13 +39,9 @@
 //                     this computer's records keep for the chat, or one line saying they hold none, after
 //                     the governance text and within the same limit (toolkit-keep-this.cjs). In the
 //                     desktop app it ends with ASKING_LINE, in any folder.
-// The gate module loads inside the guarded path, so a missing or broken module still holds a
-// state-changing tool in a repository instead of crashing, except a plain git read (plainRead below);
-// hooks.json also sets onFailure: "block" for the state-changing tools (STATE_CHANGING_TOOLS below).
-// A prompt check that fails or times out lets the owner's message through (owner, INT-TK421-1625):
-// the prompt entry has no onFailure, and the hook's own failure path passes it with a note and records
-// nothing more from it, so a merge still needs an approval Toolkit recorded and the tool-call hooks
-// still hold on their own failure.
+// The gate module loads inside the guarded path, so a missing or broken module still holds in a
+// repository instead of crashing, except a plain git read (plainRead below); hooks.json also sets
+// onFailure: "block" for prompts and for the state-changing tools (STATE_CHANGING_TOOLS below).
 //
 // Cloud sessions (CLAUDE_CODE_REMOTE=true) run the merge hold too, but are not asked the governance
 // question. Their session start reads the start folder's repository or, outside one, each repository
@@ -209,14 +205,13 @@ function waitingStarts(input, gate, options) {
 function respondSteady(event, input, options) {
   const cloud = options.cloud === true;
   let gate;
-  // What the merge hold recorded from this prompt, kept for the failure note if a later step fails.
-  let approvalNote = '';
   try {
     gate = options.gate || require('./toolkit-governance-gate.cjs');
     if (event === 'UserPromptSubmit') {
       // Recording explicit merge authority is independent of answering governance. Only this live
       // prompt is ingested, never context Toolkit attaches to it.
       // The host is this entry point's own (Claude Code), never a payload field.
+      let approvalNote = '';
       try {
         const { count, note } = (options.mergeHold || mergeHold()).recordPromptNote(input, { environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options) });
         approvalNote = count ? `Toolkit recorded ${count} explicit merge approval(s).` : note;
@@ -308,7 +303,7 @@ function respondSteady(event, input, options) {
   } catch (error) {
     // A failed governance check outside a repository may still allow a merge there. Consume its
     // approval only if that failure path actually allows the call.
-    const failure = failed(event, input, gate, error, { ...options, approvalNote });
+    const failure = failed(event, input, gate, error, options);
     if (event === 'PreToolUse' && !failure.hookSpecificOutput) {
       const merge = mergeDecision(input, options);
       if (merge) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: merge.deny } };
@@ -486,12 +481,11 @@ function closureDecision(input, options) {
 }
 
 // The merge hold's decision (toolkit-merge-hold.cjs), failing closed for a call that may merge
-// when the module cannot run. When it cannot even load, a call plainRead proves a plain git read
-// neither merges nor pushes, so its words or folder (`git log -- merge-notes.md`) do not hold it.
+// when the module cannot run.
 function mergeDecision(input, options = {}) {
   try { return (options.mergeHold || mergeHold()).decide(input, { registryOptions: options.registryOptions, now: options.now, environment: options.environment || process.env, host: 'claude', continuation: continuationOf(options), consume: options.consume !== false, checked: options.checked === true, readEvidenceGitHub: options.readEvidenceGitHub, evidenceResponses: options.evidenceResponses, scopeProofs: options.scopeProofs, closureGuard: options.closureGuard, transport: options.transport, deadline: options.deadline }); } catch {
     let mayMerge = true;
-    try { mayMerge = (options.mergeHold || mergeHold()).mayMerge(input); } catch { mayMerge = STATE_CHANGING_TOOLS.test(String(input && input.tool_name || '')) && !plainRead(input) && mentionsMergeOrPush(input); }
+    try { mayMerge = (options.mergeHold || mergeHold()).mayMerge(input); } catch { mayMerge = STATE_CHANGING_TOOLS.test(String(input && input.tool_name || '')) && mentionsMergeOrPush(input); }
     return mayMerge ? { deny: MERGE_CHECK_FAILED } : null;
   }
 }
@@ -610,20 +604,8 @@ function failed(event, input, gate, error, options = {}) {
   try { inside = (gate || require('./toolkit-governance-gate.cjs')).insideRepository(input.cwd); } catch { inside = true; }
   if (!inside) return {};
   if (event === 'PreToolUse' && plainRead(input)) return {};
-  // A failed prompt check lets the owner's message through with a note (INT-TK421-1625); what the merge
-  // hold recorded from it before the failure, under its own full checks, stands (INT-TK421-1634).
-  if (event === 'UserPromptSubmit') return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: [options.approvalNote, PROMPT_CHECK_FAILED].filter(Boolean).join('\n') } };
+  if (event === 'UserPromptSubmit') return { decision: 'block', reason: `Toolkit: the governance check failed, so your message was held and not sent. If this keeps happening, open Claude Code in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}` };
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `Toolkit: the governance check failed, so nothing runs in this repository until it works again. ${NEVER_OWNER}` } };
-}
-const PROMPT_CHECK_FAILED = `Toolkit: the prompt check failed, so this message was sent without it. A merge approval or governance answer in it counts only if Toolkit recorded it before failing: a later merge is refused until Toolkit holds an approval, and an unanswered governance question is asked again. If this keeps happening, open Claude Code in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;
-
-// An unknown --event is a broken install. A prompt (the host names UserPromptSubmit and no tool) passes
-// as a failed prompt check does; anything else may be a tool call, so it is held inside a repository.
-function unknownEvent(input) {
-  if (input && input.hook_event_name === 'UserPromptSubmit' && input.tool_name === undefined) return failed('UserPromptSubmit', input, null);
-  let inside = true;
-  try { inside = require('./toolkit-governance-gate.cjs').insideRepository(input.cwd); } catch { inside = true; }
-  return inside ? { decision: 'block', reason: `Toolkit: the governance check failed, so nothing runs in this repository until it works again. ${NEVER_OWNER}` } : {};
 }
 
 // Each call's one deadline. A merge reads GitHub one call after another (the pull request, its commits,
@@ -641,12 +623,12 @@ function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'ut
   const event = index >= 0 ? argv[index + 1] : null;
   let input = {};
   try { input = readInput(stdin()); } catch { input = {}; }
-  // An unknown event name is a broken install (unknownEvent).
+  // An unknown event name is a broken install: hold as a prompt would be held.
   // As a command, the deadline counts from the process start (performance.now() is time since the
   // process started), so a computer slow to load the scripts leaves less time for GitHub reads, never
   // an answer the host has already stopped.
   const deadline = options.processStart ? { deadline: eventDeadlineMs(event) } : {};
-  const output = EVENTS.includes(event) ? respond(event, input, { ...options, ...deadline }) : unknownEvent(input);
+  const output = EVENTS.includes(event) ? respond(event, input, { ...options, ...deadline }) : failed('UserPromptSubmit', input, null);
   process.stdout.write(`${JSON.stringify(output)}\n`);
   return 0;
 }

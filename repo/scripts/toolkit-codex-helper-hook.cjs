@@ -122,12 +122,10 @@ async function decide(input, environment = process.env, { transport } = {}) {
 const CODEX_GATE_NO_HELPERS = 'Toolkit: Codex gate runs start no helpers yet; do the work in this session.';
 
 // The merge hold's decision, failing closed for a call that may merge when the module cannot run.
-// When it cannot even load, a call plainRead proves a plain git read neither merges nor pushes, so its
-// words or folder (`git log -- merge-notes.md`) do not hold it.
 function mergeDecision(input, options = {}) {
   try { return require('./toolkit-merge-hold.cjs').decide(input || {}, { host: 'codex', ...options }); } catch {
     let mayMerge = true;
-    try { mayMerge = require('./toolkit-merge-hold.cjs').mayMerge(input || {}); } catch { mayMerge = !plainRead(input) && mentionsMergeOrPush(input); }
+    try { mayMerge = require('./toolkit-merge-hold.cjs').mayMerge(input || {}); } catch { mayMerge = mentionsMergeOrPush(input); }
     return mayMerge ? { deny: 'Toolkit: the merge check failed, so this merge or push is refused. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.' } : null;
   }
 }

@@ -4,14 +4,12 @@ const { assert, childProcess, crypto, fs, os, path, test, recordMerged, repoRoot
 const ticketOf = context => (/ ANSWER ([0-9a-f]{32})\n/.exec(context || '') || [])[1];
 
 // Split to keep the per-file time budget.
-test('hook wiring: both Claude copies send prompts and tools to the hook, with onFailure block on state-changing tools only; Codex shares the helper launcher', () => {
+test('hook wiring: both Claude copies send prompts and tools to the hook, with onFailure block; Codex shares the helper launcher', () => {
   for (const file of ['.claude-plugin/hooks/hooks.json', 'repo/contracts/toolkit-local-bridge/claude-plugin/hooks/hooks.json']) {
     const hooks = JSON.parse(fs.readFileSync(path.join(repoRoot, file), 'utf8')).hooks;
     const prompt = hooks.UserPromptSubmit[0].hooks[0];
     assert.equal(prompt.command, 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-governance-hook.cjs" --event UserPromptSubmit', file);
-    // A prompt check that fails or times out lets the owner's message through (INT-TK421-1625).
-    assert.equal(Object.hasOwn(prompt, 'onFailure'), false, file);
-    assert.equal(prompt.timeout, 10, file);
+    assert.equal(prompt.onFailure, 'block');
     const [tool, rest, ...others] = hooks.PreToolUse.filter(entry => entry.hooks[0].command.includes('toolkit-governance-hook.cjs'));
     assert.deepEqual(others, [], file);
     for (const entry of [tool, rest]) assert.equal(entry.hooks[0].command, 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-governance-hook.cjs" --event PreToolUse', file);
