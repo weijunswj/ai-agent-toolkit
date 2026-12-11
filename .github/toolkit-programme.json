@@ -15,7 +15,8 @@
   "required_checks": ["personal-data", "plain-text", "validate"],
   "dependency_updates": {
     "auto_merge": "patch-minor",
-    "github_actions": "owner"
+    "github_actions": "owner",
+    "hold": ["acorn"]
   },
   "projection": {
     "after_section": "CURRENT",

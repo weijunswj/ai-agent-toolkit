@@ -221,15 +221,15 @@ function checkProgramme(run, checkout) {
 }
 
 // The open-PR cap's load and the ready PRs (toolkit-merge-train.cjs load, the read assign refuses from):
-// attention while new builds wait (a ready PR waits to land, or the work is at the cap), with each ready
-// PR's find step; ok otherwise; failed when the read did not finish.
+// attention while a ready PR waits to land (it holds its own task's next build) or the work is at the cap,
+// with each ready PR's find step; ok otherwise; failed when the read did not finish.
 function checkLanding(run, checkout) {
   const result = run(SCRIPTS.landing, ['load', '--json'], { cwd: checkout });
   let report = null;
   try { report = JSON.parse(result.stdout); } catch { /* reported below */ }
   if (!report || typeof report !== 'object') return { state: 'failed', lines: [why(result)] };
   if (result.status !== 0 || report.ok !== true || typeof report.line !== 'string') return { state: 'failed', lines: [typeof report.error === 'string' ? report.error : why(result)] };
-  if (report.wait === true) return { state: 'attention', lines: [report.line, ...(Array.isArray(report.steps) ? report.steps : [])], command: 'toolkit-merge-train.cjs load' };
+  if (report.wait === true || (Array.isArray(report.ready) && report.ready.length)) return { state: 'attention', lines: [report.line, ...(Array.isArray(report.steps) ? report.steps : [])], command: 'toolkit-merge-train.cjs load' };
   return { state: 'ok', lines: [report.line] };
 }
 

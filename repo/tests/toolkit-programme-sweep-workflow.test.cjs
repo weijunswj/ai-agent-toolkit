@@ -200,11 +200,17 @@ test('action: no App configured gives a warning naming the repository, the varia
 for (const [label, env, refresh] of [
   ['the governed mint failed', { MINT_OUTCOME: 'failure/success' }, null],
   ['the store mint failed', { MINT_OUTCOME: 'success/failure' }, null],
+  // Both mints said success, yet a token or the App's login is missing: the guard checks each on its
+  // own, never trusting the outcome alone.
+  ['the governed token is missing after a successful mint', { GOVERNED_TOKEN: '' }, null],
+  ['the store token is missing after a successful mint', { STORE_TOKEN: '' }, null],
+  ['the login has no App name after a successful mint', { SWEEP_LOGIN: '[bot]' }, null],
   ['GitHub refused a token', {}, () => ({ status: 1, code: 'GH_AUTH', report: null })],
 ]) test(`action: ${label} fails with the fixed sign-in message and no provider text`, () => {
   const result = runAction('run', { env: { ...minted, ...env }, refresh });
   assert.equal(result.code, 1);
   assert.deepEqual(result.failures, [action().SIGN_IN_FAILURE]);
+  if (!refresh) assert.equal(result.refreshes.length, 0, 'no pass runs before sign-in is proved');
   assert.match(result.failures[0], /TOOLKIT_GOVERNANCE_APP_CLIENT_ID and TOOLKIT_GOVERNANCE_APP_PRIVATE_KEY: the App may not be installed on this repository or its evidence store, the key was revoked/);
   // A mint asking for a permission the installation has not accepted fails too; the message names it.
   assert.match(result.failures[0], /or the App's installation has not accepted every permission the sweep asks for, such as Actions read-only/);

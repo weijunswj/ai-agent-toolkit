@@ -540,6 +540,25 @@ test('red-first (INT-TK421-1533): a row blocked on a task the pass read closed r
   assert.deepEqual(old.open('BOARD_ROW_STALE'), []);
 });
 
+// PR 1823 G2 round 2 L5 (stale half): a row held by its lane waiting on its own PR beside a free-text note
+// raises no UNBLOCKED when that PR merges (the note does not read), so the stale-row check reads held rows
+// too. Red on 3d869fd: it checked NOW · BLOCKED rows only and stayed quiet.
+test('PR 1823 G2 L5: a held row waiting on its own PR that merged raises BOARD_ROW_STALE while a note keeps it from UNBLOCKED', () => {
+  const f = fixture(['pr #78: review running', 'the deploy host is being rebuilt']);
+  f.github.addPr(78, { head: SHA, body: 'Refs #2' });
+  // Task #2 tracks PR 78 and has rows left on its page.
+  f.github.issues.get(2).body = '# TASK\n\n## DONE WHEN\n\n- [x] Row one\n- [ ] Row two\n';
+  f.mutate(2, doc => ({ pr: { ...doc.pr, number: 78, state: 'OPEN', head: SHA } }));
+  f.run();
+  assert.equal(f.status(2), 'NOW · LANE HELD');
+  assert.deepEqual(f.open('BOARD_ROW_STALE'), [], 'its own PR still moves');
+  Object.assign(f.github.prs.get(78), { merged: true, state: 'closed', mergedAt: new Date(epoch + 30 * 60000).toISOString() });
+  f.time(epoch + HOUR); const report = f.run();
+  assert.deepEqual(f.open('UNBLOCKED'), [], 'the note does not read, so nothing raises UNBLOCKED');
+  assert.deepEqual(f.open('BOARD_ROW_STALE'), [2]);
+  assert.match(report.findings.find(entry => entry.code === 'BOARD_ROW_STALE').detail, /, but it is shown waiting on its own PR #78, which merged$/);
+});
+
 // Row 14's middle case, through the sweep (G2 H1 on PR 1737): the sign-off cell names the owner test its
 // newest merged PR's UAT line still owes, before `Controller: close it`. Red on e1a1bcf: the page cell read
 // `Controller: close it` and only BOARD_ROW_STALE named the test.
