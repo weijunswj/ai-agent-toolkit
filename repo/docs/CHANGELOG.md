@@ -1,14 +1,11 @@
 # Toolkit Changelog
 
-## 3.298.0
+## 3.297.4
 
-### Added
+### Fixed
 
-- **A started task stays its lane's home through a real BLOCKED:** while a home waits on another task or pull request it lends its lane (`lane lent to #<n>` on the board). Under a lane cap, a start that fits only on that lent lane records whose lane it borrowed (`private.lane_borrow`, written only by `assign` and `reopen`). When the home unblocks it is the first pick again, and once the borrowed gate ends the borrower holds no lane and is the first pick for the next free lane (`Lane went back to #<home>`, or `Home task #<home> finished` or `retired`); its next start on a free lane drops the record. A borrower blocked itself still holds the lent lane, so the cap counts it, and `update --patch` refuses the record. `show --queue` and the turn-end free-lane line read the same order. A home waiting only on CI, a review, a landing, a slot or the owner lends nothing, and with no lane cap nothing is borrowed.
-
-### Changed
-
-- **The programme graph leads each row with one plain state:** the Status cell now starts with `WORKING`, `BLOCKED`, `COMPLETED` or `RETIRED` (or `QUEUED` for a task not started), with any tag under `WORKING`: `WORKING · IN PROGRESS`, `WORKING · AWAITING SIGN-OFF`, `WORKING · LANE HELD`, `WORKING · PAUSED` and plain `BLOCKED` replace the `NOW · ...` words. Archive parts keep their group names, so no archive comment is posted again. An older Toolkit copy that redraws one row still writes the old words until the next full pass redraws the page.
+- **Map rules reach every map product:** the design-system generator now gives its web map and GIS rules (visible attribution, keyboard pan and zoom, colour-blind ramps and the rest) to a product type whose design notes name a map anywhere in their own row, such as a ride hailing, parking, public transit, running and cycling, food delivery, local events, road trip, drone fleet or classifieds product. Before, only a product whose decision rules named a map got them. A seat map or a heat map still counts as no geographic map.
+- **Source-lock audit reads repository names the way source watch does:** source watch now reads `owner/name.git/` as the plain `owner/name`, and `npm run audit:source-locks` refuses an active lock whose `source_repo` source watch cannot read as one plain GitHub owner/name, such as `name.git.git`, a name with a zero-width or look-alike character, or an `http://`, `ssh://` or `www.` address. So a retired internal repository or Toolkit's own name can no longer slip past the name checks in one of those spellings.
 
 ## 3.297.3
 
