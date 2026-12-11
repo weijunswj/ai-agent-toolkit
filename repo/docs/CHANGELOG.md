@@ -1,5 +1,61 @@
 # Toolkit Changelog
 
+## 3.297.2
+
+### Fixed
+
+- **Agent UAT line read as GitHub draws it:** a quote now ends where GitHub ends it (a heading, a rule, a list item, an HTML block, a lone `>` line or a code fence after it), so a line after one of those counts; a quote opened on a list item line or nested in a list item, and a line of only a no-break space or a form feed after a quote, keep the next line inside the quote. A line a quote holds still counts once another line shows, so reading a quote never turns two lines into one passed line, and a quoted list item's indented text is read as the item's text, not code. Evidence in angle brackets that GitHub shows (a link such as `<https://...>`, an email address, a picture with a source, `<1>`) is evidence; only real HTML tags are read as hidden, and evidence of only `&nbsp;` or a zero-width space is none. The pull request body check, `find` and the train read it the same way.
+- **Merge train `find` reads only the visible `UAT:` line:** a commented, fenced or quoted `UAT: NOT_REQUIRED` line above the visible `UAT: OWNER_TEST_NEEDED` one no longer lets an owner-test pull request board without its own `Agent UAT: PASSED` line.
+- **Merge train `land` checks the Agent UAT evidence it names:** an owner-test member whose live `Agent UAT: PASSED` line names other evidence than the manifest records is refused, so the train body never names old evidence.
+- **Merge train `build` boards the rest when an ejected candidate holds an unlisted pull request:** open pull requests the train does not list are looked for after boarding, in the boarded and carried heads only, so one inside a candidate ejected for a conflict no longer refuses the whole build; a refused build leaves its branch where it was.
+- **Carried pull requests count toward the train cap everywhere:** `build` and `join` count carried pull requests with the members, as `find` already did for an open train's room.
+- **Issue closure accepts a train's carried member:** a merged train releases a task through a member it carried inside another member's head when the train body marks the row `carried by #m`, #m boarded by its own merge and GitHub shows #m's head holds the carried head.
+
+## 3.297.1
+
+### Fixed
+
+- **Merge scope: more load and launch forms count:** the hook load graph, which decides which modules wait for the owner's merge, now follows `import()`, `module.require()` and a class that extends a required module; node started through a member read of its path (`process?.execPath`, `process['execPath']`, `require('node:process').execPath`, `(process).execPath`), a destructured `execPath`, `process.argv0`, `'node'` in a const or a template, a full path to node, or `cmd /c node`; `fork` and `Worker` under other names; and every script in one launch list (a preload and its main script, several test files). What it cannot follow (require held as a value, `createRequire`, a node command line in a const or joined with `+`, node's path held in a variable or a launch spec) makes the scope wait for the owner instead of passing silently. Some rarer forms are not followed yet, such as `fork` reached through a computed key or `bind`, `process.argv.at(0)`, and static ESM imports.
+- **Merge scope: a reused name no longer points at the wrong file:** a launch or require through a name now resolves only through the one `const` that binds it where it is used; a parameter (of a function, an arrow or a method, however the method is named), a `let` or a second binding of the same name leaves it unresolved, so the scope waits instead of following another binding's file.
+- **Hook scope declarations name each site:** every `dynamic_requires` and `dynamic_spawns` item in `repo/contracts/hooks/hook-scope.json` now lists its `sites` in the check's own words, and both the CI check and the merge scope match them exactly, so swapping a declared launch for another with the same count fails. `count` stays beside `sites` for older Toolkit copies, which match by count; a declaration from before sites, at an older merge base, is still held to its count.
+
+## 3.297.0
+
+### Added
+
+- `toolkit memory tidy` now needs proof each note was opened: every verdict carries `read`, 6 or more words copied from the note's body that are not in its description, and `verify` refuses a sheet without it. A note whose body adds nothing to its description takes `read: null`, and the owner's list says so.
+- `check` flags a note, or its MEMORY.md line, that names an earlier controller writer or epoch than the programme's parent holds, a lane count other than this computer's controller settings, or a Toolkit path this release no longer has, with what each names. Facts it cannot read are one visible note and flag nothing; `verify` reads them again and refuses flags that differ. A flag never removes a note: the agent judges it, and an outdated verdict may cite a confirmed controller or lane flag as evidence.
+- A rewrite can also replace the note's MEMORY.md line (`index_line`), shown in the preview, so a controller takeover can offer its predecessor's takeover note rewritten to the current holder and epoch, line and all.
+
+### Changed
+
+- Memory tidy worksheets use schema `toolkit-memory-tidy/2`; a worksheet from the earlier schema is refused with "Run check again".
+- The programme parent reader returns the fence epoch beside the holder.
+
+### Fixed
+
+- `Works around:` ties are read anywhere in a note, such as mid-line after "How to apply", with an optional short parenthetical and up to 5 ties per note; before, only a line starting with it counted, so real workaround notes were never checked. A tie may sit in brackets. A mention in another form, or a second issue joined to a tie, is listed as unread and flags nothing.
+
+## 3.296.0
+
+### Changed
+
+- **A ready pull request holds only its own task's next build:** `programme.cjs assign` and `reopen` refuse a new G1 build with `LAND_FIRST` only while a ready pull request of that same task waits to land, so builds on other tasks start beside it; the open-PR cap still counts all task work. `toolkit-merge-train.cjs load` and `find` name each ready pull request with its task, the controller check still flags it until it lands, and the turn-end free build slot check names picks beside a landing, leaving out only the task it holds.
+- **The open-PR cap and the merge train cap are both 9:** new G1 builds wait at 9 open task pull requests (counting builds with no PR yet), up from 8, and `toolkit-merge-train.cjs build` takes up to 9 members, up from 6.
+
+### Fixed
+
+- **Rows lines name rows past 99:** a pull request body, a record comment or a G2 verdict can name DONE WHEN row 100 to 999 (such as `Rows: 101`), so a task page with more than 99 rows can have its later rows ticked when due.
+- **The landing finder reads a pull request named in Refs as no task page:** `find` now reads a number a pull request body names the same way the sweep does, so row tags quoted in another pull request's body never decide whether a pull request lands.
+- **A task waiting on its own open pull request is never the free-lane pick:** on hold or with every row ticked, it keeps its place in the pick order while that pull request is in CI or review.
+- **A wait on another task's pull request blocks:** a pull request a task's page lists is its own only when no other unfinished task tracks it, so a wait on a shared pull request that another task tracks frees the lane instead of holding it.
+- **A held row shows its note and goes stale when its own pull request merges:** a `NOW · LANE HELD` row waiting on its own pull request also shows any free-text note beside it (`Note: ...`), and `BOARD_ROW_STALE` names the row once that pull request merges.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** `Rows:` lines may name row ids from 100 to 999, which older copies read as a bad rows line.
+- **Chats started before this update:** their turn-end check reads an attention cache holding nine `picks` (one per build slot) as malformed and says free build slots were not checked, until the chat restarts.
+
 ## 3.295.1
 
 ### Changed

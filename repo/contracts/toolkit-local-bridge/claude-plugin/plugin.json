@@ -18,5 +18,5 @@
   ],
   "skills": "./skills",
   "hooks": "./.claude-plugin/hooks/hooks.json",
-  "version": "3.295.1"
+  "version": "3.297.2"
 }

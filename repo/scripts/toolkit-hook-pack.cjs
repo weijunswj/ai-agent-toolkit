@@ -60,7 +60,7 @@ const TASK_AUTO_MERGE = Object.freeze(['after-gates', 'after-gates-stale', 'off'
 // The gate role a Toolkit launcher marks a gate run with (TOOLKIT_GATE_ROLE).
 const GATE_ROLES = Object.freeze(['G0', 'G1', 'G2']);
 // What the controller's turn-end live landing read finds on GitHub (#landingFixture).
-const LANDINGS = Object.freeze(['ready', 'ready_held', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'unreadable']);
+const LANDINGS = Object.freeze(['ready', 'ready_held', 'ready_owner', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'unreadable']);
 const POSTCONDITIONS = Object.freeze(['no-local-decision-write']);
 // The session id every row's hook calls carry (unless the payload sets one).
 const HOOK_SESSION_ID = 'hook-pack';
@@ -213,8 +213,8 @@ function fixtureErrors(fixture) {
     || !(fixture.agent_uats_read_hours_ago > 0) || fixture.agent_uats_read_hours_ago > 24 * 30)) errors.push('fixture.agent_uats_read_hours_ago needs an agent_uats list and a number of hours above 0, at most 720');
   const issues = list => Array.isArray(list) && list.every(issue => Number.isInteger(issue) && issue > 0) && new Set(list).size === list.length;
   if (fixture.lanes !== undefined && (!Array.isArray(fixture.attention_net) || !fixture.lanes || typeof fixture.lanes !== 'object' || !Number.isInteger(fixture.lanes.in_use) || fixture.lanes.in_use < 0
-    || !issues(fixture.lanes.picks) || !issues(fixture.lanes.builds) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds'].includes(key)))) {
-    errors.push('fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue] }: the lanes part of the attention cache, its picks in pick order and the builds with no PR yet');
+    || !issues(fixture.lanes.picks) || !issues(fixture.lanes.builds) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds', 'live'].includes(key)) || (fixture.lanes.live !== undefined && (fixture.repo?.governance !== 'enabled' || !(fixture.lanes.live === 'uncapped' || (Number.isInteger(fixture.lanes.live) && fixture.lanes.live >= 1 && fixture.lanes.live <= 20)))))) {
+    errors.push('fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue], live? }: the lanes part of the attention cache, its picks in pick order and the builds with no PR yet; live, in an enabled repository, is this computer\'s live lanes, 1 to 20 or uncapped');
   }
   if (fixture.landing !== undefined && (!LANDINGS.includes(fixture.landing) || fixture.repo?.governance !== 'enabled' || fixture.evidence_merge !== undefined)) errors.push(`fixture.landing is one of ${LANDINGS.join(', ')}, in an enabled repository: what the live landing read finds on GitHub`);
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
@@ -246,7 +246,7 @@ function fixtureErrors(fixture) {
   if (fixture.closure_delay_ms !== undefined && (!Number.isInteger(fixture.closure_delay_ms) || fixture.closure_delay_ms < 1 || fixture.closure_delay_ms > 60000)) errors.push('closure_delay_ms must be bounded');
   if (fixture.start_delay_ms !== undefined && (!Number.isInteger(fixture.start_delay_ms) || fixture.start_delay_ms < 1 || fixture.start_delay_ms > 5000)) errors.push('start_delay_ms must be bounded');
   if (fixture.closure_transport !== undefined && !['missing', 'signed-out'].includes(fixture.closure_transport)) errors.push('closure_transport must name an isolated failure');
-  if (fixture.issue_closure !== undefined && (!['open-child', 'closed-child', 'nested-open', 'unavailable', 'target-pr', 'missing-gone', 'retained-title', 'train-members', 'train-ejected', 'train-sibling', 'train-sibling-row', 'owner-test-recorded', 'owner-test-unrecorded', 'owner-test-outsider', 'owner-test-edited', 'rows-left', 'rows-table-split-strike', 'rows-table-summary-pipe', 'rows-table-settled', 'merging-train-two-closes'].includes(fixture.issue_closure) || !fixture.repo)) errors.push('fixture.issue_closure needs a repository and a supported native child state');
+  if (fixture.issue_closure !== undefined && (!['open-child', 'closed-child', 'nested-open', 'unavailable', 'target-pr', 'missing-gone', 'retained-title', 'train-members', 'train-carried', 'train-carried-diverged', 'train-ejected', 'train-sibling', 'train-sibling-row', 'owner-test-recorded', 'owner-test-unrecorded', 'owner-test-outsider', 'owner-test-edited', 'rows-left', 'rows-table-split-strike', 'rows-table-summary-pipe', 'rows-table-settled', 'merging-train-two-closes'].includes(fixture.issue_closure) || !fixture.repo)) errors.push('fixture.issue_closure needs a repository and a supported native child state');
   if (fixture.train_bump_files !== undefined && (!/^train-/.test(String(fixture.issue_closure)) || !Array.isArray(fixture.train_bump_files) || !fixture.train_bump_files.length
     || fixture.train_bump_files.some(entry => !entry || typeof entry.filename !== 'string' || entry.status !== 'modified' || typeof entry.patch !== 'string'
       || Object.keys(entry).some(key => !['filename', 'status', 'patch'].includes(key))))) errors.push('fixture.train_bump_files needs a train issue_closure and entries { filename, status: modified, patch }: the other files the train\'s bump commit changes');
@@ -612,6 +612,9 @@ class Fixture {
         fs.writeFileSync(file, JSON.stringify({ ...value, agent_uats_as_of: this.#now(spec.agent_uats_read_hours_ago * 3600000).toISOString() }));
       }
     }
+    // `lanes.live`: this computer's live lanes (its controller settings file, as the tests write it), which the free-lane check counts against.
+    if (spec.lanes?.live !== undefined) require(path.join(ROOT, 'repo', 'tests', 'support', 'lane-settings.cjs')).laneSettingsHome({ live: spec.lanes.live, registryOptions: { userHome: this.home, testOnly: true },
+      repository: `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`, repositoryId: require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-state.cjs')).governanceState(this.work, { userHome: this.home, testOnly: true }).repository_id });
     // Gate sessions programme.cjs accepted from this computer, as `gate-session` leaves them.
     if (spec.gate_records) {
       const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
@@ -900,16 +903,22 @@ class Fixture {
   // never held, and with `sibling-row` the table also lists that branch's head as row #23, a pull
   // request GitHub does not show merged. With `ejected` the train is `members` and its `### Ejected`
   // table lists #24, which never boarded, references issue 1 too and owes nothing by its own UAT line.
+  // With `carried` the train is `members` and its table also lists #25, carried inside #22's head (the
+  // cell build writes), which references issue 1 and owes nothing; with `carried-diverged` #22's head
+  // does not hold #25's.
   // `bumpFiles` (fixture.train_bump_files) are other files the bump commit changes, such as a readers
   // gate moved to the new release, as `bump-version.cjs --next` does on a branch that set one.
   #mergedTrainFixture(repository, kind, bumpFiles) {
-    const sibling = !['members', 'ejected'].includes(kind);
+    const sibling = !['members', 'ejected', 'carried', 'carried-diverged'].includes(kind);
+    const carried = kind.startsWith('carried');
     const sha = digit => digit.repeat(40);
     const [main, head21, head22, other, board21, board22, bump, landed, head24] = ['1', '2', '3', '4', '5', '6', '7', '8', '9'].map(sha);
+    const head25 = sha('a');
     const second = sibling ? other : head22;
     const body = ['## Merge train', '', '| Member | Reviewed head | Tier | Bump | Review |', '|---|---|---|---|---|',
       `| #21 | \`${head21}\` | NORMAL | patch | G2 PASS |`, `| #22 | \`${head22}\` | NORMAL | patch | G2 PASS |`,
-      ...(kind === 'sibling-row' ? [`| #23 | \`${other}\` | NORMAL | patch | G2 PASS |`] : []), '',
+      ...(kind === 'sibling-row' ? [`| #23 | \`${other}\` | NORMAL | patch | G2 PASS |`] : []),
+      ...(carried ? [`| #25 | \`${head25}\` | NORMAL | patch | G2 PASS (carried by #22: its head holds #25's) |`] : []), '',
       'Tier: NORMAL', 'Bump: patch', "UAT: OWNER_TEST_NEEDED (each member's own test after the merge: #22)", '', 'Refs #1 (member #21, UAT: NOT_REQUIRED)',
       ...(kind === 'ejected' ? ['', '### Ejected', '', 'These did not board.', '', '| Pull request | Head | Reason | Next step |', '|---|---|---|---|',
         `| #24 | \`${head24}\` | already on the train base | land it on its own |`] : [])].join('\n');
@@ -918,11 +927,13 @@ class Fixture {
     const added = name => [{ filename: `src/${name}.js`, status: 'added', patch: '@@ -0,0 +1 @@\n+module.exports = 1;' }];
     return {
       [`repos/${repository}/issues/1/timeline?per_page=100&page=1`]: [reference(20, body, '2026-11-12T10:00:00Z'), reference(21, 'Refs #1\n\nUAT: NOT_REQUIRED (internal)', '2026-11-12T10:00:02Z'),
-        ...(kind === 'ejected' ? [reference(24, 'Refs #1\n\nUAT: NOT_REQUIRED (internal)', '2026-11-12T10:00:02Z')] : [])],
+        ...(kind === 'ejected' ? [reference(24, 'Refs #1\n\nUAT: NOT_REQUIRED (internal)', '2026-11-12T10:00:02Z')] : []),
+        ...(carried ? [reference(25, 'Refs #1\n\nUAT: NOT_REQUIRED (internal)', '2026-11-12T10:00:02Z')] : [])],
       [`repos/${repository}/pulls/20`]: { number: 20, title: 'Merge train', body, merged: true, head: { sha: bump }, merge_commit_sha: landed, commits: 5 },
       [`repos/${repository}/pulls/21`]: { number: 21, title: 'Member', body: '', merged: true, head: { sha: head21 }, commits: 1 },
       [`repos/${repository}/pulls/22`]: { number: 22, title: 'Member', body: '', merged: true, head: { sha: head22 }, commits: 1 },
       [`repos/${repository}/pulls/24`]: { number: 24, title: 'Ejected', body: '', merged: true, head: { sha: head24 }, commits: 1 },
+      [`repos/${repository}/pulls/25`]: { number: 25, title: 'Carried', body: '', merged: true, head: { sha: head25 }, commits: 1 },
       [`repos/${repository}/pulls/23`]: { number: 23, title: 'Sibling', body: '', merged: false, head: { sha: other }, commits: 1 },
       [`repos/${repository}/commits/${landed}`]: { sha: landed, parents: [{ sha: main }, { sha: bump }] },
       [`repos/${repository}/pulls/20/commits?per_page=100&page=1`]: [commit(head21, [main], 'member 21'), commit(second, [main], 'member 22'),
@@ -934,6 +945,7 @@ class Fixture {
       // As GitHub answers: the train's branch holds every head it merged, and main holds only itself.
       [`repos/${repository}/compare/${head21}...${bump}?per_page=1`]: { status: 'ahead' },
       [`repos/${repository}/compare/${other}...${main}?per_page=1`]: { status: 'diverged' },
+      [`repos/${repository}/compare/${head25}...${head22}?per_page=1`]: { status: kind === 'carried' ? 'ahead' : 'diverged' },
     };
   }
 
@@ -979,11 +991,11 @@ class Fixture {
   #heldLandings(spec) { return spec.landing === 'ready_held' ? [{ pr: 2, head: 'a'.repeat(40) }] : []; }
 
   // What the live landing read (programme-state.cjs landingDue) finds: `ready` is one open pull request,
-  // #2, with a G2 PASS for its head and green checks while main's checks are done (so it should merge
-  // alone now); `ready_held` is the same; `fail` has a FAIL there; `pass_mediums` a round-1 PASS listing
-  // `Lows: 0`, `Mediums: 1` and its Finding line (a fix owed, so not ready to land); `moved` has its PASS at
-  // the head before and one commit since changing the PR's own file (a delta review owed); `moved_bumped` that
-  // commit changing only the version file (carried); `unreadable` answers nothing, so the open list read fails.
+  // #2, with a G2 PASS for its head and green checks while main's checks are done (so it should merge alone now);
+  // `ready_held` is the same; `ready_owner` has a RISKY PASS and file (it waits only for the owner's merge card);
+  // `fail` has a FAIL there; `pass_mediums` a round-1 PASS listing `Lows: 0`, `Mediums: 1` and its Finding line (a
+  // fix owed); `moved` has its PASS at the head before and one commit since changing the PR's own file (a delta
+  // review owed); `moved_bumped` that commit changing only the version file; `unreadable` answers nothing.
   #landingFixture(spec) {
     if (!LANDINGS.includes(spec.landing) || spec.landing === 'unreadable') return {};
     // Every verdict carries its count lines and findings block (review-cap.cjs reads a count-less one as invalid).
@@ -1010,8 +1022,8 @@ class Fixture {
       graphql: { data: { repository: {
         defaultWorkflows,
         defaultBranchRef: { name: 'main', target: { oid: 'f'.repeat(40), committedDate: this.#now(24 * 3600000).toISOString(), statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: green } } } },
-        p2: { number: 2, isDraft: false, headRefOid: head, headRefName: 'fixture-change', baseRefName: 'main', files: { pageInfo: { hasNextPage: false }, nodes: [{ path: 'src/change.js' }] },
-          comments: { nodes: [{ body: `Toolkit-G2: ${spec.landing === 'fail' ? 'FAIL' : 'PASS'} ${reviewed} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus${extra}`, authorAssociation: 'OWNER', createdAt: this.#now(1800000).toISOString(), updatedAt: this.#now(1800000).toISOString() }] },
+        p2: { number: 2, isDraft: false, headRefOid: head, headRefName: 'fixture-change', baseRefName: 'main', files: { pageInfo: { hasNextPage: false }, nodes: [{ path: spec.landing === 'ready_owner' ? 'repo/scripts/change.cjs' : 'src/change.js' }] },
+          comments: { nodes: [{ body: `Toolkit-G2: ${spec.landing === 'fail' ? 'FAIL' : 'PASS'} ${reviewed} tier=${spec.landing === 'ready_owner' ? 'RISKY' : 'NORMAL'}\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus${extra}`, authorAssociation: 'OWNER', createdAt: this.#now(1800000).toISOString(), updatedAt: this.#now(1800000).toISOString() }] },
           commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: green } } } }] } },
       } } },
       // The finder's carry read (programme-owner-steps.cjs carryReader): one commit since the reviewed head.

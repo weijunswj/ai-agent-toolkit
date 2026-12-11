@@ -47,6 +47,7 @@
     "repo/tests/support/retired-instruction-copies.cjs",
     "repo/tests/toolkit-test-temp-guard.cjs",
     "repo/tests/support/remove-temp-folder.cjs",
+    "repo/tests/support/lane-settings.cjs",
     "repo/tests/toolkit-test-editor-preload.cjs",
     "skills/codex-ssh-hostinger-coolify-setup-maintainer/templates/*.env.example",
     "repo/docs/*-baseline.json",

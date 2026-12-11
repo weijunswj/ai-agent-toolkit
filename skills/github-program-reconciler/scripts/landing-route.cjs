@@ -4,9 +4,9 @@
 // (INT-TK421-1443 and -1444: if main can merge, merge; if it cannot, make or board a train; if a train
 // fails, split). It is the one home of that rule: the merge-train finder (`toolkit-merge-train.cjs find`)
 // builds its manifest from it, and attention builds its ready-pull-request findings from it. It is also
-// the home of the open-PR cap and land before launch (INT-TK421-1643: ready PRs land before new builds,
-// and at 8 open task PRs new builds wait): openPrLoad counts the open task work and buildRefusal says
-// why a new G1 build waits, for `programme.cjs assign` and `reopen`; loadReport gives the same answer as
+// the home of the open-PR cap and land before launch (INT-TK421-1643, INT-TK1467-1: a ready PR holds its
+// own task's next build, and at 9 open task PRs new builds wait): openPrLoad counts the open task work and
+// buildRefusal says why a new G1 build waits, for `programme.cjs assign` and `reopen`; loadReport gives the same answer as
 // the load line `toolkit-merge-train.cjs load` and `find` print. Pure: it reads only what it is
 // given, and it never reads GitHub.
 //
@@ -34,7 +34,7 @@
 //     mainRunning  whether main's required checks are running at its head
 //     lone         the pull request numbers landing alone now (see above), any order
 //     trains       the open train pull requests, oldest first: { pr, branch, base, head, aboard, closed }
-//                  with `aboard` the members it holds and `closed` a failed boarding (failedBoarding)
+//                  with `aboard` the pull requests its member table lists, carried ones included and `closed` a failed boarding (failedBoarding)
 //     ready        the ready pull request numbers, oldest first
 //     maxMembers   a train's cap
 //     nextTrain    start the next train behind the last one instead of joining it
@@ -48,15 +48,15 @@
 const { WRITERS } = require('./g2-verdict.cjs');
 
 const ROUTES = Object.freeze(['NONE', 'LAND_ALONE', 'TRAIN_NEW', 'JOIN', 'STACK_ONTO', 'WAIT_FOR']);
-// A train's cap: `toolkit-merge-train.cjs build` refuses a seventh member.
-const TRAIN_CAP = 6;
+// A train's cap: `toolkit-merge-train.cjs build` refuses a tenth member (INT-TK1467-1).
+const TRAIN_CAP = 9;
 // The open-PR cap: at this much open task work a new G1 build waits (openPrLoad, buildRefusal). It counts
 // G1 and G2 work (an open task PR keeps its slot from build through review and fix rounds until it lands,
 // plus each build with no PR yet); G0 is outside it. It is the second layer of the gate start check, after
 // the lane cap (programme.cjs refuseStart), and never frees or adds a lane. It holds
 // in every repository with Toolkit's GitHub governance on (`programme.cjs assign` and `reopen` run only
-// there), always at 8, with no per-repository setting and no override: land pull requests to go on.
-const OPEN_PR_CAP = 8;
+// there), always at 9 (INT-TK1467-1), with no per-repository setting and no override: land pull requests to go on.
+const OPEN_PR_CAP = 9;
 // Branches of automation pull requests, which are never task work. Matched whole, so a task branch that
 // only looks like one still counts: the programme file update (toolkit-governance-proposal.cjs) and the
 // shard timings refresh (refresh-shard-timings.cjs, also a bot's) open from these.
@@ -149,17 +149,22 @@ function openPrLoad({ open = [], builds = [], repository, isBot }) {
   return { count: prs.length + waiting.length, prs, builds: waiting };
 }
 
-// Why a new G1 build may not start now, or null when it may: a ready pull request waits to land
-// (LAND_FIRST: ready PRs land before new builds), or the open task work is at the cap (OPEN_PR_CAP).
-// `load` is openPrLoad's; `ready` the ready pull requests left waiting: { number, head }; `skipped` the
+// Why a new G1 build on task `issue` may not start now, or null when it may: a ready pull request of that
+// same task waits to land (LAND_FIRST), or the open task work is at the cap (OPEN_PR_CAP). A ready PR holds
+// only its own task's next build (INT-TK1467-1): a build on another task starts beside it, and the cap still
+// counts all task work. The failure this prevents: on 11 Dec 2026 two ready PRs held every new build on
+// unrelated tasks. `load` is openPrLoad's; `ready` the ready pull requests left waiting: { number, head,
+// tasks } with `tasks` the tasks each belongs to (programme-state.cjs readyTasks); `skipped` the
 // tasks whose G1 gate is still live though the task is finished, which count as nothing; `interruptStep`
 // the runnable interrupt command the caller builds (programmeCommand), which clears a counted build that
 // is no longer running; `findStep` the caller's merge train find, args => command (findCommand). The message
 // names the count, what counts, what is left out and what to land, that step when a build is counted, and that
 // fix rounds, G2 and G0 need no room under it (the lane cap still holds them).
-function buildRefusal({ load, ready = [], skipped = [], interruptStep = null, findStep = null, cap = OPEN_PR_CAP }) {
+function buildRefusal({ issue, load, ready = [], skipped = [], interruptStep = null, findStep = null, cap = OPEN_PR_CAP }) {
+  if (!Number.isSafeInteger(issue) || issue < 1) throw new TypeError('buildRefusal needs the task the build is for');
+  const own = holding(ready, issue);
   const over = atCap(load, cap);
-  if (!ready.length && !over) return null;
+  if (!own.length && !over) return null;
   needsFind(findStep);
   const list = numbers => numbers.map(number => `#${number}`).join(', ');
   const counted = [load.prs.length ? `PRs ${list(load.prs)}` : 'no PRs', ...(load.builds.length ? [`builds with no PR yet on ${list(load.builds)}`] : [])].join('; ');
@@ -167,11 +172,19 @@ function buildRefusal({ load, ready = [], skipped = [], interruptStep = null, fi
   const work = `Open task work is ${load.count} of ${cap} (${counted}${left})`;
   const clear = load.builds.length && interruptStep ? ` A counted build that is no longer running is cleared with \`${interruptStep}\`.` : '';
   const rest = 'A fix round, main merge or CI fix on an open PR starts with --for-pr <n>; a G2 reviews work its PR already counts, and G0 is outside this cap, though every start still needs a free lane. Nothing was written.';
-  if (ready.length) {
-    const land = ready.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} (\`${findStep(`--pr ${entry.number}`)}\`)`).join(', ');
-    return { code: 'LAND_FIRST', message: `G1 build not assigned: ready PRs land before new builds, and ${list(ready.map(entry => entry.number))} ${ready.length === 1 ? 'waits' : 'wait'} to land: ${land}. ${work}${over ? ', at the cap, so new builds also wait for that to drop' : ''}. ${rest}` };
+  if (own.length) {
+    const land = own.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} (\`${findStep(`--pr ${entry.number}`)}\`)`).join(', ');
+    return { code: 'LAND_FIRST', message: `G1 build not assigned: a ready PR holds its own task's next build, and #${issue}'s ${list(own.map(entry => entry.number))} ${own.length === 1 ? 'waits' : 'wait'} to land: ${land}. Builds on other tasks may start beside it. ${work}${over ? ', at the cap, so new builds also wait for that to drop' : ''}. ${rest}` };
   }
   return { code: 'OPEN_PR_CAP', message: `G1 build not assigned: ${work.charAt(0).toLowerCase()}${work.slice(1)}, at the cap, so new builds wait until it drops below ${cap}. Land or close open PRs first (\`${findStep('')}\` names the ready ones).${clear} ${rest}` };
+}
+
+// The ready pull requests that hold task `issue`'s next build: the ones that belong to it. Each entry must
+// say which tasks it belongs to, so a ready PR is never silently read as nobody's.
+function holding(ready, issue) { return needsTasks(ready).filter(entry => entry.tasks.includes(issue)); }
+function needsTasks(ready) {
+  if (!ready.every(entry => Array.isArray(entry.tasks))) throw new TypeError('each ready PR needs the tasks it belongs to (programme-state.cjs readyTasks)');
+  return ready;
 }
 
 // A printed find step must be the installed copy's command (toolkit-landing-commands.cjs train), never a
@@ -184,25 +197,26 @@ function atCap(load, cap = OPEN_PR_CAP) { return load.count >= cap; }
 
 // The load line and the ready steps the merge train's `load` and `find` print and the controller check's
 // `landing` row shows, from the same read assign makes (openPrLoad, the ready PRs, the skipped tasks):
-// { count, cap, prs, builds, skipped, ready, wait, line, steps }. `wait` is true exactly when buildRefusal
-// would refuse a new build. The line names every ready PR, and each gets its `find --pr` step from
-// `findStep` (as buildRefusal's), as the refusal names it.
+// { count, cap, prs, builds, skipped, ready, held, wait, line, steps }. `wait` is true exactly when
+// buildRefusal would refuse a build on a task with no ready PR (the cap); `held` the tasks whose own ready PR
+// holds their next build, which buildRefusal refuses as well. The line names every ready PR with its tasks,
+// and each gets its `find --pr` step from `findStep` (as buildRefusal's), as the refusal names it.
 function loadReport({ load, ready = [], skipped = [], findStep = null, cap = OPEN_PR_CAP }) {
   if (ready.length) needsFind(findStep);
   const list = numbers => numbers.map(number => `#${number}`).join(', ');
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const over = atCap(load, cap);
-  const wait = Boolean(ready.length) || over;
+  const held = [...new Set(needsTasks(ready).flatMap(entry => entry.tasks))].sort((a, b) => a - b);
   // The ready PRs are named in the line itself, so a reader that shows only the line (the controller
   // check's compact output keeps three detail lines) still names every one.
-  const why = [...(ready.length ? [`${plural(ready.length, 'ready PR')} ${list(ready.map(entry => entry.number))} ${ready.length === 1 ? 'waits' : 'wait'} to land first`] : []),
-    ...(over ? [`at the cap, until it drops below ${cap}`] : [])].join('; ');
+  const owners = entry => (entry.tasks.length ? `task${entry.tasks.length === 1 ? '' : 's'} ${list(entry.tasks)}` : 'no task');
+  const landing = ready.length ? `; ${plural(ready.length, 'ready PR')} ${ready.map(entry => `#${entry.number} (${owners(entry)})`).join(', ')} ${ready.length === 1 ? 'waits' : 'wait'} to land first, holding only ${ready.length === 1 ? 'its' : 'their'} own task's next build` : '';
   const counted = [`${plural(load.prs.length, 'PR')}${load.prs.length ? ` ${list(load.prs)}` : ''}`,
     `${plural(load.builds.length, 'build')} with no PR yet${load.builds.length ? ` on ${list(load.builds)}` : ''}`].join(', ');
   const left = skipped.length ? `; not counted: G1 gates left live on finished tasks ${list(skipped)}` : '';
-  const line = `Open task work: ${load.count} of ${cap} (${counted}${left}); ${wait ? `new builds wait (${why})` : 'new builds may start'}`;
+  const line = `Open task work: ${load.count} of ${cap} (${counted}${left}); ${over ? `new builds wait (at the cap, until it drops below ${cap})` : 'new builds may start'}${landing}`;
   const steps = ready.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} is ready to land: ${findStep(`--pr ${entry.number}`)}`);
-  return { count: load.count, cap, prs: [...load.prs], builds: [...load.builds], skipped: [...skipped], ready: ready.map(entry => ({ number: entry.number, head: entry.head || null })), wait, line, steps };
+  return { count: load.count, cap, prs: [...load.prs], builds: [...load.builds], skipped: [...skipped], ready: ready.map(entry => ({ number: entry.number, head: entry.head || null, tasks: [...entry.tasks] })), held, wait: over, line, steps };
 }
 
 module.exports = { ROUTES, TRAIN_CAP, OPEN_PR_CAP, AUTOMATION_BRANCHES, atCap, buildRefusal, failedBoarding, landingRoute, loadReport, openPrLoad, stackTip, waitsForOwner };

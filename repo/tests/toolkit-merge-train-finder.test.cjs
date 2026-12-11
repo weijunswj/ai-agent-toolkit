@@ -181,6 +181,25 @@ test('find boards an owner-test pull request only with its own Agent UAT: PASSED
   assert.deepEqual(JSON.parse(fs.readFileSync(plain.out, 'utf8')).members.map(member => member.agent_uat), [undefined, undefined]);
 });
 
+// G2 on PR 1814 (L5): judge took the first `UAT:` line anywhere, so a commented or fenced NOT_REQUIRED line
+// above the visible OWNER_TEST_NEEDED one let the member board with no Agent UAT line (land refused it
+// later). find reads only the visible line, as the auto-merge check does. Red on 3d869fd: #4 and #5 boarded
+// as NOT_REQUIRED.
+test('find takes only the visible UAT line, so a hidden NOT_REQUIRED line never skips the Agent UAT check', t => {
+  const f = fixture(t);
+  const body = (hidden, extra = '') => `Change.\n\n${G1_STAMP}\nBump: patch\n${hidden}\nUAT: OWNER_TEST_NEEDED (the owner tries it)\n${extra}\nRefs #104`;
+  const hiddenLines = { 4: '<!--\nUAT: NOT_REQUIRED (an old draft)\n-->', 5: '```\nUAT: NOT_REQUIRED (an example)\n```', 6: '> UAT: NOT_REQUIRED (a quoted note)\n' };
+  const live = facts(f, Object.entries(hiddenLines).map(([pr, hidden]) => ready(Number(pr), { pull: { body: body(hidden) } })));
+  const { result } = find(f, live);
+  assert.deepEqual(result.ready, [], JSON.stringify(result));
+  for (const pr of [4, 5, 6]) assert.ok(result.skipped.includes(`#${pr}: ${NEEDS_AGENT_UAT} (has none)`), result.skipped.join('\n'));
+  // With its own Agent UAT line it boards (beside a plain member, so a train is written), recorded with the visible line.
+  const fixed = find(f, facts(f, [ready(4, { pull: { body: body(hiddenLines[4], 'Agent UAT: PASSED (fresh chat on the branch)\n') } }), ready(7)]), path.join(f.root, 'fixed.json'));
+  assert.equal(fixed.result.written, true, JSON.stringify(fixed.result));
+  assert.deepEqual(JSON.parse(fs.readFileSync(fixed.out, 'utf8')).members.map(member => [member.pr, member.uat, member.agent_uat]),
+    [[4, 'UAT: OWNER_TEST_NEEDED (the owner tries it)', 'Agent UAT: PASSED (fresh chat on the branch)'], [7, 'UAT: NOT_REQUIRED (internal)', undefined]]);
+});
+
 test('find skips each unready pull request with its reason', t => {
   const f = fixture(t);
   const live = facts(f, [
@@ -236,7 +255,7 @@ test('find boards a round-1 PASS whose then=row Lows are rows on the named task'
   ]);
   const live = JSON.parse(fs.readFileSync(file, 'utf8'));
   // Each pull request names task number + 100 (pull()'s Refs line); 140 rows PR 40's L1, 141 has no row.
-  fs.writeFileSync(file, JSON.stringify({ ...live, issues: { 140: page([40]), 141: page([]), 142: page([42]) } }));
+  fs.writeFileSync(file, JSON.stringify({ ...live, issues: { 140: { body: page([40]) }, 141: { body: page([]) }, 142: { body: page([42]) } } }));
   const { result } = find(f, file);
   assert.deepEqual(result.ready, ['#40']);
   const reasons = Object.fromEntries(result.skipped.map(line => [line.slice(0, line.indexOf(': ')), line.slice(line.indexOf(': ') + 2)]));
@@ -285,19 +304,19 @@ test('find does not hold a pull request listed only under an open train\'s "### 
   assert.deepEqual(result.ready, ['#3']);
 });
 
-test('find leaves out pull requests an open train holds, stacks the rest onto it, caps at six and writes nothing for one alone', t => {
+test('find leaves out pull requests an open train holds, stacks the rest onto it, caps at nine and writes nothing for one alone', t => {
   const f = fixture(t);
-  let live = facts(f, [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => ready(n)), { pulls: [openTrain(50, 'toolkit/train-50', 'main', 1, 2)] });
+  let live = facts(f, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(n => ready(n)), { pulls: [openTrain(50, 'toolkit/train-50', 'main', 1, 2)] });
   let { result, out } = find(f, live);
-  assert.deepEqual(result.ready, ['#3', '#4', '#5', '#6', '#7', '#8']);
+  assert.deepEqual(result.ready, ['#3', '#4', '#5', '#6', '#7', '#8', '#9', '#10', '#11']);
   assert.ok(result.skipped.includes('#1: already on an open train'), result.skipped.join('\n'));
   // The 23 November miss: three trains built on main beside an open one. find now stacks onto it.
   const manifest = JSON.parse(fs.readFileSync(out, 'utf8'));
   assert.deepEqual(manifest.onto, { pr: 50, branch: 'toolkit/train-50', head: sha(50) });
   assert.deepEqual(result.onto, manifest.onto);
-  assert.equal(manifest.members.length, 6);
+  assert.equal(manifest.members.length, 9);
   // Main's checks are done (none listed), so train #50 is closed to joiners: the next train starts behind it.
-  assert.deepEqual(result.next, ['train #50 closed to joiners (main\'s required checks are done) and lands next: this starts the next train behind it', `stack #3, #4, #5, #6, #7, #8 onto train #50 (toolkit/train-50 at ${sha(50).slice(0, 12)}): fetch it, then build takes onto from this manifest`, 'board the next train with #9']);
+  assert.deepEqual(result.next, ['train #50 closed to joiners (main\'s required checks are done) and lands next: this starts the next train behind it', `stack #3, #4, #5, #6, #7, #8, #9, #10, #11 onto train #50 (toolkit/train-50 at ${sha(50).slice(0, 12)}): fetch it, then build takes onto from this manifest`, 'board the next train with #12']);
   assert.equal(train.checkManifest(manifest).onto.pr, 50, 'build accepts it');
 
   // One ready pull request with an open train stacks too: one bump and one owner ask, not two.
@@ -369,10 +388,10 @@ test('find --pr judges only the named pull requests and writes the ready ones, s
   result = train.run(['find', '--out', out, '--live', live, '--pr', '2,3,9,1'], f.repo, f.opts);
   assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).members.map(member => member.pr), [1, 2]);
   assert.deepEqual(result.skipped, ['#3: required checks not green: validate', '#9: not an open pull request here']);
-  // Named past the cap: the first six board, the rest go to the next train.
-  live = facts(f, [1, 2, 3, 4, 5, 6, 7, 8].map(n => ready(n)));
-  result = train.run(['find', '--out', path.join(f.root, 'named-3.json'), '--live', live, '--pr', '1,2,3,4,5,6,7,8'], f.repo, f.opts);
-  assert.deepEqual(result.next, ['board the next train with #7, #8']);
+  // Named past the cap: the first nine board, the rest go to the next train.
+  live = facts(f, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(n => ready(n)));
+  result = train.run(['find', '--out', path.join(f.root, 'named-3.json'), '--live', live, '--pr', '1,2,3,4,5,6,7,8,9,10,11'], f.repo, f.opts);
+  assert.deepEqual(result.next, ['board the next train with #10, #11']);
   for (const bad of ['', '7,,5', 'x', '7,7', '0']) {
     assert.throws(() => train.run(['find', '--out', out, '--live', live, '--pr', bad], f.repo, f.opts), /--pr for find takes pull request numbers separated by commas, each once/, JSON.stringify(bad));
   }
