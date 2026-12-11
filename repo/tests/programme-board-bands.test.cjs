@@ -721,6 +721,61 @@ test('lane hold: a task waiting on its own pull request is held by its lane, nev
   assert.equal(state.freeLanePick(board.parent, board.docs, board.facts), null);
 });
 
+// PR 1823 G2 round 2 L3: a started task its lane does not hold (on hold, or every row ticked) whose blocker
+// names its own open pull request reads WORKING · PAUSED, and was the free-lane pick while that PR was still in
+// CI or review. Its own PR still moves, so it waits like a held one. Red on 3d869fd: #90 and #92 were picked.
+test('PR 1823 G2 L3: a paused task waiting on its own open PR keeps its place and is never the free-lane pick', () => {
+  const held = shape(90, { lifecycle: 'HOLD', pr: { number: 900, state: 'OPEN', head: SHA }, rows: { ticked: 2, total: 8 }, blockers: ['pr #900: G2 review running'] });
+  const ticked = shape(92, { pr: { number: 920, state: 'OPEN', head: SHA }, rows: { ticked: 3, total: 3 }, blockers: ['pr #920: CI running'] });
+  for (const task of [held, ticked]) {
+    const board = laneBoard([task]);
+    assert.equal(board.band(task.outcome.issue), 'WORKING · PAUSED');
+    assert.deepEqual(state.pickOrder(board.parent, board.docs, board.facts).rows.map(row => [row.outcome.issue, row.waits]), [[task.outcome.issue, true]]);
+    assert.equal(state.freeLanePick(board.parent, board.docs, board.facts), null, `#${task.outcome.issue} waits on its own PR`);
+  }
+  // Beside a held own-PR task, neither is picked; a paused task with no own-PR wait still is.
+  const lane = shape(61, { pr: { number: 610, state: 'OPEN', head: SHA }, rows: { ticked: 2, total: 8 }, blockers: ['pr #610: G2 running'] });
+  const two = laneBoard([lane, held]);
+  assert.equal(state.freeLanePick(two.parent, two.docs, two.facts), null);
+  const free = shape(91, { lifecycle: 'HOLD', pr: { number: 910, state: 'OPEN', head: SHA }, rows: { ticked: 2, total: 8 } });
+  const control = laneBoard([free]);
+  assert.equal(state.freeLanePick(control.parent, control.docs, control.facts), 91);
+});
+
+// PR 1823 G2 round 2 L4: a task page lists every PR that names the task, and a PR may name two or more tasks
+// (107 of 1,396 here), so a wait on another task's PR that also names this task read as its own and kept a
+// lane. A listed PR is the task's own only when no other unfinished task tracks it. Red on 3d869fd: #70 read
+// NOW · LANE HELD and stayed on the held list.
+test('PR 1823 G2 L4: a wait on another task\'s tracked PR that also names this task blocks, and frees the lane', () => {
+  const waiting = shape(70, { pr: { number: 700, state: 'OPEN', head: SHA }, prs: [{ number: 700, state: 'OPEN', merge_sha: null }, { number: 710, state: 'OPEN', merge_sha: null }], rows: { ticked: 1, total: 4 }, blockers: ['pr #710: the shared change merges first'] });
+  const owner = shape(71, { pr: { number: 710, state: 'OPEN', head: SHA }, rows: { ticked: 1, total: 4 } });
+  const parent = { parent_issue: 1, outcomes: [waiting.outcome, owner.outcome], attention: [] };
+  const board = docs => {
+    const facts = state.boardFacts(parent, docs, { now: T0 });
+    return { facts, band: issue => state.statusCell(parent.outcomes.find(outcome => outcome.issue === issue), docs.get(issue), facts), held: () => state.heldTasks(parent, docs, facts) };
+  };
+  const shared = board(new Map([[70, waiting.doc], [71, owner.doc]]));
+  assert.equal(shared.band(70), 'BLOCKED');
+  assert.deepEqual(shared.held(), [71], 'only #71 holds a lane: #70 waits on another task\'s PR');
+  assert.deepEqual(state.prerequisiteWaits(parent, new Map([[70, waiting.doc], [71, owner.doc]]), { now: T0 }).find(entry => entry.issue === 70)?.on, [{ kind: 'pr', number: 710 }], 'not its own: merging it frees the next free lane');
+  // Controls: with no other task tracking PR 710 it is #70's own (a listed PR), as it is when #70 tracks it.
+  const alone = board(new Map([[70, waiting.doc]]));
+  assert.equal(alone.band(70), 'WORKING · LANE HELD');
+  const finished = board(new Map([[70, waiting.doc], [71, { ...owner.doc, lifecycle: 'DONE' }]]));
+  assert.equal(finished.band(70), 'WORKING · LANE HELD', 'a finished task tracks nothing');
+  const tracked = board(new Map([[70, { ...waiting.doc, pr: { ...waiting.doc.pr, number: 710 } }], [71, owner.doc]]));
+  assert.equal(tracked.band(70), 'WORKING · LANE HELD', 'the PR it tracks is its own, whoever else tracks it');
+});
+
+// PR 1823 G2 round 2 L5 (cell half): an own-PR wait beside a free-text note showed `Own PR: ...` and dropped
+// the note. Red on 3d869fd: the cell held no note.
+test('PR 1823 G2 L5: a held row waiting on its own PR also shows its free-text note', () => {
+  const task = shape(93, { pr: { number: 930, state: 'OPEN', head: SHA }, rows: { ticked: 2, total: 8 }, blockers: ['pr #930: review running', 'the deploy host is being rebuilt'] });
+  const board = laneBoard([task]);
+  assert.equal(board.band(93), 'WORKING · LANE HELD');
+  assert.equal(state.waitingCell(task.outcome, task.doc, board.facts), 'Own PR: pr #930: review running; Note: the deploy host is being rebuilt');
+});
+
 // --- Quiet gates (INT-TK421-1519, -1520) -----------------------------------------------------------
 // A gate with no checkpoint for a day stays IN PROGRESS, shows "quiet since <time>, controller to
 // confirm" and raises TASK_IDLE until the controller records it still working (gate-session --seen),

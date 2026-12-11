@@ -199,6 +199,16 @@ function rowTags(page, pr) {
   return ids;
 }
 
+// The task page text of a number a pull request body names, from GitHub's answer for it, read alike by `find`
+// (the REST issues endpoint) and the sweep's boarding read (GraphQL issueOrPullRequest): an issue's body;
+// a pull request (REST `pull_request`, GraphQL `__typename` PullRequest) has no task page and reads empty,
+// so the row tags its body may quote never count; anything else reads as no answer (null).
+function taskPageText(answer) {
+  if (!answer || typeof answer !== 'object' || Array.isArray(answer)) return null;
+  if (answer.pull_request || answer.__typename === 'PullRequest') return '';
+  return typeof answer.body === 'string' ? answer.body : answer.body === null ? '' : null;
+}
+
 // The task numbers a verdict whose findings land as rows needs read to judge it (rows on them), or [].
 function tasksToRead({ comments, verdict, body, repository = null }) {
   if (!verdict) return [];
@@ -270,4 +280,4 @@ function skipText(review, { number, head, verdict = 'PASS' }) {
   return `its ${verdict} for ${at} cannot land: ${review.reason}; the reviewer posts the verdict again with valid count lines and ${FINDING_FORMAT}`;
 }
 
-module.exports = Object.freeze({ FINDING, FINDING_FORMAT, ROW_TAG, readBlock, roundOf, rowTags, tasksToRead, landingReview, skipText });
+module.exports = Object.freeze({ FINDING, FINDING_FORMAT, ROW_TAG, readBlock, roundOf, rowTags, taskPageText, tasksToRead, landingReview, skipText });
