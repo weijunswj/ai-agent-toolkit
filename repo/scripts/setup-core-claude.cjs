@@ -322,13 +322,14 @@ function defineClaudeSetup({ CLAUDE_HOOK_TRUST_ACTION, SUBAGENT_DEPTH_FOR_TOPOLO
       timeout: budgets.verify,
       summaryExitCodes
     });
-    // Still stale after the write changed nothing the next session needs, so no new session is asked for.
+    // A new session is asked for only when the write changed the copy Claude Code runs; a registration
+    // update alone, or one still stale after the write, changes nothing an open session runs.
     const registrationCurrent = summary.registration_current !== false;
-    return claudePluginResult(args, summary, {
-      status: summary.current === true ? 'installed this run' : 'install not verified',
-      updated: registrationCurrent,
-      previous: registrationCurrent ? writeSummary.previous_registration || null : null,
-    });
+    const runningCopyChanged = writeSummary.running_copy_changed !== false;
+    const previous = registrationCurrent ? writeSummary.previous_registration || null : null;
+    const status = summary.current !== true ? 'install not verified'
+      : runningCopyChanged ? 'installed this run' : previous ? 'registration updated this run' : 'already fresh';
+    return claudePluginResult(args, summary, { status, updated: registrationCurrent && runningCopyChanged, previous });
   }
 
   // The keep answer: verify only. Without the install answer nothing rewrites a stale registration; it
@@ -421,7 +422,7 @@ function defineClaudeSetup({ CLAUDE_HOOK_TRUST_ACTION, SUBAGENT_DEPTH_FOR_TOPOLO
       syncedSkillsDir: path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'skills', 'synced'),
       accountPluginFolders: claudeAccountPluginFolders(),
     });
-    const installed = ['already fresh', 'installed this run', 'registration stale'].includes(nativeCache.status);
+    const installed = ['already fresh', 'installed this run', 'registration updated this run', 'registration stale'].includes(nativeCache.status);
     return check.run({
       plugin: {
         installed,

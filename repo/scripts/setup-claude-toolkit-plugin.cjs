@@ -1005,7 +1005,13 @@ async function main(argv = process.argv.slice(2)) {
   const previousRegistration = state.registrationStale && state.canUpdateInPlace
     ? { version: state.registeredVersion, install_path: state.installed?.installPath ? path.resolve(String(state.installed.installPath)) : '' }
     : null;
+  // Only the registration lags: the copy Claude Code runs is current and enforced. Its fix is
+  // `plugin update` alone; an uninstall would stop a working plugin to fix a record.
+  const registrationOnlyLag = state.ok && state.registrationStale;
+  const runningBefore = state.ok ? { version: runningVersion(state.installed), folder: pluginRunFolder(state.installed) } : null;
+  let mutated = false;
   if (options.write && !fullyCurrent(state) && !state.refusesDowngrade && (!state.ok || state.canUpdateInPlace)) {
+    mutated = true;
     const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
     // Plugin commands rewrite the settings and Claude Code's install records; each gets a backup and
     // an exact restore when it no longer reads as a JSON object (host config writes playbook, rule 2).
@@ -1028,6 +1034,12 @@ async function main(argv = process.argv.slice(2)) {
         if (updateOutcome.ok) {
           state = updateOutcome.state;
           if (updateOutcome.warning) warnings.push(updateOutcome.warning);
+        } else if (registrationOnlyLag) {
+          // No uninstall + reinstall for a registration-only lag: a reinstall that cannot complete would
+          // leave a working plugin uninstalled. The latest verified state is reported: still stale is action
+          // required (owner answer 2A); a running copy the update broke fails loudly below.
+          if (updateOutcome.state) state = updateOutcome.state;
+          warnings.push(`claude plugin update did not bring the registration current, so setup leaves the plugin installed as Claude Code runs it: ${updateOutcome.failure}`);
         } else if (updateOutcome.childFailed) {
           warnings.push(`claude plugin update did not exit cleanly, falling back to uninstall + reinstall: ${updateOutcome.failure}`);
         } else {
@@ -1035,7 +1047,7 @@ async function main(argv = process.argv.slice(2)) {
         }
       }
 
-      if (!fullyCurrent(state) && !state.refusesDowngrade && !state.registrationNewer) {
+      if (!registrationOnlyLag && !fullyCurrent(state) && !state.refusesDowngrade && !state.registrationNewer) {
         // A stale install can't be refreshed by `plugin install` alone (it
         // no-ops on an id that already exists), and this is also the recovery
         // path when `plugin update` itself failed above, so uninstall first.
@@ -1110,6 +1122,10 @@ async function main(argv = process.argv.slice(2)) {
     cache_path: cachePath,
     registered_version: state.registeredVersion,
     registration_current: !state.registrationStale,
+    // Whether this run changed the copy Claude Code runs (installed, turned on, or another folder or
+    // version), so open sessions need a new one; a registration-only update changes nothing they run.
+    running_copy_changed: mutated && !(runningBefore && runningBefore.version === runningVersion(state.installed)
+      && samePath(runningBefore.folder, pluginRunFolder(state.installed))),
     installed_entry: state.installed,
     install_path: claudeToolkitInstallCommands(options.repoRoot, options.scope),
     next_steps: nextSteps(options.scope),
