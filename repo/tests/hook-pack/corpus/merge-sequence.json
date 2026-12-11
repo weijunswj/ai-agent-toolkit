@@ -528,6 +528,18 @@
       "status": "pass"
     },
     {
+      "id": "MERGE.auto-mode-refused-merge-tap-step",
+      "source": "PR 1994 G2 L1 and M1 (11 Dec 2026): after a refused --repo merge was answered and the owner tapped the merge card, the next step said to run the same merge again, which sent the agent back to the refused shape. The step after the tap now names the exact shape, which runs with Toolkit's host allow",
+      "kind": "state",
+      "hosts": ["claude"],
+      "note": "PermissionDenied is a Claude Code event; Codex has no auto mode refusal to answer.",
+      "steps": [{"event":"PermissionDenied","payload":{"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head} --repo toolkit-test-fixture/hook-pack-fixture"}},"expect":{"decision":"allow","context_contains":["retry"]}},{"payload":{"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head} --repo toolkit-test-fixture/hook-pack-fixture"}},"expect":{"decision":"deny"}},{"payload":{"tool_name":"AskUserQuestion","tool_use_id":"toolu_card","tool_input":{"questions":[{"question":"Merge toolkit-test-fixture/hook-pack-fixture#5 at {head7}?","header":"Merge","multiSelect":false,"options":[{"label":"Merge","description":"Merges pull request 5 of toolkit-test-fixture/hook-pack-fixture into its base branch, at commit {head}. Nothing else is approved."},{"label":"Not now","description":"Leave it open. Nothing is merged."}]}]}},"expect":{"decision":"allow"}},{"event":"PostToolUse","payload":{"tool_name":"AskUserQuestion","tool_use_id":"toolu_card","tool_input":{"questions":[{"question":"Merge toolkit-test-fixture/hook-pack-fixture#5 at {head7}?","header":"Merge","multiSelect":false,"options":[{"label":"Merge","description":"Merges pull request 5 of toolkit-test-fixture/hook-pack-fixture into its base branch, at commit {head}. Nothing else is approved."},{"label":"Not now","description":"Leave it open. Nothing is merged."}]}]},"tool_response":{"questions":[{"question":"Merge toolkit-test-fixture/hook-pack-fixture#5 at {head7}?","header":"Merge","multiSelect":false,"options":[{"label":"Merge","description":"Merges pull request 5 of toolkit-test-fixture/hook-pack-fixture into its base branch, at commit {head}. Nothing else is approved."},{"label":"Not now","description":"Leave it open. Nothing is merged."}]}],"answers":{"Merge toolkit-test-fixture/hook-pack-fixture#5 at {head7}?":"Merge"}}},"expect":{"decision":"allow","context_contains":["Run the merge again as exactly gh pr merge 5 --merge --match-head-commit"],"context_excludes":["Run the same merge again"]}}],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]},"owner_session":true},
+      "expect": {"decision":"allow","granted":true},
+      "status": "pass"
+    },
+    {
       "id": "MERGE.auto-mode-refused-other-call",
       "source": "Train PR 1988 and PRs 1984 and 1989 (10 Dec 2026): Claude Code auto mode refused a landing step and the owner had to type the merge line each time. Claude Code runs PermissionDenied for such a refusal (proved on the desktop app engine 2.1.341); Toolkit notes it and asks for the retry; any other refused call gets no retry and its next call runs as before",
       "kind": "benign",
