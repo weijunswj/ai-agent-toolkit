@@ -1,7 +1,8 @@
 'use strict';
 
 // Toolkit's binding of the test-split engine (repo/scripts/test-split/engine.cjs): its runner pieces
-// (node --test over repo/tests/*.test.cjs), the jobs of .github/workflows/validate.yml the CI check
+// (node --test over repo/tests/*.test.cjs, Python unittest over the design-system generator's tests),
+// the unclaimed-tests check's ignores, the jobs of .github/workflows/validate.yml the CI check
 // requires, and the drift guard that pins validate.yml word for word. The shard manifest
 // (repo/contracts/ci/test-shards.json) splits the test files of each system (linux, windows) into
 // named shards: every shard but one lists its files, and exactly one `rest` shard takes every file no
@@ -10,10 +11,17 @@
 
 const engine = require('./test-split/engine.cjs');
 const nodeTest = require('./test-split/pieces/node-test.cjs');
+const { unittestPiece } = require('./test-split/pieces/unittest.cjs');
 
 const { ROOT, SYSTEMS, shardIds } = engine;
 // The runner pieces whose units Toolkit's CI runs.
-const PIECES = Object.freeze([nodeTest]);
+const PIECES = Object.freeze([nodeTest, unittestPiece({ dirs: ['skills/frontend-art-direction/tools/design-system-generator/tests'] })]);
+// The command that runs the shard engine: a package.json test script may run it.
+const ENGINE_COMMAND = 'node repo/scripts/run-tests.cjs';
+// The unclaimed-tests check's answers (run-tests.cjs --unclaimed): { glob, reason } for tracked
+// files that look like tests but are not, each with its reason. None today.
+const UNCLAIMED_IGNORES_REL = 'repo/scripts/ci-test-shards.cjs UNCLAIMED_IGNORES';
+const UNCLAIMED_IGNORES = Object.freeze([]);
 // The jobs that run the test files and the hook pack. On a pull request title or body edit the route
 // job can skip them all and the gate job reuses their results from an earlier run that tested the
 // same commit (repo/scripts/ci-validate-route.cjs); every other event runs them.
@@ -537,8 +545,11 @@ function workflowErrors(source, manifest) {
 }
 
 module.exports = Object.freeze({
+  ENGINE_COMMAND,
   MANIFEST_REL: engine.MANIFEST_REL,
   PIECES,
+  UNCLAIMED_IGNORES,
+  UNCLAIMED_IGNORES_REL,
   MANIFEST_SCHEMA: engine.MANIFEST_SCHEMA,
   ROOT,
   SUMMARY_SCHEMA: engine.SUMMARY_SCHEMA,

@@ -214,6 +214,31 @@ for (const [label, env, refresh] of [
   assert.ok(!result.failures[0].includes(fakeToken) && !result.failures[0].includes(storeToken));
 });
 
+// GitHub's real refusal of a mint asking for a permission the installation has not accepted, as the
+// pinned token action hands it on (fixture). The refresh step's environment is built from the
+// workflow's own lines, so the action sees what a real run gives it: outcome failure, no token, no App
+// slug in the login. The rows above set only the outcome and keep both tokens.
+test('action: a mint GitHub refuses for a permission the installation lacks fails with the sign-in message, through the workflow\'s own wiring', () => {
+  const fixture = JSON.parse(fs.readFileSync(path.join(ROOT, 'repo/tests/fixtures/programme-sweep/refused-mint.json'), 'utf8'));
+  assert.equal(fixture.response.status, 422);
+  assert.ok(workflow().includes(`uses: ${fixture.action} `), 'the fixture records the token action the workflow pins');
+  const steps = { ...fixture.steps, binding: { outcome: 'success', conclusion: 'success', outputs: { store: 'evidence', store_repository: 'owner/evidence' } },
+    store: { outcome: 'success', conclusion: 'success', outputs: { token: storeToken, 'app-slug': 'toolkit-governance' } } };
+  const env = {};
+  for (const [, name, value] of step('Refresh the programme').matchAll(/^\s+([A-Z_]+): (.+?)\r?$/gm)) {
+    if (!value.includes('${{ steps.')) { if (name in minted) env[name] = minted[name]; continue; }
+    // A continue-on-error step's conclusion is success even when it failed: only its outcome tells.
+    env[name] = value.replace(/\$\{\{ steps\.([a-z]+)\.(?:(outcome|conclusion)|outputs\.([a-z_-]+)) \}\}/g, (_, id, field, output) => (field ? steps[id][field] : steps[id].outputs[output] ?? ''));
+    assert.ok(!env[name].includes('${{'), `${name} reads only step results`);
+  }
+  assert.deepEqual([env.MINT_OUTCOME, env.GOVERNED_TOKEN, env.STORE_TOKEN, env.SWEEP_LOGIN], ['failure/success', '', storeToken, '[bot]']);
+  const result = runAction('run', { env });
+  assert.equal(result.code, 1);
+  assert.deepEqual(result.failures, [action().SIGN_IN_FAILURE]);
+  assert.equal(result.refreshes.length, 0, 'no pass runs on a refused mint');
+  assert.ok(!result.failures[0].includes(fixture.response.message) && !result.failures[0].includes(storeToken), 'no provider text and no token in the failure');
+});
+
 test('action: a healthy run writes the metrics line; a held pass is resumable; an overlap is queued', () => {
   const ok = runAction('run', { env: minted });
   assert.equal(ok.code, 0);
