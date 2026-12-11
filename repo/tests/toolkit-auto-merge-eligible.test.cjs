@@ -392,6 +392,12 @@ const FORM_ROWS = [
     /forms\.cjs -> target\.cjs\)$/],
   ['a launch through a parameter that shadows a file const', { 'repo/scripts/forms.cjs': `${FORMS}const script = path.join(__dirname, 'a.cjs');\nfunction runNode(script) { return cp.spawnSync(process.execPath, [script]); }\nmodule.exports = () => runNode(path.join(__dirname, 'target.cjs'));\n` },
     /^the hook load graph could not be followed: repo\/scripts\/forms\.cjs: spawnSync\(process\.execPath, \[script\]\) names no script/],
+  ['a class that extends a required module', { 'repo/scripts/forms.cjs': `${FORMS}module.exports = class Tool extends require('./target.cjs') {};\n` },
+    /forms\.cjs -> target\.cjs\)$/],
+  ["a script started with require('node:process').execPath", { 'repo/scripts/forms.cjs': `${FORMS}module.exports = () => cp.spawnSync(require('node:process').execPath, [path.join(__dirname, 'target.cjs')]);\n` },
+    /forms\.cjs -> target\.cjs\)$/],
+  ['a launch through a parameter of a method named by a string', { 'repo/scripts/forms.cjs': `${FORMS}const script = path.join(__dirname, 'a.cjs');\nmodule.exports = { 'run'(script) { return cp.spawnSync(process.execPath, [script]); } };\n` },
+    /^the hook load graph could not be followed: repo\/scripts\/forms\.cjs: spawnSync\(process\.execPath, \[script\]\) names no script/],
   ['a declared launch site swapped for another (same count)', {
     'repo/scripts/forms.cjs': `${FORMS}module.exports = other => cp.spawnSync(process.execPath, [other]);\n`,
     [HOOK_SCOPE]: scopeFile({ dynamic_spawns: [{ file: 'repo/scripts/forms.cjs', count: 1, sites: ['spawnSync(process.execPath, [script]) names no script the check can follow'], loads: [], reason: 'Starts the script it is given.' }] }),

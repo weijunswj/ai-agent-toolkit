@@ -383,7 +383,14 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
     ['process?.execPath', `cp.spawnSync(process?.execPath, [${T}]);`, { spawned: [TS] }],
     ["process['execPath']", `cp.spawnSync(process['execPath'], [${T}]);`, { spawned: [TS] }],
     ['globalThis.process.execPath', `cp.spawnSync(globalThis.process.execPath, [${T}]);`, { spawned: [TS] }],
-    ["require('node:process').execPath", `const proc = require('node:process');\ncp.spawnSync(proc.execPath, [${T}]);`, { spawned: [TS] }],
+    ["a const holding require('node:process'), then proc.execPath", `const proc = require('node:process');\ncp.spawnSync(proc.execPath, [${T}]);`, { spawned: [TS] }],
+    ["require('node:process').execPath", `cp.spawnSync(require('node:process').execPath, [${T}]);`, { spawned: [TS] }],
+    ["require('process').execPath", `cp.spawnSync(require('process').execPath, [${T}]);`, { spawned: [TS] }],
+    ['(process).execPath', `cp.spawnSync((process).execPath, [${T}]);`, { spawned: [TS] }],
+    ["process?.['execPath']", `cp.spawnSync(process?.['execPath'], [${T}]);`, { spawned: [TS] }],
+    ["require('node:process').execPath held in a spec", "const spec = { command: require('node:process').execPath };", { flagged: [/^require\('node:process'\)\.execPath held as a value/] }],
+    ['execPath read off a computed member, held in a spec', 'const spec = { command: hosts[name].execPath };', { flagged: [/execPath held as a value/] }],
+    ['execPath read, then trimmed', `cp.spawnSync(process.execPath.trim(), [${T}]);`, { flagged: [/process\.execPath held as a value/] }],
     ['a destructured execPath, launched', `const { execPath } = process;\ncp.spawnSync(execPath, [${T}]);`, { spawned: [TS] }],
     ['a renamed destructured execPath, held in a spec', 'const { execPath: node } = process;\nconst spec = { command: node };', { flagged: [/^node held as a value \(\{command:node\}/] }],
     ['process.argv[0]', `cp.spawnSync(process.argv[0], [${T}]);`, { spawned: [TS] }],
@@ -412,6 +419,15 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
     ['a second declarator that shadows a file const', `const script = ${A};\nfunction two() { const x = 1, script = ${T}; return cp.spawnSync(process.execPath, [script]); }`, { spawned: [TS] }],
     ['a destructured name that shadows a file const', `const script = ${A};\nfunction two(options) { const { script } = options; return cp.spawnSync(process.execPath, [script]); }`, { flagged: [/names no script the check can follow/] }],
     ['a required module through a shadowed name', `const lib = './t.cjs';\nfunction load(lib) { return require(lib); }`, { flagged: [/require\(lib\)/] }],
+    ['a parameter of a method named by a string', `const script = ${A};\nconst api = { 'run'(script) { return cp.spawnSync(process.execPath, [script]); } };`, { flagged: [/names no script the check can follow/] }],
+    ['a parameter of a method with a computed name', `const script = ${A};\nconst api = { ['run'](script) { return cp.spawnSync(process.execPath, [script]); } };`, { flagged: [/names no script the check can follow/] }],
+    ['a parameter of a class method with a symbol name', `const script = ${A};\nclass K { [Symbol.for('r')](script) { return cp.spawnSync(process.execPath, [script]); } }`, { flagged: [/names no script the check can follow/] }],
+    // a load call followed by a block is still a call, unless it is a class or object member
+    ["class A extends require('./t.cjs') {}", "class A extends require('./t.cjs') {}", { loads: [TS] }],
+    ["module.exports = class extends require('./t.cjs') {}", "module.exports = class extends require('./t.cjs') {};", { loads: [TS] }],
+    ['a require, then a block on the next line', "require('./t.cjs')\n{\n  const x = 1;\n}", { loads: [TS] }],
+    ['a require in an if, then a block on the next line', "if (ok) require('./t.cjs')\n{\n  const x = 1;\n}", { loads: [TS] }],
+    ['a require in a block, then a block', "{\n  require('./t.cjs')\n  {\n    const x = 1;\n  }\n}", { loads: [TS] }],
     // loads other than require(...)
     ["import('./t.cjs')", "module.exports = () => import('./t.cjs');", { loads: [TS] }],
     ['import(name)', 'module.exports = name => import(name);', { flagged: [/import\(name\)/] }],
@@ -438,6 +454,8 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
     'const home = path.dirname(process.execPath);',
     "cp.spawnSync('git', ['log', 'node']);",
     'class Loader { require(name) { return name; } }',
+    'class Tool { static async fork(name) { return name; } }',
+    'const api = { createRequire(name) { return name; }, import(name) { return name; } };',
   ].join('\n'));
   assert.deepEqual({ ...quiet }, { loads: [], data: [], spawned: [], unresolved: [], unresolvedSpawns: [] });
 });
