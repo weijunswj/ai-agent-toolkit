@@ -1,5 +1,11 @@
 # Toolkit Changelog
 
+## 3.293.0
+
+### Added
+
+- **Free build slots are owed work:** the controller's turn-end owed check now counts free build slots (the open-PR cap less the open task pull requests and the builds with no PR yet, counted as `programme.cjs assign` counts them) and lists one pick per free slot, in the pick order the check already uses, so the controller fills every free slot that turn; where its own rules rank or reserve slots differently, it picks by those. While a ready pull request waits to land, it says new builds wait for that landing instead of naming picks. A merge waiting only for the owner's card still names its free lane unless the slots already named picks. With no free slot nothing is listed. The attention cache now keeps a pick per build slot and the builds the cap counts, and each accepted `assign`, `reopen`, `interrupt`, `update` or `return` updates that task's build and pick at once, so a task started this turn takes its slot and is not named again. A cache an older Toolkit wrote is a note until the next refresh.
+
 ## 3.292.0
 
 ### Changed
