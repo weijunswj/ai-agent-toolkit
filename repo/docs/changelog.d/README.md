@@ -81,7 +81,7 @@ node repo/scripts/toolkit-rebump-prs.cjs
 node repo/scripts/toolkit-rebump-prs.cjs --apply
 ```
 
-The first command only reports. Agree branch custody with the current builders before applying. The lane uses existing GitHub authentication, repository read access and branch-write permission. The hand command creates no credentials. Reconciliation waits for the computer's next wake if it is offline.
+The first command only reports. Agree branch custody with the current builders before applying. `--apply` works in a scratch clone under the checkout's `.tmp` folder and removes it afterwards; a held pull request keeps its clone, named in the report as `scratch`, for inspection, and a clone that could not be removed is named as `scratch_left`. The lane uses existing GitHub authentication, repository read access and branch-write permission. The hand command creates no credentials. Reconciliation waits for the computer's next wake if it is offline.
 
 ### The re-bump workflow
 

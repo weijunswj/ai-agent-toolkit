@@ -23,13 +23,14 @@ for (const level of ['major']) {
     const first = f.operation().process(f.pr());
     assert.equal(first.status, 'verified', JSON.stringify(first));
     assert.equal(first.version, nextVersion('3.1.1', level));
-    const scratch = path.join(f.repo, '.tmp');
-    const clone = path.join(scratch, fs.readdirSync(scratch).find(name => name.startsWith('rebump-')));
-    assert.equal(f.git(clone, 'show', '-s', '--format=%P', 'HEAD~1'), `${oldHead} ${f.main}`);
-    assert.equal(f.git(clone, 'merge-base', '--is-ancestor', oldHead, first.head), '');
-    assert.deepEqual(f.git(clone, 'log', '-2', '--format=%an <%ae>|%cn <%ce>').split('\n'),
+    // The scratch clone is gone after a verified push, so the pushed commits are read from origin.
+    assert.deepEqual(f.clones(), [], 'a verified run removes its scratch clone');
+    assert.equal(f.pr().head.sha, first.head);
+    assert.equal(f.git(f.remote, 'show', '-s', '--format=%P', `${first.head}~1`), `${oldHead} ${f.main}`);
+    assert.equal(f.git(f.remote, 'merge-base', '--is-ancestor', oldHead, first.head), '');
+    assert.deepEqual(f.git(f.remote, 'log', '-2', '--format=%an <%ae>|%cn <%ce>', first.head).split('\n'),
       Array(2).fill('Release test <release@example.com>|Release test <release@example.com>'));
-    assert.doesNotMatch(f.git(clone, 'log', '-2', '--format=%B'), /Co-Authored-By|Generated[ -]with|session|\bAI\b/i);
+    assert.doesNotMatch(f.git(f.remote, 'log', '-2', '--format=%B', first.head), /Co-Authored-By|Generated[ -]with|session|\bAI\b/i);
     assert.equal(f.operation().process(f.pr()).status, 'unchanged');
     f.mainRelease(level === 'major' ? '4.1.0' : '3.2.0');
     const second = f.operation().process(f.pr());
@@ -43,12 +44,18 @@ for (const level of ['major']) {
 
 test('no-bump branches, drafts, forks, closed and non-main PRs are skipped', t => {
   const f = fixture(t, '');
-  assert.equal(f.operation().process(f.pr()).reason, 'no version bump');
+  const plain = f.operation().process(f.pr());
+  assert.equal(plain.reason, 'no version bump');
+  assert.deepEqual(f.clones(), [], 'a skipped run removes its scratch clone');
+  assert.equal(Object.hasOwn(plain, 'scratch_left'), false);
   const pr = f.pr();
   for (const value of [{ ...pr, draft: true }, { ...pr, state: 'closed' }, { ...pr, head: { ...pr.head, repo: { full_name: 'example/fork' } } }, { ...pr, base: { ...pr.base, ref: 'develop' } }]) {
     assert.equal(f.operation().process(value).status, 'skipped');
   }
-  assert.equal(f.operation().process({ ...pr, auto_merge: {} }).status, 'held');
+  const queued = f.operation().process({ ...pr, auto_merge: {} });
+  assert.equal(queued.status, 'held');
+  assert.equal(Object.hasOwn(queued, 'scratch'), false, 'held before any clone names none');
+  assert.deepEqual(f.clones(), []);
 });
 
 test('source conflicts abort scratch merge and never change the branch', t => {
