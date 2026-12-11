@@ -136,9 +136,6 @@ test('the JSON schemas and the runtime validator agree on valid and invalid docu
   assert.equal(validateBinding({ ...binding, store: { ...binding.store, kind: 'onedrive' } }), false);
 });
 
-// #1808 S6 (readers first): a FREEZE_HELD finding may carry its reasons as fixed kinds, with the open PR
-// numbers for `open_prs`, and nothing else; the runtime validator and the parent schema agree. Red on
-// main 7adbb22: both refuse any FREEZE_HELD diagnostics.
 // The held-package list (dependency_updates.hold): packages whose Dependabot updates never auto-merge,
 // so a governed repository holds a vetted package without ignoring its updates. The schema and the
 // reader agree on every shape. Red on the base: both refuse the key (additionalProperties false).
@@ -158,6 +155,9 @@ test('the held-package list reads only as a list of plain package names, in a ve
   assert.throws(() => state.validateBinding(v1), error => error.details.errors.includes('dependency_updates.hold must be a list of package names, each listed once, in a version 2 binding'), 'a version 1 binding carries no held-package list');
 });
 
+// #1808 S6 (readers first): a FREEZE_HELD finding may carry its reasons as fixed kinds, with the open PR
+// numbers for `open_prs`, and nothing else; the runtime validator and the parent schema agree. Red on
+// main 7adbb22: both refuse any FREEZE_HELD diagnostics.
 test('red-first S6-5: FREEZE_HELD diagnostics are fixed reason kinds and PR numbers only, in the validator and the schema', () => {
   const validateParent = new Ajv2020({ strict: false, allErrors: true }).compile(schema('parent-state-v1.schema.json'));
   const base = state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes: [outcome] });
