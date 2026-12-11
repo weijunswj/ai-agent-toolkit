@@ -228,12 +228,19 @@ function checkMap(map) {
   }
 
   // A rehearsal name that can be filled in to any live name (case aside; either may be a naming
-  // rule) could point the rehearsal at live.
-  const livePatterns = resources.filter((entry) => typeof entry.live_name === 'string').map((entry) => namePattern(entry.live_name));
-  const canBeLive = (name) => livePatterns.some((live) => patternsMeet(namePattern(name), live));
+  // rule) could point the rehearsal at live. Only names that pass NAME are compared: a name that
+  // fails it already fails the map, and NAME's length cap keeps the walk small.
+  const comparable = (name) => typeof name === 'string' && NAME.test(name);
+  const livePatterns = resources.filter((entry) => comparable(entry.live_name))
+    .map((entry) => ({ place: `${entry.where}.live_name`, pattern: namePattern(entry.live_name) }));
+  const livePlaces = (name) => (comparable(name)
+    ? livePatterns.filter((live) => patternsMeet(namePattern(name), live.pattern)).map((live) => live.place)
+    : []);
+  const canBeLive = (name) => livePlaces(name).length > 0;
   for (const resource of resources) {
-    if (typeof resource.name === 'string' && canBeLive(resource.name)) {
-      fail(reasons, REASONS.REHEARSAL_NAME_IS_LIVE, `${resource.where}.name can be a live name once its {...} parts are filled in (each may stand for any text, none included); a rehearsal resource needs a name of its own`);
+    const places = livePlaces(resource.name);
+    if (places.length) {
+      fail(reasons, REASONS.REHEARSAL_NAME_IS_LIVE, `${resource.where}.name can be a live name once the {...} parts of it or of a live naming rule are filled in (each may stand for any text, none included): it can be the live name at ${places.join(', ')}; a rehearsal resource needs a name of its own`);
     }
   }
 
@@ -252,7 +259,7 @@ function checkMap(map) {
   }
 
   // Cleanup may only empty or delete buckets the map names as rehearsal buckets.
-  const rehearsalBuckets = new Set(resources.filter((entry) => entry.kind === BUCKET_KIND && typeof entry.name === 'string' &&
+  const rehearsalBuckets = new Set(resources.filter((entry) => entry.kind === BUCKET_KIND && comparable(entry.name) &&
     !canBeLive(entry.name)).map((entry) => nameKey(entry.name)));
   if (!isObject(map.cleanup)) fail(reasons, REASONS.MAP_INVALID, 'cleanup must be an object with buckets');
   else {
