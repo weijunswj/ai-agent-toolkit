@@ -63,7 +63,7 @@ test('red-first: the queue runs priority (small first), quick wins, other work w
   f.run();
   assert.deepEqual(f.rows().map(([issue, status]) => `${issue} ${status}`), ['#3 QUEUED', '#2 QUEUED', '#4 QUEUED', '#9 QUEUED', '#8 QUEUED', '#5 QUEUED', '#6 QUEUED', '#7 QUEUED']);
   assert.deepEqual(f.github.issues.get(1).subs, [3, 2, 4, 9, 8, 5, 6, 7], 'native sub-issues follow the queue');
-  assert.match(f.github.issues.get(1).body, /Order: NOW · IN PROGRESS, NOW · AWAITING SIGN-OFF, NOW · LANE HELD, NOW · PAUSED, NOW · BLOCKED \(each most recently updated first\), then QUEUED \(tasks not started\) in work order \(priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for, and one waiting on another keeps its place\)/);
+  assert.match(f.github.issues.get(1).body, /Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED \(each most recently updated first\), then QUEUED \(tasks not started\) in work order \(priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for, and one waiting on another keeps its place\)/);
   assert.equal(f.pass().plan().effects.filter(effect => effect.kind === 'reorder').length, 0, 'a second pass plans no reorder');
 });
 
@@ -74,11 +74,11 @@ test('P0 leads P1 and size breaks ties inside the priority step; order and then 
   assert.match(f.pass().plan().findings.find(entry => entry.code === 'ORDER_TIE').detail, /^#5, #6 share order 9 in the quick step of the queue/);
 });
 
-test('no new fields: started tasks never queue (NOW · LANE HELD, with a note or not); planned rows queue by order, then issue', () => {
+test('no new fields: started tasks never queue (WORKING · LANE HELD, with a note or not); planned rows queue by order, then issue', () => {
   const f = fixture([{ issue: 2, order: 5 }, { issue: 3, order: 2, lifecycle: 'ACTIVE' }, { issue: 4, order: 3 }, { issue: 5, order: 1, lifecycle: 'ACTIVE' }, { issue: 6, order: 3 }]);
   f.mutate(5, () => ({ blockers: ['Laptop offline'] }));
   f.run();
-  assert.deepEqual(f.rows(), [['#5', 'NOW · LANE HELD', 'Note: Laptop offline (replace with a readable blocker)'], ['#3', 'NOW · LANE HELD', 'Nobody on it'], ['#4', 'QUEUED', '-'], ['#6', 'QUEUED', '-'], ['#2', 'QUEUED', '-']]);
+  assert.deepEqual(f.rows(), [['#5', 'WORKING · LANE HELD', 'Note: Laptop offline (replace with a readable blocker)'], ['#3', 'WORKING · LANE HELD', 'Nobody on it'], ['#4', 'QUEUED', '-'], ['#6', 'QUEUED', '-'], ['#2', 'QUEUED', '-']]);
 });
 
 test('started tasks stay above the queue: a gate starting over a note, a sign-off, the agent\'s owed UAT and a readable blocker; CURRENT lists only work in flight', () => {
@@ -90,8 +90,8 @@ test('started tasks stay above the queue: a gate starting over a note, a sign-of
   f.mutate(5, doc => ({ ...state.assignGate(doc, { assignment: 'g1-a1', role: 'G1', now: new Date(epoch).toISOString() }), blockers: ['Waiting for a key'] }));
   f.mutate(6, () => ({ blockers: ['task #2: the P0 task lands first'] }));
   f.run();
-  assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`), ['#5 NOW · IN PROGRESS G1 starting', '#4 NOW · AWAITING SIGN-OFF Controller: close it',
-    '#3 NOW · PAUSED Agent: UAT on PR #33 owed, not started', '#6 NOW · BLOCKED Blocked: task #2: the P0 task lands first', '#2 QUEUED -']);
+  assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`), ['#5 WORKING · IN PROGRESS G1 starting', '#4 WORKING · AWAITING SIGN-OFF Controller: close it',
+    '#3 WORKING · PAUSED Agent: UAT on PR #33 owed, not started', '#6 BLOCKED Blocked: task #2: the P0 task lands first', '#2 QUEUED -']);
   const current = f.github.issues.get(1).body.split('**In progress**')[1].split('\n\n')[0];
   assert.deepEqual(current.trim().split('\n').map(line => line.split(' ')[1]), ['#5'], 'only work a session is at leaves the holds');
   assert.match(f.github.issues.get(1).body, /Holds: 3 /, 'the sign-off, the owed agent UAT and the blocked task are holds');
@@ -112,18 +112,18 @@ test('the same state always gives the same bytes, whatever order the catalogue l
 
 // INT-TK421-1473 (replacing "blocked sorts after ready"): a queued task waiting on another keeps its
 // priority place, marked with what it waits on; the pick skips it and takes it once that task closes.
-// Started work nobody is on (NOW · LANE HELD) is picked before any queued task (INT-TK421-1507). Shaped like
+// Started work nobody is on (WORKING · LANE HELD) is picked before any queued task (INT-TK421-1507). Shaped like
 // #1296 on 2 Dec 2026: a P0 task ordered after a started task (#1678).
 const boardOf = f => { const parent = f.parent(); const children = new Map(parent.outcomes.map(outcome => [outcome.issue, f.child(outcome.issue)])); return { parent, children, facts: state.boardFacts(parent, children, { now: epoch }) }; };
 test('red-first: a queued task waiting on another keeps its place, marked; the pick skips it, takes paused work first, and takes it once the other closes', () => {
   const f = fixture([{ issue: 2, priority: 'P0', size: 'S', after: [9] }, { issue: 3, priority: 'P0', size: 'M' }, { issue: 4, size: 'S' }, { issue: 5, after: [2] }, { issue: 6 }, { issue: 9, lifecycle: 'ACTIVE' }]);
   f.run();
   assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`),
-    ['#9 NOW · LANE HELD Nobody on it', '#2 QUEUED waits on #9', '#3 QUEUED -', '#4 QUEUED -', '#5 QUEUED waits on #2', '#6 QUEUED -'], 'the waiting P0 keeps its place at the top of the queue');
+    ['#9 WORKING · LANE HELD Nobody on it', '#2 QUEUED waits on #9', '#3 QUEUED -', '#4 QUEUED -', '#5 QUEUED waits on #2', '#6 QUEUED -'], 'the waiting P0 keeps its place at the top of the queue');
   const { parent, children, facts } = boardOf(f);
   const queue = state.explainQueue(parent, children, facts);
   assert.deepEqual(queue.rows.map(row => [row.place, row.issue, row.band, row.waits]),
-    [[1, 9, 'NOW · LANE HELD', false], [2, 2, 'QUEUED', true], [3, 3, 'QUEUED', false], [4, 4, 'QUEUED', false], [5, 5, 'QUEUED', true], [6, 6, 'QUEUED', false]]);
+    [[1, 9, 'WORKING · LANE HELD', false], [2, 2, 'QUEUED', true], [3, 3, 'QUEUED', false], [4, 4, 'QUEUED', false], [5, 5, 'QUEUED', true], [6, 6, 'QUEUED', false]]);
   assert.equal(queue.next, 9, 'paused work is picked first');
   assert.equal(queue.rows[1].why, 'priority P0, size S, order 1, after #9, waits (waits on #9), skipped by the pick');
   // Once #9 closes, #2 is the next pick from the place it kept.
@@ -151,7 +151,7 @@ test('red-first: a paused task whose next step is a controller chore keeps its p
   const { parent, children, facts } = rowsBoard(f, [ROWS_DUE]);
   const queue = state.explainQueue(parent, children, facts);
   assert.deepEqual(queue.rows.map(row => [row.issue, row.band, row.chore]),
-    [[2, 'NOW · LANE HELD', 'merge'], [3, 'NOW · LANE HELD', 'note'], [4, 'NOW · LANE HELD', 'rows'], [5, 'NOW · LANE HELD', null], [6, 'QUEUED', null]]);
+    [[2, 'WORKING · LANE HELD', 'merge'], [3, 'WORKING · LANE HELD', 'note'], [4, 'WORKING · LANE HELD', 'rows'], [5, 'WORKING · LANE HELD', null], [6, 'QUEUED', null]]);
   assert.equal(queue.next, 5, 'the first lane work, past the three chores');
   assert.match(queue.rows[0].why, /, controller's to-do now \(merge due\), skipped by the pick$/);
   assert.deepEqual(queue.chores, [{ issue: 2, kind: 'merge', step: state.CONTROLLER_CHORES.merge }, { issue: 3, kind: 'note', step: state.CONTROLLER_CHORES.note }, { issue: 4, kind: 'rows', step: state.CONTROLLER_CHORES.rows }]);
@@ -166,7 +166,7 @@ test('red-first (#1808 S2): a merged task with rows left and no open ROWS_UNTICK
   f.mutate(4, doc => ({ lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 40, state: 'MERGED', head: SHA }, private: { ...doc.private, done_when: { ticked: 1, total: 3 } } }));
   const free = rowsBoard(f);
   const queue = state.explainQueue(free.parent, free.children, free.facts);
-  assert.deepEqual(queue.rows.map(row => [row.issue, row.band, row.chore]), [[4, 'NOW · LANE HELD', null], [5, 'QUEUED', null], [6, 'QUEUED', null]]);
+  assert.deepEqual(queue.rows.map(row => [row.issue, row.band, row.chore]), [[4, 'WORKING · LANE HELD', null], [5, 'QUEUED', null], [6, 'QUEUED', null]]);
   assert.equal(queue.next, 4, 'the held task first, ahead of queued work');
   assert.deepEqual(queue.chores, []);
   assert.equal(state.taskBand(free.parent.outcomes[0], free.children.get(4), free.facts).reason, 'Merged; 2 of 3 rows left to build');
@@ -212,7 +212,7 @@ test('the LATER band and its batch alarm are gone: a planned-only graph raises n
   f.run(); f.time(epoch + 3 * 3600 * 1000); const report = f.run();
   assert.ok(!report.findings.some(entry => entry.code === 'BATCH_NEXT'));
   assert.ok(!Object.hasOwn(state.FINDING_CODES, 'BATCH_NEXT'));
-  assert.ok(!f.rows().some(([, status]) => /LATER|NOW · QUEUED/.test(status)));
+  assert.ok(!f.rows().some(([, status]) => /LATER|WORKING · QUEUED/.test(status)));
 });
 
 for (const [code, issue] of [['BATCH_NEXT', 1], ['QUEUED_BUT_MOVING', 2], ['CHILD_NO_NEAREST', 2]]) test(`a stored ${code} finding from an older Toolkit still reads, is never listed as open, and the next write drops it`, () => {
@@ -310,7 +310,7 @@ test('show --queue explains each queued row and writes nothing', () => {
   assert.equal(result.queue.rows[7].why, 'optional, order 8');
   out = '';
   assert.equal(cli.main(['show', '--queue'], deps), 0);
-  assert.match(out, /^Pick order of #1 \(state revision \d+\): NOW · LANE HELD tasks first \(a lane stays on its task until every row is done\), then NOW · PAUSED tasks \(in each, prerequisites met first\), then QUEUED tasks in work order/);
+  assert.match(out, /^Pick order of #1 \(state revision \d+\): a blocked home whose lent lane comes back first, then the task that borrowed it, then WORKING · LANE HELD tasks \(a lane stays on its task until every row is done, through BLOCKED too\), then WORKING · PAUSED tasks \(in each, prerequisites met first\), then QUEUED tasks in work order/);
   assert.match(out, /Next: #3\.$/m);
   assert.match(out, /^5\. #8 · queued · other · order 4, after #9, moved after #9$/m);
   assert.equal(writes(), before, 'read-only');

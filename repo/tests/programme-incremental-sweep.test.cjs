@@ -1075,5 +1075,5 @@ test('red-first (INT-TK421-1533): a NOW row whose issue the sweep\'s lists show 
   const result = f.run();
   assert.ok(!result.report.sweep.tasks.includes(503), 'the change was missed, so the task was not read');
   assert.deepEqual(open(), [503]);
-  assert.match(result.report.findings.find(entry => entry.code === 'BOARD_ROW_STALE')?.detail, /^shown NOW · .+, but its issue closed at .+Z while its state still shows it started and unfinished$/);
+  assert.match(result.report.findings.find(entry => entry.code === 'BOARD_ROW_STALE')?.detail, /^shown WORKING · .+, but its issue closed at .+Z while its state still shows it started and unfinished$/);
 });

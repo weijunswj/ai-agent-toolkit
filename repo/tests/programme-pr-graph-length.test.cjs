@@ -104,5 +104,5 @@ test('red-first: a PR that only mentions a task is not in its PR GRAPH; a PR who
   f.pass();
   assert.deepEqual(f.prs(2), [40, 41]);
   assert.deepEqual(f.prs(3), [41], 'the mention-only PR #40 is not #3\'s');
-  assert.notEqual(bandOf(f.store.read('parent', 1).doc, f.store.read('parent', 1).doc.outcomes[1], f.store.read('child', 3).doc), 'NOW · IN PROGRESS', 'a related PR never makes #3 read in progress');
+  assert.notEqual(bandOf(f.store.read('parent', 1).doc, f.store.read('parent', 1).doc.outcomes[1], f.store.read('child', 3).doc), 'WORKING · IN PROGRESS', 'a related PR never makes #3 read in progress');
 });

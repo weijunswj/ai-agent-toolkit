@@ -66,7 +66,7 @@ test('parent rows stay short and name no PR however many a task has; its task pa
 test('CURRENT keeps only the waiting count; the full list is in the attention command', () => {
   const f = renderScaleFixture(state);
   const body = state.renderCurrentBlockBody(f.parent, f.children, f.issues, f.now, null, f.facts());
-  assert.match(body, /106 waiting on you\*\* · Holds: 8 · Full list: `programme\.cjs attention`/, 'the eight active tasks have nobody at work on them: NOW · PAUSED holds');
+  assert.match(body, /106 waiting on you\*\* · Holds: 8 · Full list: `programme\.cjs attention`/, 'the eight active tasks have nobody at work on them: WORKING · PAUSED holds');
   assert.doesNotMatch(body, /CHILD_REOPENED|\*\*Waiting on you\*\*/);
   for (const entry of f.parent.attention) Object.assign(entry, { state: 'acknowledged', changed_at: f.now, due: new Date(Date.parse(f.now) + 3600000).toISOString() });
   assert.doesNotMatch(state.renderCurrentBlockBody(f.parent, f.children, f.issues, f.now, null, f.facts()), /waiting on you/);
