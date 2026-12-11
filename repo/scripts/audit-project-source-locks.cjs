@@ -96,16 +96,30 @@ function isActiveThirdPartyAttributionLock(lock) {
     lock.public_attribution_required === true;
 }
 
-// The repository source watch would follow for source_repo: read by its own parser (a github.com URL,
-// an ssh address, a .git suffix and surrounding spaces all name the plain owner/name) and lower-cased,
-// because GitHub names ignore letter case. Null when source watch cannot read it as a repository.
-function canonicalSourceRepo(sourceRepo) {
+// The owner/name source watch asks GitHub for: read by its own parser (a github.com URL, an ssh
+// address, a .git suffix and surrounding spaces all name the plain owner/name), as written. Null when
+// source watch cannot read it as a repository.
+function requestedSourceRepo(sourceRepo) {
   try {
     const { owner, repo } = parseGitHubRepo(sourceRepo);
-    return `${owner}/${repo}`.toLowerCase();
+    return `${owner}/${repo}`;
   } catch {
     return null;
   }
+}
+
+// The repository source watch would follow, lower-cased, because GitHub names ignore letter case.
+function canonicalSourceRepo(sourceRepo) {
+  return requestedSourceRepo(sourceRepo)?.toLowerCase() ?? null;
+}
+
+// canonicalSourceRepo when source watch asks for one plain GitHub owner/name; null for a name it
+// cannot read, or reads as something GitHub has no repository for (`name.git` from `name.git.git`, a
+// zero-width or look-alike character, a space inside the name). The name is tested as written,
+// before lower-casing, since a look-alike such as the Kelvin sign lower-cases to a plain letter.
+function plainSourceRepo(sourceRepo) {
+  const requested = requestedSourceRepo(sourceRepo);
+  return requested && githubRepoNamePattern.test(requested) ? requested.toLowerCase() : null;
 }
 
 function validateLifecycleMetadata(lock, relPath, errors) {
@@ -127,6 +141,10 @@ function validateLifecycleMetadata(lock, relPath, errors) {
   }
 
   if (lock.source_lifecycle === 'active') {
+    // Source watch follows an active lock, so its name must read as one repository GitHub has.
+    if (!plainSourceRepo(lock.source_repo)) {
+      errors.push(`${relPath} active source_repo must name one plain GitHub owner/name as source watch reads it: ${JSON.stringify(lock.source_repo)}`);
+    }
     if (lock.source_role !== 'third_party_attribution_source') {
       errors.push(`${relPath} active source must use source_role third_party_attribution_source`);
     }
@@ -213,8 +231,8 @@ function validateSourcePathProvenance(lock, file, relPath, label, errors, normal
   if (sameRepoRootSurfaceSourcePathPrefixes.some((prefix) => normalized === prefix.slice(0, -1) || normalized.startsWith(prefix))) {
     if (isSameRepoRetiredRootSurfaceSource(lock, normalized)) return;
     // An upstream repository's own skills/ folder, copied exactly under repo/contracts/third-party/:
-    // only from a repository source watch can read, in no spelling of Toolkit's own.
-    const sourceRepo = canonicalSourceRepo(lock.source_repo);
+    // only from a plain repository name source watch reads, in no spelling of Toolkit's own.
+    const sourceRepo = plainSourceRepo(lock.source_repo);
     if (sourceRepo && sourceRepo !== toolkitSourceRepo && file.mode === 'exact'
       && String(file.root_surface_path || '').startsWith('repo/contracts/third-party/')) return;
     if (isOutsideUpstreamSkillsFile(lock, file, normalized)) return;
@@ -488,5 +506,6 @@ module.exports = {
   auditSourceLocks,
   isActiveThirdPartyAttributionLock,
   isRetiredMigrationLock,
+  plainSourceRepo,
   sourceLockWatchTargets
 };
