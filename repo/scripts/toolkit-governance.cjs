@@ -540,7 +540,7 @@ class ToolkitGovernanceCli {
       this.#print(json, result, [turnoff.heading(turnoff.STEPS.pr), turnoff.runningLine(result.proposal.url), ...turnoff.keptLines(result.kept || [])]);
       return 0;
     }
-    const stepLines = turnOn ? [...journey.pullRequestLines({ url: result.proposal.url, parent: binding?.parents?.[0]?.issue, checks: result.requiredChecks || [], sweep: Boolean(result.added?.includes('personal-data-guard')) }, { slug: result.proposal.repository }), ...(result.notes || []), ...this.#tooOldLine()] : null;
+    const stepLines = turnOn ? [...journey.pullRequestLines({ url: result.proposal.url, parent: result.parent, checks: result.requiredChecks || [], sweep: Boolean(result.added?.includes('personal-data-guard')) }, { slug: result.proposal.repository }), ...(result.notes || []), ...this.#tooOldLine()] : null;
     this.#print(json, result, [...(stepLines || [result.text]), ...(result.warning ? [result.warning] : []), ...(switches && !turnOn ? [governance.taskSwitchVersionLine(), this.#copiesLine()] : []), ...this.#appLines(result.proposal, binding, app)]);
     return 0;
   }

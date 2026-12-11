@@ -231,7 +231,7 @@ function rowsProblems(rows, { secret = () => false } = {}) {
     const at = `row ${isObject(item) && whole(item.id, 1, 99) ? item.id : `at ${index + 1}`}`;
     if (!isObject(item)) { problems.push(`${at} must be an object`); continue; }
     const unknown = Object.keys(item).filter(key => !ITEM_KEYS.includes(key));
-    if (unknown.length) problems.push(`${at} has fields it does not know: ${unknown.join(', ')}`);
+    if (unknown.length) problems.push(`${at} has fields it does not know: ${unknown.map(key => (secret(key) ? 'a secret-shaped key' : key)).join(', ')}`);
     if (!whole(item.id, 1, 99)) problems.push(`${at}: id must be a whole number from 1 to 99`);
     if (typeof item.slice !== 'string' || !SLICE.test(item.slice)) problems.push(`${at}: slice must be 1 to 24 letters, digits, spaces or . + -, starting with a letter or digit`);
     const text = typeof item.text === 'string' ? item.text : '';
