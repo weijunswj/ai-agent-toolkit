@@ -273,9 +273,13 @@ test('the known_open list only shrinks against the base', t => {
 test('a require the check cannot follow fails closed unless declared with what it loads', t => {
   const lib = "'use strict';\nfunction load(file) { return require(file); }\nmodule.exports = load;\n";
   has(sharedLib(t, lib)(), /lib\.cjs: require\(file\).* cannot be followed, so the hook graph is unknown/);
-  const declared = count => ({ dynamic_requires: [{ file: 'repo/scripts/lib.cjs', count, loads: ['repo/scripts/lib.cjs'], reason: 'Loads this same file from another checkout.' }] });
+  const declared = (count, sites = ['require(file)']) => ({ dynamic_requires: [{ file: 'repo/scripts/lib.cjs', count, sites, loads: ['repo/scripts/lib.cjs'], reason: 'Loads this same file from another checkout.' }] });
   assert.deepEqual(sharedLib(t, lib, undefined, declared(1))({ baseScope: null }).errors, []);
-  has(sharedLib(t, lib, undefined, declared(2))(), /declares 2 require\(s\) the check cannot follow, but it has 1/);
+  has(sharedLib(t, lib, undefined, declared(2, ['require(file)', 'require(file)']))(), /declares 2 require\(s\) the check cannot follow, but it has 1/);
+  // Each site is declared by the walker's own words, so a swapped site fails even when the count holds.
+  has(sharedLib(t, lib, undefined, declared(1, ['require(other)']))(), /dynamic_requires repo\/scripts\/lib\.cjs declares require\(other\), but the check finds require\(file\)/);
+  has(sharedLib(t, lib, undefined, declared(2, ['require(file)']))(), /dynamic_requires repo\/scripts\/lib\.cjs: count 2 is not the 1 site\(s\) it lists/);
+  has(sharedLib(t, lib, undefined, { dynamic_requires: [{ file: 'repo/scripts/lib.cjs', count: 1, loads: [], reason: 'x' }] })(), /every dynamic_requires item needs file, count, sites, loads and reason/);
 });
 
 test('a node child process the check cannot follow fails closed unless declared, also through a boundary', t => {
@@ -283,10 +287,13 @@ test('a node child process the check cannot follow fails closed unless declared,
   // it, so the CI check fails until it is declared with what it starts.
   const lib = "'use strict';\nconst { spawnSync } = require('node:child_process');\nmodule.exports = script => spawnSync(process.execPath, [script]);\n";
   has(sharedLib(t, lib)(), /lib\.cjs: spawnSync\(process\.execPath, \[script\]\) names no script the check can follow: this node child process cannot be followed/);
-  const declared = count => ({ dynamic_spawns: [{ file: 'repo/scripts/lib.cjs', count, loads: ['repo/scripts/c.cjs'], reason: 'Starts the script it is given.' }] });
+  const SITE = 'spawnSync(process.execPath, [script]) names no script the check can follow';
+  const declared = (count, sites = [SITE]) => ({ dynamic_spawns: [{ file: 'repo/scripts/lib.cjs', count, sites, loads: ['repo/scripts/c.cjs'], reason: 'Starts the script it is given.' }] });
   assert.deepEqual(sharedLib(t, lib, undefined, declared(1))({ baseScope: null }).errors, []);
-  has(sharedLib(t, lib, undefined, declared(2))(), /dynamic_spawns repo\/scripts\/lib\.cjs declares 2 child process\(es\) the check cannot follow, but it has 1/);
-  has(sharedLib(t, lib, undefined, { dynamic_spawns: [{ file: 'repo/scripts/lib.cjs', count: 1, loads: ['repo/scripts/gone.cjs'], reason: 'x' }] })(), /dynamic_spawns repo\/scripts\/lib\.cjs loads repo\/scripts\/gone\.cjs, which is missing/);
+  has(sharedLib(t, lib, undefined, declared(2, [SITE, SITE]))(), /dynamic_spawns repo\/scripts\/lib\.cjs declares 2 child process\(es\) the check cannot follow, but it has 1/);
+  // The same file starting another script the same way keeps the count but not the site.
+  has(sharedLib(t, lib.replace('[script]', '[other]'), undefined, declared(1))(), /dynamic_spawns repo\/scripts\/lib\.cjs declares spawnSync\(process\.execPath, \[script\]\).*, but the check finds spawnSync\(process\.execPath, \[other\]\)/);
+  has(sharedLib(t, lib, undefined, { dynamic_spawns: [{ file: 'repo/scripts/lib.cjs', count: 1, sites: [SITE], loads: ['repo/scripts/gone.cjs'], reason: 'x' }] })(), /dynamic_spawns repo\/scripts\/lib\.cjs loads repo\/scripts\/gone\.cjs, which is missing/);
   // Inside a boundary the harness rules are not walked, but the owner-merge graph still is.
   const files = { 'repo/scripts/c.cjs': ENTRY('./updater.cjs'), 'repo/scripts/x.cjs': ENTRY('./updater.cjs'), 'repo/scripts/updater.cjs': ENTRY('./inner.cjs'), 'repo/scripts/inner.cjs': lib };
   const scope = { hooks: [row('claude', 'repo/scripts/c.cjs', ['Stop']), row('codex', 'repo/scripts/x.cjs', ['Stop'])], modules: [{ path: 'repo/scripts/updater.cjs', kind: 'library', reason: 'The updater.' }], boundaries: [{ path: 'repo/scripts/updater.cjs', reason: 'The updater serves every harness.' }] };
@@ -355,6 +362,84 @@ test('node child-process edges: node with a script path through any call, fork a
     /process\.execPath held as a value \(\{command:process\.execPath\)/, /run\(process\.execPath, list\) has no literal argument list/, /run\('node', list\) has no literal argument list/,
     /execSync\('node tool\.cjs --check\.\.\.'\) is a shell command line/, /exec\('node \.\.\.'\) is a shell command line/, /new Worker\(file\) names no script/,
   ]) assert.match(said, pattern);
+});
+
+// Every other way a script can start node or load a module: each form is followed (an edge to t.cjs)
+// or flagged (the walk fails closed unless the site is declared), never silent. Rows from the second
+// review of the hook load graph: launch forms, a second script in one list, a name bound twice, and
+// loads other than require(...).
+test('launch and load forms beyond the plain ones are followed or flagged, never silent', t => {
+  const root = tempRoot(t, 'forms');
+  for (const name of ['a', 't', 'u']) write(root, `repo/scripts/${name}.cjs`, "'use strict';\n");
+  const P = "const path = require('node:path');\nconst cp = require('node:child_process');\n";
+  const T = "path.join(__dirname, 't.cjs')";
+  const A = "path.join(__dirname, 'a.cjs')";
+  const edges = body => edgesOf(new TreeReader(root), 'repo/scripts/u.cjs', P + body);
+  const TS = 'repo/scripts/t.cjs';
+  const AS = 'repo/scripts/a.cjs';
+  // [row, body, expected { spawned, loads, flagged: patterns }]
+  const rows = [
+    // node as the program, however it is named
+    ['process?.execPath', `cp.spawnSync(process?.execPath, [${T}]);`, { spawned: [TS] }],
+    ["process['execPath']", `cp.spawnSync(process['execPath'], [${T}]);`, { spawned: [TS] }],
+    ['globalThis.process.execPath', `cp.spawnSync(globalThis.process.execPath, [${T}]);`, { spawned: [TS] }],
+    ["require('node:process').execPath", `const proc = require('node:process');\ncp.spawnSync(proc.execPath, [${T}]);`, { spawned: [TS] }],
+    ['a destructured execPath, launched', `const { execPath } = process;\ncp.spawnSync(execPath, [${T}]);`, { spawned: [TS] }],
+    ['a renamed destructured execPath, held in a spec', 'const { execPath: node } = process;\nconst spec = { command: node };', { flagged: [/^node held as a value \(\{command:node\}/] }],
+    ['process.argv[0]', `cp.spawnSync(process.argv[0], [${T}]);`, { spawned: [TS] }],
+    ['process.argv0', `cp.spawnSync(process.argv0, [${T}]);`, { spawned: [TS] }],
+    ["const NODE = 'node'", `const NODE = 'node';\ncp.spawnSync(NODE, [${T}]);`, { spawned: [TS] }],
+    ['a `node` template', `cp.spawnSync(\`node\`, [${T}]);`, { spawned: [TS] }],
+    ['a full path to node', `cp.spawnSync('/usr/bin/node', [${T}]);\ncp.spawnSync('C:\\\\Program Files\\\\nodejs\\\\node.exe', [${T}]);`, { spawned: [TS] }],
+    ['cmd.exe /c node t', `cp.spawnSync('cmd.exe', ['/d', '/s', '/c', 'node', ${T}]);`, { spawned: [TS] }],
+    ["'node' + a script", `cp.execSync('node' + ' ' + ${T});`, { flagged: [/execSync\('node'\+.*shell command line/] }],
+    ['a node command line in a const', "const CMD = 'node t.cjs';\ncp.execSync(CMD);", { flagged: [/execSync\(CMD\) is a shell command line/] }],
+    ['an execPath read held as a value', 'const options = { program: process.argv0 };', { flagged: [/process\.argv0 held as a value/] }],
+    // fork and Worker by other names
+    ['an aliased fork', `const { fork: start } = require('node:child_process');\nstart(${T});`, { spawned: [TS] }],
+    ['fork held in a const', `const start = cp.fork;\nstart(${T});`, { spawned: [TS] }],
+    ['new threads.Worker(t)', `const threads = require('node:worker_threads');\nnew threads.Worker(${T});`, { spawned: [TS] }],
+    ['an aliased Worker', `const { Worker: W } = require('node:worker_threads');\nnew W(${T});`, { spawned: [TS] }],
+    // every script in one launch list
+    ["['-r', a, t]: a preload, then the main script", `cp.spawnSync(process.execPath, ['-r', ${A}, ${T}]);`, { spawned: [AS, TS] }],
+    ["['--test', a, t]: two test files", `cp.spawnSync(process.execPath, ['--test', ${A}, ${T}]);`, { spawned: [AS, TS] }],
+    ['[t, a flag, a value]: one script and its arguments', `cp.spawnSync(process.execPath, [${T}, '--check', value]);`, { spawned: [TS] }],
+    // a name bound more than once
+    ['the same const name in two functions', `function one() { const script = ${A}; return cp.spawnSync(process.execPath, [script]); }\nfunction two() { const script = ${T}; return cp.spawnSync(process.execPath, [script]); }`, { spawned: [AS, TS] }],
+    ['a parameter that shadows a file const', `const script = ${A};\nfunction runNode(script) { return cp.spawnSync(process.execPath, [script]); }\nrunNode(${T});`, { flagged: [/names no script the check can follow/] }],
+    ['an arrow parameter that shadows a file const', `const script = ${A};\nconst runNode = script => cp.spawnSync(process.execPath, [script]);\nrunNode(${T});`, { flagged: [/names no script the check can follow/] }],
+    ['a let in an inner block that shadows a file const', `const script = ${A};\n{\n  let script = ${T};\n  cp.spawnSync(process.execPath, [script]);\n}`, { flagged: [/names no script the check can follow/] }],
+    ['a second declarator that shadows a file const', `const script = ${A};\nfunction two() { const x = 1, script = ${T}; return cp.spawnSync(process.execPath, [script]); }`, { spawned: [TS] }],
+    ['a destructured name that shadows a file const', `const script = ${A};\nfunction two(options) { const { script } = options; return cp.spawnSync(process.execPath, [script]); }`, { flagged: [/names no script the check can follow/] }],
+    ['a required module through a shadowed name', `const lib = './t.cjs';\nfunction load(lib) { return require(lib); }`, { flagged: [/require\(lib\)/] }],
+    // loads other than require(...)
+    ["import('./t.cjs')", "module.exports = () => import('./t.cjs');", { loads: [TS] }],
+    ['import(name)', 'module.exports = name => import(name);', { flagged: [/import\(name\)/] }],
+    ["module.require('./t.cjs')", "module.require('./t.cjs');", { loads: [TS] }],
+    ['module.require(name)', 'module.exports = name => module.require(name);', { flagged: [/require\(name\)/] }],
+    ['require held as a value', "const r = require;\nr('./t.cjs');", { flagged: [/require used as a value/] }],
+    ['createRequire', "const { createRequire } = require('node:module');\ncreateRequire(__filename)('./t.cjs');", { flagged: [/createRequire/] }],
+  ];
+  for (const [label, body, expected] of rows) {
+    const found = edges(body);
+    const flagged = [...found.unresolved, ...found.unresolvedSpawns];
+    assert.deepEqual(found.spawned, expected.spawned || [], `${label}: spawned`);
+    assert.deepEqual(found.loads, expected.loads || [], `${label}: loads`);
+    assert.equal(flagged.length, (expected.flagged || []).length, `${label}: flagged ${JSON.stringify(flagged)}`);
+    (expected.flagged || []).forEach((pattern, index) => assert.match(flagged[index], pattern, label));
+  }
+  // Plain words and reads stay quiet: require.resolve, an execPath key, a local flag named execPath (an
+  // older walker had one), 'node' in a list no runner gets, a method named require, and node's folder.
+  const quiet = edges([
+    "const where = require.resolve('./t.cjs');",
+    'const spec = { execPath: 1 };',
+    "const execPath = where === 'x';\nif (execPath) run(execPath ? 3 : 4);",
+    "const tools = ['node', 'git'];",
+    'const home = path.dirname(process.execPath);',
+    "cp.spawnSync('git', ['log', 'node']);",
+    'class Loader { require(name) { return name; } }',
+  ].join('\n'));
+  assert.deepEqual({ ...quiet }, { loads: [], data: [], spawned: [], unresolved: [], unresolvedSpawns: [] });
 });
 
 test('a boundary is not walked, and a tracked hooks.json no harness lists fails', t => {
