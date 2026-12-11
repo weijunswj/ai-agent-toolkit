@@ -34,6 +34,10 @@ const ROWS = [
   { row: 10, live: bodyWith(OWED), uat: OWED, agent: AGENT, refuse: /^#1: its live body has no Agent UAT: PASSED \(<evidence>\) line \(has none\), though the manifest records one: put the line back, or rebuild the manifest from find$/ },
   { row: 11, live: bodyWith(`${OWED}\nAgent UAT: OWED (later)`), uat: OWED, agent: AGENT, refuse: /^#1: its live body has no Agent UAT: PASSED \(<evidence>\) line \(has Agent UAT: OWED\), though the manifest records one/ },
   { row: 12, live: bodyWith(`${OWED}\n${AGENT}`), uat: OWED, refuse: /^#1: owes an owner test, but the manifest records no Agent UAT: PASSED line for it: rebuild the manifest from find, which reads its line$/ },
+  // G2 on PR 1814 (L6): live evidence that changed since find refuses, so the train body never names old
+  // evidence; the same evidence spaced differently still lands. Red on 3d869fd: row 13 landed.
+  { row: 13, live: bodyWith(`${OWED}\nAgent UAT: PASSED (a scratch repository run)`), uat: OWED, agent: AGENT, refuse: /^#1: its live Agent UAT: PASSED line names other evidence than the manifest records, so the train body would name old evidence: copy its live line into the manifest's agent_uat for #1, then update the train pull request body from body$/ },
+  { row: 14, live: bodyWith(`${OWED}\nAgent UAT: PASSED  (fresh chat on the branch)  `), uat: OWED, agent: AGENT, lands: 'OWNER_TEST_NEEDED' },
 ];
 
 test('land refuses a member whose live UAT line is missing, invalid or stricter than the manifest', async t => {

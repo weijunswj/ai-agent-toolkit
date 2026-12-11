@@ -373,6 +373,61 @@ test('the hook load graph: every row of the S1 closure matrix', async t => {
   }
 });
 
+// Launch and load forms past the plain ones (second review of the hook load graph): a module the
+// hook reaches (forms.cjs) loads or starts a target in one of them; the pull request changes only that
+// target, so it waits for the owner, or the walk cannot follow the form and the scope waits closed.
+const FORMS_HOOK = "'use strict';\nrequire('./a.cjs');\nrequire('./dyn.cjs');\nrequire('./forms.cjs');\n";
+const FORMS = "'use strict';\nconst path = require('node:path');\nconst cp = require('node:child_process');\n";
+const SPAWN_SITE = 'spawnSync(process.execPath, [other]) names no script the check can follow';
+const FORM_ROWS = [
+  ['a module loaded with import()', { 'repo/scripts/forms.cjs': `${FORMS}module.exports = () => import('./target.cjs');\n` },
+    /^a module a host hook loads or starts \(toolkit-x-hook\.cjs -> forms\.cjs -> target\.cjs\)$/],
+  ['a module loaded with module.require()', { 'repo/scripts/forms.cjs': `${FORMS}module.exports = () => module.require('./target.cjs');\n` },
+    /forms\.cjs -> target\.cjs\)$/],
+  ['the second script of one launch list', { 'repo/scripts/forms.cjs': `${FORMS}module.exports = () => cp.spawnSync(process.execPath, ['-r', path.join(__dirname, 'a.cjs'), path.join(__dirname, 'target.cjs')]);\n` },
+    /forms\.cjs -> target\.cjs\)$/],
+  ['a script started through an aliased fork', { 'repo/scripts/forms.cjs': `${FORMS}const { fork: start } = require('node:child_process');\nmodule.exports = () => start(path.join(__dirname, 'target.cjs'));\n` },
+    /forms\.cjs -> target\.cjs\)$/],
+  ['a script started with node named by a const', { 'repo/scripts/forms.cjs': `${FORMS}const NODE = 'node';\nmodule.exports = () => cp.spawnSync(NODE, [path.join(__dirname, 'target.cjs')]);\n` },
+    /forms\.cjs -> target\.cjs\)$/],
+  ['a launch through a parameter that shadows a file const', { 'repo/scripts/forms.cjs': `${FORMS}const script = path.join(__dirname, 'a.cjs');\nfunction runNode(script) { return cp.spawnSync(process.execPath, [script]); }\nmodule.exports = () => runNode(path.join(__dirname, 'target.cjs'));\n` },
+    /^the hook load graph could not be followed: repo\/scripts\/forms\.cjs: spawnSync\(process\.execPath, \[script\]\) names no script/],
+  ['a class that extends a required module', { 'repo/scripts/forms.cjs': `${FORMS}module.exports = class Tool extends require('./target.cjs') {};\n` },
+    /forms\.cjs -> target\.cjs\)$/],
+  ["a script started with require('node:process').execPath", { 'repo/scripts/forms.cjs': `${FORMS}module.exports = () => cp.spawnSync(require('node:process').execPath, [path.join(__dirname, 'target.cjs')]);\n` },
+    /forms\.cjs -> target\.cjs\)$/],
+  ['a launch through a parameter of a method named by a string', { 'repo/scripts/forms.cjs': `${FORMS}const script = path.join(__dirname, 'a.cjs');\nmodule.exports = { 'run'(script) { return cp.spawnSync(process.execPath, [script]); } };\n` },
+    /^the hook load graph could not be followed: repo\/scripts\/forms\.cjs: spawnSync\(process\.execPath, \[script\]\) names no script/],
+  ['a declared launch site swapped for another (same count)', {
+    'repo/scripts/forms.cjs': `${FORMS}module.exports = other => cp.spawnSync(process.execPath, [other]);\n`,
+    [HOOK_SCOPE]: scopeFile({ dynamic_spawns: [{ file: 'repo/scripts/forms.cjs', count: 1, sites: ['spawnSync(process.execPath, [script]) names no script the check can follow'], loads: [], reason: 'Starts the script it is given.' }] }),
+  }, /^the hook load graph could not be followed: repo\/scripts\/forms\.cjs: .*declares spawnSync\(process\.execPath, \[script\]\).*but the check finds spawnSync\(process\.execPath, \[other\]\)/],
+];
+
+test('the hook load graph follows or fails closed on every launch and load form, so a target-only change waits', async t => {
+  const repo = gitRepo(t, 'forms');
+  for (const [row, files, why] of FORM_ROWS) {
+    await t.test(row, () => {
+      const base = repo.commit({ ...GRAPH_FILES, 'repo/scripts/toolkit-x-hook.cjs': FORMS_HOOK, 'repo/scripts/target.cjs': "'use strict';\n", ...files }, `base: ${row}`);
+      const head = repo.commit({ 'repo/scripts/target.cjs': "'use strict';\nmodule.exports = 'loose';\n" }, row);
+      const verdict = eligible.eligibilityOf(repo.root, base, head);
+      assert.equal(verdict.eligible, false, JSON.stringify(verdict.reasons));
+      assert.equal(verdict.reasons.length, 1, JSON.stringify(verdict.reasons));
+      assert.match(verdict.reasons[0].why, why);
+    });
+  }
+  // Controls: a declaration that names its site, and one from an older merge base that gives only
+  // the count (a commit from before sites), both let a change to a file no hook reaches through.
+  for (const [row, declaration] of [['sites that match', { sites: [SPAWN_SITE] }], ['an older count-only declaration', {}]]) {
+    await t.test(`a declared launch with ${row}`, () => {
+      const scope = scopeFile({ dynamic_spawns: [{ file: 'repo/scripts/forms.cjs', count: 1, ...declaration, loads: [], reason: 'Starts the script it is given.' }] });
+      const base = repo.commit({ ...GRAPH_FILES, [HOOK_SCOPE]: scope, 'repo/scripts/toolkit-x-hook.cjs': FORMS_HOOK, 'repo/scripts/forms.cjs': `${FORMS}module.exports = other => cp.spawnSync(process.execPath, [other]);\n` }, `base: ${row}`);
+      const head = repo.commit({ 'repo/scripts/unrelated.cjs': "'use strict';\nmodule.exports = 'changed';\n" }, row);
+      assert.deepEqual(eligible.eligibilityOf(repo.root, base, head), { eligible: true, reasons: [] });
+    });
+  }
+});
+
 // A pull request behind its base branch changes only a module the base tip has since started loading
 // from a hook: the graph is walked at the base tip too, so it waits; a docs change on the same behind
 // branch stays eligible.

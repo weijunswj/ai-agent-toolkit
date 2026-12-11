@@ -34,7 +34,7 @@
 //     mainRunning  whether main's required checks are running at its head
 //     lone         the pull request numbers landing alone now (see above), any order
 //     trains       the open train pull requests, oldest first: { pr, branch, base, head, aboard, closed }
-//                  with `aboard` the members it holds and `closed` a failed boarding (failedBoarding)
+//                  with `aboard` the pull requests its member table lists, carried ones included and `closed` a failed boarding (failedBoarding)
 //     ready        the ready pull request numbers, oldest first
 //     maxMembers   a train's cap
 //     nextTrain    start the next train behind the last one instead of joining it

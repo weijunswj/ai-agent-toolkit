@@ -72,12 +72,21 @@ const TRAIN_TABLE = /^\| Member \| Reviewed head \|/m;
 const TRAIN_ROW = /^\| #([1-9][0-9]*) \| `([0-9a-f]{40})` \|/gm;
 // The body's `### Ejected` table lists PRs that never boarded, in the same row shape as the member table.
 const EJECTED_HEADING = /^### Ejected[ \t]*$/m;
-// The member rows of a train body ({ pr, head }), or null for any other body. Only rows above the
-// `### Ejected` heading are members: a PR that never boarded was never carried.
+// A row's review cell as toolkit-merge-train.cjs body writes it for a carried pull request: boarded inside
+// the named member's head, not by a merge of its own.
+const CARRIED_CELL = /\(carried by #([1-9][0-9]*): its head holds #([1-9][0-9]*)'s\) \|[ \t]*$/;
+// The member rows of a train body ({ pr, head, by? }, `by` the member a carried row names), or null for any
+// other body. Only rows above the `### Ejected` heading are members: a PR that never boarded was never carried.
 function mergeTrainRows(body) {
   if (typeof body !== 'string' || body.length > 1024 * 1024 || !TRAIN_HEADING.test(body) || !TRAIN_TABLE.test(body)) return null;
   const rows = new Map();
-  for (const match of body.split(EJECTED_HEADING)[0].matchAll(TRAIN_ROW)) if (Number.isSafeInteger(Number(match[1])) && !rows.has(Number(match[1]))) rows.set(Number(match[1]), { pr: Number(match[1]), head: match[2] });
+  for (const match of body.split(EJECTED_HEADING)[0].matchAll(TRAIN_ROW)) {
+    const pr = Number(match[1]);
+    if (!Number.isSafeInteger(pr) || rows.has(pr)) continue;
+    const end = body.indexOf('\n', match.index);
+    const carried = CARRIED_CELL.exec(body.slice(match.index, end < 0 ? body.length : end).replace(/\r$/, ''));
+    rows.set(pr, { pr, head: match[2], ...(carried && Number(carried[2]) === pr && Number(carried[1]) !== pr ? { by: Number(carried[1]) } : {}) });
+  }
   return rows.size ? [...rows.values()].sort((a, b) => a.pr - b.pr) : null;
 }
 function mergeTrainMembers(body) {
@@ -267,6 +276,8 @@ class IssueClosureGuard {
   // that exactly undoes an earlier merge of that head,
   // or a commit the `trainBump` reader accepts as changing only version stamps and changelog notes
   // after the last merge (the bump, and eject's revert of a bump and fresh bump).
+  // A row marked `carried by #m` boards inside #m's head instead of by a merge of its own: it counts as
+  // boarded when #m boards by its own merge and GitHub shows #m's head holds the carried head.
   // Every other commit, including a merge of a sibling branch that never reached main, keeps the hold.
   // GitHub reads only, since the guard has no checkout; a failed read throws (an unknown, never a release).
   trainShape(repository, train, rows, backing, budget) {
@@ -322,7 +333,9 @@ class IssueClosureGuard {
       // A bump comes after every merge: eject only adds reverts and a fresh bump on top of it.
       if (chain.slice(index + 1).some(commit => commit.parents.length !== 1) || !this.bumpOnly(repository, sha, budget)) return false;
     }
-    return unreverted.size === 0 && backing.every(row => boarded.has(row.pr));
+    if (unreverted.size) return false;
+    return backing.every(row => boarded.has(row.pr)
+      || (row.by !== undefined && boarded.has(row.by) && this.holds(repository, rows.find(entry => entry.pr === row.by).head, row.head, budget)));
   }
   // Whether `main` holds `commit` (one compare read unless they are the same commit).
   holds(repository, main, commit, budget) {

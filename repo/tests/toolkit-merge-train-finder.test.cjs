@@ -181,6 +181,25 @@ test('find boards an owner-test pull request only with its own Agent UAT: PASSED
   assert.deepEqual(JSON.parse(fs.readFileSync(plain.out, 'utf8')).members.map(member => member.agent_uat), [undefined, undefined]);
 });
 
+// G2 on PR 1814 (L5): judge took the first `UAT:` line anywhere, so a commented or fenced NOT_REQUIRED line
+// above the visible OWNER_TEST_NEEDED one let the member board with no Agent UAT line (land refused it
+// later). find reads only the visible line, as the auto-merge check does. Red on 3d869fd: #4 and #5 boarded
+// as NOT_REQUIRED.
+test('find takes only the visible UAT line, so a hidden NOT_REQUIRED line never skips the Agent UAT check', t => {
+  const f = fixture(t);
+  const body = (hidden, extra = '') => `Change.\n\n${G1_STAMP}\nBump: patch\n${hidden}\nUAT: OWNER_TEST_NEEDED (the owner tries it)\n${extra}\nRefs #104`;
+  const hiddenLines = { 4: '<!--\nUAT: NOT_REQUIRED (an old draft)\n-->', 5: '```\nUAT: NOT_REQUIRED (an example)\n```', 6: '> UAT: NOT_REQUIRED (a quoted note)\n' };
+  const live = facts(f, Object.entries(hiddenLines).map(([pr, hidden]) => ready(Number(pr), { pull: { body: body(hidden) } })));
+  const { result } = find(f, live);
+  assert.deepEqual(result.ready, [], JSON.stringify(result));
+  for (const pr of [4, 5, 6]) assert.ok(result.skipped.includes(`#${pr}: ${NEEDS_AGENT_UAT} (has none)`), result.skipped.join('\n'));
+  // With its own Agent UAT line it boards (beside a plain member, so a train is written), recorded with the visible line.
+  const fixed = find(f, facts(f, [ready(4, { pull: { body: body(hiddenLines[4], 'Agent UAT: PASSED (fresh chat on the branch)\n') } }), ready(7)]), path.join(f.root, 'fixed.json'));
+  assert.equal(fixed.result.written, true, JSON.stringify(fixed.result));
+  assert.deepEqual(JSON.parse(fs.readFileSync(fixed.out, 'utf8')).members.map(member => [member.pr, member.uat, member.agent_uat]),
+    [[4, 'UAT: OWNER_TEST_NEEDED (the owner tries it)', 'Agent UAT: PASSED (fresh chat on the branch)'], [7, 'UAT: NOT_REQUIRED (internal)', undefined]]);
+});
+
 test('find skips each unready pull request with its reason', t => {
   const f = fixture(t);
   const live = facts(f, [
