@@ -741,6 +741,11 @@ function changedPaths(root, base) {
   return [...new Set([...committed, ...working].map((item) => item.trim().replace(/^"|"$/g, '')).filter(Boolean))];
 }
 
+// Every path git tracks in root, repo-relative with forward slashes.
+function trackedPaths(root) {
+  return git(root, ['ls-files', '-z']).split('\0').filter(Boolean);
+}
+
 // Every JSON summary under dir, nested folders included.
 function readSummaries(dir) {
   const found = [];
@@ -811,6 +816,7 @@ module.exports = Object.freeze({
   tempRootError,
   testedCommit,
   totalsLine,
+  trackedPaths,
   verifyCiSummaries,
   verifyCommit,
   writeJson,

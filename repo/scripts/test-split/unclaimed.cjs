@@ -1,0 +1,262 @@
+'use strict';
+
+// The unclaimed-tests check of the test-split engine: tests a repository holds that no bound runner
+// piece runs, so CI would never run them. It reads only tracked files, through four signals:
+//
+//   1. a file named like a test (test_*.py, *.spec.ts, *_test.go and the like) that no piece claims;
+//   2. a test config (pytest.ini, conftest.py, vitest.config.*, jest.config.* and the like) for a
+//      test tool no bound piece runs;
+//   3. a test tool named in a dependency or project file (package.json, pyproject.toml,
+//      requirements*.txt, go.mod, Gemfile and the like) that no bound piece runs, or a package.json
+//      test script that does not run the shard engine;
+//   4. a CI step in a .github workflow or action file that runs a test command (pytest, python -m
+//      unittest, go test, npm test, node --test and the like): tests run there run outside the
+//      engine's legs, so they would run twice or unchecked.
+//
+// A piece runs a tool when its id is the tool's name (node-test, unittest, pytest, go-test, vitest,
+// jest): a repository whose generic piece runs a tool gives it that tool's name, or answers the
+// finding with an ignore. The repository answers every finding inside itself: claim the tests with a
+// runner piece, or add an ignore { glob, reason } to its binding. An ignore that matches no finding is
+// a finding too, so none outlives what it covered.
+//
+// The reads are default-deny: a package.json that is not plain JSON is a finding, and every other
+// file is scanned whole as text (any line break, quotes and backslashes removed first), so a comment
+// or an odd line end cannot hide a word, and a word in a comment is a finding like any other. It
+// catches tests a repository adds and forgets to claim, not deliberate hiding; review still asks
+// whether new tests run in CI. Pure: the caller lists the tracked paths and reads the files.
+
+const path = require('node:path');
+
+// Signal 1: base names of test files, by language. The check claims none itself.
+const TEST_FILE_NAMES = Object.freeze([
+  /\.(?:test|spec)\.[A-Za-z0-9]+$/,
+  /^test_[^/]*\.py$/,
+  /_tests?\.py$/,
+  /_test\.go$/,
+  /(?:Test|Tests|IT)\.(?:java|kt|scala|groovy)$/,
+  /Tests?\.(?:cs|fs|vb|swift)$/,
+  /Test\.php$/,
+  /_(?:spec|test)\.rb$/,
+  /^test_[^/]*\.rb$/,
+  /_test\.(?:exs|dart)$/,
+  /\.bats$/,
+]);
+
+// Signal 2: test configs by base name, each with the tool it sets up.
+const CONFIG_NAMES = Object.freeze([
+  [/^(?:pytest\.ini|conftest\.py)$/, 'pytest'],
+  [/^tox\.ini$/, 'tox'],
+  [/^noxfile\.py$/, 'nox'],
+  [/^vitest\.(?:config|workspace)\.[A-Za-z0-9.]+$/, 'vitest'],
+  [/^jest\.config\.[A-Za-z0-9.]+$/, 'jest'],
+  [/^\.mocharc(?:\.[A-Za-z0-9]+)?$/, 'mocha'],
+  [/^karma\.conf\.[A-Za-z0-9.]+$/, 'karma'],
+  [/^ava\.config\.[A-Za-z0-9.]+$/, 'ava'],
+  [/^playwright\.config\.[A-Za-z0-9.]+$/, 'playwright'],
+  [/^cypress(?:\.config\.[A-Za-z0-9.]+|\.json)$/, 'cypress'],
+  [/^phpunit\.xml(?:\.dist)?$/, 'phpunit'],
+  [/^\.rspec$/, 'rspec'],
+]);
+
+// Signal 3: project and dependency files by base name, each with the test tools a word in it names.
+const PYTHON_TOOLS = Object.freeze([[/\bpy\.?test\b/i, 'pytest'], [/\bnose2\b|\bnosetests\b/i, 'nose2'], [/\btox\b/i, 'tox'], [/\bnox\b/i, 'nox']]);
+const PROJECT_FILES = Object.freeze([
+  [/^(?:pyproject\.toml|setup\.cfg|setup\.py|Pipfile|requirements[^/]*\.(?:txt|in)|environment\.ya?ml)$/, PYTHON_TOOLS],
+  [/^go\.mod$/, [[/\bgithub\.com\/stretchr\/testify\b/, 'go-test'], [/\bgithub\.com\/onsi\/(?:ginkgo|gomega)\b/, 'ginkgo']]],
+  [/^(?:Gemfile|[^/]*\.gemspec)$/, [[/\brspec\b/, 'rspec'], [/\bminitest\b/, 'minitest']]],
+  [/^composer\.json$/, [[/\bphpunit\b/i, 'phpunit']]],
+]);
+
+// package.json dependency names of test tools, exact or by scope.
+const PACKAGE_TOOLS = Object.freeze({ jest: 'jest', 'ts-jest': 'jest', 'babel-jest': 'jest', vitest: 'vitest', mocha: 'mocha', ava: 'ava', tap: 'tap', jasmine: 'jasmine', karma: 'karma', cypress: 'cypress', uvu: 'uvu', '@playwright/test': 'playwright' });
+const PACKAGE_SCOPES = Object.freeze({ '@jest/': 'jest', '@vitest/': 'vitest' });
+const DEPENDENCY_KEYS = Object.freeze(['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']);
+// The script npm init writes when a package has no tests: it runs none.
+const NO_TEST_SCRIPT = 'echo "Error: no test specified" && exit 1';
+
+// Signals 3 and 4: commands that run tests, each with its tool.
+const TEST_COMMANDS = Object.freeze([
+  [/\bpy\.?test\b/i, 'pytest'],
+  [/-m\s+unittest\b|\bunittest\s+discover\b/, 'unittest'],
+  [/\bnose2\b|\bnosetests\b/, 'nose2'],
+  [/\btox\b/, 'tox'],
+  [/\bnox\b/, 'nox'],
+  [/\bvitest\b/, 'vitest'],
+  [/\bjest\b/, 'jest'],
+  [/\bmocha\b/, 'mocha'],
+  [/\bava\b/, 'ava'],
+  [/\bkarma\s+start\b/, 'karma'],
+  [/\bplaywright\s+test\b/, 'playwright'],
+  [/\bcypress\s+run\b/, 'cypress'],
+  [/\bnode(?:\.exe)?\s+(?:--?[\w-]+(?:=\S+)?\s+)*--test\b/, 'node-test'],
+  [/\bgo\s+test\b/, 'go-test'],
+  [/\b(?:npm|yarn|pnpm|bun)\s+(?:run(?:-script)?\s+)?(?:test|t)(?![\w-])/, 'npm-test'],
+  [/\bbun\s+test\b|\bdeno\s+test\b/, 'js-test'],
+  [/\bcargo\s+(?:test|nextest)\b/, 'cargo-test'],
+  [/\bdotnet\s+test\b/, 'dotnet-test'],
+  [/\b(?:mvn|mvnw|gradle|gradlew)\b[^\n]*\s(?:test|verify|check)\b/, 'jvm-test'],
+  [/\brspec\b/, 'rspec'],
+  [/\brake\s+test\b/, 'minitest'],
+  [/\bphpunit\b/, 'phpunit'],
+  [/\bctest\b/, 'ctest'],
+  [/\bswift\s+test\b/, 'swift-test'],
+  [/\bmix\s+test\b/, 'mix-test'],
+  [/\bmake\s+(?:-\S+\s+)*test\b/, 'make-test'],
+]);
+
+// A CI file Signal 4 reads: any YAML file under .github (workflows and composite actions).
+const CI_FILE = /^\.github\/.+\.ya?ml$/;
+
+// Ignore globs: repo-relative, forward slashes; a part is `**` or plain characters with `*` for any
+// run inside one folder name. Reasons are one line, 1 to 300 characters.
+const GLOB_PART = /^(?:\*\*|[A-Za-z0-9._*-]+)$/;
+const REASON = /^[^\r\n]{1,300}$/;
+
+// Every problem with an ignore list; empty when usable. Default-deny: a list of { glob, reason }.
+function ignoreErrors(ignores) {
+  if (!Array.isArray(ignores)) return ['the unclaimed-test ignores must be a list'];
+  const errors = [];
+  const seen = new Set();
+  ignores.forEach((entry, index) => {
+    const label = `unclaimed-test ignore ${index + 1}`;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Object.keys(entry).sort().join(',') !== 'glob,reason') {
+      errors.push(`${label} must have exactly a glob and a reason`);
+      return;
+    }
+    const parts = typeof entry.glob === 'string' ? entry.glob.split('/') : [];
+    if (!parts.length || parts.some((part) => !GLOB_PART.test(part) || part === '.' || part === '..' || (part.includes('**') && part !== '**'))) {
+      errors.push(`${label} needs a repo-relative glob with forward slashes, plain names, * and **`);
+    } else if (seen.has(entry.glob)) errors.push(`${label}: ${entry.glob} is listed twice`);
+    if (typeof entry.reason !== 'string' || !REASON.test(entry.reason) || !entry.reason.trim()) errors.push(`${label} needs a one-line reason`);
+    seen.add(entry.glob);
+  });
+  return errors;
+}
+
+// The regular expression for one ignore glob: `**` any folders (none included), `*` any characters
+// but a slash.
+function globPattern(glob) {
+  const parts = glob.split('/').map((part) => (part === '**' ? null : part.split('*').map((piece) => piece.replace(/[.+?^${}()|[\]\\-]/g, '\\$&')).join('[^/]*')));
+  let source = '';
+  parts.forEach((part, index) => {
+    const last = index === parts.length - 1;
+    if (part === null) source += last ? '.*' : '(?:[^/]+/)*';
+    else source += last ? part : `${part}/`;
+  });
+  return new RegExp(`^${source}$`);
+}
+
+// The text as the scan reads it: quotes and backslashes gone, every line break a plain LF.
+function scanText(text) {
+  return String(text).replace(/\r\n|[\r\u0085\u2028\u2029]/g, '\n').replace(/^\ufeff/, '').replace(/["'`\\]/g, '');
+}
+
+// The 1-based line of a position in a scanned text.
+const lineAt = (text, index) => text.slice(0, index).split('\n').length;
+
+// The tools a whole-text scan finds, each once with its first line: [{ tool, line }].
+function toolsIn(text, table) {
+  const scanned = scanText(text);
+  const found = new Map();
+  for (const [pattern, tool] of table) {
+    const match = pattern.exec(scanned);
+    if (match && !found.has(tool)) found.set(tool, lineAt(scanned, match.index));
+  }
+  return [...found].map(([tool, line]) => ({ tool, line }));
+}
+
+// Findings from one package.json: test-tool dependencies, a jest config key, test scripts that do not
+// run the engine and scripts that run a test command.
+function packageFindings(file, text, runs, engineCommand) {
+  let json;
+  try { json = JSON.parse(text); }
+  catch { return [{ file, text: 'is not plain JSON, so its test scripts and test tools cannot be read' }]; }
+  if (!json || typeof json !== 'object' || Array.isArray(json)) return [{ file, text: 'is not a JSON object, so its test scripts and test tools cannot be read' }];
+  const findings = [];
+  for (const key of DEPENDENCY_KEYS) {
+    const deps = json[key];
+    if (deps === undefined) continue;
+    if (!deps || typeof deps !== 'object' || Array.isArray(deps)) {
+      findings.push({ file, text: `${key} is not an object, so its test tools cannot be read` });
+      continue;
+    }
+    for (const name of Object.keys(deps).sort()) {
+      const scope = Object.keys(PACKAGE_SCOPES).find((prefix) => name.startsWith(prefix));
+      const tool = Object.hasOwn(PACKAGE_TOOLS, name) ? PACKAGE_TOOLS[name] : scope ? PACKAGE_SCOPES[scope] : null;
+      if (tool && !runs(tool)) findings.push({ file, tool, text: `${key} names test tool ${name} (${tool}), and no ${tool} runner piece is bound` });
+    }
+  }
+  if (Object.hasOwn(json, 'jest') && !runs('jest')) findings.push({ file, tool: 'jest', text: 'holds a jest config, and no jest runner piece is bound' });
+  const scripts = json.scripts;
+  if (scripts !== undefined && (!scripts || typeof scripts !== 'object' || Array.isArray(scripts))) {
+    findings.push({ file, text: 'scripts is not an object, so its test scripts cannot be read' });
+  } else if (scripts) {
+    for (const name of Object.keys(scripts).sort()) {
+      const command = scripts[name];
+      if (typeof command !== 'string') {
+        findings.push({ file, text: `script "${name}" is not a string, so it cannot be read` });
+        continue;
+      }
+      const engine = engineCommand && (command === engineCommand || command.startsWith(`${engineCommand} `));
+      if (engine) continue;
+      const tests = toolsIn(command, TEST_COMMANDS);
+      if (tests.length) findings.push({ file, text: `script "${name}" runs ${tests.map((item) => item.tool).join(', ')} outside the shard engine` });
+      else if (/^test(?::|$)/.test(name) && command !== NO_TEST_SCRIPT) findings.push({ file, text: `script "${name}" is a test script that does not run the shard engine${engineCommand ? ` (${engineCommand})` : ''}` });
+    }
+  }
+  return findings;
+}
+
+// Every unclaimed test in a repository, as sorted lines naming the file, and every problem with the
+// ignores. paths: the tracked repo-relative paths; readText(path): a tracked file's text, or null when
+// it cannot be read (a finding); claimed: the units the bound pieces claim; pieceIds: the bound
+// pieces' ids; ignores: [{ glob, reason }]; engineCommand: the command that runs the shard engine,
+// which a package.json test script may run.
+function unclaimedTests({ paths, readText, claimed, pieceIds, ignores = [], engineCommand = null }) {
+  const errors = ignoreErrors(ignores);
+  if (errors.length) return errors;
+  const units = new Set(claimed);
+  const ids = new Set(pieceIds);
+  const runs = (tool) => ids.has(tool);
+  const read = (file) => {
+    const text = readText(file);
+    return typeof text === 'string' ? text : null;
+  };
+  const findings = [];
+  for (const file of [...paths].sort()) {
+    const base = path.posix.basename(file);
+    if (TEST_FILE_NAMES.some((pattern) => pattern.test(base)) && !units.has(file)) findings.push({ file, text: 'is named like a test file, and no runner piece claims it' });
+    for (const [pattern, tool] of CONFIG_NAMES) {
+      if (pattern.test(base) && !runs(tool)) findings.push({ file, tool, text: `is a ${tool} test config, and no ${tool} runner piece is bound` });
+    }
+    const project = PROJECT_FILES.find(([pattern]) => pattern.test(base));
+    const isPackage = base === 'package.json';
+    const isCi = CI_FILE.test(file);
+    if (!project && !isPackage && !isCi) continue;
+    const text = read(file);
+    if (text === null) {
+      findings.push({ file, text: 'could not be read, so its tests cannot be checked' });
+      continue;
+    }
+    if (isPackage) findings.push(...packageFindings(file, text, runs, engineCommand));
+    if (project) {
+      for (const { tool, line } of toolsIn(text, project[1])) {
+        if (!runs(tool)) findings.push({ file, tool, text: `line ${line} names test tool ${tool}, and no ${tool} runner piece is bound` });
+      }
+    }
+    if (isCi) {
+      for (const { tool, line } of toolsIn(text, TEST_COMMANDS)) findings.push({ file, tool, text: `line ${line} runs ${tool} tests outside the shard engine, so they run twice or unchecked` });
+    }
+  }
+  const patterns = ignores.map((entry) => ({ entry, pattern: globPattern(entry.glob), used: false }));
+  const lines = [];
+  for (const finding of findings) {
+    const ignore = patterns.find((item) => item.pattern.test(finding.file));
+    if (ignore) ignore.used = true;
+    else lines.push(`${finding.file} ${finding.text}`);
+  }
+  for (const item of patterns) if (!item.used) lines.push(`unclaimed-test ignore ${item.entry.glob} matches no finding; remove it`);
+  return [...new Set(lines)].sort();
+}
+
+module.exports = Object.freeze({ CI_FILE, CONFIG_NAMES, TEST_COMMANDS, TEST_FILE_NAMES, globPattern, ignoreErrors, scanText, unclaimedTests });

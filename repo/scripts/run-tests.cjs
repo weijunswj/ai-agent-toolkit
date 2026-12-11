@@ -17,6 +17,10 @@
 //                                                      by default the validate job's check of its needs)
 //   node repo/scripts/run-tests.cjs --clock-ahead      the test files that pin a calendar date, with
 //                                                      Node's clock moved 400 days ahead
+//   node repo/scripts/run-tests.cjs --unclaimed        the gate's check that no tracked test, test
+//                                                      config, test tool or CI test step goes
+//                                                      unclaimed by the runner pieces
+//                                                      (test-split/unclaimed.cjs)
 //
 // --clock-offset-days <n> moves Node's clock n days ahead in the test processes (never in this
 // runner) through the test-clock-offset.cjs preload, for --clock-ahead or any named, --changed or
@@ -56,10 +60,11 @@ const path = require('node:path');
 const engine = require('./test-split/engine.cjs');
 const nodeTest = require('./test-split/pieces/node-test.cjs');
 const shards = require('./ci-test-shards.cjs');
+const { unclaimedTests } = require('./test-split/unclaimed.cjs');
 
 const { DEFAULT_CONCURRENCY, ShardRemeasure, TestRun, UsageError, changedPaths, measuringRun, readSummaries, testedCommit, totalsLine, verifyCommit, writeJson } = engine;
 const CLOCK_AHEAD_DAYS = 400;
-const USAGE = 'Usage: node repo/scripts/run-tests.cjs [--changed | --all | --shard <id> --os <linux|windows> | --clock-ahead | --plan | --verify-ci <dir> [--legs gate|validate] | <test file>...] [--clock-offset-days <n>] [--temp-root <dir>] [--summary <file>] [--report-durations <file>] [--concurrency <n>] [--base <ref>]';
+const USAGE = 'Usage: node repo/scripts/run-tests.cjs [--changed | --all | --shard <id> --os <linux|windows> | --clock-ahead | --plan | --unclaimed | --verify-ci <dir> [--legs gate|validate] | <test file>...] [--clock-offset-days <n>] [--temp-root <dir>] [--summary <file>] [--report-durations <file>] [--concurrency <n>] [--base <ref>]';
 // The run modes a moved clock may go with: a shard run proves CI coverage, so it keeps the real clock.
 const CLOCK_MODES = new Set(['clock-ahead', 'files', 'changed', 'all']);
 
@@ -67,7 +72,7 @@ function parseArgs(argv) {
   const options = { mode: null, files: [], concurrency: DEFAULT_CONCURRENCY, base: 'origin/main', clockOffsetDays: null };
   const valued = new Set(['--shard', '--os', '--temp-root', '--summary', '--report-durations', '--concurrency', '--base', '--verify-ci', '--clock-offset-days', '--legs']);
   const setMode = (mode) => {
-    if (options.mode && options.mode !== mode) throw new UsageError(`Choose one of --changed, --all, --shard, --clock-ahead, --plan, --verify-ci or test files (got ${options.mode} and ${mode}).`);
+    if (options.mode && options.mode !== mode) throw new UsageError(`Choose one of --changed, --all, --shard, --clock-ahead, --plan, --unclaimed, --verify-ci or test files (got ${options.mode} and ${mode}).`);
     options.mode = mode;
   };
   for (let index = 0; index < argv.length; index += 1) {
@@ -98,6 +103,7 @@ function parseArgs(argv) {
     else if (arg === '--changed') setMode('changed');
     else if (arg === '--clock-ahead') setMode('clock-ahead');
     else if (arg === '--plan') setMode('plan');
+    else if (arg === '--unclaimed') setMode('unclaimed');
     else if (arg === '--help' || arg === '-h') setMode('help');
     else if (arg.startsWith('--')) throw new UsageError(`Unknown option ${arg}.`);
     else { setMode('files'); options.files.push(arg); }
@@ -150,6 +156,21 @@ function plan(root, out, pieces) {
   return 0;
 }
 
+// The gate's unclaimed-tests check over the tracked files: exit 1 naming each finding.
+function unclaimed(root, out, err, pieces, claimed, ignores) {
+  const readText = (file) => {
+    try { return fs.readFileSync(path.join(root, ...file.split('/')), 'utf8'); }
+    catch { return null; }
+  };
+  const problems = unclaimedTests({ paths: engine.trackedPaths(root), readText, claimed, pieceIds: pieces.map((piece) => piece.id), ignores, engineCommand: shards.ENGINE_COMMAND });
+  if (problems.length) {
+    err.write(`Tests no runner piece claims, so CI would not run them. Claim each with a runner piece (the generic piece takes a file pattern and a per-file command), or add an ignore with its reason to ${shards.UNCLAIMED_IGNORES_REL}:\n- ${problems.join('\n- ')}\n`);
+    return 1;
+  }
+  out.write(`Every tracked test file, test config, test tool and CI test step is claimed by a runner piece (${pieces.map((piece) => piece.id).join(', ')}).\n`);
+  return 0;
+}
+
 function selectFiles(root, options, out, pieces, owner) {
   const discovered = shards.discoverTestFiles(root, pieces);
   if (options.mode === 'all') return { files: discovered, label: 'all' };
@@ -183,8 +204,9 @@ function selectFiles(root, options, out, pieces, owner) {
   return { files: affected.map((item) => item.file), label: `changed since ${options.base}` };
 }
 
-// pieces: the runner pieces whose units this run finds (Toolkit's binding unless a test names others).
-function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.stdout, err = process.stderr, pieces = shards.PIECES } = {}) {
+// pieces: the runner pieces whose units this run finds (Toolkit's binding unless a test names others);
+// ignores: the unclaimed-tests check's answers (Toolkit's binding unless a test names others).
+function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.stdout, err = process.stderr, pieces = shards.PIECES, ignores = shards.UNCLAIMED_IGNORES } = {}) {
   let options;
   try {
     options = parseArgs(argv);
@@ -202,6 +224,7 @@ function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.
       return 1;
     }
     if (options.mode === 'verify-ci') return verifyCi(root, options, out, err, pieces);
+    if (options.mode === 'unclaimed') return unclaimed(root, out, err, pieces, claims.units, ignores);
     const fileErrors = shards.testFileErrors(root, pieces);
     if (fileErrors.length) {
       err.write(`Rename or remove these test entries before running tests:\n- ${fileErrors.join('\n- ')}\n`);

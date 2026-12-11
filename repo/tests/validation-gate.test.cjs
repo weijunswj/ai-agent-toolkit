@@ -25,7 +25,7 @@ test('npm run validate:all runs exactly the CI gate list from validate.yml', () 
     'node repo/scripts/audit-published-surfaces.cjs --check',
     'node repo/scripts/audit-fallback-risk.cjs',
     'node repo/scripts/validate-toolkit.cjs',
-    'node repo/scripts/run-design-tests.cjs',
+    'node repo/scripts/run-tests.cjs --unclaimed',
     'node repo/scripts/generate-n8n-stack-launcher-flow.cjs --check',
     'node repo/scripts/check-diff-whitespace.cjs',
     DURATIONS_COMMAND,
