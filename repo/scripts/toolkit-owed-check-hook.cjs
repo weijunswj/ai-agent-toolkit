@@ -1027,12 +1027,12 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const capHeld = reviewCapItems(landing);
   items.push(...capHeld.items);
   notes.push(...capHeld.notes);
-  const slots = transcript && transcript.controller ? slotsHere({ root, repository, cache, landing, ready: waiting.map(item => ({ number: item.pr, head: item.head })), deps }) : { items: [], notes: [], known: false };
+  const slots = transcript && transcript.controller ? slotsHere({ root, repository, cache, landing, ready: waiting.map(item => ({ number: item.pr, head: item.head })), deps }) : { items: [], notes: [], picked: false };
   items.push(...slots.items);
   notes.push(...slots.notes);
   const lanes = transcript && transcript.controller ? freeLanes({ root, repository, cache, landing, deps }) : { items: [], notes: [], full: null };
-  // With the slots counted, the picks are theirs: the free-lane item names one pick, so it is left out.
-  if (!slots.known) items.push(...lanes.items);
+  // Picks the slot item named are the free lane's too, so its single pick is left out only then.
+  if (!slots.picked) items.push(...lanes.items);
   notes.push(...lanes.notes);
   const hops = transcript && transcript.controller ? laneHops({ root, repository, cache, transcript, deps }) : { items: [], notes: [] };
   items.push(...hops.items);
@@ -1215,7 +1215,7 @@ const SECTIONS = Object.freeze({
   agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
   slots: { title: 'Free build slots (read live from GitHub)', step: (command, rows, landing) => rows.some(item => item.wait)
     ? `Ready pull requests land before new builds: land them this turn (${landing.train('find', '--pr <n>')} names the step), and the free slots are listed again once they land.`
-    : `Each free build slot is owed work: start each named task's gate this turn, one per slot (${command('show --queue')} shows the pick order and why; a build takes its slot from its assign). If you hold a slot on purpose, such as for the usage pace, say so in your closing message; this check asks again the next day.` },
+    : `Each free build slot is owed work: start one gate per free slot this turn, the named tasks unless your own rules rank or reserve slots differently (${command('show --queue')} shows the pick order and why; a build takes its slot from its assign). If you hold a slot on purpose, such as for the usage pace, say so in your closing message; this check asks again the next day.` },
   freelane: { title: 'Free lanes while a merge waits for the owner', step: command => `A lane is free while a merge waits for the owner: start the named task's gate this turn (${command('show --queue')} shows the pick order and why). If you hold the lane on purpose, such as for the usage pace, say so in your closing message; this check asks again the next day.` },
   lanehop: { title: 'Lane-hops: a new task started while every lane holds a task', step: command => `A lane stays on its task until every row is done: CI, a review, a merge or the owner never free it, only a prerequisite on another task does. Send the lane back to its held task (${command('show --queue')} lists them), or record that prerequisite on the held task as a readable blocker (\`task #<n>: ...\` or \`pr #<n>: ...\`). If the owner chose the start, say so in your closing message.` },
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report), so it fixes them at its next turn; or say in the PR why the fix waits.' },

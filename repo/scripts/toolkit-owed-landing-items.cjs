@@ -74,10 +74,13 @@ function reviewCapItems(landing) {
 // landing-route.cjs loadReport), new builds wait for that landing, so it says so instead of naming picks.
 // With no free slot nothing is listed. The failure it prevents: on 11 Dec 2026 the check named one task
 // while 3 of 8 slots sat free, the free count shown only in the landing finder's load line. `loadReport(builds)` is
-// landing-route.cjs loadReport over that count and `liveLanes()` the lane cap. Returns { items, notes, known }; `known` once the slots were counted, so the free-lane item, which names a
-// single pick, leaves the picks to this one.
+// landing-route.cjs loadReport over that count and `liveLanes()` the lane cap. Returns { items, notes, picked };
+// `picked` only when it named picks, so the free-lane item, which names a single pick, is left out only then:
+// under the cap or a landing hold a merge waiting for the owner's card still names its free lane, which a G0,
+// G2 or fix round can take. The named tasks are the pick order's next ones; where the controller's own rules
+// rank or reserve slots differently, it picks by those.
 function freeSlots({ repository, cache, landing, loadReport, liveLanes }) {
-  const out = { items: [], notes: [], known: false };
+  const out = { items: [], notes: [], picked: false };
   if (!landing.read || !Array.isArray(landing.open)) return out;
   const builds = cache?.lanes?.builds;
   if (!Array.isArray(builds)) {
@@ -89,13 +92,12 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes }) {
     return out;
   }
   const report = loadReport(builds);
-  out.known = true;
   const free = report.cap - report.count;
   if (free <= 0) return out;
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   if (report.ready.length) {
     out.items.push({ key: `slots:land:${report.ready.map(entry => `${entry.number}@${entry.head}`).join(',')}:${report.count}`, section: 'slots', daily: true, wait: true,
-      text: `${report.line}. ${plural(free, 'build slot')} free, held for that landing: start no new build until ${report.ready.length === 1 ? 'it lands' : 'they land'}` });
+      text: `${report.line}. ${plural(free, 'build slot')} free, held for that landing: start no new build until ${report.ready.length === 1 ? 'it lands' : 'they land'}${report.ready.every(entry => (landing.ownerWait || []).includes(entry.number)) ? ` (${report.ready.length === 1 ? 'it waits' : 'they wait'} only for the owner's merge card)` : ''}` });
     return out;
   }
   const stacked = new Set((cache.net || []).filter(entry => entry.code === 'MERGE_WAIT_IDLE' && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue));
@@ -107,7 +109,8 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes }) {
   if (!picks.length) return out;
   const short = picks.length < free ? `; ${lanesFree < free ? `only ${plural(lanesFree, 'lane')} free (${cache.lanes.in_use} of ${live} in use)` : 'the pick order names no more'}` : '';
   out.items.push({ key: `slots:${picks.join(',')}:${report.count}`, section: 'slots', daily: true,
-    text: `${report.line}. ${plural(free, 'build slot')} free: start ${picks.map(issue => `#${issue}`).join(', ')}, one per free slot, the next ${picks.length === 1 ? 'task' : 'tasks'} in the pick order (held, then paused work first, then the queue; a controller chore is never the pick)${short}` });
+    text: `${report.line}. ${plural(free, 'build slot')} free, one start each: the pick order's next ${picks.length === 1 ? 'task is' : 'tasks are'} ${picks.map(issue => `#${issue}`).join(', ')} (held, then paused work first, then the queue; a controller chore is never the pick)${short}; where your own rules rank or reserve slots differently, pick by those` });
+  out.picked = true;
   return out;
 }
 

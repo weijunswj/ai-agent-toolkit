@@ -2432,10 +2432,10 @@
       "expect": {
         "decision": "deny",
         "context_contains": [
-          "Free build slots (read live from GitHub) (1):\n- Open task work: 6 of 8 (0 PRs, 6 builds with no PR yet on #30, #31, #32, #33, #34, #35); new builds may start. 2 build slots free: start #6, #9, one per free slot"
+          "Free build slots (read live from GitHub) (1):\n- Open task work: 6 of 8 (0 PRs, 6 builds with no PR yet on #30, #31, #32, #33, #34, #35); new builds may start. 2 build slots free, one start each: the pick order's next tasks are #6, #9 (held"
         ],
         "context_excludes": [
-          "#11, one per free slot"
+          "#6, #9, #11"
         ]
       },
       "note": "No open pull request: the six cached builds are the open task work, so two of eight slots are free and the first two picks are named.",
