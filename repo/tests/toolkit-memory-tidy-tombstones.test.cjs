@@ -178,7 +178,7 @@ test('recheck: when the user\'s global rules came from another release, the Tool
   const rules = path.join(w.config, 'CLAUDE.md');
   fs.writeFileSync(rules, fs.readFileSync(rules, 'utf8').replace(`toolkit=${VERSION}`, 'toolkit=0.0.1'));
   const out = cli(w, ['recheck'], { root: later }).out;
-  assert.match(out, new RegExp(`- \\*\\*Not checked against this release:\\*\\* 2 removed notes \\(gone from memory and in their backup\\): This Toolkit checkout is ${VERSION.replace(/\./g, '\\.')} but your Claude Code global rules came from 0\\.0\\.1`));
+  assert.ok(out.includes(`- **Not checked against this release:** 2 removed notes (gone from memory and in their backup): This Toolkit checkout is ${VERSION} but your Claude Code global rules came from 0.0.1`), out);
   assert.doesNotMatch(out, /Hold:|Needs a look/);
 });
 

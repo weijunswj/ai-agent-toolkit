@@ -8,5 +8,5 @@
 
 - **Read quotes:** a quote may now start or end at any letter or digit edge in any script, such as right after a dash or slash, and a cut inside an accented word counts as mid-word. A quote that only repeats the note's MEMORY.md line no longer shows the note was opened, and each refusal names its own reason (not in the body, mid-word, or only text that loads without the note).
 - **Missing paths:** in a repository that has its own folder of the same name, a Toolkit path this release lacks is no longer flagged or accepted as evidence, since it may be the repository's own path (Toolkit's own checkout still flags it).
-- **Works around ties:** any further issue on a tie's clause (`#12; #13`, `#12 (and #13)`, `#12 and 13`) now counts as unread instead of being read as one tie.
+- **Works around ties:** any further issue on a tie's clause (a second issue after a semicolon or in brackets, or a bare number after "and") now counts as unread instead of being read as one tie.
 - **Tests:** the memory tidy tests are split into three files, so each stays inside its time budget.
