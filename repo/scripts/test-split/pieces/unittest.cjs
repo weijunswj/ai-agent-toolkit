@@ -60,6 +60,33 @@ const SKIPPED = / \.\.\. skipped (['"]).*\1$/;
 // The loader's stand-in test for a module that did not import.
 const NOT_IMPORTED = /\(unittest\.loader\._FailedTest[.)]/;
 
+// A doctest header RESULT_HEAD cannot read, with the line after it: { name, id } with the doctest's
+// full name split at its last dot, or null. doctest prints a header as `<last part> (<the rest>)` and
+// its description as `Doctest: <full name>`, then ` ... ` and the result; a part may hold any
+// character (a __test__ key with a space or a dot, a non-ASCII function name), so the name is the one
+// whose header is exactly this line, even when the name itself holds ` ... `.
+function unplainDoctest(line, next) {
+  if (typeof next !== 'string' || !next.startsWith('Doctest: ')) return null;
+  const text = next.slice('Doctest: '.length);
+  const ends = [];
+  for (let at = text.indexOf(' ... '); at !== -1; at = text.indexOf(' ... ', at + 1)) ends.push(at);
+  for (const full of [...ends.map((end) => text.slice(0, end)), text]) {
+    const dot = full.lastIndexOf('.');
+    const name = full.slice(dot + 1);
+    const id = dot === -1 ? '' : full.slice(0, dot);
+    if (line === `${name} (${id})`) return { full, name, id };
+  }
+  return null;
+}
+
+// The module whose doctests DocTestSuite skips under -OO (PYTHONOPTIMIZE=2), or null: its one stand-in
+// test prints `Skipping tests from <module>` as its header and again, with the result, on the next line.
+const OPTIMISED_SKIP = 'Skipping tests from ';
+function optimisedSkip(line, next) {
+  if (!line.startsWith(OPTIMISED_SKIP) || typeof next !== 'string' || !next.startsWith(`${line} ... `)) return null;
+  return line.slice(OPTIMISED_SKIP.length);
+}
+
 // One unit's results from what `python -m unittest -v` wrote to stderr: { tests, passed, failed,
 // skipped, skippedTests: [{ name, kind, suite }] }, or null when the text does not end with
 // unittest's summary exactly as unittest writes it, or the module did not import. Default-deny: a
@@ -88,16 +115,24 @@ function readUnittestOutput(text) {
   if (status[1] === 'NO TESTS RAN' && (tests !== 0 || status[2] !== undefined)) return null;
   const skippedTests = [];
   let current = null;
-  for (const line of lines.slice(0, -3)) {
+  const body = lines.slice(0, -3);
+  body.forEach((line, index) => {
     const head = RESULT_HEAD.exec(line);
     if (head) current = { name: head[1], id: head[2] };
+    else {
+      // A doctest header RESULT_HEAD cannot read starts a new test too, so its skip is not named after
+      // the test before it. Under -OO the stand-in is named by its header line, with no suite.
+      const unplain = unplainDoctest(line, body[index + 1]);
+      if (unplain) current = unplain;
+      else if (optimisedSkip(line, body[index + 1]) !== null) current = { name: line, id: null };
+    }
     if (current && SKIPPED.test(line)) {
-      const parts = current.id.split('.');
+      const parts = current.id === null ? [] : current.id.split('.');
       const suite = parts[parts.length - 1] === current.name ? parts[parts.length - 2] : parts[parts.length - 1];
       skippedTests.push({ name: current.name, kind: 'skip', suite: suite ? [suite] : [] });
       current = null;
     }
-  }
+  });
   return { tests, passed: Math.max(0, tests - counts.failed - counts.skipped), failed: counts.failed, skipped: counts.skipped, skippedTests };
 }
 
@@ -115,21 +150,31 @@ const DOCTEST_DESCRIPTION = /^Doctest: ([A-Za-z_][A-Za-z0-9_.]*)(?: \.\.\. |$)/;
 // same shape as a class's tests before Python 3.11; on every Python version its description line
 // follows with the full name, which tells the two apart. The module cannot be split from a doctest's
 // name (`pkg.lib.Klass.method`), so the doctest is named whole; `module` is a top-level name, so the
-// unit's own doctests are `module` and the names below it. One unit's run naming another module's
+// unit's own doctests are `module` and the names below it. A doctest name that is not plain (a
+// __test__ key with a space, a non-ASCII name) is read from its header and description together
+// (unplainDoctest), and a module's doctests skipped under -OO by their one stand-in (optimisedSkip),
+// so neither is counted unseen. One unit's run naming another module's
 // tests (a package load_tests that ignores its pattern, a TestCase class imported from another
 // module, or another module's doctests added by load_tests) would count those tests again in every
 // unit that reaches them.
 function otherModules(text, module) {
   const found = new Set();
+  const own = (name) => name === module || name.startsWith(`${module}.`);
   const lines = String(text).replace(/\r\n/g, '\n').split('\n');
   lines.forEach((line, index) => {
     const moduleDoctest = MODULE_DOCTEST_HEAD.exec(line);
     const head = moduleDoctest ? null : RESULT_HEAD.exec(line);
-    if (!moduleDoctest && !head) return;
+    if (!moduleDoctest && !head) {
+      // A doctest whose name is not plain, or a module's doctests skipped under -OO, named the same way.
+      const unplain = unplainDoctest(line, lines[index + 1]);
+      const name = unplain ? unplain.full : optimisedSkip(line, lines[index + 1]);
+      if (name !== null && !own(name)) found.add(`doctest ${name}`);
+      return;
+    }
     const description = DOCTEST_DESCRIPTION.exec(lines[index + 1] || '');
     const doctestName = moduleDoctest ? moduleDoctest[1] : `${head[2]}.${head[1]}`;
     if (moduleDoctest || (description && description[1] === doctestName)) {
-      if (doctestName !== module && !doctestName.startsWith(`${module}.`)) found.add(`doctest ${doctestName}`);
+      if (!own(doctestName)) found.add(`doctest ${doctestName}`);
       return;
     }
     const parts = head[2].split('.');
