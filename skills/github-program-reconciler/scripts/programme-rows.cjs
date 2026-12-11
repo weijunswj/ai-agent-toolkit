@@ -205,8 +205,10 @@ const whole = (value, min, max) => Number.isSafeInteger(value) && value >= min &
 function rowsProblems(rows, { secret = () => false } = {}) {
   if (!isObject(rows)) return ['must be an object with record, set_at, taken and items'];
   const problems = [];
+  // Key names in a problem: a secret-shaped key is named only as such, never repeated.
+  const named = keys => keys.map(key => (secret(key) ? 'a secret-shaped key' : key)).join(', ');
   const extra = Object.keys(rows).filter(key => !ROWS_KEYS.includes(key));
-  if (extra.length) problems.push(`has fields it does not know: ${extra.join(', ')}`);
+  if (extra.length) problems.push(`has fields it does not know: ${named(extra)}`);
   if (!/^[1-9][0-9]{0,19}$/.test(String(rows.record ?? ''))) problems.push('record must be the id of the record comment that set the rows');
   if (typeof rows.set_at !== 'string' || !Number.isFinite(Date.parse(rows.set_at))) problems.push('set_at must be a date and time');
   if (rows.taken !== null && !/^[0-9a-f]{64}$/.test(String(rows.taken ?? ''))) problems.push('taken must be the SHA-256 of the DONE WHEN list the rows replaced, or null');
@@ -231,7 +233,7 @@ function rowsProblems(rows, { secret = () => false } = {}) {
     const at = `row ${isObject(item) && whole(item.id, 1, 99) ? item.id : `at ${index + 1}`}`;
     if (!isObject(item)) { problems.push(`${at} must be an object`); continue; }
     const unknown = Object.keys(item).filter(key => !ITEM_KEYS.includes(key));
-    if (unknown.length) problems.push(`${at} has fields it does not know: ${unknown.join(', ')}`);
+    if (unknown.length) problems.push(`${at} has fields it does not know: ${named(unknown)}`);
     if (!whole(item.id, 1, 99)) problems.push(`${at}: id must be a whole number from 1 to 99`);
     if (typeof item.slice !== 'string' || !SLICE.test(item.slice)) problems.push(`${at}: slice must be 1 to 24 letters, digits, spaces or . + -, starting with a letter or digit`);
     const text = typeof item.text === 'string' ? item.text : '';
