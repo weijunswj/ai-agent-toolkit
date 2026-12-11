@@ -271,6 +271,12 @@ test('the Agent UAT line reader draws quotes, tags and invisible evidence as Git
     ['a plain line', `> a quoted note\nmore of it\n${LINE}`, 'none'],
     ['an ordered item not at 1', `> a quoted note\n2. two\n${LINE}`, 'none'],
     ['an indented line', `> a quoted note\n    more\n${LINE}`, 'none'],
+    // A quoted list item's paragraph: a four-space line after a blank `>` line is the item's text, not code.
+    ['a quoted list item paragraph', `> 1.  item\n>\n>     more\n${LINE}`, 'none'],
+    // A line a quote hides still counts once another shows: an indented `> x` code line (read as a quote)
+    // never hides a FAILED line so the PASSED one passes alone.
+    ['an indented > code line', `    > x\nAgent UAT: FAILED (x)\n\n${LINE}`, '2'],
+    ['a hidden line beside a shown one', `> a quoted note\nAgent UAT: FAILED (old)\n\n${LINE}`, '2'],
     // L10 and L8: evidence that draws nothing.
     ['a no-break space reference', 'Agent UAT: PASSED (&nbsp;)', 'Agent UAT: PASSED with no evidence'],
     ['a zero-width space', `Agent UAT: PASSED (${cp(0x200b)})`, 'Agent UAT: PASSED with no evidence'],

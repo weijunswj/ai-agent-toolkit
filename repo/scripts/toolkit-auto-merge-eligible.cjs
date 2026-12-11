@@ -487,7 +487,7 @@ function uatVerdict(body) {
 // lines a quote holds (quotedLines): a `>` line and the plain lines GitHub draws inside the quote after
 // it. It is `passed` only as `Agent UAT: PASSED` with evidence in brackets that shows some text
 // (showsText: the template's `<evidence>` renders as `()`). `count` is how many visible lines there
-// are, `state` the one line's state, `evidence` its trimmed bracket text, `line` the line rebuilt as
+// are (once one shows, with those a quote hides), `state` the one line's state, `evidence` its trimmed bracket text, `line` the line rebuilt as
 // `Agent UAT: <state> (<evidence>)` and `has` what a refusal says the body holds ("none", a count, or
 // the one line's state). The merge check itself does not read this line.
 const AGENT_UAT = /^Agent UAT:[ \t]*(\S+)(?:[ \t]+\((.*)\))?[ \t]*$/gm;
@@ -499,9 +499,11 @@ const HIDDEN = /<!--[\s\S]*?(?:-->|$(?![\s\S]))|^ {0,3}((`|~)\2{2,})[^\n]*\n[\s\
 // open, and only when the plain line itself would not start a block that ends a paragraph: a heading,
 // a rule, a fenced code opener, an HTML block, or a list item that may interrupt a paragraph (a bullet
 // with text, or one starting at 1). A blank line holds only spaces and tabs: a line of a no-break
-// space or a form feed is text, so it continues the quote. Accepted gaps, each leaning to a refusal:
-// an indented code line that starts with `>` reads as a quote, and a `>` line whose last block is
-// a list item that starts deeper than four spaces reads as a paragraph.
+// space or a form feed is text, so it continues the quote. Inside a quote that holds a list item, a line
+// indented four spaces is the item's paragraph, not code. The plain lines a quote hides are returned
+// too (`hidden`), so the Agent UAT reader counts them: reading a quote can refuse a body, never pass
+// one. Accepted gaps, each a refusal: an indented code line that starts with `>` reads as a quote
+// (the line after it is hidden, and counted), and in a quoted list a deeper code line reads as text.
 const BLANK = /^[ \t]*$/;
 const QUOTE_LINE = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*>/;
 const QUOTE_MARKER = /^[ \t]*(?:>[ \t]?|(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$))/;
@@ -509,19 +511,26 @@ const FENCE_OPEN = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
 const HTML_BLOCK = /^ {0,3}(?:<(?:script|pre|style|textarea)(?:[ \t>]|$)|<!--|<\?|<![A-Za-z]|<!\[CDATA\[|<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t]|\/?>|$))/i;
 const ENDS_BLOCK = [/^ {0,3}#{1,6}(?:[ \t]|$)/, /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/, FENCE_OPEN, HTML_BLOCK];
 const INTERRUPTS = [...ENDS_BLOCK, /^ {0,3}(?:[-*+]|1[.)])[ \t]+\S/];
-// The text minus the lines a quote holds.
+// { shown: the text minus the lines a quote holds, hidden: the plain lines a quote holds }.
 function quotedLines(text) {
   let open = false; // the quote's last line leaves a paragraph open
   let fence = null; // the fence a quote line opened, while it runs
-  return text.split('\n').filter(line => {
+  let listed = false; // the quote holds a list item
+  const hidden = [];
+  const shown = text.split('\n').filter(line => {
     if (QUOTE_LINE.test(line)) {
       let content = line;
-      for (let next = content.replace(QUOTE_MARKER, ''); next !== content; next = content.replace(QUOTE_MARKER, '')) content = next;
+      let quoted = false; // a `>` came before the marker being taken off
+      for (let next = content.replace(QUOTE_MARKER, ''); next !== content; next = content.replace(QUOTE_MARKER, '')) {
+        if (/^[ \t]*>/.test(content)) quoted = true;
+        else if (quoted) listed = true;
+        content = next;
+      }
       if (fence) {
         const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(content);
         if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
         open = false;
-      } else if (BLANK.test(content) || ENDS_BLOCK.some(rule => rule.test(content)) || (!open && /^(?: {4}|\t)/.test(content))) {
+      } else if (BLANK.test(content) || ENDS_BLOCK.some(rule => rule.test(content)) || (!open && !listed && /^(?: {4}|\t)/.test(content))) {
         const opened = FENCE_OPEN.exec(content);
         fence = opened ? opened[1] : null;
         open = false;
@@ -529,10 +538,12 @@ function quotedLines(text) {
       return false;
     }
     fence = null;
-    if (open && !BLANK.test(line) && !INTERRUPTS.some(rule => rule.test(line))) return false;
+    if (open && !BLANK.test(line) && !INTERRUPTS.some(rule => rule.test(line))) { hidden.push(line); return false; }
     open = false;
+    listed = false;
     return true;
   }).join('\n');
+  return { shown, hidden: hidden.join('\n') };
 }
 
 // Whether bracket text shows anything on GitHub. Raw HTML it draws as nothing is taken out: an open or
@@ -559,8 +570,11 @@ function showsText(bracket) {
 }
 
 function agentUatVerdict(body) {
-  const lines = typeof body === 'string' ? [...quotedLines(body.replace(/\r\n?/g, '\n').replace(HIDDEN, '')).matchAll(AGENT_UAT)] : [];
-  if (lines.length !== 1) return { passed: false, count: lines.length, state: null, evidence: null, line: null, has: lines.length ? String(lines.length) : 'none' };
+  const { shown, hidden } = typeof body === 'string' ? quotedLines(body.replace(/\r\n?/g, '\n').replace(HIDDEN, '')) : { shown: '', hidden: '' };
+  const lines = [...shown.matchAll(AGENT_UAT)];
+  // A line a quote hides still counts once another shows, so a misread quote never turns two lines into one.
+  const count = lines.length + (lines.length ? [...hidden.matchAll(AGENT_UAT)].length : 0);
+  if (count !== 1) return { passed: false, count, state: null, evidence: null, line: null, has: count ? String(count) : 'none' };
   const [, state, bracket] = lines[0];
   // Whether any text shows (a test, not a clean-up: the line keeps its text as written).
   const evidence = bracket && showsText(bracket) ? bracket.trim() : null;
