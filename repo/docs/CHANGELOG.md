@@ -1,5 +1,11 @@
 # Toolkit Changelog
 
+## 3.290.0
+
+### Added
+
+- **Map products get the map rules in the design system:** the design-system generator now lists every map rule from its bundled UX guidelines (visible attribution, a text alternative, keyboard pan and zoom, colour plus a second cue, colour-blind ramps, safe popups and the rest) for a product that needs a geographic map, such as a web map dashboard, a satellite imagery viewer or a delivery tracking app. They come as `map_rules` in the JSON and under `Map rules:` in the markdown, so "give me a design system for a web map dashboard" now carries keyboard pan guidance instead of only constraint names. A seat map (a seating chart) carries none.
+
 ## 3.289.0
 
 ### Added
