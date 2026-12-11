@@ -599,3 +599,119 @@ test('names that are not upper-case snake case are reported by place, never prin
     assert.deepEqual(SETTINGS.checkSettings(settingsExample(), names).extra, ['LEGACY_FLAG']);
   });
 });
+
+// PR 1929 G2 L5: an all-upper-case value pasted into a name list was printed as a name.
+test('an upper-case value pasted as a name is reported by place, never printed', async (t) => {
+  // One-time-password seeds are long base32 words, built here at runtime so the source holds none.
+  const seeds = [['JBSWY3DP', 'EHPK3PXP'].join(''), ['GEZDGNBV', 'GY3TQOJQ', 'GEZDGNBV', 'GY3TQOJQ'].join('')];
+  for (const seed of seeds) {
+    await t.test(`map: an uncovered app env name of ${seed.length} characters`, () => {
+      const map = mapExample();
+      map.app_env_names.push(seed);
+      const result = MAP.checkMap(map);
+      assert.deepEqual(codes(result), [MAP.REASONS.ENV_NAME_UNCOVERED]);
+      assertNoEcho(result, seed);
+      assert.match(result.reasons[0].detail, /the name at app_env_names\[\d+\]/);
+    });
+    await t.test(`settings: an extra app name of ${seed.length} characters`, () => {
+      const names = exampleNames();
+      names.names.push(seed);
+      const result = SETTINGS.checkSettings(settingsExample(), names);
+      assert.deepEqual(codes(result), [SETTINGS.REASONS.NAMES_EXTRA]);
+      assertNoEcho(result, seed);
+      assert.deepEqual(result.extra, [`names[${names.names.length - 1}]`]);
+    });
+  }
+  await t.test('ordinary env names, short words and long names made of short words, still print', () => {
+    for (const name of ['PORT', 'TZ', 'DATABASE_URL', 'STORAGE_SECRET_ACCESS_KEY', 'REQUEST_TIMEOUT_SECONDS', 'AUTHENTICATE', 'OAUTH2_CLIENT_ID']) {
+      assert.ok(MAP.printable(name), name);
+    }
+    for (const name of ['AUTHENTICATION_URL', 'ABCDEFGHIJKLM', 'lower_case', 'Mixed_Case', '_LEADING', '9LIVES']) {
+      assert.ok(!MAP.printable(name), name);
+    }
+  });
+});
+
+// PR 1929 G2 L6: a naming rule that is a live name plus a {...} part named live's resource.
+test('map: a naming rule equal to a live name once its {...} parts are taken out fails', async (t) => {
+  const cases = [
+    ['a live name plus a per-run part', 'rehearsal-database', 'app-db{run}'],
+    ['a per-run part in front', 'rehearsal-database', '{run}app-db'],
+    ['another resource\'s live name plus a part', 'rehearsal-database', 'app-files{run}'],
+    ['a part in the middle, other case', 'rehearsal-database', 'App{run}-DB']
+  ];
+  for (const [name, id, spelling] of cases) {
+    await t.test(name, () => {
+      const map = mapExample();
+      resource(map, id).name = spelling;
+      const result = MAP.checkMap(map);
+      assert.equal(result.verdict, 'FAIL');
+      assert.equal(result.standing_ok_covers, null);
+      assert.ok(codes(result).includes(MAP.REASONS.REHEARSAL_NAME_IS_LIVE), JSON.stringify(result.reasons));
+    });
+  }
+  await t.test('an empty {} part is refused', () => {
+    const map = mapExample();
+    const bucket = resource(map, 'rehearsal-bucket');
+    bucket.name = `${bucket.live_name || 'app-files'}{}`;
+    map.cleanup.buckets = [bucket.name];
+    const result = MAP.checkMap(map);
+    assert.equal(result.verdict, 'FAIL');
+    assert.equal(result.standing_ok_covers, null);
+    assert.ok(result.reasons.some((reason) => reason.code === MAP.REASONS.MAP_INVALID && /empty \{\} part/.test(reason.detail)), JSON.stringify(result.reasons));
+  });
+  await t.test('a rule with a name of its own still passes', () => {
+    const map = mapExample();
+    resource(map, 'rehearsal-database').name = 'app-db-rehearsal-{run}';
+    assert.equal(MAP.checkMap(map).verdict, 'PASS', JSON.stringify(MAP.checkMap(map).reasons));
+  });
+});
+
+// PR 1929 G2 L7: an address form was told it must be "a plain ASCII name", which it already is.
+test('map: a refused address form is told the bare-name rule', async (t) => {
+  for (const field of ['name', 'live_name']) {
+    await t.test(field, () => {
+      const map = mapExample();
+      resource(map, 'rehearsal-bucket')[field] = ['s3', '://app-files'].join('');
+      const result = MAP.checkMap(map);
+      const detail = result.reasons.find((reason) => reason.code === MAP.REASONS.MAP_INVALID && reason.detail.includes(`${field} must be`));
+      assert.ok(detail, JSON.stringify(result.reasons));
+      assert.match(detail.detail, /bare name/);
+      assert.match(detail.detail, /no address, path or prefixed id/);
+      assert.doesNotMatch(detail.detail, /plain ASCII/);
+    });
+  }
+});
+
+// PR 1929 G2 L8: the bad-value-type detail printed by place was untested, and the rule lived in both checkers.
+test('settings: a setting of the wrong type is reported by place when its name is not printable', async (t) => {
+  const pasted = ['xK9mQ2', 'vL7pR4wZ'].join('');
+  await t.test('not printable: by place', () => {
+    const settings = settingsExample();
+    settings.settings[pasted] = { nested: true };
+    const result = SETTINGS.checkSettings(settings, exampleNames());
+    assertNoEcho(result, pasted);
+    const place = `settings key ${Object.keys(settings.settings).length}`;
+    assert.ok(result.reasons.some((reason) => reason.detail === `setting ${place} must be a string, number or boolean`), JSON.stringify(result.reasons));
+  });
+  await t.test('printable: by name', () => {
+    const settings = settingsExample();
+    settings.settings.LEGACY_FLAG = [1];
+    const result = SETTINGS.checkSettings(settings, exampleNames());
+    assert.ok(result.reasons.some((reason) => reason.detail === 'setting LEGACY_FLAG must be a string, number or boolean'), JSON.stringify(result.reasons));
+  });
+  await t.test('both checkers print a name under the same rule', () => {
+    assert.equal(MAP.shownName, undefined, 'no unused export of the map checker\'s place wording');
+    const seed = ['JBSWY3DP', 'EHPK3PXP'].join('');
+    for (const name of ['LEGACY_URL', 'TZ', seed, 'AUTHENTICATION_URL', 'lower_case']) {
+      const map = mapExample();
+      map.app_env_names.push(name);
+      const mapShown = MAP.checkMap(map).reasons.some((reason) => reason.detail.includes(`name ${name} is not covered`));
+      const names = exampleNames();
+      names.names.push(name);
+      const settingsShown = SETTINGS.checkSettings(settingsExample(), names).extra.includes(name);
+      assert.equal(mapShown, MAP.printable(name), `map: ${name}`);
+      assert.equal(settingsShown, MAP.printable(name), `settings: ${name}`);
+    }
+  });
+});

@@ -370,11 +370,14 @@ function movingArtefact(artefact) {
 }
 
 // A live artefact named by neither digest nor commit SHA allows, but the owner sees a notice and
-// the agent reads back that live runs the very build UAT passed (or the waiver named).
-function exactBuildCheck(revision, notices, result, waived) {
+// the agent reads back that live runs the very build UAT passed (or the waiver named, or the last
+// live build). A traffic move reads it back first too, the only point that can stop the move.
+function exactBuildCheck(revision, notices, result, build, trafficMove) {
   if (revision.artefact === null || EXACT_BUILD.test(revision.artefact.slice(revision.artefact.indexOf(':') + 1))) return;
-  const build = waived ? 'the build the waiver names' : 'the build UAT passed';
   notices.push(`artefact ${revision.artefact} has no digest or full commit SHA, so the same name could later mean another build; read back that live runs ${build}`);
+  if (trafficMove) {
+    result.required_read_back.push(`before the action: read back from the provider the digest or commit of the build the app receiving the traffic runs; it must be ${build} as ${revision.artefact}, else stop and do not move the traffic`);
+  }
   result.required_read_back.push(`after the action: read back from the provider the digest or commit of the build live runs; it must be ${build} as ${revision.artefact}`);
 }
 
@@ -626,6 +629,8 @@ function checkReleaseUat(plan, reasons, notices, result, now) {
       result.required_read_back.push(`before the action: read back the running revision of the app receiving the traffic from the provider; it must be ${revisionText(revision)}, else stop and do not move the traffic`);
       result.required_read_back.push(`after the action: read back the running revision of the app receiving the traffic from the provider; it must be ${revisionText(revision)}`);
     } else if (lastLive) result.required_read_back.push(readBack(revision));
+    // A version tag still matches after it moves, so the last live build is read back by digest or commit.
+    if (lastLive) exactBuildCheck(revision, notices, result, 'the last live build', trafficMove);
     return;
   }
 
@@ -657,7 +662,7 @@ function checkReleaseUat(plan, reasons, notices, result, now) {
     notices.push(`owner waiver: this new revision goes live with no test-app UAT (${text(waiver.reason)}; ${text(waiver.reference)})`);
     if (isObject(revision)) {
       result.required_read_back.push(readBack(revision));
-      exactBuildCheck(revision, notices, result, true);
+      exactBuildCheck(revision, notices, result, 'the build the waiver names', false);
     }
     return;
   }
@@ -725,7 +730,7 @@ function checkReleaseUat(plan, reasons, notices, result, now) {
   }
   if (missing.length || guards.length || stale.length) return;
   result.required_read_back.push(readBack(revision));
-  exactBuildCheck(revision, notices, result, false);
+  exactBuildCheck(revision, notices, result, 'the build UAT passed', false);
   if (revision.artefact === null) {
     notices.push(`live is rebuilt from source ${revision.source_sha}, not the tested artefact; read back that the rebuild came from that commit`);
   }

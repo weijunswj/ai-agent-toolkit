@@ -28,6 +28,7 @@ Commits, pushes to a non-default branch and opening or updating its pull request
 - Stop if secrets or risky credentials are found.
 - Report risky file paths/status only; never print secret values.
 - Prefer CI first; keep deployment disabled unless explicitly approved.
+- Every live deploy goes to a test app first and needs owner UAT there at the same revision: follow [release UAT](../external-operation-preflight/references/release-uat.md), which also says how the owner gets the test app's link.
 - Run security checks before lint, tests, build, package, or deploy.
 - Use GitHub Secrets for private values.
 - Never ask the user to paste secret values into chat.

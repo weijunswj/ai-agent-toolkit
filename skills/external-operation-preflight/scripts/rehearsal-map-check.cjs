@@ -36,11 +36,16 @@ const BUCKET_KIND = 'bucket';
 // resource (a scheme address such as <scheme>://name, a prefixed id such as arn:...:name, a path
 // name/part, and a trailing / or .).
 const NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._{}-]{0,198}[A-Za-z0-9}])?$/;
+const NAME_RULE = 'a bare name or naming rule: ASCII letters, digits, . _ - and {...} parts, starting with a letter ' +
+  'or digit and ending in a letter, digit or }, with no address, path or prefixed id (no : or /)';
+// A naming rule's {...} parts are filled in per run; an empty {} fills in nothing.
+const RULE_PART = /\{[^{}]*\}/g;
 const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
-// Only an upper-case snake case name is printed; any other name, such as a value pasted into a name
-// list, is reported by its place.
-const SHOWN_NAME = /^[A-Z][A-Z0-9_]*$/;
+// The one rule for printing an env key name, used by both checkers: upper-case snake case whose
+// words are at most 12 characters. Any other name, such as a value pasted into a name list (a
+// one-time-password seed is one long upper-case word), is reported by its place.
+const SHOWN_NAME = /^[A-Z][A-Z0-9]{0,11}(?:_[A-Z0-9]{0,12})*$/;
 // Env names that hold a secret come from a resource with a secret source, never the settings file.
 // A plural TOKENS is a count (MAX_TOKENS), not a token.
 const SECRET_ENV_NAME = /(?:passwords?|passwd|passphrases?|secrets?|token|api_?keys?|apikeys?|private_?keys?|credentials?)$/i;
@@ -75,9 +80,13 @@ function closedKeys(value, keys, where, reasons) {
   }
 }
 
-// How a name appears in a reason: the name itself only when it is upper-case snake case.
+function printable(name) {
+  return SHOWN_NAME.test(name);
+}
+
+// How a name appears in a reason: the name itself only when it is printable.
 function shownName(name, place) {
-  return SHOWN_NAME.test(name) ? name : `the name at ${place}`;
+  return printable(name) ? name : `the name at ${place}`;
 }
 
 // A list of unique env key names, each with its place; each bad entry is named by place only.
@@ -100,6 +109,11 @@ function nameKey(name) {
   return name.toLowerCase();
 }
 
+// A naming rule compared with live names: its {...} parts taken out, so app{run} meets live app.
+function ruleKey(name) {
+  return nameKey(name.replace(RULE_PART, ''));
+}
+
 function checkResource(resource, where, reasons) {
   if (!isObject(resource)) {
     fail(reasons, REASONS.MAP_INVALID, `${where} must be an object`);
@@ -109,9 +123,10 @@ function checkResource(resource, where, reasons) {
   const shape = [];
   if (typeof resource.id !== 'string' || !ID.test(resource.id)) shape.push('id must be lower-case letters, digits, - or _');
   if (!nonEmpty(resource.kind)) shape.push('kind is needed');
-  if (typeof resource.name !== 'string' || !NAME.test(resource.name)) shape.push('name must be a plain ASCII name or naming rule');
+  if (typeof resource.name !== 'string' || !NAME.test(resource.name)) shape.push(`name must be ${NAME_RULE}`);
+  else if (resource.name.includes('{}')) shape.push('name has an empty {} part, which fills in nothing; name the per-run part, such as {run}');
   if (resource.live_name !== null && (typeof resource.live_name !== 'string' || !NAME.test(resource.live_name))) {
-    shape.push('live_name must be a plain ASCII name, or null when live has no such resource');
+    shape.push(`live_name must be ${NAME_RULE}, or null when live has no such resource`);
   }
   if (!nonEmpty(resource.creator)) shape.push('creator must say who creates it');
   if (typeof resource.per_run !== 'boolean') shape.push('per_run must be true or false');
@@ -179,11 +194,11 @@ function checkMap(map) {
     }
   }
 
-  // A rehearsal name equal to any live name (case aside) could point the rehearsal at live.
-  const liveNames = new Set(resources.filter((entry) => typeof entry.live_name === 'string').map((entry) => nameKey(entry.live_name)));
+  // A rehearsal name equal to any live name (case and {...} parts aside) could point the rehearsal at live.
+  const liveNames = new Set(resources.filter((entry) => typeof entry.live_name === 'string').map((entry) => ruleKey(entry.live_name)));
   for (const resource of resources) {
-    if (typeof resource.name === 'string' && liveNames.has(nameKey(resource.name))) {
-      fail(reasons, REASONS.REHEARSAL_NAME_IS_LIVE, `${resource.where}.name equals a live name; a rehearsal resource needs a name of its own`);
+    if (typeof resource.name === 'string' && liveNames.has(ruleKey(resource.name))) {
+      fail(reasons, REASONS.REHEARSAL_NAME_IS_LIVE, `${resource.where}.name equals a live name once its {...} parts are taken out; a rehearsal resource needs a name of its own`);
     }
   }
 
@@ -203,7 +218,7 @@ function checkMap(map) {
 
   // Cleanup may only empty or delete buckets the map names as rehearsal buckets.
   const rehearsalBuckets = new Set(resources.filter((entry) => entry.kind === BUCKET_KIND && typeof entry.name === 'string' &&
-    !liveNames.has(nameKey(entry.name))).map((entry) => nameKey(entry.name)));
+    !liveNames.has(ruleKey(entry.name))).map((entry) => nameKey(entry.name)));
   if (!isObject(map.cleanup)) fail(reasons, REASONS.MAP_INVALID, 'cleanup must be an object with buckets');
   else {
     closedKeys(map.cleanup, CLEANUP_KEYS, 'cleanup', reasons);
@@ -267,4 +282,4 @@ function main(argv) {
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = { BUCKET_KIND, MAP_SCHEMA, REASONS, SECRET_ENV_NAME, SECRET_SOURCES, checkMap, readJson, shownName };
+module.exports = { BUCKET_KIND, MAP_SCHEMA, REASONS, SECRET_ENV_NAME, SECRET_SOURCES, checkMap, printable, readJson };
