@@ -82,6 +82,31 @@ Toolkit re-authored, in its own words, the staged phases (create, expand, migrat
 
 License: MIT, with a NOTICE file. Public attribution is required; the adapted text says it was changed by AI Agent Toolkit.
 
+## Smooth UX
+
+The external `thinhledev/smooth-ux` project (folder `skills/smooth-ux`) is used only as an attribution source for responsiveness guidance Toolkit re-authored into the `frontend-art-direction` references.
+
+The active lock at `repo/source-watch/provenance/smooth-ux/SOURCE-LOCK.json` records the upstream repo, ref, pinned commit, file pins, attribution requirement, the watched folder and root licence file, and the manual-review update policy.
+
+Reviewed source:
+
+- `thinhledev/smooth-ux`, `skills/smooth-ux` at commit `0ef135e5738ab465c7a2ab1bbe6a2972c1041f99` (plugin version 1.0.0)
+- The skill file, its code-template reference, README, licence, privacy page and manifests
+- Reviewed date: 2026-12-11
+
+### What Was Used
+
+Toolkit re-authored, in its own words and stack-neutral, the four responsiveness layers (every control answers when pressed, while working and when done; early results only for foreseeable, undoable actions, with a restore on failure; layout-shaped placeholders for route changes; motion on transform and opacity only), the busy-is-not-disabled, single-failure-report, first-paint and reduced-motion rules and the busy and done labels into the Responsiveness section of `skills/frontend-art-direction/references/component-patterns.md`, and one minimum-bar line into `references/frontend-quality-rubric.md`. The Loading states line about duplicate submits now follows the busy rule.
+
+### What Was Not Used
+
+- `references/primitives.md`, the React, Next.js and CSS code templates, rejected: Toolkit ships design guidance, not components.
+- The audit grep recipe and its question step, rejected: tool- and stack-specific; Toolkit's own ask rules apply.
+- The split of screens across parallel subagents, rejected: Toolkit's delegation rules govern helpers.
+- The README install text and referral link, logos, screenshots, manifests, marketplace files and privacy page.
+
+License: MIT. Public attribution is required; the adapted text says it was changed by AI Agent Toolkit.
+
 ## Truthstone Practices
 
 The external `tohin003/Truthstone` project (folder `plugins/truthstone-practices`) is used only as an attribution source for practice text Toolkit re-authored into its playbooks.
