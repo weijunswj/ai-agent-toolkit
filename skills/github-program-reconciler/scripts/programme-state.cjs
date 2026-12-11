@@ -37,6 +37,10 @@ function pageLayout() {
 function archiveTools() {
   return require('./programme-page-archive.cjs');
 }
+// Lane borrow records and lent lanes, for board facts and the pick order.
+function laneHomes() {
+  return require('./programme-lane-home.cjs');
+}
 // Drift checks run in reconcile passes and child writes only.
 function drift() {
   return require('./programme-drift.cjs');
@@ -3803,8 +3807,6 @@ function prerequisiteHolds(outcome, child, facts) {
   const own = ownPrWait(child);
   return holdingWaits(child, facts?.parent).some(entry => entry.wait?.kind === 'task' || (entry.wait?.kind === 'pr' && !own(entry)));
 }
-
-const laneHomes = () => require('./programme-lane-home.cjs');
 
 // Whether a blocker entry (blockerWaits) is a readable `pr #n` naming the task's own pull request: its tracked
 // PR or any PR its page lists. A wait on it (its CI, review or merge card) is the lane's own work.
