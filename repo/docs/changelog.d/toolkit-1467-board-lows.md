@@ -5,7 +5,7 @@
 
 ### Fixed
 
-- **Rows lines name rows past 99:** a pull request body, a record comment or a G2 verdict can name DONE WHEN row 100 to 999 (`Rows #1467: 101`), so a task page with more than 99 rows can have its later rows ticked when due.
+- **Rows lines name rows past 99:** a pull request body, a record comment or a G2 verdict can name DONE WHEN row 100 to 999 (such as `Rows: 101`), so a task page with more than 99 rows can have its later rows ticked when due.
 - **The landing finder reads a pull request named in Refs as no task page:** `find` now reads a number a pull request body names the same way the sweep does, so row tags quoted in another pull request's body never decide whether a pull request lands.
 - **A task waiting on its own open pull request is never the free-lane pick:** on hold or with every row ticked, it keeps its place in the pick order while that pull request is in CI or review.
 - **A wait on another task's pull request blocks:** a pull request a task's page lists is its own only when no other unfinished task tracks it, so a wait on a shared pull request that another task tracks frees the lane instead of holding it.
