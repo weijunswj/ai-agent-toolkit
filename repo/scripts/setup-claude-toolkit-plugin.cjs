@@ -10,7 +10,7 @@ const crypto = require('node:crypto');
 const processLaunch = require('./claude-process-launch.cjs');
 const { samePath } = require('./toolkit-canonical-path.cjs');
 const {
-  ClaudePluginRegistry, TOOLKIT_PLUGIN_NAME, TOOLKIT_MARKETPLACE_NAME, TOOLKIT_PLUGIN_ID,
+  ClaudePluginRegistry, TOOLKIT_PLUGIN_NAME, TOOLKIT_MARKETPLACE_NAME, TOOLKIT_PLUGIN_ID, REGISTRATION_STALE_EXIT,
 } = require('./toolkit-claude-plugin-registry.cjs');
 const { managedSettingsDirectory } = require('./toolkit-claude-helper-policy.cjs');
 
@@ -93,8 +93,8 @@ function registrySourceEvidence(installed, repoRoot, expectedVersion, options = 
   if (matching.length !== 1) {
     return { ok: false, reason: 'Claude installed-plugin registry identity is missing or ambiguous' };
   }
-  // Run in place, the folder is the managed checkout itself, so the record's version and commit
-  // (left at the first install) prove nothing more.
+  // Run in place, the folder is the managed checkout itself, so the record's version and commit prove
+  // nothing more about the source; the evaluator reports a record at another version as a stale registration.
   if (installed?.readFromFolder) return { ok: true, sourcePath: repoRoot, sourceIdentity: 'claude-plugin-registry' };
   const record = matching[0];
   if (record.version !== expectedVersion || installed.version !== expectedVersion) {
@@ -229,11 +229,20 @@ function pluginRunFolder(installed) {
 }
 
 // The version Claude Code runs. Run in place from `readFromFolder`, that folder's version
-// (`folderVersion`) takes effect in the next session without `claude plugin update`, while the
-// install record keeps the version and commit it was first installed at (measured on Claude Code
-// 2.1.310), so the record's own version decides nothing there.
+// (`folderVersion`) takes effect in the next session without `claude plugin update` (measured on
+// Claude Code 2.1.310 and 2.1.329).
 function runningVersion(installed) {
   return String((installed?.readFromFolder ? installed.folderVersion : installed?.version) || '');
+}
+
+// The version Claude Code's install record holds (the registration): the listed `version`. Run in
+// place, the record keeps the version, commit and cache copy of its install while the folder moves on;
+// `claude plugin update` rewrites it to the folder version, writes a new cache copy and marks the old
+// one `.orphaned_at` for Claude Code's own cleanup, and is a no-op when current (Claude Code 2.1.329,
+// isolated zero-spend probe, 11 Dec 2026). No published schema covers `plugin list --json` or
+// installed_plugins.json; these shapes are measured only.
+function registeredVersion(installed) {
+  return String(installed?.version || '');
 }
 
 function validateInstalledEnforcement(installed, repoRoot, expectedVersion) {
@@ -651,7 +660,8 @@ function terminateChild(child) {
 }
 
 function formatStateErrors(state, listError) {
-  if (state?.errors?.length) return state.errors.join('; ');
+  const errors = [...(state?.errors || []), ...(state?.registrationError ? [state.registrationError] : [])];
+  if (errors.length) return errors.join('; ');
   if (listError) return listError.message;
   return 'no installed-state verification was available';
 }
@@ -709,7 +719,7 @@ class ClaudePluginMutationOperation {
         expectedVersion: options.expectedVersion,
         repoCommit: this.#expectedSourceCommit
       });
-      if (!this.#lastState.ok) return null;
+      if (!fullyCurrent(this.#lastState)) return null;
       // The synchronous state poll starves the event loop, so a child that
       // already exited may not have had its exit event processed yet. Wait
       // for that event, within the settle cap and the mutation deadline,
@@ -849,16 +859,39 @@ function evaluateClaudeToolkitPluginState(pluginList, options = {}) {
     errors.push(...validateInstalledEnforcement(installed, repoRoot, expectedVersion));
   }
 
+  // Run in place, the copy Claude Code runs is the folder, so `ok` (current and enforced) never depends
+  // on the record; a record at another version is a stale registration, reported and updated on its own.
+  const registered = registeredVersion(installed);
+  const registrationCurrent = !installed.readFromFolder || (Boolean(registered) && registered === version);
+  const registrationStale = !registrationCurrent;
+  const registrationNewer = registrationStale && Boolean(registered) && compareSemver(registered, version) > 0;
+  let registrationError = '';
+  if (registrationStale) {
+    registrationError = `Claude Code runs Toolkit ${version || '(version unknown)'} from the managed checkout, but its registration still says ${registered || '(no version)'} (stale).`;
+    if (registrationNewer) registrationError += ` Refusing downgrade: setup never rewrites a registration newer than the folder Claude Code runs.`;
+  }
+
   // `claude plugin install` no-ops on an id that is already installed (it
   // just reports "already installed"), so it never refreshes a stale cache.
   // An in-place `claude plugin update` is only the right remediation when
   // version staleness is the *only* problem -- an install that is also
   // disabled or points at a different source path still needs the full
-  // marketplace add + install path. A plugin Claude Code runs in place needs
-  // no update: its folder is the managed checkout, already at the new version.
-  const canUpdateInPlace = staleVersion && enabled && sourceMatches && !installed.readFromFolder;
+  // marketplace add + install path. Run in place, the folder is already at the
+  // new version, so update is needed only to bring an older registration to it.
+  const canUpdateInPlace = installed.readFromFolder
+    ? registrationStale && !registrationNewer && enabled && sourceMatches && errors.length === 0
+    : staleVersion && enabled && sourceMatches;
 
-  return { ok: errors.length === 0, installed, errors, refusesDowngrade, staleVersion, canUpdateInPlace, sourcePath, sourceIdentity };
+  return {
+    ok: errors.length === 0, installed, errors, refusesDowngrade, staleVersion, canUpdateInPlace, sourcePath, sourceIdentity,
+    registeredVersion: registered, registrationCurrent, registrationStale, registrationNewer, registrationError,
+  };
+}
+
+// Verified for a mutation and for "nothing left to do": the copy Claude Code runs is current and
+// enforced, and its registration is current too.
+function fullyCurrent(state) {
+  return Boolean(state?.ok && !state.registrationStale);
 }
 
 function claudeToolkitInstallCommands(repoRoot, scope = DEFAULT_SCOPE) {
@@ -968,10 +1001,17 @@ async function main(argv = process.argv.slice(2)) {
     return 1;
   }
 
-  if (!state.ok && options.write && !state.refusesDowngrade) {
+  // The registration this run found stale, reported once an update replaced it.
+  const previousRegistration = state.registrationStale && state.canUpdateInPlace
+    ? { version: state.registeredVersion, install_path: state.installed?.installPath ? path.resolve(String(state.installed.installPath)) : '' }
+    : null;
+  if (options.write && !fullyCurrent(state) && !state.refusesDowngrade && (!state.ok || state.canUpdateInPlace)) {
     const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
-    const settingsFiles = [path.join(configDir, 'settings.json')];
-    if (options.scope !== 'user') settingsFiles.push(path.join(process.cwd(), '.claude', options.scope === 'local' ? 'settings.local.json' : 'settings.json'));
+    // Plugin commands rewrite the settings and Claude Code's install records; each gets a backup and
+    // an exact restore when it no longer reads as a JSON object (host config writes playbook, rule 2).
+    const guardedFiles = [{ file: path.join(configDir, 'settings.json') }];
+    if (options.scope !== 'user') guardedFiles.push({ file: path.join(process.cwd(), '.claude', options.scope === 'local' ? 'settings.local.json' : 'settings.json') });
+    guardedFiles.push({ file: path.join(new ClaudePluginRegistry().pluginsDir, 'installed_plugins.json'), label: 'Claude Code plugin registry' });
     const backupDir = path.join(os.homedir(), '.ai-agent-toolkit', 'backups', 'claude-settings');
     const mutation = async () => {
 
@@ -995,7 +1035,7 @@ async function main(argv = process.argv.slice(2)) {
         }
       }
 
-      if (!state.ok && !state.refusesDowngrade) {
+      if (!fullyCurrent(state) && !state.refusesDowngrade && !state.registrationNewer) {
         // A stale install can't be refreshed by `plugin install` alone (it
         // no-ops on an id that already exists), and this is also the recovery
         // path when `plugin update` itself failed above, so uninstall first.
@@ -1019,6 +1059,10 @@ async function main(argv = process.argv.slice(2)) {
         if (installOutcome.ok) {
           state = installOutcome.state;
           if (installOutcome.warning) warnings.push(installOutcome.warning);
+        } else if (installOutcome.state?.ok && installOutcome.state.registrationStale) {
+          // Installed, current and enforced, but the registration is still stale: reported below.
+          state = installOutcome.state;
+          warnings.push(installOutcome.failure);
         } else {
           for (const warning of warnings) console.error(`WARN: ${warning}`);
           console.error(`FAIL: ${installOutcome.failure}`);
@@ -1027,7 +1071,7 @@ async function main(argv = process.argv.slice(2)) {
         }
       }
     };
-    const guarded = settingsFiles.reduceRight((effect, file) => () => new HostJsonConfigWrite(file, backupDir).runExternal(effect), mutation);
+    const guarded = guardedFiles.reduceRight((effect, { file, label }) => () => new HostJsonConfigWrite(file, backupDir, label ? { label } : {}).runExternal(effect), mutation);
     const earlyResult = await guarded();
     if (earlyResult !== undefined) return earlyResult;
   }
@@ -1064,19 +1108,33 @@ async function main(argv = process.argv.slice(2)) {
     source_path: state.sourcePath || '',
     source_identity: state.sourceIdentity || 'unverified',
     cache_path: cachePath,
+    registered_version: state.registeredVersion,
+    registration_current: !state.registrationStale,
     installed_entry: state.installed,
     install_path: claudeToolkitInstallCommands(options.repoRoot, options.scope),
     next_steps: nextSteps(options.scope),
     warnings
   };
+  // Claude Code marks the copy it replaced `.orphaned_at`; its own cleanup removes it, and Toolkit never
+  // deletes inside Claude Code's plugin cache.
+  if (previousRegistration && !state.registrationStale) {
+    summary.previous_registration = { ...previousRegistration,
+      orphaned: Boolean(previousRegistration.install_path) && fs.existsSync(path.join(previousRegistration.install_path, '.orphaned_at')) };
+  }
   for (const warning of warnings) console.error(`WARN: ${warning}`);
+  if (state.registrationStale) {
+    console.error(`STALE: ${state.registrationError}`);
+    console.error(state.registrationNewer
+      ? `Update the managed Toolkit checkout to ${state.registeredVersion} or newer, or leave the newer registration as it is.`
+      : `Run \`refresh toolkit\`; if it stays stale, run \`claude plugin update ${pluginId()} --scope ${options.scope}\`.`);
+  }
   if (options.json) console.log(JSON.stringify(summary, null, 2));
   else {
-    console.log(`OK: ${pluginId()} is installed and enabled, version ${expectedVersion}, scope ${options.scope}.`);
+    console.log(`OK: ${pluginId()} is installed and enabled, version ${expectedVersion}, scope ${options.scope}; its registration is ${state.registeredVersion || 'unknown'}${state.registrationStale ? ' (stale)' : ''}.`);
     console.log('');
     console.log(nextSteps(options.scope).join('\n'));
   }
-  return 0;
+  return state.registrationStale ? REGISTRATION_STALE_EXIT : 0;
 }
 
 if (require.main === module) {
@@ -1092,6 +1150,7 @@ module.exports = {
   TOOLKIT_PLUGIN_NAME,
   TOOLKIT_MARKETPLACE_NAME,
   MARKETPLACE_REL_PATH,
+  REGISTRATION_STALE_EXIT,
   claudeSpawnParts,
   commandCandidates,
   evaluateClaudeToolkitPluginState,
