@@ -1,5 +1,23 @@
 # Toolkit Changelog
 
+## 3.294.0
+
+### Fixed
+
+- **A prompt check that fails or times out lets your message through (Claude Code):** the prompt hook no longer holds the owner's message when it is slow or broken. The message is sent with a note that the check failed; nothing more is recorded from it, so a later merge is still refused until Toolkit holds an approval, and an unanswered governance question is asked again. Hooks that guard tool calls still hold on their own failure.
+- **A plain git read runs while a check is broken, even when it names merge or push:** with the shell reader missing, `git log -- docs/merge-notes.md`, a diff of a branch named for a push, or a read in a folder named for a merge are no longer held by the fallback screens of the Claude Code and Codex hooks.
+- **One brace budget per command:** nested scripts (`bash -c`, `$(...)`, backticks, heredoc headers), the attribution check's nested reads and the merge check's segment reads now spend their command's one brace budget instead of a fresh one each, so a command padded with many nested brace groups is refused in time instead of read for many seconds.
+- **The gate chat check refuses a padded bind or save:** in a planning or build chat, a plan bind, evidence save, push or new pull request whose brace expansions are too many to read is refused instead of passing unchecked with a note.
+
+### Added
+
+- **Unclaimed tests fail the gate:** a new gate command, `node repo/scripts/run-tests.cjs --unclaimed`, fails when the repository holds tests no runner piece claims, so CI would never run them. It reads tracked files only and names each one: a file named like a test (`test_*.py`, `*.spec.ts`, `*_test.go` and the like) or one a bound runner's own tool would run (for unittest, any `test*.py` in a package below its folder), a test config (`pytest.ini`, `conftest.py`, `vitest.config.*`, `jest.config.*` and the like), a test tool in a dependency or project file (`package.json`, `pyproject.toml`, `requirements*.txt`, `go.mod`, `Gemfile`), a `package.json` test script that does not run the shard engine, and a CI step under `.github` that runs a test command (`pytest`, `python -m unittest`, `go test`, `npm test`, `node --test` and the like, split over shell line continuations or not) outside the engine. A `package.json` script that starts with the engine command is still read after it. The answer is a runner piece that claims the tests, or an ignore with its reason; an ignore that matches nothing is a finding too.
+
+### Changed
+
+- **Toolkit's design-system generator tests run in the test shards:** Toolkit binds the Python unittest piece to `skills/frontend-art-direction/tools/design-system-generator/tests`, so its four test files run once per system in the shard legs and count in the CI check, in place of the gate's separate `run-design-tests.cjs` step.
+- **Python unittest piece:** a unit's run that holds a `FunctionTestCase` or a `DocFileSuite` file now gives that unit no result, since neither names the module it belongs to, so one shared by several units would be counted in each. Module, class and test names that are not ASCII are now read like ASCII ones, so a `TestCase` imported from a module named, for example, `modé` gives no result as an ASCII one does, and a unit's own non-ASCII class and test names count as its own.
+
 ## 3.293.2
 
 ### Fixed
