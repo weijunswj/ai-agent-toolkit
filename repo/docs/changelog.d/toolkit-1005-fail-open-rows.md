@@ -1,6 +1,0 @@
-### Fixed
-
-- **A prompt check that fails or times out lets your message through (Claude Code):** the prompt hook no longer holds the owner's message when it is slow or broken. The message is sent with a note that the check failed; nothing more is recorded from it, so a later merge is still refused until Toolkit holds an approval, and an unanswered governance question is asked again. Hooks that guard tool calls still hold on their own failure.
-- **A plain git read runs while a check is broken, even when it names merge or push:** with the shell reader missing, `git log -- docs/merge-notes.md`, a diff of a branch named for a push, or a read in a folder named for a merge are no longer held by the fallback screens of the Claude Code and Codex hooks.
-- **One brace budget per command:** nested scripts (`bash -c`, `$(...)`, backticks, heredoc headers), the attribution check's nested reads and the merge check's segment reads now spend their command's one brace budget instead of a fresh one each, so a command padded with many nested brace groups is refused in time instead of read for many seconds.
-- **The gate chat check refuses a padded bind or save:** in a planning or build chat, a plan bind, evidence save, push or new pull request whose brace expansions are too many to read is refused instead of passing unchecked with a note.
