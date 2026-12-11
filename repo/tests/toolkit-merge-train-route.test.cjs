@@ -15,7 +15,7 @@ const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
-const { failedBoarding, landingRoute } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
+const { TRAIN_CAP, failedBoarding, landingRoute } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 
 const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
 const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
@@ -108,7 +108,7 @@ test('S1.5 a front train with a conflict row under ### Ejected takes no joiners 
 
 // S1.6: the closure matrix (G0 plan, S1 landing route: main state x train chain x ready count). Each row
 // runs through landingRoute and through find --live, and the two agree.
-const FULL = { ...FRONT, members: [1, 12, 13, 14, 15, 16] };
+const FULL = { ...FRONT, members: [1, 12, 13, 14, 15, 16, 17, 18, 19] };
 const MATRIX = [
   { row: 'M1', main: green, trains: [], ready: [2], route: 'LAND_ALONE' },
   { row: 'M2', main: green, trains: [], ready: [2, 4], route: 'TRAIN_NEW' },
@@ -133,7 +133,7 @@ test('S1.6 every row of the landing-route closure matrix routes as planned, in l
   for (const row of MATRIX) {
     const trains = row.trains.map(entry => ({ pr: entry.pr, branch: entry.branch, base: entry.base || 'main', head: sha(entry.pr), aboard: entry.members.length, closed: failedBoarding(entry.tail) }));
     const lone = (row.lone || []).filter(([, checks]) => checks.some(run => run.status !== 'completed')).map(([number]) => number);
-    const plan = landingRoute({ branch: 'main', mainRunning: row.main === running, lone, trains, ready: row.ready, maxMembers: 6 });
+    const plan = landingRoute({ branch: 'main', mainRunning: row.main === running, lone, trains, ready: row.ready, maxMembers: TRAIN_CAP });
     assert.equal(plan.route, row.route, `${row.row}: landingRoute`);
     assert.equal(plan.tip ? plan.tip.pr : undefined, row.tip, `${row.row}: the train it uses`);
     if (row.wait) assert.equal(plan.wait_for, row.wait, row.row);

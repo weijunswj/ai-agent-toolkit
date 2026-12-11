@@ -82,7 +82,7 @@
 //     "files": { "12": ["path/a.txt"] },
 //     "merge_bases": { "main...<sha>": "<sha>" }, "contents": { "<sha>:<path>": "<text>" },
 //     "main_checks": [ <check run> ], "main_workflow_runs": [ <workflow run> ], "main_statuses": [ <status> ],
-//     "main_committed_at": "<ISO>", "issues": { "<n>": "<task page body>" },
+//     "main_committed_at": "<ISO>", "issues": { "<n>": <issue, as issues/<n> answers it: a pull request carries pull_request> },
 //     "api": { "repos/<owner>/<repo>/compare/<a>...<b>": { ... } } }
 // ("api" holds GitHub's own REST answers by path, for the carry reader; a path not listed reads as
 // unreadable, so the carry is unknown and the pull request is skipped.)
@@ -163,12 +163,14 @@ class GitHubFacts {
     return this.#carries(from, to);
   }
   #carries = null;
-  // A task page's text (an issue body), or null when it could not be read: the round cap reads the rows a
-  // verdict's findings need when they land as rows, one REST read per named task, once a run.
+  // A task page's text (review-cap.cjs taskPageText: an issue body, a pull request's empty), or null when it
+  // could not be read: the round cap reads the rows a verdict's findings need when they land as rows, one
+  // REST read per named task, once a run.
   issueBody(number) {
     return this.#once(`issue:${number}`, () => {
-      const result = spawnSync('gh', ['api', `repos/${this.repository}/issues/${number}`, '--jq', '.body // ""'], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
-      return result.error || result.status !== 0 ? null : result.stdout.replace(/\n$/, '');
+      const result = spawnSync('gh', ['api', `repos/${this.repository}/issues/${number}`], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+      if (result.error || result.status !== 0) return null;
+      try { return reviewCap.taskPageText(JSON.parse(result.stdout)); } catch { return null; }
     });
   }
   // A file's text at a commit, or null when it is not there.
@@ -193,7 +195,7 @@ class LiveFacts {
   files(number) { return (this.facts.files || {})[String(number)] || []; }
   mergeBase(base, head) { return (this.facts.merge_bases || {})[`${base}...${head}`] || base; }
   text(ref, file) { const value = (this.facts.contents || {})[`${ref}:${file}`]; return typeof value === 'string' ? value : null; }
-  issueBody(number) { const value = (this.facts.issues || {})[String(number)]; return typeof value === 'string' ? value : null; }
+  issueBody(number) { return reviewCap.taskPageText((this.facts.issues || {})[String(number)]); }
   carries(from, to) {
     const api = this.facts.api || {};
     this.reader ??= carryReader({ repository: this.repository, transport: {
