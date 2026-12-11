@@ -6542,7 +6542,7 @@ class ProgrammeGraphReader {
 
   // What boarding needs (boardingOf), twenty pull requests to a request: the default branch's head, when
   // it was committed and its check rollup, and each pull request's head and its branch, base, draft flag,
-  // body, newest hundred comments (every verdict, so the round cap counts rounds; a read cut at a hundred
+  // body, newest hundred comments with who wrote them (every verdict, so the round cap counts rounds; a read cut at a hundred
   // can only count fewer rounds, which never lands more), check rollup at its head and first hundred changed
   // files (for the lone-landing test). A refused or partial read throws, so boarding stays unread and holds.
   // Then, in one more batched read, the bodies of the tasks a verdict whose findings land as rows needs
@@ -6558,7 +6558,7 @@ class ProgrammeGraphReader {
     for (let start = 0; start < unique.length; start += 20) batches.push(unique.slice(start, start + 20));
     if (!batches.length) batches.push([]);
     for (const batch of batches) {
-      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number isDraft headRefOid headRefName baseRefName body files(first:100) { pageInfo { hasNextPage } nodes { path } } comments(last:100) { nodes { body authorAssociation createdAt updatedAt } } commits(last:1) { nodes { commit { oid ${rollup(`isRequired(pullRequestNumber:${number})`)} } } } }`).join('\n');
+      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number isDraft headRefOid headRefName baseRefName body files(first:100) { pageInfo { hasNextPage } nodes { path } } comments(last:100) { nodes { body author { login } authorAssociation createdAt updatedAt } } commits(last:1) { nodes { commit { oid ${rollup(`isRequired(pullRequestNumber:${number})`)} } } } }`).join('\n');
       const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup('')}}}} toolkitMarker: object(expression:"HEAD:repo/contracts/agent-rules/global-rules.md") { oid } riskTiers: object(expression:"HEAD:.github/toolkit-risk-tiers.json") { ... on Blob { text } } ${this.#workflowsField()} ${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
       const repo = response.json?.data?.repository;
@@ -6581,7 +6581,7 @@ class ProgrammeGraphReader {
         out.pulls.set(number, { head: pr.headRefOid, branch: typeof pr.headRefName === 'string' ? pr.headRefName : null, base: pr.baseRefName, draft: pr.isDraft === true, rollupOid: commit?.oid || null,
           body: typeof pr.body === 'string' ? pr.body : '', files: (pr.files?.nodes || []).map(node => node?.path).filter(isText),
           complete: !commit?.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: checkContexts((commit?.statusCheckRollup?.contexts?.nodes || []).map(rollupContext)), workflows,
-          comments: (pr.comments?.nodes || []).map(node => ({ body: node.body, author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })) });
+          comments: (pr.comments?.nodes || []).map(node => ({ body: node.body, user: { login: node.author?.login ?? null }, author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })) });
       }
     }
     Object.assign(out, this.boardingTasks(out.pulls));
@@ -6666,6 +6666,19 @@ class ProgrammeGraphReader {
     return response.json.login;
   }
 
+  // The account whose pull requests this controller acts on (own-account.cjs, #1934): the one it was
+  // given (the cloud sweep: the programme's account), else the signed-in user, read once. A read that
+  // fails is an unknown account, which every reader of it treats as fail closed; an expired sign-in
+  // still stops the pass.
+  ownAccount() {
+    if (this.account) return this.account;
+    const { OwnAccount } = require('./own-account.cjs');
+    const response = this.transport.request('GET', 'user');
+    if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
+    this.account = response.status === 200 ? OwnAccount.of(response.json?.login) : OwnAccount.unread(`reading the signed-in user failed (${response.status || 'no answer'})`);
+    return this.account;
+  }
+
   archiveComment(id) {
     const response = this.transport.request('GET', `repos/${this.repository}/issues/comments/${id}`);
     if (response.status === 404) return null;
@@ -6683,10 +6696,11 @@ class ProgrammeGraphReader {
     return events;
   }
 
-  constructor({ transport, repository, login = null }) {
+  constructor({ transport, repository, login = null, account = null }) {
     this.transport = transport;
     this.repository = repository;
     this.login = login;
+    this.account = account;
   }
 
   // The repository's visibility (public, private or internal), or null when GitHub's answer does not
@@ -7512,8 +7526,14 @@ function failingJobs(contexts, configured = []) {
 // evidence store's open pull requests (none when the binding names no separate GitHub store) and the
 // check facts of the pull requests no task owns, twenty to a request. A read that fails leaves its
 // part unread with the error's code, which holds or says so, and never reads as none.
-const readBoarding = (reader, binding, open, now) => boardingOf(reader.boardingFacts(open.filter(pr => !pr.draft).map(pr => pr.number)), open, binding.required_checks || [], now,
-  { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null });
+// With the controller's own GitHub login unread the read counts as unread (ACCOUNT_UNREAD), so the
+// landing and review findings it decides are held as they stand, never cleared (#1934).
+function readBoarding(reader, binding, open, now) {
+  const account = reader.ownAccount();
+  if (!account.known) throw new ProgrammeError('ACCOUNT_UNREAD', `Your GitHub login could not be read (${account.reason}), so no pull request's landing or review was judged.`);
+  return boardingOf(reader.boardingFacts(open.filter(pr => !pr.draft).map(pr => pr.number)), open, binding.required_checks || [], now,
+    { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, account });
+}
 
 // The open pull requests' G2 verdicts the board reads (a PASS listing fixes is the builder's fix due, not
 // the controller's merge due), for a pass or command that reads no other open-PR facts: a holder's
@@ -7583,21 +7603,35 @@ const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
 // judges it: a fix owed in round 1 is FIX_DUE, rows owed the controller's step), its Agent UAT
 // line there when its UAT line says OWNER_TEST_NEEDED (agentUatReader), and every required check green at
 // that head. A moved head has no verdict here, so a PASS carried over main merges is `find`'s to land. A lone landing: such
-// a pull request (any review) whose first hundred changed files hold version.json, with a required check
-// still running at its head. Pure.
+// a pull request (any review, any account's: main is shared) whose first hundred changed files hold
+// version.json, with a required check still running at its head; another account's open train is one too.
+// One controller per GitHub account (#1934): only pull requests `options.account` (own-account.cjs) opened
+// (or a bot opened, as before) are judged ready, reviewed, moved or held on a train, from only that account's comments; another
+// account's are counted in `others`, read-only, and with the account unknown none is ready (`unread` says
+// why). Pure.
 function boardingOf(read, open, required, now, options = {}) {
-  const { repository = null, trainsOff = false } = options;
+  const { repository = null, trainsOff = false, account } = options;
+  const { OwnAccount } = require('./own-account.cjs');
+  if (!(account instanceof OwnAccount)) throw new TypeError('boardingOf needs the controller\'s own account (own-account.cjs)');
   const { movedPast, verdictFor, verdictHeads } = require('./g2-verdict.cjs');
   const { mainCheckMayStart } = require('./issue-closure.cjs');
   const { TRAIN_CAP, failedBoarding, landingRoute } = require('./landing-route.cjs');
   const branch = read.main.branch;
+  // Our own pull requests (and bots', handled as before: own-account.cjs actsOn), each with only the comments
+  // our account wrote; every other account's is named only.
+  const openers = new Map(open.map(pr => [pr.number, pr.author ?? null]));
+  const ours = number => account.actsOn({ author: openers.get(number) ?? null });
+  const pulls = new Map([...read.pulls].filter(([number]) => ours(number)).map(([number, pr]) => [number, { ...pr, comments: account.ownComments(pr.comments) }]));
+  const others = open.filter(pr => pr.state === 'OPEN' && !pr.draft && !ours(pr.number)).map(pr => pr.number).sort((a, b) => a - b);
+  const accounts = { others: account.known ? others : [], unread: account.known ? null : account.reason };
   // A train is this repository's own pull request with the member table (a fork's never is, nor one whose
-  // head repository is gone), as the merge-train finder reads it. A train is closed to joiners once its body
-  // or a writer's comment on it records a failed boarding (failedBoarding): eject and join have the
-  // `Ejected:` comment posted at once, since the body waits for the train's CI. With merge trains off there
-  // are none: each ready pull request merges alone.
+  // head repository is gone), as the merge-train finder reads it, and one our account opened: another
+  // account's train is never joined or stacked onto, only waited for as a lone landing while its checks
+  // run. A train is closed to joiners once its body or our account's comment on it records a failed
+  // boarding (failedBoarding): eject and join have the `Ejected:` comment posted at once, since the body
+  // waits for the train's CI. With merge trains off there are none: each ready pull request merges alone.
   const here = String(repository || '').toLowerCase();
-  const ownTrain = pr => !here || (Boolean(pr.head_repo) && String(pr.head_repo).toLowerCase() === here);
+  const ownTrain = pr => (!here || (Boolean(pr.head_repo) && String(pr.head_repo).toLowerCase() === here)) && ours(pr.number);
   const trainPrs = trainsOff ? [] : open.filter(pr => (pr.train || []).length && ownTrain(pr)).sort((a, b) => a.number - b.number);
   const held = new Set(trainPrs.flatMap(pr => pr.train.map(row => row.pr)));
   const isTrain = number => trainPrs.some(train => train.number === number);
@@ -7621,7 +7655,7 @@ function boardingOf(read, open, required, now, options = {}) {
   // read), or fail for a FAIL; and its `round`.
   const reviewCap = require('./review-cap.cjs');
   const issueBody = number => (read.issues instanceof Map && read.issues.has(number) ? read.issues.get(number) : null);
-  const verdicts = [...read.pulls].map(([number, pr]) => {
+  const verdicts = [...pulls].map(([number, pr]) => {
     const found = verdictFor(pr.comments, pr.head);
     if (!found) return null;
     const review = found.verdict === 'PASS' ? reviewCap.landingReview({ comments: pr.comments, verdict: found, number, body: pr.body || '', repository, issueBody })
@@ -7633,24 +7667,26 @@ function boardingOf(read, open, required, now, options = {}) {
   const agentUatMissing = agentUatReader();
   // Every head a writer's verdict names on each open pull request, its current head or an older one
   // (REVIEW_DUE: a review was written for that head).
-  const reviewed = [...read.pulls].flatMap(([number, pr]) => verdictHeads(pr.comments).map(head => ({ number, head }))).sort((a, b) => a.number - b.number);
+  const reviewed = [...pulls].flatMap(([number, pr]) => verdictHeads(pr.comments).map(head => ({ number, head }))).sort((a, b) => a.number - b.number);
   // With `options.carries` (the turn-end owed check's carry reader, programme-owner-steps.cjs carryReader):
   // each open pull request, not a draft or a train, whose head moved past its last passing review and needs
   // a delta review (g2-verdict.cjs movedPast, the merge train finder's judge: the PASS does not carry over
   // the commits since): { number, head, from, at, carried }, carried false or 'unknown'. Null without it.
   const moved = typeof options.carries === 'function'
-    ? [...read.pulls].filter(([number, pr]) => !pr.draft && !isTrain(number) && !held.has(number))
+    ? [...pulls].filter(([number, pr]) => !pr.draft && !isTrain(number) && !held.has(number))
       .map(([number, pr]) => ({ number, head: pr.head, ...movedPast(pr.comments, pr.head, options.carries) }))
       .filter(entry => entry.from && entry.carried !== true).sort((a, b) => a.number - b.number)
     : null;
   const ready = [];
   const lone = [];
-  for (const [number, pr] of read.pulls) {
-    if (pr.draft || pr.base !== branch || held.has(number) || isTrain(number)) continue;
-    if ((pr.files || []).includes(VERSION_FILE)) {
-      if (checksRunning(pr)) lone.push(number);
+  for (const [number, landing] of read.pulls) {
+    if (landing.draft || landing.base !== branch || held.has(number) || isTrain(number)) continue;
+    if ((landing.files || []).includes(VERSION_FILE)) {
+      if (checksRunning(landing)) lone.push(number);
       continue;
     }
+    const pr = pulls.get(number);
+    if (!pr) continue;
     const verdict = verdictFor(pr.comments, pr.head);
     if (verdict?.verdict !== 'PASS') continue;
     // The round cap: only a PASS it calls ready lands (a fix owed is FIX_DUE, rows owed the controller's).
@@ -7667,10 +7703,10 @@ function boardingOf(read, open, required, now, options = {}) {
     const waiting = lone.length ? Math.min(...lone) : null;
     return { inflight: waiting ? `#${waiting} landing alone` : null, main: waiting ? 'lone' : running ? 'running' : 'free', route: waiting ? 'WAIT_FOR' : ready.length ? 'LAND_ALONE' : 'NONE',
       ready: waiting ? [] : ready.map(({ tier, ...entry }) => ({ ...entry, code: 'LAND_DUE', detail: `ready at ${shortSha(entry.head)} ${basis} with merge trains off here: it merges alone` })),
-      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed, moved, main_red: mainRedOf(read.main, required) };
+      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed, moved, main_red: mainRedOf(read.main, required), ...accounts };
   }
   const trains = trainPrs.map(pr => ({ pr: pr.number, branch: read.pulls.get(pr.number)?.branch || pr.branch || null, base: read.pulls.get(pr.number)?.base || branch,
-    head: pr.head, aboard: pr.train.length, closed: failedBoarding(pr.body, read.pulls.get(pr.number)?.comments || []) }));
+    head: pr.head, aboard: pr.train.length, closed: failedBoarding(pr.body, read.pulls.get(pr.number)?.comments || [], account) }));
   const plan = landingRoute({ branch, mainRunning: running, lone, trains, ready: ready.map(entry => entry.number), maxMembers: TRAIN_CAP });
   const inflight = trainPrs.length ? `train #${trainPrs[trainPrs.length - 1].number}` : plan.main === 'lone' ? `#${plan.wait_for} landing alone` : running ? 'main\'s required checks' : null;
   const due = plan.route === 'NONE' || plan.route === 'WAIT_FOR' ? [] : ready.map(entry => {
@@ -7682,7 +7718,7 @@ function boardingOf(read, open, required, now, options = {}) {
     return { ...entry, code: 'TRAIN_BOARD_DUE', detail: `${at} while ${inflight} ${inflight.startsWith('train') ? 'is open' : 'run'}, and no train holds it` };
   });
   return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed,
-    moved, main_red: mainRedOf(read.main, required) };
+    moved, main_red: mainRedOf(read.main, required), ...accounts };
 }
 
 // Main red at its head, from the boarding read's default-branch facts: { head, failing, jobs } when a
@@ -7883,7 +7919,7 @@ function landingDue({ reader, binding, now, open = null, carries = null }) {
   const listed = (open || reader.graphPullRequests('open', () => {})).filter(pr => pr.state === 'OPEN');
   const live = listed.filter(pr => !pr.draft).map(pr => pr.number);
   if (!live.length) return { inflight: null, main: 'free', route: 'NONE', ready: [], ...(carries ? { moved: [] } : {}) };
-  return boardingOf(reader.boardingFacts(live), listed, binding.required_checks || [], now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, carries });
+  return boardingOf(reader.boardingFacts(live), listed, binding.required_checks || [], now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, carries, account: reader.ownAccount() });
 }
 
 // The ready pull requests held on purpose: each LAND_DUE or TRAIN_BOARD_DUE the controller disposed with
@@ -7910,13 +7946,16 @@ function buildTasks(children) {
 
 // The open-PR cap's load (landing-route.cjs openPrLoad) from the live open list and buildTasks' builds:
 // each build with the open pull requests that claim it (referencedIssues) or that it tracks, so a build
-// whose pull request is open is counted once, as that pull request.
-function buildLoad({ open, builds, repository }) {
+// whose pull request is open is counted once, as that pull request. Only `account`'s own pull requests
+// (own-account.cjs, #1934) claim or stand in for a build, as only they count; with the account unknown every
+// pull request counts and claims, as openPrLoad counts them all.
+function buildLoad({ open, builds, repository, account }) {
   const { openPrLoad } = require('./landing-route.cjs');
-  const claims = referencedIssues(open, { repository });
-  const listed = new Set(open.map(pr => pr.number));
+  const mine = account?.known ? open.filter(pr => account.actsOn(pr)) : open;
+  const claims = referencedIssues(mine, { repository });
+  const listed = new Set(mine.map(pr => pr.number));
   return openPrLoad({ open, builds: builds.map(({ issue, pr }) => ({ issue, prs: [...(claims.get(issue) || []), ...(listed.has(pr) ? [pr] : [])] })),
-    repository, isBot: author => BOT_ACCOUNT.test(author) });
+    repository, isBot: author => BOT_ACCOUNT.test(author), account });
 }
 
 // The tasks each ready pull request belongs to, for the open-PR cap (INT-TK1467-1: a ready PR holds only its
@@ -7957,17 +7996,20 @@ class BuildCapReader {
     const ready = readyTasks((due.ready || []).filter(entry => !held.has(`${entry.number}:${entry.head}`)).map(entry => ({ number: entry.number, head: entry.head })),
       { open, repository: this.binding.repository, tracked });
     const { builds, skipped } = buildTasks(children);
-    return { load: buildLoad({ open, builds, repository: this.binding.repository }), ready, skipped };
+    return { load: buildLoad({ open, builds, repository: this.binding.repository, account: this.reader.ownAccount() }), ready, skipped };
   }
 
-  // A fix round works on an open pull request of this repository (its head here, not a fork's) that the
-  // task tracks or that claims it; anything else is refused, since a build named a fix round would pass
-  // the cap.
+  // A fix round works on an open pull request of this repository (its head here, not a fork's), opened by
+  // our own account (#1934: another account's pull request is never ours to build on, and it holds no slot
+  // of ours), that the task tracks or that claims it; anything else is refused, since a build named a fix
+  // round would pass the cap.
   fixRoundPr({ issue, doc, number }) {
     const pr = this.openList().find(entry => entry.number === number);
     const here = this.binding.repository.toLowerCase();
     if (!pr) throw new ProgrammeError('USAGE', `--for-pr #${number} is not an open pull request here, so this is no fix round. Nothing was written: a fix round names its task's open PR; a new build waits for the open-PR cap.`);
     if (String(pr.head_repo || '').toLowerCase() !== here) throw new ProgrammeError('USAGE', `--for-pr #${number} comes from another repository's branch, so this is no fix round. Nothing was written.`);
+    const alone = this.reader.ownAccount().leftAlone(pr);
+    if (alone) throw new ProgrammeError('USAGE', `--for-pr #${number} is no fix round of ours: ${alone}. Nothing was written.`);
     const claimed = (referencedIssues([pr], { repository: this.binding.repository }).get(issue) || []).includes(number);
     if (doc?.pr?.number !== number && !claimed) throw new ProgrammeError('USAGE', `--for-pr #${number} is not #${issue}'s pull request (the task does not track it and its body names no Refs or Closes #${issue}), so this is no fix round. Nothing was written.`);
     return pr;

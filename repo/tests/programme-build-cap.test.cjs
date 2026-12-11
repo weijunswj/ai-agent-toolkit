@@ -59,7 +59,7 @@ function fixture({ uatOwed = false, lanePrefix = null } = {}) {
   const fx = { github, store, binding, output: '', attentionDir: tmp(), failOpenList: false };
   // The CLI's transport: the fake GitHub, with the open pull request list failing when asked to.
   const transport = Object.create(github);
-  transport.request = (method, endpoint, body) => (fx.failOpenList && /\/pulls\?state=open/.test(endpoint) ? { status: 502, json: null } : github.request(method, endpoint, body));
+  transport.request = (method, endpoint, body) => ((fx.failOpenList && /\/pulls\?state=open/.test(endpoint)) || (fx.failUser && endpoint === 'user') ? { status: 502, json: null } : github.request(method, endpoint, body));
   fx.parent = () => store.read('parent', 421).doc;
   fx.child = n => store.read('child', n).doc;
   // The programme CLI's deps; the merge train's load takes the same ones (programmeDeps).
@@ -164,6 +164,29 @@ test('M2 row 13 through assign: builds with no PR yet count toward the cap; one 
   // A G0 or G2 gate on a task is no build.
   fx.setGate(431, { role: 'G2', state: 'ASSIGNED', assignment: { id: 'g2-431', role: 'G2' } });
   assert.equal(fx.assign('G1', 'g1-a3').error, null, 'eight: assigned');
+});
+
+// #1934 S1 (one controller per GitHub account): a teammate's open and ready PRs leave our count and our
+// builds alone, and a teammate's ready PR that names our task (`Refs #424`, its own PASS) holds nothing;
+// the load line names them read-only. With our login unread, every open task PR counts and the refusal
+// says why. Red on the parent: the teammate's three PRs counted, and their ready PR held #424's build.
+test('#1934: a teammate\'s open and ready PRs neither count nor hold our build; an unread login counts every one', () => {
+  const fx = fixture();
+  fx.openPrs(OPEN_PR_CAP - 2);
+  for (const number of [201, 202]) fx.github.addPr(number, { head: sha(number), contexts: GREEN, branch: `mate/${number}`, author: 'teammate-2', body: `Refs #${number + 800}` });
+  fx.github.addPr(203, { head: sha(203), contexts: GREEN, branch: 'mate/203', author: 'teammate-2', body: `Refs #${TASK}` });
+  fx.github.addComment(203, { body: `Toolkit-G2: PASS ${sha(203)} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, login: 'teammate-2', association: 'COLLABORATOR' });
+  const load = fx.load();
+  assert.match(load.line, /^Open task work: 7 of 9 \(7 PRs #101, #102, #103, #104, #105, #106, #107, 0 builds with no PR yet\); new builds may start; other accounts' open PRs #201, #202, #203 are left alone and not counted$/);
+  const before = snapshotOf(fx);
+  fx.failUser = true;
+  const blind = fx.assign('G1', 'g1-a0');
+  fx.refuses(blind, 'OPEN_PR_CAP', 'every PR counts while the login is unread');
+  assert.match(blind.error.message, /open task work is 10 of 9 .*your GitHub login could not be read/);
+  assert.equal(snapshotOf(fx), before, 'nothing written');
+  fx.failUser = false;
+  const run = fx.assign('G1', 'g1-a1');
+  assert.equal(run.error, null, run.error?.message);
 });
 
 // INT-TK1467-1 (1A, owner 11 Dec 2026): a ready PR holds only its own task's next build. Red on 3d869fd: the

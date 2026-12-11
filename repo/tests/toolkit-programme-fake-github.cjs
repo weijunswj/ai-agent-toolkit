@@ -238,7 +238,7 @@ class FakeGitHub {
       const pr=this.prs.get(Number(match[1]));
       return pr ? ok(200,{number:pr.number,title:pr.title || '',body:pr.body,state:pr.merged || pr.state==='CLOSED' ? 'closed':'open',
         closed_at:pr.closedAt || pr.mergedAt || null,merged_at:pr.mergedAt,merge_commit_sha:pr.merged ? pr.head:null,
-        user:{login:pr.author || 'fixture-owner'},head:{ref:pr.branch || '',repo:pr.headRepository===null ? null : {full_name:pr.headRepository || this.repository}}}) : ok(404,{});
+        user:{login:pr.author || this.login},head:{ref:pr.branch || '',repo:pr.headRepository===null ? null : {full_name:pr.headRepository || this.repository}}}) : ok(404,{});
     }
     if (rest === 'issues/comments' && method === 'GET') {
       const size = Number(params.get('per_page') || 30);
@@ -352,7 +352,7 @@ class FakeGitHub {
       return ok(200, listed.slice((page - 1) * 100, page * 100).map(pr => ({ number: pr.number, title: pr.title || '', body: pr.body, draft: pr.isDraft,
         state: pr.merged || pr.state === 'CLOSED' ? 'closed' : 'open', closed_at: pr.mergedAt || pr.closedAt || '2026-11-08T00:00:00Z',
         created_at: pr.createdAt, updated_at: updated(pr), head: {ref: pr.branch || '', sha: pr.head, repo: pr.headRepository === null ? null : { full_name: pr.headRepository || this.repository }},
-        user: { login: pr.author || 'fixture-owner' }, merge_commit_sha: pr.merged ? pr.head : null,
+        user: { login: pr.author || this.login }, merge_commit_sha: pr.merged ? pr.head : null,
         // GitHub's auto_merge (null when not armed); left out where a fixture does not set it, as an unread value.
         ...(pr.autoMerge === undefined ? {} : { auto_merge: pr.autoMerge ? { merge_method: 'merge' } : null }),
         merged_at: pr.mergedAt, base: { ref: pr.base || 'main', repo: { full_name: this.repository } } })));
@@ -622,7 +622,7 @@ class FakeGitHub {
         const pr = this.prs.get(Number(match[1]));
         repository[`p${match[1]}`] = pr ? { number: pr.number, isDraft: pr.isDraft, headRefOid: pr.head, headRefName: pr.branch || '', baseRefName: pr.base || 'main', body: pr.body || '',
           files: { pageInfo: { hasNextPage: false }, nodes: (pr.files || []).map(file => ({ path: file })) },
-          comments: { nodes: this.commentsOf(pr.number).slice(-100).map(comment => ({ body: comment.body, authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at })) },
+          comments: { nodes: this.commentsOf(pr.number).slice(-100).map(comment => ({ body: comment.body, author: comment.user.login === 'ghost' ? null : { login: comment.user.login.replace(/\[bot\]$/, '') }, authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at })) },
           commits: { nodes: [{ commit: { oid: pr.rollupOid, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: pr.contexts } } } }] } } : null;
       }
       return ok(200, { data: { repository } });
