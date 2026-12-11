@@ -11,6 +11,7 @@ const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture, built, MEMBER_BODY } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
+const TRAIN = new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().script('toolkit-merge-train.cjs');
 
 // GitHub facts in find's --live format: one open train pull request, its body the member table.
 function openTrainFacts(f, { number = 50, branch = 'toolkit-train/one', base = 'main', head, members = [], repo = 'example/repo' }) {
@@ -87,7 +88,7 @@ test('build stacks onto the manifest onto at the head find saw, prints the base 
   assert.equal(stacked.bump, null, 'a stacked train takes no bump');
   assert.deepEqual(stacked.steps, [
     "open this train's pull request against train #50's branch, not main: gh pr create --head toolkit-train/two --base toolkit-train/one (with the body from body)",
-    `once train #50 lands: gh pr edit toolkit-train/two --base main, then node repo/scripts/toolkit-merge-train.cjs catchup --manifest ${out} --branch toolkit-train/two`,
+    `once train #50 lands: gh pr edit toolkit-train/two --base main, then node "${TRAIN}" catchup --manifest ${out} --branch toolkit-train/two`,
   ]);
   const boarded = JSON.parse(fs.readFileSync(out, 'utf8'));
   assert.deepEqual([boarded.stacked, boarded.onto], [true, onto]);
@@ -128,7 +129,7 @@ test('a ready land lists the closing stories, the sessions to archive and the wo
   const landing = train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(landing.ok, true, JSON.stringify(landing));
   const [stories, agentUat, sessions, ...trees] = landing.steps;
-  assert.match(stories, /^closing stories, once GitHub shows the merge: on train #50 and on each member \(#1, #2\), node .*skills\/github-program-reconciler\/scripts\/programme\.cjs closing-comment --pr <n> --body-file <story file> --dry-run, then the same without --dry-run/);
+  assert.match(stories, /^closing stories, once GitHub shows the merge: on train #50 and on each member \(#1, #2\), node .*skills\/github-program-reconciler\/scripts\/programme\.cjs" closing-comment --pr <n> --body-file <story file> --dry-run, then the same without --dry-run/);
   // S3.2 (#1430 row 2): a landing with no owner-test member says no agent UAT is owed.
   assert.equal(agentUat, 'agent UAT: none owed');
   assert.equal(sessions, "sessions: archive this train's lane and the finished gate sessions of #1, #2");
@@ -138,7 +139,10 @@ test('a ready land lists the closing stories, the sessions to archive and the wo
   assert.ok(trees.some(line => /^worktree .*chat-2: made by Claude Code, left to its own clean-up$/.test(line)), trees.join('\n'));
   const cli = f.cli('land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live);
   assert.equal(cli.status, 0, cli.stdout);
-  assert.deepEqual(JSON.parse(cli.stdout).steps, landing.steps);
+  // The CLI runs with the fixture's own home, so its Toolkit paths are that run's: compare the rest.
+  const installed = steps => steps.map(step => step.replace(/node "[^"]+\/(skills|repo)\/([^"]+)"/g, 'node "<installed>/$1/$2"'));
+  assert.deepEqual(installed(JSON.parse(cli.stdout).steps), installed(landing.steps));
+  assert.doesNotMatch(landing.steps.join('\n'), /\\/, 'forward slashes only: Git Bash drops backslashes');
   // A refused land owes nothing yet, so it lists no steps.
   fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live('e'.repeat(40), checkFacts.GREEN), 50: { state: 'OPEN', head: 'e'.repeat(40), body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
   const refused = train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
@@ -161,6 +165,6 @@ test('S3.1 a ready land names each owner-test member\'s agent UAT start with its
   assert.equal(landing.ok, true, JSON.stringify(landing));
   const owed = landing.steps.filter(line => /^agent UAT/.test(line));
   assert.equal(owed.length, 2, landing.steps.join('\n'));
-  assert.match(owed[0], /^agent UAT owed: #1 \(task #34\): start it in its own lane now, in parallel with the gate lane, with the line Agent UAT: #<task> at <the head its UAT is recorded at> in its brief, then record STARTED on each task: node .*programme\.cjs update --issue <n> --patch <file> with private\.agent_uat state STARTED at the head its UAT is recorded at; the landing is not done until it is recorded$/);
+  assert.match(owed[0], /^agent UAT owed: #1 \(task #34\): start it in its own lane now, in parallel with the gate lane, with the line Agent UAT: #<task> at <the head its UAT is recorded at> in its brief, then record STARTED on each task: node .*programme\.cjs" update --issue <n> --patch <file> with private\.agent_uat state STARTED at the head its UAT is recorded at; the landing is not done until it is recorded$/);
   assert.equal(owed[1], 'agent UAT: none owed: #2');
 });

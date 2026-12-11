@@ -14,79 +14,13 @@ const test = require('node:test');
 const { makeGoverned, recordMerged } = require('./toolkit-governed-fixture-support.cjs');
 
 const scripts = path.join(__dirname, '..', 'scripts');
-const { ToolkitGovernanceCli } = require(path.join(scripts, 'toolkit-governance.cjs'));
 const governance = require(path.join(scripts, 'toolkit-governance-state.cjs'));
 const gate = require(path.join(scripts, 'toolkit-governance-gate.cjs'));
 const { BankTickets } = require(path.join(scripts, 'toolkit-governance-bank.cjs'));
 const summary = require(path.join(scripts, 'toolkit-governance-summary.cjs'));
 const journey = require(path.join(scripts, 'toolkit-governance-journey.cjs'));
 const hostile = require('./support/hostile-inputs.cjs');
-const governanceApp = require(path.join(scripts, 'toolkit-governance-app.cjs'));
-const SESSION = 'session-card-1';
-const SLUG = 'toolkit-test-fixture/card';
-
-const RUNNING = require(path.join(scripts, 'toolkit-version.cjs')).readToolkitVersion();
-// The release an update raises min_toolkit to: the newest release this copy's CHANGELOG says older copies
-// must update to (toolkit-readers-first.cjs neededRelease), at or below RUNNING.
-const NEEDED = require(path.join(scripts, 'toolkit-readers-first.cjs')).neededRelease(RUNNING);
-// `minToolkit` defaults to none for the full summary (an older programme file) and to the running
-// release where every part is in place; `commitFiles` makes the merged commit a real one holding them.
-function fixture(t, { quiet = false, taskPrs = null, dependencyUpdates = null, minToolkit = quiet ? RUNNING : null, requiredChecks = ['validate'], commitFiles = null } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-governance-summary-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const home = path.join(root, 'home');
-  const repo = makeGoverned(path.join(root, 'card'), 'card', { home });
-  const registryPath = path.join(home, '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json');
-  const text = `${JSON.stringify({
-    schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'enabled',
-    parents: [{ issue: 1, record_prefix: 'INT-FX', writer_prefix: 'FX' }],
-    store: { kind: 'github', repository: 'toolkit-test-fixture/store', branch: 'main', path: 'state/' },
-    required_checks: requiredChecks,
-    ...(taskPrs ? { task_prs: taskPrs } : {}),
-    ...(dependencyUpdates ? { dependency_updates: dependencyUpdates } : {}),
-    ...(minToolkit ? { min_toolkit: minToolkit } : {}),
-  }, null, 2)}\n`;
-  fs.writeFileSync(path.join(repo, '.github', 'toolkit-programme.json'), text);
-  let commit;
-  if (commitFiles) {
-    const git = args => require('node:child_process').execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true }).trim();
-    git(['init', '--quiet']);
-    for (const [file, body] of Object.entries(commitFiles)) {
-      fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
-      fs.writeFileSync(path.join(repo, file), body);
-    }
-    git(['add', '--', ...Object.keys(commitFiles), '.github/toolkit-programme.json']);
-    git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'merged']);
-    commit = git(['rev-parse', 'HEAD']);
-  }
-  recordMerged(repo, { registryPath, text, ...(commit ? { commit } : {}) });
-  const registryOptions = { registryPath, testOnly: true };
-  new gate.SessionEpochs({ registryOptions }).start(SESSION, 'startup', governance.governanceState(repo, registryOptions).repository_id);
-  if (!quiet) return { repo, registryOptions };
-  // Nothing left to do: no instruction copies, permissions current, the App set up.
-  const copy = fs.readFileSync(path.join(repo, 'AGENTS.md'), 'utf8');
-  fs.rmSync(path.join(repo, 'AGENTS.md'));
-  return { repo, registryOptions, cli: QUIET, copy };
-}
-const appFound = args => {
-  const kind = /\/actions\/(variables|secrets)\?/.exec(args[0])[1];
-  return { ok: true, value: { total_count: 1, [kind]: [{ name: kind === 'variables' ? governanceApp.APP.variable : governanceApp.APP.secret }] } };
-};
-const QUIET = Object.freeze({ permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appFound });
-const NO_APP = args => ({ ok: true, value: { total_count: 0, [/\/actions\/(variables|secrets)\?/.exec(args[0])[1]]: [] } });
-
-async function run(ctx, argv, { interactive = false, answers = [] } = {}) {
-  let out = ''; let err = '';
-  const cli = new ToolkitGovernanceCli({
-    stdout: { write: text => { out += text; return true; } }, stderr: { write: text => { err += text; return true; } },
-    cwd: ctx.repo, interactive, registryOptions: ctx.registryOptions, ask: async () => answers.shift() ?? '',
-    refresh: () => ({ refreshed: true }), hookReader: () => null, queueReader: () => null,
-    permissionsChecker: () => ({ checked: true, host: 'claude', missing: 2, stale: 1, other: 12, review: 'Your lines:\n- `node "C:/own/thing.cjs" --go`', update: 'node fixture-apply.cjs --apply', remove: 'node fixture-apply.cjs --remove' }),
-    environment: { TOOLKIT_HOST_SESSION: SESSION }, ...(ctx.cli || {}),
-  });
-  const code = await cli.main(argv);
-  return { code, out, err };
-}
+const { SESSION, SLUG, RUNNING, NEEDED, fixture, QUIET, NO_APP, run } = require('./support/governance-summary-fixture.cjs');
 
 // What the agent is told sits in one last line that starts with "Agents"; nothing for the agent sits elsewhere.
 function agentsLast(out) {
@@ -379,8 +313,19 @@ test('a programme file at or above the hold but behind the release older copies 
 // question, since it holds only what Toolkit derives, moving min_toolkit up to the newest release older copies must update to wherever it is
 // below it (the one rule the setup summary and the turn-end check share too); an open one is named, a
 // file in step and an unanswered auto-merge write nothing. Red on the base: the command does not exist (usage, exit 2).
-// What programme-update says about how a programme file update that only raises min_toolkit lands.
-const RAISE_LANDS = 'It only raises min_toolkit, so with task auto-merge on it lands once its checks pass, with one notice to the owner after and no merge card; with it off, the owner merges it with the merge card.';
+// What programme-update says about how a programme file update that only raises min_toolkit lands: the
+// task auto-merge check for that exact head, run alone, before the merge (owner, 10 Dec 2026,
+// INT-TK421-1704: an update merged with no check in the session was refused by auto mode). Red on the
+// base: the line named no check, only "lands once its checks pass".
+const RAISE_LANDS_START = 'It only raises min_toolkit, so with task auto-merge on it lands once its checks pass: run node "';
+function namesCheckFirst(out, number, head) {
+  const check = out.indexOf(`toolkit-auto-merge-eligible.cjs" --base origin/`);
+  const forHead = out.indexOf(` --head ${head} --body-file `);
+  const merge = out.indexOf(`gh pr merge ${number} --merge --match-head-commit ${head}`);
+  assert.ok(check > 0 && forHead > check && merge > forHead, out);
+  assert.match(out, /on exit 0 only, gh pr merge/, out);
+  assert.doesNotMatch(out, /repo\/scripts\/toolkit-auto-merge-eligible\.cjs" --base[^\n]*\|/, 'never piped');
+}
 
 test('programme-update prepares the derived programme file update with no question, once, and never writes an owner choice', async t => {
   const transport = published => ({
@@ -410,7 +355,8 @@ test('programme-update prepares the derived programme file update with no questi
   assert.deepEqual(JSON.parse(moved[0][2]), { ...JSON.parse(moved[0][1]), min_toolkit: NEEDED });
   assert.match(raised.out, new RegExp(`^Prepared .*: it sets min_toolkit to ${NEEDED.replaceAll('.', '[.]')} [(]now 3[.]208[.]0[)]`, 'm'));
   // Row 29 (owner pick A): a raise alone lands under task auto-merge, by the merge hold's own rule.
-  assert.ok(raised.out.trim().endsWith(`and changes nothing else. ${RAISE_LANDS}`), raised.out);
+  assert.ok(raised.out.includes(`and changes nothing else. ${RAISE_LANDS_START}`), raised.out);
+  namesCheckFirst(raised.out, 41, 'c'.repeat(40));
   // Already open: named, nothing more.
   const open = fixture(t, { quiet: true, taskPrs: { auto_merge: 'after-gates' } });
   const none = [];
@@ -418,7 +364,7 @@ test('programme-update prepares the derived programme file update with no questi
   const waiting = await run(open, ['programme-update']);
   assert.equal(waiting.code, 0, waiting.err);
   assert.match(waiting.out, /^A programme file update is already open: https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/40\. Nothing else was prepared/m);
-  assert.match(waiting.out, /Nothing else was prepared\. With task auto-merge on, an update that only raises min_toolkit lands once its checks pass, with one notice to the owner after; any other goes to the owner's merge card\.$/m);
+  assert.match(waiting.out, /Nothing else was prepared\. With task auto-merge on, an update that only raises min_toolkit lands once its checks pass: run node "[^"]+toolkit-auto-merge-eligible\.cjs" --base origin\/<default branch> --head <its full head> [^\n]*, with one notice to the owner after; any other goes to the owner's merge card\.$/m);
   // In step, at the newest release older copies must update to with plain releases since (#1546 row 32:
   // red on the base, which raised it to the running release), and an auto-merge never answered (the
   // owner's choice): nothing written.
@@ -440,6 +386,40 @@ test('programme-update prepares the derived programme file update with no questi
   assert.equal(refused.code, 2, refused.out);
   assert.match(refused.err, /Governance is not on in this repository/);
   assert.deepEqual(none, []);
+});
+
+// Owner, 10 Dec 2026 (INT-TK421-1704): a programme file update that only raised min_toolkit was named
+// ready while it was behind main, so GitHub refused its merge. An open update behind its base branch is
+// brought up to date by programme-update (GitHub's own update, pinned to the head it read) and named not
+// ready until its checks pass again; one GitHub refuses to update is named as needing it. Red on the
+// base: named ready with no update.
+test('an open programme file update behind main is brought up to date before it is named ready', async t => {
+  const make = (behind, update) => {
+    const ctx = fixture(t, { quiet: true, taskPrs: { auto_merge: 'after-gates' } });
+    const open = { number: 40, url: `https://github.com/${SLUG}/pull/40`, ref: `toolkit/programme-update-${'e'.repeat(32)}`, head: 'e'.repeat(40), text: null, base: 'main', behind };
+    const asked = [];
+    ctx.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: {
+      openProgrammeUpdate: () => open, openRefresh: () => null,
+      updateProgrammeUpdate: (...args) => { asked.push(args); if (!update) throw new Error('refused'); return true; },
+      publishProgrammeUpdate: () => { throw new Error('never a second update'); }, publishSwitch: () => { throw new Error('never a switch'); },
+    } };
+    return { ctx, open, asked };
+  };
+  const behind = make(3, true);
+  const brought = await run(behind.ctx, ['programme-update']);
+  assert.equal(brought.code, 0, brought.err);
+  assert.deepEqual(behind.asked, [[SLUG, behind.open]], 'brought up to date once, at the head it read');
+  assert.match(brought.out, /It was 3 commits behind main, so it was brought up to date with it now; it is not ready until its checks pass again at its new head/);
+  assert.doesNotMatch(brought.out, /gh pr merge 40/, 'never named ready while behind');
+  const refused = make(1, false);
+  const needs = await run(refused.ctx, ['programme-update']);
+  assert.match(needs.out, /It is 1 commit behind main, so it cannot merge yet, and bringing it up to date failed: run gh pr update-branch 40 in this repository's folder/);
+  assert.doesNotMatch(needs.out, /gh pr merge 40/);
+  // Level with main: named with its check first, as before.
+  const level = make(0, true);
+  const named = await run(level.ctx, ['programme-update']);
+  assert.deepEqual(level.asked, [], 'nothing to bring up to date');
+  namesCheckFirst(named.out, 40, 'e'.repeat(40));
 });
 
 // Controller finding, 4 December (this repository, Toolkit 3.237.0): the turn-end check said the
@@ -475,7 +455,8 @@ test('an open update an older Toolkit made is raised in place to the release old
   assert.deepEqual(update.min_toolkit, { from: '3.208.0', to: NEEDED });
   assert.deepEqual(JSON.parse(made.out), { result: 'raised', url: open.url });
   const plain = await run(ctx, ['programme-update']);
-  assert.equal(plain.out.trim(), `Brought the open update ${open.url} up to this Toolkit: it sets min_toolkit to ${NEEDED} (now 3.208.0), and changes nothing else. ${RAISE_LANDS}`);
+  assert.ok(plain.out.trim().startsWith(`Brought the open update ${open.url} up to this Toolkit: it sets min_toolkit to ${NEEDED} (now 3.208.0), and changes nothing else. ${RAISE_LANDS_START}`), plain.out);
+  namesCheckFirst(plain.out, 40, 'f'.repeat(40));
   // An open update that already sets this release is still named, and nothing is written.
   const current = fixture(t, { quiet: true, minToolkit: '3.208.0' });
   const none = [];

@@ -22,6 +22,7 @@ const train = require('../scripts/toolkit-merge-train.cjs');
 const checkFacts = require('./support/check-facts.cjs');
 const { fixture, built, MEMBER_BODY } = require('./support/merge-train-fixture.cjs');
 const { buildTrain, commitOn, onMain, openPulls, read, run } = require('./support/merge-train-carried.cjs');
+const TRAIN = new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().script('toolkit-merge-train.cjs');
 
 const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
 const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
@@ -48,7 +49,7 @@ function findFacts(f, { ready, trains, main }) {
 // The `build --manifest ... --branch ... --out ...` command a printed step names, as argv, so a test
 // follows the step exactly as printed.
 function printedBuild(text) {
-  const match = /\(node repo\/scripts\/toolkit-merge-train\.cjs (build --manifest [^)]+)\)/.exec(text);
+  const match = /\(node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" (build --manifest [^)]+)\)/.exec(text);
   assert.ok(match, text);
   return match[1].split(' ');
 }
@@ -62,7 +63,7 @@ test('M2: join\'s refusal for a joiner inside an earlier member prints the step 
   const add = f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: first.result.head }, members: [f.member(7, j)] }, 'add.json');
   const joined = run(f, 'join', '--manifest', first.out, '--add', add, '--main', 'main', '--live', openPulls(f, 'open', [[7, j], [2, m]]));
   assert.equal(joined.ok, false);
-  assert.deepEqual(joined.problems, ['nothing joined', `#7 is inside #2, which boarded before this join, so it cannot join this train. To board it, run find for it alone (node repo/scripts/toolkit-merge-train.cjs find --pr 7 --out <file>), add the member entry it writes for #7 to the members in ${first.out}, then rebuild the train with it (node repo/scripts/toolkit-merge-train.cjs build --manifest ${first.out} --branch toolkit-train/one --out ${first.out}), where it boards as carried`]);
+  assert.deepEqual(joined.problems, ['nothing joined', `#7 is inside #2, which boarded before this join, so it cannot join this train. To board it, run find for it alone (node "${TRAIN}" find --pr 7 --out <file>), add the member entry it writes for #7 to the members in ${first.out}, then rebuild the train with it (node "${TRAIN}" build --manifest ${first.out} --branch toolkit-train/one --out ${first.out}), where it boards as carried`]);
   const rebuildArgs = printedBuild(joined.problems[1]);
   // The step works: find for #7 alone writes its entry (main's find --pr 2,7 skipped #2 as already on
   // an open train and sent #7 to join again, which refused it again).
@@ -97,7 +98,7 @@ test('M2: land and a rebuild of an open train name that step for an unlisted pul
   const pulls = [...JSON.parse(fs.readFileSync(openPulls(f, 'open', [[7, j], [2, m]]), 'utf8')).pulls, trainPull];
   const live = path.join(f.root, 'live.json');
   fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live(head, checkFacts.GREEN), 50: { state: 'OPEN', head }, 2: { state: 'OPEN', head: m, body: MEMBER_BODY }, pulls }));
-  const step = `run find for it alone (node repo/scripts/toolkit-merge-train.cjs find --pr 7 --out <file>), add the member entry it writes for #7 to the members in ${first.out}, then rebuild the train with it (node repo/scripts/toolkit-merge-train.cjs build --manifest ${first.out} --branch toolkit-train/one --out ${first.out}), where it boards as carried; or close #7 or push its next commit first`;
+  const step = `run find for it alone (node "${TRAIN}" find --pr 7 --out <file>), add the member entry it writes for #7 to the members in ${first.out}, then rebuild the train with it (node "${TRAIN}" build --manifest ${first.out} --branch toolkit-train/one --out ${first.out}), where it boards as carried; or close #7 or push its next commit first`;
   const inside = `#7 is open and not on this train's manifest, but its head ${j.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. To board it, ${step}`;
   const landed = run(f, 'land', '--manifest', first.out, '--pr', '50', '--head', head, '--main', 'main', '--live', live);
   assert.deepEqual(landed.problems, [inside]);
@@ -105,7 +106,7 @@ test('M2: land and a rebuild of an open train name that step for an unlisted pul
   const again = run(f, 'build', '--manifest', first.out, '--branch', 'toolkit-train/one', '--main', 'main', '--live', live);
   assert.deepEqual(again.problems, [inside]);
   const fresh = buildTrain(f, [f.member(2, m)], { name: 'fresh', live: openPulls(f, 'fresh', [[7, j], [2, m]]) });
-  assert.match(fresh.result.problems[0], /Run find with it added \(node repo\/scripts\/toolkit-merge-train\.cjs find --pr 2,7\), then build again; or move #2 off it$/);
+  assert.match(fresh.result.problems[0], /Run find with it added \(node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --pr 2,7 --out <file>\), then build again; or move #2 off it$/);
 });
 
 test('M2: a stacked build never tells a pull request the train below does not list that it lands with that train', t => {
@@ -121,7 +122,7 @@ test('M2: a stacked build never tells a pull request the train below does not li
   const { result } = buildTrain(f, [f.member(7, j), f.member(3, three)], { name: 'two', live, extra: { onto } });
   assert.deepEqual(result.boarded, [3]);
   assert.deepEqual(result.ejected.map(row => [row.pr, row.reason]), [[7, 'inside the train this one stacks on, which does not list it']]);
-  assert.deepEqual(result.next, ['#7: that train cannot land while it holds it unlisted, and this one leaves it off: to board it there, run find for it alone (node repo/scripts/toolkit-merge-train.cjs find --pr 7 --out <file>), add the member entry it writes for #7 to the members in <train #50\'s manifest>, then rebuild the train with it (node repo/scripts/toolkit-merge-train.cjs build --manifest <train #50\'s manifest> --branch toolkit-train/one --out <train #50\'s manifest>), where it boards as carried; or close #7 or push its next commit first (inside the train this one stacks on, which does not list it)']);
+  assert.deepEqual(result.next, [`#7: that train cannot land while it holds it unlisted, and this one leaves it off: to board it there, run find for it alone (node "${TRAIN}" find --pr 7 --out <file>), add the member entry it writes for #7 to the members in <train #50's manifest>, then rebuild the train with it (node "${TRAIN}" build --manifest <train #50's manifest> --branch toolkit-train/one --out <train #50's manifest>), where it boards as carried; or close #7 or push its next commit first (inside the train this one stacks on, which does not list it)`]);
   // One the train below lists still lands with it.
   const listed = buildTrain(f, [f.member(2, m), f.member(3, three)], { name: 'three', live, extra: { onto } });
   assert.deepEqual(listed.result.next, ['#2: it lands with that train; drop it from this one (already on the train this one stacks on)']);
@@ -143,7 +144,7 @@ test('M3: land refuses a row ejected before boarding whose live head moved insid
   fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live(head, checkFacts.GREEN), 70: { state: 'OPEN', head }, 2: { state: 'OPEN', head: m, body: MEMBER_BODY }, pulls }));
   const landed = run(f, 'land', '--manifest', out, '--pr', '70', '--head', head, '--main', 'main', '--live', live);
   assert.equal(landed.ok, false, 'main landed the train and GitHub marked #4 merged, uncounted');
-  assert.deepEqual(landed.problems, [`#4 is listed as ejected (it never boarded), but its live head ${o4.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. To board it, run find for it alone (node repo/scripts/toolkit-merge-train.cjs find --pr 4 --out <file>), add the member entry it writes for #4 to the members in ${out}, then rebuild the train with it (node repo/scripts/toolkit-merge-train.cjs build --manifest ${out} --branch <train #70's branch> --out ${out}), where it boards as carried; or close #4 or push its next commit first`]);
+  assert.deepEqual(landed.problems, [`#4 is listed as ejected (it never boarded), but its live head ${o4.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. To board it, run find for it alone (node "${TRAIN}" find --pr 4 --out <file>), add the member entry it writes for #4 to the members in ${out}, then rebuild the train with it (node "${TRAIN}" build --manifest ${out} --branch <train #70's branch> --out ${out}), where it boards as carried; or close #4 or push its next commit first`]);
   // At its ejected head (not inside the train) it holds nothing back.
   fs.writeFileSync(live, JSON.stringify({ ...read(live), pulls: JSON.parse(fs.readFileSync(openPulls(f, 'kept', [[4, h4], [2, m]]), 'utf8')).pulls }));
   assert.equal(run(f, 'land', '--manifest', out, '--pr', '70', '--head', head, '--main', 'main', '--live', live).ok, true);
@@ -188,7 +189,7 @@ test('L8: join\'s refusal for a joiner inside a member ejected after boarding sa
   const openNow = openPulls(f, 'open', [[9, x1], [2, y], [1, x2]]);
   const joined = run(f, 'join', '--manifest', out, '--add', add, '--main', 'main', '--live', openNow);
   assert.equal(joined.ok, false);
-  assert.deepEqual(joined.problems, ['nothing joined', `#9 is inside ejected #1, whose commits stay in the train under the eject revert, so it cannot join this train: rebuild the train without #1 (node repo/scripts/toolkit-merge-train.cjs build --manifest ${out} --branch toolkit-train/one --out ${out}), then join #9 again`]);
+  assert.deepEqual(joined.problems, ['nothing joined', `#9 is inside ejected #1, whose commits stay in the train under the eject revert, so it cannot join this train: rebuild the train without #1 (node "${TRAIN}" build --manifest ${out} --branch toolkit-train/one --out ${out}), then join #9 again`]);
   // Followed as printed (only the fixture's --main and --live added), #9 then joins.
   const trainPull = { number: 50, draft: false, base: { ref: 'main' }, head: { sha: head, ref: 'toolkit-train/one', repo: { full_name: 'example/repo' } }, body: train.body(train.checkManifest(read(out))) };
   const rebuildLive = path.join(f.root, 'rebuild.json');
@@ -227,11 +228,14 @@ test('row 3: a ready land starts the landed check once, in its merge step', t =>
   fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live(result.head, checkFacts.GREEN), 50: { state: 'OPEN', head: result.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY } }));
   const landing = train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(landing.ok, true, landing.problems.join('\n'));
-  const check = 'start node repo/scripts/toolkit-landed-check.cjs --pr 50 --wait 45 as one background wait (it reads main\'s push checks at the landed commit) and report a red main this turn, naming the failing jobs it names, before the next train or merge lands on it';
+  const check = `start ${new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().node('toolkit-landed-check.cjs', '--pr 50 --wait 45')} as one background wait (it reads main's push checks at the landed commit) and report a red main this turn, naming the failing jobs it names, before the next train or merge lands on it`;
+  // The installed copy by its absolute path, never the checkout's repo/scripts path.
+  assert.match(check, /^start node "[^"]+\/repo\/scripts\/toolkit-landed-check\.cjs" --pr 50 --wait 45 /);
   assert.equal(landing.steps.filter(step => step.includes('toolkit-landed-check.cjs')).length, 0, 'a second wait on the same commit');
   assert.ok(landing.merge_step.endsWith(`Once it has merged, ${check}`), landing.merge_step);
   f.governed({ auto_merge: 'after-gates' });
   const auto = train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(auto.merge.route, 'auto', JSON.stringify(auto.merge));
-  assert.equal(auto.merge_step, `run gh pr merge 50 --repo example/repo --merge --match-head-commit ${result.head} with no ask, then ${check}, and post one short notice once it reports: what landed, main's push checks result, its effect and how to undo it`);
+  // The exact merge shape the merge hold lets through and the owner's auto mode rule names: no --repo.
+  assert.equal(auto.merge_step, `run gh pr merge 50 --merge --match-head-commit ${result.head} (alone, in this repository's folder) with no ask, then ${check}, and post one short notice once it reports: what landed, main's push checks result, its effect and how to undo it`);
 });
