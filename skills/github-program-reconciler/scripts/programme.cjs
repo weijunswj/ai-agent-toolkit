@@ -901,8 +901,8 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   attentionCache.writeCache(context.repository, { complete, net, ...owner, holder, heldLandings }, deps);
 }
 
-// The lanes in use, the next tasks a free lane takes, the controller's chores and the held tasks, for the turn-end check's free-lane and lane-hop halves
-// (INT-TK421-1526): { lanes } or { lanes: null, lanesUnknown }. The board facts read the live gates'
+// The lanes in use, the next tasks a free lane takes, the controller's chores, the held tasks and the builds, for the turn-end check's free-lane,
+// lane-hop and free build slot halves (INT-TK421-1526): { lanes } or { lanes: null, lanesUnknown }. The board facts read the live gates'
 // checkpoint journals from the store. Accepted gap: a native blocked-by is not read here (it needs a
 // GitHub read per task), so a pick blocked only that way is named; the controller's start reads the
 // task first.
@@ -916,8 +916,11 @@ function laneFacts(context, parentDoc, docs, deps) {
       const pr = docs.get(next)?.pr;
       picks.push({ issue: next, pr: pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null });
     }
+    // The builds the open-PR cap counts (buildTasks, as assign counts them); a list past the cache's limit
+    // is unknown (null), never cut short, since a short list would free slots that are taken.
+    const { builds } = state.buildTasks(docs);
     return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks, chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
-      held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT) } };
+      held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT), builds: builds.length > attentionCache.BUILDER_LIMIT ? null : builds } };
   } catch (error) {
     if (!error.code) throw error;
     return { lanes: null, lanesUnknown: /^[A-Z][A-Z0-9_]{0,39}$/.test(String(error.code)) ? error.code : 'LANES_UNREAD' };
@@ -950,6 +953,8 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
   if (cached?.builders) attentionCache.patchBuilders(context.repository, issue, hashedBuilders(parentDoc, docs), deps);
   // Its prerequisite waits too, so a blocker the controller removed or rewrote is not read as cleared.
   if (cached?.waits) attentionCache.patchWaits(context.repository, issue, state.prerequisiteWaits(parentDoc, docs, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }), deps);
+  // Its build and pick too, so a gate assigned this turn takes its build slot and is named no more.
+  if (cached?.lanes?.builds) attentionCache.patchLanes(context.repository, Number(issue), { build: state.buildTasks(new Map([[Number(issue), result.doc]])).builds[0] || null, started: state.LIVE_GATE_STATES.includes(result.doc.gate?.state) }, deps);
   if (!cached?.owner_steps) return;
   const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs, ...stepReaders(context, deps) });
   attentionCache.patchOwnerSteps(context.repository, issue, steps, deps);

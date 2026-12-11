@@ -7875,6 +7875,31 @@ function heldLandings(parent) {
     && Number.isSafeInteger(entry.issue) && entry.issue > 0 && /^[0-9a-f]{40}$/.test(String(entry.head || ''))).map(entry => ({ pr: entry.issue, head: entry.head }));
 }
 
+// The tasks the open-PR cap counts as builds: { builds: [{ issue, pr }], skipped: [issue] }, each ascending.
+// A build is a live G1 gate on a task whose lifecycle is not finished (DONE or RETIRED), whatever its
+// catalogue class, with the pull request number its document tracks (or null); a G1 gate left live on a
+// finished task builds nothing and is only named, in `skipped`. `children` maps each task number to its
+// document. BuildCapReader (assign) and the attention cache's lanes part (the turn-end free-slot check)
+// both read builds here, so they count the same tasks.
+function buildTasks(children) {
+  const live = [...children].filter(([, doc]) => doc?.gate?.role === 'G1' && LIVE_GATE_STATES.includes(doc.gate.state));
+  const finished = ([, doc]) => TERMINAL_LIFECYCLES.includes(doc.lifecycle);
+  const builds = live.filter(entry => !finished(entry)).map(([issue, doc]) => ({ issue, pr: Number.isSafeInteger(doc.pr?.number) && doc.pr.number > 0 ? doc.pr.number : null }))
+    .sort((a, b) => a.issue - b.issue);
+  return { builds, skipped: live.filter(finished).map(([issue]) => issue).sort((a, b) => a - b) };
+}
+
+// The open-PR cap's load (landing-route.cjs openPrLoad) from the live open list and buildTasks' builds:
+// each build with the open pull requests that claim it (referencedIssues) or that it tracks, so a build
+// whose pull request is open is counted once, as that pull request.
+function buildLoad({ open, builds, repository }) {
+  const { openPrLoad } = require('./landing-route.cjs');
+  const claims = referencedIssues(open, { repository });
+  const listed = new Set(open.map(pr => pr.number));
+  return openPrLoad({ open, builds: builds.map(({ issue, pr }) => ({ issue, prs: [...(claims.get(issue) || []), ...(listed.has(pr) ? [pr] : [])] })),
+    repository, isBot: author => BOT_ACCOUNT.test(author) });
+}
+
 // What a new G1 build waits on (landing-route.cjs openPrLoad and buildRefusal), read live and never
 // stored: the open list once, then landingDue's boarding read of the ones not drafts, so assign, the
 // turn-end check and the sweep agree on what is ready. A ready pull request held on purpose at its head
@@ -7891,24 +7916,16 @@ class BuildCapReader {
 
   openList() { return this.reader.graphPullRequests('open', () => {}).filter(pr => pr.state === 'OPEN'); }
 
-  // { load, ready, skipped }: `children` maps each task number to its document. A build is a live G1 gate
-  // on a task whose lifecycle is not finished (DONE or RETIRED), whatever its catalogue class: a follow-up
-  // G1 on a task the catalogue calls COMPLETED reopens its lifecycle and is a running build. A G1 gate
-  // left live on a finished task builds nothing and is only named, in `skipped`, ascending.
+  // { load, ready, skipped }: `children` maps each task number to its document. The builds are buildTasks'
+  // (a follow-up G1 on a task the catalogue calls COMPLETED reopens its lifecycle and is a running build),
+  // counted by buildLoad; a G1 gate left live on a finished task is only named, in `skipped`, ascending.
   read({ parent, children }) {
-    const { openPrLoad } = require('./landing-route.cjs');
     const open = this.openList();
     const due = landingDue({ reader: this.reader, binding: this.binding, now: this.now, open });
     const held = new Set(heldLandings(parent).map(entry => `${entry.pr}:${entry.head}`));
     const ready = (due.ready || []).filter(entry => !held.has(`${entry.number}:${entry.head}`)).map(entry => ({ number: entry.number, head: entry.head }));
-    const claims = referencedIssues(open, { repository: this.binding.repository });
-    const listed = new Set(open.map(pr => pr.number));
-    const live = [...children].filter(([, doc]) => doc?.gate?.role === 'G1' && LIVE_GATE_STATES.includes(doc.gate.state));
-    const finished = ([, doc]) => TERMINAL_LIFECYCLES.includes(doc.lifecycle);
-    const builds = live.filter(entry => !finished(entry))
-      .map(([issue, doc]) => ({ issue, prs: [...(claims.get(issue) || []), ...(listed.has(doc.pr?.number) ? [doc.pr.number] : [])] }));
-    const skipped = live.filter(finished).map(([issue]) => issue).sort((a, b) => a - b);
-    return { load: openPrLoad({ open, builds, repository: this.binding.repository, isBot: author => BOT_ACCOUNT.test(author) }), ready, skipped };
+    const { builds, skipped } = buildTasks(children);
+    return { load: buildLoad({ open, builds, repository: this.binding.repository }), ready, skipped };
   }
 
   // A fix round works on an open pull request of this repository (its head here, not a fork's) that the
@@ -12449,7 +12466,7 @@ module.exports = Object.freeze({
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
-  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, BuildCapReader, reviewDueOf, fixDueOf, prBuilders,
+  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, buildTasks, buildLoad, BuildCapReader, reviewDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
   DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText,
 });
