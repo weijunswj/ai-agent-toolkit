@@ -84,7 +84,8 @@ jobs:
           fi
           # A held package never auto-merges, whatever the policy: it waits for its vet and the owner's
           # merge. Names match in any letter case. Only no list, an empty one, or a list of plain names reads.
-          if ! held="$(printf '%s' "$binding" | jq -c 'if .dependency_updates == null or ((.dependency_updates | type) == "object" and (.dependency_updates | has("hold") | not)) then [] elif (.dependency_updates | type) == "object" and (.dependency_updates.hold | type) == "array" and all(.dependency_updates.hold[]; type == "string" and test("^[A-Za-z0-9@][A-Za-z0-9@/._~:-]{0,213}$")) then .dependency_updates.hold | map(ascii_downcase) else error("unreadable") end' 2>/dev/null)"; then
+          # The pattern ends in \z, not $: jq's $ also matches before a final newline.
+          if ! held="$(printf '%s' "$binding" | jq -c 'if .dependency_updates == null or ((.dependency_updates | type) == "object" and (.dependency_updates | has("hold") | not)) then [] elif (.dependency_updates | type) == "object" and (.dependency_updates.hold | type) == "array" and all(.dependency_updates.hold[]; type == "string" and test("^[A-Za-z0-9@][A-Za-z0-9@/._~:-]{0,213}\\z")) then .dependency_updates.hold | map(ascii_downcase) else error("unreadable") end' 2>/dev/null)"; then
             flag "the held-package list in the programme binding could not be read"; exit 0
           fi
           if [ "$held" != "[]" ]; then
