@@ -101,7 +101,7 @@
       "safety_boundary": "Do not expose private data, weaken auth or validation, add trackers, remote assets, packages, network calls, or run an untrusted generator path without the required explicit approval.",
       "canonical_ownership": "Direct-canonical maintenance: skills/frontend-art-direction/ owns the portable product; coupled contracts, policy, provenance, validation, and tests are maintained under canonical repo/** paths.",
       "source_provenance": "third_party_audited",
-      "third_party_audit": "Reviewed through skill-product-review; retained adapted UI/UX Pro Max material has active attribution and exact source pins under repo/source-watch/provenance/.",
+      "third_party_audit": "Reviewed through skill-product-review; retained adapted UI/UX Pro Max material has active attribution and exact source pins under repo/source-watch/provenance/, and the responsiveness guidance re-authored from thinhledev/smooth-ux Smooth UX (MIT, verdict constrain) has attribution and a pinned, watched source lock there.",
       "validation": [
         "node repo/scripts/validate-toolkit.cjs",
         "node --test repo/tests/skill-routing.test.cjs"

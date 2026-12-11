@@ -24,3 +24,15 @@ This skill also includes a Toolkit-local reference for the Google Labs `DESIGN.m
 The Toolkit adapts the upstream `docs/spec.md` concept into `references/design-md-contract.md` as documentation/reference support for reading and proposing design contracts. It does not vendor or execute the upstream CLI, package tooling, examples, workflows, lockfiles, generated assets, remote validators, package install paths, or `npx @google/design.md` commands.
 
 The upstream format is alpha and actively tracked through `SOURCE-LOCK.json` with manual review required for updates.
+
+## Smooth UX
+
+The responsiveness guidance in this skill is adapted from Smooth UX:
+
+- https://github.com/thinhledev/smooth-ux
+- License: MIT, Copyright (c) 2026 Thinh Le
+- Toolkit source lock: `repo/source-watch/provenance/smooth-ux/SOURCE-LOCK.json`
+
+The Toolkit re-authored the upstream `skills/smooth-ux/SKILL.md` rules, stack-neutral and in its own words, into the Responsiveness section of `references/component-patterns.md` (with the Loading states line it reconciles) and one minimum-bar line in `references/frontend-quality-rubric.md`. Attribution: "Adapted from Smooth UX by Thinh Le (https://github.com/thinhledev/smooth-ux, commit 0ef135e), MIT. Re-authored and changed by AI Agent Toolkit."
+
+It does not use the upstream React, Next.js and CSS code templates (`references/primitives.md`), the audit recipe and its question step, the parallel-subagent split, the install text and referral link, or the logos, screenshots and manifests. Upstream changes arrive as source-watch notices and get a manual review before the pin moves.

@@ -50,3 +50,4 @@ Remaining risks:
 - Privacy/security must be 4 or higher for auth, billing, admin, PII, file upload, AI-agent, and automation UI.
 - Accessibility must be 4 or higher for public pages, forms, and core product workflows.
 - Conversion improvements must not use dark patterns.
+- Interaction states must show responsiveness: each control reacts when pressed, while busy and when done, and no server-decided action looks finished before the server confirms it (component patterns, Responsiveness).
