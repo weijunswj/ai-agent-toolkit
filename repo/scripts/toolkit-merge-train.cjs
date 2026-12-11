@@ -26,9 +26,9 @@
 //
 // load only reads: the open-PR cap's load (INT-TK421-1643), the very read `programme.cjs assign` refuses a
 // new G1 build from (programme.cjs buildLoadOf, landing-route.cjs loadReport). It prints one line,
-// `Open task work: <n> of 8 (...); new builds wait (...)` or `...; new builds may start`, then each ready
-// pull request with its `find --pr <n>` step; --json gives { ok, governance, count, cap, prs, builds,
-// skipped, ready, wait, line, steps }. Where Toolkit's GitHub governance is off there is no cap: it says
+// `Open task work: <n> of 9 (...); new builds wait (...)` or `...; new builds may start`, then any ready PRs
+// with the task each holds (only its own task's next build), and each with its `find --pr <n>` step; --json gives { ok, governance, count, cap, prs, builds,
+// skipped, ready, held, wait, line, steps }. Where Toolkit's GitHub governance is off there is no cap: it says
 // so (governance "off", wait false). A read that fails exits 2. find prints the same line as `load:`
 // under its own result (with --live, only when the caller brings the programme read too); a load that
 // could not be read there is named, and find goes on, since assign still refuses on its own read.
@@ -49,7 +49,7 @@
 // A carried pull request boards inside another member's head instead of by a merge of its own; GitHub
 // marks it merged with the train, so it counts like a member in the bump level, tier, body lines and
 // land's live checks, and leaves the train only by a rebuild (eject refuses it and its carrier).
-// build takes at most six members; body copies every member's pack_changes under one "## Pack changes".
+// build takes at most nine members (landing-route.cjs TRAIN_CAP); body copies every member's pack_changes under one "## Pack changes".
 // With an owner-test member, body writes one `Agent UAT: PASSED (#n: <evidence>; ...)` line naming each
 // such member's own evidence, and refuses (exit 1) when one has no agent_uat, never claiming a pass.
 // With no bump_command, a repository holding repo/scripts/bump-version.cjs uses the line above and

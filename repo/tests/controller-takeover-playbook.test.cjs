@@ -47,6 +47,8 @@ test('T1a a governed takeover runs memory tidy once, and nothing changes without
   const step = checks.split('\n').find(line => line.startsWith('- **9d Memory tidy:**'));
   assert.ok(step, 'step 9d is in the governed checks');
   assert.match(step, /after done, run `toolkit memory tidy` once and show the owner its list/);
+  // The predecessor's takeover note is flagged and offered, with its MEMORY.md line (#1980 T6).
+  assert.match(step, /the predecessor's takeover note, flagged as naming an earlier controller, is offered there: removed, or rewritten to the current holder and epoch with its MEMORY\.md line/);
   assert.match(step, /nothing changes without their yes to the exact preview\./);
 });
 

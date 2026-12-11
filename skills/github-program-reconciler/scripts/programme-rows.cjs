@@ -8,7 +8,7 @@
 //   Rows #1599: 5, 6 (part)    one line per task when it names several
 //   Rows: none                 it settles no row of that task
 //
-// An item is a row id, 1 to 99 with no leading zero, alone (the PR finishes that row) or followed by
+// An item is a row id, 1 to 999 with no leading zero (a task page may hold more than 99 DONE WHEN rows), alone (the PR finishes that row) or followed by
 // ` (part)` (part of it) or ` (undo)` (it takes the row back). A record comment on the task (a record ID
 // of the binding's prefix) may also say `(dropped)`, or `(moved #<n>)` for a row that moved to task n.
 // Lines are read at the top level of the text only (outside code, quotes, lists, comments and generated
@@ -18,7 +18,7 @@
 const layout = require('./programme-page-layout.cjs');
 
 const LINE = /^Rows(?: #([1-9][0-9]{0,8}))?: (.+)$/;
-const ITEM = /^([1-9][0-9]?)(?: \((part|undo|dropped|moved #([1-9][0-9]{0,8}))\))?$/;
+const ITEM = /^([1-9][0-9]{0,2})(?: \((part|undo|dropped|moved #([1-9][0-9]{0,8}))\))?$/;
 const PR_KINDS = new Set(['done', 'part', 'undo']);
 // GitHub's closing words (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved), Completes
 // and Refs, before a list of `#n` or `owner/repo#n` references.

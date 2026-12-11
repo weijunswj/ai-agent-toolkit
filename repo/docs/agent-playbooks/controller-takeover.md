@@ -124,7 +124,7 @@ Only with a fresh merged ENABLED binding, on the bound repository:
 - **9a Programme graph:** read the parent's CURRENT before done and preserve every hold. Queue each new finding's fix, acknowledgement or dispose as the holder's first controlling action, before any gate or finality; a work-queue finding (`TASK_IDLE`, `TASK_MERGED_OPEN`, `AGENT_UAT_UNSTARTED`) takes an action or a dispose, never an acknowledgement. `programme.cjs attention --refresh` writes derived programme state and a local cache, so it runs only after done, never inside a read-only pre-completion pack. Never invent an acknowledgement for the owner.
 - **9b Cloud sweep:** the dry run shows the latest Programme Sweep run and what it runs; add the governance check's cloud sweep lines (`toolkit-governance.cjs check`). Report a failed, skipped or missing run, or drift, with its reason and fix.
 - **9c Sharding:** with a test-shard manifest, confirm its Shard Timings workflow and state ("no shards yet" is acceptable), and queue an open shard-refresh pull request.
-- **9d Memory tidy:** after done, run `toolkit memory tidy` once and show the owner its list; nothing changes without their yes to the exact preview.
+- **9d Memory tidy:** after done, run `toolkit memory tidy` once and show the owner its list; the predecessor's takeover note, flagged as naming an earlier controller, is offered there: removed, or rewritten to the current holder and epoch with its MEMORY.md line; nothing changes without their yes to the exact preview.
 
 For other states: "governance off: no programme, sharding or cloud sweep checks" (say unreadable or undecided when applicable). Every other generic step still runs.
 
