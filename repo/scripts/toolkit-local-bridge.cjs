@@ -23,6 +23,7 @@ const { samePath } = require('./toolkit-canonical-path.cjs');
 const { accountCopyBehind, claudeAccountPluginFolders } = require('./toolkit-claude-account-copy.cjs');
 const { whileTreeMoves } = require('./toolkit-update-marker.cjs');
 const { updateNotice } = require('./toolkit-update-notice.cjs');
+const { afterUpdateLine } = require('./toolkit-memory-tidy-tombstones.cjs');
 const { GlobalRules, describeResult: describeGlobalRules } = require('./toolkit-global-rules.cjs');
 const { findBlocks } = require('./toolkit-managed-block.cjs');
 const { TOOLKIT_VERSION, compareVersions, isToolkitSourceCheckout } = require('./toolkit-version.cjs');
@@ -3372,7 +3373,10 @@ class RepositoryAutoUpdateOperation {
   }
 
   // The same-session notice when this run moved the checkout (toolkit-update-notice.cjs). A
-  // notice that cannot be built is left out; the update and its report stand.
+  // notice that cannot be built is left out; the update and its report stand. After it, one line when
+  // a memory note memory tidy removed lost the Toolkit text that covered it in the moved checkout
+  // (toolkit-memory-tidy-tombstones.cjs: local reads only, at most 200 records, never throws). It is
+  // checked against the moved checkout itself, the release this update installs.
   #printNotice() {
     const update = this.#updateResult;
     if (!update || update.fromCommit === update.toCommit) return;
@@ -3385,6 +3389,8 @@ class RepositoryAutoUpdateOperation {
         unsetSettings: this.#statusState?.setup_rows_unset || {} });
       if (notice) console.log(notice);
     } catch { /* no notice */ }
+    const removedNotes = afterUpdateLine({ root: update.repoPath });
+    if (removedNotes) console.log(removedNotes);
   }
 
   run() {
