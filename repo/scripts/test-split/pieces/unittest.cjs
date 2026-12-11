@@ -67,9 +67,9 @@ const NOT_IMPORTED = /\(unittest\.loader\._FailedTest[.)]/;
 // A doctest header RESULT_HEAD cannot read, with the line after it: { full, name, id }, the doctest's
 // full name and that name split at its last dot, or null. doctest prints a header as
 // `<last part> (<the rest>)` and its description as `Doctest: <full name>`, then ` ... ` and the
-// result; a part may hold any
-// character (a __test__ key with a space or a dot, a non-ASCII function name), so the name is the one
-// whose header is exactly this line, even when the name itself holds ` ... `.
+// result; a part may hold any character (a __test__ key with a space or a dot, a non-ASCII function
+// name), so the name is the one whose header is exactly this line, even when the name itself holds
+// ` ... `.
 function unplainDoctest(line, next) {
   if (typeof next !== 'string' || !next.startsWith('Doctest: ')) return null;
   const text = next.slice('Doctest: '.length);
