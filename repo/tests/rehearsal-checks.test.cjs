@@ -636,7 +636,8 @@ test('an upper-case value pasted as a name is reported by place, never printed',
 test('map: a naming rule equal to a live name once its {...} parts are taken out fails', async (t) => {
   const cases = [
     ['a live name plus a per-run part', 'rehearsal-database', 'app-db{run}'],
-    ['a per-run part in front', 'rehearsal-database', '{run}app-db'],
+    ['a nested part', 'rehearsal-database', 'app-db{{run}}'],
+    ['two parts', 'rehearsal-database', 'app{run}-db{n}'],
     ['another resource\'s live name plus a part', 'rehearsal-database', 'app-files{run}'],
     ['a part in the middle, other case', 'rehearsal-database', 'App{run}-DB']
   ];

@@ -109,9 +109,15 @@ function nameKey(name) {
   return name.toLowerCase();
 }
 
-// A naming rule compared with live names: its {...} parts taken out, so app{run} meets live app.
+// A naming rule compared with live names: its {...} parts taken out, nested ones too, so app{run}
+// and app{{run}} meet live app.
 function ruleKey(name) {
-  return nameKey(name.replace(RULE_PART, ''));
+  let key = name;
+  for (let previous = ''; previous !== key;) {
+    previous = key;
+    key = key.replace(RULE_PART, '');
+  }
+  return nameKey(key);
 }
 
 function checkResource(resource, where, reasons) {
