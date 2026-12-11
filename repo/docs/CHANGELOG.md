@@ -1,5 +1,31 @@
 # Toolkit Changelog
 
+## 3.295.0
+
+### Added
+
+- **Release UAT checklist template:** `release-readiness-audit` ships `templates/release-uat-checklist.template.md`, the one living list a live deploy walks on its test app. Each line is an `e2e`, `agent-eye` or `human-eye` check with its role, screen width and expected result; a PR that adds or changes a visible feature updates it, and every UAT bug adds a line and a red-first test. Release UAT step 5 links it, and the readiness audit uses the list as its click-through list and offers to create one.
+
+### Fixed
+
+- **Naming rules that can fill in to a live name fail:** the rehearsal map checker now reads each `{...}` part of a naming rule as any text, none included, on both the rehearsal and the live side. So `app-{run}` beside live `app-db`, or `a{x}p{y}-db`, fails as a live name, as `app{run}` beside live `app` already did, and cleanup refuses such a bucket. The shipped example still passes.
+- **The Hostinger and Coolify skill names release UAT at its approval step:** its default workflow asks approval for a production deploy only of a revision that passed owner UAT on a test app, linking the release UAT page.
+
+## 3.294.3
+
+### Fixed
+
+- **A prompt check that fails or times out lets your message through (Claude Code):** the prompt hook no longer holds the owner's message when it is slow or broken. The message is sent with a note that the check failed; nothing more is recorded from it, so a later merge is still refused until Toolkit holds an approval, and an unanswered governance question is asked again. Hooks that guard tool calls still hold on their own failure.
+- **A plain git read runs while a check is broken, even when it names merge or push:** with the shell reader missing, `git log -- docs/merge-notes.md`, a diff of a branch named for a push, or a read in a folder named for a merge are no longer held by the fallback screens of the Claude Code and Codex hooks.
+- **One brace budget per command:** nested scripts (`bash -c`, `$(...)`, backticks, heredoc headers), the attribution check's nested reads and the merge check's segment reads now spend their command's one brace budget instead of a fresh one each, so a command padded with many nested brace groups is refused in time instead of read for many seconds.
+- **The gate chat check refuses a padded bind or save:** in a planning or build chat, a plan bind, evidence save, push or new pull request whose brace expansions are too many to read is refused instead of passing unchecked with a note.
+
+## 3.294.2
+
+### Fixed
+
+- **Source-lock audit reads repository names the way source watch does:** a retired internal repository written as a github.com URL, an ssh address, with a `.git` suffix or with surrounding spaces is still refused as an active upstream, and those spellings of Toolkit's own repository, or a name source watch cannot read as a repository, can no longer pass as an outside upstream whose `skills/` files are copied exactly under `repo/contracts/third-party/`.
+
 ## 3.294.1
 
 ### Fixed

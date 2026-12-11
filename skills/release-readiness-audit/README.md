@@ -24,6 +24,8 @@ Do not treat vague replies such as `ok`, `sure`, `go`, or `continue` as approval
 
 First output a preflight summary and confirmation prompt. After explicit confirmation, produce or update a repo-local audit report at an existing audit docs path or `docs/audits/YYYY-MM-DD-production-readiness-audit.md`, then run remediation in small validated batches only after the report exists.
 
+The release UAT checklist template, `templates/release-uat-checklist.template.md`, is the click-through list a target repository copies to `docs/release-uat-checklist.md`.
+
 ## Safety Boundary
 
 Do not run live-system, production, deployment, external-service, destructive, credential, import/export, sync, payment, customer-data, private-data, or irreversible actions without separate explicit current-turn approval naming the target and action.

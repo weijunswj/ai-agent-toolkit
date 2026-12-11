@@ -40,6 +40,9 @@ const NAME_RULE = 'a bare name or naming rule: ASCII letters, digits, . _ - and 
   'or digit and ending in a letter, digit or }, with no address, path or prefixed id (no : or /)';
 // A naming rule's {...} parts are filled in per run; an empty {} fills in nothing.
 const RULE_PART = /\{[^{}]*\}/g;
+// What a {...} part becomes when a name is compared as a pattern. NAME never allows it, so it never
+// stands for a letter of the name.
+const ANY = '*';
 const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 // The one rule for printing an env key name, used by both checkers: upper-case snake case whose
@@ -109,15 +112,39 @@ function nameKey(name) {
   return name.toLowerCase();
 }
 
-// A naming rule compared with live names: its {...} parts taken out, nested ones too, so app{run}
-// and app{{run}} meet live app.
-function ruleKey(name) {
-  let key = name;
+// A name as a pattern, case aside: each {...} part, nested ones too, stands for any text, none
+// included. So app{run} meets live app, and app-{run} and a{x}p{y}-db meet live app-db.
+function namePattern(name) {
+  let key = nameKey(name);
   for (let previous = ''; previous !== key;) {
     previous = key;
-    key = key.replace(RULE_PART, '');
+    key = key.replace(RULE_PART, ANY);
   }
-  return nameKey(key);
+  return Array.from(key);
+}
+
+// True when some name fits both patterns. A walk over (place in a, place in b): an ANY may stand
+// for nothing or take the other side's next letter or ANY; two letters must match.
+function patternsMeet(a, b) {
+  const seen = new Set();
+  const todo = [[0, 0]];
+  while (todo.length) {
+    const [i, j] = todo.pop();
+    const key = i * (b.length + 1) + j;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (i === a.length && j === b.length) return true;
+    if (a[i] === ANY) {
+      todo.push([i + 1, j]);
+      if (j < b.length) todo.push([i, j + 1]);
+    }
+    if (b[j] === ANY) {
+      todo.push([i, j + 1]);
+      if (i < a.length) todo.push([i + 1, j]);
+    }
+    if (i < a.length && j < b.length && a[i] !== ANY && a[i] === b[j]) todo.push([i + 1, j + 1]);
+  }
+  return false;
 }
 
 function checkResource(resource, where, reasons) {
@@ -200,11 +227,13 @@ function checkMap(map) {
     }
   }
 
-  // A rehearsal name equal to any live name (case and {...} parts aside) could point the rehearsal at live.
-  const liveNames = new Set(resources.filter((entry) => typeof entry.live_name === 'string').map((entry) => ruleKey(entry.live_name)));
+  // A rehearsal name that can be filled in to any live name (case aside; either may be a naming
+  // rule) could point the rehearsal at live.
+  const livePatterns = resources.filter((entry) => typeof entry.live_name === 'string').map((entry) => namePattern(entry.live_name));
+  const canBeLive = (name) => livePatterns.some((live) => patternsMeet(namePattern(name), live));
   for (const resource of resources) {
-    if (typeof resource.name === 'string' && liveNames.has(ruleKey(resource.name))) {
-      fail(reasons, REASONS.REHEARSAL_NAME_IS_LIVE, `${resource.where}.name equals a live name once its {...} parts are taken out; a rehearsal resource needs a name of its own`);
+    if (typeof resource.name === 'string' && canBeLive(resource.name)) {
+      fail(reasons, REASONS.REHEARSAL_NAME_IS_LIVE, `${resource.where}.name can be a live name once its {...} parts are filled in (each may stand for any text, none included); a rehearsal resource needs a name of its own`);
     }
   }
 
@@ -224,7 +253,7 @@ function checkMap(map) {
 
   // Cleanup may only empty or delete buckets the map names as rehearsal buckets.
   const rehearsalBuckets = new Set(resources.filter((entry) => entry.kind === BUCKET_KIND && typeof entry.name === 'string' &&
-    !liveNames.has(ruleKey(entry.name))).map((entry) => nameKey(entry.name)));
+    !canBeLive(entry.name)).map((entry) => nameKey(entry.name)));
   if (!isObject(map.cleanup)) fail(reasons, REASONS.MAP_INVALID, 'cleanup must be an object with buckets');
   else {
     closedKeys(map.cleanup, CLEANUP_KEYS, 'cleanup', reasons);
@@ -232,7 +261,7 @@ function checkMap(map) {
     else {
       map.cleanup.buckets.forEach((bucket, index) => {
         if (typeof bucket !== 'string' || !NAME.test(bucket) || !rehearsalBuckets.has(nameKey(bucket))) {
-          fail(reasons, REASONS.CLEANUP_NOT_REHEARSAL, `cleanup.buckets[${index}] is not a rehearsal bucket in this map (a resource of kind ${BUCKET_KIND} whose name is no live name)`);
+          fail(reasons, REASONS.CLEANUP_NOT_REHEARSAL, `cleanup.buckets[${index}] is not a rehearsal bucket in this map (a resource of kind ${BUCKET_KIND} whose name can be no live name)`);
         }
       });
     }
