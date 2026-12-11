@@ -50,7 +50,8 @@
 //   reopen --issue <n> --reason <text> [--assignment <new id> [--role G0|G1|G2] [--for-pr <n>]]
 //                                                      every start needs a free lane under this computer's lane
 //                                                      cap first; a new G1 build then waits while a ready PR
-//                                                      waits to land or open task work is at the cap of 8
+//                                                      of its own task waits to land or open task work is
+//                                                      at the cap of 9
 //                                                      (landing-route.cjs);
 //                                                      --for-pr names the open PR a G1 fix round works on
 //   interrupt --issue <n> --reason <text>
@@ -612,10 +613,11 @@ function laneCapOf(context) {
   return Number.isSafeInteger(live) || live === settings.UNCAPPED ? live : settings.defaultSettings().live_lanes;
 }
 
-// Layer 2 of the start check. Ready PRs land before new builds, and at the open-PR cap new builds wait
-// (INT-TK421-1643, landing-route.cjs buildRefusal): a new G1 build (assign, or reopening an accepted gate
-// into a G1) is refused while a ready pull request waits to land (LAND_FIRST) or while the open task work is
-// at the cap (OPEN_PR_CAP), naming the count and what to land. Nothing is written, and there is no
+// Layer 2 of the start check. A ready PR holds its own task's next build, and at the open-PR cap new builds
+// wait (INT-TK421-1643, INT-TK1467-1, landing-route.cjs buildRefusal): a new G1 build (assign, or reopening an
+// accepted gate into a G1) is refused while a ready pull request of that same task waits to land (LAND_FIRST)
+// or while the open task work is at the cap (OPEN_PR_CAP), naming the count and what to land; a ready PR of
+// another task holds nothing here. Nothing is written, and there is no
 // override. Never held by this layer (the lane cap still holds them): a G0 or G2, a fix round, main merge
 // or CI fix on the task's open pull request (`--for-pr <n>`, checked live by BuildCapReader fixRoundPr), and a successor that supersedes a G1 still being built
 // (SUCCESSOR_STATES: ASSIGNED or ACTIVE, a lost builder session) on the same open task, since it replaces a
@@ -637,7 +639,7 @@ function refuseNewBuild(context, parentDoc, { issue, role, forPr = null, success
       return;
     }
     const interruptStep = require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('interrupt --issue <n> --reason <why>');
-    refusal = buildRefusal({ ...buildCapRead(context, parentDoc, deps), interruptStep, findStep: findCommand });
+    refusal = buildRefusal({ ...buildCapRead(context, parentDoc, deps), issue, interruptStep, findStep: findCommand });
   } catch (error) {
     if (!error.code || error.code === 'USAGE') throw error;
     throw new ProgrammeError('READ_FAILED', `G1 build not assigned: the live read of the open PRs and task states did not finish (${error.code}), so the open-PR cap and the ready PRs could not be checked. Nothing was written; run it again.`);

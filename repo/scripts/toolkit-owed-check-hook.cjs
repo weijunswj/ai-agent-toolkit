@@ -88,8 +88,8 @@
 //   continue in its own lane (#1467). The failure it prevents: a task freed between sweeps sat for up to a
 //   sweep while lanes idled.
 // - free build slots (#1467), in a controller's session, from the same live landing read and the attention
-//   cache's builds and pick order: one pick per free slot under the open-PR cap, or, while a ready pull
-//   request waits to land, that new builds wait for it (toolkit-owed-landing-items.cjs freeSlots).
+//   cache's builds and pick order: one pick per free slot under the open-PR cap, leaving out a task whose own
+//   ready pull request waits to land (toolkit-owed-landing-items.cjs freeSlots).
 // - pull requests whose head moved with no review running (#1808, INT-TK421-1703), in a controller's
 //   session, from the same live landing read: every open pull request whose head moved past its last
 //   passing review by more than a clean main merge or a version-only bump (g2-verdict.cjs movedPast with
@@ -579,11 +579,14 @@ function deadlineTransport(state, budgetMs) {
 }
 
 // Free build slots (toolkit-owed-landing-items.cjs freeSlots), counted as assign counts them: this turn
-// end's live open list plus the cached builds (programme-state.cjs buildLoad), held for a ready landing.
+// end's live open list plus the cached builds (programme-state.cjs buildLoad); each ready pull request names
+// its tasks (programme-state.cjs readyTasks, from the cached picks and builds and the open bodies' claims), so
+// only its own task's next build is held.
 function slotsHere({ root, repository, cache, landing, ready, deps }) {
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   const commands = new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {});
-  const loadReport = builds => require(path.join(SCRIPTS, 'landing-route.cjs')).loadReport({ load: state.buildLoad({ open: landing.open, builds, repository }), ready,
+  const loadReport = builds => require(path.join(SCRIPTS, 'landing-route.cjs')).loadReport({ load: state.buildLoad({ open: landing.open, builds, repository }),
+    ready: state.readyTasks(ready, { open: landing.open, repository, tracked: [...(cache?.lanes?.picks || []), ...builds] }),
     findStep: args => commands.train('find', args) });
   return freeSlots({ repository, cache, landing, loadReport, liveLanes: () => (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))() });
 }
@@ -1213,9 +1216,7 @@ const SECTIONS = Object.freeze({
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: (command, rows, landing) => landing.landingRule() },
   reviewcap: { title: 'G2 findings with no row, or verdicts that cannot land (round cap, read live from GitHub)', step: () => 'For each finding with no row, add the DONE WHEN row on the named task page this turn, its text starting `**PR <n> G2 <id> (` (one row may name several ids, `L1 and L2`; a delta review writes `G2d`), so the pull request lands; for a `then=text` Low, fix the pull request body or wording first and tick its row. Never send these findings back to the builder for a fix round. For a verdict that cannot land, ask its reviewer to post it again with `Lows:`, `Mediums:` and one `Finding:` line per finding, each Low marked `then=row|fix|text`.' },
   agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
-  slots: { title: 'Free build slots (read live from GitHub)', step: (command, rows, landing) => rows.some(item => item.wait)
-    ? `Ready pull requests land before new builds: land them this turn (${landing.train('find', '--pr <n>')} names the step), and the free slots are listed again once they land.`
-    : `Each free build slot is owed work: start one gate per free slot this turn, the named tasks unless your own rules rank or reserve slots differently (${command('show --queue')} shows the pick order and why; a build takes its slot from its assign). If you hold a slot on purpose, such as for the usage pace, say so in your closing message; this check asks again the next day.` },
+  slots: { title: 'Free build slots (read live from GitHub)', step: command => `Each free build slot is owed work: start one gate per free slot this turn, the named tasks unless your own rules rank or reserve slots differently (${command('show --queue')} shows the pick order and why; a build takes its slot from its assign). If you hold a slot on purpose, such as for the usage pace, say so in your closing message; this check asks again the next day.` },
   freelane: { title: 'Free lanes while a merge waits for the owner', step: command => `A lane is free while a merge waits for the owner: start the named task's gate this turn (${command('show --queue')} shows the pick order and why). If you hold the lane on purpose, such as for the usage pace, say so in your closing message; this check asks again the next day.` },
   lanehop: { title: 'Lane-hops: a new task started while every lane holds a task', step: command => `A lane stays on its task until every row is done: CI, a review, a merge or the owner never free it, only a prerequisite on another task does. Send the lane back to its held task (${command('show --queue')} lists them), or record that prerequisite on the held task as a readable blocker (\`task #<n>: ...\` or \`pr #<n>: ...\`). If the owner chose the start, say so in your closing message.` },
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report), so it fixes them at its next turn; or say in the PR why the fix waits.' },
