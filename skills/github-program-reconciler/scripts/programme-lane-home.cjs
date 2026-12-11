@@ -9,14 +9,16 @@
 // lane, CI, review, landing or owner wait) the home lends its lane: under a lane cap, a start that only fits
 // because of that lent lane borrows it, and the start records `private.lane_borrow` = { home, at } on the
 // task it starts. That record is the one stored fact here; the controller's `assign` and `reopen` write it
-// (programme.cjs refuseStart), never the sweep.
+// (programme.cjs refuseStart), never the sweep or `update --patch` (applyPatch refuses it).
 //
 //   home lent (blocked, a borrower named)  -> BLOCKED, `lane lent to #<borrower>`; holds no lane
-//   borrower while its home stays lent      -> holds the lent lane like any held task
+//   borrower while its home stays lent      -> holds the lent lane like any held task, even while it is
+//                                              blocked itself (the lane waits idle; it is never lent on)
 //   home unblocks                           -> held again, the first pick (the lane goes back to it once the
 //                                              borrowed gate ends: a running gate is never stopped)
 //   borrower once its home is not lent      -> holds no lane; the first pick for the next free lane, ahead
-//                                              of every other held, paused or queued task
+//                                              of every other held, paused or queued task (`Lane went back
+//                                              to #<home>`, or `Home task #<home> finished` or `retired`)
 //   borrower's next start                   -> on a free lane: the record is removed and the task is a home;
 //                                              still only fits on a lent lane: it borrows that one
 //
@@ -46,16 +48,26 @@ function borrowProblems(borrow, issue) {
 
 // The lane facts of one board read: `homes`, every lane's home (isHome); `lent`, the homes lending their
 // lane now (truly blocked: `blocked`); `borrowers`, each task with rows left and a borrow record (isActive)
-// -> the home it names; `lentTo`, each lent home -> the lowest borrower naming it. `outcomes` are the
+// -> the home it names; `lentTo`, each lent home -> the lowest borrower naming it; `ended`, each home a
+// borrower names that is finished -> 'finished' or 'retired' (`ended(outcome)`). `outcomes` are the
 // catalogue, `docs` maps issue -> document. A record on a task with no rows left names no lane.
-function laneFacts({ outcomes, docs, isHome, isActive, blocked }) {
+function laneFacts({ outcomes, docs, isHome, isActive, blocked, ended = () => null }) {
   const homes = new Set(outcomes.filter(isHome).map(outcome => outcome.issue));
   const lent = new Set(outcomes.filter(outcome => homes.has(outcome.issue) && blocked(outcome)).map(outcome => outcome.issue));
   const borrowers = new Map(outcomes.filter(outcome => isActive(outcome) && borrowHome(docs.get(outcome.issue)) !== null)
     .map(outcome => [outcome.issue, borrowHome(docs.get(outcome.issue))]).sort((a, b) => a[0] - b[0]));
   const lentTo = new Map();
   for (const [borrower, home] of borrowers) if (lent.has(home) && !lentTo.has(home)) lentTo.set(home, borrower);
-  return { homes, lent, borrowers, lentTo };
+  const named = new Set(borrowers.values());
+  const endedHomes = new Map(outcomes.filter(outcome => named.has(outcome.issue) && ended(outcome)).map(outcome => [outcome.issue, ended(outcome)]));
+  return { homes, lent, borrowers, lentTo, ended: endedHomes };
+}
+
+// Whether the task holds a lane it borrowed: its home is still lent. It holds it even while it is blocked
+// itself, since a borrowed lane is never lent on: the lane cap still counts it (the lane waits idle).
+function holdsBorrowed(issue, lanes) {
+  const home = lanes?.borrowers?.get(issue);
+  return home !== undefined && lanes.lent.has(home);
 }
 
 // The home a borrower's lane went back to (its home is no longer lent), or null: a task borrowing a lane
@@ -63,6 +75,15 @@ function laneFacts({ outcomes, docs, isHome, isActive, blocked }) {
 function wentBack(issue, lanes) {
   const home = lanes?.borrowers?.get(issue);
   return home === undefined || lanes.lent.has(home) ? null : home;
+}
+
+// What happened to a borrower's lane once its home is no longer lent (wentBack), in words: it went back to
+// the home, or the home finished or retired (the lane is simply free). Null when the lane did not go back.
+function backText(issue, lanes) {
+  const home = wentBack(issue, lanes);
+  if (home === null) return null;
+  const ended = lanes.ended?.get(home);
+  return ended ? `home task #${home} ${ended}` : `lane went back to #${home}`;
 }
 
 // The homes a borrowed lane is coming back to: each home a borrower names whose lane is no longer lent.
@@ -91,4 +112,4 @@ function applyStart(doc, decision, now) {
   return { ...doc, private: { ...rest, lane_borrow: { home: decision.home, at: new Date(Date.parse(now)).toISOString() } } };
 }
 
-module.exports = Object.freeze({ borrowHome, borrowProblems, laneFacts, wentBack, homesBack, startDecision, applyStart });
+module.exports = Object.freeze({ borrowHome, borrowProblems, laneFacts, holdsBorrowed, wentBack, backText, homesBack, startDecision, applyStart });

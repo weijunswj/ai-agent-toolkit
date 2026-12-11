@@ -214,3 +214,97 @@ test('red-first (row 42): the programme graph leads every row with one plain sta
   // The archive keeps its groups: every started row, WORKING or BLOCKED, still archives as NOW, so no part is posted again.
   assert.deepEqual(['WORKING · LANE HELD', 'BLOCKED', 'QUEUED', 'COMPLETED', 'RETIRED'].map(archive.statusGroup), ['NOW', 'NOW', 'QUEUED', 'COMPLETED', 'RETIRED']);
 });
+
+// G2 round 1 on PR 2031 (M2): a borrower that got a prerequisite of its own dropped out of the lane count,
+// so a second start took the lent lane as a new home, and when the first home unblocked two lanes were in
+// use on a cap of 1. Red on 29d2b0d: the start was allowed.
+test('row 41: a borrower blocked itself still holds the lent lane; nothing else starts on it', () => {
+  const fx = fixture({ live: 1 });
+  ok(fx.assign(BORROW, 'G1', 'g1-borrow'), 'borrows');
+  ok(fx.run(['interrupt', '--issue', String(BORROW), '--reason', 'G1 returned']), 'gate ends');
+  ok(fx.patch(BORROW, { blockers: [`task #${OTHER}: lands first`] }), 'the borrower gets a prerequisite of its own');
+  assert.deepEqual(fx.band(BORROW), { status: state.NOW_BLOCKED, reason: `Blocked: task #${OTHER}: lands first; lane borrowed from #${HOME}` });
+  assert.equal(fx.band(HOME).reason, `Blocked: task #${PREREQ}: the store change lands first; lane lent to #${BORROW}`);
+  assert.equal(fx.inUse(), 1, 'the borrowed lane is still counted, idle');
+  const start = fx.assign(PREREQ, 'G1', 'g1-prereq');
+  assert.equal(start.error?.code, 'LANE_CAP', 'no second home on the lent lane');
+  assert.equal(fx.child(PREREQ).private?.lane_borrow, undefined);
+  // The home unblocks: the lane is its again, and the blocked borrower holds none.
+  ok(fx.patch(HOME, { blockers: [] }), 'the home unblocks');
+  assert.equal(fx.band(HOME).status, state.NOW_LANE_HELD);
+  assert.equal(fx.band(BORROW).reason, `Blocked: task #${OTHER}: lands first`);
+  assert.equal(fx.inUse(), 1, 'one lane on a cap of 1');
+});
+
+// G2 round 1 on PR 2031 (L1): update --patch wrote and removed the record, though only assign and reopen
+// may. Red on 29d2b0d: the patch was written.
+test('row 41: update --patch never writes or removes a borrow record', () => {
+  const fx = fixture({ live: 1 });
+  fx.store.mutate('child', BORROW, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE', private: { ...doc.private, done_when: { ticked: 0, total: 2 } } }) });
+  const written = fx.patch(BORROW, { private: { lane_borrow: { home: 9999, at: '2026-12-01T00:00:00.000Z' } } });
+  assert.equal(written.error?.code, 'PATCH_REFUSED');
+  assert.match(written.error.message, /private\.lane_borrow cannot be patched/);
+  assert.equal(fx.child(BORROW).private?.lane_borrow, undefined);
+  const lent = fixture({ live: 1 });
+  ok(lent.assign(BORROW, 'G1', 'g1-borrow'), 'borrows');
+  const removed = lent.patch(BORROW, { private: { lane_borrow: null } });
+  assert.equal(removed.error?.code, 'PATCH_REFUSED');
+  assert.equal(lent.child(BORROW).private.lane_borrow.home, HOME, 'the record stands');
+  ok(lent.patch(BORROW, { next_action: 'Controller: assign G2' }), 'other fields still patch');
+});
+
+// G2 round 1 on PR 2031 (L2): a borrower whose home finished or retired read "Lane went back to #424", a lane
+// that went back to nothing. Red on 29d2b0d.
+test('row 41: a borrower whose home finished or retired says so, and stays the first pick', () => {
+  for (const [lifecycle, word] of [['DONE', 'finished'], ['RETIRED', 'retired']]) {
+    const fx = fixture({ live: 1 });
+    ok(fx.assign(BORROW, 'G1', 'g1-borrow'), 'borrows');
+    ok(fx.run(['interrupt', '--issue', String(BORROW), '--reason', 'G1 returned']), 'gate ends');
+    fx.store.mutate('child', HOME, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle, completed_at: new Date(fx.github.clock).toISOString() }) });
+    assert.deepEqual(fx.band(BORROW), { status: state.NOW_PAUSED, reason: `Home task #${HOME} ${word}; first pick for a free lane`, chore: null }, lifecycle);
+    const queue = fx.queue();
+    assert.equal(queue.next, BORROW, lifecycle);
+    assert.match(queue.rows[0].why, new RegExp(`^its borrowed lane's home #${HOME} ${word}, so it is the first pick for a free lane, `), lifecycle);
+    ok(fx.assign(BORROW, 'G1', 'g1-borrow-2'), `${lifecycle}: the borrower takes the free lane`);
+    assert.equal(fx.child(BORROW).private?.lane_borrow, undefined, `${lifecycle}: a home of its own now`);
+  }
+});
+
+// G2 round 1 on PR 2031 (L3): the reopen write of a borrow had no test.
+test('row 41: reopen into a gate under the cap records the borrow like assign', () => {
+  const fx = fixture({ live: 1 });
+  fx.store.mutate('child', BORROW, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE', private: { ...doc.private, done_when: { ticked: 0, total: 2 } } }) });
+  ok(fx.assign(BORROW, 'G0', 'g0-borrow'), 'G0 assigned');
+  // Its G0 accepted and the task set back to planned with no open PR: it holds no lane, so a reopen is a start.
+  fx.store.mutate('child', BORROW, { writer: controller, parentDoc: fx.parent(), change: doc => {
+    const { lane_borrow: _drop, ...rest } = doc.private;
+    return { ...doc, lifecycle: 'PLANNED', private: rest, gate: { ...doc.gate, state: 'RETIRED' } };
+  } });
+  assert.equal(fx.inUse(), 0);
+  ok(fx.run(['reopen', '--issue', String(BORROW), '--reason', 'next slice', '--assignment', 'g1-borrow', '--role', 'G1']), 'reopen');
+  assert.equal(fx.child(BORROW).private.lane_borrow?.home, HOME);
+  assert.equal(fx.band(HOME).reason, `Blocked: task #${PREREQ}: the store change lands first; lane lent to #${BORROW}`);
+});
+
+// G2 round 1 on PR 2031 (M1): the draw-on-write painter reads only the written task's document, so a
+// borrower's row drawn after a write on it read `Lane went back to #424` while #424 was still BLOCKED; a full
+// pass drew it borrowed. Red on 29d2b0d: the painter drew the wrong row.
+test('row 41: the row painter leaves a borrower\'s row to the pass, which draws it borrowed', () => {
+  const fx = fixture({ live: 1 });
+  for (const issue of [421, BORROW, OTHER, HOME, PREREQ]) fx.github.issues.get(issue).body = issue === 421 ? '## CURRENT\n' : `Task ${issue}.\n`;
+  const pass = () => new state.Reconciler({ store: fx.store, reader: new state.ProgrammeGraphReader({ transport: fx.github, repository: REPOSITORY }),
+    mutator: new state.GitHubMutator({ transport: fx.github, repository: REPOSITORY }), binding: fx.binding, writer: controller, toolkitVersion: '3.9.0',
+    now: () => new Date(fx.github.clock).toISOString(), pageWriter: 'refresh' }).run({ apply: true });
+  const row = issue => fx.github.issues.get(421).body.split('\n').find(line => line.startsWith('|') && line.includes(`|#${issue}|`));
+  pass();
+  ok(fx.assign(BORROW, 'G1', 'g1-borrow'), 'borrows');
+  ok(fx.run(['interrupt', '--issue', String(BORROW), '--reason', 'G1 returned']), 'gate ends');
+  const painted = fx.patch(BORROW, { next_action: 'Controller: assign G2' });
+  ok(painted, 'a write on the borrower');
+  assert.equal(painted.result.paint?.parent?.outcome, 'SKIPPED', JSON.stringify(painted.result.paint));
+  assert.equal(painted.result.paint.parent.marked, true, 'marked for the next pass');
+  assert.doesNotMatch(row(BORROW), /Lane went back/);
+  pass();
+  assert.match(row(BORROW), new RegExp(`\\|WORKING · LANE HELD\\|[^|]*; lane borrowed from #${HOME}\\|`));
+  assert.match(row(HOME), new RegExp(`\\|BLOCKED\\|[^|]*; lane lent to #${BORROW}\\|`));
+});
