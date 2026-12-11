@@ -117,5 +117,6 @@ async function latestCommitForPathIfAny({ repo, ref, path, label, userAgent }, e
 module.exports = {
   latestCommitForPath,
   latestCommitForPathIfAny,
-  latestCommitOnRef
+  latestCommitOnRef,
+  parseGitHubRepo
 };

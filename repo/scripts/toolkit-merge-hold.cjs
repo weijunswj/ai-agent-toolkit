@@ -257,7 +257,7 @@ const MAX_APPROVALS = 100;
 const MAX_PROMPT_CHARS = 8000;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 
-const { STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { STORE_PUSH_MESSAGE, braceBudget, githubSlug, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 // A connector's merge or auto-merge tool, whatever its server is called (a claude.ai connector's
 // server name is a UUID): the tool name ends in one of these after a _ or -.
 const AUTO_MERGE_NAME = 'enable[_-]?(?:pr[_-]?|pull[_-]?request[_-]?)?auto[_-]?merge';
@@ -1223,8 +1223,10 @@ function segments(text) {
 // The commands the shared shell reader (scriptCommands) finds in `text`: quotes and escapes read as
 // the shell reads them (O\'Brien is one word), wrappers (env, nohup, time, then, !, ( ), $( )) and
 // nested scripts (bash -c, pwsh -Command) unwrapped. null when it cannot read the text (too deep).
-function sharedCommands(text, shell) {
+// `braces` is the brace budget of the whole command when `text` is one of its parts (braceBudget).
+function sharedCommands(text, shell, braces) {
   const context = shell === 'posix' ? { powershell: false, uncertainShell: false } : shell === 'powershell' ? { powershell: true, uncertainShell: false } : { powershell: false, uncertainShell: true };
+  if (braces) context.braces = braces;
   try { return scriptCommands(String(text), context); } catch (error) { if (error?.code === 'SHELL_BRACE_LIMIT') throw error; return null; }
 }
 
@@ -1279,9 +1281,11 @@ function unjudgedMerge(text, shell) {
   const options = merge => new Set(merge.flags.map(flag => flag.replace(/=[\s\S]*$/, '')).filter(flag => /^--?[A-Za-z][A-Za-z-]*$/.test(flag)));
   const judged = [...String(text).matchAll(GH_PR_MERGE)].map(match => mergeWords(bare(match[1]), bare(match[2]))).map(merge => ({ key: mergeKey(merge), options: options(merge) }));
   const isJudged = merge => judged.some(found => found.key === mergeKey(merge) && [...options(merge)].every(flag => found.options.has(flag)));
+  // Every segment's reading spends the whole command's one brace budget.
+  const braces = braceBudget(text);
   for (const part of String(text).split(SEGMENT_BREAK)) {
     if (!mentions(/merge/i, part)) continue;
-    const commands = sharedCommands(part, shell);
+    const commands = sharedCommands(part, shell, braces);
     if (commands === null) return SPELLED_MERGE;
     const split = wordsOf(part);
     for (const words of [split, ...commands.map(command => command.words)]) {
@@ -1289,7 +1293,7 @@ function unjudgedMerge(text, shell) {
       if (!found || isJudged(mergeWords(words.slice(found.gh + 1, found.at).filter(word => commandWord(word) !== 'pr'), words.slice(found.at + 1)))) continue;
       // A merge at the front of the segment, as split or as the shell reads it ("g"h pr merge), is
       // spelled; any other runs behind the program the shell reads first.
-      const outer = shellCommands(part, { powershell: shell === 'powershell' })[0]?.words || split;
+      const outer = shellCommands(part, { powershell: shell === 'powershell', braces })[0]?.words || split;
       if (prMergeAt(split) || prMergeAt(outer)) return SPELLED_MERGE;
       const lead = outer.find(word => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) || 'another command';
       return wrappedMerge(lead.length > 40 ? `${lead.slice(0, 40)}...` : lead);
