@@ -374,9 +374,9 @@ test('a programme file at or above the hold but behind the release older copies 
   assert.match(shown.out, /^1\. \*\*Question: Bring the programme file up to date\?\*\*$/m);
 });
 
-// The controller's step when its turn-end check says the programme file is behind (toolkit-owed-check-hook.cjs
-// programmeBehind): programme-update prepares the update with no question, since it holds only what
-// Toolkit derives, moving min_toolkit up to the newest release older copies must update to wherever it is
+// The controller's step when its turn-end check says the programme file is behind
+// (toolkit-owed-check-governance.cjs programmeBehind): programme-update prepares the update with no
+// question, since it holds only what Toolkit derives, moving min_toolkit up to the newest release older copies must update to wherever it is
 // below it (the one rule the setup summary and the turn-end check share too); an open one is named, a
 // file in step and an unanswered auto-merge write nothing. Red on the base: the command does not exist (usage, exit 2).
 // What programme-update says about how a programme file update that only raises min_toolkit lands.
