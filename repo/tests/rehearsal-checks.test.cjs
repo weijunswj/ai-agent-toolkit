@@ -821,6 +821,47 @@ test('map: the live-name reason names both sides and the live entry by place', a
     const run = cli(mapCheckerPath, [scratch(t, 'map.json', map)]);
     assert.equal(run.status, 2, run.stderr);
     assert.ok(run.stdout.includes('resources[2].live_name'));
+    // PR 2035 G2 L2: places only, never a live value.
+    assertNoEcho(result, ...map.resources.map((entry) => entry.live_name));
+    assertNoEcho(JSON.parse(run.stdout), ...map.resources.map((entry) => entry.live_name));
+  });
+  await t.test('the live value never prints, even when it is the only match', () => {
+    const map = mapExample();
+    const value = 'zq-live-{env}-qz';
+    resource(map, 'rehearsal-ai-key').live_name = value;
+    resource(map, 'rehearsal-ai-key').name = 'zq-live-rehearsal-qz';
+    const result = MAP.checkMap(map);
+    assert.ok(codes(result).includes(MAP.REASONS.REHEARSAL_NAME_IS_LIVE), JSON.stringify(result.reasons));
+    assertNoEcho(result, value, 'zq-live');
+  });
+});
+
+// PR 2035 G2 L1: the place list named every matching live entry, so output grew with resources squared.
+test('map: the live-name reason lists at most 3 places, and a map where every name meets every live name stays small', async (t) => {
+  await t.test('3 places, then "and more"', () => {
+    const map = mapExample();
+    for (let i = 0; i < 6; i += 1) {
+      map.resources.push({ ...resource(map, 'rehearsal-app'), id: `extra-${i}`, name: `extra-rehearsal-${i}`, live_name: `app-x${i}`, env_names: [] });
+    }
+    resource(map, 'rehearsal-database').name = 'app-{run}';
+    const live = MAP.checkMap(map).reasons.find((reason) => reason.code === MAP.REASONS.REHEARSAL_NAME_IS_LIVE);
+    assert.ok(live);
+    assert.match(live.detail, /it can be the live name at resources\[1\]\.live_name, resources\[2\]\.live_name, resources\[3\]\.live_name and more;/);
+    assert.ok(!live.detail.includes('resources[4]'), live.detail);
+  });
+  await t.test('5,000 resources that all meet every live name: exit 2, small output, quickly', () => {
+    const resources = [];
+    for (let i = 0; i < 5000; i += 1) {
+      resources.push({ id: `r${i}`, kind: 'database', name: `a${i}{x}`, live_name: 'a{y}', creator: 'rehearsal', per_run: true, delete_step: 'delete it', secret_source: 'none', env_names: [] });
+    }
+    const map = { schema: MAP.MAP_SCHEMA, app_env_names: [], settings_env_names: [], resources, cleanup: { buckets: [] } };
+    // Bounded: 09c4fc8 listed every place and ran out of string length after about 40 s (exit 1).
+    const run = spawnSync(process.execPath, [mapCheckerPath, scratch(t, 'map.json', map)], { encoding: 'utf8', timeout: 10000, maxBuffer: 64 * 1024 * 1024 });
+    assert.equal(run.status, 2, `${run.signal || ''} ${run.error ? run.error.code : ''} ${(run.stderr || '').slice(0, 300)}`);
+    assert.ok(run.stdout.length < 4 * 1024 * 1024, `output ${run.stdout.length} bytes`);
+    const result = JSON.parse(run.stdout);
+    assert.deepEqual(codes(result), [MAP.REASONS.REHEARSAL_NAME_IS_LIVE]);
+    assert.equal(result.reasons.length, 5000);
   });
 });
 
