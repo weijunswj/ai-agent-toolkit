@@ -1,0 +1,15 @@
+{
+  "about": "A mint that asks for a permission the App's installation has not accepted, such as Actions read on an App made before the sweep asked for it. GitHub refuses the installation token request with status 422 and this message. The pinned token action retries only a 5xx or a network error, so it fails the step before setting any output; the step's continue-on-error makes its outcome failure and its conclusion success, with every output empty.",
+  "action": "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc",
+  "response": {
+    "status": 422,
+    "message": "The permissions requested are not granted to this installation."
+  },
+  "steps": {
+    "governed": {
+      "outcome": "failure",
+      "conclusion": "success",
+      "outputs": {}
+    }
+  }
+}
