@@ -1,0 +1,185 @@
+# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED tests toolkit=c30eff7cf99799e1fa5f5e9add6dcdf99dd399a1 sha256=e5d4d7a0ee88 layout=1
+# Rendered from the Toolkit's template (repo/contracts/ci/toolkit-tests.yml) and this repository's .github/toolkit-tests.json. Do not edit it here: change the template or the config, then run node repo/scripts/toolkit-tests-workflow.cjs --write.
+name: Toolkit Tests
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+# One run at a time for each pull request; every push keeps its own run. A new commit, an open or a
+# reopen cancels the run in progress, because the code changed. A title or body edit never cancels
+# it: the edit run waits and then runs, so the newest event always finishes last.
+concurrency:
+  group: toolkit-tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event.action != 'edited' }}
+
+# Runs this repository's tests through the Toolkit's test-split engine, from its test config
+# (.github/toolkit-tests.json): the runner pieces that claim its test units, the legs per system and
+# their time budgets. The route job decides first (ci-validate-route.cjs route tests) and names each
+# system's legs from the config, so a change of legs needs no change here. A pull request title or
+# body edit is a light run when an earlier run of this workflow tested the same head (the same tested
+# merge commit, or an older merge of that head into a base commit today's base contains when the base
+# moved nothing that decides what the tests run) and every leg passed in its newest attempt, its
+# summaries still kept: the legs are skipped and the tests job reuses that run's summaries. Every
+# other event, and any doubt, is a full run; a route job that cannot name the legs fails every leg.
+# Each leg checks out the repository, sets up Node, runs the repository's own setup action when the
+# config asks for it, and runs one leg into a summary that records the commit it tested; a failed leg
+# still uploads it, and each run attempt uploads its own, so re-running a failed leg can clear it.
+# The tests job runs after every leg, also when one failed, and is the required check: it fails on
+# any test file, test config, test tool or CI test step no runner piece claims, on any test file over
+# its time budget, and unless the summaries prove that each system ran every test unit exactly once
+# with at least one test and no failure, on this run's commit.
+jobs:
+  route:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      mode: ${{ steps.route.outputs.mode }}
+      run_id: ${{ steps.route.outputs.run_id }}
+      linux: ${{ steps.route.outputs.linux }}
+      windows: ${{ steps.route.outputs.windows }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Choose a full or a light run, and the legs
+        id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node repo/scripts/ci-validate-route.cjs route tests
+
+  tests-linux:
+    needs: [route]
+    if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.route.outputs.linux) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Set up the repository
+        uses: ./.github/actions/toolkit-test-setup
+
+      - name: Run test leg
+        run: node repo/scripts/run-tests.cjs --shard ${{ matrix.shard }} --os linux --temp-root "${{ runner.temp }}/tests" --summary "${{ runner.temp }}/summary/test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json"
+
+      - name: Upload test summary
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/summary/test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  tests-windows:
+    needs: [route]
+    if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.route.outputs.windows) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Set up the repository
+        uses: ./.github/actions/toolkit-test-setup
+
+      - name: Run test leg
+        run: node repo/scripts/run-tests.cjs --shard ${{ matrix.shard }} --os windows --temp-root "${{ runner.temp }}/tests" --summary "${{ runner.temp }}/summary/test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json"
+
+      - name: Upload test summary
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/summary/test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  tests:
+    needs: [route, tests-linux, tests-windows]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Find the test legs
+        id: legs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_MODE: ${{ needs.route.outputs.mode }}
+          ROUTE_RUN_ID: ${{ needs.route.outputs.run_id }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: node repo/scripts/ci-validate-route.cjs legs tests
+
+      - name: Download test summaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: test-summary-*
+          path: ${{ runner.temp }}/test-summaries
+          merge-multiple: true
+          run-id: ${{ steps.legs.outputs.run_id }}
+          github-token: ${{ steps.legs.outputs.reused == 'true' && github.token || '' }}
+
+      - name: Check the test legs
+        env:
+          TEST_LEGS: ${{ steps.legs.outputs.legs }}
+          TESTED_COMMIT: ${{ steps.legs.outputs.tested }}
+        run: |
+          node repo/scripts/run-tests.cjs --unclaimed
+          node repo/scripts/check-test-durations.cjs --ci
+          node repo/scripts/run-tests.cjs --verify-ci "$RUNNER_TEMP/test-summaries"

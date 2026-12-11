@@ -11,12 +11,17 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const shards = require('../scripts/ci-test-shards.cjs');
+const testsWorkflow = require('../scripts/toolkit-tests-workflow.cjs');
 const runner = require('../scripts/run-tests.cjs');
 const nodeTest = require('../scripts/test-split/pieces/node-test.cjs');
 const { holdOnRemove } = require('./support/remove-temp-folder.cjs');
+const { writeTestConfig } = require('./support/test-config-fixture.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const WORKFLOW = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'validate.yml'), 'utf8').replace(/\r\n/g, '\n');
+const TESTS_WORKFLOW = fs.readFileSync(path.join(ROOT, ...testsWorkflow.WORKFLOW_REL.split('/')), 'utf8').replace(/\r\n/g, '\n');
+const TESTS_TEMPLATE = fs.readFileSync(path.join(ROOT, ...testsWorkflow.TEMPLATE_REL.split('/')), 'utf8');
+const TEST_CONFIG = JSON.parse(fs.readFileSync(path.join(ROOT, ...shards.MANIFEST_REL.split('/')), 'utf8'));
 const MANIFEST = shards.loadManifest(ROOT);
 const DISCOVERED = shards.discoverTestFiles(ROOT);
 const clone = (value) => JSON.parse(JSON.stringify(value));
@@ -75,6 +80,7 @@ test('discovery finds every *.test.cjs entry and every runner mode refuses one t
   t.after(() => fs.rmSync(work, { recursive: true, force: true }));
   const tests = path.join(work, 'repo', 'tests');
   fs.mkdirSync(tests, { recursive: true });
+  writeTestConfig(work);
   fs.writeFileSync(path.join(tests, 'good.test.cjs'), '');
   fs.writeFileSync(path.join(tests, 'helper.cjs'), '');
   assert.deepEqual(shards.discoverTestFiles(work), ['repo/tests/good.test.cjs']);
@@ -102,10 +108,6 @@ test('discovery finds every *.test.cjs entry and every runner mode refuses one t
   // The CI aggregate check reports them too, next to its other errors.
   const err = sink();
   const previous = process.env.TEST_LEGS;
-  fs.mkdirSync(path.join(work, 'repo', 'contracts', 'ci'), { recursive: true });
-  fs.mkdirSync(path.join(work, '.github', 'workflows'), { recursive: true });
-  fs.writeFileSync(path.join(work, 'repo', 'contracts', 'ci', 'test-shards.json'), JSON.stringify(MANIFEST));
-  fs.writeFileSync(path.join(work, '.github', 'workflows', 'validate.yml'), WORKFLOW);
   try {
     process.env.TEST_LEGS = '{}';
     assert.equal(runner.main(['--verify-ci', path.join(work, 'none')], { root: work, out: sink(), err }), 1);
@@ -114,7 +116,12 @@ test('discovery finds every *.test.cjs entry and every runner mode refuses one t
     else process.env.TEST_LEGS = previous;
   }
   assert.match(err.text(), /link\.test\.cjs is not a regular file/);
+  // A checkout without Toolkit's workflows is named, not a crash.
+  assert.match(err.text(), /\.github\/workflows\/validate\.yml is missing/);
+  assert.match(err.text(), /\.github\/workflows\/toolkit-tests\.yml is missing/);
 });
+
+const legsFor = (set) => Object.fromEntries(shards.LEG_SETS[set].map(job => [job, { result: 'success', outputs: {} }]));
 
 // A tiny manifest and passing leg summaries for it, to mutate one fault at a time.
 function ciFixture() {
@@ -136,18 +143,17 @@ function ciFixture() {
       summary('linux', 'linux-2', ['repo/tests/b.test.cjs', 'repo/tests/c.test.cjs']),
       summary('windows', 'windows-1', files),
     ],
-    // The gate job's legs (route left out); legsFor('validate') gives the validate job's needs.
-    needs: Object.fromEntries(shards.TEST_JOBS.map(job => [job, { result: 'success', outputs: {} }])),
+    // The tests job's legs (route left out).
+    needs: legsFor('tests'),
   };
 }
 
-const legsFor = (set) => Object.fromEntries(shards.LEG_SETS[set].map(job => [job, { result: 'success', outputs: {} }]));
 const COMMIT = '0123456789abcdef0123456789abcdef01234567';
 const OTHER_COMMIT = 'fedcba9876543210fedcba9876543210fedcba98';
 
 test('the CI aggregate check passes only when every leg succeeded and covered every file once', () => {
   const good = ciFixture();
-  const ok = shards.verifyCiSummaries({ manifest: good.manifest, discovered: good.files, summaries: good.summaries, needs: good.needs, requiredJobs: shards.TEST_JOBS });
+  const ok = shards.verifyCiSummaries({ manifest: good.manifest, discovered: good.files, summaries: good.summaries, needs: good.needs, requiredJobs: shards.LEG_SETS.tests });
   assert.deepEqual(ok.errors, []);
   assert.equal(ok.totals.linux.tests, 6);
   assert.equal(ok.totals.windows.files, 3);
@@ -155,10 +161,8 @@ test('the CI aggregate check passes only when every leg succeeded and covered ev
     ['a failed leg', (f) => { f.needs['tests-windows'].result = 'failure'; }, /tests-windows finished as failure/],
     ['a cancelled leg', (f) => { f.needs['tests-linux'].result = 'cancelled'; }, /finished as cancelled/],
     ['a skipped leg', (f) => { f.needs['tests-linux'].result = 'skipped'; }, /finished as skipped/],
-    ['a failed Windows pack family', (f) => { f.needs['hook-pack-windows'].result = 'failure'; }, /hook-pack-windows finished as failure/],
-    ['a skipped Windows pack family', (f) => { f.needs['hook-pack-windows'].result = 'skipped'; }, /hook-pack-windows finished as skipped/],
-    ['a cancelled Windows pack family', (f) => { f.needs['hook-pack-windows'].result = 'cancelled'; }, /hook-pack-windows finished as cancelled/],
-    ['a missing Windows pack result', (f) => { delete f.needs['hook-pack-windows']; }, /required job hook-pack-windows is missing/],
+    ['a missing Windows leg result', (f) => { delete f.needs['tests-windows']; }, /required job tests-windows is missing/],
+    ['another job in place of a leg', (f) => { delete f.needs['tests-windows']; f.needs['hook-pack-windows'] = { result: 'success' }; }, /required job tests-windows is missing/],
     ['no leg results', (f) => { f.needs = null; }, /results \(needs\) are missing/],
     ['a missing summary', (f) => { f.summaries.splice(1, 1); }, /linux shard linux-2 has no summary/],
     ['a summary reported twice', (f) => { f.summaries.push(clone(f.summaries[0])); }, /reported twice/],
@@ -182,47 +186,69 @@ test('the CI aggregate check passes only when every leg succeeded and covered ev
     failed.files[1].failed = 1;
     const passed = { ...clone(rerun.summaries[2]), run_attempt: 2 };
     rerun.summaries.splice(2, 1, ...order.map(at => [failed, passed][at]));
-    assert.deepEqual(shards.verifyCiSummaries({ manifest: rerun.manifest, discovered: rerun.files, summaries: rerun.summaries, needs: rerun.needs, requiredJobs: shards.TEST_JOBS }).errors, [], `re-run order ${order}`);
+    assert.deepEqual(shards.verifyCiSummaries({ manifest: rerun.manifest, discovered: rerun.files, summaries: rerun.summaries, needs: rerun.needs, requiredJobs: shards.LEG_SETS.tests }).errors, [], `re-run order ${order}`);
   }
   for (const [label, mutate, pattern] of cases) {
     const fixture = ciFixture();
     mutate(fixture);
-    const { errors } = shards.verifyCiSummaries({ manifest: fixture.manifest, discovered: fixture.files, summaries: fixture.summaries, needs: fixture.needs, requiredJobs: shards.TEST_JOBS });
+    const { errors } = shards.verifyCiSummaries({ manifest: fixture.manifest, discovered: fixture.files, summaries: fixture.summaries, needs: fixture.needs, requiredJobs: shards.LEG_SETS.tests });
     assert.match(errors.join('\n'), pattern, label);
   }
+  // No unit runs twice: each system's summaries hold exactly the claimed units, once each, so the
+  // per-system file count equals the discovered units, and a unit a second leg also ran fails.
+  for (const system of shards.SYSTEMS) assert.equal(ok.totals[system].files, good.files.length, system);
+  const twice = ciFixture();
+  twice.summaries[1].files.push(clone(twice.summaries[0].files[0]));
+  assert.match(shards.verifyCiSummaries({ manifest: twice.manifest, discovered: twice.files, summaries: twice.summaries, needs: twice.needs, requiredJobs: shards.LEG_SETS.tests }).errors.join('\n'), /a\.test\.cjs/);
 });
 
 // Personal data is the copied guard's own required check (personal-data), as in every governed
-// repository, so validate no longer runs the guard from source a second time. Red before: the validate
-// check also needed personal-data-source.
-test('the validate check needs the gate and the issue-closure job, and every summary of the tested commit', () => {
+// repository, so validate no longer runs the guard from source a second time. The test legs moved to
+// the Toolkit Tests workflow, whose tests job checks them; the gate checks the jobs left in Validate.
+test('each job that checks needs its own job set, and the tests job every summary of the tested commit', () => {
+  assert.deepEqual(shards.LEG_SETS.tests, ['tests-linux', 'tests-windows']);
+  assert.deepEqual(shards.LEG_SETS.gate, ['tests-clock-ahead', 'hook-pack', 'hook-pack-windows']);
   assert.deepEqual(shards.LEG_SETS.validate, ['gate', 'issue-closure']);
-  assert.deepEqual(shards.LEG_SETS.gate, ['tests-linux', 'tests-windows', 'tests-clock-ahead', 'hook-pack', 'hook-pack-windows']);
+  const jobs = (set, mutate = () => {}) => {
+    const needs = legsFor(set);
+    mutate(needs);
+    return shards.jobErrors(needs, shards.LEG_SETS[set]).join('\n');
+  };
+  for (const set of Object.keys(shards.LEG_SETS)) assert.equal(jobs(set), '', set);
+  const jobCases = [
+    ['gate', 'a failed Windows pack family', (n) => { n['hook-pack-windows'].result = 'failure'; }, /hook-pack-windows finished as failure/],
+    ['gate', 'a skipped Windows pack family', (n) => { n['hook-pack-windows'].result = 'skipped'; }, /hook-pack-windows finished as skipped/],
+    ['gate', 'a cancelled Windows pack family', (n) => { n['hook-pack-windows'].result = 'cancelled'; }, /hook-pack-windows finished as cancelled/],
+    ['gate', 'a missing Windows pack result', (n) => { delete n['hook-pack-windows']; }, /required job hook-pack-windows is missing/],
+    ['gate', 'a skipped clock-ahead run', (n) => { n['tests-clock-ahead'].result = 'skipped'; }, /tests-clock-ahead finished as skipped/],
+    ['validate', 'the gate failed', (n) => { n.gate.result = 'failure'; }, /test job gate finished as failure/],
+    ['validate', 'the gate skipped', (n) => { n.gate.result = 'skipped'; }, /gate finished as skipped/],
+    ['validate', 'the gate missing', (n) => { delete n.gate; }, /required job gate is missing/],
+    ['validate', 'issue-closure failed (a bad body)', (n) => { n['issue-closure'].result = 'failure'; }, /issue-closure finished as failure/],
+    ['validate', 'issue-closure missing', (n) => { delete n['issue-closure']; }, /required job issue-closure is missing/],
+  ];
+  for (const [set, label, mutate, pattern] of jobCases) assert.match(jobs(set, mutate), pattern, label);
+  assert.match(shards.jobErrors(null, shards.LEG_SETS.gate).join('\n'), /results \(needs\) are missing/);
+  assert.match(shards.jobErrors(legsFor('gate'), []).join('\n'), /not named/);
+  // One job's needs never stand in for another's.
+  assert.match(shards.jobErrors(legsFor('gate'), shards.LEG_SETS.validate).join('\n'), /required job gate is missing/);
+  assert.match(shards.jobErrors(legsFor('tests'), shards.LEG_SETS.gate).join('\n'), /required job tests-clock-ahead is missing/);
   const check = (mutate, options = {}) => {
     const fixture = ciFixture();
-    fixture.needs = legsFor('validate');
     for (const summary of fixture.summaries) summary.commit = COMMIT;
     mutate(fixture);
-    return shards.verifyCiSummaries({ manifest: fixture.manifest, discovered: fixture.files, summaries: fixture.summaries, needs: fixture.needs, commit: COMMIT, ...options }).errors.join('\n');
+    return shards.verifyCiSummaries({ manifest: fixture.manifest, discovered: fixture.files, summaries: fixture.summaries, needs: fixture.needs, requiredJobs: shards.LEG_SETS.tests, commit: COMMIT, ...options }).errors.join('\n');
   };
-  assert.equal(check(() => {}), '', 'the default set is the validate job\'s');
+  assert.equal(check(() => {}), '');
   assert.equal(check(() => {}, { commit: null }), '', 'no commit given: outside CI the commit is not checked');
-  const cases = [
-    ['the gate failed', (f) => { f.needs.gate.result = 'failure'; }, /test job gate finished as failure/],
-    ['the gate skipped', (f) => { f.needs.gate.result = 'skipped'; }, /gate finished as skipped/],
-    ['the gate missing', (f) => { delete f.needs.gate; }, /required job gate is missing/],
-    ['issue-closure failed (a bad body)', (f) => { f.needs['issue-closure'].result = 'failure'; }, /issue-closure finished as failure/],
-    ['issue-closure missing', (f) => { delete f.needs['issue-closure']; }, /required job issue-closure is missing/],
-    ['a summary of another commit', (f) => { f.summaries[1].commit = OTHER_COMMIT; }, /linux summary of shard linux-2 tested commit fedcba987654, not 0123456789ab[\s\S]*linux-2 has no summary/],
-    ['a summary with no commit', (f) => { delete f.summaries[2].commit; }, /windows summary of shard windows-1 tested commit unknown/],
-  ];
-  for (const [label, mutate, pattern] of cases) assert.match(check(mutate), pattern, label);
-  // The gate's legs never stand in for the validate job's needs, nor the other way round.
-  assert.match(check((f) => { f.needs = legsFor('gate'); }), /required job gate is missing/);
-  assert.match(check(() => {}, { requiredJobs: shards.LEG_SETS.gate }), /required job tests-linux is missing/);
+  assert.match(check((f) => { f.summaries[1].commit = OTHER_COMMIT; }), /linux summary of shard linux-2 tested commit fedcba987654, not 0123456789ab[\s\S]*linux-2 has no summary/);
+  assert.match(check((f) => { delete f.summaries[2].commit; }), /windows summary of shard windows-1 tested commit unknown/);
+  assert.equal(check(() => {}, { requiredJobs: undefined }), '', 'the default set is the tests job\'s');
+  assert.match(check(() => {}, { requiredJobs: [] }), /not named/, 'an empty set passes nothing');
+  assert.match(check((f) => { f.needs = legsFor('gate'); }), /required job tests-linux is missing/);
 });
 
-test('in GitHub Actions a shard summary records the tested commit and --legs picks the job set', () => {
+test('in GitHub Actions a shard summary records the tested commit and --verify-jobs picks the job set', () => {
   assert.equal(runner.testedCommit({ GITHUB_ACTIONS: 'true', GITHUB_SHA: COMMIT }), COMMIT);
   assert.equal(runner.testedCommit({ GITHUB_SHA: COMMIT }), null, 'only inside GitHub Actions');
   assert.equal(runner.testedCommit({ GITHUB_ACTIONS: 'true', GITHUB_SHA: 'main' }), null, 'only a full commit SHA');
@@ -232,10 +258,11 @@ test('in GitHub Actions a shard summary records the tested commit and --legs pic
   assert.equal(runner.verifyCommit({ GITHUB_ACTIONS: 'true', GITHUB_SHA: COMMIT, TESTED_COMMIT: '' }), COMMIT);
   assert.equal(runner.verifyCommit({ GITHUB_ACTIONS: 'true', GITHUB_SHA: COMMIT, TESTED_COMMIT: 'main' }), COMMIT);
   assert.equal(runner.verifyCommit({ GITHUB_SHA: COMMIT, TESTED_COMMIT: OTHER_COMMIT }), null);
-  assert.equal(runner.parseArgs(['--verify-ci', 'x', '--legs', 'gate']).legs, 'gate');
-  assert.equal(runner.parseArgs(['--verify-ci', 'x']).legs, undefined);
-  assert.throws(() => runner.parseArgs(['--verify-ci', 'x', '--legs', 'all']), /--legs is one of validate, gate/);
-  assert.throws(() => runner.parseArgs(['--all', '--legs', 'gate']), /--legs goes with --verify-ci/);
+  assert.deepEqual([runner.parseArgs(['--verify-jobs', 'gate']).mode, runner.parseArgs(['--verify-jobs', 'gate']).legs], ['verify-jobs', 'gate']);
+  assert.equal(runner.parseArgs(['--verify-jobs', 'validate']).legs, 'validate');
+  assert.throws(() => runner.parseArgs(['--verify-jobs', 'tests']), /--verify-jobs is one of gate, validate/);
+  assert.throws(() => runner.parseArgs(['--verify-ci', 'x', '--verify-jobs', 'gate']), /Choose one of/);
+  assert.throws(() => runner.parseArgs(['--verify-ci', 'x', '--legs', 'gate']), /Unknown option --legs/);
 });
 
 test('in GitHub Actions a shard summary records the run that measured it', () => {
@@ -249,12 +276,8 @@ test('a one-file shard run writes run_id into its summary only inside GitHub Act
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-run-id-'));
   t.after(() => fs.rmSync(work, { recursive: true, force: true }));
   fs.mkdirSync(path.join(work, 'repo', 'tests'), { recursive: true });
-  fs.mkdirSync(path.join(work, 'repo', 'contracts', 'ci'), { recursive: true });
   fs.writeFileSync(path.join(work, 'repo', 'tests', 'one.test.cjs'), "require('node:test')('passes', () => {});\n");
-  fs.writeFileSync(path.join(work, 'repo', 'contracts', 'ci', 'test-shards.json'), JSON.stringify({
-    schema: shards.MANIFEST_SCHEMA,
-    systems: { linux: { shards: [{ id: 'linux-1', rest: true }] }, windows: { shards: [{ id: 'windows-1', rest: true }] } },
-  }));
+  writeTestConfig(work);
   const system = shards.platformSystem();
   // main reads the run's identity from process.env; NODE_TEST_CONTEXT is unset so the inner node --test is a fresh run.
   const run = (args, vars) => {
@@ -402,60 +425,142 @@ function pinnedActions(workflow) {
   return [...new Set([...workflow.matchAll(/^ {8}uses: ([^@\s]+)@/gm)].map((match) => match[1]))];
 }
 
-// The drift cases, run against the live workflow and against copies with updated pins.
-function assertDriftGuard(WORKFLOW) {
-  assert.deepEqual(shards.workflowErrors(WORKFLOW, MANIFEST), []);
-  const shardStep = 'node repo/scripts/run-tests.cjs --shard ${{ matrix.shard }} --os windows';
-  const verify = `          ${shards.GATE_VERIFY_COMMAND}`;
-  const finalVerify = `          ${shards.VERIFY_COMMAND}\n`;
+// The two drift guards over a workflow text: validate.yml against its pinned text, toolkit-tests.yml
+// against its render of the template and Toolkit's test config.
+const GUARDS = Object.freeze({
+  validate: (text) => shards.workflowErrors(text),
+  tests: (text) => testsWorkflow.workflowErrors(text, TESTS_TEMPLATE, TEST_CONFIG),
+});
+
+// The drift cases of the Toolkit Tests workflow, run against the live copy and copies with updated pins.
+function assertTestsGuard(WORKFLOW) {
+  const errorsOf = GUARDS.tests;
+  assert.deepEqual(errorsOf(WORKFLOW), []);
+  const legStep = 'node repo/scripts/run-tests.cjs --shard ${{ matrix.shard }} --os windows';
   const heavyIf = "    if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}\n";
-  const gateNeeds = 'needs: [route, tests-linux, tests-windows, tests-clock-ahead, hook-pack, hook-pack-windows]';
-  const validateNeeds = 'needs: [gate, issue-closure]';
+  const testsNeeds = 'needs: [route, tests-linux, tests-windows]';
+  const checks = '          node repo/scripts/run-tests.cjs --unclaimed\n          node repo/scripts/check-test-durations.cjs --ci\n          node repo/scripts/run-tests.cjs --verify-ci "$RUNNER_TEMP/test-summaries"\n';
   const mutations = [
-    ['a narrowed file list', WORKFLOW.replace(shardStep, 'node repo/scripts/run-tests.cjs repo/tests/skill-routing.test.cjs')],
-    ['the runner replaced by node --test', WORKFLOW.replace(shardStep, 'node --test repo/tests/a.test.cjs')],
-    ['a shard step that runs everything', WORKFLOW.replace(shardStep, 'node repo/scripts/run-tests.cjs --all')],
+    ['a narrowed file list', WORKFLOW.replace(legStep, 'node repo/scripts/run-tests.cjs repo/tests/skill-routing.test.cjs')],
+    ['the runner replaced by node --test', WORKFLOW.replace(legStep, 'node --test repo/tests/a.test.cjs')],
+    ['a leg step that runs everything', WORKFLOW.replace(legStep, 'node repo/scripts/run-tests.cjs --all')],
+    ['a leg that ignores its leg', WORKFLOW.replace(legStep, 'node repo/scripts/run-tests.cjs --shard windows-1 --os windows')],
+    ['a leg run on the other system', WORKFLOW.replace(legStep, 'node repo/scripts/run-tests.cjs --shard ${{ matrix.shard }} --os linux')],
     ['a name filter', WORKFLOW.replace('--os linux', '--os linux --test-name-pattern=fast')],
-    ['if: false on a step', WORKFLOW.replace('      - name: Run test shard\n', '      - name: Run test shard\n        if: false\n')],
+    ['if: false on a step', WORKFLOW.replace('      - name: Run test leg\n', '      - name: Run test leg\n        if: false\n')],
+    ['a condition on the leg step', WORKFLOW.replace('      - name: Run test leg\n', "      - name: Run test leg\n        if: ${{ github.event_name == 'push' }}\n")],
     ['; exit 0', WORKFLOW.replace('test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json"\n', 'test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json"; exit 0\n')],
     ['|| true', WORKFLOW.replace('test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json"\n', 'test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json" || true\n')],
     ['continue-on-error', WORKFLOW.replace('    timeout-minutes: 30\n', '    timeout-minutes: 30\n    continue-on-error: true\n')],
-    ['a matrix include', WORKFLOW.replace('        shard: [linux-1, linux-2]\n', '        shard: [linux-1, linux-2]\n        include:\n          - shard: linux-1\n')],
-    ['a matrix exclude', WORKFLOW.replace('        shard: [linux-1, linux-2]\n', '        shard: [linux-1, linux-2]\n        exclude:\n          - shard: linux-2\n')],
-    ['a shard dropped from the matrix', WORKFLOW.replace('[windows-1, windows-2, windows-3, windows-4]', '[windows-1, windows-2, windows-3]')],
+    ['a matrix include', WORKFLOW.replace('        shard: ${{ fromJSON(needs.route.outputs.linux) }}\n', '        shard: ${{ fromJSON(needs.route.outputs.linux) }}\n        include:\n          - shard: linux-1\n')],
+    ['a matrix exclude', WORKFLOW.replace('        shard: ${{ fromJSON(needs.route.outputs.linux) }}\n', '        shard: ${{ fromJSON(needs.route.outputs.linux) }}\n        exclude:\n          - shard: linux-2\n')],
+    ['a matrix of fixed legs that drops one', WORKFLOW.replace('${{ fromJSON(needs.route.outputs.windows) }}', '[windows-1, windows-2, windows-3]')],
+    ['the Windows legs read from the Linux list', WORKFLOW.replace('${{ fromJSON(needs.route.outputs.windows) }}', '${{ fromJSON(needs.route.outputs.linux) }}')],
+    ['the leg list no longer passed out of the route job', WORKFLOW.replace('      windows: ${{ steps.route.outputs.windows }}\n', '')],
     ['fail-fast turned on', WORKFLOW.replace('fail-fast: false', 'fail-fast: true')],
     ['the leg timeout removed', WORKFLOW.replace('    timeout-minutes: 30\n', '')],
-    ['the aggregate condition removed (a failed shard would skip it)', WORKFLOW.replace('\n    if: ${{ !cancelled() }}\n', '\n')],
-    ['the aggregate skipped on failure', WORKFLOW.replace('\n    if: ${{ !cancelled() }}\n', '\n    if: ${{ success() }}\n')],
-    ['the aggregate run in a cancelled run (a false failure)', WORKFLOW.replace('\n    if: ${{ !cancelled() }}\n', '\n    if: ${{ always() }}\n')],
+    ['the tests check condition removed (a failed leg would skip it)', WORKFLOW.replace(`${testsNeeds}\n    if: \${{ !cancelled() }}\n`, `${testsNeeds}\n`)],
+    ['the tests check skipped on failure', WORKFLOW.replace(`${testsNeeds}\n    if: \${{ !cancelled() }}\n`, `${testsNeeds}\n    if: \${{ success() }}\n`)],
+    ['the tests check run in a cancelled run (a false failure)', WORKFLOW.replace(`${testsNeeds}\n    if: \${{ !cancelled() }}\n`, `${testsNeeds}\n    if: \${{ always() }}\n`)],
+    ['the tests check not waiting for Windows', WORKFLOW.replace(testsNeeds, 'needs: [route, tests-linux]')],
+    ['a title or body edit cancels the run in progress', WORKFLOW.replace("  cancel-in-progress: ${{ github.event.action != 'edited' }}\n", '  cancel-in-progress: true\n')],
+    ['a body edit no longer runs the tests check', WORKFLOW.replace('types: [opened, edited, reopened, synchronize]', 'types: [opened, reopened, synchronize]')],
+    ['edit runs in their own group, racing the code run', WORKFLOW.replace("github.event_name == 'pull_request' && github.ref ||", "github.event_name == 'pull_request' && format('{0}-{1}', github.ref, github.event.action) ||")],
+    ['the legs run only on a light run', WORKFLOW.split(heavyIf).join(heavyIf.replace("!= 'light'", "== 'light'"))],
+    ['a failed route job skipping the legs', WORKFLOW.split(heavyIf).join("    if: ${{ needs.route.outputs.mode != 'light' }}\n")],
+    ['the route job given write access', WORKFLOW.replace('      actions: read\n', '      actions: write\n')],
+    ['the route job running another script', WORKFLOW.replace('node repo/scripts/ci-validate-route.cjs route tests', 'node repo/scripts/other.cjs route tests')],
+    ['the route job reading the Validate runs', WORKFLOW.replace('node repo/scripts/ci-validate-route.cjs route tests', 'node repo/scripts/ci-validate-route.cjs route validate')],
+    ['the legs not checked again', WORKFLOW.replace('node repo/scripts/ci-validate-route.cjs legs tests', 'node repo/scripts/ci-validate-route.cjs route tests')],
+    ['the legs taken from the route job', WORKFLOW.replace('          TEST_LEGS: ${{ steps.legs.outputs.legs }}\n', '          TEST_LEGS: ${{ needs.route.outputs.mode }}\n')],
+    ['the tested commit not checked', WORKFLOW.replace('          TESTED_COMMIT: ${{ steps.legs.outputs.tested }}\n', '')],
+    ['the summary artifact no longer naming the tested commit', WORKFLOW.split('-attempt-${{ github.run_attempt }}-${{ github.sha }}\n').join('-attempt-${{ github.run_attempt }}\n')],
+    ['the summaries read from the route job', WORKFLOW.replace('          run-id: ${{ steps.legs.outputs.run_id }}', '          run-id: ${{ needs.route.outputs.run_id }}')],
+    ['the summaries not merged', WORKFLOW.replace('          merge-multiple: true', '          merge-multiple: false')],
+    ['the summaries downloaded elsewhere', WORKFLOW.replace('          path: ${{ runner.temp }}/test-summaries', '          path: ${{ runner.temp }}/other')],
+    ['a failed leg no longer uploads its summary', WORKFLOW.replace('        if: ${{ !cancelled() }}\n', '')],
+    ['the summary check removed', WORKFLOW.replace(checks, checks.split('\n').slice(0, 2).join('\n') + '\n')],
+    ['the unclaimed check removed', WORKFLOW.replace(checks, checks.split('\n').slice(1).join('\n'))],
+    ['the budget check removed', WORKFLOW.replace('          node repo/scripts/check-test-durations.cjs --ci\n', '')],
+    ['the setup step removed', WORKFLOW.replace('      - name: Set up the repository\n        uses: ./.github/actions/toolkit-test-setup\n\n', '')],
+    ['a step before the leg', WORKFLOW.replace('      - name: Run test leg\n', '      - name: Extra\n        run: echo hi\n\n      - name: Run test leg\n')],
+    ['an env value on the leg step', WORKFLOW.replace('      - name: Run test leg\n', '      - name: Run test leg\n        env:\n          NODE_OPTIONS: --require ./x.cjs\n')],
+    ['an extra job', `${WORKFLOW}\n  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n`],
+    ['a leg job removed', WORKFLOW.replace(/\n  tests-windows:\n[\s\S]*?(?=\n  tests:\n)/, '')],
+    ['wider permissions', WORKFLOW.replace('\npermissions:\n  contents: read\n', '\npermissions:\n  contents: write\n')],
+    ['another trigger', WORKFLOW.replace('  pull_request:\n', '  pull_request:\n  workflow_dispatch:\n')],
+    ['a workflow default shell', WORKFLOW.replace('\njobs:\n', '\ndefaults:\n  run:\n    "shell": bash {0}\njobs:\n')],
+    ['a comment, then a job-level env value', `${WORKFLOW}#\n    env:\n      NODE_OPTIONS: --require ./x.cjs\n`],
+    ['the header for another workflow', WORKFLOW.replace(':RENDERED tests ', ':RENDERED validate ')],
+    ['the header for another layout', WORKFLOW.replace(/ layout=1\n/, ' layout=2\n')],
+    ['no header', WORKFLOW.slice(WORKFLOW.indexOf('\n') + 1)],
+    ['the note edited', WORKFLOW.replace('Do not edit it here', 'Edit it here')],
+  ];
+  for (const [label, mutated] of mutations) {
+    assert.notEqual(mutated, WORKFLOW, `${label} must change the workflow`);
+    assert.notDeepEqual(errorsOf(mutated), [], `the drift guard must reject ${label}`);
+  }
+  // The header's commit may be any commit: the Toolkit's own copy runs its own checkout.
+  assert.deepEqual(errorsOf(WORKFLOW.replace(/ toolkit=[0-9a-f]{40} /, ` toolkit=${'a'.repeat(40)} `)), []);
+  assert.deepEqual(errorsOf(WORKFLOW.replace(/\n/g, '\r\n')), [], 'a CRLF checkout still matches');
+  // The forbidden-pattern list is a second line of defence and catches the usual spellings by itself.
+  for (const text of ['shell: bash {0}', 'set +e', 'x || echo ok', 'continue-on-error: true', 'node --test x']) {
+    assert.match(errorsOf(`${WORKFLOW}# ${text}\n`).join('\n'), /toolkit-tests\.yml must not contain/, text);
+  }
+  // A config change is a render change: the copy no longer matches until it is written again.
+  assert.match(testsWorkflow.workflowErrors(WORKFLOW, TESTS_TEMPLATE, { ...TEST_CONFIG, secrets: ['EXAMPLE_TOKEN'] }).join('\n'), /differs from its render/);
+  assert.match(testsWorkflow.workflowErrors(WORKFLOW, TESTS_TEMPLATE, { ...TEST_CONFIG, setup: false }).join('\n'), /differs from its render/);
+  assert.match(testsWorkflow.workflowErrors(WORKFLOW, TESTS_TEMPLATE, { ...TEST_CONFIG, pieces: [] }).join('\n'), /is not usable/);
+  // A leg change is not: the route job reads the legs from the config.
+  const legs = clone(TEST_CONFIG);
+  legs.systems.linux.shards.splice(1, 0, { id: 'linux-9', files: [legs.systems.linux.shards[0].files.pop()] });
+  assert.deepEqual(testsWorkflow.workflowErrors(WORKFLOW, TESTS_TEMPLATE, legs), []);
+}
+
+// The drift cases of validate.yml, run against the live workflow and copies with updated pins.
+function assertValidateGuard(WORKFLOW) {
+  const errorsOf = GUARDS.validate;
+  assert.deepEqual(errorsOf(WORKFLOW), []);
+  const verify = `          ${shards.GATE_VERIFY_COMMAND}`;
+  const heavyIf = "    if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}\n";
+  const gateNeeds = 'needs: [route, tests-clock-ahead, hook-pack, hook-pack-windows]';
+  const validateNeeds = 'needs: [gate, issue-closure]';
+  const testsResult = `        run: ${shards.TESTS_RESULT_COMMAND}\n`;
+  const mutations = [
     ['a title or body edit cancels the run in progress', WORKFLOW.replace("  cancel-in-progress: ${{ github.event.action != 'edited' }}\n", '  cancel-in-progress: true\n')],
     ['no new commit cancels the run in progress', WORKFLOW.replace("  cancel-in-progress: ${{ github.event.action != 'edited' }}\n", '  cancel-in-progress: false\n')],
     ['a body edit no longer runs the checks', WORKFLOW.replace('types: [opened, edited, reopened, synchronize]', 'types: [opened, reopened, synchronize]')],
     ['edit runs in their own group, racing the code run', WORKFLOW.replace("github.event_name == 'pull_request' && github.ref ||", "github.event_name == 'pull_request' && format('{0}-{1}', github.ref, github.event.action) ||")],
-    ['the gate not waiting for Windows', WORKFLOW.replace(gateNeeds, 'needs: [route, tests-linux, tests-clock-ahead, hook-pack]')],
-    ['the gate not waiting for the clock-ahead run', WORKFLOW.replace(gateNeeds, 'needs: [route, tests-linux, tests-windows, hook-pack, hook-pack-windows]')],
+    ['the gate not waiting for the clock-ahead run', WORKFLOW.replace(gateNeeds, 'needs: [route, hook-pack, hook-pack-windows]')],
     ['the aggregate not waiting for the gate', WORKFLOW.replace(validateNeeds, 'needs: [issue-closure]')],
-    ['the aggregate needing the test jobs directly (a light run would skip them)', WORKFLOW.replace(validateNeeds, 'needs: [gate, tests-linux, issue-closure]')],
+    ['the aggregate needing the test jobs directly (a light run would skip them)', WORKFLOW.replace(validateNeeds, 'needs: [gate, hook-pack, issue-closure]')],
     ['the aggregate condition removed', WORKFLOW.replace(`${validateNeeds}\n    if: \${{ !cancelled() }}\n`, `${validateNeeds}\n`)],
     ['the aggregate run in a cancelled run', WORKFLOW.replace(`${validateNeeds}\n    if: \${{ !cancelled() }}\n`, `${validateNeeds}\n    if: \${{ always() }}\n`)],
+    ['the gate condition removed (a failed pack would skip it)', WORKFLOW.replace(`${gateNeeds}\n    if: \${{ !cancelled() }}\n`, `${gateNeeds}\n`)],
     ['the test jobs run only on a light run', WORKFLOW.split(heavyIf).join(heavyIf.replace("!= 'light'", "== 'light'"))],
-    ['one test job skipped on light runs no longer', WORKFLOW.replace(`  tests-windows:\n    needs: [route]\n${heavyIf}`, '  tests-windows:\n')],
+    ['one test job skipped on light runs no longer', WORKFLOW.replace(`  hook-pack-windows:\n    needs: [route]\n${heavyIf}`, '  hook-pack-windows:\n')],
     ['a failed route job skipping the test jobs', WORKFLOW.split(heavyIf).join("    if: ${{ needs.route.outputs.mode != 'light' }}\n")],
-    ['the route job removed', WORKFLOW.replace(/\n  route:\n[\s\S]*?(?=\n  tests-linux:\n)/, '')],
+    ['the route job removed', WORKFLOW.replace(/\n  route:\n[\s\S]*?(?=\n  tests-clock-ahead:\n)/, '')],
     ['the route job given write access', WORKFLOW.replace('      actions: read\n', '      actions: write\n')],
-    ['the route job running another script', WORKFLOW.replace('node repo/scripts/ci-validate-route.cjs route', 'node repo/scripts/other.cjs route')],
-    ['the gate legs not checked again', WORKFLOW.replace('node repo/scripts/ci-validate-route.cjs legs', 'node repo/scripts/ci-validate-route.cjs route')],
-    ['the gate check given another leg set', WORKFLOW.replace(' --legs gate', '')],
+    ['the route job running another script', WORKFLOW.replace('node repo/scripts/ci-validate-route.cjs route validate', 'node repo/scripts/other.cjs route validate')],
+    ['the route job reading the Toolkit Tests runs', WORKFLOW.replace('node repo/scripts/ci-validate-route.cjs route validate', 'node repo/scripts/ci-validate-route.cjs route tests')],
+    ['the gate legs not checked again', WORKFLOW.replace('node repo/scripts/ci-validate-route.cjs legs validate', 'node repo/scripts/ci-validate-route.cjs route validate')],
+    ['the gate check given another job set', WORKFLOW.replace(`${verify}`, '          node repo/scripts/run-tests.cjs --verify-jobs validate')],
     ['the gate legs taken from the route job', WORKFLOW.replace('          TEST_LEGS: ${{ steps.legs.outputs.legs }}\n', '          TEST_LEGS: ${{ needs.route.outputs.mode }}\n')],
-    ['the summary artifact no longer naming the tested commit', WORKFLOW.split('-attempt-${{ github.run_attempt }}-${{ github.sha }}\n').join('-attempt-${{ github.run_attempt }}\n')],
-    ['the validate summaries read from the route job', WORKFLOW.replace('          run-id: ${{ needs.gate.outputs.legs_run_id || github.run_id }}', '          run-id: ${{ needs.route.outputs.run_id }}')],
-    ['the validate summary check removed', WORKFLOW.replace(finalVerify, '')],
-    ['the validate summary check given the gate set', WORKFLOW.replace(finalVerify, `${verify}\n`)],
+    ['the clock-ahead summary no longer naming the tested commit', WORKFLOW.split('-attempt-${{ github.run_attempt }}-${{ github.sha }}\n').join('-attempt-${{ github.run_attempt }}\n')],
+    ['the clock-ahead summary not uploaded', WORKFLOW.replace(/\n {6}- name: Upload the clock-ahead summary\n[\s\S]*?retention-days: 7\n/, '\n')],
+    ['the clock-ahead summary not written', WORKFLOW.replace(' --summary "${{ runner.temp }}/summary/clock-ahead-summary-attempt-${{ github.run_attempt }}.json"', '')],
+    ['the validate jobs check removed', WORKFLOW.replace(/\n {6}- name: Check every job passed\n[\s\S]*?(?=\n {6}- name: Check the Toolkit Tests result\n)/, '\n')],
+    ['the validate jobs check given the gate set', WORKFLOW.replace('run-tests.cjs --verify-jobs validate', 'run-tests.cjs --verify-jobs gate')],
+    ['the Toolkit Tests result not read', WORKFLOW.replace(testsResult, '        run: echo skipped\n')],
+    ['the Toolkit Tests result read for another commit', WORKFLOW.replace('          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}\n', '          HEAD_SHA: ${{ github.event.pull_request.base.sha }}\n')],
+    ['the Toolkit Tests result read without the read token', WORKFLOW.replace(/(\n {6}- name: Check the Toolkit Tests result\n {8}env:\n) {10}GH_TOKEN: \$\{\{ github\.token \}\}\n/, '$1')],
+    ['the validate job given less time than the tests take', WORKFLOW.replace(/(\n  validate:\n[\s\S]*?)timeout-minutes: 45/, '$1timeout-minutes: 10')],
+    ['a condition on the Toolkit Tests result step', WORKFLOW.replace('      - name: Check the Toolkit Tests result\n', "      - name: Check the Toolkit Tests result\n        if: ${{ github.event_name == 'push' }}\n")],
     ['a condition on the validate step', WORKFLOW.replace('      - name: Check every job passed\n', "      - name: Check every job passed\n        if: ${{ github.event_name == 'push' }}\n")],
     ['the clock-ahead job removed', WORKFLOW.replace(/\n  tests-clock-ahead:\n[\s\S]*?(?=\n  hook-pack:\n)/, '')],
     ['the clock-ahead run narrowed to one file', WORKFLOW.replace('--clock-ahead --clock-offset-days 400', 'repo/tests/skill-routing.test.cjs --clock-offset-days 400')],
     ['the clock-ahead run moved one day only', WORKFLOW.replace('--clock-ahead --clock-offset-days 400', '--clock-ahead --clock-offset-days 1')],
-    ['a failed shard no longer uploads its summary', WORKFLOW.replace('        if: ${{ !cancelled() }}\n', '')],
     ['the closure check removed', WORKFLOW.replace(/\n  issue-closure:\n[\s\S]*?(?=\n  gate:\n)/, '')],
     ['the aggregate not waiting for closure safety', WORKFLOW.replace(validateNeeds, 'needs: [gate]')],
     ['the closure check given write permissions', WORKFLOW.replace('      issues: read', '      issues: write')],
@@ -466,36 +571,26 @@ function assertDriftGuard(WORKFLOW) {
     ['the hook pack dropped on Windows', WORKFLOW.replace('    runs-on: windows-latest\n    timeout-minutes: 15', '    runs-on: ubuntu-latest\n    timeout-minutes: 15')],
     ['the Windows pack job removed', WORKFLOW.replace(/\n  hook-pack-windows:\n[\s\S]*?(?=\n  issue-closure:\n)/, '')],
     ['the closure matrix family dropped', WORKFLOW.replace(' closure-matrix,', '')],
-    ['the env edit family dropped', WORKFLOW.replace(' env-edit+fault+gate-chat+merge-auto+merge-launch,', ' fault+gate-chat+merge-auto+merge-launch,')],
-    ['the closure shell family dropped', WORKFLOW.replace(' closure-shell,', '')],
     ['a Windows family dropped', WORKFLOW.replace(' env-edit+fault+gate-chat+merge-auto+merge-launch,', ' env-edit+gate-chat+merge-auto+merge-launch,')],
-    ['a split merge family dropped on Windows', WORKFLOW.replace('+gate-chat+merge-auto+merge-launch,', '+gate-chat+merge-launch,')],
     ['a Windows family duplicated', WORKFLOW.replace(', merge-sequence+push]', ', merge-sequence+push+merge]')],
     ['a Windows group dropped', WORKFLOW.replace(', merge-sequence+push]', ']')],
-    ['the Windows groups split back into one job per family', WORKFLOW.replace('attribution+issue-closure', 'attribution, issue-closure')],
     ['the Windows group left unquoted for PowerShell', WORKFLOW.replace('--family "${{ matrix.families }}" --budget-seconds 420', '--family ${{ matrix.families }} --budget-seconds 420')],
-    ['a Windows family filter removed', WORKFLOW.replace(' --family "${{ matrix.families }}" --budget-seconds 420', ' --budget-seconds 420')],
     ['the Windows pack budget raised', WORKFLOW.replace(' --family "${{ matrix.families }}" --budget-seconds 420', ' --family "${{ matrix.families }}" --budget-seconds 480')],
-    ['a Linux family dropped', WORKFLOW.replace('families: [attribution+closure-matrix+env-edit+', 'families: [attribution+closure-matrix+')],
     ['a Linux group dropped', WORKFLOW.replace('+merge-launch+push, closure-shell+fault+gate-chat+issue-closure+merge-sequence]', '+merge-launch+push]')],
-    ['a split merge family dropped on Linux', WORKFLOW.replace('+merge+merge-auto+merge-launch+push,', '+merge+merge-auto+push,')],
-    ['the Linux pack back to one job of every family', WORKFLOW.replace(' --family "${{ matrix.families }}" --budget-seconds 360', ' --budget-seconds 360')],
     ['the Linux pack budget raised', WORKFLOW.replace(' --budget-seconds 360', ' --budget-seconds 480')],
     ['the Windows pack made optional', WORKFLOW.replace('  hook-pack-windows:\n', '  hook-pack-windows:\n    continue-on-error: true\n')],
-    ['the gate not waiting for Windows families', WORKFLOW.replace(gateNeeds, 'needs: [route, tests-linux, tests-windows, tests-clock-ahead, hook-pack]')],
-    ['the hook pack budget removed', WORKFLOW.replace(' --budget-seconds 360', '')],
-    ['the gate not waiting for the hook pack', WORKFLOW.replace(gateNeeds, 'needs: [route, tests-linux, tests-windows, tests-clock-ahead, hook-pack-windows]')],
-    ['the summary check removed', WORKFLOW.replace(`\n${verify}`, '')],
-    ['the summary check not last', WORKFLOW.replace(`\n${verify}`, '').replace('          node repo/scripts/validate-toolkit.cjs\n', `          node repo/scripts/validate-toolkit.cjs\n${verify}\n`)],
-    ['the leg results not passed in', WORKFLOW.replace('          TEST_LEGS: ${{ toJSON(needs) }}\n', '')],
-    ['a step before Run validation', WORKFLOW.replace('          python-version: \'3.12\'\n\n      # The one', '          python-version: \'3.12\'\n\n      - name: Extra\n        run: echo hi\n\n      # The one')],
+    ['the gate not waiting for Windows families', WORKFLOW.replace(gateNeeds, 'needs: [route, tests-clock-ahead, hook-pack]')],
+    ['the gate not waiting for the hook pack', WORKFLOW.replace(gateNeeds, 'needs: [route, tests-clock-ahead, hook-pack-windows]')],
+    ['the jobs check removed from the gate', WORKFLOW.replace(`\n${verify}`, '')],
+    ['the jobs check not last', WORKFLOW.replace(`\n${verify}`, '').replace('          node repo/scripts/validate-toolkit.cjs\n', `          node repo/scripts/validate-toolkit.cjs\n${verify}\n`)],
+    ['a step before Run validation', WORKFLOW.replace('      # The one gate list', '      - name: Extra\n        run: echo hi\n\n      # The one gate list')],
     ['a condition on the gate step', WORKFLOW.replace('      - name: Run validation\n', '      - name: Run validation\n        if: ${{ github.event_name == \'push\' }}\n')],
     ['an extra job', `${WORKFLOW}\n  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n`],
-    ['a test job removed', WORKFLOW.replace(/\n  tests-windows:\n[\s\S]*?(?=\n  tests-clock-ahead:\n)/, '')],
+    ['the test legs back in Validate', WORKFLOW.replace('\n  tests-clock-ahead:\n', '\n  tests-linux:\n    needs: [route]\n    runs-on: ubuntu-latest\n    steps:\n      - run: node repo/scripts/run-tests.cjs --shard linux-1 --os linux\n\n  tests-clock-ahead:\n')],
   ];
   for (const [label, mutated] of mutations) {
     assert.notEqual(mutated, WORKFLOW, `${label} must change the workflow`);
-    assert.notDeepEqual(shards.workflowErrors(mutated, MANIFEST), [], `the drift guard must reject ${label}`);
+    assert.notDeepEqual(errorsOf(mutated), [], `the drift guard must reject ${label}`);
   }
   // The whole file is pinned, with only the gate command list read from it. Each of these is refused
   // by the whole-file comparison or the plain command check, not only by the forbidden-pattern list.
@@ -509,16 +604,12 @@ function assertDriftGuard(WORKFLOW) {
     ['two commands on one line', WORKFLOW.replace('          node repo/scripts/audit-fallback-risk.cjs\n', '          node repo/scripts/audit-fallback-risk.cjs; node repo/scripts/validate-toolkit.cjs\n')],
     ['a gate command that is not a repository script', WORKFLOW.replace('          node repo/scripts/audit-fallback-risk.cjs\n', '          npx some-tool\n')],
     ['a gate command with a shell expansion', WORKFLOW.replace('          node repo/scripts/audit-fallback-risk.cjs\n', '          node repo/scripts/audit-fallback-risk.cjs $(echo --skip)\n')],
-    ['the summary check run earlier as well', WORKFLOW.replace('          node repo/scripts/validate-toolkit.cjs\n', `          node repo/scripts/validate-toolkit.cjs\n${verify}\n`)],
-    ['an unnamed step before Run validation', WORKFLOW.replace(`      # The one gate list`, '      - run: echo hi\n\n      # The one gate list')],
-    ['the summaries not merged', WORKFLOW.replace('          merge-multiple: true', '          merge-multiple: false')],
-    ['the summaries downloaded elsewhere', WORKFLOW.replace('          path: ${{ runner.temp }}/test-summaries', '          path: ${{ runner.temp }}/other')],
-    ['a different download action', WORKFLOW.replace(pinOf(WORKFLOW, 'actions/download-artifact'), 'actions/download-artifact@v8')],
+    ['an unnamed step before Run validation', WORKFLOW.replace('      # The one gate list', '      - run: echo hi\n\n      # The one gate list')],
     ['the diff base removed', WORKFLOW.replace('          DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}\n', '')],
     ['a shallow checkout in validate', WORKFLOW.replace(/(\n  validate:\n[\s\S]*?)fetch-depth: 0/, '$1fetch-depth: 1')],
-    ['an extra env value on the gate step', WORKFLOW.replace('          TEST_LEGS: ${{ toJSON(needs) }}\n', '          TEST_LEGS: ${{ toJSON(needs) }}\n          NODE_OPTIONS: --require ./x.cjs\n')],
+    ['an extra env value on the gate step', WORKFLOW.replace('          TEST_LEGS: ${{ steps.legs.outputs.legs }}\n', '          TEST_LEGS: ${{ steps.legs.outputs.legs }}\n          NODE_OPTIONS: --require ./x.cjs\n')],
     // A column-0 comment does not end a job in YAML, so lines after it still belong to the step or job.
-    ['a comment, then a condition that skips the gate step', `${WORKFLOW}#\n        if: github.run_attempt == 0\n`],
+    ['a comment, then a condition that skips the last step', `${WORKFLOW}#\n        if: github.run_attempt == 0\n`],
     ['a comment, then a quoted shell key', `${WORKFLOW}#\n        "shell": bash {0}\n`],
     ['a comment, then an escaped shell key', `${WORKFLOW}#\n        "\\x73hell": bash {0}\n`],
     ['a comment, then a job-level env value', `${WORKFLOW}#\n    env:\n      NODE_OPTIONS: --require ./x.cjs\n`],
@@ -532,83 +623,93 @@ function assertDriftGuard(WORKFLOW) {
   ];
   for (const [label, mutated] of validateMutations) {
     assert.notEqual(mutated, WORKFLOW, `${label} must change the workflow`);
-    const errors = shards.workflowErrors(mutated, MANIFEST);
+    const errors = errorsOf(mutated);
     assert.ok(errors.some((error) => !error.startsWith('validate.yml must not contain')), `the whole-file pin or the plain command check must reject ${label} (got: ${errors.join('; ') || 'nothing'})`);
   }
   // The forbidden-pattern list is a second line of defence and catches the usual spellings by itself.
   for (const text of ['shell: bash {0}', '"shell": bash {0}', "{ 'shell': bash }"]) {
-    assert.match(shards.workflowErrors(`${WORKFLOW}# ${text}\n`, MANIFEST).join('\n'), /must not contain a shell: setting/, text);
+    assert.match(errorsOf(`${WORKFLOW}# ${text}\n`).join('\n'), /must not contain a shell: setting/, text);
   }
   for (const [label, text] of [['set +e', 'set +e'], ['|| echo', 'x || echo ok']]) {
-    assert.match(shards.workflowErrors(`${WORKFLOW}# ${text}\n`, MANIFEST).join('\n'), /must not contain/, label);
+    assert.match(errorsOf(`${WORKFLOW}# ${text}\n`).join('\n'), /must not contain/, label);
   }
   // A new gate check is one plain line in validate.yml and needs no change to the guard.
   const added = WORKFLOW.replace('          node repo/scripts/check-diff-whitespace.cjs\n', '          node repo/scripts/check-diff-whitespace.cjs\n          node repo/scripts/new-check.cjs --check --root=repo/docs\n');
   assert.notEqual(added, WORKFLOW);
-  assert.deepEqual(shards.workflowErrors(added, MANIFEST), []);
-  assert.deepEqual(shards.workflowErrors(WORKFLOW.replace(/\n/g, '\r\n'), MANIFEST), [], 'a CRLF checkout still matches');
-  // A manifest shard that the workflow matrix does not run is drift too.
-  const manifest = clone(MANIFEST);
-  manifest.systems.linux.shards.splice(1, 0, { id: 'linux-9', files: [manifest.systems.linux.shards[0].files.pop()] });
-  assert.match(shards.workflowErrors(WORKFLOW, manifest).join('\n'), /tests-linux job differs/);
+  assert.deepEqual(errorsOf(added), []);
+  assert.deepEqual(errorsOf(WORKFLOW.replace(/\n/g, '\r\n')), [], 'a CRLF checkout still matches');
 }
 
-// A pin update of the same action passes; nothing else on that line does.
-function assertPinUpdates(WORKFLOW) {
-  const pin = pinOf(WORKFLOW, 'actions/setup-python');
-  const newer = `actions/setup-python@${otherSha(pin)} # v7.2.0`;
+// A pin update of the same action passes; nothing else on that line does. `beside` is another edit
+// of the workflow, which a pin update never excuses.
+function assertPinUpdates(errorsOf, WORKFLOW, action, beside) {
+  const pin = pinOf(WORKFLOW, action);
+  const newer = `${action}@${otherSha(pin)} # v7.2.0`;
   const everywhere = WORKFLOW.split(pin).join(newer);
-  assert.deepEqual(shards.workflowErrors(everywhere, MANIFEST), [], 'every copy of the pin updated');
-  assert.deepEqual(shards.workflowErrors(WORKFLOW.replace(pin, newer), MANIFEST), [], 'one copy of the pin updated');
-  assert.deepEqual(shards.workflowErrors(everywhere.replace(/\n/g, '\r\n'), MANIFEST), [], 'a CRLF checkout with an update');
+  assert.deepEqual(errorsOf(everywhere), [], 'every copy of the pin updated');
+  assert.deepEqual(errorsOf(WORKFLOW.replace(pin, newer)), [], 'one copy of the pin updated');
+  assert.deepEqual(errorsOf(everywhere.replace(/\n/g, '\r\n')), [], 'a CRLF checkout with an update');
+  const sha = '0123456789abcdef0123456789abcdef01234567';
   const rejected = [
-    ['a different action', 'evil/setup-python@0123456789abcdef0123456789abcdef01234567 # v7.2.0'],
-    ['a renamed action', 'actions/setup-pythons@0123456789abcdef0123456789abcdef01234567 # v7.2.0'],
-    ['a short SHA', 'actions/setup-python@0123456 # v7.2.0'],
-    ['a ref that is not hex', 'actions/setup-python@0123456789abcdef0123456789abcdef0123456z # v7.2.0'],
-    ['an upper-case SHA', 'actions/setup-python@0123456789ABCDEF0123456789ABCDEF01234567 # v7.2.0'],
-    ['a tag ref', 'actions/setup-python@v7 # v7.2.0'],
-    ['a branch ref', 'actions/setup-python@main'],
-    ['a removed version comment', 'actions/setup-python@0123456789abcdef0123456789abcdef01234567'],
-    ['a version comment that is not a version', 'actions/setup-python@0123456789abcdef0123456789abcdef01234567 # latest'],
-    ['text after the version comment', 'actions/setup-python@0123456789abcdef0123456789abcdef01234567 # v7.2.0 with: x'],
+    ['a different action', `evil/${action.split('/')[1]}@${sha} # v7.2.0`],
+    ['a renamed action', `${action}s@${sha} # v7.2.0`],
+    ['a short SHA', `${action}@0123456 # v7.2.0`],
+    ['a ref that is not hex', `${action}@0123456789abcdef0123456789abcdef0123456z # v7.2.0`],
+    ['an upper-case SHA', `${action}@0123456789ABCDEF0123456789ABCDEF01234567 # v7.2.0`],
+    ['a tag ref', `${action}@v7 # v7.2.0`],
+    ['a branch ref', `${action}@main`],
+    ['a removed version comment', `${action}@${sha}`],
+    ['a version comment that is not a version', `${action}@${sha} # latest`],
+    ['text after the version comment', `${action}@${sha} # v7.2.0 with: x`],
   ];
   for (const [label, line] of rejected) {
-    assert.match(shards.workflowErrors(WORKFLOW.replace(pin, line), MANIFEST).join('\n'), /differs from its pinned text/, label);
+    assert.match(errorsOf(WORKFLOW.replace(pin, line)).join('\n'), /differs from its (pinned text|render)/, label);
   }
-  // A pin update does not excuse another edit beside it.
-  const unmerged = everywhere.replace('          merge-multiple: true', '          merge-multiple: false');
-  assert.match(shards.workflowErrors(unmerged, MANIFEST).join('\n'), /differs from its pinned text/, 'a pin update beside another edit');
+  assert.match(errorsOf(beside(everywhere)).join('\n'), /differs from its (pinned text|render)/, 'a pin update beside another edit');
   const moved = WORKFLOW.replace(`        uses: ${pin}\n`, `          uses: ${newer}\n`);
-  assert.match(shards.workflowErrors(moved, MANIFEST).join('\n'), /differs from its pinned text/, 'a re-indented pin line');
-  const swapped = WORKFLOW.replace(`uses: ${pin}`, 'uses: actions/checkout@0123456789abcdef0123456789abcdef01234567 # v7.2.0');
-  assert.match(shards.workflowErrors(swapped, MANIFEST).join('\n'), /differs from its pinned text/, 'another action in place of a pinned one');
+  assert.match(errorsOf(moved).join('\n'), /differs from its (pinned text|render)/, 'a re-indented pin line');
+  const swapped = WORKFLOW.replace(`uses: ${pin}`, `uses: ${action === 'actions/checkout' ? 'actions/setup-node' : 'actions/checkout'}@${sha} # v7.2.0`);
+  assert.match(errorsOf(swapped).join('\n'), /differs from its (pinned text|render)/, 'another action in place of a pinned one');
 }
 
-test('the workflow drift guard accepts validate.yml and rejects each way to narrow or mask a test step', () => {
-  assertDriftGuard(WORKFLOW);
+const BESIDE = Object.freeze({
+  validate: (text) => text.replace(' --budget-seconds 360', ' --budget-seconds 480'),
+  tests: (text) => text.replace('          merge-multiple: true', '          merge-multiple: false'),
 });
 
-test('the workflow drift guard accepts a Dependabot pin update of the same action and nothing else on that line', () => {
-  assertPinUpdates(WORKFLOW);
+test('the validate.yml drift guard accepts it and rejects each way to narrow, mask or skip a check', () => {
+  assertValidateGuard(WORKFLOW);
 });
 
-test('after a Dependabot update of any pinned action in validate.yml, the whole drift set still holds', () => {
-  const actions = pinnedActions(WORKFLOW);
-  for (const action of ['actions/checkout', 'actions/setup-node', 'actions/setup-python', 'actions/upload-artifact', 'actions/download-artifact']) {
-    assert.ok(actions.includes(action), `${action} is one of the pinned actions`);
-  }
-  const updated = (workflow, action) => {
-    const pin = pinOf(workflow, action);
-    return workflow.split(pin).join(`${action}@${otherSha(pin)} # v99.1.0`);
-  };
-  const variants = actions.map((action) => [action, updated(WORKFLOW, action)]);
-  variants.push(['every pinned action', actions.reduce(updated, WORKFLOW)]);
-  for (const [label, workflow] of variants) {
-    assert.notEqual(workflow, WORKFLOW, `${label} must change the workflow`);
-    assert.deepEqual(shards.workflowErrors(workflow, MANIFEST), [], label);
-    assertDriftGuard(workflow);
-    assertPinUpdates(workflow);
+test('the toolkit-tests.yml drift guard accepts its render and rejects each way to narrow or mask a test leg', () => {
+  assertTestsGuard(TESTS_WORKFLOW);
+});
+
+test('both drift guards accept a Dependabot pin update of the same action and nothing else on that line', () => {
+  assertPinUpdates(GUARDS.validate, WORKFLOW, 'actions/setup-python', BESIDE.validate);
+  assertPinUpdates(GUARDS.tests, TESTS_WORKFLOW, 'actions/download-artifact', BESIDE.tests);
+});
+
+test('after a Dependabot update of any pinned action in either workflow, the whole drift set still holds', () => {
+  const sets = [
+    ['validate', WORKFLOW, ['actions/checkout', 'actions/setup-node', 'actions/setup-python', 'actions/upload-artifact'], assertValidateGuard],
+    ['tests', TESTS_WORKFLOW, ['actions/checkout', 'actions/setup-node', 'actions/upload-artifact', 'actions/download-artifact'], assertTestsGuard],
+  ];
+  for (const [name, live, expected, assertGuard] of sets) {
+    const actions = pinnedActions(live);
+    for (const action of expected) assert.ok(actions.includes(action), `${action} is one of the pinned actions of ${name}`);
+    const updated = (workflow, action) => {
+      const pin = pinOf(workflow, action);
+      return workflow.split(pin).join(`${action}@${otherSha(pin)} # v99.1.0`);
+    };
+    const variants = actions.map((action) => [action, updated(live, action)]);
+    variants.push(['every pinned action', actions.reduce(updated, live)]);
+    for (const [label, workflow] of variants) {
+      assert.notEqual(workflow, live, `${label} must change the workflow`);
+      assert.deepEqual(GUARDS[name](workflow), [], `${name}: ${label}`);
+      assertGuard(workflow);
+      assertPinUpdates(GUARDS[name], workflow, expected[expected.length - 1], BESIDE[name]);
+    }
   }
 });
 

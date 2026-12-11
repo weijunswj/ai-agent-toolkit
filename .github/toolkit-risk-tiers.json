@@ -10,6 +10,8 @@
     ".github/personal-data-guard.json",
     ".github/plain-text.json",
     ".github/ci-checkup.json",
+    ".github/toolkit-tests.json",
+    ".github/actions/**",
     ".github/dependabot.yml",
     "package.json",
     ".claude-plugin/**",
