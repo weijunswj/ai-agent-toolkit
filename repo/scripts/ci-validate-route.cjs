@@ -8,7 +8,7 @@
 //                                                   mode=light; for tests also each system's legs
 //                                                   (linux=, windows=: the shard ids, as JSON, from
 //                                                   the test config), which the leg jobs' matrix reads
-//   node repo/scripts/ci-validate-route.cjs legs validate|tests    the gate or tests job: the test job
+//   node repo/scripts/ci-validate-route.cjs legs validate|tests    the gate or tests-gate job: the test job
 //                                                   results and the run whose summaries to read
 //   node repo/scripts/ci-validate-route.cjs tests-result           the validate job: waits for the
 //                                                   newest Toolkit Tests run of this event on HEAD_SHA

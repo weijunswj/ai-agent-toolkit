@@ -1,4 +1,4 @@
-# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED tests toolkit=c30eff7cf99799e1fa5f5e9add6dcdf99dd399a1 sha256=e5d4d7a0ee88 layout=1
+# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED tests toolkit=2d9d9f3d26c3b72c29d8769c1a6b680537e877a9 sha256=6a8d4076ebde layout=1
 # Rendered from the Toolkit's template (repo/contracts/ci/toolkit-tests.yml) and this repository's .github/toolkit-tests.json. Do not edit it here: change the template or the config, then run node repo/scripts/toolkit-tests-workflow.cjs --write.
 name: Toolkit Tests
 
@@ -31,10 +31,12 @@ concurrency:
 # Each leg checks out the repository, sets up Node, runs the repository's own setup action when the
 # config asks for it, and runs one leg into a summary that records the commit it tested; a failed leg
 # still uploads it, and each run attempt uploads its own, so re-running a failed leg can clear it.
-# The tests job runs after every leg, also when one failed, and is the required check: it fails on
-# any test file, test config, test tool or CI test step no runner piece claims, on any test file over
-# its time budget, and unless the summaries prove that each system ran every test unit exactly once
-# with at least one test and no failure, on this run's commit.
+# The tests-gate job runs after every leg, also when one failed: it fails on any test file, test
+# config, test tool or CI test step no runner piece claims, on any test file over its time budget,
+# and unless the summaries prove that each system ran every test unit exactly once with at least one
+# test and no failure, on this run's commit. The tests job is the required check: it runs after the
+# tests-gate job, also when that failed, and fails unless the tests-gate job succeeded (TEST_LEGS:
+# toJSON(needs)), so it never passes while a job it needs failed.
 jobs:
   route:
     runs-on: ubuntu-latest
@@ -137,7 +139,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  tests:
+  tests-gate:
     needs: [route, tests-linux, tests-windows]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -183,3 +185,25 @@ jobs:
           node repo/scripts/run-tests.cjs --unclaimed
           node repo/scripts/check-test-durations.cjs --ci
           node repo/scripts/run-tests.cjs --verify-ci "$RUNNER_TEMP/test-summaries"
+
+  tests:
+    needs: [tests-gate]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Check every job passed
+        env:
+          TEST_LEGS: ${{ toJSON(needs) }}
+        run: node repo/scripts/run-tests.cjs --verify-jobs tests

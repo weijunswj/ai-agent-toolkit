@@ -3,7 +3,7 @@
 
 // The full validation gate has one list: the "Run validation" step of the gate job in .github/workflows/validate.yml,
 // which CI runs on every pull request and push to main, followed by the "Check the test legs" step of the
-// tests job in the Toolkit Tests workflow (.github/workflows/toolkit-tests.yml). `npm run validate:all`
+// tests-gate job in the Toolkit Tests workflow (.github/workflows/toolkit-tests.yml). `npm run validate:all`
 // runs the same commands, in the same order, from those steps, stopping at the first failure. In CI the
 // last gate command checks the test and hook-pack jobs that ran before it, and the last tests command
 // checks the summaries of the test legs; locally there are neither, so the first is left out and the
@@ -23,7 +23,7 @@ const LOCAL_TESTS = 'node repo/scripts/run-tests.cjs --all';
 const read = (rel) => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8');
 
 // The gate as a local run executes it: validate.yml's gate list without its CI jobs check, then the
-// tests job's checks without the budget check and with every test file run in place of the summary check.
+// tests-gate job's checks without the budget check and with every test file run in place of the summary check.
 function localCommands(gate, tests) {
   return [
     ...gate.filter((command) => command !== GATE_VERIFY_COMMAND),

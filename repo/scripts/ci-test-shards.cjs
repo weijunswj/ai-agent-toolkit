@@ -44,9 +44,16 @@ const TEST_JOBS = Object.freeze(['tests-clock-ahead', 'hook-pack', 'hook-pack-wi
 // event. Personal data is the copied guard's own required check (personal-data), as in every governed
 // repository, and the test legs are the Toolkit Tests workflow's (its tests job).
 const REQUIRED_JOBS = Object.freeze(['gate', 'issue-closure']);
-// The jobs each check needs to see succeed: `--verify-ci` (the tests job, from the leg summaries) and
-// `--verify-jobs gate|validate` (validate.yml's gate and validate jobs).
-const LEG_SETS = Object.freeze({ tests: LEG_JOBS, gate: TEST_JOBS, validate: REQUIRED_JOBS });
+// The Toolkit Tests job the required tests check needs: the tests-gate job, which checks the legs (run
+// here or reused) from their summaries. On a light run the legs are skipped, so the tests job needs only
+// the tests-gate job, as validate.yml's validate job needs its gate.
+const TESTS_REQUIRED_JOBS = Object.freeze(['tests-gate']);
+// The jobs each check needs to see succeed: `--verify-ci` (the tests-gate job, the legs from their
+// summaries) and `--verify-jobs gate|validate|tests` (validate.yml's gate and validate jobs, and the
+// Toolkit Tests tests job).
+const LEG_SETS = Object.freeze({ legs: LEG_JOBS, gate: TEST_JOBS, validate: REQUIRED_JOBS, tests: TESTS_REQUIRED_JOBS });
+// The job sets `--verify-jobs` takes.
+const VERIFY_JOB_SETS = Object.freeze(['gate', 'validate', 'tests']);
 const JOB_ORDER = Object.freeze(['route', ...TEST_JOBS, 'issue-closure', 'gate', 'validate']);
 // The hook-pack groups: each matrix member runs the families joined by +.
 const HOOK_PACK_LINUX_GROUPS = Object.freeze(['attribution+closure-matrix+env-edit+governance+merge+merge-auto+merge-launch+push', 'closure-shell+fault+gate-chat+issue-closure+merge-sequence']);
@@ -94,7 +101,7 @@ function verifyCiSummaries(options) {
   return engine.verifyCiSummaries({ ...options, requiredJobs: options.requiredJobs === undefined ? LEG_JOBS : options.requiredJobs });
 }
 
-// The tests job's summary check, the validate.yml gate's check of its test jobs and the validate job's
+// The tests-gate job's summary check, the validate.yml gate's check of its test jobs and the validate job's
 // check of the jobs it needs.
 const TESTS_VERIFY_COMMAND = 'node repo/scripts/run-tests.cjs --verify-ci "$RUNNER_TEMP/test-summaries"';
 const GATE_VERIFY_COMMAND = 'node repo/scripts/run-tests.cjs --verify-jobs gate';
@@ -515,7 +522,9 @@ module.exports = Object.freeze({
   TESTS_STEP,
   TESTS_VERIFY_COMMAND,
   TEST_JOBS,
+  TESTS_REQUIRED_JOBS,
   VERIFY_COMMAND,
+  VERIFY_JOB_SETS,
   WORKFLOWS,
   affectedTestFiles: engine.affectedTestFiles,
   assertManifest: engine.assertManifest,

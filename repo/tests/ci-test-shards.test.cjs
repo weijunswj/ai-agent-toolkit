@@ -143,8 +143,8 @@ function ciFixture() {
       summary('linux', 'linux-2', ['repo/tests/b.test.cjs', 'repo/tests/c.test.cjs']),
       summary('windows', 'windows-1', files),
     ],
-    // The tests job's legs (route left out).
-    needs: legsFor('tests'),
+    // The tests-gate job's legs (route left out).
+    needs: legsFor('legs'),
   };
 }
 
@@ -153,7 +153,7 @@ const OTHER_COMMIT = 'fedcba9876543210fedcba9876543210fedcba98';
 
 test('the CI aggregate check passes only when every leg succeeded and covered every file once', () => {
   const good = ciFixture();
-  const ok = shards.verifyCiSummaries({ manifest: good.manifest, discovered: good.files, summaries: good.summaries, needs: good.needs, requiredJobs: shards.LEG_SETS.tests });
+  const ok = shards.verifyCiSummaries({ manifest: good.manifest, discovered: good.files, summaries: good.summaries, needs: good.needs, requiredJobs: shards.LEG_SETS.legs });
   assert.deepEqual(ok.errors, []);
   assert.equal(ok.totals.linux.tests, 6);
   assert.equal(ok.totals.windows.files, 3);
@@ -186,12 +186,12 @@ test('the CI aggregate check passes only when every leg succeeded and covered ev
     failed.files[1].failed = 1;
     const passed = { ...clone(rerun.summaries[2]), run_attempt: 2 };
     rerun.summaries.splice(2, 1, ...order.map(at => [failed, passed][at]));
-    assert.deepEqual(shards.verifyCiSummaries({ manifest: rerun.manifest, discovered: rerun.files, summaries: rerun.summaries, needs: rerun.needs, requiredJobs: shards.LEG_SETS.tests }).errors, [], `re-run order ${order}`);
+    assert.deepEqual(shards.verifyCiSummaries({ manifest: rerun.manifest, discovered: rerun.files, summaries: rerun.summaries, needs: rerun.needs, requiredJobs: shards.LEG_SETS.legs }).errors, [], `re-run order ${order}`);
   }
   for (const [label, mutate, pattern] of cases) {
     const fixture = ciFixture();
     mutate(fixture);
-    const { errors } = shards.verifyCiSummaries({ manifest: fixture.manifest, discovered: fixture.files, summaries: fixture.summaries, needs: fixture.needs, requiredJobs: shards.LEG_SETS.tests });
+    const { errors } = shards.verifyCiSummaries({ manifest: fixture.manifest, discovered: fixture.files, summaries: fixture.summaries, needs: fixture.needs, requiredJobs: shards.LEG_SETS.legs });
     assert.match(errors.join('\n'), pattern, label);
   }
   // No unit runs twice: each system's summaries hold exactly the claimed units, once each, so the
@@ -199,14 +199,16 @@ test('the CI aggregate check passes only when every leg succeeded and covered ev
   for (const system of shards.SYSTEMS) assert.equal(ok.totals[system].files, good.files.length, system);
   const twice = ciFixture();
   twice.summaries[1].files.push(clone(twice.summaries[0].files[0]));
-  assert.match(shards.verifyCiSummaries({ manifest: twice.manifest, discovered: twice.files, summaries: twice.summaries, needs: twice.needs, requiredJobs: shards.LEG_SETS.tests }).errors.join('\n'), /a\.test\.cjs/);
+  assert.match(shards.verifyCiSummaries({ manifest: twice.manifest, discovered: twice.files, summaries: twice.summaries, needs: twice.needs, requiredJobs: shards.LEG_SETS.legs }).errors.join('\n'), /a\.test\.cjs/);
 });
 
 // Personal data is the copied guard's own required check (personal-data), as in every governed
 // repository, so validate no longer runs the guard from source a second time. The test legs moved to
-// the Toolkit Tests workflow, whose tests job checks them; the gate checks the jobs left in Validate.
-test('each job that checks needs its own job set, and the tests job every summary of the tested commit', () => {
-  assert.deepEqual(shards.LEG_SETS.tests, ['tests-linux', 'tests-windows']);
+// the Toolkit Tests workflow, whose tests-gate job checks them and whose required tests job checks the
+// tests-gate job; the gate checks the jobs left in Validate.
+test('each job that checks needs its own job set, and the tests-gate job every summary of the tested commit', () => {
+  assert.deepEqual(shards.LEG_SETS.legs, ['tests-linux', 'tests-windows']);
+  assert.deepEqual(shards.LEG_SETS.tests, ['tests-gate']);
   assert.deepEqual(shards.LEG_SETS.gate, ['tests-clock-ahead', 'hook-pack', 'hook-pack-windows']);
   assert.deepEqual(shards.LEG_SETS.validate, ['gate', 'issue-closure']);
   const jobs = (set, mutate = () => {}) => {
@@ -226,24 +228,29 @@ test('each job that checks needs its own job set, and the tests job every summar
     ['validate', 'the gate missing', (n) => { delete n.gate; }, /required job gate is missing/],
     ['validate', 'issue-closure failed (a bad body)', (n) => { n['issue-closure'].result = 'failure'; }, /issue-closure finished as failure/],
     ['validate', 'issue-closure missing', (n) => { delete n['issue-closure']; }, /required job issue-closure is missing/],
+    ['tests', 'the tests-gate failed (a failed leg or summary check)', (n) => { n['tests-gate'].result = 'failure'; }, /test job tests-gate finished as failure/],
+    ['tests', 'the tests-gate skipped', (n) => { n['tests-gate'].result = 'skipped'; }, /tests-gate finished as skipped/],
+    ['tests', 'the tests-gate cancelled', (n) => { n['tests-gate'].result = 'cancelled'; }, /tests-gate finished as cancelled/],
+    ['tests', 'the tests-gate missing (needs holds nothing else)', (n) => { delete n['tests-gate']; }, /results \(needs\) are missing/],
   ];
   for (const [set, label, mutate, pattern] of jobCases) assert.match(jobs(set, mutate), pattern, label);
   assert.match(shards.jobErrors(null, shards.LEG_SETS.gate).join('\n'), /results \(needs\) are missing/);
   assert.match(shards.jobErrors(legsFor('gate'), []).join('\n'), /not named/);
   // One job's needs never stand in for another's.
   assert.match(shards.jobErrors(legsFor('gate'), shards.LEG_SETS.validate).join('\n'), /required job gate is missing/);
-  assert.match(shards.jobErrors(legsFor('tests'), shards.LEG_SETS.gate).join('\n'), /required job tests-clock-ahead is missing/);
+  assert.match(shards.jobErrors(legsFor('legs'), shards.LEG_SETS.gate).join('\n'), /required job tests-clock-ahead is missing/);
+  assert.match(shards.jobErrors(legsFor('legs'), shards.LEG_SETS.tests).join('\n'), /required job tests-gate is missing/);
   const check = (mutate, options = {}) => {
     const fixture = ciFixture();
     for (const summary of fixture.summaries) summary.commit = COMMIT;
     mutate(fixture);
-    return shards.verifyCiSummaries({ manifest: fixture.manifest, discovered: fixture.files, summaries: fixture.summaries, needs: fixture.needs, requiredJobs: shards.LEG_SETS.tests, commit: COMMIT, ...options }).errors.join('\n');
+    return shards.verifyCiSummaries({ manifest: fixture.manifest, discovered: fixture.files, summaries: fixture.summaries, needs: fixture.needs, requiredJobs: shards.LEG_SETS.legs, commit: COMMIT, ...options }).errors.join('\n');
   };
   assert.equal(check(() => {}), '');
   assert.equal(check(() => {}, { commit: null }), '', 'no commit given: outside CI the commit is not checked');
   assert.match(check((f) => { f.summaries[1].commit = OTHER_COMMIT; }), /linux summary of shard linux-2 tested commit fedcba987654, not 0123456789ab[\s\S]*linux-2 has no summary/);
   assert.match(check((f) => { delete f.summaries[2].commit; }), /windows summary of shard windows-1 tested commit unknown/);
-  assert.equal(check(() => {}, { requiredJobs: undefined }), '', 'the default set is the tests job\'s');
+  assert.equal(check(() => {}, { requiredJobs: undefined }), '', 'the default set is the legs');
   assert.match(check(() => {}, { requiredJobs: [] }), /not named/, 'an empty set passes nothing');
   assert.match(check((f) => { f.needs = legsFor('gate'); }), /required job tests-linux is missing/);
 });
@@ -260,7 +267,8 @@ test('in GitHub Actions a shard summary records the tested commit and --verify-j
   assert.equal(runner.verifyCommit({ GITHUB_SHA: COMMIT, TESTED_COMMIT: OTHER_COMMIT }), null);
   assert.deepEqual([runner.parseArgs(['--verify-jobs', 'gate']).mode, runner.parseArgs(['--verify-jobs', 'gate']).legs], ['verify-jobs', 'gate']);
   assert.equal(runner.parseArgs(['--verify-jobs', 'validate']).legs, 'validate');
-  assert.throws(() => runner.parseArgs(['--verify-jobs', 'tests']), /--verify-jobs is one of gate, validate/);
+  assert.equal(runner.parseArgs(['--verify-jobs', 'tests']).legs, 'tests');
+  for (const set of ['legs', 'tests-gate', 'Tests', '']) assert.throws(() => runner.parseArgs(['--verify-jobs', set]), /--verify-jobs is one of gate, validate, tests/, set);
   assert.throws(() => runner.parseArgs(['--verify-ci', 'x', '--verify-jobs', 'gate']), /Choose one of/);
   assert.throws(() => runner.parseArgs(['--verify-ci', 'x', '--legs', 'gate']), /Unknown option --legs/);
 });

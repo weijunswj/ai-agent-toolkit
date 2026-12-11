@@ -12,11 +12,12 @@
 //   node repo/scripts/run-tests.cjs <file>...          the named test files
 //   node repo/scripts/run-tests.cjs --shard windows-2 --os windows   one CI shard
 //   node repo/scripts/run-tests.cjs --plan             the shards and their estimated times
-//   node repo/scripts/run-tests.cjs --verify-ci <dir>  the Toolkit Tests workflow's tests job: the check
+//   node repo/scripts/run-tests.cjs --verify-ci <dir>  the Toolkit Tests workflow's tests-gate job: the check
 //                                                      over the leg summaries (TEST_LEGS: the legs' results)
-//   node repo/scripts/run-tests.cjs --verify-jobs gate|validate
+//   node repo/scripts/run-tests.cjs --verify-jobs gate|validate|tests
 //                                                      validate.yml's gate job (its clock-ahead and hook-pack jobs)
-//                                                      or validate job (the jobs it needs) from TEST_LEGS
+//                                                      or validate job (the jobs it needs), or the Toolkit Tests
+//                                                      workflow's tests job (its tests-gate job), from TEST_LEGS
 // Both verify modes also run the drift guards of validate.yml and the Toolkit Tests workflow.
 //   node repo/scripts/run-tests.cjs --clock-ahead      the test files that pin a calendar date, with
 //                                                      Node's clock moved 400 days ahead
@@ -67,7 +68,7 @@ const { unclaimedTests } = require('./test-split/unclaimed.cjs');
 
 const { DEFAULT_CONCURRENCY, ShardRemeasure, TestRun, UsageError, changedPaths, measuringRun, readSummaries, testedCommit, totalsLine, verifyCommit, writeJson } = engine;
 const CLOCK_AHEAD_DAYS = 400;
-const USAGE = 'Usage: node repo/scripts/run-tests.cjs [--changed | --all | --shard <id> --os <linux|windows> | --clock-ahead | --plan | --unclaimed | --verify-ci <dir> | --verify-jobs gate|validate | <test file>...] [--clock-offset-days <n>] [--temp-root <dir>] [--summary <file>] [--report-durations <file>] [--concurrency <n>] [--base <ref>]';
+const USAGE = 'Usage: node repo/scripts/run-tests.cjs [--changed | --all | --shard <id> --os <linux|windows> | --clock-ahead | --plan | --unclaimed | --verify-ci <dir> | --verify-jobs gate|validate|tests | <test file>...] [--clock-offset-days <n>] [--temp-root <dir>] [--summary <file>] [--report-durations <file>] [--concurrency <n>] [--base <ref>]';
 // The run modes a moved clock may go with: a shard run proves CI coverage, so it keeps the real clock.
 const CLOCK_MODES = new Set(['clock-ahead', 'files', 'changed', 'all']);
 
@@ -92,7 +93,7 @@ function parseArgs(argv) {
       else if (arg === '--base') options.base = value;
       else if (arg === '--verify-ci') { setMode('verify-ci'); options.verifyDir = value; }
       else if (arg === '--verify-jobs') {
-        if (!['gate', 'validate'].includes(value)) throw new UsageError('--verify-jobs is one of gate, validate.');
+        if (!shards.VERIFY_JOB_SETS.includes(value)) throw new UsageError(`--verify-jobs is one of ${shards.VERIFY_JOB_SETS.join(', ')}.`);
         setMode('verify-jobs');
         options.legs = value;
       }
@@ -126,8 +127,8 @@ function testLegs() {
   catch { return null; }
 }
 
-// validate.yml's gate job (its clock-ahead and hook-pack jobs) or validate job (the jobs it needs): every
-// required job succeeded, and Toolkit's CI has not drifted.
+// validate.yml's gate job (its clock-ahead and hook-pack jobs) or validate job (the jobs it needs), or the
+// Toolkit Tests tests job (its tests-gate job): every required job succeeded, and Toolkit's CI has not drifted.
 function verifyJobs(root, options, out, err) {
   const requiredJobs = shards.LEG_SETS[options.legs];
   const errors = [...engine.jobErrors(testLegs(), requiredJobs), ...shards.ciWorkflowErrors(root)];
@@ -144,7 +145,7 @@ function verifyCi(root, options, out, err, pieces) {
   const discovered = shards.discoverTestFiles(root, pieces);
   const needs = testLegs();
   const summaries = fs.existsSync(options.verifyDir) ? readSummaries(options.verifyDir) : [];
-  const requiredJobs = shards.LEG_SETS.tests;
+  const requiredJobs = shards.LEG_SETS.legs;
   let skipList = null;
   try { skipList = shards.loadSkipList(root); }
   catch (error) { skipList = null; err.write(`${shards.SKIPS_REL} could not be read: ${error.message}\n`); }

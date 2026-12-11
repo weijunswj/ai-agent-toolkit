@@ -17,7 +17,7 @@ const { SETUP_ACTION } = require('../scripts/test-split/config.cjs');
 const ROOT = path.resolve(__dirname, '..', '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8');
 
-test('npm run validate:all runs exactly the CI gate list from validate.yml, then the tests job checks', () => {
+test('npm run validate:all runs exactly the CI gate list from validate.yml, then the tests-gate job checks', () => {
   const commands = gateCommands(read('.github/workflows/validate.yml'));
   const tests = gateCommands(read('.github/workflows/toolkit-tests.yml'), TESTS_STEP);
   const checks = [
@@ -40,7 +40,7 @@ test('npm run validate:all runs exactly the CI gate list from validate.yml, then
   // The gate ends by checking the jobs that ran before it; a local run has no such jobs.
   assert.equal(commands.at(-1), GATE_VERIFY_COMMAND);
   assert.equal(commands.length, checks.length + 1);
-  // The tests job checks unclaimed files and budgets, then ends by checking the leg summaries.
+  // The tests-gate job checks unclaimed files and budgets, then ends by checking the leg summaries.
   assert.deepEqual(tests, ['node repo/scripts/run-tests.cjs --unclaimed', DURATIONS_COMMAND, TESTS_VERIFY_COMMAND]);
   // The budget check reads the CI leg summaries, so a local run leaves only it out, and runs every
   // test file in place of the summary check.

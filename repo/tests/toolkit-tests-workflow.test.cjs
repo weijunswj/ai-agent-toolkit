@@ -16,7 +16,8 @@ const { testConfig, writeTestConfig } = require('./support/test-config-fixture.c
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8');
-const TEMPLATE = read(render.TEMPLATE_REL);
+// LF, as the render reads it: a Windows checkout gives CRLF, which the fixture edits below would miss.
+const TEMPLATE = read(render.TEMPLATE_REL).replace(/\r\n/g, '\n');
 const COMMIT = '0123456789abcdef0123456789abcdef01234567';
 const SETUP_USES = '        uses: ./.github/actions/toolkit-test-setup\n';
 
@@ -85,7 +86,7 @@ test('the render puts services on the Linux legs, the setup action and secrets o
 
 test('a governed copy checks out the Toolkit at its pinned commit after every checkout and runs its engine from there', () => {
   const pinned = render.render(TEMPLATE, testConfig(), { commit: COMMIT, pinned: true });
-  const jobs = ['route', 'tests-linux', 'tests-windows', 'tests'];
+  const jobs = ['route', 'tests-linux', 'tests-windows', 'tests-gate', 'tests'];
   for (const job of jobs) {
     const text = jobText(pinned, job);
     assert.ok(text.includes(`          persist-credentials: false\n\n      - name: Check out the Toolkit\n        uses: actions/checkout@`), job);
@@ -93,7 +94,7 @@ test('a governed copy checks out the Toolkit at its pinned commit after every ch
   }
   assert.equal(count(pinned, 'Check out the Toolkit'), jobs.length);
   assert.doesNotMatch(pinned, /node repo\/scripts\//, 'every engine command runs the pinned Toolkit');
-  assert.equal(count(pinned, 'node .toolkit/repo/scripts/'), 7);
+  assert.equal(count(pinned, 'node .toolkit/repo/scripts/'), 8);
   assert.match(pinned, /\n# A copy of the Toolkit's test workflow, rendered at the Toolkit commit above/);
   assert.throws(() => render.render(TEMPLATE, testConfig(), { commit: 'main', pinned: true }), /full 40-character SHA/);
   assert.throws(() => render.renderBody(TEMPLATE, testConfig(), 'abc'), /full 40-character SHA/);
