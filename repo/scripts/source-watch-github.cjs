@@ -53,7 +53,8 @@ function parseGitHubRepo(sourceRepo) {
   }
   let value = sourceRepo.trim();
   value = value.replace(/^https:\/\/github\.com\//i, '').replace(/^git@github\.com:/i, '');
-  value = value.replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
+  // Trailing slashes come off before the .git suffix, so `name.git/` is the plain name, as GitHub reads it.
+  value = value.replace(/\/+$/, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
   const parts = value.split('/');
   if (parts.length !== 2 || !parts[0] || !parts[1]) {
     throw new Error(`Unsupported GitHub source_repo: ${sourceRepo}`);
