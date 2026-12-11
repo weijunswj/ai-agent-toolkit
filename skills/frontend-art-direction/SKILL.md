@@ -122,7 +122,6 @@ Use when the user asks to create, redesign, polish, review, or plan:
 - Prefer visible, reversible actions for destructive or automation-related controls.
 - Use clear consent, plain language, and honest product claims.
 - Before adding dependencies, network calls, trackers, or remote assets, name the exact package, provider, or URL, explain the risk, and ask for explicit current-turn approval.
-- For design creation or revision, consider the local generator as part of the normal design process when CSV-backed recommendations would improve the result; do not require the user to ask for it by name.
 
 ## Workflow
 
@@ -204,7 +203,7 @@ Plan components before implementation:
 
 ## Design self-check
 
-After building or changing pages, screenshot each changed page at desktop and mobile width in the host's own browser or screenshot tool. Compare it with `DESIGN.md` (or the sources found) and any confirmed mockup, fix what looks off and screenshot again. A confirmed mockup is the acceptance target: repeat until layout, spacing, type, colour, imagery and framing closely match it, keeping accessibility, security and app constraints. Open only the app's own local or preview address: no sign-in, other sites or real user data. Report one `Design self-check:` line with what you checked and changed, or `Design self-check: skipped (no browser tool)`.
+After building or changing pages, screenshot each changed page at desktop and mobile width (about 1280px and 375px) in the host's own browser or screenshot tool. Compare it with `DESIGN.md` (or the sources found) and any confirmed mockup or screenshot, fix what looks off and screenshot again. A confirmed mockup or screenshot is the acceptance target: repeat until layout, spacing, type, colour, imagery and framing closely match it, keeping accessibility, security and app constraints. Open only the app's own local or preview address: no sign-in, other sites or real user data. Report one `Design self-check:` line with what you checked and changed, naming each page behind sign-in as `skipped (<page> needs sign-in)`, or `Design self-check: skipped (no browser tool)`.
 
 ## Implementation review
 
@@ -279,7 +278,7 @@ Choose the smallest useful format:
 - A `DESIGN.md: written (<sources>)` line when this work wrote one.
 - Design system or page overrides produced when needed.
 - Components reuse existing patterns where practical.
-- A `Design self-check:` line, with any confirmed mockup closely matched.
+- A `Design self-check:` line, with any confirmed mockup or screenshot closely matched.
 - Accessibility, responsive, performance, privacy, security, and safety gates reviewed.
 - Privacy Policy and Terms of Use pages/links created or preserved when applicable, with any legal-review gap reported.
 - Generic user-facing error copy, traceable error code/reference, and backend logging linkage reviewed for unexpected errors.

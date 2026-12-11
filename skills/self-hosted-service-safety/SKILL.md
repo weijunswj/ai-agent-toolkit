@@ -29,7 +29,7 @@ Keep this skill lightweight. Do not use it as general advice when the task has n
 - Exposure boundary: localhost-only vs LAN vs public internet, 0.0.0.0 binds, firewalls, reverse proxies, and tunnels.
 - Authentication: default passwords, admin bootstrap, registration settings, token storage, and public admin panels.
 - Secrets: .env files, compose variables, private keys, webhook secrets, database credentials, and logs.
-- Persistence and recovery: volumes, backups, restore test, upgrade path, and data ownership.
+- Persistence and recovery: volumes, backups, restore test, upgrade path, and data ownership. Recovery targets (RPO, RTO) and multi-step changes such as migrations follow `external-operation-preflight` (its backup contract and staged changes).
 - Transport and abuse risks: TLS, allowed hosts, rate limits, webhook endpoints, email sending, and background jobs.
 - Public paths and live data: do not place real admin panels, backups, exports, database dumps, logs, or private files under obvious public paths such as `/admin/`, `/backup/`, `/backups/`, `/dump/`, or `/exports/`.
 - Canary paths and honeypots: if obvious paths are used as decoys, they must be inert, contain no real data, trigger no privileged behavior, and log only minimal safe metadata for abuse review.

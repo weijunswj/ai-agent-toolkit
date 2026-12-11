@@ -17,6 +17,7 @@ const write = (root, rel, text) => { const target = path.join(root, rel); fs.mkd
 const read = (root, rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 
 const { fixture } = require('./support/toolkit-rebump-fixture.cjs');
+const { holdOnRemove } = require('./support/remove-temp-folder.cjs');
 
 test('intent is exactly the next patch, minor or major, never a guessed level', () => {
   for (const level of ['patch', 'minor', 'major']) assert.equal(detectIntent('3.1.4', nextVersion('3.1.4', level)), level);
@@ -65,14 +66,16 @@ for (const level of ['patch', 'minor']) {
     const first = f.operation().process(f.pr());
     assert.equal(first.status, 'verified', JSON.stringify(first));
     assert.equal(first.version, nextVersion('3.1.1', level));
-    const scratch = path.join(f.repo, '.tmp');
-    const clone = path.join(scratch, fs.readdirSync(scratch).find(name => name.startsWith('rebump-')));
-    assert.equal(f.git(clone, 'show', '-s', '--format=%P', 'HEAD~1'), `${oldHead} ${f.main}`);
-    assert.equal(f.git(clone, 'merge-base', '--is-ancestor', oldHead, first.head), '');
-    assert.deepEqual(f.git(clone, 'log', '-2', '--format=%an <%ae>|%cn <%ce>').split('\n'),
+    // The scratch clone is gone after a verified push, so the pushed commits are read from origin.
+    assert.deepEqual(f.clones(), [], 'a verified run removes its scratch clone');
+    assert.equal(f.pr().head.sha, first.head);
+    assert.equal(f.git(f.remote, 'show', '-s', '--format=%P', `${first.head}~1`), `${oldHead} ${f.main}`);
+    assert.equal(f.git(f.remote, 'merge-base', '--is-ancestor', oldHead, first.head), '');
+    assert.deepEqual(f.git(f.remote, 'log', '-2', '--format=%an <%ae>|%cn <%ce>', first.head).split('\n'),
       Array(2).fill('Release test <release@example.com>|Release test <release@example.com>'));
-    assert.doesNotMatch(f.git(clone, 'log', '-2', '--format=%B'), /Co-Authored-By|Generated[ -]with|session|\bAI\b/i);
+    assert.doesNotMatch(f.git(f.remote, 'log', '-2', '--format=%B', first.head), /Co-Authored-By|Generated[ -]with|session|\bAI\b/i);
     assert.equal(f.operation().process(f.pr()).status, 'unchanged');
+    assert.deepEqual(f.clones(), [], 'an unchanged run removes its scratch clone');
     f.mainRelease(level === 'major' ? '4.1.0' : '3.2.0');
     const second = f.operation().process(f.pr());
     assert.equal(second.status, 'verified', JSON.stringify(second));
@@ -82,6 +85,33 @@ for (const level of ['patch', 'minor']) {
     assert.equal(f.git(f.repo, 'status', '--porcelain'), before);
   });
 }
+
+test('a clone that cannot be removed is named in scratch_left and the result stands; a held file is retried', async t => {
+  const f = fixture(t);
+  const isClone = target => path.dirname(path.resolve(target)) === path.join(f.repo, '.tmp') && path.basename(target).startsWith('rebump-');
+  const rmSync = fs.rmSync;
+  // A refusal no retry can fix (not a held file), so the removal gives up at once.
+  t.mock.method(fs, 'rmSync', (target, options) => {
+    if (isClone(target)) throw Object.assign(new Error('operation not permitted'), { code: 'EACCES' });
+    return rmSync.call(fs, target, options);
+  });
+  const result = f.operation().process(f.pr());
+  t.mock.restoreAll();
+  assert.equal(result.status, 'verified', JSON.stringify(result));
+  assert.equal(f.pr().head.sha, result.head, 'the push stands');
+  assert.equal(f.clones().length, 1);
+  assert.equal(result.scratch_left, f.clones()[0]);
+  fs.rmSync(result.scratch_left, { recursive: true, force: true });
+
+  // Windows can hold a file in the clone for a moment after git is done with it.
+  const seen = holdOnRemove(t, isClone);
+  const unchanged = f.operation().process(f.pr());
+  assert.ok(seen.hold, 'the clone removal ran');
+  await seen.hold.released;
+  assert.equal(unchanged.status, 'unchanged', JSON.stringify(unchanged));
+  assert.equal(Object.hasOwn(unchanged, 'scratch_left'), false, JSON.stringify(unchanged));
+  assert.deepEqual(f.clones(), []);
+});
 
 test('missing configured identity holds with a Git failure and never pushes', t => {
   const f = fixture(t); const head = f.pr().head.sha;
