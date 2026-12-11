@@ -39,6 +39,17 @@ Each claim needs its own evidence. Never report a higher level than the evidence
 
 A database-only restore proves database recovery only. Full recovery also needs the encryption key and an app check on an isolated copy.
 
+## Recovery objectives
+
+When the owner sets recovery targets, keep the two numbers apart and write down where each is measured from and to; a number without both ends cannot be checked.
+
+- **Data loss limit (RPO):** how much recent data may be lost, from the moment of failure back to the point in time the newest restorable copy holds.
+- **Downtime limit (RTO):** how long the service may be down, from the moment of failure until an app check passes on the restored service.
+- **The whole chain:** a restore also needs the encryption key, DNS, the sign-in or identity provider, each outside service the app calls, and an operator who still has access. Say where each is held; an untested link is an open gap.
+- A target counts as met only from a timed drill at the matching level of the table above.
+
+Recovery objectives are adapted from Infrastructure change readiness (MIT); see the [third-party notes](../LICENSE-THIRD-PARTY-NOTES.md).
+
 ## Before a production change
 
 The preflight checker holds a production change that can touch data until the plan carries `backup_evidence` at `retrievable` or higher (`configured`, `local_copy`, `uploaded`, `retrievable`, `database_recoverable`, `fully_recoverable`) with a reference to where the evidence is kept, plus a rollback plan inside the same environment.

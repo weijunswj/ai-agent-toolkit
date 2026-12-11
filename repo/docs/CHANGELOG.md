@@ -1,5 +1,21 @@
 # Toolkit Changelog
 
+## 3.287.0
+
+### Changed
+
+- **The design self-check says what to do with sign-in pages, widths and reference screenshots:** a page behind sign-in is named in the `Design self-check:` line as `skipped (<page> needs sign-in)` instead of having no outcome, desktop and mobile width name example sizes (about 1280px and 375px), and a confirmed reference screenshot counts as an acceptance target alongside a mockup again. The Skill Safety Matrix row for `frontend-art-direction` now says the self-check drives the host's own browser on the app's own local or preview address, and what it may open without asking.
+
+### Added
+
+- **Staged changes:** the external operation preflight skill has a new reference for live changes with more than one step (an infrastructure-as-code apply, a migration, a host move, a DNS cutover, a rebuilt Coolify or VPS service): create, expand, migrate, contract, then delete, as separate stages, each with what must be true first, the expected change, a health signal, a hold point, an owner and a way back, plus when to split a stage and a short list of plan red flags. Each stage is its own plan, checker run and owner approval.
+- **Recovery objectives:** the backup and recovery contract now keeps the data loss limit (RPO) apart from the downtime limit (RTO), each measured between named moments, and lists the keys, DNS, identity, outside services and operator access a restore depends on. The self-hosted service safety review points to both.
+- **Third-party source:** both are re-authored from Infrastructure change readiness (`youdede/toolkit`, `plugins/infrastructure-change-readiness`, MIT) with attribution, a pinned source lock that watches only that folder and the root `LICENSE` and `NOTICE`, and a review cursor at the pin. Its two subagents, its finding record and its reply boilerplate are rejected.
+
+### Fixed
+
+- **Re-bump removes its scratch clones:** `toolkit-rebump-prs.cjs --apply` now removes the clone it makes under the checkout's `.tmp` folder once a pull request is re-bumped, unchanged or skipped, retrying a file Windows still holds. A held pull request keeps its clone for inspection and names it, as before. A clone that still cannot be removed is named in a `scratch_left` field and the result stands.
+
 ## 3.286.0
 
 ### Fixed

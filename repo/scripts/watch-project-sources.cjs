@@ -40,6 +40,15 @@ const allowlists = {
     'plugins/truthstone-practices/skills/safe-shell/SKILL.md',
     'plugins/truthstone-practices/LICENSE',
     'LICENSE'
+  ],
+  'youdede/toolkit': [
+    'plugins/infrastructure-change-readiness/skills/plan-infrastructure-change/SKILL.md',
+    'plugins/infrastructure-change-readiness/agents/infrastructure-change-reviewer.md',
+    'plugins/infrastructure-change-readiness/agents/disaster-recovery-readiness-auditor.md',
+    'plugins/infrastructure-change-readiness/LICENSE',
+    'plugins/infrastructure-change-readiness/NOTICE',
+    'LICENSE',
+    'NOTICE'
   ]
 };
 

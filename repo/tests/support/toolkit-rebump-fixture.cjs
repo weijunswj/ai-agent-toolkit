@@ -102,7 +102,12 @@ function fixture(t, level = 'minor') {
     op.origin = remote;
     return op;
   };
-  return { temp, repo, remote, git, raw, base, main, head, pr, mainRelease, operation, commit, setVersion,
+  // The re-bump scratch clones --apply left in the writer's .tmp folder.
+  const clones = () => {
+    const dir = path.join(repo, '.tmp');
+    return fs.existsSync(dir) ? fs.readdirSync(dir).filter(name => name.startsWith('rebump-')).map(name => path.join(dir, name)) : [];
+  };
+  return { temp, repo, remote, git, raw, base, main, head, pr, mainRelease, operation, commit, setVersion, clones,
     editLane: fn => { fn(); head = commit('branch edit'); git(repo, 'push', '-q', 'origin', 'lane'); return head; } };
 }
 
