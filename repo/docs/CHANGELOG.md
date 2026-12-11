@@ -1,5 +1,34 @@
 # Toolkit Changelog
 
+## 3.291.0
+
+### Added
+
+- **Held-package list:** the programme binding takes an optional `dependency_updates.hold`, a list of package names whose Dependabot pull requests never auto-merge, whatever `dependency_updates.auto_merge` says; each gets one comment naming it as held and waits for its vet and the owner's merge. So a governed repository can hold a package it vets by hand without ignoring its updates. The dependency auto-merge workflow (now v5) reads it first, names match in any letter case, and a list that is not a list of plain package names holds every update. No list, the default, holds nothing.
+
+### Changed
+
+- **Governance App sign-in message:** when the sweep cannot sign in because the App lacks a permission it asks for, such as Actions read-only, the message now names both steps: add it in the App's own settings first, then accept it on the installation.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release before their binding carries a held-package list:** it adds the binding property `hold` under `dependency_updates` (`dependency_updates.hold`), which older copies refuse.
+
+## 3.290.1
+
+### Fixed
+
+- **Refresh keeps Claude Code's registration of Toolkit current:** Claude Code runs Toolkit from the managed checkout, but its install record (the registration) kept the version of its install, so `refresh toolkit` reported a registration many releases old as fresh. Setup now reads the registered version beside the version Claude Code runs; when the registration lags, refresh runs `claude plugin update` through the checked update path (uninstall and reinstall only as its fallback) and never rewrites a registration newer than the managed checkout.
+- **Stale is never reported as fresh:** the setup summary, the plugin question's Current text and the install check name the registered version and say stale when it differs. A registration still stale after refresh is action required, naming both versions and the fix.
+- **Old cache copy left to Claude Code:** after an update, the install check says whether Claude Code marked the old copy in its plugin cache as orphaned; its own cleanup removes it, and Toolkit never deletes inside that cache.
+- **Registry file guarded:** every Claude Code plugin change now backs up `installed_plugins.json` too and restores its exact bytes if it no longer reads as JSON, naming the backup.
+
+## 3.290.0
+
+### Added
+
+- **Map products get the map rules in the design system:** the design-system generator now lists every map rule from its bundled UX guidelines (visible attribution, a text alternative, keyboard pan and zoom, colour plus a second cue, colour-blind ramps, safe popups and the rest) for a product that needs a geographic map, such as a web map dashboard, a satellite imagery viewer or a delivery tracking app. They come as `map_rules` in the JSON and under `Map rules:` in the markdown, so "give me a design system for a web map dashboard" now carries keyboard pan guidance instead of only constraint names. A seat map (a seating chart) carries none.
+
 ## 3.289.0
 
 ### Added
