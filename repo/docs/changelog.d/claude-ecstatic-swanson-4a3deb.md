@@ -5,6 +5,6 @@
 
 ### Fixed
 
-- **Rehearsal checkers print fewer pasted values:** a key name is printed only when it is upper-case snake case with words of at most 12 characters, so a long upper-case value pasted into a name list, such as a one-time-password seed, is reported by its place. Both checkers share that one rule.
+- **Rehearsal checkers print fewer pasted values:** a key name is printed only when it is upper-case snake case with words of at most 12 characters, so an upper-case value with a word over 12 characters pasted into a name list, such as a one-time-password seed, is reported by its place. A value shaped like a name can still print, so values stay out of name lists. Both checkers share that one rule.
 - **Naming rules cannot hide a live name:** a rehearsal naming rule equal to a live name once its `{...}` parts are taken out, such as `app{run}` beside live `app`, fails as a live name, and an empty `{}` part is refused.
 - **Clearer name refusals:** a refused address form is told the bare-name rule (no address, path or prefixed id) instead of "must be a plain ASCII name".

@@ -374,7 +374,7 @@ After I approve the deployment plan:
 2. Use GitHub Secrets for credentials.
 3. Use environment-specific secrets where appropriate.
 4. Use protected production environments where possible.
-5. Deploy every revision to a test app before production, following [release UAT](../../../external-operation-preflight/references/release-uat.md): the production job runs only after owner UAT passed on the test app at the same revision. The workflow may run that skill's `scripts/preflight-check.cjs` on the live plan and stop when it exits 2.
+5. Deploy every revision to a test app before production, following [release UAT](../../../external-operation-preflight/references/release-uat.md): the production job runs only after owner UAT passed on the test app at the same revision. The workflow may run that skill's `scripts/preflight-check.cjs` on the live plan and go on only when it exits 0 (2 is a hold, 1 an unreadable plan).
 6. Add smoke tests after deployment where practical.
 7. Add rollback instructions or rollback workflow where practical.
 8. Update `docs/ci-cd/CURRENT_CICD_STATUS.md` with deployment status, required secrets, manual steps, and rollback notes.
