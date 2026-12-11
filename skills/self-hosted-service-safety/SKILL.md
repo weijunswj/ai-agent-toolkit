@@ -50,4 +50,4 @@ Return a compact Self-Hosted Service Safety Review with risk level, blocked acti
 
 Review-only by default. Docker, DNS/TLS, tunnels, firewall/public ports, VPS/cloud changes, credentials, production data, or deployment commands require explicit current-turn approval.
 
-Before asking approval for a live change on an outside service (a deploy, a merge into an auto-deploying branch, a new or renamed resource, a restore), run `external-operation-preflight`; it also owns the backup and restore evidence rules.
+Before asking approval for a live change on an outside service (a deploy, a merge into an auto-deploying branch, a new or renamed resource, a restore), run `external-operation-preflight`; it also owns the backup and restore evidence rules. A deploy that puts a new revision live first runs on a test app and passes owner UAT there, as its [release UAT](../external-operation-preflight/references/release-uat.md) says.

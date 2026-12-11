@@ -54,6 +54,7 @@ const test = require('node:test');
 const ROOT = path.join(__dirname, '..', '..');
 const security = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-security.cjs'));
 const programmeState = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs'));
+const hostile = require('./support/hostile-inputs.cjs');
 
 function repo(t, files = {}, remote = 'https://github.com/example-owner/example-repo.git') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-security-'));
@@ -639,7 +640,7 @@ test('SE-09b: no run ever writes GitHub Secret Protection or Code Security (I2)'
 const TEMPLATE = fs.readFileSync(path.join(ROOT, ...security.WORKFLOW_TEMPLATE_REL.split('/')), 'utf8').replace(/\r\n/g, '\n');
 
 test('SE-10: the auto-merge workflow stays guarded, and this repository carries the current copy', () => {
-  assert.ok(TEMPLATE.startsWith('# Toolkit dependency auto-merge v4.'));
+  assert.ok(TEMPLATE.startsWith('# Toolkit dependency auto-merge v5.'));
   assert.match(TEMPLATE, /^on:\n {2}pull_request:\n {4}types: \[opened, reopened, synchronize, edited\]\n/m, 'never pull_request_target');
   assert.doesNotMatch(TEMPLATE, /pull_request_target|actions\/checkout|secrets\./, 'no PR code checkout and no secrets');
   assert.doesNotMatch(TEMPLATE.split('\njobs:\n')[0], /^permissions:/m, 'no workflow-wide permissions');
@@ -838,6 +839,51 @@ test('SE-12 (WORKFLOW, DISARM): the workflow\'s runtime branches, run with a fak
         assert.doesNotMatch(result.calls, /pr merge (?!--auto --merge --match-head-commit abc123 |--disable-auto)/, 'no other merge');
       });
     }
+  }
+});
+
+// The held-package list (dependency_updates.hold, owner decision INT-TK421-1620): a package named there
+// never auto-merges, whatever the policy, so a vetted package waits for its vet and the owner's merge
+// without its Dependabot pull requests being ignored. Only no list, an empty one or a list of plain
+// names reads; anything else holds every update. Red on the base: W01-like updates of a held package
+// are armed under patch-minor, and an unreadable list is never read at all.
+const updates = (...names) => JSON.stringify(names.map(dependencyName => ({ dependencyName, prevVersion: '1.2.3', newVersion: '', updateType: 'version-update:semver-patch' })));
+const holding = (hold, policy = PATCH_MINOR) => binding({ ...policy, hold });
+const HELD_SAID = name => new RegExp(`^Flagged for the owner: ${name.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')} is held in the programme binding: it needs its vet and the owner's merge$`, 'm');
+const UNREADABLE_SAID = /^Flagged for the owner: the held-package list in the programme binding could not be read$/m;
+const HOLD = [
+  { id: 'H01 a held package: flagged, never armed', env: { FAKE_BINDING: holding(['acorn']), UPDATED_DEPENDENCIES: updates('acorn') }, expect: { armed: false, commented: true, said: HELD_SAID('acorn') } },
+  { id: 'H02 a held package armed before: turned off', env: { FAKE_BINDING: holding(['acorn']), UPDATED_DEPENDENCIES: updates('acorn'), FAKE_ARMED: 'true' }, expect: { armed: false, disarmed: true, commented: true, armedAfter: false } },
+  { id: 'H03 held with the policy off: named as held', env: { FAKE_BINDING: holding(['acorn'], { auto_merge: 'off' }), UPDATED_DEPENDENCIES: updates('acorn') }, expect: { armed: false, commented: true, said: HELD_SAID('acorn') } },
+  { id: 'H04 held in another letter case, inside a grouped update', env: { FAKE_BINDING: holding(['Acorn']), UPDATED_DEPENDENCIES: updates('left-pad', 'acorn') }, expect: { armed: false, commented: true, said: HELD_SAID('acorn') } },
+  { id: 'H05 a scoped name held', env: { FAKE_BINDING: holding(['@types/node']), UPDATED_DEPENDENCIES: updates('@types/node') }, expect: { armed: false, commented: true, said: HELD_SAID('@types/node') } },
+  { id: 'H06 another package held: auto-merge on', env: { FAKE_BINDING: holding(['acorn']), UPDATED_DEPENDENCIES: updates('x') }, expect: { armed: true, commented: false } },
+  { id: 'H07 an empty list: auto-merge on', env: { FAKE_BINDING: holding([]), UPDATED_DEPENDENCIES: updates('acorn') }, expect: { armed: true, commented: false } },
+  { id: 'H08 the longest name reads', env: { FAKE_BINDING: holding(['a'.repeat(214)]), UPDATED_DEPENDENCIES: updates('x') }, expect: { armed: true } },
+  { id: 'H09 a list, but the updated packages cannot be read: flagged', env: { FAKE_BINDING: holding(['acorn']), UPDATED_DEPENDENCIES: 'not json' }, expect: { armed: false, commented: true, said: /could not be read, so the held-package list could not be checked/ } },
+  { id: 'H10 a list, but an update has no name: flagged', env: { FAKE_BINDING: holding(['acorn']), UPDATED_DEPENDENCIES: JSON.stringify([{ prevVersion: '1.2.3' }]) }, expect: { armed: false, commented: true, said: /could not be checked/ } },
+  { id: 'H11 no dependency_updates at all: the policy-off flag, not the list', env: { FAKE_BINDING: binding() }, expect: { armed: false, commented: true, said: /auto-merge is off in the programme binding/ } },
+];
+// Hostile hold values: the wrong types, empty or overlong names, shell characters and spaces, and the
+// shared invisible-character and continued-line shapes (repo/tests/support/hostile-inputs.cjs).
+const UNREADABLE_HOLDS = [
+  ['an object', { acorn: true }], ['a string', 'acorn'], ['a number', 1], ['null', null], ['false', false], ['a number in the list', [1]],
+  ['an empty name', ['']], ['a space', ['ac orn']], ['a command', ['acorn;id']], ['a substitution', ['$(id)']], ['backticks', ['`id`']],
+  ['a pipe', ['a|b']], ['a leading dash', ['-acorn']], ['too long', ['a'.repeat(215)]],
+  // jq's regex $ also matches before a final newline, so the reader must anchor at the very end.
+  ['a trailing newline', ['acorn\n']],
+  ...hostile.cases(['invisible'], ['text']).map(shape => [shape.id, [`acorn${shape.text}`]]),
+  ...hostile.cases(['continued-lines'], ['shell']).map(shape => [shape.id, [shape.text]]),
+].map(([label, hold]) => ({ id: `H-unreadable ${label}`, env: { FAKE_BINDING: holding(hold), UPDATED_DEPENDENCIES: updates('acorn') }, expect: { armed: false, commented: true, said: UNREADABLE_SAID } }));
+
+test('SE-12b (HOLD): a held package never auto-merges, and an unreadable list holds every update', { skip: HAS_SHELL ? false : 'needs bash, jq and base64 (not on Windows)' }, async (t) => {
+  for (const row of [...HOLD, ...UNREADABLE_HOLDS]) {
+    await t.test(row.id, (st) => {
+      const result = runJob(st, 'auto-merge', { ...BASE_ENV, ...row.env });
+      assert.equal(result.code, 0, `${result.stdout}\n${result.calls}`);
+      for (const key of ['armed', 'disarmed', 'commented', 'armedAfter']) if (key in row.expect) assert.equal(result[key], row.expect[key], `${key}\n${result.stdout}\n${result.calls}`);
+      if (row.expect.said) assert.match(result.stdout, row.expect.said);
+    });
   }
 });
 
