@@ -184,6 +184,16 @@ test('a command whose brace expansions spend the reader budget is refused where 
   assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
 });
 
+// Named failure (PR 1967 G2d L5): each quoted script a shell runs (bash -c '...') was read with a
+// fresh brace budget, so 10,000 of them, each with twelve empty groups, took many seconds to read.
+// They now share the line's one budget, so spending it refuses the call in time.
+test('nested scripts share the command line\'s one brace budget', () => {
+  const nested = Array(10000).fill(`bash -c 'git status ${'{,}'.repeat(12)}'`).join('; ');
+  const started = Date.now();
+  assert.match(attributionDecision({ tool_name: 'Bash', cwd: os.tmpdir(), tool_input: { command: nested } }).hookSpecificOutput?.permissionDecisionReason || '', /brace expansions/);
+  assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
+});
+
 // PowerShell's stop-parsing word `--%` hands the rest of the line to gh as it is, so gh still runs
 // `pr create`. Unquoted, it is dropped before the attribution, push and credential checks read the
 // command; quoted, it is an ordinary argument that gh refuses, so the command stays data.

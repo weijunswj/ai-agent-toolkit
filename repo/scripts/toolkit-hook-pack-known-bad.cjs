@@ -8,6 +8,11 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 
+// The hosts a row is known to fail on (none for a passing row).
+function knownBadHosts(row) {
+  return row.status === 'known-bad' ? (row.known_bad_on || row.hosts) : [];
+}
+
 // Known-bad rows are owed fixes, not a resting place: one older than KNOWN_BAD_DAYS fails the run
 // unless it names the issue that tracks its fix. Checked by the runner against today's date, never
 // inside row validation, so a test clock never trips it.
@@ -50,4 +55,4 @@ function githubIssue(number, repository) {
   return { state: response.json?.state, pullRequest: Boolean(response.json?.pull_request) };
 }
 
-module.exports = Object.freeze({ KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue });
+module.exports = Object.freeze({ KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue, knownBadHosts });

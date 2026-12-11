@@ -18,8 +18,11 @@ const GUIDES = [
   'skills/codex-ssh-hostinger-coolify-setup-maintainer/checklists/deploy-checklist.md',
   'skills/codex-ssh-hostinger-coolify-setup-maintainer/templates/rollback-plan.template.md',
   'skills/codex-ssh-hostinger-coolify-setup-maintainer/references/hostinger-coolify-production-guide.md',
-  'skills/self-hosted-service-safety/SKILL.md'
+  'skills/codex-ssh-hostinger-coolify-setup-maintainer/SKILL.md',
+  'skills/self-hosted-service-safety/SKILL.md',
+  'skills/release-readiness-audit/templates/release-uat-checklist.template.md'
 ];
+const CHECKLIST_TEMPLATE = 'skills/release-readiness-audit/templates/release-uat-checklist.template.md';
 
 function read(rel) {
   return fs.readFileSync(path.join(repoRoot, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -66,4 +69,39 @@ test('the Coolify deploy checklist puts the test app step before the deploy', ()
   const step = lines.findIndex((line) => /owner UAT passed there/.test(line) && /release-uat\.md/.test(line));
   const deploy = lines.findIndex((line) => /Deploy after approval/.test(line));
   assert.ok(step >= 0 && deploy > step, 'the release UAT step comes before "Deploy after approval"');
+});
+
+// PR 2013 G2 L4: the Coolify skill's approval step for production deploys names release UAT.
+test('the Coolify skill asks approval for a production deploy only after release UAT', () => {
+  const step = read('skills/codex-ssh-hostinger-coolify-setup-maintainer/SKILL.md').split('\n').find((line) => /^4\. Ask for explicit owner approval/.test(line));
+  assert.ok(step, 'step 4 of the default workflow');
+  assert.match(step, /production deploys \(only a revision that passed owner UAT on a test app, as \[release UAT\]\(\.\.\/external-operation-preflight\/references\/release-uat\.md\) says\)/);
+});
+
+// PR 2013 G2 L5: the one living release UAT list, which `agent_uat.checklist` names.
+test('the release UAT checklist template has the three line kinds, the fields per line and the update rule', () => {
+  const text = read(CHECKLIST_TEMPLATE);
+  for (const kind of ['e2e', 'agent-eye', 'human-eye']) {
+    assert.match(text, new RegExp('^- `' + kind + '`:', 'm'), `explains the ${kind} line kind`);
+    assert.match(text, new RegExp('^\\| [A-Z]\\d+ \\| `' + kind + '` \\|', 'm'), `has an example ${kind} line`);
+  }
+  assert.match(text, /^\| ID \| Kind \| Feature \| Role \| Screen width \| Steps \| Expected result \|$/m);
+  assert.match(text, /A PR that adds or changes a visible feature updates this list in the same PR/);
+  assert.match(text, /Every UAT bug adds a line here and a red-first test/);
+  assert.match(text, /never a hand-kept copy of the tests/);
+  const plan = JSON.parse(read('skills/external-operation-preflight/templates/live-deploy-plan.example.json'));
+  const named = plan.operation.release_uat.agent_uat.checklist;
+  assert.ok(text.includes('`' + named + '`'), `the template says to copy it to ${named}, the path the live deploy example names`);
+  assert.match(text, /^[\x09\x0a\x20-\x7e]*$/, 'plain ASCII');
+});
+
+test('release UAT step 5 and the readiness audit point to the checklist template', () => {
+  const template = path.join(repoRoot, CHECKLIST_TEMPLATE);
+  const step5 = read('skills/external-operation-preflight/references/release-uat.md').split('\n').find((line) => /^5\. \*\*Agent UAT:\*\*/.test(line));
+  assert.ok(step5 && /\]\(\.\.\/\.\.\/release-readiness-audit\/templates\/release-uat-checklist\.template\.md\)/.test(step5), 'step 5 links the template');
+  assert.ok(linkTargets('skills/external-operation-preflight/references/release-uat.md').includes(template));
+  const skill = read('skills/release-readiness-audit/SKILL.md');
+  assert.ok(linkTargets('skills/release-readiness-audit/SKILL.md').includes(template), 'the audit skill links the template');
+  assert.match(skill, /release UAT checklist as its click-through list/);
+  assert.match(skill, /offer to create one from \[the template\]/);
 });

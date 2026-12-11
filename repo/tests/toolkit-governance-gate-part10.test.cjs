@@ -44,11 +44,17 @@ test('H-09: a damaged legacy file and a leftover in the retired held-messages pl
   assert.deepEqual(fs.readdirSync(ctx.heldPath), ['kept']);
   assert.equal(stateOf(ctx, repo).state, 'DISABLED');
   fs.rmSync(ctx.heldPath, { recursive: true });
-  // The hook turns any throw into a hold inside a repository, and into no decision outside one.
+  // The hook turns any throw into a hold of a state-changing tool inside a repository, and into no
+  // decision outside one. A prompt is never held: it passes with a note (INT-TK421-1625), and what the
+  // merge hold recorded from it before the throw is named.
   const broken = { PromptHold: class { decide() { throw new Error('boom'); } }, ToolGate: class { decide() { throw new Error('boom'); } },
     sessionLine() { throw new Error('boom'); }, insideRepository: gate.insideRepository };
   const environment = {};
-  assert.equal(claudeHook.respond('UserPromptSubmit', { cwd: repo, prompt: 'go' }, { gate: broken, environment }).decision, 'block');
+  const passed = claudeHook.respond('UserPromptSubmit', { cwd: repo, prompt: 'go' }, { gate: broken, environment, mergeHold: { recordPromptNote: () => ({ count: 1 }) } });
+  assert.equal(passed.decision, undefined);
+  assert.match(passed.hookSpecificOutput.additionalContext, /^Toolkit recorded 1 explicit merge approval\(s\)\.\nToolkit: the prompt check failed, so this message was sent without it\./);
+  assert.ok(passed.hookSpecificOutput.additionalContext.endsWith(gate.NEVER_OWNER));
+  assert.doesNotMatch(passed.hookSpecificOutput.additionalContext, /boom/);
   assert.equal(claudeHook.respond('PreToolUse', { cwd: repo, tool_name: 'Bash' }, { gate: broken, environment }).hookSpecificOutput.permissionDecision, 'deny');
   // Session start cannot block, so inside a repository it says the check failed and names the rules file.
   const started = claudeHook.respond('SessionStart', { cwd: repo }, { gate: broken, environment }).hookSpecificOutput.additionalContext;
@@ -365,10 +371,15 @@ test('hosts: the Claude hook script asks once and records the answer end to end 
   assert.doesNotMatch(String(run('UserPromptSubmit', { cwd: repo, prompt: 'go', session_id: 's1' })?.hookSpecificOutput?.additionalContext || ''), /not decided yet/);
   assert.match(run('SessionStart', { cwd: repo }).hookSpecificOutput.additionalContext, /Toolkit governance: DISABLED for this repository/);
   assert.equal(fs.existsSync(path.join(home, '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json')), false);
-  // An unknown event name is a broken install and holds.
-  const broken = childProcess.execFileSync(process.execPath, [path.join(scripts, 'toolkit-governance-hook.cjs'), '--event', 'Nope'],
-    { input: JSON.stringify({ cwd: repo }), env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8' });
-  assert.equal(JSON.parse(broken).decision, 'block');
+  // An unknown event name is a broken install: a call that may be a tool call holds, and a prompt
+  // (the host names UserPromptSubmit and no tool) passes with the failed-check note (INT-TK421-1625).
+  const broken = payload => JSON.parse(childProcess.execFileSync(process.execPath, [path.join(scripts, 'toolkit-governance-hook.cjs'), '--event', 'Nope'],
+    { input: JSON.stringify(payload), env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8' }));
+  assert.equal(broken({ cwd: repo }).decision, 'block');
+  assert.equal(broken({ cwd: repo, hook_event_name: 'UserPromptSubmit', tool_name: 'Bash', prompt: 'go' }).decision, 'block');
+  const prompt = broken({ cwd: repo, hook_event_name: 'UserPromptSubmit', prompt: 'go' });
+  assert.equal(prompt.decision, undefined);
+  assert.match(prompt.hookSpecificOutput.additionalContext, /^Toolkit: the prompt check failed/);
 });
 
 test('hosts: the Codex helper hook lets prompts and tools through in an undecided repository, asks once in text and records the answer', (t) => {
