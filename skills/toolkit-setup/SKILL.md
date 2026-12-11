@@ -39,7 +39,7 @@ For `toolkit memory tidy`, only the controller of the repository this chat is op
 
 ## Old scheduled tasks
 
-Toolkit no longer creates, updates or starts scheduled tasks on a computer: the cloud runs the programme sweep, footer cleaning and shard timings, and the old task commands are gone. Neither setup nor `remove toolkit` looks for them or touches any Task Scheduler entry: old Toolkit tasks are deleted by hand in Task Scheduler. Toolkit kept one Task Scheduler folder per repository it served, named after the repository in capitals (`\TOOLKIT\` for the Toolkit repository) unless its binding named another folder, with each task named `<FOLDER> - <TASK>`, so check each of those folders.
+Toolkit no longer creates, updates or starts scheduled tasks on a computer: the cloud runs the programme sweep, footer cleaning and shard timings, and the old task commands are gone. Neither setup nor `remove toolkit` looks for them or touches any Task Scheduler entry: old Toolkit tasks are deleted by hand in Task Scheduler. Toolkit kept one Task Scheduler folder per repository it served, named after the repository in capitals unless its binding or the old task command named another folder (the Toolkit repository's binding named `\TOOLKIT\`), with each task named `<FOLDER> - <TASK>` and its description holding `[toolkit-task v1`, so check each of those folders.
 
 ## Remove Toolkit from this computer
 

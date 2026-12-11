@@ -376,11 +376,35 @@ test('a turn-on from a v1 programme file with a key version 2 does not know name
   assert.equal(plain.code, 0, plain.err + plain.out);
   assert.equal(plain.published.length, 1, 'the same file without the key turns on');
   assert.equal(plain.published[0].binding.schema, 'toolkit.programme-binding.v2');
+  // The pull request line names the parent from the converted file, never from the raw version 1 file.
+  assert.match(plain.out, /^- \*\*Pull request:\*\* \S+ turns governance on for toolkit-test-fixture\/fresh: the programme file, parent issue #1 and Toolkit's checks/m);
+  assert.doesNotMatch(plain.out, /#undefined/);
+  // A retired key (a version 2 key) in a version 1 file: the file is converted first and the key is
+  // dropped, so it still turns on, without the key.
+  for (const retired of [{ ci_shards: { answer: 'yes' } }, { detach_finished_children: true }]) {
+    const carried = await turnOn({ ...v1, ...retired });
+    assert.equal(carried.code, 0, carried.err + carried.out);
+    assert.equal(carried.published.length, 1, JSON.stringify(retired));
+    assert.deepEqual(carried.published[0].binding, plain.published[0].binding, `${JSON.stringify(retired)}: the same programme file, without the key`);
+    assert.match(carried.out, /parent issue #1 and Toolkit's checks/);
+  }
   const refused = await turnOn({ ...v1, schedule_folder: 'TOOLKIT' });
   assert.equal(refused.code, 2);
   assert.equal(refused.published.length, 0);
   assert.match(refused.out, /The turn-on pull request is not ready: the programme file would not be valid \(schedule_folder is not a version 2 binding key\)\. Fix \.github\/toolkit-programme\.json/);
   assert.doesNotMatch(refused.out + refused.err, /needs the programme file and the plain-text check/);
+  // A secret pasted in as a key is named only as such in that line, never printed (the sample is built
+  // here so no secret-shaped text sits in this file).
+  const token = ['gh', 'p_', 'A'.repeat(36)].join('');
+  const secret = await turnOn({ ...v1, [token]: 'x' });
+  assert.equal(secret.code, 2);
+  assert.equal(secret.published.length, 0);
+  assert.match(secret.out, /the programme file would not be valid \(a secret-shaped key is not a version 2 binding key; binding key looks like a GitHub token; state documents and bindings never hold secrets\)\./);
+  assert.equal((secret.out + secret.err).includes(token), false, 'the key is never printed');
+  assert.doesNotMatch(secret.out + secret.err, /ghp_A{20}/);
+  // The same problems are what toolkit governance status prints as its Problem line for a merged file.
+  const problems = governance.bindingProblems({ schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'disabled', [token]: 'x' }, null);
+  assert.deepEqual(problems, ['a secret-shaped key is not a version 2 binding key', 'binding key looks like a GitHub token; state documents and bindings never hold secrets']);
 });
 
 test('the setup reads the open governance pull requests again: one closed outside Toolkit no longer holds the turn-on, and an open one is named', async t => {

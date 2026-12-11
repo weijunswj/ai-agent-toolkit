@@ -620,8 +620,7 @@ test('full removal: a helper file that changes after the plan gives a new code, 
   assert.equal(h.depth.inspect().state, 'toolkit-one-layer');
 });
 
-test('full removal: a part that cannot be read is held and the rest of the plan still shows', t => {
-  const home = tempHome(t);
+test('full removal: a part that cannot be read is held and the rest of the plan still shows', () => {
   const broken = { key: 'broken', title: 'Broken part', plan() { throw new Error('unreadable'); }, apply() { throw new Error('must not run'); } };
   const plan = new removal.ToolkitRemoval({ parts: [broken] }).plan();
   assert.match(removal.describePlan(plan).join('\n'), /\*\*Kept\*\*\n- \*\*Broken part:\*\* Broken part: left alone, could not be read \(unreadable\)/);
@@ -920,8 +919,7 @@ test('a one-app removal names only the shared parts that are there: no scheduled
   assert.doesNotMatch(goes, /scheduled task|Antigravity|Shared parts/);
 });
 
-test('a one-app removal with nothing shared on the computer has no shared line at all', t => {
-  const home = tempHome(t);
+test('a one-app removal with nothing shared on the computer has no shared line at all', () => {
   for (const installed of [{ codex: true }, {}]) {
     const text = removal.describePlan(new removal.ToolkitRemoval({ app: 'claude-code', parts: [], plugins: () => installed }).plan()).join('\n');
     assert.doesNotMatch(text, /Shared parts|shared parts below go too/);

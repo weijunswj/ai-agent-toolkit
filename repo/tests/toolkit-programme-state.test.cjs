@@ -1105,3 +1105,53 @@ test('a child write never stamps a lane wait, a stored stamp still reads, and a 
   assert.deepEqual(cleared.blockers, []);
   assert.deepEqual(state.validateChild(cleared), []);
 });
+
+// A secret pasted in as a key is never repeated by a problem or refusal that lists keys: the binding's
+// unknown-key problem (which setup and governance status print), a state document's unknown field, a
+// rows document's unknown field, a patch's refused field and a holder order's unknown field each name
+// it only as a secret-shaped key. The samples are built here so no secret-shaped text sits in the file.
+const SECRET_KEY_SAMPLES = Object.freeze({
+  'GitHub token': ['gh', 'p_', 'A'.repeat(36)].join(''),
+  'API key': ['sk', '-', 'a'.repeat(24)].join(''),
+  'AWS access key': ['AK', 'IA', 'A'.repeat(16)].join(''),
+  'Slack token': ['xo', 'xb-', '1'.repeat(12)].join(''),
+  'Google API key': ['AI', 'za', 'a'.repeat(35)].join(''),
+  'private key': ['-----BEGIN ', 'RSA PRIVATE', ' KEY-----'].join(''),
+  'JSON web token': ['ey', 'J', 'a'.repeat(12), '.ey', 'J', 'a'.repeat(12), '.', 'a'.repeat(12)].join(''),
+  'bearer token': ['Bea', 'rer ', 'a'.repeat(24)].join(''),
+});
+
+test('a secret-shaped key is named only as such wherever a problem or refusal lists keys', () => {
+  const holderOrder = require('../../skills/github-program-reconciler/scripts/programme-holder-order.cjs');
+  const rows = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
+  assert.deepEqual(Object.keys(SECRET_KEY_SAMPLES).sort(), state.SECRET_SHAPES.map(([name]) => name).sort(), 'one sample for every secret shape');
+  const disabled = { schema: state.SCHEMA.bindingV2, repository: 'acme/app', governance: 'disabled' };
+  assert.equal(state.validateBinding(disabled), disabled);
+  for (const [name, key] of Object.entries(SECRET_KEY_SAMPLES)) {
+    const shape = state.SECRET_SHAPES.find(([label]) => label === name)[1];
+    assert.match(key, shape, `${name}: the sample has the shape`);
+    const leaks = text => String(text).includes(key) || shape.test(String(text));
+    let caught = null;
+    assert.throws(() => state.validateBinding({ ...disabled, [key]: 'x' }), error => { caught = error; return error.code === 'BINDING_INVALID'; }, name);
+    assert.deepEqual(caught.details.errors, ['a secret-shaped key is not a version 2 binding key', `binding key looks like a ${name}; state documents and bindings never hold secrets`], name);
+    assert.equal(leaks(caught.message), false, name);
+    assert.throws(() => state.validateBinding({ ...disabled, alpha: 1, [key]: 'x' }), error => error.details.errors[0] === 'alpha, a secret-shaped key are not a version 2 binding key', `${name}: other keys are still named`);
+    const fieldProblems = state.validateChild({ ...child(), [key]: 1 });
+    assert.ok(fieldProblems.includes('document has unknown field(s): a secret-shaped key'), `${name}: ${fieldProblems.join('; ')}`);
+    assert.equal(fieldProblems.some(leaks), false, name);
+    const rowProblems = rows.rowsProblems({ record: '5', set_at: '2026-12-01T00:00:00Z', taken: null, items: [{ id: 1, slice: 'S1', text: 'a', [key]: true }] }, { secret: text => state.SECRET_SHAPES.some(([, pattern]) => pattern.test(text)) });
+    assert.deepEqual(rowProblems, ['row 1 has fields it does not know: a secret-shaped key'], name);
+    // A top-level key of the rows document, read by the reader and through a stored child's private.rows.
+    const rowsDoc = { record: '5', set_at: '2026-12-01T00:00:00Z', taken: null, items: [{ id: 1, slice: 'S1', text: 'a' }], [key]: true };
+    assert.deepEqual(rows.rowsProblems(rowsDoc, { secret: text => state.SECRET_SHAPES.some(([, pattern]) => pattern.test(text)) }), ['has fields it does not know: a secret-shaped key'], name);
+    const stored = state.validateChild({ ...child(), private: { ...child().private, rows: rowsDoc } });
+    assert.ok(stored.includes('private.rows has fields it does not know: a secret-shaped key'), `${name}: ${stored.join('; ')}`);
+    assert.equal(stored.some(leaks), false, name);
+    for (const patch of [{ [key]: 1 }, { outcome: { issue: 423, [key]: 1 } }]) {
+      assert.throws(() => state.applyPatch('parent', heldParent(), patch), error => error.code === 'PATCH_REFUSED' && error.message.includes('a secret-shaped key') && !leaks(error.message), name);
+    }
+    const order = ops => ({ schema: holderOrder.SCHEMA, order_id: 'order-1', parent_issue: 421, holder_session: controller.session, epoch: 1, expires_at: new Date(Date.now() + 3600000).toISOString(), record: 'INT-TK421-1', ops });
+    assert.throws(() => holderOrder.validateOrder({ ...order([]), [key]: 1 }), error => /unknown field a secret-shaped key/.test(error.message) && !leaks(error.message), name);
+    assert.throws(() => holderOrder.validateOrder(order([{ command: 'ack', [key]: 1 }])), error => /has unknown field a secret-shaped key/.test(error.message) && !leaks(error.message), name);
+  }
+});
