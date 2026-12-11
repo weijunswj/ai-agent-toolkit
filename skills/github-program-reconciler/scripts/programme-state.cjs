@@ -7919,6 +7919,16 @@ function buildLoad({ open, builds, repository }) {
     repository, isBot: author => BOT_ACCOUNT.test(author) });
 }
 
+// The tasks each ready pull request belongs to, for the open-PR cap (INT-TK1467-1: a ready PR holds only its
+// own task's next build): the tasks that track it (`tracked`: [{ issue, pr }]) and the tasks its body claims
+// (referencedIssues over the open list `open`: Refs, Closes and the like, or its PATH block). Returns each
+// ready entry with `tasks`, ascending; a ready PR no task owns gets [] and holds no build.
+function readyTasks(ready, { open, repository, tracked = [] }) {
+  const claims = [...referencedIssues(open, { repository })];
+  return ready.map(entry => ({ ...entry, tasks: [...new Set([...tracked.filter(task => task.pr === entry.number).map(task => task.issue),
+    ...claims.filter(([, prs]) => prs.includes(entry.number)).map(([issue]) => issue)])].sort((a, b) => a - b) }));
+}
+
 // What a new G1 build waits on (landing-route.cjs openPrLoad and buildRefusal), read live and never
 // stored: the open list once, then landingDue's boarding read of the ones not drafts, so assign, the
 // turn-end check and the sweep agree on what is ready. A ready pull request held on purpose at its head
@@ -7935,14 +7945,17 @@ class BuildCapReader {
 
   openList() { return this.reader.graphPullRequests('open', () => {}).filter(pr => pr.state === 'OPEN'); }
 
-  // { load, ready, skipped }: `children` maps each task number to its document. The builds are buildTasks'
+  // { load, ready, skipped }: `children` maps each task number to its document; each ready entry names its
+  // tasks (readyTasks). The builds are buildTasks'
   // (a follow-up G1 on a task the catalogue calls COMPLETED reopens its lifecycle and is a running build),
   // counted by buildLoad; a G1 gate left live on a finished task is only named, in `skipped`, ascending.
   read({ parent, children }) {
     const open = this.openList();
     const due = landingDue({ reader: this.reader, binding: this.binding, now: this.now, open });
     const held = new Set(heldLandings(parent).map(entry => `${entry.pr}:${entry.head}`));
-    const ready = (due.ready || []).filter(entry => !held.has(`${entry.number}:${entry.head}`)).map(entry => ({ number: entry.number, head: entry.head }));
+    const tracked = [...children].map(([issue, doc]) => ({ issue, pr: doc?.pr?.number ?? null }));
+    const ready = readyTasks((due.ready || []).filter(entry => !held.has(`${entry.number}:${entry.head}`)).map(entry => ({ number: entry.number, head: entry.head })),
+      { open, repository: this.binding.repository, tracked });
     const { builds, skipped } = buildTasks(children);
     return { load: buildLoad({ open, builds, repository: this.binding.repository }), ready, skipped };
   }
@@ -12488,7 +12501,7 @@ module.exports = Object.freeze({
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
   quietGate,
-  recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, pickOrder, lanesInUse, freeLanePick, heldTasks, laneHeld, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
+  recordReturn, consumeReturn, readyTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, pickOrder, lanesInUse, freeLanePick, heldTasks, laneHeld, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   graphRow, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,

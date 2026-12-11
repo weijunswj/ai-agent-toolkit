@@ -2417,7 +2417,8 @@
           "picks": [
             6,
             9,
-            11
+            11,
+            14
           ],
           "builds": [
             30,
@@ -2432,18 +2433,18 @@
       "expect": {
         "decision": "deny",
         "context_contains": [
-          "Free build slots (read live from GitHub) (1):\n- Open task work: 6 of 8 (0 PRs, 6 builds with no PR yet on #30, #31, #32, #33, #34, #35); new builds may start. 2 build slots free, one start each: the pick order's next tasks are #6, #9 (held"
+          "Free build slots (read live from GitHub) (1):\n- Open task work: 6 of 9 (0 PRs, 6 builds with no PR yet on #30, #31, #32, #33, #34, #35); new builds may start. 3 build slots free, one start each: the pick order's next tasks are #6, #9, #11 (held"
         ],
         "context_excludes": [
-          "#6, #9, #11"
+          "#6, #9, #11, #14"
         ]
       },
-      "note": "No open pull request: the six cached builds are the open task work, so two of eight slots are free and the first two picks are named.",
+      "note": "No open pull request: the six cached builds are the open task work, so three of nine slots are free and the first three picks are named.",
       "status": "pass"
     },
     {
-      "id": "GOV.owed-check-free-slots-wait-for-landing",
-      "source": "turn-end owed check (#1467, owner 11 Dec 2026): while a ready pull request waits to land (LAND_FIRST) new builds wait for that landing, so free slots name no pick",
+      "id": "GOV.owed-check-free-slots-beside-landing",
+      "source": "turn-end owed check (#1467, owner 11 Dec 2026, INT-TK1467-1): a ready pull request holds only its own task's next build, so the free slots name the other picks beside it",
       "hosts": [
         "claude"
       ],
@@ -2481,6 +2482,7 @@
         "lanes": {
           "in_use": 2,
           "picks": [
+            1,
             6,
             9
           ],
@@ -2492,19 +2494,20 @@
       "expect": {
         "decision": "deny",
         "context_contains": [
-          "new builds wait (1 ready PR #2 waits to land first). 6 build slots free, held for that landing: start no new build until it lands",
+          "Open task work: 2 of 9 (1 PR #2, 1 build with no PR yet on #30); new builds may start; 1 ready PR #2 (task #1) waits to land first, holding only its own task's next build. 7 build slots free, one start each: the pick order's next tasks are #6, #9 (held, then paused work first, then the queue; a controller chore is never the pick, nor a task whose own ready PR waits to land); the pick order names no more",
           "- LAND_DUE on PR #2: "
         ],
         "context_excludes": [
-          "start #6"
+          "held for that landing",
+          "#1, #6"
         ]
       },
-      "note": "One ready pull request and one build with no PR yet: 2 of 8, and the free slots wait for the landing.",
+      "note": "One ready pull request for #1 (its body says Refs #1) and one build with no PR yet: 2 of 9; #1 waits for its landing and the other picks are named.",
       "status": "pass"
     },
     {
       "id": "GOV.owed-check-free-lane-with-builds-cached",
-      "source": "turn-end owed check (#1467, PR 2011 G2 M1 and L3): with builds cached, a ready RISKY pull request waiting only for the owner's merge card holds the build slots, so the slot check names no pick, and the free-lane item still names the next task",
+      "source": "turn-end owed check (#1467, PR 2011 G2 M1 and L3, INT-TK1467-1): with builds cached and every build slot in use, the slot check names no pick, so a ready RISKY pull request waiting only for the owner's merge card still gets its free-lane item naming the next task",
       "hosts": [
         "claude"
       ],
@@ -2546,7 +2549,14 @@
             9
           ],
           "builds": [
-            30
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37
           ]
         },
         "live_lanes": "uncapped"
@@ -2554,14 +2564,14 @@
       "expect": {
         "decision": "deny",
         "context_contains": [
-          "held for that landing: start no new build until it lands (it waits only for the owner's merge card)",
           "Free lanes while a merge waits for the owner (1):\n- no lane cap (1 in use) while PR #2 waits only for the owner's merge card: start #6, the next task in the pick order"
         ],
         "context_excludes": [
+          "Free build slots",
           "the pick order's next task"
         ]
       },
-      "note": "One RISKY ready pull request and one build with no PR yet: the free slots wait for the landing and name no pick, so the free lane is named.",
+      "note": "One RISKY ready pull request and eight builds with no PR yet: 9 of 9, so no slot is free and the free lane is named.",
       "status": "pass"
     },
     {
@@ -2601,7 +2611,7 @@
         ],
         "attention_net": [],
         "lanes": {
-          "in_use": 8,
+          "in_use": 9,
           "picks": [
             6,
             9
@@ -2614,14 +2624,15 @@
             34,
             35,
             36,
-            37
+            37,
+            38
           ]
         }
       },
       "expect": {
         "decision": "allow"
       },
-      "note": "Eight builds with no PR yet: 8 of 8, so nothing is owed.",
+      "note": "Nine builds with no PR yet: 9 of 9, so nothing is owed.",
       "status": "pass"
     },
     {
