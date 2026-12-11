@@ -12,6 +12,8 @@ test('validation failure, stale main and stale PR head each prevent a push', t =
   const original = f.pr().head.sha;
   const failed = f.operation(true, { validate: () => { throw new Error('validation refused'); } }).process(f.pr());
   assert.match(failed.reason, /validation refused/); assert.equal(f.pr().head.sha, original);
+  assert.deepEqual(f.clones(), [failed.scratch], 'a held run keeps its one clone for inspection and names it');
+  assert.equal(fs.existsSync(path.join(failed.scratch, '.git')), true);
   const stale = f.operation(true, { github: () => { f.mainRelease('3.1.2'); return JSON.stringify(f.pr()); } }).process(f.pr());
   assert.match(stale.reason, /changed before push/); assert.equal(f.pr().head.sha, original);
   const moved = f.operation(true, { github: () => { f.editLane(() => write(f.repo, 'later.txt', 'later\n')); return JSON.stringify(f.pr()); } }).process(f.pr());

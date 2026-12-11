@@ -115,6 +115,18 @@ For `Traction-AI-Labs/skills`, source watch follows `plugins/humanize-writing` a
 
 The Humanize Writing source stays re-authored playbook text only. Future reviews must not adopt its genre table, AI-detector or writing-sample guidance, word list or worked examples, or the Go Deeper plugin in the same repository, without a separate approved source update.
 
+For `youdede/toolkit`, source watch follows `plugins/infrastructure-change-readiness` and the root `LICENSE` and `NOTICE` only, and the allowlist is:
+
+- `plugins/infrastructure-change-readiness/skills/plan-infrastructure-change/SKILL.md`
+- `plugins/infrastructure-change-readiness/agents/infrastructure-change-reviewer.md`
+- `plugins/infrastructure-change-readiness/agents/disaster-recovery-readiness-auditor.md`
+- `plugins/infrastructure-change-readiness/LICENSE`
+- `plugins/infrastructure-change-readiness/NOTICE`
+- `LICENSE`
+- `NOTICE`
+
+The Infrastructure change readiness source stays re-authored preflight reference text only. Future reviews must not adopt its two subagents, its finding record (severity scale, confidence labels, falsifier), its reply-path and output-contract boilerplate, or anything outside the plugin folder (hooks, packs, scripts), without a separate approved source update.
+
 ## AI Review
 
 Optional AI review is advisory only. It can help summarize a diff, but it cannot approve or apply changes.
