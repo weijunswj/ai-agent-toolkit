@@ -146,6 +146,11 @@ test('signal 4 reads the whole file: quotes, backslashes, folded lines and any l
   hostile.expectDefaultDeny(assert, (text) => check({ '.github/workflows/ci.yml': text }).length === 0, [...hostile.variants(base), { id: 'lf', text: base }]);
   // A comment naming a test tool is a finding too: the scan cannot tell a comment from a step.
   assert.equal(check({ '.github/workflows/ci.yml': '# we used to run jest here\njobs: {}\n' }).length, 1);
+  // The scan's time grows with the file, not faster: long runs of option-like text after `node` included.
+  for (const unit of ['--\t-', 'node -a ', 'mvn -a ', 'make -a ', 'npm run ', 'go ', '-m ', 'unittest ']) {
+    const result = hostile.timing((text) => check({ '.github/workflows/ci.yml': text }), (size) => `run: node ${unit.repeat(Math.ceil(size / unit.length))}`);
+    assert.ok(result.ok, `${JSON.stringify(unit)}: ${result.message}`);
+  }
 });
 
 test('an ignore with a reason answers a finding; an unused ignore, or one without a reason, is a finding', () => {

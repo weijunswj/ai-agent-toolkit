@@ -74,6 +74,28 @@ const DEPENDENCY_KEYS = Object.freeze(['dependencies', 'devDependencies', 'optio
 // The script npm init writes when a package has no tests: it runs none.
 const NO_TEST_SCRIPT = 'echo "Error: no test specified" && exit 1';
 
+// A command word, then a later word on the same line: a matcher with exec(text) -> { index } or null.
+// The first match of `first` on a line leaves the most text after it, so one search for `later` from
+// there decides the line; the time grows with the text alone, where a `[^\n]*` between the two would
+// retry from every start.
+function onLineAfter(first, later) {
+  return Object.freeze({
+    exec(text) {
+      let offset = 0;
+      for (const line of text.split('\n')) {
+        const command = first.exec(line);
+        if (command) {
+          const word = new RegExp(later.source, `g${later.flags}`);
+          word.lastIndex = command.index + command[0].length;
+          if (word.exec(line)) return { index: offset + command.index };
+        }
+        offset += line.length + 1;
+      }
+      return null;
+    },
+  });
+}
+
 // Signals 3 and 4: commands that run tests, each with its tool.
 const TEST_COMMANDS = Object.freeze([
   [/\bpy\.?test\b/i, 'pytest'],
@@ -88,13 +110,13 @@ const TEST_COMMANDS = Object.freeze([
   [/\bkarma\s+start\b/, 'karma'],
   [/\bplaywright\s+test\b/, 'playwright'],
   [/\bcypress\s+run\b/, 'cypress'],
-  [/\bnode(?:\.exe)?\s+(?:--?[\w-]+(?:=\S+)?\s+)*--test\b/, 'node-test'],
+  [onLineAfter(/\bnode(?:\.exe)?\s/, /--test\b/), 'node-test'],
   [/\bgo\s+test\b/, 'go-test'],
   [/\b(?:npm|yarn|pnpm|bun)\s+(?:run(?:-script)?\s+)?(?:test|t)(?![\w-])/, 'npm-test'],
   [/\bbun\s+test\b|\bdeno\s+test\b/, 'js-test'],
   [/\bcargo\s+(?:test|nextest)\b/, 'cargo-test'],
   [/\bdotnet\s+test\b/, 'dotnet-test'],
-  [/\b(?:mvn|mvnw|gradle|gradlew)\b[^\n]*\s(?:test|verify|check)\b/, 'jvm-test'],
+  [onLineAfter(/\b(?:mvn|mvnw|gradle|gradlew)\b/, /\s(?:test|verify|check)\b/), 'jvm-test'],
   [/\brspec\b/, 'rspec'],
   [/\brake\s+test\b/, 'minitest'],
   [/\bphpunit\b/, 'phpunit'],
