@@ -165,7 +165,8 @@ function validateLifecycleMetadata(lock, relPath, errors) {
     }
   }
 
-  if (typeof lock.source_repo === 'string' && knownRetiredInternalSourceRepos.has(lock.source_repo) && !isRetiredMigrationLock(lock)) {
+  // GitHub names ignore letter case, so a retired repository typed in another case is still that repository.
+  if (typeof lock.source_repo === 'string' && knownRetiredInternalSourceRepos.has(lock.source_repo.toLowerCase()) && !isRetiredMigrationLock(lock)) {
     errors.push(`${relPath} known retired internal source repo must stay retired_after_migration with migration_provenance_only and source_update_policy none: ${lock.source_repo}`);
   }
 }
@@ -199,7 +200,7 @@ function validateSourcePathProvenance(lock, file, relPath, label, errors, normal
   if (sameRepoRootSurfaceSourcePathPrefixes.some((prefix) => normalized === prefix.slice(0, -1) || normalized.startsWith(prefix))) {
     if (isSameRepoRetiredRootSurfaceSource(lock, normalized)) return;
     // An upstream repository's own skills/ folder, copied exactly under repo/contracts/third-party/.
-    if (lock.source_repo !== toolkitSourceRepo && file.mode === 'exact'
+    if (String(lock.source_repo).toLowerCase() !== toolkitSourceRepo && file.mode === 'exact'
       && String(file.root_surface_path || '').startsWith('repo/contracts/third-party/')) return;
     if (isOutsideUpstreamSkillsFile(lock, file, normalized)) return;
     errors.push(`${relPath} root-surface source_path is allowed only for retired same-repo migrations: ${label} uses ${file.source_path}`);

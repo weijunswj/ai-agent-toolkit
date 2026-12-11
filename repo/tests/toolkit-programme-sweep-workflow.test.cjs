@@ -208,6 +208,9 @@ for (const [label, env, refresh] of [
   assert.match(result.failures[0], /TOOLKIT_GOVERNANCE_APP_CLIENT_ID and TOOLKIT_GOVERNANCE_APP_PRIVATE_KEY: the App may not be installed on this repository or its evidence store, the key was revoked/);
   // A mint asking for a permission the installation has not accepted fails too; the message names it.
   assert.match(result.failures[0], /or the App's installation has not accepted every permission the sweep asks for, such as Actions read-only/);
+  // Both steps, in order: an App made before Actions read was listed has nothing to accept until the
+  // App's own settings add it, so the message names that step before the installation's accept.
+  assert.match(result.failures[0], /such as Actions read-only: if the App's own settings do not list it, add it there first \(Permissions, Actions: Read-only, then save\), then accept it on the installation's page on GitHub\.$/);
   assert.ok(!result.failures[0].includes(fakeToken) && !result.failures[0].includes(storeToken));
 });
 

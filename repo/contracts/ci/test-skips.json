@@ -1284,6 +1284,14 @@
       "reason": "Linux-only behaviour (needs bash, jq and base64 (not on Windows)); the test runs on the Linux leg"
     },
     {
+      "file": "repo/tests/toolkit-governance-security.test.cjs",
+      "test": "SE-12b (HOLD): a held package never auto-merges, and an unreadable list holds every update",
+      "systems": [
+        "windows"
+      ],
+      "reason": "Linux-only behaviour (needs bash, jq and base64 (not on Windows)); the test runs on the Linux leg"
+    },
+    {
       "file": "repo/tests/toolkit-leftover-files.test.cjs",
       "test": "a symbolic link is never followed",
       "systems": [
