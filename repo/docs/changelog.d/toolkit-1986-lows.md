@@ -1,4 +1,0 @@
-### Fixed
-
-- **A stale registration never uninstalls a working plugin:** when Claude Code runs Toolkit current and only its registration lags, and `claude plugin update` cannot bring it current, refresh no longer falls back to uninstall and reinstall. A reinstall that could not complete used to leave Toolkit uninstalled; refresh now leaves the plugin as Claude Code runs it and reports the registration as still stale (action required), naming both versions and the fix.
-- **A registration update asks for no new session:** when refresh rewrote only Claude Code's registration, the setup summary and install check said Toolkit "was installed this run" and asked for a new Claude Code session, though the copy Claude Code runs had not changed. They now name it as a registration update and ask for a new session only when the run changed the copy Claude Code runs.
