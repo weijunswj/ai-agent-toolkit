@@ -129,7 +129,9 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         // LF first: a CRLF checkout (Windows CI) must read the same lines and function bounds.
         const source = fs.readFileSync(full, 'utf8').replace(/\r\n/g, '\n');
         const named = source.split('\n').filter(line => /gh\s+pr\s+merge/i.test(line)).map(line => line.trim());
-        assert.deepEqual(named, ["const command = `gh pr merge ${merge.pr}${merge.repository ? ` --repo ${merge.repository}` : ''} --merge --match-head-commit ${merge.head}`;"]);
+        // Its merge text comes from the landing commands module (proved below), in one line.
+        assert.deepEqual(named, []);
+        assert.deepEqual(source.split('\n').filter(line => line.includes('LandingCommands.merge(')).map(line => line.trim()), ["const command = `${LandingCommands.merge(merge.pr, merge.head)} (alone, in this repository's folder)`;"]);
         const step = source.slice(source.indexOf('function mergeStep('), source.indexOf('\n}\n', source.indexOf('function mergeStep(')));
         assert.deepEqual(step.split('\n').filter(line => line.includes('${command}')).map(line => line.trim().startsWith('if (merge.route') || line.trim().startsWith('return ')), [true, true], 'the command is only returned as text');
         assert.deepEqual([...source.matchAll(/\bspawnSync\(\s*([^,]+),\s*(\[?[^,\]]*)/g)].map(match => [match[1].trim(), match[2].trim()]), [['\'git\'', 'args'], ['argv[0]', 'argv.slice(1)'], ['\'gh\'', "['api'"]], 'git, the bump command, and a read-only gh api read of a pull request');
@@ -142,6 +144,17 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         const pages = finderSource.slice(finderSource.indexOf('function ghPages('), finderSource.indexOf('\n}\n', finderSource.indexOf('function ghPages(')));
         assert.deepEqual([...pages.matchAll(/\bspawnSync\(([^)]*\])/g)].map(match => match[1]), ["'gh', ['api', '--paginate', '--jq', jq, endpoint]"], 'ghPages runs one gh api GET');
         assert.doesNotMatch(source, /(?<![.\w])(?:spawn|exec|execFile|fork|execSync|execFileSync)\s*\(|\bimport\s*\(|\bfetch\s*\(|node:https?\b|enablePullRequestAutoMerge|merge\s+--auto\b|--auto-merge\b/i);
+        continue;
+      }
+      // The landing commands module builds the landing commands as text for an agent to run, the merge
+      // through the merge hold; it runs nothing. Proof: the merge text appears once, as its template, it
+      // loads only the user-state and permission modules (read only), and it starts no process.
+      if (path.relative(root, full).split(path.sep).join('/') === 'repo/scripts/toolkit-landing-commands.cjs') {
+        const source = fs.readFileSync(full, 'utf8').replace(/\r\n/g, '\n');
+        const named = source.split('\n').filter(line => /gh\s+pr\s+merge/i.test(line)).map(line => line.trim());
+        assert.deepEqual(named, ["static merge(pr, head) { return `gh pr merge ${pr} --merge --match-head-commit ${head}`; }"]);
+        assert.deepEqual([...new Set([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()))].sort(), ["'./toolkit-permissions.cjs'", "'./toolkit-user-state.cjs'"]);
+        assert.doesNotMatch(source, /child_process|(?<![.\w])(?:spawn|exec|execFile|fork|execSync|execFileSync|spawnSync)\s*\(|\bimport\s*\(|\bfetch\s*\(|node:https?\b|\.request\(|enablePullRequestAutoMerge|merge\s+--auto\b|--auto-merge\b/i);
         continue;
       }
       // The refresh landing check prints the pinned merge command for the controller to run, so the

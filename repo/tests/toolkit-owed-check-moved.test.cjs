@@ -55,7 +55,7 @@ test('red-first (#1808 row 38): a fix-round head with no return and no review is
   assert.equal(named.outcome, 'BLOCK', JSON.stringify(named));
   const section = movedOf(named);
   assert.ok(section.startsWith(`${MOVED_TITLE} (1):\n- PR #21 moved from its G2 PASS at ddddddd to eeeeeee (more than a clean main merge or a version-only bump), and no review of that head is assigned or running\n`), section);
-  assert.match(section, /Each needs a delta review \(`node repo\/scripts\/toolkit-merge-train\.cjs find --pr <n>` says so\): assign it this turn \(node "[^"]*programme\.cjs" assign --issue <task> --role G2 --assignment g2d-<task>-pr<n>, its id naming pr<n>\) and start it/);
+  assert.match(section, /Each needs a delta review \(`node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --pr <n> --out <file>` says so\): assign it this turn \(node "[^"]*programme\.cjs" assign --issue <task> --role G2 --assignment g2d-<task>-pr<n>, its id naming pr<n>\) and start it/);
   // The task from the cache's builders, when it records one.
   assert.match(movedOf(movedCase(t, { builders: [{ issue: 11, pr: 21, builder: 'f'.repeat(32) }] })), /- PR #21 \(#11\) moved from its G2 PASS/);
   // A delta review this chat launched after the PASS (parked or not), or assigned on this computer after it: quiet.

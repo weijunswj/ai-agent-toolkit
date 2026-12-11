@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-// Claude Code's governance hook: one script for four events, named by --event.
+// Claude Code's governance hook: one script for five events, named by --event.
 //   UserPromptSubmit  in an undecided repository, attaches the governance question once per session
 //                     (toolkit-governance-gate.cjs) and lets the message through. It also
 //                     keeps each "merge N" the user types, for the merge hold, adds one line for a
@@ -19,6 +19,10 @@
 //                     tells Claude Code "allow" for the one exact merge command (head pinned, merge
 //                     commit, nothing else) the merge hold has checked in full, so auto mode does not
 //                     refuse a merge already approved (the host's own deny and ask rules still apply).
+//                     A landing step auto mode refused just before and now tried again gets its answer
+//                     instead: the merge card, or the exact allowed land command (toolkit-refused-landing.cjs).
+//   PermissionDenied  notes a landing step (a merge, a train land, a refresh land) auto mode refused
+//                     and tells the agent it may try it again, so that answer reaches it.
 //   PostToolUse       records the answer tapped on the governance card or on the merge card
 //                     (AskUserQuestion).
 //   SessionStart      runs as a reader of the Toolkit checkout (toolkit-update-marker.cjs): it
@@ -47,7 +51,7 @@
 
 const fs = require('node:fs');
 
-const EVENTS = Object.freeze(['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'SessionStart']);
+const EVENTS = Object.freeze(['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'SessionStart', 'PermissionDenied']);
 
 function readInput(text) {
   try {
@@ -151,6 +155,7 @@ function respond(event, input, options = {}) {
   // answer (a Projects override).
   const cloud = cloudSession(options.environment || process.env);
   if (cloud) options = { ...options, cloud: true };
+  if (event === 'PermissionDenied') return permissionDenied(input, options);
   // The merge hold runs first and on its own, so an error in the governance check never skips it.
   if (event === 'PreToolUse') {
     // scopeProofs: one merge scope (a refresh's copy proof included) per call, shared by both passes
@@ -243,6 +248,12 @@ function respondSteady(event, input, options) {
       if (merge?.deny) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: merge.deny } };
       const allow = cloud ? null : hostAllow(input, merge);
       if (allow && !closure.systemMessage) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: allow } };
+      // A landing step auto mode refused just before, tried again: its answer (the merge card, or the
+      // exact allowed land command), never auto mode's same refusal (toolkit-refused-landing.cjs).
+      if (!allow) {
+        const refused = refusedLanding(input, options);
+        if (refused) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: refused.deny } };
+      }
       // A cloud closure advisory (closure.systemMessage) shows only when nothing refuses the call.
       return closure;
     }
@@ -302,6 +313,24 @@ function respondSteady(event, input, options) {
 }
 
 const mergeHold = () => require('./toolkit-merge-hold.cjs');
+
+// PermissionDenied (Claude Code auto mode refused a tool call before it ran): a refused landing step is
+// noted and the agent is told it may try it again, so the PreToolUse answer below reaches it; any other
+// refusal gets nothing. Fail open: a failure only loses that answer.
+function permissionDenied(input, options) {
+  try {
+    const noted = (options.refusedLandings || new (require('./toolkit-refused-landing.cjs').RefusedLandings)({ registryOptions: options.registryOptions, now: options.now })).note(input);
+    return noted ? { hookSpecificOutput: { hookEventName: 'PermissionDenied', retry: true } } : {};
+  } catch { return {}; }
+}
+
+// The answer to a landing step auto mode refused earlier in this session, tried again, or null.
+function refusedLanding(input, options) {
+  try {
+    return require('./toolkit-refused-landing.cjs').refusedAnswer(input, { registryOptions: options.registryOptions || {}, now: options.now, environment: options.environment || process.env,
+      continuation: continuationOf(options), mergeHold: options.mergeHold, host: 'claude' });
+  } catch { return null; }
+}
 
 // The Claude desktop app's own proof that this session continues an earlier session of the same chat
 // (its Rewind moves a chat to a new session id and runs no session start), for the session mark

@@ -152,7 +152,9 @@ test('M1 row 6: under the cap, a ready PR waiting to land refuses a new G1 build
   const before = snapshotOf(fx);
   const run = fx.assign('G1', 'g1-a1');
   fx.refuses(run, 'LAND_FIRST', 'one ready');
-  assert.match(run.error.message, /ready PRs land before new builds, and #300 waits to land: #300 at 0300030 \(`node repo\/scripts\/toolkit-merge-train\.cjs find --pr 300`\)/);
+  assert.match(run.error.message, /ready PRs land before new builds, and #300 waits to land: #300 at 0300030 \(`node "[^"`]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --pr 300 --out <file>`\)/);
+  // The installed copy by its absolute path, never the checkout's repo/scripts path (it runs only inside the Toolkit repository).
+  assert.doesNotMatch(run.error.message, /node repo\/scripts\//);
   assert.match(run.error.message, /Open task work is 1 of 8 \(PRs #300\)\./);
   assert.equal(snapshotOf(fx), before, 'nothing written');
 });
@@ -447,8 +449,8 @@ test('S2: load names each ready PR with its find step', () => {
   fx.ready(301);
   const load = fx.load();
   assert.deepEqual(load.ready, [{ number: 300, head: sha(300) }, { number: 301, head: sha(301) }]);
-  assert.deepEqual(load.steps, ['#300 at 0300030 is ready to land: node repo/scripts/toolkit-merge-train.cjs find --pr 300',
-    '#301 at 0301030 is ready to land: node repo/scripts/toolkit-merge-train.cjs find --pr 301']);
+  assert.equal(load.steps.length, 2);
+  load.steps.forEach((step, index) => assert.match(step, new RegExp(`^#30${index} at 030${index}030 is ready to land: node "[^"]+/repo/scripts/toolkit-merge-train\\.cjs" find --pr 30${index} --out <file>$`)));
   assert.match(load.line, /new builds wait \(2 ready PRs #300, #301 wait to land first\)$/);
 });
 

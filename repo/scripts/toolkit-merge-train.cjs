@@ -209,6 +209,8 @@ const LINK_LINE = /^(Closes|Fixes|Resolves|Refs) #\d+$/;
 const EJECT_TRAILER = 'Train-Eject-Head';
 const EJECT_PR_TRAILER = 'Train-Eject-PR';
 // A train holds at most this many members; the next ready PRs board the next train (landing-route.cjs).
+const { LandingCommands } = require('./toolkit-landing-commands.cjs'); // its steps' commands, by installed path
+const commands = new LandingCommands();
 const MAX_MEMBERS = require('../../skills/github-program-reconciler/scripts/landing-route.cjs').TRAIN_CAP;
 const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject', 'load']);
 // The commands that start, grow or land a train; the others only check or unwind one.
@@ -555,7 +557,7 @@ function stowaways(cwd, { repository, pulls }, base, holders, { listed, aboard, 
       continue;
     }
     const prs = [...new Set([...aboard, pull.number])].sort((a, b) => a - b).join(',');
-    found.push(`${said}. Run find with it added (node repo/scripts/toolkit-merge-train.cjs find --pr ${prs}), then build again; or move #${holder.pr} off it`);
+    found.push(`${said}. Run find with it added (${commands.train('find', `--pr ${prs}`)}), then build again; or move #${holder.pr} off it`);
   }
   return found;
 }
@@ -566,7 +568,7 @@ function stowaways(cwd, { repository, pulls }, base, holders, { listed, aboard, 
 // carried by the member whose head holds it; --out writes the rebuilt manifest back over the one named
 // (build writes no manifest without it). When find skips it (not ready), it cannot board.
 function rebuildStep(pr, manifest, branch) {
-  return `run find for it alone (node repo/scripts/toolkit-merge-train.cjs find --pr ${pr} --out <file>), add the member entry it writes for #${pr} to the members in ${manifest}, then rebuild the train with it (node repo/scripts/toolkit-merge-train.cjs build --manifest ${manifest} --branch ${branch} --out ${manifest}), where it boards as carried`;
+  return `run find for it alone (${commands.train('find', `--pr ${pr} --out <file>`)}), add the member entry it writes for #${pr} to the members in ${manifest}, then rebuild the train with it (${commands.train('build', `--manifest ${manifest} --branch ${branch} --out ${manifest}`)}), where it boards as carried`;
 }
 
 // The pull requests a train pull request's body lists as on board (its member table, carried rows
@@ -734,7 +736,7 @@ function stackSteps(train, branch, options) {
   const manifest = options.out || options.manifest;
   return [
     `open this train's pull request against train #${train.pr}'s branch, not main: gh pr create --head ${branch} --base ${train.branch} (with the body from body)`,
-    `once train #${train.pr} lands: gh pr edit ${branch} --base main, then node repo/scripts/toolkit-merge-train.cjs catchup --manifest ${manifest} --branch ${branch}`,
+    `once train #${train.pr} lands: gh pr edit ${branch} --base main, then ${commands.train('catchup', `--manifest ${manifest} --branch ${branch}`)}`,
   ];
 }
 
@@ -785,7 +787,7 @@ function join(cwd, manifest, options) {
   // inside a member ejected after boarding sits under that eject revert: the train is rebuilt without
   // that member, and then it joins.
   const ejectedEarlier = boardedThenEjected(manifest);
-  const rebuildLine = `node repo/scripts/toolkit-merge-train.cjs build --manifest ${options.manifest} --branch ${branch} --out ${options.manifest}`;
+  const rebuildLine = commands.train('build', `--manifest ${options.manifest} --branch ${branch} --out ${options.manifest}`);
   const inEarlier = joiners.flatMap(member => {
     if (isAncestor(cwd, member.head, main)) return [];
     const by = manifest.members.find(entry => isAncestor(cwd, member.head, entry.head));
@@ -1256,7 +1258,7 @@ function memberOverlap(cwd, members, main) {
 // What a joiner join dropped for conflicting with a train does next (the owner's rule): no train at
 // once, since every later train carries that train's content.
 const JOIN_CONFLICT = 'conflicts with the train';
-const CONFLICT_PATH = pr => `once this train lands, its builder merges main into #${pr}'s branch and resolves the conflict there, a delta review checks the resolution at the new head, then it boards the next train (node repo/scripts/toolkit-merge-train.cjs find --pr ${pr})`;
+const CONFLICT_PATH = pr => `once this train lands, its builder merges main into #${pr}'s branch and resolves the conflict there, a delta review checks the resolution at the new head, then it boards the next train (${commands.train('find', `--pr ${pr}`)})`;
 
 // Why build or join leaves a listed pull request off: its head is already on main, already on the
 // train this one stacks on, or inside a member that boarded before it (then it is carried, not left).
@@ -1551,7 +1553,8 @@ function land(cwd, manifest, options) {
 // asks first and runs the merge on the owner's yes. The owner is never sent to click Merge on GitHub,
 // except where the guard cannot record the answer, and then the agent says why.
 function mergeStep(merge, guardAsks) {
-  const command = `gh pr merge ${merge.pr}${merge.repository ? ` --repo ${merge.repository}` : ''} --merge --match-head-commit ${merge.head}`;
+  // The exact shape the merge hold and the owner's auto mode rule allow: no --repo, alone, in this folder.
+  const command = `${LandingCommands.merge(merge.pr, merge.head)} (alone, in this repository's folder)`;
   const check = landedCheck(merge.pr);
   if (merge.route === 'auto') return `run ${command} with no ask, then ${check}, and post one short notice once it reports: what landed, main's push checks result, its effect and how to undo it`;
   const ask = `ask the owner "Merge PR ${merge.pr}?" with its external effects and run it yourself on their yes`;
@@ -1564,7 +1567,7 @@ function mergeStep(merge, guardAsks) {
 // The landed check (toolkit-landed-check.cjs) after a merge: main's push checks at the landed commit, in
 // one background wait, with a red main reported the same turn before anything else lands on it.
 function landedCheck(pr) {
-  return `start node repo/scripts/toolkit-landed-check.cjs --pr ${pr} --wait 45 as one background wait (it reads main's push checks at the landed commit) and report a red main this turn, naming the failing jobs it names, before the next train or merge lands on it`;
+  return `start ${commands.node('toolkit-landed-check.cjs', `--pr ${pr} --wait 45`)} as one background wait (it reads main's push checks at the landed commit) and report a red main this turn, naming the failing jobs it names, before the next train or merge lands on it`;
 }
 
 // The owed steps once the train has merged (the landed check is started by the merge step, merge_step),
@@ -1576,20 +1579,17 @@ function afterLanding(cwd, manifest, options) {
   const all = lands.map(member => `#${member.pr}`);
   const owed = lands.filter(member => /^UAT: OWNER_TEST_NEEDED\b/.test(member.uat.trim())).map(member => `#${member.pr}`);
   const done = all.filter(pr => !owed.includes(pr));
-  const programme = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts', 'programme.cjs');
-  const shown = path.relative(cwd, programme);
-  const command = (shown && !shown.startsWith('..') && !path.isAbsolute(shown) ? shown : programme).replace(/\\/g, '/');
   // Each owner-test member owes its agent UAT the moment it lands (gate rules, UAT): its start is a
   // landing step, recorded on its tasks, so the controller's turn end stops until it is (owed check).
   const tasksOf = member => [...new Set((member.links || []).map(line => /#(\d+)/.exec(line)).filter(Boolean).map(match => `#${match[1]}`))];
   const agentUat = owed.length
     ? [...lands.filter(member => owed.includes(`#${member.pr}`)).map(member => {
       const tasks = tasksOf(member);
-      return `agent UAT owed: #${member.pr}${tasks.length ? ` (task ${tasks.join(', ')})` : ''}: start it in its own lane now, in parallel with the gate lane, with the line Agent UAT: #<task> at <the head its UAT is recorded at> in its brief, then record STARTED on ${tasks.length ? 'each task' : 'its task'}: node ${command} update --issue <n> --patch <file> with private.agent_uat state STARTED at the head its UAT is recorded at; the landing is not done until it is recorded`;
+      return `agent UAT owed: #${member.pr}${tasks.length ? ` (task ${tasks.join(', ')})` : ''}: start it in its own lane now, in parallel with the gate lane, with the line Agent UAT: #<task> at <the head its UAT is recorded at> in its brief, then record STARTED on ${tasks.length ? 'each task' : 'its task'}: ${commands.programme('update --issue <n> --patch <file>')} with private.agent_uat state STARTED at the head its UAT is recorded at; the landing is not done until it is recorded`;
     }), ...(done.length ? [`agent UAT: none owed: ${done.join(', ')}`] : [])]
     : ['agent UAT: none owed'];
   const steps = [
-    `closing stories, once GitHub shows the merge: on train #${options.pr} and on each member (${all.join(', ')}), node ${command} closing-comment --pr <n> --body-file <story file> --dry-run, then the same without --dry-run (closing-comments playbook)`,
+    `closing stories, once GitHub shows the merge: on train #${options.pr} and on each member (${all.join(', ')}), ${commands.programme('closing-comment --pr <n> --body-file <story file> --dry-run')}, then the same without --dry-run (closing-comments playbook)`,
     ...agentUat,
     owed.length
       ? `sessions: archive this train's lane${done.length ? ` and the finished gate sessions of ${done.join(', ')}` : ''}; keep ${owed.join(', ')}'s until the owner test passes`

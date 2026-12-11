@@ -750,7 +750,15 @@ test('O-37 a ready pull request left waiting with main free stops the controller
   const first = fx.run();
   assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
   assert.match(first.output.reason, /Ready pull requests left waiting \(read live from GitHub\) \(1\):\n- LAND_DUE on PR #2: ready at aaaaaaa \(a G2 PASS for its head, required checks green\) with main free and nothing landing: it merges alone/);
-  assert.match(first.output.reason, /run node repo\/scripts\/toolkit-merge-train\.cjs find --pr <n>\. With main free one ready pull request merges alone and two or more go as one train/);
+  // Installed paths, alone; eligibility before a lone merge; the allowed land form (10 Dec 2026: checkout
+  // paths, a pipe and a merge with no eligibility check were each refused by auto mode before the card).
+  const step = first.output.reason.split('\n').find(line => line.startsWith('Land each this turn'));
+  assert.match(step, /^Land each this turn by the landing rule: run node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --pr <n> --out <file>, alone, and follow its next step\. With main free one ready pull request merges alone/);
+  const check = step.indexOf('/repo/scripts/toolkit-auto-merge-eligible.cjs" --base origin/<default branch> --head <its full head> --body-file ');
+  const merge = step.indexOf('merge only on exit 0, with gh pr merge <n> --merge --match-head-commit <its full head> alone');
+  assert.ok(check > 0 && merge > check, step);
+  assert.match(step, /Two or more go as one train, landed with node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" land --manifest <file> --pr <train PR> --head <its full head>, alone and unpiped/);
+  assert.doesNotMatch(step, /node repo\/scripts\/|--repo /);
   assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same pull request at the same head stops once');
   // A new head is a new entry.
   fx.github.prs.get(2).head = 'b'.repeat(40);
