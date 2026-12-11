@@ -11,4 +11,4 @@
 
 ### Fixed
 
-- `Works around:` ties are read anywhere in a note, such as mid-line after "How to apply", with an optional short parenthetical and up to 5 ties per note; before, only a line starting with it counted, so real workaround notes were never checked. A mention in another form is listed as unread and flags nothing.
+- `Works around:` ties are read anywhere in a note, such as mid-line after "How to apply", with an optional short parenthetical and up to 5 ties per note; before, only a line starting with it counted, so real workaround notes were never checked. A tie may sit in brackets. A mention in another form, or a second issue joined to a tie, is listed as unread and flags nothing.

@@ -681,11 +681,15 @@ test('workarounds: tie lines are read anywhere in a note, in the real shapes; in
     ['  Works around: #12', { repository: null, issue: 12 }],
     ['Works around: #12, toolkit 3.1.0', { repository: null, issue: 12 }],
     ['Works around: #12; see the row.', { repository: null, issue: 12 }],
+    ['(Works around: #12).', { repository: null, issue: 12 }],
+    ['Kept (Works around: someone/tool#12, Toolkit 3.1.0) for now.', { repository: 'someone/tool', issue: 12 }],
   ];
   for (const [line, expected] of good) assert.deepEqual(tiesOf(`Body.\n${line}\n`), { ties: [expected], unread: 0 }, line);
   const bad = ['Works around: issue 12', 'Works around:  #12', 'Works around: #0', 'Works around: a/b/c#12', 'Works around: #12345678', 'Works around: Toolkit 3.1.0', 'xWorks around: #12', 'Works around: #12x'];
   for (const text of bad) assert.deepEqual(tiesOf(`Body.\n${text}\n`), { ties: [], unread: 1 }, text);
   assert.deepEqual(tiesOf('Body.\nworks around: #12\nNo tie here.\n'), { ties: [], unread: 0 }, 'only the capitalised words are a tie mention');
+  // A second issue after a tie is never dropped silently: the tie is read and the rest counts as unread.
+  for (const line of ['Works around: #12 and #13', 'Works around: #12, #13.', 'Works around: #12 or someone/tool#13', '(Works around: #12 & #13)']) assert.deepEqual(tiesOf(`Body.\n${line}\n`), { ties: [{ repository: null, issue: 12 }], unread: 1 }, line);
   // At most 5 distinct ties; the rest are counted as unread.
   assert.deepEqual(tiesOf([1, 2, 3, 4, 5, 6].map(n => `Works around: #${n}.`).join('\n')), { ties: [1, 2, 3, 4, 5].map(issue => ({ repository: null, issue })), unread: 1 });
   // A shape that holds a line feed splits into lines of its own, leaving the tie line clean, so only
@@ -944,6 +948,9 @@ test('verify: a verdict must quote the note\'s body beyond its description, so a
   attempt(sheet => { row(sheet, TAKEOVER).read = 'the dry run proves the old writer never stopped at all'; }, /the read quote is not in the note's body/);
   attempt(sheet => { row(sheet, TAKEOVER).read = null; }, /Row \d+ \(toolkit-controller-takeover-20261122\.md\): give read, 6 or more words copied from the note's body/);
   attempt(sheet => { row(sheet, TAKEOVER).read = 'the old writer stopped'; }, /give read, 6 or more words copied from the note's body/);
+  // A quote must start and end on whole words of the body (G2 L1).
+  attempt(sheet => { row(sheet, TAKEOVER).read = 'he dry run proves the old writer stopped'; }, /the read quote is not in the note's body/);
+  attempt(sheet => { row(sheet, TAKEOVER).read = 'the dry run proves the old writer stoppe'; }, /the read quote is not in the note's body/);
   attempt(sheet => { row(sheet, 'echo.md').read = 'Run the tests one file at a time'; }, /Row \d+ \(echo\.md\): the note's body holds no 6 words in a row beyond its description, so read is null/);
   for (const shape of hostile.cases(['invisible', 'line-breaks']).filter(item => item.points.length)) {
     attempt(sheet => { row(sheet, TAKEOVER).read = `the dry run proves${shape.text} the old writer stopped`; }, /give read|the read quote is not in the note's body/);

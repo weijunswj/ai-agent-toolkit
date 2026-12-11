@@ -26,8 +26,12 @@ const NAMED_PER_FLAG = 10;
 const QUOTE_WORDS = 6;
 const QUOTE_MAX = 240;
 // One tie at a `Works around` mention: optional bold close, one space, an optional owner/repo, the
-// issue, an optional short parenthetical, an optional Toolkit version, then the end of the tie.
-const TIE_AT = /Works around:(?:\*\*)? (?:([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100}))?#([1-9][0-9]{0,6})(?: \([\x20-\x27\x2a-\x7e]{1,120}\))?(?:, Toolkit [0-9]{1,4}\.[0-9]{1,5}\.[0-9]{1,6})?(?=[ \t.;,]|$)/y;
+// issue, an optional short parenthetical, an optional Toolkit version, then the end of the tie (a
+// space, punctuation, a closing bracket or the line end).
+const TIE_AT = /Works around:(?:\*\*)? (?:([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100}))?#([1-9][0-9]{0,6})(?: \([\x20-\x27\x2a-\x7e]{1,120}\))?(?:, Toolkit [0-9]{1,4}\.[0-9]{1,5}\.[0-9]{1,6})?(?=[ \t.;,)]|$)/y;
+// A second issue joined to a tie ("#12 and #13", "#12, #13"): the tie reads one issue, so the rest
+// counts as unread instead of being dropped without a word.
+const TIE_MORE = /^[ \t]*(?:,|and|or|&|\/)[ \t]*(?:[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100})?#[0-9]/;
 const TIE_BEFORE = /[ \t*(>-]/;
 const FENCE = /^ {0,3}(?:```|~~~)/;
 const EPOCH = /\bepoch ([0-9]{1,6})\b/gi;
@@ -56,7 +60,7 @@ function bodyOf(text) {
 
 // Every tie in a note: { ties: [{ repository: 'owner/repo' or null, issue }], unread }. Up to 5
 // distinct ties; a `Works around` mention in any other form, on a line holding an invisible
-// character, or past the fifth tie counts as unread.
+// character, or past the fifth tie, and a second issue joined to a tie, count as unread.
 function tiesOf(text) {
   const ties = [];
   const seen = new Set();
@@ -73,6 +77,7 @@ function tiesOf(text) {
       TIE_AT.lastIndex = at;
       const found = clean && (at === 0 || TIE_BEFORE.test(open[at - 1])) ? TIE_AT.exec(open) : null;
       if (!found) { unread += 1; continue; }
+      if (TIE_MORE.test(open.slice(at + found[0].length))) unread += 1;
       const tie = { repository: found[1] ? `${found[1]}/${found[2]}` : null, issue: Number(found[3]) };
       const key = `${tie.repository || ''}#${tie.issue}`;
       if (seen.has(key)) continue;
@@ -104,8 +109,10 @@ function bodyNew(text, front) {
 function readProblem(read, text, front, isNew) {
   if (!isNew) return read === null ? null : 'description-only';
   if (typeof read !== 'string' || read.length > QUOTE_MAX || /[\r\n\t]/.test(read) || INVISIBLE.test(read) || words(read).length < QUOTE_WORDS) return 'missing';
+  // Verbatim in the body (whitespace folded), and whole words there: no quote starts or ends mid-word.
   const own = padded(plainWords(read));
-  if (!fold(bodyOf(text)).includes(fold(read)) || knownTexts(front).some(item => item.includes(own))) return 'not-opened';
+  const body = bodyOf(text);
+  if (!fold(body).includes(fold(read)) || !padded(plainWords(body)).includes(own) || knownTexts(front).some(item => item.includes(own))) return 'not-opened';
   return null;
 }
 
