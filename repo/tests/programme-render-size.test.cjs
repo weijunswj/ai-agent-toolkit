@@ -40,7 +40,8 @@ test('DONE WHEN progress on every row keeps the 72-row graph, its rows and the p
   const graph = state.renderParentBlockBody(f.parent, f.children, f.issues, new Map(), f.facts());
   const rows = graph.split('\n').filter(line => /^\|[^|\n]*\|#\d+\|/.test(line));
   assert.equal(rows.filter(line => /^\|[^|]*\|#\d+\|[^|]*\|Progress: 11\/12/.test(line)).length, 72, 'every row carries its count');
-  for (const row of rows) assert.ok(row.length < 120, `a row stays short (${row.length}): ${row}`);
+  // 124: the plain state WORKING is four characters longer than the NOW it replaced; the page budgets below are unchanged.
+  for (const row of rows) assert.ok(row.length < 124, `a row stays short (${row.length}): ${row}`);
   assert.ok(state.renderBlock(graph, '3.56.0').length < 19000);
   const current = state.renderCurrentBlockBody(f.parent, f.children, f.issues, f.now, null, f.facts());
   assert.ok(f.reconciler.projectBody(421, f.handWritten, graph, [], '3.56.0', null, current).body.length < 57000);

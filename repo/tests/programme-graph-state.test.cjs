@@ -1069,7 +1069,7 @@ const pathOnly = (number, chain) => state.renderBlock(state.renderPrNavBlockBody
 const recorded = (f, n = 2) => { const doc=f.child(n); return [doc.pr.number,doc.pr.state,doc.candidate.branch,doc.lifecycle]; };
 const UNRECORDED = [null,null,null,'PLANNED'];
 
-test('self-record S1: the one open PR that claims an unrecorded task is recorded, the task goes ACTIVE and shows NOW',()=>{
+test('self-record S1: the one open PR that claims an unrecorded task is recorded, the task goes ACTIVE and shows WORKING',()=>{
   const f=unrecorded(); pr(f,20,{body:'Refs #2',branch:'feature-x',head:NEW});
   const plan=f.pass().plan();
   const effect=plan.effects.find(e=>e.kind==='update_state' && e.target.issue===2);
@@ -1079,7 +1079,7 @@ test('self-record S1: the one open PR that claims an unrecorded task is recorded
   assert.deepEqual(recorded(f),[20,'OPEN','feature-x','ACTIVE']);
   assert.equal(f.child(2).candidate.head,NEW);
   assert.deepEqual(f.child(2).private.pr_heads,[{pr:20,head:NEW}]);
-  assert.equal(graphRow(f,2),'NOW');
+  assert.equal(graphRow(f,2),'WORKING');
   assert.deepEqual(untracked(report),[]);
   assert.ok(!openCodes(f).includes('PR_UNTRACKED'));
   const doc=f.child(2);
@@ -1093,14 +1093,14 @@ test('self-record S2: a PR whose only reference is its PATH block claims the tas
   f.run();
   assert.deepEqual(recorded(f,2),[20,'OPEN','path-only','ACTIVE']);
   assert.deepEqual(recorded(f,3),UNRECORDED);
-  assert.equal(graphRow(f,2),'NOW');
+  assert.equal(graphRow(f,2),'WORKING');
 });
 
-test('self-record S3: a draft PR is recorded as DRAFT and shows NOW',()=>{
+test('self-record S3: a draft PR is recorded as DRAFT and shows WORKING',()=>{
   const f=unrecorded(); pr(f,20,{body:'Refs #2',branch:'draft-x',isDraft:true});
   f.run();
   assert.deepEqual(recorded(f),[20,'DRAFT','draft-x','ACTIVE']);
-  assert.equal(graphRow(f,2),'NOW');
+  assert.equal(graphRow(f,2),'WORKING');
 });
 
 test('self-record S4: a PR from a fork, a bot or a generated branch is never recorded; a finding names it',()=>{

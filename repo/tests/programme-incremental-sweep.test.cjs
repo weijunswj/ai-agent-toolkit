@@ -579,7 +579,7 @@ test('self-record: a queued sweep pass records the one open PR that claims an un
   assert.ok(result.report.sweep.tasks.includes(507), 'the task the new PR names is read this pass');
   const doc = f.store.read('child', 507).doc;
   assert.deepEqual([doc.pr.number, doc.pr.state, doc.candidate.branch, doc.candidate.head, doc.lifecycle], [3000, 'OPEN', 'feature-507', 'b'.repeat(40), 'ACTIVE']);
-  assert.match(f.page(421), /\|#507\|NOW/);
+  assert.match(f.page(421), /\|#507\|WORKING/);
 });
 
 test('DONE WHEN progress: warm sweeps keep every archived graph row\'s count and write no archive comment', t => {
