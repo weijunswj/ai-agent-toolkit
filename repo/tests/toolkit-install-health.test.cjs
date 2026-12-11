@@ -85,6 +85,35 @@ test('the plugin check follows the setup facts and the copy Claude Code runs', (
   assert.match(missing.actions[0], /Run `setup toolkit` and choose to install or refresh the Claude Code plugin/);
 });
 
+// The registered version (Claude Code's install record) is named beside the version that runs; a
+// registration still stale after setup is action-required with both versions and the fix (owner answer 2A).
+test('the plugin check names the registered version and says stale, never current, when it differs', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-install-health-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const check = new ToolkitInstallHealthCheck({ toolkitRoot: root, expectedVersion: VERSION, hubPath: path.join(root, 'hub'),
+    helperPresets: NO_HELPER_FILES, globalRules: fakeGlobalRules(), depthSetting: { inspect: () => ({ state: 'claude-default' }) } });
+
+  const current = check.run({ plugin: plugin(root, { registered_version: VERSION, registration_current: true }), topology: 'root-only' });
+  assert.equal(current.status, STATUS.PASSED);
+  assert.equal(byId(current, 'plugin').summary, `Claude Code runs Toolkit ${VERSION} from the managed checkout; its registration is ${VERSION}.`);
+
+  const stale = check.run({ plugin: plugin(root, { registered_version: '3.165.0', registration_current: false,
+    registration_fix: 'claude plugin update ai-agent-toolkit@ai-agent-toolkit-local --scope user' }), topology: 'root-only' });
+  assert.equal(stale.status, STATUS.ACTION);
+  assert.equal(byId(stale, 'plugin').summary, `Toolkit ${VERSION} runs from the managed checkout, but its registration still says 3.165.0 (stale).`);
+  assert.doesNotMatch(byId(stale, 'plugin').summary, /fresh|not enforced/);
+  assert.match(stale.actions[0], /Run `refresh toolkit`; if it stays stale, run `claude plugin update ai-agent-toolkit@ai-agent-toolkit-local --scope user`/);
+
+  // Updated this run: restart-required, naming the new registration and the old copy Claude Code marked for its own cleanup.
+  const updated = check.run({ plugin: plugin(root, { registered_version: VERSION, registration_current: true, updated_this_run: true,
+    previous_registration: { version: '3.165.0', install_path: path.join(root, 'cache', '3.165.0'), orphaned: true } }), topology: 'root-only' });
+  assert.equal(updated.status, STATUS.RESTART);
+  assert.match(byId(updated, 'plugin').summary, new RegExp(`Its registration is now ${escapeRegExp(VERSION)} \\(was 3\\.165\\.0\\)\\. The old 3\\.165\\.0 copy in the plugin cache is marked orphaned; the app's own cleanup removes it\\.`));
+  const unmarked = check.run({ plugin: plugin(root, { registered_version: VERSION, registration_current: true, updated_this_run: true,
+    previous_registration: { version: '3.165.0', install_path: path.join(root, 'cache', '3.165.0'), orphaned: false } }), topology: 'root-only' });
+  assert.match(byId(unmarked, 'plugin').summary, /The old 3\.165\.0 copy in the plugin cache is not marked orphaned; Toolkit leaves it in place\./);
+});
+
 test('a same-run install is restart-required, not passed and not action-required', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-install-health-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -217,7 +246,7 @@ test('a clean Claude setup passes the install check and exits 0', () => {
   const result = claudeSetup(root, setupRepo, origin, ['--enable-codex-doc-limit']);
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.doesNotMatch(result.stdout, /Scheduled tasks:|old Toolkit task/);
-  assert.match(result.stdout, /## Install check\nInstall check: passed\nClaude Code plugin: Claude Code runs Toolkit .+ from the managed checkout\.\nUpdate record: .+\nToolkit helpers: no Toolkit helper files; none are needed[^\n]*\nGlobal rules: Claude Code \(~\/\.claude\/CLAUDE\.md\): created\nClaude Code depth setting: not set by Toolkit; Claude Code's own subagent limit applies./);
+  assert.match(result.stdout, /## Install check\nInstall check: passed\nClaude Code plugin: Claude Code runs Toolkit (\S+) from the managed checkout; its registration is \1\.\nUpdate record: .+\nToolkit helpers: no Toolkit helper files; none are needed[^\n]*\nGlobal rules: Claude Code \(~\/\.claude\/CLAUDE\.md\): created\nClaude Code depth setting: not set by Toolkit; Claude Code's own subagent limit applies./);
   assert.equal(fs.existsSync(path.join(root, '.claude', 'settings.json')) && /CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH/.test(fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8')), false, 'a clean run leaves no depth key in settings.json');
   assert.match(fs.readFileSync(path.join(root, '.claude', 'CLAUDE.md'), 'utf8'), /^<!-- AI-AGENT-TOOLKIT:repo\/contracts\/agent-rules\/global-rules\.md:BEGIN GLOBAL-RULES v2 /);
   assert.equal(fs.existsSync(path.join(root, '.codex', 'AGENTS.md')), false, 'Claude setup leaves the Codex rules file alone');

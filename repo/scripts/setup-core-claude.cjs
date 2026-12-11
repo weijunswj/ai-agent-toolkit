@@ -18,12 +18,13 @@ const { ToolkitInstallHealthCheck } = require('./toolkit-install-health.cjs');
 const { claudeAccountPluginFolders } = require('./toolkit-claude-account-copy.cjs');
 const { ToolkitEnv } = require('./toolkit-env.cjs');
 const { strongDefaultRow, STRONG_DEFAULT_STATES } = require('./toolkit-question-bank.cjs');
+const { REGISTRATION_STALE_EXIT } = require('./toolkit-claude-plugin-registry.cjs');
 
 // The setup-choice key of one managed Claude Code setting row, for example claudeSettingAgentsMd.
 const claudeSettingKey = (id) => `claudeSetting${id.replace(/(^|-)([a-z])/g, (match, dash, letter) => letter.toUpperCase())}`;
 const CLAUDE_SETTING_KEYS = Object.freeze(CLAUDE_SETTINGS.map((spec) => claudeSettingKey(spec.id)));
 
-function defineClaudeSetup({ CLAUDE_HOOK_TRUST_ACTION, SUBAGENT_DEPTH_FOR_TOPOLOGY, claudeSetupBudgets, expectedToolkitVersion, nodeScriptArgs, readJsonFile, resolvedQuestion, runNativePluginJsonPhase, scriptRootForReadOnlyProbe, setupGlobalRules, unknown, wizardChoice }) {
+function defineClaudeSetup({ CLAUDE_HOOK_TRUST_ACTION, SUBAGENT_DEPTH_FOR_TOPOLOGY, claudeSetupBudgets, expectedToolkitVersion, nodeScriptArgs, parseJsonFromOutput, readJsonFile, resolvedQuestion, runCommand, runNativePluginJsonPhase, scriptRootForReadOnlyProbe, setupGlobalRules, unknown, wizardChoice }) {
   function inspectClaudeNativePluginStatePreApproval(args) {
     const probeRoot = scriptRootForReadOnlyProbe(args);
     try {
@@ -215,7 +216,8 @@ function defineClaudeSetup({ CLAUDE_HOOK_TRUST_ACTION, SUBAGENT_DEPTH_FOR_TOPOLO
     const installedEnforcement = nativeCache.restart_required !== true
       && nativeCache.strict_enforcement_verified === true && nativeCache.trusted === true
       && nativeCache.hook_active === true && agentControl.validActivationProof(nativeCache.activation_proof, {
-        pluginVersion: nativeCache.installed_version || nativeCache.version,
+        // The proof binds the version Claude Code runs, not its registration's.
+        pluginVersion: nativeCache.running_version || nativeCache.version,
         cachePath: nativeCache.cache_path,
       });
     if (strict && !installedEnforcement) {
@@ -242,65 +244,33 @@ function defineClaudeSetup({ CLAUDE_HOOK_TRUST_ACTION, SUBAGENT_DEPTH_FOR_TOPOLO
     return nodeScriptArgs('repo/scripts/setup-claude-toolkit-plugin.cjs', extra);
   }
 
-  function runClaudeNativePluginSetup(args) {
-    const budgets = claudeSetupBudgets(args.claudeCli);
-    const verifySummary = runNativePluginJsonPhase({
-      platform: 'Claude',
-      phase: 'verification',
-      label: 'node repo/scripts/setup-claude-toolkit-plugin.cjs --verify --json',
-      args: setupClaudeArgs(args, '--verify'),
-      cwd: args.repoRoot,
-      timeout: budgets.verify,
-      allowRefreshRequired: true
-    });
+  // The plugin step's result from the helper's summary. `installed_version` is the version Claude Code's
+  // install record holds (its registration), never the expected version by default; `running_version`
+  // is the version of the folder Claude Code runs. A registration at another version is stale.
+  // The summary line for Claude Code's install record (its registration) beside the version it runs.
+  function registrationLine({ installed_version: registered, running_version: running, registration_current: current, previous_registration: previous }) {
+    const state = current === false ? `stale; Claude Code runs ${unknown(running)}`
+      : previous ? `current; updated from ${previous.version} this run` : 'current';
+    return `Claude registered Toolkit version: ${unknown(registered)} (${state})`;
+  }
+
+  function claudePluginResult(args, summary, { status, updated, previous = null }) {
     const expectedVersion = expectedToolkitVersion(args.repoRoot, 'claude-code');
-    const manifestPath = path.join(args.repoRoot, '.claude-plugin', 'plugin.json');
-    if (verifySummary) {
-      const summary = verifySummary;
-      return {
-        status: 'already fresh',
-        manifest_path: manifestPath,
-        expected_version: expectedVersion,
-        manifest_version: summary.version || expectedVersion,
-        installed_version: summary.version || expectedVersion,
-        scope: summary.scope || 'user',
-        current: summary.current === true,
-        enforcement_verified: summary.enforcement_verified === true,
-        strict_enforcement_verified: summary.strict_enforcement_verified === true,
-        installed_current: summary.installed_current === true,
-        enabled: summary.enabled === true,
-        source_path: summary.source_path || '',
-        cache_path: summary.cache_path || '',
-        trusted: summary.trusted === true,
-        hook_active: summary.hook_active === true,
-        activation_proof: summary.activation_proof || null,
-        updated_this_run: false,
-        restart_required: false,
-        hook_trust_action: CLAUDE_HOOK_TRUST_ACTION
-      };
-    }
-    runNativePluginJsonPhase({
-      platform: 'Claude',
-      phase: 'mutation',
-      label: 'node repo/scripts/setup-claude-toolkit-plugin.cjs --write --json --scope user',
-      args: setupClaudeArgs(args, '--write'),
-      cwd: args.repoRoot,
-      timeout: budgets.write
-    });
-    const summary = runNativePluginJsonPhase({
-      platform: 'Claude post-mutation',
-      phase: 'verification',
-      label: 'node repo/scripts/setup-claude-toolkit-plugin.cjs --verify --json',
-      args: setupClaudeArgs(args, '--verify'),
-      cwd: args.repoRoot,
-      timeout: budgets.verify
-    });
+    const registrationCurrent = summary.registration_current !== false;
+    const registration = {
+      running_version: summary.version || 'unknown',
+      installed_version: summary.registered_version || 'unknown',
+      registration_current: registrationCurrent,
+      ...(previous ? { previous_registration: previous } : {}),
+    };
     return {
-      status: summary.current === true ? 'installed this run' : 'install not verified',
-      manifest_path: manifestPath,
+      status: registrationCurrent ? status : 'registration stale',
+      manifest_path: path.join(args.repoRoot, '.claude-plugin', 'plugin.json'),
       expected_version: expectedVersion,
       manifest_version: summary.version || expectedVersion,
-      installed_version: summary.version || expectedVersion,
+      ...registration,
+      registered_version: registration.installed_version,
+      registration_line: registrationLine(registration),
       scope: summary.scope || 'user',
       current: summary.current === true,
       enforcement_verified: summary.enforcement_verified === true,
@@ -312,10 +282,80 @@ function defineClaudeSetup({ CLAUDE_HOOK_TRUST_ACTION, SUBAGENT_DEPTH_FOR_TOPOLO
       trusted: summary.trusted === true,
       hook_active: summary.hook_active === true,
       activation_proof: summary.activation_proof || null,
-      updated_this_run: true,
-      restart_required: true,
+      updated_this_run: updated,
+      restart_required: updated,
       hook_trust_action: CLAUDE_HOOK_TRUST_ACTION
     };
+  }
+
+  function runClaudeNativePluginSetup(args) {
+    const budgets = claudeSetupBudgets(args.claudeCli);
+    // A stale registration exits REGISTRATION_STALE_EXIT with its summary: refresh required before the
+    // write, and reported (action required, not a setup failure) when the write could not fix it.
+    const summaryExitCodes = [REGISTRATION_STALE_EXIT];
+    const verifySummary = runNativePluginJsonPhase({
+      platform: 'Claude',
+      phase: 'verification',
+      label: 'node repo/scripts/setup-claude-toolkit-plugin.cjs --verify --json',
+      args: setupClaudeArgs(args, '--verify'),
+      cwd: args.repoRoot,
+      timeout: budgets.verify,
+      allowRefreshRequired: true,
+      summaryExitCodes
+    });
+    if (verifySummary) return claudePluginResult(args, verifySummary, { status: 'already fresh', updated: false });
+    const writeSummary = runNativePluginJsonPhase({
+      platform: 'Claude',
+      phase: 'mutation',
+      label: 'node repo/scripts/setup-claude-toolkit-plugin.cjs --write --json --scope user',
+      args: setupClaudeArgs(args, '--write'),
+      cwd: args.repoRoot,
+      timeout: budgets.write,
+      summaryExitCodes
+    });
+    const summary = runNativePluginJsonPhase({
+      platform: 'Claude post-mutation',
+      phase: 'verification',
+      label: 'node repo/scripts/setup-claude-toolkit-plugin.cjs --verify --json',
+      args: setupClaudeArgs(args, '--verify'),
+      cwd: args.repoRoot,
+      timeout: budgets.verify,
+      summaryExitCodes
+    });
+    // Still stale after the write changed nothing the next session needs, so no new session is asked for.
+    const registrationCurrent = summary.registration_current !== false;
+    return claudePluginResult(args, summary, {
+      status: summary.current === true ? 'installed this run' : 'install not verified',
+      updated: registrationCurrent,
+      previous: registrationCurrent ? writeSummary.previous_registration || null : null,
+    });
+  }
+
+  // The keep answer: verify only. Without the install answer nothing rewrites a stale registration; it
+  // is reported as stale, never as fresh.
+  function verifyCurrentClaudeNativeEnforcement(args) {
+    const metadata = verifyClaudeNativePluginMetadata(args);
+    const result = runCommand(
+      'node repo/scripts/setup-claude-toolkit-plugin.cjs --verify --json',
+      process.execPath,
+      setupClaudeArgs(args, '--verify'),
+      { cwd: args.repoRoot, capture: true, timeout: claudeSetupBudgets(args.claudeCli).verify, allowFailure: true, quiet: true }
+    );
+    if (result.status !== 0 && result.status !== REGISTRATION_STALE_EXIT) {
+      return { ...metadata, status: 'needs-review', current: false, enforcement_verified: false, detail: (result.stderr || result.stdout || '').trim() };
+    }
+    try {
+      const summary = parseJsonFromOutput(result.stdout);
+      const registration = {
+        running_version: summary.version || 'unknown',
+        installed_version: summary.registered_version || 'unknown',
+        registration_current: summary.registration_current !== false,
+      };
+      return { ...metadata, ...summary, ...registration, status: registration.registration_current ? 'already fresh' : 'registration stale',
+        registration_line: registrationLine(registration) };
+    } catch (error) {
+      return { ...metadata, status: 'invalid', current: false, enforcement_verified: false, detail: error.message };
+    }
   }
 
   function verifyClaudeNativePluginMetadata(args) {
@@ -381,19 +421,23 @@ function defineClaudeSetup({ CLAUDE_HOOK_TRUST_ACTION, SUBAGENT_DEPTH_FOR_TOPOLO
       syncedSkillsDir: path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'skills', 'synced'),
       accountPluginFolders: claudeAccountPluginFolders(),
     });
-    const installed = ['already fresh', 'installed this run'].includes(nativeCache.status);
+    const installed = ['already fresh', 'installed this run', 'registration stale'].includes(nativeCache.status);
     return check.run({
       plugin: {
         installed,
         current: installed && nativeCache.current === true,
         running_copy: nativeCache.source_path || '',
         updated_this_run: nativeCache.updated_this_run === true,
+        registered_version: nativeCache.registered_version || '',
+        registration_current: nativeCache.registration_current !== false,
+        registration_fix: `claude plugin update ai-agent-toolkit@ai-agent-toolkit-local --scope ${nativeCache.scope || 'user'}`,
+        ...(nativeCache.previous_registration ? { previous_registration: nativeCache.previous_registration } : {}),
       },
       topology: delegation.topology || null,
       projectDirectories: [path.join(process.cwd(), '.claude', 'agents')],
     });
   }
-  return { inspectClaudeNativePluginStatePreApproval, resolveClaudeTopology, claudeSettingsOutcome, claudeSettingQuestions, applyClaudeUserSettings, applyClaudeSubagentDepth, applyClaudeAgentControl, setupClaudeArgs, runClaudeNativePluginSetup, verifyClaudeNativePluginMetadata, runClaudeInstallCheck };
+  return { inspectClaudeNativePluginStatePreApproval, resolveClaudeTopology, claudeSettingsOutcome, claudeSettingQuestions, applyClaudeUserSettings, applyClaudeSubagentDepth, applyClaudeAgentControl, setupClaudeArgs, runClaudeNativePluginSetup, verifyCurrentClaudeNativeEnforcement, verifyClaudeNativePluginMetadata, runClaudeInstallCheck };
 }
 
 module.exports = { defineClaudeSetup, claudeSettingKey, CLAUDE_SETTING_KEYS };

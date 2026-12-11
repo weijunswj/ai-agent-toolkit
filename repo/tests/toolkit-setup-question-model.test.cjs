@@ -729,15 +729,24 @@ test('Claude agents, the Claude plugin and Codex helpers read Keep current when 
   assert.equal(claude((c) => { c.claudePluginInstall.version = '9.9.8'; })['claude-toolkit-plugin'].current_short, 'On, 9.9.8 (9.9.9 available)');
 
   // The version that runs is the manifest in the folder Claude Code runs Toolkit from. The install
-  // record keeps the version and commit of its first install, which change nothing (Claude Code
-  // 2.1.310 runs the folder in place), so an old record is still current; only duplicates are not.
+  // record (the registration) keeps the version of its install until `claude plugin update` rewrites
+  // it (Claude Code 2.1.329), so a record behind that folder is stale and Install or refresh rewrites it;
+  // duplicates are not current either.
   const manifestVersion = JSON.parse(fs.readFileSync(path.join(repoRoot, '.claude-plugin', 'plugin.json'), 'utf8')).version;
   const fakeRegistry = (installed, records = [{ version: '0.0.1', gitCommitSha: 'b'.repeat(40) }]) => ({
     toolkitInstall: () => ({ installed, runningRoot: installed ? repoRoot : '', records }),
     toolkitEnabled: () => true,
   });
   assert.deepEqual(core.claudePluginInstallState(fakeRegistry(true)),
-    { installed: true, runningRoot: repoRoot, version: manifestVersion, recordCurrent: true, enabled: true });
+    { installed: true, runningRoot: repoRoot, version: manifestVersion, registeredVersion: '0.0.1', recordCurrent: false, enabled: true });
+  assert.deepEqual(core.claudePluginInstallState(fakeRegistry(true, [{ version: manifestVersion }])),
+    { installed: true, runningRoot: repoRoot, version: manifestVersion, registeredVersion: manifestVersion, recordCurrent: true, enabled: true });
+  const stale = claude((c) => { c.claudePluginInstall.registeredVersion = '9.9.7'; c.claudePluginInstall.recordCurrent = false; })['claude-toolkit-plugin'];
+  assert.ok(stale.choices.some((choice) => choice.value === 'keep'), 'a stale registration is a change');
+  assert.equal(stale.recommended, 'install');
+  assert.equal(stale.current_short, 'On, 9.9.9 (its registration is stale at 9.9.7)');
+  assert.match(stale.current, /Claude Code runs Toolkit 9\.9\.9 \(turned on\); this Toolkit copy is 9\.9\.9\. Its registration is stale at 9\.9\.7, so Install or refresh rewrites it\./);
+  assert.doesNotMatch(stale.current, /\bfresh\b|\bcurrent\./);
   assert.equal(core.claudePluginInstallState(fakeRegistry(true, [{ version: manifestVersion }, { version: manifestVersion }])).recordCurrent, false, 'two records are ambiguous');
   assert.equal(core.claudePluginInstallState(fakeRegistry(false)).version, '');
   assert.equal(core.claudePluginInstallState(fakeRegistry(false)).recordCurrent, false);
