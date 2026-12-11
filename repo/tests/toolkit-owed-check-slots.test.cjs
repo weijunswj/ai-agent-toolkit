@@ -18,6 +18,13 @@ const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'sc
 const state = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs'));
 const { OPEN_PR_CAP } = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'landing-route.cjs'));
 
+// The reviewer's route stamp, its model read from the stack registry's owner-claude stack rather than copied here.
+const REGISTRY = require(path.join(ROOT, 'repo', 'contracts', 'controller-kernel', 'stack-registry-v3.json'));
+const stack = (function find(node) {
+  if (!node || typeof node !== 'object') return null;
+  return node['owner-claude'] || Object.values(node).map(find).find(Boolean) || null;
+}(REGISTRY));
+const ROUTE = `Route: host-verified ${stack.routes.BUILDER.model}/xhigh pin=owner-claude/opus`;
 const SLOTS = 'Free build slots (read live from GitHub)';
 const slotsOf = result => sectionOf(result, SLOTS);
 // The pick order the sweep wrote: six tasks, more than the free slots in any case here.
@@ -67,7 +74,7 @@ test('S-3 a ready pull request waiting to land (LAND_FIRST) gives the wait line,
   const fx = slotsCase(t, { prs: [21, 22, 23, 24], builds: [] });
   // PR 2 is ready: a G2 PASS for its head and green checks, with main free.
   fx.github.addPr(2, { head: 'a'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR) });
-  fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'a'.repeat(40)} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
+  fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'a'.repeat(40)} tier=NORMAL\n${ROUTE}\nLows: 0\nMediums: 0`, association: 'OWNER' });
   const result = fx.run();
   assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
   const slots = slotsOf(result);
@@ -78,7 +85,7 @@ test('S-3 a ready pull request waiting to land (LAND_FIRST) gives the wait line,
   // A ready PR held on purpose at its head is not a wait: the picks come back.
   const held = slotsCase(t, { prs: [21, 22, 23, 24], builds: [] });
   held.github.addPr(2, { head: 'a'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR) });
-  held.github.addComment(2, { body: `Toolkit-G2: PASS ${'a'.repeat(40)} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
+  held.github.addComment(2, { body: `Toolkit-G2: PASS ${'a'.repeat(40)} tier=NORMAL\n${ROUTE}\nLows: 0\nMediums: 0`, association: 'OWNER' });
   cache.writeCache(held.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [], waits: [], lanes: held.lanes, heldLandings: [{ pr: 2, head: 'a'.repeat(40) }], net: [] }, { home: held.home, now: () => iso(NOW) });
   assert.match(slotsOf(held.run()), /3 build slots free: start #6, #9, #11, one per free slot/);
 });

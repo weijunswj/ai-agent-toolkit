@@ -89,7 +89,7 @@
 //   sweep while lanes idled.
 // - free build slots (#1467), in a controller's session, from the same live landing read and the attention
 //   cache's builds and pick order: one pick per free slot under the open-PR cap, or, while a ready pull
-//   request waits to land, that new builds wait for it (freeSlots).
+//   request waits to land, that new builds wait for it (toolkit-owed-landing-items.cjs freeSlots).
 // - pull requests whose head moved with no review running (#1808, INT-TK421-1703), in a controller's
 //   session, from the same live landing read: every open pull request whose head moved past its last
 //   passing review by more than a clean main merge or a version-only bump (g2-verdict.cjs movedPast with
@@ -155,7 +155,7 @@ const ARCHIVE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 // An assignment kept on this computer with no launch recorded this long after it was given is owed (#1467).
 const UNLAUNCHED_MS = 30 * 60 * 1000;
 
-const { assignmentPrs, movedHeads, oneLine, reviewCapItems } = require('./toolkit-owed-landing-items.cjs');
+const { assignmentPrs, freeSlots, movedHeads, oneLine, reviewCapItems } = require('./toolkit-owed-landing-items.cjs');
 const sha = text => crypto.createHash('sha256').update(text).digest('hex');
 
 function boundRepository(root) {
@@ -554,7 +554,7 @@ function landingRead({ root, repository, env, deps }) {
     const transport = deps.landingTransport || deadlineTransport(state, LANDING_DEADLINE_MS);
     // The train finder's carry reader on the same deadline: a moved head it cannot read counts as needing a review.
     const carries = require(path.join(SCRIPTS, 'programme-owner-steps.cjs')).carryReader({ transport, repository });
-    // The open list once, for the landing rule and the free build slot count (freeSlots) alike.
+    // The open list once, for the landing rule and the free build slot count (slotsHere) alike.
     const reader = new state.ProgrammeGraphReader({ transport, repository });
     const open = reader.graphPullRequests('open', () => {}).filter(pr => pr.state === 'OPEN');
     const due = state.landingDue({ reader, binding, now: new Date(deps.nowMs ?? Date.now()).toISOString(), open, carries });
@@ -578,55 +578,14 @@ function deadlineTransport(state, budgetMs) {
   return new state.GitHubTransport({ ghPath: state.resolveExecutable('gh'), timeoutMs: budgetMs, run });
 }
 
-// Free build slots are owed work (#1467, owner 11 Dec 2026): the open-PR cap (landing-route.cjs OPEN_PR_CAP)
-// less the open task work is how many new G1 builds may start now. The work is counted as assign counts it
-// (programme-state.cjs buildLoad, landing-route.cjs openPrLoad): the open task pull requests from this turn
-// end's live landing read, plus the builds with no PR yet from the attention cache's lanes part (its
-// `builds`, programme-state.cjs buildTasks); G0 and fix rounds on an open PR take no slot. Each free slot
-// gets one pick: the next tasks in the pick order the cache holds (the free-lane check's order, leaving out a
-// task the sweep names to start stacked or whose own pull request waits for the owner's merge card), never
-// more than the free lanes where a lane cap is set. While a ready pull request waits to land (LAND_FIRST,
-// landing-route.cjs loadReport), new builds wait for that landing, so it says so instead of naming picks.
-// With no free slot nothing is listed. The failure it prevents: on 11 Dec 2026 the check named one task
-// while 3 of 8 slots sat free, the free count shown only in the landing finder's load line. Returns
-// { items, notes, known }; `known` once the slots were counted, so the free-lane item, which names a
-// single pick, leaves the picks to this one.
-function freeSlots({ root, repository, cache, landing, ready, deps }) {
-  const out = { items: [], notes: [], known: false };
-  if (!landing.read || !Array.isArray(landing.open)) return out;
-  const builds = cache?.lanes?.builds;
-  if (!Array.isArray(builds)) {
-    // A cache with no lanes part at all (NOT_RECORDED: never written by a Toolkit that keeps lanes, or held by
-    // the cloud sweep) says nothing, as the free-lane check says nothing until a merge waits; lanes an older
-    // Toolkit wrote, or a list its writer could not read, is a note.
-    if (!cache?.lanes && (!cache || cache.lanes_unknown === 'NOT_RECORDED')) return out;
-    out.notes.push(`the attention cache for ${repository} does not hold the builds the open-PR cap counts (${cache?.lanes ? 'an older Toolkit wrote it, or it had more builds than it keeps' : cache?.lanes_unknown || 'NOT_RECORDED'}), so free build slots were not checked`);
-    return out;
-  }
+// Free build slots (toolkit-owed-landing-items.cjs freeSlots), counted as assign counts them: this turn
+// end's live open list plus the cached builds (programme-state.cjs buildLoad), held for a ready landing.
+function slotsHere({ root, repository, cache, landing, ready, deps }) {
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   const commands = new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {});
-  const report = require(path.join(SCRIPTS, 'landing-route.cjs')).loadReport({ load: state.buildLoad({ open: landing.open, builds, repository }), ready,
+  const loadReport = builds => require(path.join(SCRIPTS, 'landing-route.cjs')).loadReport({ load: state.buildLoad({ open: landing.open, builds, repository }), ready,
     findStep: args => commands.train('find', args) });
-  out.known = true;
-  const free = report.cap - report.count;
-  if (free <= 0) return out;
-  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-  if (report.ready.length) {
-    out.items.push({ key: `slots:land:${report.ready.map(entry => `${entry.number}@${entry.head}`).join(',')}:${report.count}`, section: 'slots', daily: true, wait: true,
-      text: `${report.line}. ${plural(free, 'build slot')} free, held for that landing: start no new build until ${report.ready.length === 1 ? 'it lands' : 'they land'}` });
-    return out;
-  }
-  const stacked = new Set((cache.net || []).filter(entry => entry.code === 'MERGE_WAIT_IDLE' && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue));
-  const waits = landing.ownerWait || [];
-  let live = null;
-  try { live = (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))(); } catch { live = null; }
-  const lanesFree = Number.isInteger(live) ? Math.max(0, live - cache.lanes.in_use) : Infinity;
-  const picks = cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr)).slice(0, Math.min(free, lanesFree)).map(entry => entry.issue);
-  if (!picks.length) return out;
-  const short = picks.length < free ? `; ${lanesFree < free ? `only ${plural(lanesFree, 'lane')} free (${cache.lanes.in_use} of ${live} in use)` : 'the pick order names no more'}` : '';
-  out.items.push({ key: `slots:${picks.join(',')}:${report.count}`, section: 'slots', daily: true,
-    text: `${report.line}. ${plural(free, 'build slot')} free: start ${picks.map(issue => `#${issue}`).join(', ')}, one per free slot, the next ${picks.length === 1 ? 'task' : 'tasks'} in the pick order (held, then paused work first, then the queue; a controller chore is never the pick)${short}` });
-  return out;
+  return freeSlots({ repository, cache, landing, loadReport, liveLanes: () => (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))() });
 }
 
 // The free-lane half of MERGE_WAIT_IDLE (INT-TK421-1445, -1526): a merge waiting for the owner's card
@@ -1068,7 +1027,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const capHeld = reviewCapItems(landing);
   items.push(...capHeld.items);
   notes.push(...capHeld.notes);
-  const slots = transcript && transcript.controller ? freeSlots({ root, repository, cache, landing, ready: waiting.map(item => ({ number: item.pr, head: item.head })), deps }) : { items: [], notes: [], known: false };
+  const slots = transcript && transcript.controller ? slotsHere({ root, repository, cache, landing, ready: waiting.map(item => ({ number: item.pr, head: item.head })), deps }) : { items: [], notes: [], known: false };
   items.push(...slots.items);
   notes.push(...slots.notes);
   const lanes = transcript && transcript.controller ? freeLanes({ root, repository, cache, landing, deps }) : { items: [], notes: [], full: null };

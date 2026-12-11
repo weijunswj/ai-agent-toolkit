@@ -1,8 +1,8 @@
 'use strict';
 
 // Items the turn-end owed check (toolkit-owed-check-hook.cjs) lists from its live landing read: the round
-// cap's holds and pull requests whose head moved past their G2 PASS with no review running. It reads only
-// its arguments.
+// cap's holds, pull requests whose head moved past their G2 PASS with no review running, and free build
+// slots. It reads only its arguments.
 
 const oneLine = (text, max = 80) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 
@@ -63,4 +63,52 @@ function reviewCapItems(landing) {
   return out;
 }
 
-module.exports = Object.freeze({ assignmentPrs, movedHeads, oneLine, reviewCapItems });
+// Free build slots are owed work (#1467, owner 11 Dec 2026), at a controller's turn end: the open-PR cap (landing-route.cjs OPEN_PR_CAP)
+// less the open task work is how many new G1 builds may start now. The work is counted as assign counts it
+// (programme-state.cjs buildLoad, landing-route.cjs openPrLoad): the open task pull requests from this turn
+// end's live landing read, plus the builds with no PR yet from the attention cache's lanes part (its
+// `builds`, programme-state.cjs buildTasks); G0 and fix rounds on an open PR take no slot. Each free slot
+// gets one pick: the next tasks in the pick order the cache holds (the free-lane check's order, leaving out a
+// task the sweep names to start stacked or whose own pull request waits for the owner's merge card), never
+// more than the free lanes where a lane cap is set. While a ready pull request waits to land (LAND_FIRST,
+// landing-route.cjs loadReport), new builds wait for that landing, so it says so instead of naming picks.
+// With no free slot nothing is listed. The failure it prevents: on 11 Dec 2026 the check named one task
+// while 3 of 8 slots sat free, the free count shown only in the landing finder's load line. `loadReport(builds)` is
+// landing-route.cjs loadReport over that count and `liveLanes()` the lane cap. Returns { items, notes, known }; `known` once the slots were counted, so the free-lane item, which names a
+// single pick, leaves the picks to this one.
+function freeSlots({ repository, cache, landing, loadReport, liveLanes }) {
+  const out = { items: [], notes: [], known: false };
+  if (!landing.read || !Array.isArray(landing.open)) return out;
+  const builds = cache?.lanes?.builds;
+  if (!Array.isArray(builds)) {
+    // A cache with no lanes part at all (NOT_RECORDED: never written by a Toolkit that keeps lanes, or held by
+    // the cloud sweep) says nothing, as the free-lane check says nothing until a merge waits; lanes an older
+    // Toolkit wrote, or a list its writer could not read, is a note.
+    if (!cache?.lanes && (!cache || cache.lanes_unknown === 'NOT_RECORDED')) return out;
+    out.notes.push(`the attention cache for ${repository} does not hold the builds the open-PR cap counts (${cache?.lanes ? 'an older Toolkit wrote it, or it had more builds than it keeps' : cache?.lanes_unknown || 'NOT_RECORDED'}), so free build slots were not checked`);
+    return out;
+  }
+  const report = loadReport(builds);
+  out.known = true;
+  const free = report.cap - report.count;
+  if (free <= 0) return out;
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  if (report.ready.length) {
+    out.items.push({ key: `slots:land:${report.ready.map(entry => `${entry.number}@${entry.head}`).join(',')}:${report.count}`, section: 'slots', daily: true, wait: true,
+      text: `${report.line}. ${plural(free, 'build slot')} free, held for that landing: start no new build until ${report.ready.length === 1 ? 'it lands' : 'they land'}` });
+    return out;
+  }
+  const stacked = new Set((cache.net || []).filter(entry => entry.code === 'MERGE_WAIT_IDLE' && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue));
+  const waits = landing.ownerWait || [];
+  let live = null;
+  try { live = liveLanes(); } catch { live = null; }
+  const lanesFree = Number.isInteger(live) ? Math.max(0, live - cache.lanes.in_use) : Infinity;
+  const picks = cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr)).slice(0, Math.min(free, lanesFree)).map(entry => entry.issue);
+  if (!picks.length) return out;
+  const short = picks.length < free ? `; ${lanesFree < free ? `only ${plural(lanesFree, 'lane')} free (${cache.lanes.in_use} of ${live} in use)` : 'the pick order names no more'}` : '';
+  out.items.push({ key: `slots:${picks.join(',')}:${report.count}`, section: 'slots', daily: true,
+    text: `${report.line}. ${plural(free, 'build slot')} free: start ${picks.map(issue => `#${issue}`).join(', ')}, one per free slot, the next ${picks.length === 1 ? 'task' : 'tasks'} in the pick order (held, then paused work first, then the queue; a controller chore is never the pick)${short}` });
+  return out;
+}
+
+module.exports = Object.freeze({ assignmentPrs, freeSlots, movedHeads, oneLine, reviewCapItems });
