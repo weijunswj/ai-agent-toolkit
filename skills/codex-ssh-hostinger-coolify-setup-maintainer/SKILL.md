@@ -74,5 +74,5 @@ The owner must buy the VPS, secure the Hostinger account, create the first Cooli
 1. Confirm target host, OS, domain, intended apps, and owner recovery access.
 2. Run only read-only preflight commands until the owner approves a named change.
 3. Write or update the relevant evidence report under `docs/hostinger-coolify/` or the repo's documented Hostinger/Coolify docs path.
-4. Ask for explicit owner approval before installs, firewall changes, DNS changes, production deploys, env var changes, reboots, destructive actions, paid upgrades, server resizing, billing changes, or official installer execution.
+4. Ask for explicit owner approval before installs, firewall changes, DNS changes, production deploys (only a revision that passed owner UAT on a test app, as [release UAT](../external-operation-preflight/references/release-uat.md) says), env var changes, reboots, destructive actions, paid upgrades, server resizing, billing changes, or official installer execution.
 5. After any approved change, run smoke tests and record PASS/WARN/FAIL evidence.

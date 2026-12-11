@@ -8,7 +8,7 @@ A new revision reaches production only after it ran on a test app and passed age
 2. **Plan the test app** as its own operation plan in its own environment (staging, test or preview): the target carries `test_app: true`, `access_limit`, `data_rule` and `operation.revision`. Run the checker; ask the owner on ALLOW, as for any live change.
 3. **Put that revision on the test app** and read its running revision back from the provider.
 4. **Run the automated end-to-end tests** on the test app at that revision.
-5. **Agent UAT:** walk every line of the repository's release UAT checklist on the test app. Fix and start again from step 1 on any failure.
+5. **Agent UAT:** walk every line of the repository's release UAT checklist ([template](../../release-readiness-audit/templates/release-uat-checklist.template.md)) on the test app. Fix and start again from step 1 on any failure.
 6. **Owner UAT:** read the test app's address back from the provider and send the owner one message: the address, only the lines that need a human eye, and anything the agent could not run. The owner replies pass or fail.
 7. **Plan the live change** with `operation.revision` equal to the tested one and `operation.release_uat` (below), citing the test-app plan's `plan_sha256`. Run the checker; the owner approves that hash.
 8. **Go live:** first do every `before the action:` read-back item and stop if one fails. Then go live, read the running revision back from the provider, and do every other `required_read_back` item.
