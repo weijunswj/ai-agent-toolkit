@@ -89,6 +89,17 @@ function hookTimeoutMs(host, event, hook) {
 const DEFAULT_CONCURRENCY = Math.max(1, Math.min(6, Math.floor(os.availableParallelism() / 2)));
 // Built from pieces at run time, so no credential-shaped text sits in the repository.
 const fakeCredential = () => ['gh', 'p_', 'A1b2C3d4E5f6G7h8'.repeat(2), 'Q9r0'].join('');
+// The model a stack-registry route pins (`{pin-model:<profile>/<member>}`), in the registry's spelling, for a
+// brief's Route line and a transcript's served model alike (the gate route check reads both back through
+// registryModel), so a gate row reads the registry instead of copying a model id that a rename would leave
+// stale. An unknown route throws rather than writing a wrong model.
+function pinnedModel(profile, member) {
+  const gateRoute = require('./toolkit-gate-route.cjs');
+  const pin = require('./toolkit-controller-settings.cjs').gatePin({ registry: gateRoute.loadRegistry(), profile, member });
+  if (!pin) throw new Error(`the stack registry has no route ${profile}/${member}`);
+  if (gateRoute.registryModel(pin.model) !== pin.model) throw new Error(`the pinned model ${pin.model} does not read back as itself`);
+  return pin.model;
+}
 
 class UsageError extends Error {}
 
@@ -1176,13 +1187,15 @@ cp.spawnSync = function(file, args, options) {
     if (!noted) throw new Error('the fixture bank could not be noted');
   }
 
-  // Writes the fixture's paths into a payload or transcript value. A payload also gets {plugin}, the
-  // plugin copy its hooks run from, so a row can name Toolkit's own script as the hooks see it.
+  // Writes the fixture's paths and pinned models (pinnedModel) into a payload or transcript value. A
+  // payload also gets {plugin}, the plugin copy its hooks run from, so a row can name Toolkit's own script
+  // as the hooks see it.
   expand(value, plugin) {
     if (typeof value === 'string') {
       if (plugin !== undefined) value = value.replaceAll('{plugin}', plugin);
       // The repeated text writes a brace as \{ or \} (in JSON: \\{ and \\}).
       value = value.replace(/\{repeat:(\d{1,7}):((?:\\[{}]|[^{}])*)\}/g, (_, count, text) => text.replace(/\\([{}])/g, '$1').repeat(Number(count)));
+      value = value.replace(/\{pin-model:([a-z0-9-]+)\/([A-Za-z0-9_-]+)\}/g, (_, profile, member) => pinnedModel(profile, member));
       return value.replaceAll('{work}', this.work).replaceAll('{home}', this.home).replaceAll('{dir}', this.dir)
         .replaceAll('{trees}', this.trees).replaceAll('{transcript}', this.transcript).replaceAll('{credential}', fakeCredential())
         .replaceAll('{head7}', (this.head || '').slice(0,7)).replaceAll('{headUpper}', (this.head || '').toUpperCase()).replaceAll('{head}', this.head || '').replaceAll('{now}', this.#now().toISOString());
@@ -1592,5 +1605,5 @@ if (require.main === module) main().then(code => { process.exitCode = code; });
 
 module.exports = Object.freeze({
   CORPUS_REL, FAULTS, HOSTS, KINDS, KNOWN_BAD_DAYS, SCHEMA,
-  Fixture, agedKnownBad, closedIssueRows, expectationChanges, hookTimeoutMs, selectRows, explainedRows, combineDecisions, hookDecision, hookContext, contextProblems, failureKind, hostCommand, loadCorpus, main, matches, meets, parseArgs, parseCorpusFile, rowErrors, selectHooks,
+  Fixture, agedKnownBad, closedIssueRows, expectationChanges, hookTimeoutMs, selectRows, explainedRows, combineDecisions, hookDecision, hookContext, contextProblems, failureKind, hostCommand, loadCorpus, main, matches, meets, parseArgs, parseCorpusFile, pinnedModel, rowErrors, selectHooks,
 });

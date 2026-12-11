@@ -214,6 +214,22 @@ test('many short braced words share one brace budget, and spending it refuses th
   assert.deepEqual(commands[1].words, ['git', 'push', 'pu', 'origin', 'feature']);
 });
 
+test('nested scripts share their command\'s one brace budget (PR 1967 G2d L5)', () => {
+  // Named failure: each nested script (bash -c, $(...), backticks) was read with a fresh brace budget
+  // of about 65,000 steps, so 10,000 `bash -c 'true <12 empty groups>'` scripts (530,020 characters)
+  // took 20.7 s to read.
+  const groups = '{,}'.repeat(12);
+  for (const text of [Array(10000).fill(`bash -c 'true ${groups}'`).join('; '), Array(10000).fill(`echo $(true ${groups})`).join('; '), Array(10000).fill(`echo \`true ${groups}\``).join('; ')]) {
+    assert.ok(text.length < 1024 * 1024);
+    const started = Date.now();
+    assert.throws(() => closureReader.scriptCommands(text, {}), { code: 'SHELL_BRACE_LIMIT' }, text.slice(0, 20));
+    assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+  }
+  // Ordinary brace words in many nested scripts are still read in full.
+  const ordinary = `${Array.from({ length: 200 }, (_, at) => `bash -c 'mkdir -p d${at}/{a,b}'`).join('; ')}; bash -c 'git pu{sh,} origin feature'`;
+  assert.deepEqual(closureReader.scriptCommands(ordinary, {}).at(-1).words, ['git', 'push', 'pu', 'origin', 'feature']);
+});
+
 test('AT20: the launcher and reader screens use the same wide gh patterns', () => {
   // Named failure: the broken launcher and unreadable reader missed global repo flags and pr new.
   const launcher = require('node:fs').readFileSync(path.join(__dirname, '../scripts/toolkit-codex-helper-hook.ps1'), 'utf8');
