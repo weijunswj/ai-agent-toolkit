@@ -56,6 +56,8 @@ function registryPaths(stateDir) {
 //                   install or uninstall commands refuse the unreadable registry
 //   updateFails     update exits 1 and changes nothing
 //   installFails    install exits 1 and changes nothing (a reinstall that cannot complete)
+//   updateDisables  update turns the plugin off in settings.json and exits 1 (an update that breaks
+//                   the copy Claude Code runs)
 function writeRegistryFakeClaude(stateDir, options = {}) {
   const paths = registryPaths(stateDir);
   const recordVersion = options.recordVersion || expectedVersion();
@@ -71,7 +73,7 @@ function writeRegistryFakeClaude(stateDir, options = {}) {
   fs.writeFileSync(script, `'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const options = ${JSON.stringify({ recordVersion, updateNoop: Boolean(options.updateNoop), installStale: Boolean(options.installStale), corruptRegistry: Boolean(options.corruptRegistry), updateFails: Boolean(options.updateFails), installFails: Boolean(options.installFails) })};
+const options = ${JSON.stringify({ recordVersion, updateNoop: Boolean(options.updateNoop), installStale: Boolean(options.installStale), corruptRegistry: Boolean(options.corruptRegistry), updateFails: Boolean(options.updateFails), installFails: Boolean(options.installFails), updateDisables: Boolean(options.updateDisables) })};
 const id = ${JSON.stringify(REGISTRY_FAKE_PLUGIN_ID)};
 const market = ${JSON.stringify(setup.TOOLKIT_MARKETPLACE_NAME)};
 const configDir = process.env.CLAUDE_CONFIG_DIR;
@@ -115,6 +117,13 @@ if (args[0] === 'plugin' && args[1] === 'update') {
   if (!record) { process.stderr.write('Plugin not installed\\n'); process.exit(1); }
   if (options.corruptRegistry) { fs.writeFileSync(files.installed, '{invalid'); process.stderr.write('Failed to save installed_plugins.json\\n'); process.exit(1); }
   if (options.updateFails) { process.stderr.write('Failed to update plugin\\n'); process.exit(1); }
+  if (options.updateDisables) {
+    const settings = read(files.settings, {});
+    settings.enabledPlugins = { ...(settings.enabledPlugins || {}), [id]: false };
+    write(files.settings, settings);
+    process.stderr.write('Failed to update plugin\\n');
+    process.exit(1);
+  }
   if (options.updateNoop || record.version === folderVersion()) {
     process.stdout.write(id + ' is read from its folder: nothing to update.\\n');
     process.exit(0);
@@ -273,6 +282,19 @@ test('a registration-only lag whose update does not verify is reported stale and
     assert.equal(summary.registration_current, false, label);
     assert.equal(summary.running_copy_changed, false, label);
   }
+});
+
+// An update that breaks the copy Claude Code runs on a registration-only lag fails loudly with the state
+// errors, and still never uninstalls.
+test('a registration-only lag whose update breaks the running copy fails loudly and never uninstalls', () => {
+  const stateDir = tmpRoot();
+  const fake = writeRegistryFakeClaude(stateDir, { recordVersion: releasesFrom(expectedVersion(), -2), updateDisables: true });
+  const result = runSetup('--write', fake, [], { env: FAST_FALLBACK_ENV() });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /^FAIL: .*not enabled/m);
+  assert.doesNotMatch(result.stderr, /falling back to uninstall/);
+  assert.deepEqual(readCalls(stateDir), { ...ZERO_CALLS, update: 1 });
+  assert.ok(registeredRecord(stateDir), 'the install record is kept');
 });
 
 // A plugin that is turned off is not a registration-only lag: the full install path runs, and an install
