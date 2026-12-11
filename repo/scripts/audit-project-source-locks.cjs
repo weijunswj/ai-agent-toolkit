@@ -4,6 +4,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { parseGitHubRepo } = require('./source-watch-github.cjs');
 
 function workspaceRootFromArgs(args = process.argv.slice(2)) {
   for (let i = 0; i < args.length; i += 1) {
@@ -95,6 +96,18 @@ function isActiveThirdPartyAttributionLock(lock) {
     lock.public_attribution_required === true;
 }
 
+// The repository source watch would follow for source_repo: read by its own parser (a github.com URL,
+// an ssh address, a .git suffix and surrounding spaces all name the plain owner/name) and lower-cased,
+// because GitHub names ignore letter case. Null when source watch cannot read it as a repository.
+function canonicalSourceRepo(sourceRepo) {
+  try {
+    const { owner, repo } = parseGitHubRepo(sourceRepo);
+    return `${owner}/${repo}`.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
 function validateLifecycleMetadata(lock, relPath, errors) {
   for (const key of ['source_lifecycle', 'source_role', 'source_update_policy', 'public_attribution_required']) {
     if (!(key in lock)) errors.push(`${relPath} missing ${key}`);
@@ -165,8 +178,8 @@ function validateLifecycleMetadata(lock, relPath, errors) {
     }
   }
 
-  // GitHub names ignore letter case, so a retired repository typed in another case is still that repository.
-  if (typeof lock.source_repo === 'string' && knownRetiredInternalSourceRepos.has(lock.source_repo.toLowerCase()) && !isRetiredMigrationLock(lock)) {
+  // A retired repository stays retired in every spelling source watch reads as it.
+  if (knownRetiredInternalSourceRepos.has(canonicalSourceRepo(lock.source_repo)) && !isRetiredMigrationLock(lock)) {
     errors.push(`${relPath} known retired internal source repo must stay retired_after_migration with migration_provenance_only and source_update_policy none: ${lock.source_repo}`);
   }
 }
@@ -186,7 +199,7 @@ function isOutsideUpstreamSkillsFile(lock, file, normalizedSourcePath) {
   return isActiveThirdPartyAttributionLock(lock) &&
     typeof lock.source_repo === 'string' &&
     githubRepoNamePattern.test(lock.source_repo) &&
-    lock.source_repo.toLowerCase() !== toolkitSourceRepo &&
+    canonicalSourceRepo(lock.source_repo) !== toolkitSourceRepo &&
     normalizedSourcePath.startsWith('skills/') &&
     (file.mode === 'adapted' || file.mode === 'excluded');
 }
@@ -199,8 +212,10 @@ function validateSourcePathProvenance(lock, file, relPath, label, errors, normal
   if (!normalized) return;
   if (sameRepoRootSurfaceSourcePathPrefixes.some((prefix) => normalized === prefix.slice(0, -1) || normalized.startsWith(prefix))) {
     if (isSameRepoRetiredRootSurfaceSource(lock, normalized)) return;
-    // An upstream repository's own skills/ folder, copied exactly under repo/contracts/third-party/.
-    if (String(lock.source_repo).toLowerCase() !== toolkitSourceRepo && file.mode === 'exact'
+    // An upstream repository's own skills/ folder, copied exactly under repo/contracts/third-party/:
+    // only from a repository source watch can read, in no spelling of Toolkit's own.
+    const sourceRepo = canonicalSourceRepo(lock.source_repo);
+    if (sourceRepo && sourceRepo !== toolkitSourceRepo && file.mode === 'exact'
       && String(file.root_surface_path || '').startsWith('repo/contracts/third-party/')) return;
     if (isOutsideUpstreamSkillsFile(lock, file, normalized)) return;
     errors.push(`${relPath} root-surface source_path is allowed only for retired same-repo migrations: ${label} uses ${file.source_path}`);

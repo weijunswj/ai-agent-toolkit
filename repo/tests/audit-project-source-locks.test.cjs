@@ -353,6 +353,83 @@ test('repository names are compared without letter case: retired internal reposi
   }
 });
 
+// Source watch reads a github.com URL, an ssh address, a .git suffix and surrounding spaces as the
+// plain owner/name, so the audit's name checks read source_repo the same way: those spellings of a
+// retired internal repository stay refused on any path, and those of Toolkit's own repository (or a
+// name source watch cannot read at all) cannot pass as an outside upstream copied exactly under
+// repo/contracts/third-party/.
+test('repository names are read the way source watch reads them: URL, ssh, .git and padded spellings', () => {
+  const cwd = copyRepo();
+  const n8nLock = JSON.parse(fs.readFileSync(path.join(cwd, 'repo/source-watch/provenance/n8n-io-skills/SOURCE-LOCK.json'), 'utf8'));
+  const exactCopy = n8nLock.files.find((file) => file.mode === 'exact' && file.source_path.startsWith('skills/'));
+  const spellings = (name) => [
+    `https://github.com/${name}`, `https://github.com/${name}.git`, `HTTPS://GitHub.com/${name.toUpperCase()}/`,
+    `git@github.com:${name}.git`, `${name}.git`, `${name}.GIT`, ` ${name}`, `${name} `, `\t${name}\n`
+  ];
+  const adaptedDocs = {
+    mode: 'adapted',
+    source_path: 'docs/x.md',
+    root_surface_path: 'skills/frontend-art-direction/references/component-patterns.md',
+    source_blob_sha: 'c'.repeat(40),
+    notes: 'Scratch adapted entry for the audit test.'
+  };
+  const exact = { ...exactCopy, source_path: 'skills/x/SKILL.md' };
+  // One audit run over many scratch locks, each in its own folder; returns each lock's path.
+  const runLocks = (cases) => {
+    const provenance = path.join(cwd, 'repo/source-watch/provenance');
+    for (const name of fs.readdirSync(provenance)) {
+      if (name.startsWith('example-skill-')) fs.rmSync(path.join(provenance, name), { recursive: true, force: true });
+    }
+    const relPaths = cases.map(({ sourceRepo, files }, index) => {
+      const relPath = `repo/source-watch/provenance/example-skill-${index}/SOURCE-LOCK.json`;
+      const lock = {
+        source_repo: sourceRepo,
+        source_ref: 'main',
+        source_commit: 'b'.repeat(40),
+        source_lifecycle: 'active',
+        source_role: 'third_party_attribution_source',
+        source_update_policy: 'manual_review_required',
+        public_attribution_required: true,
+        files
+      };
+      fs.mkdirSync(path.join(cwd, path.dirname(relPath)), { recursive: true });
+      fs.writeFileSync(path.join(cwd, relPath), `${JSON.stringify(lock, null, 2)}\n`, 'utf8');
+      return relPath;
+    });
+    return { result: runAudit(cwd), relPaths };
+  };
+  const expectRefusals = (cases, refusal) => {
+    const { result, relPaths } = runLocks(cases);
+    assert.notEqual(result.status, 0);
+    const lines = result.stderr.split(/\r?\n/);
+    cases.forEach(({ sourceRepo, label }, index) => {
+      assert.ok(lines.some((line) => line.includes(`${relPaths[index]} ${refusal}`)), `${JSON.stringify(sourceRepo)} ${label}`);
+    });
+  };
+  try {
+    // Controls: an outside upstream written as a URL or ssh address is still that upstream, for an
+    // adapted docs/ entry and an exact skills/ copy (one run each: the same mapping twice is refused).
+    for (const sourceRepo of ['https://github.com/example-owner/example-skill', 'git@github.com:example-owner/example-skill.git']) {
+      const { result } = runLocks([{ sourceRepo, files: [adaptedDocs, exact] }]);
+      assert.equal(result.status, 0, `${sourceRepo}: ${result.stderr}`);
+    }
+
+    // A retired internal repository in any spelling stays refused on either entry.
+    expectRefusals(spellings('weijunswj/ai-cicd-installer').flatMap((sourceRepo) => [
+      { sourceRepo, files: [adaptedDocs], label: 'adapted docs/ entry' },
+      { sourceRepo, files: [exact], label: 'exact skills/ copy' }
+    ]), 'known retired internal source repo must stay retired_after_migration');
+
+    // Toolkit's own repository in any spelling, and a name source watch cannot read as a
+    // repository, keep the refusal for an exact copy under repo/contracts/third-party/.
+    expectRefusals([...spellings('weijunswj/ai-agent-toolkit'), 'github.com/weijunswj/ai-agent-toolkit', 'example-owner', '']
+      .map((sourceRepo) => ({ sourceRepo, files: [exact], label: 'exact skills/ copy' })),
+    'root-surface source_path is allowed only for retired same-repo migrations');
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 // watch_path names the one upstream folder source watch follows for a lock. It must be a plain
 // repo-relative POSIX path that covers every tracked source_path, or a change to a tracked file
 // outside it would never raise a notice.

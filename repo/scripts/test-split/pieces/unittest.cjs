@@ -50,21 +50,26 @@ const STATUS_LINE = /^(OK|FAILED|NO TESTS RAN)(?: \(([a-z =,0-9]+)\))?$/;
 const STATUS_PART = /^([a-z ]+)=(0|[1-9][0-9]*)$/;
 // What each count in the status line adds to: a failed test, a skipped test or a passed one.
 const STATUS_COUNTS = Object.freeze({ failures: 'failed', errors: 'failed', 'unexpected successes': 'failed', skipped: 'skipped', 'expected failures': 'passed' });
+// A Python identifier, ASCII or not (PEP 3131): a start character or underscore, then continue
+// characters; and a dotted name, read as loosely as an ASCII one always was (any dots after the start).
+const IDENTIFIER = String.raw`[\p{ID_Start}_]\p{ID_Continue}*`;
+const DOTTED = String.raw`[\p{ID_Start}_][\p{ID_Continue}.]*`;
 // A verbose result header, `name (module.Class.name)` at the start of a line, or indented by two
 // spaces for one subtest's result (Python 3.11 and later), so each skipped subtest is named.
-const RESULT_HEAD = /^(?: {2})?([A-Za-z_][A-Za-z0-9_]*) \(([A-Za-z_][A-Za-z0-9_.]*)\)/;
+const RESULT_HEAD = new RegExp(String.raw`^(?: {2})?(${IDENTIFIER}) \((${DOTTED})\)`, 'u');
 // A doctest in a top-level module's own docstring: its header is the module name and empty brackets.
-const MODULE_DOCTEST_HEAD = /^([A-Za-z_][A-Za-z0-9_]*) \(\)/;
+const MODULE_DOCTEST_HEAD = new RegExp(String.raw`^(${IDENTIFIER}) \(\)`, 'u');
 // A skip result, on the header line or, for a test with a docstring, on the line after it.
 const SKIPPED = / \.\.\. skipped (['"]).*\1$/;
 // The loader's stand-in test for a module that did not import.
 const NOT_IMPORTED = /\(unittest\.loader\._FailedTest[.)]/;
 
-// A doctest header RESULT_HEAD cannot read, with the line after it: { name, id } with the doctest's
-// full name split at its last dot, or null. doctest prints a header as `<last part> (<the rest>)` and
-// its description as `Doctest: <full name>`, then ` ... ` and the result; a part may hold any
-// character (a __test__ key with a space or a dot, a non-ASCII function name), so the name is the one
-// whose header is exactly this line, even when the name itself holds ` ... `.
+// A doctest header RESULT_HEAD cannot read, with the line after it: { full, name, id }, the doctest's
+// full name and that name split at its last dot, or null. doctest prints a header as
+// `<last part> (<the rest>)` and its description as `Doctest: <full name>`, then ` ... ` and the
+// result; a part may hold any character (a __test__ key with a space or a dot, a non-ASCII function
+// name), so the name is the one whose header is exactly this line, even when the name itself holds
+// ` ... `.
 function unplainDoctest(line, next) {
   if (typeof next !== 'string' || !next.startsWith('Doctest: ')) return null;
   const text = next.slice('Doctest: '.length);
@@ -138,10 +143,19 @@ function readUnittestOutput(text) {
 
 // A doctest's description line, right after its header: `Doctest: <full dotted name>`, then the
 // result on the same line once the test ends.
-const DOCTEST_DESCRIPTION = /^Doctest: ([A-Za-z_][A-Za-z0-9_.]*)(?: \.\.\. |$)/;
+const DOCTEST_DESCRIPTION = new RegExp(String.raw`^Doctest: (${DOTTED})(?: \.\.\. |$)`, 'u');
+// A FunctionTestCase's result header: its class, then the function's name, never its module.
+const FUNCTION_CASE_HEAD = /^unittest\.case\.FunctionTestCase \(([^)]*)\)(?: \.\.\. |$)/;
+// A doctest's description line with its result, `Doctest: <name> ... <result>`, the name up to the
+// first ` ... `: after a header no doctest reader took, a doctest that names no module (a DocFileSuite
+// file: its header is the file's path, its name the file's base name).
+const DOC_FILE_RESULT = /^Doctest: (.+?) \.\.\. /;
 
 // What a run's verbose result headers name besides `module`'s own tests, sorted: `module <name>` for
-// another module's tests, `doctest <full dotted name>` for another module's doctests. A test's id is
+// another module's tests, `doctest <full dotted name>` for another module's doctests, and, the unit's
+// own or not, `function test <name>` for a FunctionTestCase and `doc file <name>` for a DocFileSuite
+// file, whose headers name no module (`unittest.case.FunctionTestCase (<function>)`, and the file's
+// path). Names are Python identifiers, ASCII or not. A test's id is
 // module.Class.name (Python 3.11 and later) or module.Class (before); the module part may be dotted.
 // An id of one part is a module itself: a module fixture's error (`setUpModule (test_m)`).
 // unittest's stand-in for the unit's own module skipped at import (`unittest.loader.ModuleSkipped`,
@@ -168,7 +182,16 @@ function otherModules(text, module) {
       // A doctest whose name is not plain, or a module's doctests skipped under -OO, named the same way.
       const unplain = unplainDoctest(line, lines[index + 1]);
       const name = unplain ? unplain.full : optimisedSkip(line, lines[index + 1]);
-      if (name !== null && !own(name)) found.add(`doctest ${name}`);
+      if (name !== null) {
+        if (!own(name)) found.add(`doctest ${name}`);
+        return;
+      }
+      // Tests whose header names no module, the unit's own or not: a FunctionTestCase, and a doctest
+      // whose header is not its name split at a dot (a DocFileSuite file, headed by its path).
+      const functionCase = FUNCTION_CASE_HEAD.exec(line);
+      const docFile = DOC_FILE_RESULT.exec(lines[index + 1] || '');
+      if (functionCase) found.add(`function test ${functionCase[1]}`);
+      else if (docFile) found.add(`doc file ${docFile[1]}`);
       return;
     }
     const description = DOCTEST_DESCRIPTION.exec(lines[index + 1] || '');
@@ -238,6 +261,19 @@ function unittestPiece({ dirs, python = defaultPython() } = {}) {
     // Every test*.py file directly in the folders, repo-relative with forward slashes, sorted.
     discover(root) {
       return entries(root).filter(({ entry }) => entry.isFile()).map(({ rel }) => rel).sort();
+    },
+    // The tracked files `discover -s <folder>` would run as tests, units or not: in a folder or in a
+    // package below it (each folder down from it holding an __init__.py), named like a test in any
+    // case, as discover's -p match ignores case on Windows. The unclaimed-tests check names each one
+    // no piece claims. paths: tracked repo-relative paths with forward slashes.
+    toolTests(paths) {
+      const tracked = new Set(paths);
+      return paths.filter((file) => folders.some((dir) => {
+        if (!file.startsWith(`${dir}/`)) return false;
+        const parts = file.slice(dir.length + 1).split('/');
+        if (!/^test.*\.py$/i.test(parts[parts.length - 1])) return false;
+        return parts.slice(0, -1).every((_, index) => tracked.has(`${dir}/${parts.slice(0, index + 1).join('/')}/__init__.py`));
+      })).sort();
     },
     // Entries named like a test that would not run as one unit: not a regular file, a name Python
     // cannot import, or a name discover -p would also match in a package below the folder. Every
