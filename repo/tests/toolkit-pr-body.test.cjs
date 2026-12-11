@@ -234,6 +234,67 @@ test('an owner UAT ask needs one visible Agent UAT: PASSED line with evidence fi
   assert.equal(run(`${GOOD}Agent UAT: FAILED (not asked)\n`).code, 0);
 });
 
+// G2d on PR 1814 (L8 to L10), checked against CommonMark's quote and raw HTML rules: the reader ends a
+// quote where GitHub does, reads only real tags as hidden, and reads invisible evidence as none. Red on
+// 3d869fd: the accepted rows were refused (has 0, or PASSED with no evidence) and the refused rows passed.
+test('the Agent UAT line reader draws quotes, tags and invisible evidence as GitHub does', () => {
+  const { agentUatVerdict } = require('../scripts/toolkit-auto-merge-eligible.cjs');
+  const hostile = require('./support/hostile-inputs.cjs');
+  const cp = point => String.fromCodePoint(point);
+  const LINE = 'Agent UAT: PASSED (A1 green)';
+  const shown = [
+    // L9: a heading, a rule, a list item, an HTML block, a lone `>` line or a code fence ends the quote.
+    ['a heading', `> a quoted note\n# Next\n${LINE}`],
+    ['a rule', `> a quoted note\n---\n${LINE}`],
+    ['a list item', `> a quoted note\n- an item\n${LINE}`],
+    ['a list item starting at 1', `> a quoted note\n1. an item\n${LINE}`],
+    ['an HTML block', `> a quoted note\n<div>\n${LINE}`],
+    ['a lone > line', `> a quoted note\n>\n${LINE}`],
+    ['a code fence', `> a quoted note\n\`\`\`\ncode\n\`\`\`\n${LINE}`],
+    ['a quote ending in a heading', `> # a heading\n${LINE}`],
+    ['a quote ending in an open fence', `> \`\`\`\n> code\n${LINE}`],
+    // L8: evidence GitHub draws as text or a picture.
+    ['an autolink', 'Agent UAT: PASSED (<https://example.com/runs/1>)'],
+    ['an email autolink', 'Agent UAT: PASSED (<agent@example.com>)'],
+    ['a picture', 'Agent UAT: PASSED (<img src="https://example.com/run.png">)'],
+    ['angle brackets round a number', 'Agent UAT: PASSED (<1>)'],
+    ['a character reference that draws', 'Agent UAT: PASSED (&amp;)'],
+  ];
+  for (const [name, body] of shown) assert.equal(agentUatVerdict(body).passed, true, name);
+  const hidden = [
+    // L10: a quote inside a list item, and a line of a no-break space or a form feed, keep the quote open.
+    ['a quote opened on a list item line', `- > a quoted note\n${LINE}`, 'none'],
+    ['a quote in a nested list item', `- one\n  - two\n    > a quoted note\n${LINE}`, 'none'],
+    ['a no-break space line', `> a quoted note\n${cp(0xa0)}\n${LINE}`, 'none'],
+    ['a form feed line', `> a quoted note\n${cp(0x0c)}\n${LINE}`, 'none'],
+    // Still drawn inside the quote: text, an ordered item not at 1 and an indented line continue it.
+    ['a plain line', `> a quoted note\nmore of it\n${LINE}`, 'none'],
+    ['an ordered item not at 1', `> a quoted note\n2. two\n${LINE}`, 'none'],
+    ['an indented line', `> a quoted note\n    more\n${LINE}`, 'none'],
+    // L10 and L8: evidence that draws nothing.
+    ['a no-break space reference', 'Agent UAT: PASSED (&nbsp;)', 'Agent UAT: PASSED with no evidence'],
+    ['a zero-width space', `Agent UAT: PASSED (${cp(0x200b)})`, 'Agent UAT: PASSED with no evidence'],
+    ['zero-width space references', 'Agent UAT: PASSED (&#8203;&#x200B;&ZeroWidthSpace;)', 'Agent UAT: PASSED with no evidence'],
+    ['a picture with no source', 'Agent UAT: PASSED (<img>)', 'Agent UAT: PASSED with no evidence'],
+    ['tags around a space', 'Agent UAT: PASSED (<b> </b><?x?><!X>)', 'Agent UAT: PASSED with no evidence'],
+  ];
+  for (const [name, body, has] of hidden) {
+    const verdict = agentUatVerdict(body);
+    assert.deepEqual([verdict.passed, verdict.has], [false, has], name);
+  }
+  // Default-deny on the shared hostile shapes: each invisible or line-break shape alone is no evidence,
+  // and a quote marked as the shared shapes write it holds the line after it. Look-alike letters and a
+  // non-breaking hyphen draw, so they are evidence.
+  const alone = hostile.cases(['invisible', 'line-breaks'], ['text']).map(shape => ({ id: shape.id, text: `Agent UAT: PASSED (${shape.text})` }));
+  const quoted = hostile.cases(['free-text'], ['text']).filter(shape => /^(?:quoted-line|list-marker-before-quote)$/.test(shape.id)).map(shape => ({ id: shape.id, text: `${shape.text}\n${LINE}` }));
+  hostile.expectDefaultDeny(assert, text => agentUatVerdict(text).passed, [...alone, ...quoted], { allow: ['cyrillic-look-alike-in-text', 'non-breaking-hyphen-in-text'] });
+  // Linear on long hostile evidence: many open tags with unclosed quoted values.
+  const started = Date.now();
+  assert.equal(agentUatVerdict(`Agent UAT: PASSED (${'<a b="'.repeat(80000)})`).passed, true);
+  assert.equal(agentUatVerdict(`Agent UAT: PASSED (${'<img a=1 '.repeat(50000)})`).passed, true);
+  assert.ok(Date.now() - started < 2000);
+});
+
 test('personal data the builder must fix by hand is reported, never silently removed', () => {
   const address = ['jane.tan', 'mailbox-sg.com'].join('@');
   const body = `${GOOD}Contact ${address} for details.\n`;

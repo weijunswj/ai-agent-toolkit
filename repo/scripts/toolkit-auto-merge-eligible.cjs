@@ -484,31 +484,86 @@ function uatVerdict(body) {
 // The body's agent UAT line, as the pull request body check and the merge train read it: exactly one
 // visible `Agent UAT: <state> (<evidence>)` line. Lines inside HTML comments or fenced code (closed by a
 // run of its character at least as long as the opening one) are not visible and do not count, nor are
-// lines a quote holds: a `>` line (indented up to three spaces) and the plain lines straight after it,
-// up to a blank line (GitHub renders those inside the quote). It is `passed` only as `Agent UAT: PASSED`
-// with evidence in brackets that shows some text once HTML tags are taken out (the template's
-// `<evidence>` renders as `()`). `count` is how many visible lines there are, `state` the one line's
-// state, `evidence` its trimmed bracket text, `line` the line rebuilt as `Agent UAT: <state> (<evidence>)`
-// and `has` what a refusal says the body holds ("none", a count, or the one line's state). The merge
-// check itself does not read this line.
+// lines a quote holds (quotedLines): a `>` line and the plain lines GitHub draws inside the quote after
+// it. It is `passed` only as `Agent UAT: PASSED` with evidence in brackets that shows some text
+// (showsText: the template's `<evidence>` renders as `()`). `count` is how many visible lines there
+// are, `state` the one line's state, `evidence` its trimmed bracket text, `line` the line rebuilt as
+// `Agent UAT: <state> (<evidence>)` and `has` what a refusal says the body holds ("none", a count, or
+// the one line's state). The merge check itself does not read this line.
 const AGENT_UAT = /^Agent UAT:[ \t]*(\S+)(?:[ \t]+\((.*)\))?[ \t]*$/gm;
 const HIDDEN = /<!--[\s\S]*?(?:-->|$(?![\s\S]))|^ {0,3}((`|~)\2{2,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1\2*[ \t]*$|$(?![\s\S]))/gm;
-// The text minus the lines a quote holds: each `>` line and the non-blank lines that continue it.
-function unquoted(text) {
-  let quoted = false;
+
+// Quotes, read as GitHub's Markdown draws them. A quote line is a `>` after any indent and any list
+// markers (`- > note` and a quote nested in a list item are quotes too). A plain line straight after a
+// quote is drawn inside it (a lazy continuation) only while the quote's last line leaves a paragraph
+// open, and only when the plain line itself would not start a block that ends a paragraph: a heading,
+// a rule, a fenced code opener, an HTML block, or a list item that may interrupt a paragraph (a bullet
+// with text, or one starting at 1). A blank line holds only spaces and tabs: a line of a no-break
+// space or a form feed is text, so it continues the quote. Accepted gaps, each leaning to a refusal:
+// an indented code line that starts with `>` reads as a quote, and a `>` line whose last block is
+// a list item that starts deeper than four spaces reads as a paragraph.
+const BLANK = /^[ \t]*$/;
+const QUOTE_LINE = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*>/;
+const QUOTE_MARKER = /^[ \t]*(?:>[ \t]?|(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$))/;
+const FENCE_OPEN = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
+const HTML_BLOCK = /^ {0,3}(?:<(?:script|pre|style|textarea)(?:[ \t>]|$)|<!--|<\?|<![A-Za-z]|<!\[CDATA\[|<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t]|\/?>|$))/i;
+const ENDS_BLOCK = [/^ {0,3}#{1,6}(?:[ \t]|$)/, /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/, FENCE_OPEN, HTML_BLOCK];
+const INTERRUPTS = [...ENDS_BLOCK, /^ {0,3}(?:[-*+]|1[.)])[ \t]+\S/];
+// The text minus the lines a quote holds.
+function quotedLines(text) {
+  let open = false; // the quote's last line leaves a paragraph open
+  let fence = null; // the fence a quote line opened, while it runs
   return text.split('\n').filter(line => {
-    if (/^ {0,3}>/.test(line)) { quoted = true; return false; }
-    if (!line.trim()) quoted = false;
-    return !quoted;
+    if (QUOTE_LINE.test(line)) {
+      let content = line;
+      for (let next = content.replace(QUOTE_MARKER, ''); next !== content; next = content.replace(QUOTE_MARKER, '')) content = next;
+      if (fence) {
+        const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(content);
+        if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
+        open = false;
+      } else if (BLANK.test(content) || ENDS_BLOCK.some(rule => rule.test(content)) || (!open && /^(?: {4}|\t)/.test(content))) {
+        const opened = FENCE_OPEN.exec(content);
+        fence = opened ? opened[1] : null;
+        open = false;
+      } else open = true;
+      return false;
+    }
+    fence = null;
+    if (open && !BLANK.test(line) && !INTERRUPTS.some(rule => rule.test(line))) return false;
+    open = false;
+    return true;
   }).join('\n');
 }
+
+// Whether bracket text shows anything on GitHub. Raw HTML it draws as nothing is taken out: an open or
+// closing tag as CommonMark reads one (an `<img>` with a source draws a picture, so it stays), a
+// processing instruction, a declaration and CDATA. An autolink (`<https://...>`, an email address) or
+// `<1>` is no tag and draws as text. Character references for spaces and invisible characters
+// (`&nbsp;`, `&#8203;`) are read as what they draw, and what is left must hold a character that draws
+// something: not a space, a control, a format character (a zero-width space) or a mark alone. Accepted
+// gaps, each leaning to a refusal: a backslash-escaped `<` and a tag in inline code read as a hidden tag;
+// a quoted attribute value holding `<` is no tag here, so that tag reads as text.
+const ATTRIBUTE = '[ \\t]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \\t]*=[ \\t]*(?:[^ \\t"\'=<>`]+|\'[^\'<]*\'|"[^"<]*"))?';
+const HIDDEN_HTML = new RegExp(`<(?![Ii][Mm][Gg](?:${ATTRIBUTE})*?[ \\t]+[Ss][Rr][Cc][ \\t]*=)[A-Za-z][A-Za-z0-9-]*(?:${ATTRIBUTE})*[ \\t]*\\/?>|<\\/[A-Za-z][A-Za-z0-9-]*[ \\t]*>|<\\?[^<]*?\\?>|<![A-Za-z][^<>]*>|<!\\[CDATA\\[[^<]*?\\]\\]>`, 'g');
+const BLANK_ENTITIES = new Set(['nbsp', 'NonBreakingSpace', 'ensp', 'emsp', 'emsp13', 'emsp14', 'numsp', 'puncsp', 'thinsp', 'ThinSpace', 'hairsp', 'VeryThinSpace', 'MediumSpace',
+  'ZeroWidthSpace', 'NegativeVeryThinSpace', 'NegativeThinSpace', 'NegativeMediumSpace', 'NegativeThickSpace', 'zwnj', 'zwj', 'lrm', 'rlm', 'NoBreak', 'shy',
+  'InvisibleTimes', 'it', 'InvisibleComma', 'ic', 'ApplyFunction', 'af', 'Tab', 'NewLine']);
+const DRAWN = /[^\s\p{Z}\p{C}\p{M}\u115f\u1160\u2800\u3164\uffa0]/u;
+function showsText(bracket) {
+  const left = bracket.replace(HIDDEN_HTML, '').replace(/&(?:#(\d{1,7})|#[xX]([0-9A-Fa-f]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));/g, (whole, decimal, hex, name) => {
+    if (name) return BLANK_ENTITIES.has(name) ? ' ' : whole;
+    const point = decimal ? Number(decimal) : parseInt(hex, 16);
+    return point > 0 && point <= 0x10ffff ? String.fromCodePoint(point) : '\ufffd';
+  });
+  return DRAWN.test(left);
+}
+
 function agentUatVerdict(body) {
-  const lines = typeof body === 'string' ? [...unquoted(body.replace(/\r\n?/g, '\n').replace(HIDDEN, '')).matchAll(AGENT_UAT)] : [];
+  const lines = typeof body === 'string' ? [...quotedLines(body.replace(/\r\n?/g, '\n').replace(HIDDEN, '')).matchAll(AGENT_UAT)] : [];
   if (lines.length !== 1) return { passed: false, count: lines.length, state: null, evidence: null, line: null, has: lines.length ? String(lines.length) : 'none' };
   const [, state, bracket] = lines[0];
-  // Whether any text shows between the tags (a test, not a clean-up: the line keeps its text as written);
-  // `[^<>]` keeps it linear on a body of many unclosed `<`.
-  const evidence = bracket && bracket.split(/<[^<>]*>/).some(part => part.trim()) ? bracket.trim() : null;
+  // Whether any text shows (a test, not a clean-up: the line keeps its text as written).
+  const evidence = bracket && showsText(bracket) ? bracket.trim() : null;
   return { passed: state === 'PASSED' && evidence !== null, count: 1, state, evidence,
     line: evidence === null ? `Agent UAT: ${state}` : `Agent UAT: ${state} (${evidence})`, has: `Agent UAT: ${state}${evidence === null ? ' with no evidence' : ''}` };
 }
