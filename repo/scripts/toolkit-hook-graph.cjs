@@ -16,9 +16,10 @@
 //     method definition only where a class or object member can stand (MemberSlots);
 //   - a require the scope file declares (`dynamic_requires`: the files it loads);
 //   - a node child process, through any call (spawn, a launch helper): node as the call's first
-//     argument (any member read of `execPath`, after a name, a call or a group, a name destructured
-//     from an `execPath` key,
-//     `process.argv0` or `process.argv[0]`, or 'node' or a path to it, by value or through a const)
+//     argument (any member read of `execPath`, after a name, a call or a group, through a computed
+//     key that evaluates to it, a name destructured from an `execPath` key, process read through a
+//     computed key the check cannot evaluate, `process.argv0` or `process.argv[0]`, or 'node' or a
+//     path to it, by value or through a const)
 //     and every script path in its literal argument list (the first item that is not a node flag, and
 //     each later item that is a script path); a command interpreter (cmd, sh, PowerShell) given a list
 //     holding 'node' starts the scripts after it; fork or new Worker, under any name the file gives
@@ -29,10 +30,17 @@
 // createRequire, and a missing file) and `unresolvedSpawns`: a node launch with no literal list or no
 // script the evaluation reaches, node's path held as a value (a variable, a launch spec, a template)
 // rather than passed to a call, and a shell command line starting node (by value, through a const or
-// joined with +) given to a child_process function. Accepted gap: a node program reached only through
-// a variable that never held node's path (a path from a setting), or a shell command line built
-// elsewhere and passed to a helper. Not yet followed or flagged: fork or Worker reached through a
-// computed key, bind or Reflect.apply; module.require held as a value or called through call;
+// joined with +) given to a child_process function. Beside a launch spec that holds node's path, the
+// repository scripts it names are listed (`specScripts`), so the scope check can hold that site's
+// declared loads to them.
+// Data files: a required file that is not a script is reached; a file read with a file read is not
+// followed, but the scope file lists the ones a reached module names by a path from its own folder
+// (`data_reads`, which the scope check compares with dataPathsOf), and the merge walk treats every
+// listed file that is not marked ordinary as reached. Accepted gap: a node program reached only
+// through a variable that never held node's path (a path from a setting), a shell command line built
+// elsewhere and passed to a helper, and a data file named other than by a path from the reading
+// module's own folder (from the working folder, a setting or a caller's argument). Not yet followed
+// or flagged: fork or Worker reached through a computed key, bind or Reflect.apply; module.require held as a value or called through call;
 // process.argv.at(0) or a destructured argv; a helper given node's path alone that launches inside;
 // a variable main script after a preload; a node command line built with join or run through npx;
 // and static ESM imports.
@@ -75,6 +83,19 @@ class GraphError extends Error {
 // without running the code.
 
 const PUNCTUATORS = ['>>>=', '...', '===', '!==', '**=', '<<=', '>>=', '>>>', '&&=', '||=', '??=', '=>', '==', '!=', '<=', '>=', '&&', '||', '??', '?.', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '**', '<<', '>>'];
+// The punctuators by first character, longest first as in the list, so a lookup tries only a few.
+const PUNCTUATORS_BY_FIRST = PUNCTUATORS.reduce((map, p) => map.set(p[0], [...(map.get(p[0]) || []), p]), new Map());
+// Character classes by code: an identifier's first character ([A-Za-z_$]) and its others ([\w$]).
+const IDENT_START = new Uint8Array(128);
+const IDENT_PART = new Uint8Array(128);
+for (let code = 0; code < 128; code += 1) {
+  const c = String.fromCharCode(code);
+  IDENT_START[code] = /[A-Za-z_$]/.test(c) ? 1 : 0;
+  IDENT_PART[code] = /[\w$]/.test(c) ? 1 : 0;
+}
+const isIdentPart = code => code < 128 && IDENT_PART[code] === 1;
+// White space as /\s/ reads it: the ASCII ones by code, the rest through the expression.
+const isSpace = (code, c) => (code < 128 ? code === 32 || (code >= 9 && code <= 13) : /\s/.test(c));
 
 function tokenize(src) {
   const tokens = [];
@@ -155,28 +176,30 @@ function tokenize(src) {
   // One step: skip space or a comment, or read one token. Returns true when a token was read.
   function step() {
     const c = src[i];
-    if (/\s/.test(c)) { i += 1; return false; }
-    if (c === '/' && src[i + 1] === '/') { while (i < src.length && src[i] !== '\n') i += 1; return false; }
+    const code = src.charCodeAt(i);
+    if (isSpace(code, c)) { i += 1; return false; }
+    if (c === '/' && src[i + 1] === '/') { const end = src.indexOf('\n', i); i = end < 0 ? src.length : end; return false; }
     if (c === '/' && src[i + 1] === '*') { const end = src.indexOf('*/', i + 2); i = end < 0 ? src.length : end + 2; return false; }
-    if (c === '#' && src[i + 1] === '!' && i === 0) { while (i < src.length && src[i] !== '\n') i += 1; return false; }
+    if (c === '#' && src[i + 1] === '!' && i === 0) { const end = src.indexOf('\n', i); i = end < 0 ? src.length : end; return false; }
     if (c === '"' || c === "'") { quoted(c); return true; }
     if (c === '`') { template(); return true; }
     if (c === '/' && regexAllowed()) { regex(); return true; }
-    if (/[A-Za-z_$]/.test(c)) {
+    if (code < 128 && IDENT_START[code] === 1) {
       let j = i + 1;
-      while (j < src.length && /[\w$]/.test(src[j])) j += 1;
+      while (j < src.length && isIdentPart(src.charCodeAt(j))) j += 1;
       tokens.push({ type: 'ident', value: src.slice(i, j), at: i });
       i = j;
       return true;
     }
-    if (/[0-9]/.test(c)) {
+    if (code >= 48 && code <= 57) {
       let j = i + 1;
-      while (j < src.length && /[\w.]/.test(src[j])) j += 1;
+      // [\w.]: an identifier character or a dot.
+      while (j < src.length && (isIdentPart(src.charCodeAt(j)) ? src[j] !== '$' : src[j] === '.')) j += 1;
       tokens.push({ type: 'number', value: src.slice(i, j), at: i });
       i = j;
       return true;
     }
-    const punct = PUNCTUATORS.find(p => src.startsWith(p, i)) || c;
+    const punct = (PUNCTUATORS_BY_FIRST.get(c) || []).find(p => src.startsWith(p, i)) || c;
     tokens.push({ type: 'punct', value: punct, at: i });
     i += punct.length;
     return true;
@@ -343,52 +366,67 @@ function matchedBrackets(tokens) {
 // Where a class or object member can stand, so `name(x) { ... }` there defines a method instead of
 // calling `name` (a load call before a block, a load call after `extends` and a call after `if (...)`
 // stay calls): directly inside a class body or an object literal, after `{`, `}`, `,` or `;` and any
-// of static, async, get, set or `*`.
+// of static, async, get, set or `*`. Only the class keyword opens a class body (a property named
+// class does not), and a brace after a bare `return` or `yield` that ends its line opens a block (the
+// line end ends the statement there).
 const MEMBER_MODIFIERS = new Set(['static', 'async', 'get', 'set', '*']);
 const BEFORE_OBJECT = new Set(['=', '(', ',', '[', '?', '||', '&&', '??', '...', '!', '+=', '-=', '||=', '&&=', '??=']);
 const BEFORE_OBJECT_WORDS = new Set(['return', 'yield', 'await', 'typeof', 'void', 'in', 'of']);
+const ENDS_AT_LINE_END = new Set(['return', 'yield']);
+const LINE_END = new RegExp(`[\n\r${String.fromCharCode(0x2028, 0x2029)}]`);
 class MemberSlots {
   #tokens;
-  #pairs;
+  #source;
+  #pairsOf;
+  #pairs = null;
   #opens = null;
   #inside = null;
-  constructor(tokens, pairs) {
+  // `pairsOf()` gives the file's bracket pairs (built on first use by the caller).
+  constructor(tokens, source, pairsOf) {
     this.#tokens = tokens;
-    this.#pairs = pairs;
+    this.#source = source;
+    this.#pairsOf = pairsOf;
   }
   // Built on first use (few files have a `name(...) {` load or launch): each closing bracket's
   // opening one, and the innermost open bracket each token sits in (-1 at the top of the file).
   #index() {
     if (this.#inside) return;
     const tokens = this.#tokens;
-    this.#opens = new Map([...this.#pairs].map(([open, close]) => [close, open]));
+    const pairs = this.#pairsOf();
+    this.#opens = new Map([...pairs].map(([open, close]) => [close, open]));
     this.#inside = new Array(tokens.length);
     const open = [];
     for (let k = 0; k < tokens.length; k += 1) {
       this.#inside[k] = open.length ? open[open.length - 1] : -1;
       if (tokens[k].type !== 'punct') continue;
-      if (this.#pairs.has(k)) open.push(k);
+      if (pairs.has(k)) open.push(k);
       else if (this.#opens.has(k)) { while (open.length && open[open.length - 1] !== this.#opens.get(k)) open.pop(); open.pop(); }
     }
   }
   // Whether `name(...) {` at token k (the name) is a method definition.
   definitionAt(k) {
     const tokens = this.#tokens;
-    const close = this.#pairs.get(k + 1);
-    if (close === undefined || tokens[close + 1]?.value !== '{') return false;
     let at = k - 1;
     while (at >= 0 && ['ident', 'punct'].includes(tokens[at].type) && MEMBER_MODIFIERS.has(tokens[at].value)) at -= 1;
     if (at < 0 || tokens[at].type !== 'punct' || !['{', '}', ',', ';'].includes(tokens[at].value)) return false;
+    this.#pairs ??= this.#pairsOf();
+    const close = this.#pairs.get(k + 1);
+    if (close === undefined || tokens[close + 1]?.value !== '{') return false;
     this.#index();
     const open = this.#inside[k];
-    return open >= 0 && tokens[open].value === '{' && (this.#classBody(open) || this.#objectLiteral(open));
+    return open >= 0 && tokens[open].value === '{' && (this.#classBody(open) || this.objectLiteral(open));
+  }
+  // The innermost open bracket token k sits in, or -1.
+  enclosing(k) {
+    this.#index();
+    return this.#inside[k];
   }
   // `class [Name] [extends ...] {`: back from the brace over names, dots and bracketed groups.
   #classBody(open) {
     const tokens = this.#tokens;
     for (let at = open - 1; at >= 0; at -= 1) {
       const token = tokens[at];
-      if (token.type === 'ident' && token.value === 'class') return true;
+      if (token.type === 'ident' && token.value === 'class' && !['.', '?.'].includes(tokens[at - 1]?.value)) return true;
       if (token.type !== 'punct') continue;
       if (token.value === ')' || token.value === ']') {
         if (!this.#opens.has(at)) return false;
@@ -399,14 +437,19 @@ class MemberSlots {
   }
   // A brace in expression position; after `:` only inside a group or another object (a ternary or a
   // key's value), never a `case` or label block.
-  #objectLiteral(open) {
-    const before = this.#tokens[open - 1];
+  objectLiteral(open) {
+    this.#index();
+    const tokens = this.#tokens;
+    const before = tokens[open - 1];
     if (!before) return false;
-    if (before.type === 'ident') return BEFORE_OBJECT_WORDS.has(before.value);
+    if (before.type === 'ident') {
+      if (ENDS_AT_LINE_END.has(before.value) && LINE_END.test(this.#source.slice(before.at, tokens[open].at))) return false;
+      return BEFORE_OBJECT_WORDS.has(before.value);
+    }
     if (before.type !== 'punct') return false;
     if (before.value === ':') {
       const outer = this.#inside[open];
-      return outer >= 0 && (this.#tokens[outer].value !== '{' || this.#objectLiteral(outer));
+      return outer >= 0 && (tokens[outer].value !== '{' || this.objectLiteral(outer));
     }
     return BEFORE_OBJECT.has(before.value);
   }
@@ -443,7 +486,7 @@ function evaluate(tokens, k, context, depth = 0) {
     return { value: name === 'join' ? path.join(...parts) : path.resolve(...parts), end: at + 1 };
   }
   if (next === k + 1 && !['.', '?.'].includes(tokens[k - 1]?.value)) {
-    const at = context.bindings.valueAt(name, k);
+    const at = context.mayHold(name) ? context.bindings.valueAt(name, k) : null;
     const bound = at === null ? null : evaluate(tokens, at, context, depth + 1);
     return bound ? { value: bound.value, end: next } : null;
   }
@@ -476,9 +519,10 @@ function shown(tokens, from, limit = 6) {
 
 // A member chain from tokens[k], a name or a bracketed group: `a.b?.c['d'][0]`, `load('x').e`,
 // `(p)?.['e']`, `h[name].e`, as { names, ends, end }: one name per segment (`()` for a group or a
-// call, `[]` for a computed key), the token after each segment, and the token after the chain; or
-// null. `pairs` maps each opening bracket to its closing one.
-function chainAt(tokens, k, pairs) {
+// call, `[]` for a computed key the context cannot evaluate, else the key's value: `p[k]` with
+// `const k = 'e'` is `p.e`), the token after each segment, and the token after the chain; or null.
+function chainAt(tokens, k, context) {
+  const pairs = context.pairs;
   const names = [];
   const ends = [];
   const plain = [];
@@ -496,13 +540,46 @@ function chainAt(tokens, k, pairs) {
       if (tokens[open]?.type !== 'punct' || !['[', '('].includes(tokens[open].value) || !pairs.has(open)) break;
       const close = pairs.get(open);
       const key = tokens[open].value === '[' && close === open + 2 && ['string', 'number'].includes(tokens[open + 1].type);
-      names.push(key ? String(tokens[open + 1].value) : tokens[open].value === '[' ? '[]' : '()');
+      // Evaluated where it may give execPath, and after process, where a key it cannot read is flagged.
+      const computed = tokens[open].value === '[' && !key && (context.keyed || names[names.length - 1] === 'process') ? evaluate(tokens, open + 1, context) : null;
+      names.push(key ? String(tokens[open + 1].value) : computed?.end === close ? computed.value : tokens[open].value === '[' ? '[]' : '()');
       plain.push(key);
       at = close + 1;
     }
     ends.push(at);
   }
   return { names, ends, plain, end: at };
+}
+
+// Whether the chain from tokens[k] holds a segment a node read needs (isNodeRead): execPath or process
+// as a name or a literal key, a key that may evaluate to execPath, or a name destructured from an
+// execPath key at its head. Walked as chainAt walks it, without building it: the callers want only
+// node reads, and most chains (`fs.readFileSync(file)`) hold none of these.
+function mayReadNode(tokens, k, context) {
+  const pairs = context.pairs;
+  const head = tokens[k];
+  let at;
+  if (head?.type === 'ident') {
+    if (head.value === 'execPath' || head.value === 'process' || context.nodeNames.names.has(head.value)) return true;
+    at = k + 1;
+  } else if (head?.type === 'punct' && head.value === '(' && pairs.has(k)) at = pairs.get(k) + 1;
+  else return false;
+  for (;;) {
+    const token = tokens[at];
+    if ((token?.value === '.' || token?.value === '?.') && tokens[at + 1]?.type === 'ident') {
+      if (tokens[at + 1].value === 'execPath' || tokens[at + 1].value === 'process') return true;
+      at += 2;
+      continue;
+    }
+    const open = token?.value === '?.' && (tokens[at + 1]?.value === '[' || tokens[at + 1]?.value === '(') ? at + 1 : at;
+    if (tokens[open]?.type !== 'punct' || (tokens[open].value !== '[' && tokens[open].value !== '(') || !pairs.has(open)) return false;
+    const close = pairs.get(open);
+    if (tokens[open].value === '[') {
+      const literal = close === open + 2 && (tokens[open + 1].type === 'string' || tokens[open + 1].type === 'number');
+      if (literal ? tokens[open + 1].value === 'execPath' || tokens[open + 1].value === 'process' : context.keyed) return true;
+    }
+    at = close + 1;
+  }
 }
 
 // The text of a chain's first `count` segments: dotted names when each is a name or a literal key
@@ -513,13 +590,23 @@ function chainText(tokens, k, chain, count = chain.names.length) {
 }
 
 // Node's own path read from the process: any member read of `execPath` (`a.execPath`, `a?.['execPath']`,
-// `load('node:process').execPath`), a name destructured from an `execPath` key (`nodeNames`),
-// `process.argv0` and `process.argv[0]`. A plain local named execPath is not one.
-const isNodeRead = (names, nodeNames) => (names.length === 1 ? nodeNames.names.has(names[0]) : names[names.length - 1] === 'execPath')
-  || (names.includes('process') && (names[names.length - 1] === 'argv0' || names.slice(-2).join(' ') === 'argv 0'));
+// `load('node:process').execPath`, `a[k]` with `const k = 'execPath'`), a name destructured from an
+// `execPath` key (`nodeNames`), `process.argv0`, `process.argv[0]`, and process read through a
+// computed key the check cannot evaluate (`process[name]`, `process['exec' + 'Path']`), which may be
+// execPath. A plain local named execPath is not one.
+// `count`: the chain's first that many names (all of them by default).
+function isNodeRead(names, nodeNames, count = names.length) {
+  const last = names[count - 1];
+  const before = names[count - 2];
+  if (count === 1) return nodeNames.names.has(last);
+  if (last === 'execPath' || (before === 'process' && last === '[]')) return true;
+  if (last !== 'argv0' && !(before === 'argv' && last === '0')) return false;
+  for (let at = 0; at < count; at += 1) if (names[at] === 'process') return true;
+  return false;
+}
 // How many leading segments of a chain first make a node read (`process.execPath.trim()`: 2), or 0.
 function nodeReadLength(names, nodeNames) {
-  for (let count = 1; count <= names.length; count += 1) if (isNodeRead(names.slice(0, count), nodeNames)) return count;
+  for (let count = 1; count <= names.length; count += 1) if (isNodeRead(names, nodeNames, count)) return count;
   return 0;
 }
 
@@ -550,9 +637,12 @@ function nodeNamesOf(tokens) {
 
 // What the expression at tokens[k] names as a program: { kind: 'node' | 'wrapper', text, end }, or null
 // (a wrapper is a command interpreter that can start node from its list).
+// `context.reads`: the file reads node's path somewhere (else no chain can be one); `context.programs`:
+// it names node or a shell somewhere (else no value can be one).
 function programAt(tokens, k, context) {
-  const chain = chainAt(tokens, k, context.pairs);
+  const chain = context.reads && mayReadNode(tokens, k, context) ? chainAt(tokens, k, context) : null;
   if (chain && isNodeRead(chain.names, context.nodeNames)) return { kind: 'node', text: chainText(tokens, k, chain), end: chain.end };
+  if (!context.programs) return null;
   const value = evaluate(tokens, k, context);
   if (!value) return null;
   if (NODE_PROGRAM.test(value.value)) return { kind: 'node', text: shown(tokens, k), end: value.end };
@@ -572,22 +662,92 @@ function aliasesOf(tokens, original) {
   return names;
 }
 
+// A path segment that names node or a shell, anywhere in a text: every value a path expression can
+// give is built from a file's string literals and its own path, segment by segment, so a file with no
+// such segment, no node command line and no ' node ' word can name no node program (the launch reader
+// below skips it).
+const PROGRAM_SEGMENT = /(?:^|[\\/])(?:node|cmd|sh|bash|zsh|dash|pwsh|powershell|env)(?:\.exe)?(?:$|[\\/])/i;
+// Every program word holds one of these (bash, zsh, dash, pwsh and powershell hold sh): a quick
+// first test for the many strings that hold none.
+const PROGRAM_PART = /node|cmd|sh|env/i;
+const namesProgram = value => PROGRAM_PART.test(value) && (PROGRAM_SEGMENT.test(value) || NODE_COMMAND.test(value) || NODE_PROGRAM.test(value.trim()));
+
+// The bracket pairs, bindings and node names of one file, each built on first use: most files load
+// only literal paths and start no node process, and need none of them.
+class FileContext {
+  #tokens;
+  #pairs = null;
+  #bindings = null;
+  #nodeNames = null;
+  #assigned = null;
+  constructor({ tokens, dir, file, reads, keyed, programs }) {
+    this.#tokens = tokens;
+    this.dir = dir;
+    this.file = file;
+    this.reads = reads;
+    this.keyed = keyed;
+    this.programs = programs;
+  }
+  get pairs() { return (this.#pairs ??= matchedBrackets(this.#tokens)); }
+  get bindings() { return (this.#bindings ??= new Bindings(this.#tokens, this.pairs)); }
+  get nodeNames() { return (this.#nodeNames ??= this.reads ? nodeNamesOf(this.#tokens) : { names: new Set(), sites: new Set() }); }
+  // Whether a name is ever followed by `=` in the file: only such a name can be a const holding a
+  // value, so any other name resolves to nothing without building the bindings.
+  mayHold(name) {
+    if (!this.#assigned) {
+      this.#assigned = new Set();
+      const tokens = this.#tokens;
+      for (let k = 0; k + 1 < tokens.length; k += 1) if (tokens[k].type === 'ident' && tokens[k + 1].value === '=' && tokens[k + 1].type === 'punct') this.#assigned.add(tokens[k].value);
+    }
+    return this.#assigned.has(name);
+  }
+}
+
+// What a file holds that the slower readers need: a read of node's path (an execPath, argv0 or argv
+// token, or process read through a computed key), a string that may be such a key (`keyed`), a fork
+// or Worker word, and a string naming node or a shell (or a folder that does).
+function featuresOf(tokens, dir, file) {
+  let reads = false;
+  let keyed = false;
+  let forks = false;
+  let workers = false;
+  // path.resolve of relative parts starts from the working folder.
+  let programs = PROGRAM_SEGMENT.test(dir) || PROGRAM_SEGMENT.test(file) || PROGRAM_SEGMENT.test(process.cwd());
+  for (let k = 0; k < tokens.length; k += 1) {
+    const { type, value } = tokens[k];
+    if (type === 'string' || type === 'template') {
+      if (value.includes('execPath') || value.includes('argv')) reads = keyed = true;
+      if (!programs && namesProgram(value)) programs = true;
+    } else if (type === 'ident') {
+      if (value === 'execPath' || value === 'argv0' || value === 'argv') reads = true;
+      else if (value === 'process' && (tokens[k + 1]?.value === '[' || (tokens[k + 1]?.value === '?.' && tokens[k + 2]?.value === '['))) reads = true;
+      else if (value === 'fork') forks = true;
+      else if (value === 'Worker') workers = true;
+    }
+  }
+  return { reads, keyed, forks, workers, programs };
+}
+
 // What one script loads: the repository scripts it requires or imports (`loads`), the other files it
-// requires (`data`), the scripts it starts as node child processes (`spawned`), and what cannot be
-// followed (`unresolved` for loads, `unresolvedSpawns` for child processes).
+// requires (`data`), the scripts it starts as node child processes (`spawned`), what cannot be
+// followed (`unresolved` for loads, `unresolvedSpawns` for child processes), and the repository
+// scripts a launch spec that holds node's path as a value names beside it (`specScripts`, which the
+// scope check compares with that site's declared loads).
 function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   const file = path.join(reader.root, rel);
-  const pairs = matchedBrackets(tokens);
-  const context = { dir: path.dirname(file), file, pairs, bindings: new Bindings(tokens, pairs), nodeNames: nodeNamesOf(tokens) };
+  const dir = path.dirname(file);
+  const features = featuresOf(tokens, dir, file);
+  const context = new FileContext({ tokens, dir, file, ...features });
   const loads = new Set();
   const data = new Set();
   const spawned = new Set();
+  const specScripts = new Set();
   const unresolved = [];
   const unresolvedSpawns = [];
-  const forks = aliasesOf(tokens, 'fork');
-  const workers = aliasesOf(tokens, 'Worker');
+  const forks = features.forks ? aliasesOf(tokens, 'fork') : new Set(['fork']);
+  const workers = features.workers ? aliasesOf(tokens, 'Worker') : new Set(['Worker']);
   // A method definition, not a call: name(x) { ... } where a class or object member can stand.
-  const members = new MemberSlots(tokens, pairs);
+  const members = new MemberSlots(tokens, source, () => context.pairs);
   const definition = k => members.definitionAt(k);
   for (let k = 0; k + 1 < tokens.length; k += 1) {
     const token = tokens[k];
@@ -646,11 +806,12 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   // node, given to a child_process function by value, through a const or built with +, cannot be
   // followed either.
   // `covered`: the tokens of every node read already a launch's program, a lone argument or flagged.
+  // A file that reads node's path nowhere and names no node or shell program has none of these.
   const covered = new Set();
   const cover = (from, to) => { for (let at = from; at < to; at += 1) covered.add(at); };
-  for (let k = 0; k < tokens.length; k += 1) {
+  for (let k = 0; (context.reads || context.programs) && k < tokens.length; k += 1) {
     const callee = calleeOf(tokens, k);
-    const line = PROCESS_RUNNERS.has(callee) ? commandLine(k) : null;
+    const line = context.programs && PROCESS_RUNNERS.has(callee) ? commandLine(k) : null;
     if (line) {
       unresolvedSpawns.push(`${callee}(${line}) is a shell command line the check cannot follow`);
       continue;
@@ -666,19 +827,20 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
     }
     // Node's path read anywhere but as a launch's program or a lone call argument, from the head of
     // its chain (a name, or a group not called); an object key and a destructuring pattern are not reads.
-    if (covered.has(k) || context.nodeNames.sites.has(k)) continue;
+    if (!context.reads || covered.has(k) || context.nodeNames.sites.has(k)) continue;
     const before = tokens[k - 1];
     const head = tokens[k].type === 'ident' ? !['.', '?.'].includes(before?.value)
       : tokens[k].value === '(' && tokens[k].type === 'punct' && !(before?.type === 'ident' && !CONTROL_WORDS.has(before.value)) && ![')', ']'].includes(before?.value);
     if (!head || (['{', ','].includes(before?.value) && tokens[k + 1]?.value === ':')) continue;
-    const chain = chainAt(tokens, k, pairs);
+    const chain = mayReadNode(tokens, k, context) ? chainAt(tokens, k, context) : null;
     const count = chain ? nodeReadLength(chain.names, context.nodeNames) : 0;
     if (!count) continue;
     cover(k, chain.ends[count - 1]);
     unresolvedSpawns.push(`${chainText(tokens, k, chain, count)} held as a value (${shown(tokens, Math.max(0, k - 3))}) starts node with a script the check cannot follow`);
+    specScriptsAt(k);
   }
   // Any other member read of execPath (after a template, a string or an array): flagged, never silent.
-  for (let k = 1; k < tokens.length; k += 1) {
+  for (let k = 1; context.reads && k < tokens.length; k += 1) {
     const token = tokens[k];
     if (token.value !== 'execPath' || covered.has(k)) continue;
     // `x.execPath`, or `x['execPath']` where the bracket follows a value (not an array literal).
@@ -689,7 +851,21 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
     if (!dotted && !keyed) continue;
     unresolvedSpawns.push(`execPath read (${shown(tokens, Math.max(0, k - 4))}) starts node with a script the check cannot follow`);
   }
-  return { loads: [...loads].sort(), data: [...data].sort(), spawned: [...spawned].sort(), unresolved, unresolvedSpawns };
+  return { loads: [...loads].sort(), data: [...data].sort(), spawned: [...spawned].sort(), unresolved, unresolvedSpawns, specScripts: [...specScripts].sort() };
+
+  // The repository scripts named in the launch spec (an object or array literal) that holds node's
+  // path at tokens[k]: every item or value in it that evaluates to one, nested lists included.
+  function specScriptsAt(k) {
+    const open = members.enclosing(k);
+    if (open < 0 || !(tokens[open].value === '[' || (tokens[open].value === '{' && members.objectLiteral(open)))) return;
+    const close = context.pairs.get(open) ?? tokens.length;
+    for (let at = open + 1; at < close; at += 1) {
+      const item = evaluate(tokens, at, context);
+      if (!item || ![',', ']', '}', ')'].includes(tokens[item.end]?.value) || !path.isAbsolute(item.value)) continue;
+      const found = resolveTarget(reader, item.value);
+      if (found.target && SCRIPT_EXTENSIONS.includes(path.extname(found.target))) specScripts.add(found.target);
+    }
+  }
 
   // `new` before tokens[k], directly or before a member chain ending at it (new threads.Worker).
   function newBefore(k) {
@@ -704,7 +880,7 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
     if ((token.type === 'string' || token.type === 'template') && NODE_COMMAND.test(token.value)) return `'${token.value.slice(0, 40)}...'`;
     if ((token.type === 'string' || token.type === 'template') && NODE_PROGRAM.test(token.value.trim()) && tokens[k + 1]?.value === '+') return shown(tokens, k, SITE_TOKENS);
     if (token.type === 'ident' && tokens[k + 1]?.value !== '.' && !['.', '?.'].includes(tokens[k - 1]?.value)) {
-      const at = context.bindings.valueAt(token.value, k);
+      const at = context.mayHold(token.value) ? context.bindings.valueAt(token.value, k) : null;
       const bound = at === null ? null : tokens[at];
       if (bound && (bound.type === 'string' || bound.type === 'template') && (NODE_COMMAND.test(bound.value) || (NODE_PROGRAM.test(bound.value.trim()) && tokens[at + 1]?.value === '+'))) return token.value;
     }
@@ -771,6 +947,30 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   }
 }
 
+// The repository data files (not scripts) a file names by a path built from its own folder:
+// path.join / path.resolve (or bare join / resolve) of `__dirname`, `__filename` and literals,
+// directly or through a const, as edgesOf evaluates a load's argument. A sorted list of repository
+// paths. The hook scope check holds the files a reached module names to the scope file's
+// `data_reads`; the merge walk reads only that list, so it stays as fast as before.
+function dataPathsOf(reader, rel, source, tokens = tokenize(source)) {
+  const file = path.join(reader.root, rel);
+  const context = new FileContext({ tokens, dir: path.dirname(file), file, reads: false, keyed: false, programs: false });
+  const found = new Set();
+  for (let k = 0; k + 1 < tokens.length; k += 1) {
+    const token = tokens[k];
+    if (token.type !== 'ident' || ['.', '?.'].includes(tokens[k - 1]?.value)) continue;
+    const call = token.value === 'path' ? tokens[k + 1].value === '.' && ['join', 'resolve'].includes(tokens[k + 2]?.value) && tokens[k + 3]?.value === '('
+      : ['join', 'resolve'].includes(token.value) && tokens[k + 1].value === '(';
+    if (!call) continue;
+    const value = evaluate(tokens, k, context);
+    if (!value || !path.isAbsolute(value.value)) continue;
+    const target = posix(path.relative(reader.root, value.value));
+    if (target === '' || target.startsWith('../') || path.isAbsolute(target) || SCRIPT_EXTENSIONS.includes(path.extname(target))) continue;
+    if (reader.isFile(target)) found.add(target);
+  }
+  return [...found].sort();
+}
+
 // The name of the call whose first argument starts at tokens[k] (a template's own `${...}` tokens
 // come before it), or null.
 function calleeOf(tokens, k) {
@@ -797,8 +997,8 @@ function graph(reader, entries, { stops = new Set(), dynamic = new Map(), dynami
     for (const rel of frontier) {
       if (nodes.has(rel)) continue;
       const text = texts.get(rel);
-      const node = stops.has(rel) ? { loads: [], data: [], spawned: [], unresolved: [], unresolvedSpawns: [] }
-        : typeof text !== 'string' ? { loads: [], data: [], spawned: [], unresolved: ['the file is missing'], unresolvedSpawns: [], missing: true }
+      const node = stops.has(rel) ? { loads: [], data: [], spawned: [], unresolved: [], unresolvedSpawns: [], specScripts: [] }
+        : typeof text !== 'string' ? { loads: [], data: [], spawned: [], unresolved: ['the file is missing'], unresolvedSpawns: [], specScripts: [], missing: true }
           : edgesOf(reader, rel, text, reader.tokensOf ? reader.tokensOf(rel, text) : undefined);
       const declared = dynamic.get(rel);
       if (!stops.has(rel) && declared && Array.isArray(declared.loads)) node.loads = [...new Set([...node.loads, ...declared.loads])];
@@ -879,10 +1079,11 @@ class TreeReader {
 // changed. `prefetch` reads every candidate file of several commits in one `git cat-file --batch`
 // (a git process costs most of the time on Windows); a file outside it is read when asked. Any git
 // failure, or the deadline (a performance.now() time, the merge hold's clock) passing, throws a
-// GraphError.
+// GraphError. `until` sets the deadline later, so a caller can list trees before the walk's clock.
 class GitBlobs {
   #cwd;
   #deadline;
+  #entries = new Map();
   #trees = new Map();
   #texts = new Map();
   #tokens = new Map();
@@ -890,6 +1091,7 @@ class GitBlobs {
     this.#cwd = cwd;
     this.#deadline = deadline;
   }
+  until(deadline) { this.#deadline = deadline; }
   #git(args, input) {
     const left = this.#deadline - globalThis.performance.now();
     if (left <= 0) throw new GraphError('it ran out of time');
@@ -898,16 +1100,25 @@ class GitBlobs {
     if (run.error || run.status !== 0) throw new GraphError(`git ${args[0]} failed`);
     return run.stdout;
   }
+  // Every entry of the commit's tree, links and submodules included: Map rel -> { mode, id }, which
+  // two commits' changed paths are compared by (as `git diff --no-renames` lists them).
+  entries(commit) {
+    if (!/^[0-9a-f]{7,64}$/i.test(String(commit))) throw new GraphError(`${commit} is not a commit id`);
+    if (this.#entries.has(commit)) return this.#entries.get(commit);
+    const entries = new Map();
+    for (const entry of this.#git(['ls-tree', '-r', '-z', '--full-tree', commit]).toString('utf8').split('\0')) {
+      const match = /^(\d{6}) (\w+) ([0-9a-f]{40,64})\t(.+)$/s.exec(entry);
+      if (match) entries.set(match[4], { mode: match[1], id: match[3] });
+    }
+    this.#entries.set(commit, entries);
+    return entries;
+  }
   // The commit's plain and executable files: Map rel -> blob id. A link or a submodule is no file the
   // walker reads.
   tree(commit) {
-    if (!/^[0-9a-f]{7,64}$/i.test(String(commit))) throw new GraphError(`${commit} is not a commit id`);
     if (this.#trees.has(commit)) return this.#trees.get(commit);
     const tree = new Map();
-    for (const entry of this.#git(['ls-tree', '-r', '-z', '--full-tree', commit]).toString('utf8').split('\0')) {
-      const match = /^(\d{6}) (\w+) ([0-9a-f]{40,64})\t(.+)$/s.exec(entry);
-      if (match && match[2] === 'blob' && (match[1] === '100644' || match[1] === '100755')) tree.set(match[4], match[3]);
-    }
+    for (const [rel, { mode, id }] of this.entries(commit)) if (mode === '100644' || mode === '100755') tree.set(rel, id);
     this.#trees.set(commit, tree);
     return tree;
   }
@@ -925,9 +1136,9 @@ class GitBlobs {
       at = end + 1 + size + 1;
     }
   }
-  // Reads, in one batch, every file of the commits that `wanted(rel)` picks.
+  // Reads, in one batch, every file of the commits that `wanted(rel, commit)` picks.
   prefetch(commits, wanted) {
-    this.#read(commits.flatMap(commit => [...this.tree(commit)].filter(([rel]) => wanted(rel)).map(([, id]) => id)));
+    this.#read(commits.flatMap(commit => [...this.tree(commit)].filter(([rel]) => wanted(rel, commit)).map(([, id]) => id)));
   }
   // Map rel -> text, or null where the commit has no such file. Checks the deadline even when every
   // text is cached, so a long walk stops in time.
@@ -969,9 +1180,12 @@ class CommitReader {
 // The owner-merge reach: every file a host hook entry loads or starts at one end (working tree or
 // commit), walked through the scope file's boundaries (a boundary exempts a subsystem from the
 // harness-vocabulary rule, not from the owner's merge). Returns null when that end has no scope file,
-// else { reached: Map rel -> chain of files from an entry }. Throws a GraphError when any part cannot
-// be read or followed: a scope or hooks file, a missing reached file, or an edge the scope file does
-// not declare site by site (by count, for a declaration from before sites).
+// else { reached: Map rel -> chain of files from an entry, nodes, reads }: `reads` maps each data file
+// the scope file's `data_reads` lists, other than an ordinary one, to its chain through its first
+// reached reader (the file alone when no reader is reached). Throws a GraphError when any part cannot
+// be read or followed: a scope or hooks file, a data_reads list or item without a file, a missing
+// reached file, or an edge the scope file does not declare site by site (by count, for a declaration
+// from before sites).
 function ownerReach(reader) {
   const scopeText = reader.readMany([SCOPE]).get(SCOPE);
   if (scopeText === null || scopeText === undefined) {
@@ -984,6 +1198,8 @@ function ownerReach(reader) {
   if (!isRecord(scope?.hook_files) || !Object.values(scope.hook_files).every(files => Array.isArray(files) && files.every(isText)) || !lists.every(Array.isArray)) {
     throw new GraphError(`${SCOPE} has no readable hook_files, dynamic_requires or dynamic_spawns`, SCOPE);
   }
+  const dataReads = scope?.data_reads ?? [];
+  if (!Array.isArray(dataReads) || !dataReads.every(item => isText(item?.file))) throw new GraphError(`${SCOPE} has a data_reads list or item without a file`, SCOPE);
   const declarations = list => new Map(list.filter(item => isText(item?.file)).map(item => [item.file, item]));
   const [dynamic, dynamicSpawns] = lists.map(declarations);
   const hookFiles = [...new Set(Object.values(scope.hook_files).flat())];
@@ -1011,7 +1227,14 @@ function ownerReach(reader) {
     reached.set(rel, chainTo(nodes, rel));
     for (const data of node.data) if (!reached.has(data) && !nodes.has(data)) reached.set(data, chainTo(nodes, rel, data));
   }
-  return { reached, nodes };
+  // Only an item marked ordinary (exactly true) stays out: anything else waits for the owner.
+  const reads = new Map();
+  for (const item of dataReads) {
+    if (item.ordinary === true || reads.has(item.file)) continue;
+    const reader = (Array.isArray(item.readers) ? item.readers : []).find(rel => nodes.has(rel));
+    reads.set(item.file, reader ? chainTo(nodes, reader, item.file) : [item.file]);
+  }
+  return { reached, nodes, reads };
 }
 
 // Whether a declaration's `sites` are exactly what the walker cannot follow in its file (`found`,
@@ -1033,5 +1256,5 @@ function siteMismatch(kind, declared, found) {
 
 module.exports = Object.freeze({
   SCOPE, SCRIPT_EXTENSIONS, CommitReader, GitBlobs, GraphError, LIKELY_LOADED, TreeReader,
-  chainTo, edgesOf, graph, hookEntriesOf, ownerReach, siteMismatch, tokenize,
+  chainTo, dataPathsOf, edgesOf, graph, hookEntriesOf, ownerReach, siteMismatch, tokenize,
 });

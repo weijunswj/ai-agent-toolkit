@@ -243,8 +243,10 @@ function sectionOf(text, heading) {
 // A raise lands with no card only alone: when those files are the whole change, they are returned as
 // `min_toolkit_raised` so the notice after the merge can name it; beside any other file each still
 // waits as the programme binding. `hookModules` maps a changed path a host hook loads or starts to its
-// chain from the hook entry; `hookGraph` is { problem, path } when that graph could not be followed.
-function eligibility({ files, toolkit = false, stampOnly = [], sectionChanged = [], versions = {}, raised: found = [], hookModules = {}, hookGraph = null }) {
+// chain from the hook entry, and `hookData` a changed data file the scope file lists as read by a
+// module a hook reaches (data_reads, not ordinary) to its chain through that module; `hookGraph` is
+// { problem, path } when that graph could not be followed.
+function eligibility({ files, toolkit = false, stampOnly = [], sectionChanged = [], versions = {}, raised: found = [], hookModules = {}, hookData = {}, hookGraph = null }) {
   const raised = found.length && files.every(file => found.some(entry => entry.path === file)) ? found : [];
   const rules = rulesFor(toolkit);
   const sections = sectionsFor(toolkit);
@@ -254,6 +256,7 @@ function eligibility({ files, toolkit = false, stampOnly = [], sectionChanged = 
     const hit = rules.find(([pattern]) => pattern.test(file));
     if (hit) { reasons.push({ path: file, why: hit[1] }); continue; }
     if (Object.hasOwn(hookModules, file)) { reasons.push({ path: file, why: `a module a host hook loads or starts (${hookModules[file]})` }); continue; }
+    if (Object.hasOwn(hookData, file)) { reasons.push({ path: file, why: `a data file a host hook module reads (${hookData[file]})` }); continue; }
     const section = sections.find(([pattern]) => pattern.test(file));
     if (section && sectionChanged.includes(file)) reasons.push({ path: file, why: section[2] });
   }
@@ -271,68 +274,96 @@ function git(cwd, args) {
   return run.status === 0 ? run.stdout : null;
 }
 
-function versionAt(cwd, commit, file) {
-  const text = git(cwd, ['show', `${commit}:${file}`]);
-  if (text === null) return null;
+function versionOf(text) {
+  if (typeof text !== 'string') return null;
   try { return JSON.parse(text).version || null; } catch { return null; }
 }
 
 const HOOK_SCOPE = 'repo/contracts/hooks/hook-scope.json';
 
+const HOOK_GRAPH = 'repo/scripts/toolkit-hook-graph.cjs';
+
+// The paths that differ between two commits' trees (`blobs`, a toolkit-hook-graph.cjs GitBlobs), as
+// `git diff --no-renames --name-only` lists them and in its order: an entry added, deleted, or with
+// another mode or object (a link or a submodule included).
+function changedPaths(blobs, from, to) {
+  const before = blobs.entries(from);
+  const after = blobs.entries(to);
+  const differs = rel => before.get(rel)?.mode !== after.get(rel)?.mode || before.get(rel)?.id !== after.get(rel)?.id;
+  return [...new Set([...before.keys(), ...after.keys()])].filter(differs).sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+}
+
 // Every file a host hook entry loads or starts at any of the commits (toolkit-hook-graph.cjs
-// ownerReach), as { reached: Map path -> chain text } (empty when no commit has the hook scope file, as
-// in a governed repository), or { problem, path } when the graph could not be followed: fail closed.
-// The trees are listed and their likely files read in one batch (toolkit-hook-graph.cjs GitBlobs), whose
-// texts the stamp-only comparison reuses (`blobs`). `deadline` is a performance.now() time (the merge
-// hold's clock) after which the walk stops and the scope is unknown.
-function hookReach(cwd, commits, deadline = Infinity) {
-  let graphs;
-  try { graphs = require('./toolkit-hook-graph.cjs'); } catch { return { problem: 'the hook load graph reader could not load', path: 'repo/scripts/toolkit-hook-graph.cjs' }; }
+// ownerReach), as { reached, data }: Maps of path -> chain text, `data` holding the data files the
+// scope file lists as read (data_reads, not ordinary). Both are empty when no commit has the hook
+// scope file, as in a governed repository. { problem, path } when the graph could not be followed:
+// fail closed. The texts come from `blobs` (a GitBlobs whose deadline, the merge hold's clock, stops
+// the walk; past it the scope is unknown).
+function hookReach(graphs, blobs, commits) {
   const ends = [];
-  let blobs;
   try {
-    blobs = new graphs.GitBlobs({ cwd, deadline });
-    blobs.prefetch(commits, graphs.LIKELY_LOADED);
     for (const commit of commits) ends.push(graphs.ownerReach(new graphs.CommitReader({ blobs, commit })));
   } catch (error) { return { problem: error instanceof graphs.GraphError ? error.message : 'the walk failed unexpectedly', path: error?.file || HOOK_SCOPE }; }
-  if (ends.every(end => end === null)) return { reached: new Map(), blobs };
+  if (ends.every(end => end === null)) return { reached: new Map(), data: new Map() };
   if (ends.some(end => end === null)) return { problem: `${HOOK_SCOPE} is missing at one end of the pull request or at its base tip`, path: HOOK_SCOPE };
   const reached = new Map();
+  const data = new Map();
   const short = chain => chain.map(rel => rel.slice(rel.lastIndexOf('/') + 1)).join(' -> ');
   // The head's chain first: it is what merges.
-  for (const end of [...ends].reverse()) for (const [rel, chain] of end.reached) if (!reached.has(rel)) reached.set(rel, short(chain));
-  return { reached, blobs };
+  for (const end of [...ends].reverse()) {
+    for (const [rel, chain] of end.reached) if (!reached.has(rel)) reached.set(rel, short(chain));
+    for (const [rel, chain] of end.reads) if (!data.has(rel)) data.set(rel, short(chain));
+  }
+  return { reached, data };
 }
 
 // The verdict for the pull request from `base` to `head` in the repository at `cwd`, or null when
 // git cannot read it. `userHome` is for tests (minToolkitRaise); `deadline` (a performance.now() time)
 // bounds the hook graph walk (hookReach), which past it makes the pull request wait.
+// A git process costs most of the time on a busy Windows computer, and the merge hold runs this
+// inside a hook call: one merge base, one tree listing per commit (the changed paths and the marker
+// come from the trees) and one batch read of every text the check compares or the walk reads.
 function eligibilityOf(cwd, base, head, { userHome, deadline = Infinity } = {}) {
   const SHA = /^[0-9a-f]{7,64}$/i;
   if (!SHA.test(String(base)) || !SHA.test(String(head))) return null;
-  const listed = git(cwd, ['diff', '--name-only', '--no-renames', '-z', `${base}...${head}`]);
-  if (listed === null) return null;
-  const files = listed.split('\0').filter(Boolean);
-  // At either end, so a pull request that deletes the marker still gets the list.
-  const toolkit = [base, head].some(commit => git(cwd, ['cat-file', '-e', `${commit}:${TOOLKIT_MARKER}`]) !== null);
-  const versions = {};
-  for (const file of VERSION_FILES) if (files.includes(file)) versions[file] = { before: versionAt(cwd, base, file), after: versionAt(cwd, head, file) };
-  // Compared from the merge base, as the diff is; a file added or deleted is never stamp-only, and
-  // its listed section always counts as changed.
+  let graphs;
+  try { graphs = require('./toolkit-hook-graph.cjs'); } catch { return { eligible: false, reasons: [{ path: HOOK_GRAPH, why: 'the hook load graph reader could not load' }] }; }
+  // Compared from the merge base, as `git diff base...head` is; a file added or deleted is never
+  // stamp-only, and its listed section always counts as changed.
   const from = (git(cwd, ['merge-base', base, head]) || '').trim();
-  const based = /^[0-9a-f]{40,64}$/.test(from);
+  if (!/^[0-9a-f]{40,64}$/.test(from)) return null;
+  const tip = from.startsWith(String(base).toLowerCase()) ? from : base;
+  // Listed before the walk's clock starts, as the diff was.
+  const blobs = new graphs.GitBlobs({ cwd });
+  let files;
+  let toolkit;
+  try {
+    files = changedPaths(blobs, from, head);
+    // At either end, so a pull request that deletes the marker still gets the list.
+    toolkit = [tip, head].some(commit => blobs.entries(commit).has(TOOLKIT_MARKER));
+  } catch { return null; }
+  const changed = new Set(files);
   // The graph at the merge base, the base branch tip and the head: a pull request behind its base
   // still waits on a module the base branch has since started loading from a hook.
-  const graphEnds = based && !from.startsWith(String(base).toLowerCase()) ? [from, base, head] : [based ? from : base, head];
-  const reach = toolkit ? hookReach(cwd, graphEnds, deadline) : { reached: new Map() };
-  const hookModules = reach.reached ? Object.fromEntries(files.filter(file => reach.reached.has(file)).map(file => [file, reach.reached.get(file)])) : {};
-  // The hook walk's texts where it has them (no git process for a script it read), else git show.
+  const graphEnds = tip === from ? [from, head] : [from, tip, head];
+  if (toolkit) blobs.until(deadline);
+  // One batch: each changed file at the merge base and the head, the version files at the base tip
+  // and the head, and in the Toolkit repository every file hook code may load at each end.
+  const wanted = (rel, commit) => (changed.has(rel) && (commit === from || commit === head))
+    || (VERSION_FILES.includes(rel) && (commit === tip || commit === head)) || (toolkit && graphs.LIKELY_LOADED(rel));
+  try { blobs.prefetch([...new Set([...graphEnds, tip])], wanted); } catch { /* the walk fails closed below, and texts are read one by one */ }
+  const reach = toolkit ? hookReach(graphs, blobs, graphEnds) : { reached: new Map(), data: new Map() };
+  const pick = map => (map ? Object.fromEntries(files.filter(file => map.has(file)).map(file => [file, map.get(file)])) : {});
+  const hookModules = pick(reach.reached);
+  const hookData = pick(reach.data);
+  // The batch's texts, else (past the deadline) git show.
   const at = (commit, file) => {
-    if (reach.blobs) { try { return reach.blobs.textsAt(commit, [file]).get(file); } catch { /* git show below */ } }
-    return git(cwd, ['show', `${commit}:${file}`]);
+    try { return blobs.textsAt(commit, [file]).get(file); } catch { return git(cwd, ['show', `${commit}:${file}`]); }
   };
-  const ends = file => (based ? [at(from, file), at(head, file)] : [null, null]);
-  const stampOnly = files.filter(file => Object.hasOwn(hookModules, file) || rulesFor(toolkit).some(([pattern]) => pattern.test(file))).filter(file => {
+  const versions = {};
+  for (const file of VERSION_FILES) if (changed.has(file)) versions[file] = { before: versionOf(at(tip, file)), after: versionOf(at(head, file)) };
+  const ends = file => [at(from, file), at(head, file)];
+  const stampOnly = files.filter(file => Object.hasOwn(hookModules, file) || Object.hasOwn(hookData, file) || rulesFor(toolkit).some(([pattern]) => pattern.test(file))).filter(file => {
     const [before, after] = ends(file);
     return before !== null && after !== null && withoutStamps(before) === withoutStamps(after);
   });
@@ -351,7 +382,7 @@ function eligibilityOf(cwd, base, head, { userHome, deadline = Infinity } = {}) 
     const raise = before !== null && after !== null ? minToolkitRaise(before, after, { userHome }) : null;
     return raise ? [{ path: file, ...raise }] : [];
   });
-  return eligibility({ files, toolkit, stampOnly, sectionChanged, versions, raised, hookModules, hookGraph: reach.reached ? null : reach });
+  return eligibility({ files, toolkit, stampOnly, sectionChanged, versions, raised, hookModules, hookData, hookGraph: reach.reached ? null : reach });
 }
 
 // The commit a ref names in the repository at `cwd` (a ref such as refs/remotes/origin/main), or

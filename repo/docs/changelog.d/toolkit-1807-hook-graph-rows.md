@@ -1,0 +1,9 @@
+### Added
+
+- **Merge scope: data files a hook reads wait for the owner:** `repo/contracts/hooks/hook-scope.json` now lists, in `data_reads`, the data files (not scripts) that modules a hook reaches name by a path from their own folder, such as the gate route registry, the governed rules, the version file, the switches file and the plain-text workflow template, each with the modules that read it and a reason. A pull request that changes a listed file waits for the owner's merge, like a change to a module a hook loads; an item marked `ordinary: true`, such as the changelog, stays eligible, and a version-only bump stays eligible as before. The hook scope check fails when the list and the reads it can see differ either way: a read file not listed, a listed file missing, or a listed reader that does not read it.
+
+### Fixed
+
+- **Merge scope walk is faster:** the hook load graph walk over the real hooks takes about 4 to 5 times a plain scan of the same files again (it had grown to about 12), and the merge scope read starts at most five git processes (one merge base, one tree listing per commit and one batch read) instead of about ten, so the merge hold's scope read fits its hook call on a busy Windows computer.
+- **Merge scope: more forms read right:** a load call after `el.class` or after a bare `return` or `yield` on its own line is now followed (an older walk took it for a method definition), and node's path read through a computed key (`process[k]` with `const k = 'execPath'`, `process['exec' + 'Path']`, or `process[name]`, which may be it) counts as a node launch or is flagged.
+- **Hook scope check: a declared launch spec's scripts are in its loads:** a script named beside node's path in a declared launch spec (`dynamic_spawns`) must be in that item's `loads`, so a swapped script can no longer leave the loads stale while the site's words stay the same. The node test runner's summary reporter is now listed.
