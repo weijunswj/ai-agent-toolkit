@@ -246,7 +246,7 @@ function fixtureErrors(fixture) {
   if (fixture.closure_delay_ms !== undefined && (!Number.isInteger(fixture.closure_delay_ms) || fixture.closure_delay_ms < 1 || fixture.closure_delay_ms > 60000)) errors.push('closure_delay_ms must be bounded');
   if (fixture.start_delay_ms !== undefined && (!Number.isInteger(fixture.start_delay_ms) || fixture.start_delay_ms < 1 || fixture.start_delay_ms > 5000)) errors.push('start_delay_ms must be bounded');
   if (fixture.closure_transport !== undefined && !['missing', 'signed-out'].includes(fixture.closure_transport)) errors.push('closure_transport must name an isolated failure');
-  if (fixture.issue_closure !== undefined && (!['open-child', 'closed-child', 'nested-open', 'unavailable', 'target-pr', 'missing-gone', 'retained-title', 'train-members', 'train-ejected', 'train-sibling', 'train-sibling-row', 'owner-test-recorded', 'owner-test-unrecorded', 'owner-test-outsider', 'owner-test-edited', 'rows-left', 'rows-table-split-strike', 'rows-table-summary-pipe', 'rows-table-settled', 'merging-train-two-closes'].includes(fixture.issue_closure) || !fixture.repo)) errors.push('fixture.issue_closure needs a repository and a supported native child state');
+  if (fixture.issue_closure !== undefined && (!['open-child', 'closed-child', 'nested-open', 'unavailable', 'target-pr', 'missing-gone', 'retained-title', 'train-members', 'train-carried', 'train-carried-diverged', 'train-ejected', 'train-sibling', 'train-sibling-row', 'owner-test-recorded', 'owner-test-unrecorded', 'owner-test-outsider', 'owner-test-edited', 'rows-left', 'rows-table-split-strike', 'rows-table-summary-pipe', 'rows-table-settled', 'merging-train-two-closes'].includes(fixture.issue_closure) || !fixture.repo)) errors.push('fixture.issue_closure needs a repository and a supported native child state');
   if (fixture.train_bump_files !== undefined && (!/^train-/.test(String(fixture.issue_closure)) || !Array.isArray(fixture.train_bump_files) || !fixture.train_bump_files.length
     || fixture.train_bump_files.some(entry => !entry || typeof entry.filename !== 'string' || entry.status !== 'modified' || typeof entry.patch !== 'string'
       || Object.keys(entry).some(key => !['filename', 'status', 'patch'].includes(key))))) errors.push('fixture.train_bump_files needs a train issue_closure and entries { filename, status: modified, patch }: the other files the train\'s bump commit changes');
@@ -903,16 +903,22 @@ class Fixture {
   // never held, and with `sibling-row` the table also lists that branch's head as row #23, a pull
   // request GitHub does not show merged. With `ejected` the train is `members` and its `### Ejected`
   // table lists #24, which never boarded, references issue 1 too and owes nothing by its own UAT line.
+  // With `carried` the train is `members` and its table also lists #25, carried inside #22's head (the
+  // cell build writes), which references issue 1 and owes nothing; with `carried-diverged` #22's head
+  // does not hold #25's.
   // `bumpFiles` (fixture.train_bump_files) are other files the bump commit changes, such as a readers
   // gate moved to the new release, as `bump-version.cjs --next` does on a branch that set one.
   #mergedTrainFixture(repository, kind, bumpFiles) {
-    const sibling = !['members', 'ejected'].includes(kind);
+    const sibling = !['members', 'ejected', 'carried', 'carried-diverged'].includes(kind);
+    const carried = kind.startsWith('carried');
     const sha = digit => digit.repeat(40);
     const [main, head21, head22, other, board21, board22, bump, landed, head24] = ['1', '2', '3', '4', '5', '6', '7', '8', '9'].map(sha);
+    const head25 = sha('a');
     const second = sibling ? other : head22;
     const body = ['## Merge train', '', '| Member | Reviewed head | Tier | Bump | Review |', '|---|---|---|---|---|',
       `| #21 | \`${head21}\` | NORMAL | patch | G2 PASS |`, `| #22 | \`${head22}\` | NORMAL | patch | G2 PASS |`,
-      ...(kind === 'sibling-row' ? [`| #23 | \`${other}\` | NORMAL | patch | G2 PASS |`] : []), '',
+      ...(kind === 'sibling-row' ? [`| #23 | \`${other}\` | NORMAL | patch | G2 PASS |`] : []),
+      ...(carried ? [`| #25 | \`${head25}\` | NORMAL | patch | G2 PASS (carried by #22: its head holds #25's) |`] : []), '',
       'Tier: NORMAL', 'Bump: patch', "UAT: OWNER_TEST_NEEDED (each member's own test after the merge: #22)", '', 'Refs #1 (member #21, UAT: NOT_REQUIRED)',
       ...(kind === 'ejected' ? ['', '### Ejected', '', 'These did not board.', '', '| Pull request | Head | Reason | Next step |', '|---|---|---|---|',
         `| #24 | \`${head24}\` | already on the train base | land it on its own |`] : [])].join('\n');
@@ -921,11 +927,13 @@ class Fixture {
     const added = name => [{ filename: `src/${name}.js`, status: 'added', patch: '@@ -0,0 +1 @@\n+module.exports = 1;' }];
     return {
       [`repos/${repository}/issues/1/timeline?per_page=100&page=1`]: [reference(20, body, '2026-11-12T10:00:00Z'), reference(21, 'Refs #1\n\nUAT: NOT_REQUIRED (internal)', '2026-11-12T10:00:02Z'),
-        ...(kind === 'ejected' ? [reference(24, 'Refs #1\n\nUAT: NOT_REQUIRED (internal)', '2026-11-12T10:00:02Z')] : [])],
+        ...(kind === 'ejected' ? [reference(24, 'Refs #1\n\nUAT: NOT_REQUIRED (internal)', '2026-11-12T10:00:02Z')] : []),
+        ...(carried ? [reference(25, 'Refs #1\n\nUAT: NOT_REQUIRED (internal)', '2026-11-12T10:00:02Z')] : [])],
       [`repos/${repository}/pulls/20`]: { number: 20, title: 'Merge train', body, merged: true, head: { sha: bump }, merge_commit_sha: landed, commits: 5 },
       [`repos/${repository}/pulls/21`]: { number: 21, title: 'Member', body: '', merged: true, head: { sha: head21 }, commits: 1 },
       [`repos/${repository}/pulls/22`]: { number: 22, title: 'Member', body: '', merged: true, head: { sha: head22 }, commits: 1 },
       [`repos/${repository}/pulls/24`]: { number: 24, title: 'Ejected', body: '', merged: true, head: { sha: head24 }, commits: 1 },
+      [`repos/${repository}/pulls/25`]: { number: 25, title: 'Carried', body: '', merged: true, head: { sha: head25 }, commits: 1 },
       [`repos/${repository}/pulls/23`]: { number: 23, title: 'Sibling', body: '', merged: false, head: { sha: other }, commits: 1 },
       [`repos/${repository}/commits/${landed}`]: { sha: landed, parents: [{ sha: main }, { sha: bump }] },
       [`repos/${repository}/pulls/20/commits?per_page=100&page=1`]: [commit(head21, [main], 'member 21'), commit(second, [main], 'member 22'),
@@ -937,6 +945,7 @@ class Fixture {
       // As GitHub answers: the train's branch holds every head it merged, and main holds only itself.
       [`repos/${repository}/compare/${head21}...${bump}?per_page=1`]: { status: 'ahead' },
       [`repos/${repository}/compare/${other}...${main}?per_page=1`]: { status: 'diverged' },
+      [`repos/${repository}/compare/${head25}...${head22}?per_page=1`]: { status: kind === 'carried' ? 'ahead' : 'diverged' },
     };
   }
 

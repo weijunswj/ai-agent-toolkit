@@ -42,7 +42,8 @@
 //     workflow and event that runs it must pass on its newest run, and another app or a commit status
 //     can only fail or hold it); a binding that lists none
 //     boards nothing, as train `land` refuses it;
-//   - its body has exactly one `Bump:` line and a `UAT:` line the auto-merge check accepts;
+//   - its body has exactly one `Bump:` line and a `UAT:` line the auto-merge check accepts (uatVerdict, which
+//     reads only visible lines, so a commented, fenced or quoted UAT line is never the member's line);
 //   - with `UAT: OWNER_TEST_NEEDED`, its body also has its own one visible `Agent UAT: PASSED (<evidence>)`
 //     line (agentUatVerdict, as the pull request body check reads it), which the manifest carries as the
 //     member's `agent_uat`: the train body says an agent UAT passed only from these lines;
@@ -113,7 +114,6 @@ const { VERDICT } = g2;
 // The commands its next steps name, by the managed checkout's absolute path (toolkit-landing-commands.cjs).
 const landing = new (require('./toolkit-landing-commands.cjs').LandingCommands)();
 const BUMP = /^Bump: (patch|minor|major|none)[ \t]*$/gm;
-const UAT = /^UAT: (?:NOT_REQUIRED|OWNER_TEST_NEEDED|PASSED)\b[^\r\n]*$/m;
 const LINK = /^(?:Closes|Fixes|Resolves|Refs) #\d+$/;
 // A pull request that changes this file carries its own release bump; it lands alone.
 const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
@@ -322,9 +322,8 @@ function judge(pull, facts, { required, producers, branch, held, tiers, registry
   const body = String(pull.body || '');
   const bumps = [...body.matchAll(BUMP)];
   if (bumps.length !== 1) return { skip: `needs exactly one Bump: line (has ${bumps.length})` };
-  const uat = UAT.exec(body);
   const uatState = uatVerdict(body);
-  if (!uat || !uatState.mergeable) {
+  if (!uatState.mergeable) {
     const why = uatState.state === 'absent' ? 'missing' : `invalid${uatState.problem ? `: ${uatState.problem}` : ''}`;
     return { skip: `no UAT: line the auto-merge check accepts (${why})` };
   }
@@ -338,7 +337,7 @@ function judge(pull, facts, { required, producers, branch, held, tiers, registry
   const links = body.split(/\r?\n/).map(line => line.trim()).filter(line => LINK.test(line));
   const pack = packChanges(body);
   const rows = rowsOf(body, links, facts.repository || null);
-  return { member: { pr: pull.number, head, g2: review.g2, tier: review.tier, bump: bumps[0][1], uat: uat[0].trim(), links, ...(rows.length ? { rows } : {}), ...(pack.length ? { pack_changes: pack } : {}) } };
+  return { member: { pr: pull.number, head, g2: review.g2, tier: review.tier, bump: bumps[0][1], uat: `UAT: ${uatState.state} (${uatState.detail})`, links, ...(rows.length ? { rows } : {}), ...(pack.length ? { pack_changes: pack } : {}) } };
 }
 
 // A member's Rows lines for the tasks its link lines name, each written `Rows #<task>: ...` as the closing

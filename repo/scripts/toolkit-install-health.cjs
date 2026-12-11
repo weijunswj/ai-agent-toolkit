@@ -168,10 +168,10 @@ class ToolkitInstallHealthCheck {
   }
 
   // plugin: { installed, current, running_copy, updated_this_run, registered_version,
-  // registration_current, registration_fix, previous_registration? } from setup. The registration is the
+  // registration_current, registration_action, previous_registration? } from setup. The registration is the
   // app's install record for the plugin; a stale one does not stop the hooks (the app runs the managed
   // checkout), but it is never reported as current: a registration still stale after setup is
-  // action-required, naming the fix command the app's adapter gives. updated_this_run means this run
+  // action-required, naming the fix the app's adapter gives. updated_this_run means this run
   // changed the copy the app runs, so only it asks for a new session; a registration update alone does not.
   #plugin(plugin) {
     const label = 'Claude Code plugin';
@@ -187,7 +187,7 @@ class ToolkitInstallHealthCheck {
     if (plugin.registration_current === false) {
       return this.#check('plugin', label, STATUS.ACTION,
         `Toolkit ${this.#expectedVersion} runs from the managed checkout, but its registration still says ${registered} (stale).`,
-        `Run \`refresh toolkit\`${plugin.registration_fix ? `; if it stays stale, run \`${plugin.registration_fix}\`` : ''}.`);
+        plugin.registration_action || 'Run `refresh toolkit`.');
     }
     const previous = plugin.previous_registration;
     const oldCopy = previous ? ` ${previous.orphaned === true

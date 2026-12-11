@@ -254,13 +254,16 @@ function defineClaudeSetup({ CLAUDE_HOOK_TRUST_ACTION, SUBAGENT_DEPTH_FOR_TOPOLO
     return `Claude registered Toolkit version: ${unknown(registered)} (${state})`;
   }
 
-  function claudePluginResult(args, summary, { status, updated, previous = null }) {
+  // `action` is the write's fix for a registration still stale after it: only the write knows its update
+  // already ran, so the later verify's fix (that same update) would repeat it.
+  function claudePluginResult(args, summary, { status, updated, previous = null, action = '' }) {
     const expectedVersion = expectedToolkitVersion(args.repoRoot, 'claude-code');
     const registrationCurrent = summary.registration_current !== false;
     const registration = {
       running_version: summary.version || 'unknown',
       installed_version: summary.registered_version || 'unknown',
       registration_current: registrationCurrent,
+      registration_action: registrationCurrent ? '' : action || summary.registration_action || '',
       ...(previous ? { previous_registration: previous } : {}),
     };
     return {
@@ -329,7 +332,7 @@ function defineClaudeSetup({ CLAUDE_HOOK_TRUST_ACTION, SUBAGENT_DEPTH_FOR_TOPOLO
     const previous = registrationCurrent ? writeSummary.previous_registration || null : null;
     const status = summary.current !== true ? 'install not verified'
       : runningCopyChanged ? 'installed this run' : previous ? 'registration updated this run' : 'already fresh';
-    return claudePluginResult(args, summary, { status, updated: registrationCurrent && runningCopyChanged, previous });
+    return claudePluginResult(args, summary, { status, updated: registrationCurrent && runningCopyChanged, previous, action: writeSummary.registration_action });
   }
 
   // The keep answer: verify only. Without the install answer nothing rewrites a stale registration; it
@@ -431,7 +434,7 @@ function defineClaudeSetup({ CLAUDE_HOOK_TRUST_ACTION, SUBAGENT_DEPTH_FOR_TOPOLO
         updated_this_run: nativeCache.updated_this_run === true,
         registered_version: nativeCache.registered_version || '',
         registration_current: nativeCache.registration_current !== false,
-        registration_fix: `claude plugin update ai-agent-toolkit@ai-agent-toolkit-local --scope ${nativeCache.scope || 'user'}`,
+        registration_action: nativeCache.registration_action || '',
         ...(nativeCache.previous_registration ? { previous_registration: nativeCache.previous_registration } : {}),
       },
       topology: delegation.topology || null,

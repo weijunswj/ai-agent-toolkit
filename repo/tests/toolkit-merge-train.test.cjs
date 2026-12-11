@@ -70,7 +70,7 @@ test('build caps a train at nine members and body carries every member\'s Pack c
   assert.equal(train.MAX_MEMBERS, 9);
   assert.throws(
     () => train.run(['build', '--manifest', f.manifestFile({ members: heads.map((head, index) => f.member(index + 1, head)) }), '--branch', 'toolkit-train/full', '--main', 'main'], f.repo, f.opts),
-    /a train holds at most 9 members; board the rest on the next train/,
+    /a train holds at most 9 pull requests, carried ones included; this manifest lists 10: board the rest on the next train/,
   );
   assert.equal(f.git('branch', '--list', 'toolkit-train/full'), '', 'a refused train creates no branch');
   const text = train.body({ members: [
