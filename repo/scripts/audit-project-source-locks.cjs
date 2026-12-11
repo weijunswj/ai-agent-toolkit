@@ -96,24 +96,30 @@ function isActiveThirdPartyAttributionLock(lock) {
     lock.public_attribution_required === true;
 }
 
-// The repository source watch would follow for source_repo: read by its own parser (a github.com URL,
-// an ssh address, a .git suffix and surrounding spaces all name the plain owner/name) and lower-cased,
-// because GitHub names ignore letter case. Null when source watch cannot read it as a repository.
-function canonicalSourceRepo(sourceRepo) {
+// The owner/name source watch asks GitHub for: read by its own parser (a github.com URL, an ssh
+// address, a .git suffix and surrounding spaces all name the plain owner/name), as written. Null when
+// source watch cannot read it as a repository.
+function requestedSourceRepo(sourceRepo) {
   try {
     const { owner, repo } = parseGitHubRepo(sourceRepo);
-    return `${owner}/${repo}`.toLowerCase();
+    return `${owner}/${repo}`;
   } catch {
     return null;
   }
 }
 
-// canonicalSourceRepo when it is one plain GitHub owner/name; null for a name source watch cannot
-// read, or reads as something GitHub has no repository for (`name.git` from `name.git.git`, a
-// zero-width or look-alike character, a space inside the name).
+// The repository source watch would follow, lower-cased, because GitHub names ignore letter case.
+function canonicalSourceRepo(sourceRepo) {
+  return requestedSourceRepo(sourceRepo)?.toLowerCase() ?? null;
+}
+
+// canonicalSourceRepo when source watch asks for one plain GitHub owner/name; null for a name it
+// cannot read, or reads as something GitHub has no repository for (`name.git` from `name.git.git`, a
+// zero-width or look-alike character, a space inside the name). The name is tested as written,
+// before lower-casing, since a look-alike such as the Kelvin sign lower-cases to a plain letter.
 function plainSourceRepo(sourceRepo) {
-  const canonical = canonicalSourceRepo(sourceRepo);
-  return canonical && githubRepoNamePattern.test(canonical) ? canonical : null;
+  const requested = requestedSourceRepo(sourceRepo);
+  return requested && githubRepoNamePattern.test(requested) ? requested.toLowerCase() : null;
 }
 
 function validateLifecycleMetadata(lock, relPath, errors) {

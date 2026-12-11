@@ -484,6 +484,8 @@ test('an active lock whose source_repo is not one plain owner/name as source wat
       'weijunswj/ai-cicd-installer.git.git', 'weijunswj/ai-cicd-installer.git.git/',
       `weijunswj/ai-cicd-in${cp(0x200b)}staller`, `weijunswj/ai-cicd-installer${cp(0x200b)}`,
       `weijunswj/ai-${cp(0x0441)}icd-installer`, `weijunswj/ai-cicd-installer${cp(0x85)}`, `weijunswj/ai${cp(0x2011)}cicd-installer`,
+      // The Kelvin sign lower-cases to a plain k, but source watch asks GitHub for the name as written.
+      `example-owner/${cp(0x212a)}it-skill`,
       'http://github.com/weijunswj/ai-cicd-installer', 'ssh://git@github.com/weijunswj/ai-cicd-installer.git',
       'www.github.com/weijunswj/ai-cicd-installer', 'github.com/weijunswj/ai-cicd-installer',
       'weijunswj/ai-cicd-installer/extra', 'weijunswj', '', 'weijunswj /ai-cicd-installer', '-owner/example-skill', 'example-owner/..'
@@ -506,6 +508,8 @@ test('the active source_repo reader refuses every hostile input shape', () => {
   const { plainSourceRepo } = require(auditScript);
   const { shapes, expectDefaultDeny } = require('./support/hostile-inputs.cjs');
   assert.equal(plainSourceRepo('Example-Owner/Example-Skill.git/'), 'example-owner/example-skill');
+  // A character that lower-cases to a plain letter is read as written, not after lower-casing.
+  assert.equal(plainSourceRepo(`example-owner/${String.fromCodePoint(0x212a)}it-skill`), null);
   const accepts = (text) => plainSourceRepo(`example-owner/exam${text}ple-skill`) !== null;
   expectDefaultDeny(assert, accepts, shapes, { allow: ['name-yaml-number', 'name-yaml-boolean', 'name-letter-case'] });
 });
