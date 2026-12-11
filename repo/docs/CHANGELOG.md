@@ -1,5 +1,38 @@
 # Toolkit Changelog
 
+## 3.293.0
+
+### Added
+
+- **Free build slots are owed work:** the controller's turn-end owed check now counts free build slots (the open-PR cap less the open task pull requests and the builds with no PR yet, counted as `programme.cjs assign` counts them) and lists one pick per free slot, in the pick order the check already uses, so the controller fills every free slot that turn; where its own rules rank or reserve slots differently, it picks by those. While a ready pull request waits to land, it says new builds wait for that landing instead of naming picks. A merge waiting only for the owner's card still names its free lane unless the slots already named picks. With no free slot nothing is listed. The attention cache now keeps a pick per build slot and the builds the cap counts, and each accepted `assign`, `reopen`, `interrupt`, `update` or `return` updates that task's build and pick at once, so a task started this turn takes its slot and is not named again. A cache an older Toolkit wrote is a note until the next refresh.
+
+## 3.292.0
+
+### Changed
+
+- **Every deploy guide points to release UAT:** the secure CI/CD guide no longer says "staging first where possible". Every live deploy now runs on a test app first and passes end-to-end tests, agent UAT and owner UAT there at the same revision, and the production approval comes after that. The guide says how the owner gets the test app's link. The secure CI/CD skill, the Hostinger + Coolify deploy checklist, rollback template and production guide, and the self-hosted service safety skill each link the one release UAT page instead of restating it.
+- **Last-live moves ask for the exact build:** a rollback or traffic move to the last live revision whose artefact is a version tag or build number (no digest or full commit SHA) now gets a notice and a read-back of the build by digest or commit. A traffic move reads it back before the move too and stops if it differs, since a moved tag still matches by name.
+
+### Fixed
+
+- **Rehearsal checkers print fewer pasted values:** a key name is printed only when it is upper-case snake case with words of at most 12 characters, so an upper-case value with a word over 12 characters pasted into a name list, such as a one-time-password seed, is reported by its place. A value shaped like a name can still print, so values stay out of name lists. Both checkers share that one rule.
+- **Naming rules cannot hide a live name:** a rehearsal naming rule equal to a live name once its `{...}` parts are taken out, such as `app{run}` beside live `app`, fails as a live name, and an empty `{}` part is refused.
+- **Clearer name refusals:** a refused address form is told the bare-name rule (no address, path or prefixed id) instead of "must be a plain ASCII name".
+
+## 3.291.0
+
+### Added
+
+- **Held-package list:** the programme binding takes an optional `dependency_updates.hold`, a list of package names whose Dependabot pull requests never auto-merge, whatever `dependency_updates.auto_merge` says; each gets one comment naming it as held and waits for its vet and the owner's merge. So a governed repository can hold a package it vets by hand without ignoring its updates. The dependency auto-merge workflow (now v5) reads it first, names match in any letter case, and a list that is not a list of plain package names holds every update. No list, the default, holds nothing.
+
+### Changed
+
+- **Governance App sign-in message:** when the sweep cannot sign in because the App lacks a permission it asks for, such as Actions read-only, the message now names both steps: add it in the App's own settings first, then accept it on the installation.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release before their binding carries a held-package list:** it adds the binding property `hold` under `dependency_updates` (`dependency_updates.hold`), which older copies refuse.
+
 ## 3.290.1
 
 ### Fixed

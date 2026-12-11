@@ -2028,11 +2028,11 @@ test('O-48b the cache lanes part holds numbers only and is refused whole when ma
   const write = lanes => { cache.writeCache(fx.repository, { complete: true, net: [], lanes }, deps); const read = cache.readCache(fx.repository, deps); return [read.lanes, read.lanes_unknown]; };
   const none = { items: [], count: 0 };
   const good = { in_use: 2, picks: [{ issue: 9, pr: null }, { issue: 6, pr: 60 }], chores: { items: [{ issue: 3, kind: 'merge' }], count: 4 } };
-  // A lanes part with no held list (an older writer) reads the held tasks as unknown, never as none.
-  assert.deepEqual(write(good), [{ ...good, held: null }, null]);
+  // A lanes part with no held list or builds (an older writer) reads them as unknown, never as none.
+  assert.deepEqual(write(good), [{ ...good, held: null, builds: null }, null]);
   const held = { ...good, held: [3, 9] };
-  assert.deepEqual(write(held), [held, null]);
-  assert.deepEqual(write({ ...good, held: null }), [{ ...good, held: null }, null]);
+  assert.deepEqual(write(held), [{ ...held, builds: null }, null]);
+  assert.deepEqual(write({ ...good, held: null }), [{ ...good, held: null, builds: null }, null]);
   // The held list is issue numbers only, lowest first, each once, at most LANES_HELD_LIMIT.
   for (const bad of [[9, 3], [3, 3], ['3'], [0], 3, Array.from({ length: cache.LANES_HELD_LIMIT + 1 }, (_, i) => i + 1)]) {
     assert.deepEqual(write({ ...good, held: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
@@ -2356,9 +2356,10 @@ test('S4-5 a landing or agent-UAT item restating a finding unanswered for 24 hou
     const fx = fixture(t).controller().writeTranscript().desktop();
     if (kind === 'agentuat') fx.agentUats = [{ issue: 34, at_head: 'c'.repeat(40), pr: 22 }];
     // This computer's settings and the lanes in use are readable (every lane busy), so the free-lane check
-    // for a merge waiting on the owner adds nothing unread here.
+    // for a merge waiting on the owner adds nothing unread here, nor does the free build slot check (the
+    // builds are written, none with no PR yet).
     fx.deps.liveLanes = () => 5;
-    fx.lanes = { in_use: 5, picks: [], chores: { items: [], count: 0 } };
+    fx.lanes = { in_use: 5, picks: [], chores: { items: [], count: 0 }, builds: [] };
     fx.net(cached.map(entry => { const { source, head: at, first_seen, ...kept } = finding(entry); return kept; })).parent(live);
     if (kind === 'landing') { fx.github.mainContexts = GREEN_RUN; ready(fx, 2, head); }
     const runs = [fx.run(), fx.run(), fx.run()];
