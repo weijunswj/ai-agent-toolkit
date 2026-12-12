@@ -218,6 +218,10 @@ test('recheck: states and roles: a pending record, a failed apply put back, a no
   out = cli(w, ['recheck'], { root: later }).out;
   assert.match(out, /- \*\*Needs a look: a-default\.md\*\* \(.*\): the Toolkit text its removal quoted is no longer in this release: ".*" \(`repo\/contracts\/agent-rules\/global-rules\.md`\)\. A different note of that name is in the folder now, so restore-note will not put it back over it: compare that note with the backup copy `~\/\.ai-agent-toolkit\/backups\/memory-tidy\/f[0-9a-f]{8}\/[0-9a-f]{16}\/files\/a-default\.md` by hand with the owner\./);
   assert.doesNotMatch(out, /restore-note --backup/, 'no put-back command it would refuse');
+  // The bridge line after an update promises no put-back offer the recheck will not make (PR 2056 G2 L1).
+  const bridge = tombstones.afterUpdateLine({ root: later, environment: w.env });
+  assert.match(bridge, /^Memory tidy: 1 note it removed needs a look after this update \(a-default\.md in ~\/\.claude\/projects\/[^ ]+\/memory: the Toolkit text that covered it is gone\); say toolkit memory tidy in that repository to see them and what to do\.$/);
+  assert.doesNotMatch(bridge, /put (?:them|it) back/);
   fs.rmSync(path.join(w.memory, 'a-default.md'));
   // A record that is not one memory tidy wrote is named, never read as valid.
   fs.writeFileSync(path.join(dir, 'removed.json'), JSON.stringify({ ...ledger, notes: [{ ...ledger.notes[0], state: 'gone' }] }));
@@ -260,12 +264,50 @@ test('recheck --all reads every memory folder on this computer; the bridge line 
   assert.match(cli(w, ['recheck', '--all'], { cwd: other.main }).out, /- \*\*Hold:\*\* 2 removed notes/);
   assert.match(cli(w, ['recheck', '--all', '--all']).err, /--all is given twice/);
   assert.equal(tombstones.afterUpdateLine({ root: ROOT, environment: w.env }), '', 'every removal still holds');
-  assert.match(tombstones.afterUpdateLine({ root: release(w, dropQuote), environment: w.env }), /^Memory tidy: 1 note it removed needs a look after this update \(a-default\.md in ~\/\.claude\/projects\/[^ ]+\/memory: the Toolkit text that covered it is gone\); say toolkit memory tidy in that repository to see them and the offer to put them back\.$/);
+  assert.match(tombstones.afterUpdateLine({ root: release(w, dropQuote), environment: w.env }), /^Memory tidy: 1 note it removed needs a look after this update \(a-default\.md in ~\/\.claude\/projects\/[^ ]+\/memory: the Toolkit text that covered it is gone\); say toolkit memory tidy in that repository to see them and what to do\.$/);
   const blocked = world(t, { notes: false });
   fs.mkdirSync(path.join(blocked.home, '.ai-agent-toolkit', 'backups'), { recursive: true });
   fs.writeFileSync(path.join(blocked.home, '.ai-agent-toolkit', 'backups', 'memory-tidy'), 'not a folder\n');
   assert.match(tombstones.afterUpdateLine({ root: ROOT, environment: blocked.env }), /^Memory tidy: the notes it removed were not checked again after this update \(ENOTDIR\); say toolkit memory tidy in a repository to check them\.$/);
   assert.equal(tombstones.afterUpdateLine({ root: ROOT, environment: world(t, { notes: false }).env }), '', 'nothing recorded, nothing said');
+});
+
+// A removal record for `folder` made as apply writes one: each note's copy in the backup, the note
+// gone from memory, every entry applied. Returns the backup folder.
+function handRecord(w, folder, preview, entries) {
+  const dir = path.join(tombstones.backupRootFor(w.env), tombstones.folderId(folder), preview);
+  fs.mkdirSync(path.join(dir, 'files'), { recursive: true });
+  const files = {};
+  for (const entry of entries) {
+    const text = `---\nname: ${entry.file}\ndescription: a removed note\n---\n\nA removed note.\n`;
+    fs.writeFileSync(path.join(dir, 'files', entry.file), text);
+    files[entry.file] = sha(text);
+  }
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ schema: tombstones.MANIFEST_SCHEMA, folder, preview, made_at: '2026-12-01T00:00:00.000Z', files }));
+  tombstones.recordRemovals(dir, { folder, preview, release: { version: VERSION, commit: null }, madeAt: '2026-12-01T00:00:00.000Z', removes: entries.map(entry => ({ ...entry, sha256: files[entry.file] })) });
+  tombstones.settle(dir, 'applied');
+  return dir;
+}
+
+test('the bridge line says when it checked only the first 200 removed notes, so one past them that needs a look is never passed over in silence (PR 2056 G2 L3)', t => {
+  const w = world(t, { notes: false });
+  const holding = Array.from({ length: tombstones.ENTRY_LIMIT }, (_, n) => ({ file: `hold-${String(n).padStart(3, '0')}.md`, verdict: 'owner-preference', evidence: null }));
+  const first = handRecord(w, w.memory, '0000000000000000', holding);
+  // Past the first 200: a removal whose missing Toolkit path is in this release again.
+  handRecord(w, w.memory, 'ffffffffffffffff', [{ file: 'path-back.md', verdict: 'outdated', evidence: { missing_path: 'repo/docs/HOW-TO-USE.md' } }]);
+  const rest = 'Only the first 200 notes it removed on this computer were checked; say toolkit memory tidy in each repository that used it to check the rest.';
+  assert.equal(tombstones.afterUpdateLine({ root: ROOT, environment: w.env }),
+    'Memory tidy: only the first 200 notes it removed on this computer were checked again after this update, and none of them needs a look; say toolkit memory tidy in each repository that used it to check the rest.');
+  // One of the first 200 needs a look: it is named, and the line still says the rest were not checked.
+  fs.rmSync(path.join(first, 'files', 'hold-000.md'));
+  const named = tombstones.afterUpdateLine({ root: ROOT, environment: w.env });
+  assert.match(named, /^Memory tidy: 1 note it removed needs a look after this update \(hold-000\.md in ~\/\.claude\/projects\/[^ ]+\/memory: its backup copy is gone\); say toolkit memory tidy in that repository to see them and what to do\. /);
+  assert.ok(named.endsWith(` ${rest}`), named);
+  assert.equal(named.split('\n').length, 1, 'one line');
+  // Under the limit, the note past them is named and nothing is said about a limit.
+  fs.rmSync(first, { recursive: true });
+  assert.equal(tombstones.afterUpdateLine({ root: ROOT, environment: w.env }),
+    `Memory tidy: 1 note it removed needs a look after this update (path-back.md in ${tombstones.homeRelative(w.memory, w.env)}: the Toolkit path it relied on is back); say toolkit memory tidy in that repository to see them and what to do.`);
 });
 
 test('the bridge run that moves the Toolkit checkout adds one line when a removed note lost its Toolkit text in the update (#1980 T13)', t => {
@@ -293,6 +335,6 @@ test('the bridge run that moves the Toolkit checkout adds one line when a remove
   const run = fixture.hook(root, hub, managed, { bridge: path.join(managed, 'repo', 'scripts', 'toolkit-local-bridge.cjs'), extra: { TOOLKIT_TEST_VALIDATION_LOG: path.join(root, 'validations.log') } });
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, fixture.NOTICE);
-  assert.match(run.stdout, /^Memory tidy: 1 note it removed needs a look after this update \(a-default\.md in ~\/\.claude\/projects\/fixture-repo\/memory: the Toolkit text that covered it is gone\); say toolkit memory tidy in that repository to see them and the offer to put them back\.$/m);
+  assert.match(run.stdout, /^Memory tidy: 1 note it removed needs a look after this update \(a-default\.md in ~\/\.claude\/projects\/fixture-repo\/memory: the Toolkit text that covered it is gone\); say toolkit memory tidy in that repository to see them and what to do\.$/m);
   assert.equal(run.stdout.match(/^Memory tidy:/gm).length, 1, 'one line');
 });
