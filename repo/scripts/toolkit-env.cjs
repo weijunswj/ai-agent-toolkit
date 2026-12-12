@@ -1175,7 +1175,8 @@ class ToolkitEnv {
   // changed elsewhere since, or a key added elsewhere that the file also sets differently, is a
   // conflict; only keys the tab listed can be removed. This is the one place Toolkit deletes a key.
   // An empty NAME= line is skipped: a stored key keeps its value, and a name not stored is kept as a
-  // placeholder (in the record and the layout, so the next tab shows it again).
+  // placeholder (in the record and the layout, so the next tab shows it again). An applied save also
+  // drops from the record every other name with no stored value; a refused save changes nothing.
   #checkSave(file, state, bytes) {
     const parsed = this.#edit.read(file, bytes);
     const problems = [...parsed.problems];
@@ -1214,17 +1215,25 @@ class ToolkitEnv {
     }
     // A deleted line removes its key in this same save, after the writes have been read back.
     for (const name of removals) this.#store.removeForEditSave(name);
+    // A name another command saves after this listing is recorded after listedAt, so it is never dropped below.
+    const listedAt = this.#now().toISOString();
     const left = this.#store.list();
     const stuck = removals.filter((name) => left.includes(name));
     if (stuck.length) throw new EnvError(`The store did not remove ${stuck.join(', ')}; check it with ${this.commandLine('status')}.`);
     const placeholders = skipped.map(({ name }) => name).filter((name) => !left.includes(name));
     let at = '';
+    let forgotten = [];
     this.#manifest.update((current, now) => {
       at = now;
       this.#manifest.touch(current, [...writes.keys()], now);
-      for (const name of removals) delete current.names[name];
-      // A placeholder whose line was deleted is gone; one still empty stays.
-      for (const name of placeholderNames(current)) if (!left.includes(name) && !placeholders.includes(name)) delete current.names[name];
+      // The record keeps only names with a stored value, and placeholders whose empty line is in this
+      // file: a deleted line's key, a placeholder whose line was deleted, and a name whose value went
+      // outside a save (a Windows wipe, a delete by hand) all leave. Only `names` changes: the store and
+      // the connections (bindings) are never touched here.
+      const gone = Object.keys(current.names).filter((name) => !left.includes(name) && !placeholders.includes(name)
+        && !((current.names[name]?.updated_at || '') > listedAt));
+      forgotten = gone.filter((name) => !removals.includes(name) && current.names[name]?.placeholder !== true).sort();
+      for (const name of gone) delete current.names[name];
       for (const name of placeholders) current.names[name] = { placeholder: true, added_at: current.names[name]?.added_at || now };
       current.layout = storedLayout(parsed.layout, [...left, ...placeholders]);
     });
@@ -1235,6 +1244,7 @@ class ToolkitEnv {
         .map((binding) => `${this.#feeder(binding.harness)?.label || binding.harness} (${binding.server})`);
       return users.length ? [`${users.join(' and ')} will stop connecting until you add ${name} again.`] : [];
     });
+    if (forgotten.length) notes.push(`Dropped from your key list, because no value is saved for them: ${forgotten.join(', ')}.`);
     return {
       ok: true,
       notes,
