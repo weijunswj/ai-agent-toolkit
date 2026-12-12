@@ -83,8 +83,10 @@ const screen = (pattern, command) => pattern.test(command) || spellingReadings(c
 
 // A deliberately broad screen, independent of the guard module: `git ... commit` or `gh pr create|edit|merge`,
 // also behind PowerShell's stop-parsing word (`gh --% pr create`), in any letter case (Git and GIT run git on Windows).
+// The gh word is read as the git word is: with or without `.exe`, after a path, and quoted (`"C:\tools\gh.exe" pr create`).
+const GH_PR_COMMAND = /\bgh(?:\.exe)?["']?\s+(?:--%\s+)*pr\s+(?:create|edit|merge)\b/i;
 function mayCarryAttribution(command) {
-  return screen(/\bgit\b[\s\S]*\bcommit\b/i, command) || screen(/\bgh\s+(?:--%\s+)*pr\s+(?:create|edit|merge)\b/i, command);
+  return screen(/\bgit\b[\s\S]*\bcommit\b/i, command) || screen(GH_PR_COMMAND, command);
 }
 
 // The same broad screen for a push (`git ... push`), so a guard that cannot load refuses it as on Codex.
