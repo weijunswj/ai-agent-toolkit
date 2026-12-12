@@ -104,6 +104,10 @@ test('this repository\'s own CHANGELOG: min_toolkit rises only to its newest fla
   const running = readToolkitVersion(path.join(repoRoot, ...VERSION_REL_PATH.split('/')));
   const flagged = newestFlaggedHolds(realChangelog, 'the real CHANGELOG');
   assert.equal(readers.neededRelease(running), flagged || running, 'reads this copy\'s own CHANGELOG by default');
+  // PR 1858 G2 L8: at merge the running release is often the newest flagged one, where the line above holds
+  // even when the default read is broken; a running release above it is raised only to it by that read.
+  assert.ok(flagged, 'the real CHANGELOG flags a release');
+  assert.equal(readers.neededRelease(versionAtMerge.nextVersion(flagged, 'major')), flagged, 'reads this copy\'s own CHANGELOG by default for a release above the newest flagged one');
   // The same once a release is flagged: the real CHANGELOG with a section under its second release.
   const { header, entries, versions } = realEntries(4);
   const shaped = [...entries];
