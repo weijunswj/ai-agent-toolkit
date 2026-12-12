@@ -1498,6 +1498,9 @@ function waitingOnly(chat, env, deps) {
   } catch { return null; }
 }
 
+// The reply format, read in code (#1467 row 108, INT-TK1467-2; toolkit-owner-format.cjs dotAfterText).
+const DOT_NOTE = 'Toolkit owed check: your last reply put a lone "." line after other text. The "." stands alone: a turn-end reply is only "." when no step is the owner\'s, only the **Needs you:** list when one is, or a direct answer to the owner\'s question. Now reply with only "." (or only the **Needs you:** list), without restating the rest.';
+
 // Returns { output } (the JSON the host reads, or null to stay silent) and an outcome for tests.
 function owedCheck(input, deps = {}) {
   const env = deps.env || process.env;
@@ -1507,6 +1510,8 @@ function owedCheck(input, deps = {}) {
   if (input.stop_hook_active === true) return { outcome: 'ALREADY_BLOCKED', output: chat.done ? null : waitingOnly(chat, env, deps) };
   if (chat.done) return chat.done;
   const { root, repository, sessionId, transcript, notes } = chat;
+  // Only in a chat its transcript shows acting as the controller.
+  const dot = transcript && require('./toolkit-owner-format.cjs').ownerFormat.dotAfterText(input.last_assistant_message) ? DOT_NOTE : null;
   const hostSession = String(env.CLAUDE_CODE_HOST_SESSION_ID || '');
   const self = CLAUDE_SESSION.test(hostSession) ? hostSession : null;
   const cacheModule = require(path.join(SCRIPTS, 'programme-attention-cache.cjs'));
@@ -1582,7 +1587,13 @@ function owedCheck(input, deps = {}) {
     // Findings read live just now carry no cache age.
     const ageMs = cache && !rechecked ? nowMs - Date.parse(cache.as_of) : 0;
     const cacheAge = ageMs > cacheModule.STALE_MS ? cacheModule.ageText(ageMs) : null;
-    return { outcome: 'BLOCK', output: { decision: 'block', reason: reasonText(owed.items, owed.notes, owed.command, cacheAge, owed.waiting || [], owed.landing) } };
+    return { outcome: 'BLOCK', output: { decision: 'block', reason: [reasonText(owed.items, owed.notes, owed.command, cacheAge, owed.waiting || [], owed.landing), dot].filter(Boolean).join('\n\n') } };
+  }
+  // A stop for the reply format alone carries the notes this turn end would have shown, since they are
+  // remembered as told.
+  if (dot) {
+    const told = notesChanged ? owed.notes.map(note => `Toolkit could not read everything for the owed check: ${note}.`) : [];
+    return { outcome: 'DOT_ADDED', output: { decision: 'block', reason: [dot, ...told].join('\n\n') } };
   }
   if (notesChanged) {
     return { outcome: 'NOTE', output: { systemMessage: withOwner(owed.notes.map(note => `Toolkit could not read everything for the owed check: ${note}.`).join('\n')) } };

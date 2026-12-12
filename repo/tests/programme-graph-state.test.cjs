@@ -228,6 +228,14 @@ test('fix1 L7: owner-authored shard timing branches are excluded with a narrow p
   f.run(); assert.deepEqual(f.parent().attention.filter(e=>e.code==='PR_WITHOUT_TASK').map(e=>e.issue).sort((a,b)=>a-b),[21,22]);
 });
 
+// #1467 row 102: PR 1963, the automated programme file update, raised PR_WITHOUT_TASK although the
+// landing route never treats an automation branch as task work (landing-route.cjs AUTOMATION_BRANCHES).
+test('row 102: an automation branch from the landing route list owes no PR_WITHOUT_TASK; a near miss still does',()=>{
+  const f=fixture(); pr(f,1963,{branch:`toolkit/programme-update-${'0123456789abcdef'.repeat(2)}`});
+  pr(f,1964,{branch:'toolkit/programme-update-0123456789abcdef'}); pr(f,1965,{branch:`feature/toolkit/programme-update-${'a'.repeat(32)}`});
+  f.run(); assert.deepEqual(f.parent().attention.filter(e=>e.code==='PR_WITHOUT_TASK').map(e=>e.issue).sort((a,b)=>a-b),[1964,1965]);
+});
+
 test('fix1 H1: parent and task title references count without reading the parent timeline',()=>{
   const f=fixture(); pr(f,20); f.github.prs.get(20).title='Fixes #1';
   pr(f,21); f.github.prs.get(21).title='Refs #2';

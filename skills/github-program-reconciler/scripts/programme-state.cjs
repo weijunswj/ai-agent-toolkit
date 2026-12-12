@@ -4657,9 +4657,11 @@ function findStateBlock(text, name = BLOCK_NAME, { literal = false } = {}) {
       open = null;
       continue;
     }
+    // The pass report names the shape and its line, which the broken-block next step relies on (#1467 row 50).
+    if (end) return { error: `${name} END line with no BEGIN at line ${index + 1}` };
     return { error: `malformed state block marker at line ${index + 1}` };
   }
-  if (open) return { error: `${name} block BEGIN without END` };
+  if (open) return { error: `${name} block BEGIN without END (BEGIN at line ${open.index + 1})` };
   return { block: found };
 }
 
@@ -7669,7 +7671,10 @@ function withoutCarriers(items) {
   const carriers = carrierNumbers(items);
   return items.filter(item => !carriers.has(item.number));
 }
-const excludedGraphPr = pr => Boolean(pr && (GRAPH_BOTS.has(pr.author) || pr.branch?.startsWith(GRAPH_GENERATED_BRANCH_PREFIX)));
+// An automation branch the landing route never treats as task work (landing-route.cjs AUTOMATION_BRANCHES,
+// such as the programme file update) is excluded the same way (#1467 row 102).
+const excludedGraphPr = pr => Boolean(pr && (GRAPH_BOTS.has(pr.author) || pr.branch?.startsWith(GRAPH_GENERATED_BRANCH_PREFIX)
+  || require('./landing-route.cjs').AUTOMATION_BRANCHES.some(pattern => pattern.test(String(pr.branch || '')))));
 
 // The names whose deciding result at the head failed, each once. A failed run a newer run of the same
 // producer replaced is not a failing job, and a name only skipped or neutral runs failed (a matrix

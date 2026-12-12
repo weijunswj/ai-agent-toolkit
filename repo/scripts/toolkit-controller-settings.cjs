@@ -493,5 +493,5 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
   }
 }
 
-module.exports = Object.freeze({ APP_PROFILES, UNCAPPED, ControllerSettings, DEFAULT_REL, defaultSettings, gatePin, liveLanes, localFile, localSettings, profileFor, readSettings, refusedSession, renderLines, replaceFile, stated, storePath, main });
+module.exports = Object.freeze({ APP_PROFILES, MAX_LANES, UNCAPPED, ControllerSettings, DEFAULT_REL, defaultSettings, gatePin, liveLanes, localFile, localSettings, profileFor, readSettings, refusedSession, renderLines, replaceFile, stated, storePath, main });
 if (require.main === module) process.exitCode = main();

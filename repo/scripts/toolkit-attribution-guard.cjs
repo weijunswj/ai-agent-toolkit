@@ -84,6 +84,67 @@ function withoutStopParsing(current, text) {
   return { ...current, words: kept(current.words), offsets: kept(current.offsets), expanding: kept(current.expanding) };
 }
 
+// A word as written at `start` in `text`: its raw text up to the first separator outside quotes, the
+// way shellCommands ends it, and where its first unquoted `<` or `>` is (-1 for none).
+function rawWord(text, start, powershell) {
+  let quote = '';
+  let cut = -1;
+  let index = start;
+  for (; index < text.length; index += 1) {
+    const char = text[index];
+    const next = text[index + 1];
+    if (quote !== "'" && ((char === '\\' && !powershell) || char === '`') && next) { index += 1; continue; }
+    if (quote) {
+      if (char === quote && quote === "'" && next === "'") index += 1;
+      else if (char === quote) quote = '';
+      continue;
+    }
+    if (char === '"' || char === "'") { quote = char; continue; }
+    if (/\s/.test(char) || ';|()'.includes(char) || (char === '&' && next === '&')) break;
+    if (cut === -1 && (char === '<' || char === '>')) cut = index - start;
+  }
+  return { raw: text.slice(start, index), cut };
+}
+
+// A redirection operator as a word starts it (after an optional file number, `&` or `*`): with its
+// target attached (`2>&1`, `>out.log`), or alone, its target then the next word (`> out.log`).
+const REDIRECT = /^(?:>>?|<<<|<<-?|<>?|>\|)(?:&(?:\d+|-)?)?/;
+
+// One command as the shell runs it: its redirections dropped and split at a background `&` (#1467 row
+// 68). A redirection is never a program's word (`git push origin feat 2>&1` pushes feat, and a word read
+// as a branch made the credential check read nothing), and a bare `&` after a word ends one command and
+// starts the next (first, it is PowerShell's call operator). Only unquoted operators count: `'2>&1'` is
+// the program's own word. Returns the commands, each with its words, offsets and expanding flags.
+function shellOperatorsRead(current, text, powershell) {
+  const commands = [];
+  let words = []; let offsets = []; let expanding = [];
+  const finish = () => { if (words.length) commands.push({ ...current, words, offsets, expanding }); words = []; offsets = []; expanding = []; };
+  let target = false;
+  // A brace expansion gives several words one offset: a redirection, or its target, read there is
+  // read once and drops them all.
+  let readAt = null;
+  const keep = (word, at, index) => { words.push(word); offsets.push(at); expanding.push(current.expanding?.[index]); };
+  current.words.forEach((word, index) => {
+    const at = current.offsets[index];
+    if (at === readAt) return;
+    const { raw, cut } = rawWord(text, at, powershell);
+    // First in a command it is PowerShell's call operator, read as before; after a word it ends the command.
+    if (raw === '&' && index > 0) { target = false; finish(); return; }
+    if (target) { target = false; readAt = at; return; }
+    const operator = cut === -1 ? null : REDIRECT.exec(raw.slice(cut));
+    if (!operator) { keep(word, at, index); return; }
+    readAt = at;
+    // Alone (`>`, `2>`, `>&`), its target is the next word; `2>&1` and `>&-` name none.
+    target = cut + operator[0].length === raw.length && !/&(?:\d+|-)$/.test(operator[0]);
+    const before = raw.slice(0, cut);
+    if (!before || /^(?:\d+|&|\*)$/.test(before)) return;
+    // The words written right before the redirection (`feat>out.log`), read as the shell reads them.
+    for (const own of shellCommands(before, { powershell })) for (const piece of own.words) keep(piece, at, index);
+  });
+  finish();
+  return commands;
+}
+
 // The quotings a command line is read with: true for PowerShell's. Bash and PowerShell split words the
 // same way except at a backslash, which escapes the next character in bash and is plain text in
 // PowerShell, so `echo "a\" ; git push --force` hides the push from bash but runs it in PowerShell.
@@ -676,7 +737,8 @@ function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = tr
   let root = cwd || process.cwd();
   const withPreceding = (target) => (preceding.length ? { ...target, preceding: preceding.slice() } : target);
   const marked = (entry, known) => (known ? entry : { ...entry, folderConfirmed: false });
-  for (const read of withVariables(shellCommands(text, { powershell, braces: budget }), shell)) {
+  const commands = shellCommands(text, { powershell, braces: budget }).flatMap((command) => shellOperatorsRead(command, text, powershell));
+  for (const read of withVariables(commands, shell)) {
     const current = withoutStopParsing(read, text);
     if (/^(?:cd|pushd|set-location|sl)$/i.test(current.words[0]) && current.words.length === 2) {
       root = shellPath(root, current.words[1]);

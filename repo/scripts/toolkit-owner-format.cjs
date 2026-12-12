@@ -103,6 +103,25 @@ class OwnerFormat {
     }
     return found;
   }
+
+  // Whether a controller's turn-end reply puts a lone "." line after other text (#1467 row 108, owner,
+  // 11 Dec 2026): the reply is only ".", only a **Needs you:** list, or a direct answer to the owner, and
+  // on 11 Dec status lines came before the ".". Lines end as Markdown ends them (LF, CR, CRLF), fenced
+  // code is skipped, and text after the "." (task auto-merge's notice) is allowed.
+  dotAfterText(message) {
+    if (typeof message !== 'string') return false;
+    let fence = null;
+    let text = false;
+    for (const line of message.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/)) {
+      const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+      if (fence) {
+        if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^ {0,3}[`~]+[ \t]*$/.test(line)) fence = null;
+      } else if (marker) fence = marker[1];
+      else if (/^[ \t]*\.[ \t]*$/.test(line)) return text;
+      if (line.trim()) text = true;
+    }
+    return false;
+  }
 }
 
 const ownerFormat = Object.freeze(new OwnerFormat());
