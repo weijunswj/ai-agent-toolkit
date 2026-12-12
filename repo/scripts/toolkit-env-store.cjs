@@ -294,4 +294,5 @@ module.exports = Object.freeze({
   nameProblem,
   storeForPlatform,
   supportReference,
+  testRun,
 });

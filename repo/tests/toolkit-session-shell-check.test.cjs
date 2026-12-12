@@ -71,6 +71,16 @@ test('the shell check has zero imports and explains that it grants nothing', () 
   assert.match(source, /This check grants no permission or authority/);
 });
 
+// With zero imports the check keeps its own copy of the host-session variable's name; the copy and
+// the shared name (and the governed-repo note listing the copies) stay one name.
+test('the shell check\'s copy of the host-session variable name is the shared one', () => {
+  const { HOST_SESSION_VARIABLE } = require('../scripts/toolkit-governed-repo.cjs');
+  const names = [...source.matchAll(/process\.env(?:\.([A-Z_]+)|, '([A-Z_]+)')/g)].map(match => match[1] || match[2]).filter(name => name !== 'CLAUDE_CODE_SESSION_ID');
+  assert.deepEqual([...new Set(names)], [HOST_SESSION_VARIABLE]);
+  assert.match(source, /keeps its own copy of the shared host-session variable name \(toolkit-governed-repo\.cjs\)/);
+  assert.match(fs.readFileSync(path.resolve(__dirname, '../scripts/toolkit-governed-repo.cjs'), 'utf8'), /session shell check \(toolkit-session-shell-check\.cjs\) keeps its own copy/);
+});
+
 test('the exact absolute shell check passes existing merge and governance decisions on both hosts and shells', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-shell-check-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
