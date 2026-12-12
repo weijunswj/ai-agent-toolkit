@@ -602,3 +602,44 @@ test('Windows: an undecided repository\'s prompt passes with the governance note
     assert.deepEqual([passed.status, passed.stdout], [0, ''], `${name}: a prompt outside any repository passes`);
   }
 });
+
+// #1005 PR 1865 G2 L1 (owner pick 6A): a shell call the quick screens flag is decided in the hook's own
+// timed node process, so a check that never loads cannot hold it until Codex runs it. The pack's
+// U4.guard-stalls and U4.shell-reader-stalls rows prove the stall itself.
+test('6A: the quick screens flag commit, push and pull request shell calls from the raw tool input', () => {
+  const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
+  const shell = (command, tool_name = 'Bash') => ({ tool_name, tool_input: tool_name === 'exec_command' ? { cmd: command } : { command } });
+  for (const command of ['git push origin feature', 'Git push', 'git -C sub commit -m x', 'gh pr create --title x', 'gh --% pr merge 5', 'g"it" push', 'gi\\t commit -m x', "$'\\x67h' pr edit 5", '{git,push} origin']) {
+    assert.equal(hook.flagged(shell(command)), true, command);
+    assert.equal(hook.flagged(shell(command, 'exec_command')), true, `exec_command ${command}`);
+  }
+  for (const command of ['git status', 'gh pr view 5', 'npm test', 'gh issue close 1']) assert.equal(hook.flagged(shell(command)), false, command);
+  // Named failure (#1005, PR 2055 G2 L1): the screen read the input's JSON text, where a tab or a line
+  // break between words is written `\t` or `\n`, so these were not flagged and, with a check stalled,
+  // ran at Codex's timeout. The words as the shell gets them are flagged.
+  for (const command of ['git\tpush origin feature', 'git\tcommit -m x', 'gh\tpr create --title x', 'gh pr\tmerge 5', 'git -C .\tpush', 'echo hi\ngit push', 'echo hi\r\ngit commit -m x', 'gh pr\r\nedit 5']) {
+    assert.equal(hook.flagged(shell(command)), true, JSON.stringify(command));
+    assert.equal(hook.flagged(shell(command, 'exec_command')), true, `exec_command ${JSON.stringify(command)}`);
+  }
+  for (const command of ['git\tstatus', 'gh\tpr view 5', 'echo hi\nnpm test']) assert.equal(hook.flagged(shell(command)), false, JSON.stringify(command));
+  // Every string in the input counts, in order: Codex's local_shell sends the command as a word list.
+  assert.equal(hook.flagged({ tool_name: 'local_shell', tool_input: { command: ['git', 'push', 'origin', 'feature'] } }), true);
+  assert.equal(hook.flagged({ tool_name: 'local_shell', tool_input: { command: ['bash', '-lc', 'git\tcommit -m x'] } }), true);
+  // The Claude Code hook writes out the same reader; both read an input alike.
+  const claude = require('../scripts/toolkit-claude-attribution-hook.cjs');
+  for (const toolInput of [{ command: 'git\tpush' }, { command: ['a', { b: ['c', 'd'] }, 'e'], n: 1, flag: true }, 'plain', null, { cmd: 'x\r\ny' }]) {
+    assert.equal(hook.inputText(toolInput), claude.inputText(toolInput), JSON.stringify(toolInput));
+  }
+  assert.equal(hook.inputText({ command: ['a', { b: ['c', 'd'] }, 'e'], n: 1 }), 'a c d e');
+  // Not a shell call, or a prompt: decided in this process as before.
+  assert.equal(hook.flagged({ tool_name: 'apply_patch', tool_input: { patch: 'git push origin feature' } }), false);
+  assert.equal(hook.flagged({ hook_event_name: 'UserPromptSubmit', prompt: 'git push' }), false);
+  // The written-out shell names are Codex's shell names in the shell reader and in hooks.json.
+  const { SHELL_TOOL_NAMES } = require('../scripts/toolkit-shell-call.cjs');
+  for (const name of hook.SHELL_TOOL_NAMES) assert.ok(SHELL_TOOL_NAMES.includes(name), name);
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, '.codex-plugin/hooks/hooks.json'), 'utf8'));
+  const shellEntry = manifest.hooks.PreToolUse.find(row => row.hooks.some(entry => entry.command.includes('toolkit-codex-helper-hook')) && new RegExp(row.matcher).test('exec_command'));
+  for (const name of hook.SHELL_TOOL_NAMES) assert.ok(new RegExp(shellEntry.matcher).test(name), name);
+  // The time limits fit under the hook timeout, with room for the GitHub deadline.
+  assert.ok(hook.LOAD_MS < hook.ANSWER_MS && hook.ANSWER_MS > hook.CODEX_DEADLINE_MS && hook.ANSWER_MS < shellEntry.hooks[0].timeout * 1000);
+});
