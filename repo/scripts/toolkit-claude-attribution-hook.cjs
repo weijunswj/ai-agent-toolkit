@@ -153,7 +153,7 @@ function flagged(input) {
 function checkInOwnProcess(raw, { loadMs = LOAD_MS, answerMs = ANSWER_MS } = {}) {
   return new Promise((resolve) => {
     let child;
-    try { child = require('node:child_process').spawn(process.execPath, [__filename, CHILD_FLAG], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }); }
+    try { child = require('node:child_process').spawn(process.execPath, [...process.execArgv, __filename, CHILD_FLAG], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }); }
     catch (error) { resolve({ stalled: `the check could not start (${error?.code || 'error'})` }); return; }
     let out = '';
     let settled = false;
