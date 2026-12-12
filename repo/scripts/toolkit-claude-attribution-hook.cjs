@@ -92,13 +92,27 @@ function mayPush(command) {
   return screen(/\bgit\b[\s\S]*\bpush\b/i, command);
 }
 
-// The command text as the guard reads it (toolkit-shell-call.cjs), or the raw tool input when there
-// is none or that module cannot load either, so the screen above still sees the words.
+// The string values of a tool input, joined by spaces: the words as the shell gets them, so a tab or a
+// line break between two words reads as the space it is (the input's JSON text writes it as `\t` or
+// `\n`, which no word screen reads as a space: `git<TAB>push`).
+function inputText(toolInput) {
+  const parts = [];
+  const pending = [toolInput];
+  while (pending.length) {
+    const value = pending.pop();
+    if (typeof value === 'string') parts.push(value);
+    else if (value && typeof value === 'object') { const items = Object.values(value); for (let at = items.length - 1; at >= 0; at -= 1) pending.push(items[at]); }
+  }
+  return parts.join(' ');
+}
+
+// The command text as the guard reads it (toolkit-shell-call.cjs), or the raw tool input's words when
+// there is none or that module cannot load either, so the screen above still sees the words.
 function commandText(input) {
   let text = '';
   try { text = require('./toolkit-shell-call.cjs').ShellCall.from(input, { shell: true }).text; } catch { /* the raw input below */ }
   if (text) return text;
-  try { return JSON.stringify(input?.tool_input ?? '') || ''; } catch { return ''; }
+  try { return inputText(input?.tool_input); } catch { return ''; }
 }
 
 // A plain git read of this repository in Claude Code's Bash or PowerShell tool
@@ -143,7 +157,7 @@ function refusalOf(input, guard) {
 // Whether the quick screens flag a call, read from its raw tool input alone (no module loaded).
 function flagged(input) {
   let text;
-  try { text = JSON.stringify(input?.tool_input ?? '') || ''; } catch { return true; }
+  try { text = inputText(input?.tool_input); } catch { return true; }
   return mayCarryAttribution(text) || mayPush(text);
 }
 
@@ -203,4 +217,4 @@ async function main(guard = () => require('./toolkit-attribution-guard.cjs'), { 
 
 if (require.main === module) main().then((code) => { process.exitCode = code; }, () => { process.exitCode = 1; });
 
-module.exports = { main, flagged, checkInOwnProcess, mayCarryAttribution, mayPush, stalledReason, CHECK_FAILED_REASON, PUSH_CHECK_FAILED_REASON, UNREADABLE_REASON, LOAD_MS, ANSWER_MS };
+module.exports = { main, flagged, inputText, checkInOwnProcess, mayCarryAttribution, mayPush, stalledReason, CHECK_FAILED_REASON, PUSH_CHECK_FAILED_REASON, UNREADABLE_REASON, LOAD_MS, ANSWER_MS };

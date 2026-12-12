@@ -614,6 +614,23 @@ test('6A: the quick screens flag commit, push and pull request shell calls from 
     assert.equal(hook.flagged(shell(command, 'exec_command')), true, `exec_command ${command}`);
   }
   for (const command of ['git status', 'gh pr view 5', 'npm test', 'gh issue close 1']) assert.equal(hook.flagged(shell(command)), false, command);
+  // Named failure (#1005, PR 2055 G2 L1): the screen read the input's JSON text, where a tab or a line
+  // break between words is written `\t` or `\n`, so these were not flagged and, with a check stalled,
+  // ran at Codex's timeout. The words as the shell gets them are flagged.
+  for (const command of ['git\tpush origin feature', 'git\tcommit -m x', 'gh\tpr create --title x', 'gh pr\tmerge 5', 'git -C .\tpush', 'echo hi\ngit push', 'echo hi\r\ngit commit -m x', 'gh pr\r\nedit 5']) {
+    assert.equal(hook.flagged(shell(command)), true, JSON.stringify(command));
+    assert.equal(hook.flagged(shell(command, 'exec_command')), true, `exec_command ${JSON.stringify(command)}`);
+  }
+  for (const command of ['git\tstatus', 'gh\tpr view 5', 'echo hi\nnpm test']) assert.equal(hook.flagged(shell(command)), false, JSON.stringify(command));
+  // Every string in the input counts, in order: Codex's local_shell sends the command as a word list.
+  assert.equal(hook.flagged({ tool_name: 'local_shell', tool_input: { command: ['git', 'push', 'origin', 'feature'] } }), true);
+  assert.equal(hook.flagged({ tool_name: 'local_shell', tool_input: { command: ['bash', '-lc', 'git\tcommit -m x'] } }), true);
+  // The Claude Code hook writes out the same reader; both read an input alike.
+  const claude = require('../scripts/toolkit-claude-attribution-hook.cjs');
+  for (const toolInput of [{ command: 'git\tpush' }, { command: ['a', { b: ['c', 'd'] }, 'e'], n: 1, flag: true }, 'plain', null, { cmd: 'x\r\ny' }]) {
+    assert.equal(hook.inputText(toolInput), claude.inputText(toolInput), JSON.stringify(toolInput));
+  }
+  assert.equal(hook.inputText({ command: ['a', { b: ['c', 'd'] }, 'e'], n: 1 }), 'a c d e');
   // Not a shell call, or a prompt: decided in this process as before.
   assert.equal(hook.flagged({ tool_name: 'apply_patch', tool_input: { patch: 'git push origin feature' } }), false);
   assert.equal(hook.flagged({ hook_event_name: 'UserPromptSubmit', prompt: 'git push' }), false);

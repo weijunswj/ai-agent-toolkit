@@ -239,10 +239,23 @@ const SHELL_TOOL_NAMES = new Set(['Bash', 'PowerShell', 'exec_command', 'shell',
 // `git ... commit`, `gh pr create|edit|merge` (also behind `--%`) and `git ... push`, in any letter
 // case, as written or as the shell may spell them (spellingReadings below).
 const FLAGGED = [/\bgit\b[\s\S]*\b(?:commit|push)\b/i, /\bgh\s+(?:--%\s+)*pr\s+(?:create|edit|merge)\b/i];
+// The string values of a tool input, joined by spaces: the words as the shell gets them, so a tab or a
+// line break between two words reads as the space it is (the input's JSON text writes it as `\t` or
+// `\n`, which no word screen reads as a space: `git<TAB>push`).
+function inputText(toolInput) {
+  const parts = [];
+  const pending = [toolInput];
+  while (pending.length) {
+    const value = pending.pop();
+    if (typeof value === 'string') parts.push(value);
+    else if (value && typeof value === 'object') { const items = Object.values(value); for (let at = items.length - 1; at >= 0; at -= 1) pending.push(items[at]); }
+  }
+  return parts.join(' ');
+}
 function flagged(input) {
   if (!SHELL_TOOL_NAMES.has(input?.tool_name) || promptEvent(input)) return false;
   let text;
-  try { text = JSON.stringify(input.tool_input ?? '') || ''; } catch { return true; }
+  try { text = inputText(input.tool_input); } catch { return true; }
   return FLAGGED.some((pattern) => pattern.test(text) || spellingReadings(text).some((reading) => pattern.test(reading)));
 }
 const stalledReason = (cause) => `Toolkit could not check this commit, push or pull request command (${cause}), so it refused it. Retry it; if this repeats, open Codex in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;
@@ -320,4 +333,4 @@ async function main() {
   // hook failure and continues). An admitted request is exit 0 with empty output.
 }
 if (require.main === module) main().catch(() => deny(HELD));
-module.exports = { CODEX_DEADLINE_MS, LOAD_MS, ANSWER_MS, SHELL_TOOL_NAMES, main, decide, decideInOwnProcess, decidePrompt, flagged, governed, promptEvent, NEVER_OWNER, PROMPT_FAILED };
+module.exports = { CODEX_DEADLINE_MS, LOAD_MS, ANSWER_MS, SHELL_TOOL_NAMES, main, decide, decideInOwnProcess, decidePrompt, flagged, governed, inputText, promptEvent, NEVER_OWNER, PROMPT_FAILED };
