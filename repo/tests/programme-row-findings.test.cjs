@@ -211,13 +211,13 @@ test('red-first (#1808 S2 R2, shaped like #1258): a merged PR\'s whole rows stil
   const found = fx.pass().findings.find(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === 30);
   assert.equal(found?.detail, 'merged PR #1845 settled rows 8, 19, 20, 21, 22 still unticked on the page');
   assert.equal(unticked(fx).length, 1);
-  assert.deepEqual(board(fx), { band: { status: 'NOW · LANE HELD', reason: 'Merged; 7 of 24 rows not ticked', chore: 'rows' }, chore: 'rows' });
+  assert.deepEqual(board(fx), { band: { status: 'WORKING · LANE HELD', reason: 'Merged; 7 of 24 rows not ticked', chore: 'rows' }, chore: 'rows' });
   fx.github.issues.get(30).body = rowsPage(24, upTo(21));
   assert.equal(fx.pass().findings.find(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === 30)?.detail, 'merged PR #1845 settled row 22 still unticked on the page', 'one row left');
   fx.github.issues.get(30).body = rowsPage(24, upTo(22));
   fx.pass();
   assert.deepEqual(unticked(fx), [], 'every settled row ticked: resolved');
-  assert.deepEqual(board(fx), { band: { status: 'NOW · LANE HELD', reason: 'Merged; 2 of 24 rows left to build', chore: null }, chore: null }, 'rows 23 and 24 are lane work');
+  assert.deepEqual(board(fx), { band: { status: 'WORKING · LANE HELD', reason: 'Merged; 2 of 24 rows left to build', chore: null }, chore: null }, 'rows 23 and 24 are lane work');
 });
 
 test('red-first (#1808 S2 R1, R3-R7, shaped like #466): only a merged whole claim on an unticked page row raises; ticked, part, undone, none and missing rows do not', () => {
@@ -236,7 +236,7 @@ test('red-first (#1808 S2 R1, R3-R7, shaped like #466): only a merged whole clai
     for (const [number, rows, mergedAt] of prs) fx.pr(number, rows, { ...(rows === null ? { body: 'Refs #30' } : {}), ...(mergedAt ? { mergedAt } : {}) });
     const found = fx.pass().findings.find(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === 30);
     assert.equal(found?.detail, detail, name);
-    if (!detail) assert.deepEqual(board(fx), { band: { status: 'NOW · LANE HELD', reason: 'Merged; 13 of 15 rows left to build', chore: null }, chore: null }, `${name}: lane work the pick offers`);
+    if (!detail) assert.deepEqual(board(fx), { band: { status: 'WORKING · LANE HELD', reason: 'Merged; 13 of 15 rows left to build', chore: null }, chore: null }, `${name}: lane work the pick offers`);
   }
 });
 
@@ -277,7 +277,7 @@ test('red-first (#1808 S2 M3): a task with rows set, one done by a merged PR its
   fx.pass();
   assert.deepEqual(unticked(fx), []);
   assert.deepEqual(fx.child().private.done_when, { ticked: 1, total: 3 });
-  assert.deepEqual(board(fx), { band: { status: 'NOW · LANE HELD', reason: 'Merged; 2 of 3 rows left to build', chore: null }, chore: null });
+  assert.deepEqual(board(fx), { band: { status: 'WORKING · LANE HELD', reason: 'Merged; 2 of 3 rows left to build', chore: null }, chore: null });
 });
 
 // G2 round 1 on PR 1888. A `Rows:` id is the row's place on the page when the PR merged, so a row added
@@ -301,7 +301,7 @@ test('red-first (#1808 S2 G2 M1): a record naming a merged PR with its rows now 
   recordOn(fx, 200, 'PR #60 built the row now at 3; a rule was added above it.\n\nRows: 3');
   assert.equal(detailOf(fx.pass()), null, 'the record moves PR #60\'s claim to row 3, which is ticked');
   assert.deepEqual(unticked(fx), []);
-  assert.deepEqual(board(fx), { band: { status: 'NOW · LANE HELD', reason: 'Merged; 2 of 4 rows left to build', chore: null }, chore: null }, 'the new rule and row C are lane work');
+  assert.deepEqual(board(fx), { band: { status: 'WORKING · LANE HELD', reason: 'Merged; 2 of 4 rows left to build', chore: null }, chore: null }, 'the new rule and row C are lane work');
   const next = state.FINDING_CODES.ROWS_UNTICKED.next_action;
   assert.ok(next.length <= 300 && /moved/.test(next) && /record comment/.test(next), 'the next action says to check moved ids and record them');
 });
@@ -328,7 +328,7 @@ test('red-first (#1808 S2 G2 M2): a task with rows set whose only rows left are 
   fx.verdict(50, '1, 2');
   fx.pass();
   assert.deepEqual(fx.child().private.done_when, { ticked: 2, total: 3 });
-  assert.deepEqual(board(fx), { band: { status: 'NOW · LANE HELD', reason: 'Merged; 1 of 3 rows left: the owner\'s test', chore: 'rows' }, chore: 'rows' });
+  assert.deepEqual(board(fx), { band: { status: 'WORKING · LANE HELD', reason: 'Merged; 1 of 3 rows left: the owner\'s test', chore: 'rows' }, chore: 'rows' });
   const parent = fx.store.read('parent', 421).doc;
   const docs = new Map([[30, fx.child()]]);
   assert.equal(state.freeLanePick(parent, docs, state.boardFacts(parent, docs, { now: fx.github.clock })), null);

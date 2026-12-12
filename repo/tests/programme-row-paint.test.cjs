@@ -106,7 +106,7 @@ test('update draws the task block and its row in the same command, with at most 
   assert.equal(result.paint.parent.outcome, 'DONE', JSON.stringify(result.paint));
   assert.equal(shownTask(fx.page(TASK)), revision, 'the task page shows the revision just written');
   assert.equal(shownRow(fx.page(PARENT), TASK), revision, 'the programme page names the revision its row was drawn from');
-  assert.match(rowOf(fx.page(PARENT), TASK), /\|NOW · /, 'the row shows the started task');
+  assert.match(rowOf(fx.page(PARENT), TASK), /\|WORKING · /, 'the row shows the started task');
   assert.equal(rowOf(fx.page(PARENT), LIVE), untouched, 'the other rows stay as drawn');
   const calls = afterWrite(fx, before, TASK);
   assert.ok(calls.length <= 6, `${calls.length} requests: ${calls.map(call => `${call.method} ${call.path}`).join(', ')}`);
