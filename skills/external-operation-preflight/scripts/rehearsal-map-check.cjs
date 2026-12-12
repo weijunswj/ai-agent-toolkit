@@ -272,7 +272,7 @@ function checkMap(map) {
     } else ownNames.add(nameKey(resource.name));
   }
   if (uncompared) {
-    fail(reasons, REASONS.MAP_INVALID, `${uncompared} resource names were not compared with the live names, so each counts as one that can be live: comparing the map's names takes more than the checker's limit of ${COMPARE_STEPS.toLocaleString('en-US')} steps. Use shorter naming rules with fewer {...} parts, or fewer resources`);
+    fail(reasons, REASONS.MAP_INVALID, `resource names not compared with the live names: ${uncompared}. Each counts as one that can be live: comparing the map's names takes more than the checker's limit of ${COMPARE_STEPS.toLocaleString('en-US')} steps. Use shorter naming rules with fewer {...} parts, or fewer resources`);
   }
 
   // Every env name the rehearsal app reads comes from exactly one place in the map.

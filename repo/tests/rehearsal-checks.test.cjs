@@ -912,7 +912,7 @@ test('map: name compare work across the whole map is bounded and fails closed pa
     assert.equal(result.standing_ok_covers, null);
     assert.deepEqual(codes(result), [MAP.REASONS.MAP_INVALID]);
     assert.equal(result.reasons.length, 1, JSON.stringify(result.reasons));
-    const match = /^(\d+) resource names were not compared with the live names, so each counts as one that can be live/.exec(result.reasons[0].detail);
+    const match = /^resource names not compared with the live names: (\d+)\. Each counts as one that can be live/.exec(result.reasons[0].detail);
     assert.ok(match && Number(match[1]) >= 1 && Number(match[1]) <= 200, result.reasons[0].detail);
     assertNoEcho(result, map.resources[0].name, map.resources[0].live_name);
   });
