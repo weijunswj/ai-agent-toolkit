@@ -575,9 +575,9 @@ function preToolUse(input, { environment = process.env, registry, notes = [], ga
 // ---- One gate chat per job: Claude Code's reading for toolkit-gate-chats.cjs ----
 
 // A call that may carry an effect the gate chat check reads, as written or as the shell may spell its
-// words (`programme."cjs" bind`, `program'me'.cjs bind`: mentions in toolkit-shell-call.cjs); anything
-// else is not read further.
-const CHAT_EFFECT = /\bpush\b|\bpr\s+create\b|programme\.cjs|toolkit-store\.cjs/;
+// words (`programme."cjs" bind`, `program'me'.cjs bind`: mentions in toolkit-shell-call.cjs), in any
+// letter case, since Windows opens `PROGRAMME.CJS` as programme.cjs; anything else is not read further.
+const CHAT_EFFECT = /\bpush\b|\bpr\s+create\b|programme\.cjs|toolkit-store\.cjs/i;
 const mayCarryChatEffect = (command) => typeof command === 'string' && require('./toolkit-shell-call.cjs').mentions(CHAT_EFFECT, command);
 const HOST_CHAT = /^local_[A-Za-z0-9-]{1,100}$/;
 
@@ -678,10 +678,10 @@ function chatEffects(input, verdicts) {
     for (const { words } of shellCall.shellCommands(call.text, { powershell: reading === 'powershell', uncertainShell: reading === null })) {
       words.forEach((word, index) => {
         // The reader keeps a backslash inside a bare word, so a script word is also read as bash joins it.
-        if (shellCall.mentions(/(?:^|[\\/])programme\.cjs$/, word) && words[index + 1] === 'bind') {
+        if (shellCall.mentions(/(?:^|[\\/])programme\.cjs$/i, word) && words[index + 1] === 'bind') {
           for (const plan of optionValues(words.slice(index + 2), '--assignment')) effects.push({ kind: 'plan', plan });
         }
-        if (shellCall.mentions(/(?:^|[\\/])toolkit-store\.cjs$/, word) && words[index + 1] === 'save') {
+        if (shellCall.mentions(/(?:^|[\\/])toolkit-store\.cjs$/i, word) && words[index + 1] === 'save') {
           for (const file of optionValues(words.slice(index + 2), '--path')) {
             const under = /^\.?\/?evidence\/([^/\\]+)[/\\]/.exec(file);
             if (under) effects.push({ kind: 'plan', plan: under[1] });

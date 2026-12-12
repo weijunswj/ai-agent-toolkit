@@ -579,7 +579,7 @@ function assertValidateGuard(WORKFLOW) {
     ['the hook pack dropped on Windows', WORKFLOW.replace('    runs-on: windows-latest\n    timeout-minutes: 15', '    runs-on: ubuntu-latest\n    timeout-minutes: 15')],
     ['the Windows pack job removed', WORKFLOW.replace(/\n  hook-pack-windows:\n[\s\S]*?(?=\n  issue-closure:\n)/, '')],
     ['the closure matrix family dropped', WORKFLOW.replace(' closure-matrix,', '')],
-    ['a Windows family dropped', WORKFLOW.replace(' env-edit+fault+gate-chat+merge-auto+merge-launch,', ' env-edit+gate-chat+merge-auto+merge-launch,')],
+    ['a Windows family dropped', WORKFLOW.replace(' env-edit+fault+gate-chat,', ' env-edit+gate-chat,')],
     ['a Windows family duplicated', WORKFLOW.replace(', merge-sequence+push]', ', merge-sequence+push+merge]')],
     ['a Windows group dropped', WORKFLOW.replace(', merge-sequence+push]', ']')],
     ['the Windows group left unquoted for PowerShell', WORKFLOW.replace('--family "${{ matrix.families }}" --budget-seconds 420', '--family ${{ matrix.families }} --budget-seconds 420')],

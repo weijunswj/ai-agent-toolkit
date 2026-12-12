@@ -634,12 +634,69 @@ test('6A: the quick screens flag commit, push and pull request shell calls from 
   // Not a shell call, or a prompt: decided in this process as before.
   assert.equal(hook.flagged({ tool_name: 'apply_patch', tool_input: { patch: 'git push origin feature' } }), false);
   assert.equal(hook.flagged({ hook_event_name: 'UserPromptSubmit', prompt: 'git push' }), false);
-  // The written-out shell names are Codex's shell names in the shell reader and in hooks.json.
+  // The written-out shell names are exactly the shell reader's shell names that reach this hook through
+  // hooks.json (#1005 PR 2055 G2 L2: mcp__terminal__run_in_terminal reached it through the mcp__
+  // matcher and counts as a shell, but was left out, so its push was never flagged).
   const { SHELL_TOOL_NAMES } = require('../scripts/toolkit-shell-call.cjs');
-  for (const name of hook.SHELL_TOOL_NAMES) assert.ok(SHELL_TOOL_NAMES.includes(name), name);
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, '.codex-plugin/hooks/hooks.json'), 'utf8'));
-  const shellEntry = manifest.hooks.PreToolUse.find(row => row.hooks.some(entry => entry.command.includes('toolkit-codex-helper-hook')) && new RegExp(row.matcher).test('exec_command'));
-  for (const name of hook.SHELL_TOOL_NAMES) assert.ok(new RegExp(shellEntry.matcher).test(name), name);
+  const helperEntries = manifest.hooks.PreToolUse.filter(row => row.hooks.some(entry => entry.command.includes('toolkit-codex-helper-hook')));
+  const reaches = (name) => helperEntries.some(row => new RegExp(row.matcher).test(name));
+  assert.deepEqual([...hook.SHELL_TOOL_NAMES].sort(), SHELL_TOOL_NAMES.filter(reaches).sort());
+  assert.equal(hook.flagged({ tool_name: 'mcp__terminal__run_in_terminal', tool_input: { command: 'git push origin feature', cwd: '.' } }), true);
+  const shellEntry = helperEntries.find(row => new RegExp(row.matcher).test('exec_command'));
   // The time limits fit under the hook timeout, with room for the GitHub deadline.
   assert.ok(hook.LOAD_MS < hook.ANSWER_MS && hook.ANSWER_MS > hook.CODEX_DEADLINE_MS && hook.ANSWER_MS < shellEntry.hooks[0].timeout * 1000);
+});
+
+// #1005 PR 2055 G2 L2: the screen flagged only commits, pushes and gh pr create|edit|merge, so with the
+// merge hold or the shell reader stalled a merge it does not name (`gh api ... /merge`, a connector's
+// merge tool, a planted approval in a session brief) was decided in this process and ran at Codex's
+// 120 s timeout. Each merge route the merge hold reads is flagged now; other calls are not.
+test('6A: the quick screens flag the merge hold\'s merge routes', () => {
+  const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
+  const hold = require('../scripts/toolkit-merge-hold.cjs');
+  const shell = (command, tool_name = 'Bash') => ({ tool_name, tool_input: tool_name === 'exec_command' ? { cmd: command } : { command } });
+  for (const command of ['gh api -X PUT repos/o/r/pulls/5/merge', 'gh api graphql -f query=x', 'GH.exe repo sync o/r', 'gh alias set m "pr merge"', 'g"h" a"pi" -X PUT repos/o/r/pulls/5/merge', 'gh\tapi repos/o/r/merges']) {
+    assert.equal(hook.flagged(shell(command)), true, command);
+    assert.equal(hook.flagged(shell(command, 'exec_command')), true, `exec_command ${command}`);
+    // The merge hold's own failure screen reads each one as a merge too (the tab one since this change).
+    assert.equal(hold.mayMerge(shell(command)), true, `mayMerge ${command}`);
+  }
+  for (const tool of ['mcp__github__merge_pull_request', 'mcp__0f3c__merge-pull-request', 'mcp__gh__enable_pr_auto_merge', 'mcp__x__enablePullRequestAutoMerge']) {
+    assert.equal(hook.flagged({ tool_name: tool, tool_input: { owner: 'o', repo: 'r', pull_number: 5 } }), true, tool);
+    assert.equal(hold.mayMerge({ tool_name: tool, tool_input: {} }), true, `mayMerge ${tool}`);
+  }
+  assert.equal(hook.flagged({ tool_name: 'mcp__scheduled-tasks__create_scheduled_task', tool_input: { prompt: 'merge 5' } }), true);
+  assert.equal(hook.flagged({ tool_name: 'mcp__scheduled-tasks__create_scheduled_task', tool_input: { prompt: 'run the tests' } }), false);
+  for (const call of [{ tool_name: 'mcp__github__get_pull_request', tool_input: { pull_number: 5 } }, { tool_name: 'mcp__github__list_commits', tool_input: { sha: 'merge' } }, shell('gh pr view 5'), shell('git merge main'), shell('npm run merge-reports')]) {
+    assert.equal(hook.flagged(call), false, JSON.stringify(call));
+  }
+  // Named failure (found beside PR 2055 G2 L2): the merge hold's own failure screen, mayMerge, read the
+  // input's JSON text, where a tab or line break between words is written `\t` or `\n`, so these were
+  // no merge or push to it when the merge check loaded but failed. They read as the spaces they are.
+  for (const command of ['git\tpush origin main', 'gh\tapi repos/o/r/merges -f base=main', 'echo hi\ngit push origin main', 'gh\talias set m x', 'git -C .\r\npush origin main']) {
+    assert.equal(hold.mayMerge(shell(command)), true, `mayMerge ${JSON.stringify(command)}`);
+  }
+  assert.equal(hold.mayMerge(shell('git\tstatus')), false);
+  // The written-out merge routes are the merge hold's own.
+  assert.equal(hook.CONNECTOR_MERGE.source, hold.CONNECTOR_MERGE.source);
+  assert.equal(hook.CONNECTOR_MERGE.flags, hold.CONNECTOR_MERGE.flags);
+  assert.deepEqual([...hook.PROMPT_TOOLS].sort(), [...hold.PROMPT_TOOLS].sort());
+});
+
+// #1005 PR 2055 G2d L5: the screens matched `gh` only when a space followed it, so gh.exe forms of a
+// pull request command were not flagged and ran at the timeout when the guard stalled, though the
+// reader and the attribution guard read them as pull request commands. Both hooks read the gh word as
+// they read the git word.
+test('6A: the quick screens read the gh word with .exe, in any case, after a path and quoted', () => {
+  const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
+  const claude = require('../scripts/toolkit-claude-attribution-hook.cjs');
+  for (const command of ['gh.exe pr create --title x', 'GH.EXE pr edit 5', 'Gh.Exe pr merge 5', '"gh.exe" pr create', "'gh.exe' pr create", 'C:\\tools\\gh.exe pr create', '"C:\\Program Files\\GitHub CLI\\gh.exe" pr create', '& gh.exe pr create', '& "C:\\Program Files\\GitHub CLI\\gh.exe" pr merge 5', '/usr/local/bin/gh pr create', 'gh.exe --% pr create']) {
+    assert.equal(hook.flagged({ tool_name: 'PowerShell', tool_input: { command } }), true, `codex ${command}`);
+    assert.equal(claude.flagged({ tool_name: 'PowerShell', tool_input: { command } }), true, `claude ${command}`);
+    assert.equal(claude.mayCarryAttribution(command), true, `claude fallback ${command}`);
+  }
+  for (const command of ['gh.exe pr view 5', 'ghost.exe pr create', 'sigh.exe pr create']) {
+    assert.equal(claude.flagged({ tool_name: 'PowerShell', tool_input: { command } }), false, `claude ${command}`);
+  }
 });

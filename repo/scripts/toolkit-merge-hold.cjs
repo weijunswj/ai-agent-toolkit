@@ -2821,9 +2821,13 @@ function mayMerge(input) {
   // is also looked for without what a shell removes from inside a word (mentions), so `g"it" push`
   // and `gh pr me\rge` count as the merge check would read them.
   const args = input.tool_input || input.toolInput || {};
-  let text;
-  try { text = JSON.stringify(args); } catch { text = String(args); }
-  if (mentions(/\bgh\b[\s\S]*\b(?:merge|sync|alias|api)\b/i, text) || mentions(/\bgit\b[\s\S]*\bpush\b/i, text) || stateWords(text) || stateWords(unescaped(text)) || mentions(HOOK_FEED, text) || mentions(/\b(?:claude|codex)\b/i, text)) return true;
+  let json;
+  try { json = JSON.stringify(args); } catch { json = String(args); }
+  // JSON writes a tab or line break between two words as `\t` or `\n`, which no word screen reads as a
+  // space (`gh\tapi`), so the text is also read with those escapes as the spaces they are.
+  for (const text of [json, json.replace(/\\[tnr]/g, ' ')]) {
+    if (mentions(/\bgh\b[\s\S]*\b(?:merge|sync|alias|api)\b/i, text) || mentions(/\bgit\b[\s\S]*\bpush\b/i, text) || stateWords(text) || stateWords(unescaped(text)) || mentions(HOOK_FEED, text) || mentions(/\b(?:claude|codex)\b/i, text)) return true;
+  }
   // A command in Toolkit's own folder is guarded too (ToolkitFolders); a folder that cannot be read
   // here is not, as before.
   try { return new ToolkitFolders().holds(ShellCall.from(input).folder); } catch { return false; }
