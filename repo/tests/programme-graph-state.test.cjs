@@ -718,7 +718,7 @@ const agentRecord = (agentState, head = UAT_HEAD) => ({state:agentState,at_head:
 const AGENT_MATRIX = [
   // [row, uat, agent_uat, gate, lifecycle, waiting, CURRENT tail, owner waits, PR row]
   // No session is at work on any of these (no checkpoint journal), so each is a hold, off CURRENT; the
-  // Waiting on cell says whose step it is. An open PR with nothing owed and nobody on it: NOW · LANE HELD.
+  // Waiting on cell says whose step it is. An open PR with nothing owed and nobody on it: WORKING · LANE HELD.
   ['1 settled', {state:'NOT_REQUIRED',at_head:null}, agentRecord('FAILED'), null, 'ACTIVE', 'Nobody on it', null, [], '#22 OPEN'],
   ['2 owed, no agent result', null, null, null, 'ACTIVE', 'Agent: UAT on PR #22 owed', null, [], '#22 OPEN · Agent UAT owed'],
   ['3 owed, agent PASSED', null, agentRecord('PASSED'), null, 'ACTIVE', 'Owner: UAT on PR #22 owed', null, [2], '#22 OPEN · Owner UAT owed'],
@@ -744,19 +744,19 @@ for (const [row, uat, agent, gate, lifecycle, waiting, tail, waits, prRow] of AG
 });
 
 const statusOf = (f, n = 2) => f.github.issues.get(1).body.split('\n').find(line => line.startsWith('|') && line.includes(`|#${n}|`)).slice(1, -1).split('|')[2];
-test('agent UAT first (#1405): a merged task with a UAT owed and no agent result reads NOW · PAUSED on the agent\'s UAT and never waits on the owner',()=>{
+test('agent UAT first (#1405): a merged task with a UAT owed and no agent result reads WORKING · PAUSED on the agent\'s UAT and never waits on the owner',()=>{
   const f=fixture(); pr(f,22,merged('2026-11-07T00:00:00Z','Refs #2',{head:UAT_HEAD}));
   owing(f, doc=>({pr:{...doc.pr,number:22},uat:{state:'PENDING',at_head:UAT_HEAD}}));
   f.run();
-  assert.deepEqual([statusOf(f),owedOn(f).waiting],['NOW · PAUSED','Agent: UAT on PR #22 owed, not started']);
+  assert.deepEqual([statusOf(f),owedOn(f).waiting],['WORKING · PAUSED','Agent: UAT on PR #22 owed, not started']);
   assert.equal(owedOn(f).current,undefined,'agent work owed is a hold until its session starts');
   assert.doesNotMatch(f.github.issues.get(1).body,/waiting on you/);
   assert.deepEqual(state.ownerWaits(f.parent(),new Map([[2,f.child(2)]])),[]);
   // The agent's FAILED result keeps it the agent's; its PASS hands the UAT to the owner.
   f.store.mutate('child',2,{writer:holder,parentDoc:f.parent(),change:doc=>({...doc,private:{...doc.private,agent_uat:agentRecord('FAILED')}})}); f.run();
-  assert.deepEqual([statusOf(f),owedOn(f).waiting],['NOW · PAUSED','Agent: UAT failed on PR #22']);
+  assert.deepEqual([statusOf(f),owedOn(f).waiting],['WORKING · PAUSED','Agent: UAT failed on PR #22']);
   f.store.mutate('child',2,{writer:holder,parentDoc:f.parent(),change:doc=>({...doc,private:{...doc.private,agent_uat:agentRecord('PASSED')}})}); f.run();
-  assert.deepEqual([statusOf(f),owedOn(f).waiting],['NOW · AWAITING SIGN-OFF','Owner: UAT on PR #22']);
+  assert.deepEqual([statusOf(f),owedOn(f).waiting],['WORKING · AWAITING SIGN-OFF','Owner: UAT on PR #22']);
   const waitOf = () => state.ownerWaits(f.parent(),new Map([[2,f.child(2)]])).map(entry=>[entry.issue,entry.agent_uat,entry.uat_head,entry.pr_state,entry.head]);
   assert.deepEqual(waitOf(),[[2,'PASSED',UAT_HEAD,'MERGED',UAT_HEAD]]);
   // A UAT owed at a train merge names that head, not the PR head: the owner's OK is recorded there.
@@ -797,12 +797,12 @@ test('owner waits carry gate_live for a non-final gate on the task, blocked or n
   assert.deepEqual(state.ownerWaits(f.parent(),new Map([[2,f.child(2)]])),[],'blocked by free text: not the owner\'s yet');
 });
 
-test('agent UAT first: a readable blocker makes a merged task NOW · BLOCKED and shows in place of the agent step',()=>{
+test('agent UAT first: a readable blocker makes a merged task BLOCKED and shows in place of the agent step',()=>{
   const f=fixture(); pr(f,22,merged('2026-11-07T00:00:00Z','Refs #2',{head:UAT_HEAD}));
   owing(f, doc=>({pr:{...doc.pr,number:22},uat:{state:'PENDING',at_head:UAT_HEAD},blockers:['task #9: the laptop is back online']}));
   f.run();
-  assert.deepEqual([statusOf(f),owedOn(f).waiting],['NOW · BLOCKED','Blocked: task #9: the laptop is back online']);
-  assert.equal(owedOn(f).current,undefined,'a NOW · BLOCKED task leaves CURRENT');
+  assert.deepEqual([statusOf(f),owedOn(f).waiting],['BLOCKED','Blocked: task #9: the laptop is back online']);
+  assert.equal(owedOn(f).current,undefined,'a BLOCKED task leaves CURRENT');
 });
 
 test('agent UAT first: a task owing the agent\'s UAT sorts after work in progress and after a task awaiting sign-off',()=>{
@@ -813,8 +813,8 @@ test('agent UAT first: a task owing the agent\'s UAT sorts after work in progres
   f.store.mutate('child',4,{writer:holder,parentDoc:f.parent(),change:doc=>({...doc,pr:{...doc.pr,number:44}})});
   f.run();
   const rows=f.github.issues.get(1).body.split('\n').filter(line=>/^\|[^|]*\|#\d+\|/.test(line)).map(line=>line.split('|').slice(2,4).join(' '));
-  assert.deepEqual(rows,['#3 NOW · IN PROGRESS','#4 NOW · AWAITING SIGN-OFF','#2 NOW · PAUSED'],'#3 was just assigned, so its G1 is starting');
-  assert.match(f.github.issues.get(1).body,/Order: NOW · IN PROGRESS, NOW · AWAITING SIGN-OFF, NOW · LANE HELD, NOW · PAUSED, NOW · BLOCKED \(each most recently updated first\), then QUEUED \(tasks not started\) in work order/);
+  assert.deepEqual(rows,['#3 WORKING · IN PROGRESS','#4 WORKING · AWAITING SIGN-OFF','#2 WORKING · PAUSED'],'#3 was just assigned, so its G1 is starting');
+  assert.match(f.github.issues.get(1).body,/Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED \(each most recently updated first\), then QUEUED \(tasks not started\) in work order/);
 });
 
 const OWNER_PASS = {uat:{state:'PASSED',at_head:UAT_HEAD}};
@@ -1069,7 +1069,7 @@ const pathOnly = (number, chain) => state.renderBlock(state.renderPrNavBlockBody
 const recorded = (f, n = 2) => { const doc=f.child(n); return [doc.pr.number,doc.pr.state,doc.candidate.branch,doc.lifecycle]; };
 const UNRECORDED = [null,null,null,'PLANNED'];
 
-test('self-record S1: the one open PR that claims an unrecorded task is recorded, the task goes ACTIVE and shows NOW',()=>{
+test('self-record S1: the one open PR that claims an unrecorded task is recorded, the task goes ACTIVE and shows WORKING',()=>{
   const f=unrecorded(); pr(f,20,{body:'Refs #2',branch:'feature-x',head:NEW});
   const plan=f.pass().plan();
   const effect=plan.effects.find(e=>e.kind==='update_state' && e.target.issue===2);
@@ -1079,7 +1079,7 @@ test('self-record S1: the one open PR that claims an unrecorded task is recorded
   assert.deepEqual(recorded(f),[20,'OPEN','feature-x','ACTIVE']);
   assert.equal(f.child(2).candidate.head,NEW);
   assert.deepEqual(f.child(2).private.pr_heads,[{pr:20,head:NEW}]);
-  assert.equal(graphRow(f,2),'NOW');
+  assert.equal(graphRow(f,2),'WORKING');
   assert.deepEqual(untracked(report),[]);
   assert.ok(!openCodes(f).includes('PR_UNTRACKED'));
   const doc=f.child(2);
@@ -1093,14 +1093,14 @@ test('self-record S2: a PR whose only reference is its PATH block claims the tas
   f.run();
   assert.deepEqual(recorded(f,2),[20,'OPEN','path-only','ACTIVE']);
   assert.deepEqual(recorded(f,3),UNRECORDED);
-  assert.equal(graphRow(f,2),'NOW');
+  assert.equal(graphRow(f,2),'WORKING');
 });
 
-test('self-record S3: a draft PR is recorded as DRAFT and shows NOW',()=>{
+test('self-record S3: a draft PR is recorded as DRAFT and shows WORKING',()=>{
   const f=unrecorded(); pr(f,20,{body:'Refs #2',branch:'draft-x',isDraft:true});
   f.run();
   assert.deepEqual(recorded(f),[20,'DRAFT','draft-x','ACTIVE']);
-  assert.equal(graphRow(f,2),'NOW');
+  assert.equal(graphRow(f,2),'WORKING');
 });
 
 test('self-record S4: a PR from a fork, a bot or a generated branch is never recorded; a finding names it',()=>{

@@ -40,7 +40,8 @@ test('DONE WHEN progress on every row keeps the 72-row graph, its rows and the p
   const graph = state.renderParentBlockBody(f.parent, f.children, f.issues, new Map(), f.facts());
   const rows = graph.split('\n').filter(line => /^\|[^|\n]*\|#\d+\|/.test(line));
   assert.equal(rows.filter(line => /^\|[^|]*\|#\d+\|[^|]*\|Progress: 11\/12/.test(line)).length, 72, 'every row carries its count');
-  for (const row of rows) assert.ok(row.length < 120, `a row stays short (${row.length}): ${row}`);
+  // 124: the plain state WORKING is four characters longer than the NOW it replaced; the page budgets below are unchanged.
+  for (const row of rows) assert.ok(row.length < 124, `a row stays short (${row.length}): ${row}`);
   assert.ok(state.renderBlock(graph, '3.56.0').length < 19000);
   const current = state.renderCurrentBlockBody(f.parent, f.children, f.issues, f.now, null, f.facts());
   assert.ok(f.reconciler.projectBody(421, f.handWritten, graph, [], '3.56.0', null, current).body.length < 57000);
@@ -66,7 +67,7 @@ test('parent rows stay short and name no PR however many a task has; its task pa
 test('CURRENT keeps only the waiting count; the full list is in the attention command', () => {
   const f = renderScaleFixture(state);
   const body = state.renderCurrentBlockBody(f.parent, f.children, f.issues, f.now, null, f.facts());
-  assert.match(body, /106 waiting on you\*\* · Holds: 8 · Full list: `programme\.cjs attention`/, 'the eight active tasks have nobody at work on them: NOW · PAUSED holds');
+  assert.match(body, /106 waiting on you\*\* · Holds: 8 · Full list: `programme\.cjs attention`/, 'the eight active tasks have nobody at work on them: WORKING · PAUSED holds');
   assert.doesNotMatch(body, /CHILD_REOPENED|\*\*Waiting on you\*\*/);
   for (const entry of f.parent.attention) Object.assign(entry, { state: 'acknowledged', changed_at: f.now, due: new Date(Date.parse(f.now) + 3600000).toISOString() });
   assert.doesNotMatch(state.renderCurrentBlockBody(f.parent, f.children, f.issues, f.now, null, f.facts()), /waiting on you/);
