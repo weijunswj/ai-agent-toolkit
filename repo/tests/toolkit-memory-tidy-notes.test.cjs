@@ -593,10 +593,25 @@ test('missing path: a repository\'s own folder of a Toolkit name is never flagge
   const refused = cli(w, ['verify', '--worksheet', sheetFile(w)]);
   assert.equal(refused.code, 1);
   assert.match(refused.err, /Row \d+ \(own\.md\): this repository has its own skills\/ folder, so skills\/n8n-foo\/SKILL\.md may be its own path, not Toolkit's\./);
-  // The same folder in Toolkit's own repository is Toolkit's.
-  runGit(w.main, 'remote', 'set-url', 'origin', spawnSync('git', ['-C', ROOT, 'config', '--get', 'remote.origin.url'], { encoding: 'utf8' }).stdout.trim() || 'https://github.com/example/ai-agent-toolkit.git');
+  // The same folder in Toolkit's own repository is Toolkit's. The Toolkit copy here is a small one
+  // with its own origin, so this half runs in every checkout, one with no origin too (PR 2039 G2 L5).
+  const toolkit = path.join(w.base, 'toolkit-copy');
+  const versionFile = 'repo/contracts/toolkit-local-bridge/version.json';
+  fs.mkdirSync(path.dirname(path.join(toolkit, versionFile)), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, versionFile), path.join(toolkit, versionFile));
+  runGit(toolkit, 'init', '-q');
+  runGit(toolkit, 'add', '.');
+  runGit(toolkit, 'commit', '-q', '-m', 'release');
+  const toolkitUrl = 'https://github.com/example/ai-agent-toolkit.git';
+  runGit(toolkit, 'remote', 'add', 'origin', toolkitUrl);
+  runGit(w.main, 'remote', 'set-url', 'origin', toolkitUrl);
   fs.rmSync(sheetFile(w));
-  assert.equal(cli(w, ['check', '--out', sheetFile(w)]).code, 0);
+  assert.equal(cli(w, ['check', '--out', sheetFile(w)], { root: toolkit }).code, 0);
   sheet = readSheet(w);
-  if (TOOLKIT_REPO) assert.deepEqual(row(sheet, 'own.md').named, { 'missing-path': ['skills/n8n-foo/SKILL.md'] });
+  assert.deepEqual(row(sheet, 'own.md').named, { 'missing-path': ['skills/n8n-foo/SKILL.md'] });
+  // Another repository with that same Toolkit copy still owns its folder.
+  runGit(w.main, 'remote', 'set-url', 'origin', 'https://github.com/example/other-repository.git');
+  fs.rmSync(sheetFile(w));
+  assert.equal(cli(w, ['check', '--out', sheetFile(w)], { root: toolkit }).code, 0);
+  assert.deepEqual(row(readSheet(w), 'own.md').flags, []);
 });
