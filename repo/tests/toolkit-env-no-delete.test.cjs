@@ -832,3 +832,27 @@ test('old names: a key saved by another command while a save runs is never dropp
   assert.ok(names.includes('X1_TEST_RACE_KEY'), 'the key saved meanwhile keeps its name');
   assert.ok(!names.includes(OLD.wiped), 'the old name still goes');
 });
+
+test('a key backup entry is dropped only on the one delete path: the edit-file save, after the store delete', () => {
+  const calls = [];
+  for (const file of scriptFiles(SCRIPTS)) {
+    const text = fs.readFileSync(file, 'utf8');
+    for (const match of text.replace(/\r\n/g, '\n').matchAll(/\bdropForEditSave\(/g)) calls.push({ relative: path.relative(ROOT, file).replace(/\\/g, '/'), at: match.index, text });
+  }
+  const outside = calls.filter((call) => call.relative !== 'repo/scripts/toolkit-env-backup.cjs');
+  assert.deepEqual(outside.map((call) => call.relative), ['repo/scripts/toolkit-env.cjs'], 'one call site outside the backup module');
+  // Files may have CRLF line ends in a checkout.
+  const source = outside[0].text.replace(/\r\n/g, '\n');
+  const helper = source.indexOf('  #dropFromBackup(');
+  assert.ok(helper !== -1 && outside[0].at > helper && outside[0].at < source.indexOf('\n  }\n', helper), 'the call is inside #dropFromBackup');
+  const uses = [...source.matchAll(/this\.#dropFromBackup\(/g)].map((match) => match.index);
+  const save = source.indexOf('  #checkSave(');
+  assert.equal(uses.length, 1);
+  assert.ok(uses[0] > save && uses[0] < source.indexOf('\n  }\n', save), '#dropFromBackup runs only in the edit-file save');
+  assert.ok(uses[0] > source.indexOf('this.#store.removeForEditSave(name)', save), 'after the store delete');
+  // The backup module defines it once and never calls it itself.
+  assert.equal(calls.filter((call) => call.relative === 'repo/scripts/toolkit-env-backup.cjs').length, 1);
+  // Nothing removes the backup file itself.
+  const backupSource = fs.readFileSync(path.join(SCRIPTS, 'toolkit-env-backup.cjs'), 'utf8');
+  assert.doesNotMatch(backupSource.replace(/fs\.rmSync\((?:temp|prevTemp|lock), \{ force: true \}\)/g, ''), /\b(?:rmSync|unlinkSync|rmdirSync|unlink|rm)\(/, 'no delete of the backup or its previous versions');
+});
