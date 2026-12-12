@@ -1,5 +1,36 @@
 # Toolkit Changelog
 
+## 3.302.0
+
+### Fixed
+
+- **A rebuild of an open merge train never needs a force push:** a pushed train branch only moves forward, so `toolkit-merge-train.cjs build` now refuses a branch an open train pull request is on and names the rebuild on a new branch (`<branch>-r2`, then `-r3`) with the new `--replaces <train PR>`. That build counts the replaced train and the trains stacked on it as its own, and names the steps that push the new branch, open its pull request and close the one it replaces (and any train stacked on it). Every rebuild step the train prints (for an unlisted pull request inside a member at build or land, for a joiner inside an earlier or ejected member, and for a stacked build's member the train below does not list) now takes that form.
+- **A rebuilt train keeps the reason it runs beside another:** a build with `--replaces` takes the manifest's recorded `separate` reason, so the rebuild of a train built with `--separate` no longer refuses for the open train beside it.
+- **Join's step for an unlisted pull request says join:** when a joiner holds an open pull request neither manifest lists, the find line join names writes a join, so the step now says "then join again", not "then build again".
+- **A red main shows in the landing steps:** while main is red at its head, the turn-end owed check's landing step says first to fix main and land nothing on it until it is green, naming MAIN_RED, and `programme.cjs attention` shows the same first for each LAND_DUE and TRAIN_BOARD_DUE while a MAIN_RED finding is open.
+- **The readers-first test proves the default CHANGELOG read:** it also checks a running release above the newest flagged one, which a reader that skipped this copy's own CHANGELOG would raise past it.
+
+## 3.301.1
+
+### Fixed
+
+- **`toolkit env` stops listing old key names:** an applied edit save now drops every name from the key list that has no saved value, such as keys Windows cleared from Credential Manager or keys deleted there by hand. Empty `NAME=` placeholder lines stay, connected app entries still show a missing key, and "done" names what it dropped. `set` and `import-codex-env` never drop a name, and dropping a name never touches the store.
+
+## 3.301.0
+
+### Added
+
+- **Memory tidy checks the notes it removed again:** each backup now records the notes its run removed, with the evidence each removal cited. `check`, `apply` and the new read-only `recheck` (any session; `--all` for every memory folder on this computer) check that each removed note is still gone, still in its backup and still covered by the Toolkit text its removal quoted. A quote that moved to another current Toolkit file still covers its note; one left only in history does not. A note whose cover is gone, whose missing path is back, whose backup copy is gone or whose run stopped part-way is named, and a lost cover or a returned path comes with the offer to put it back.
+- **Put one note back:** the new `restore-note --backup <folder> --note <file>` puts back just that note and its MEMORY.md line from the backup, on the owner's yes, leaving later edits in the folder as they are. It refuses gate sessions and never writes over a different note of that name.
+- **After an update:** a session start that moves the Toolkit checkout adds one line to its update notice when a note memory tidy removed on this computer needs a look (at most 200 records read, local files only).
+
+### Changed
+
+- **Read quotes:** a quote may now start or end at any letter or digit edge in any script, such as right after a dash or slash, and a cut inside an accented word counts as mid-word. A quote that only repeats the note's MEMORY.md line no longer shows the note was opened, and each refusal names its own reason (not in the body, mid-word, or only text that loads without the note).
+- **Missing paths:** in a repository that has its own folder of the same name, a Toolkit path this release lacks is no longer flagged or accepted as evidence, since it may be the repository's own path (Toolkit's own checkout still flags it).
+- **Works around ties:** any further issue on a tie's clause (a second issue after a semicolon or in brackets, or a bare number after "and") now counts as unread instead of being read as one tie.
+- **Tests:** the memory tidy tests are split into three files, so each stays inside its time budget.
+
 ## 3.300.0 (one controller per GitHub account)
 
 ### Added
