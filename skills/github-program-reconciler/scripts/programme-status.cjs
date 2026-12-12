@@ -99,7 +99,7 @@ class TaskStatusReader {
   // The controller's turn-end read (INT-TK421-1425): every started task that lists blockers
   // (state.blockerRecheckDue), each entry checked live (met, unmet, dead, lane, unreadable or unknown), with `toolkit x.y.z` checked against
   // `installedVersion`, the copy the app loads for a new chat ('' when it cannot be read: unknown); then
-  // the open findings it must answer. Every NOW · BLOCKED task comes first, before any paused or held one
+  // the open findings it must answer. Every BLOCKED task comes first, before any paused or held one
   // (INT-TK421-1675: blocked work is looked at first and cleared every time), then the rest in board order.
   // A blocker naming the task itself or the parent reads `lane`: the lane's own wait, cleared like a met
   // one. Read-only, like read().

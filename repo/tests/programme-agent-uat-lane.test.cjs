@@ -224,13 +224,13 @@ test('row 8: the board and the task page tell a started agent UAT from one not s
   };
   const fresh = fixture();
   fresh.sweep();
-  assert.deepEqual(cells(fresh), ['NOW · PAUSED', 'Agent: UAT on PR #22 owed, not started', 'MERGED · Agent UAT owed, not started']);
+  assert.deepEqual(cells(fresh), ['WORKING · PAUSED', 'Agent: UAT on PR #22 owed, not started', 'MERGED · Agent UAT owed, not started']);
   fresh.recordAgent('STARTED');
   fresh.sweep();
-  assert.deepEqual(cells(fresh), ['NOW · IN PROGRESS', 'Agent: UAT on PR #22', 'MERGED · Agent UAT owed, started'], 'the write stamps the start\'s time, so the agent UAT reads as work in progress for a day');
+  assert.deepEqual(cells(fresh), ['WORKING · IN PROGRESS', 'Agent: UAT on PR #22', 'MERGED · Agent UAT owed, started'], 'the write stamps the start\'s time, so the agent UAT reads as work in progress for a day');
   fresh.recordAgent('FAILED');
   fresh.sweep();
-  assert.deepEqual(cells(fresh), ['NOW · PAUSED', 'Agent: UAT failed on PR #22', 'MERGED · Agent UAT owed']);
+  assert.deepEqual(cells(fresh), ['WORKING · PAUSED', 'Agent: UAT failed on PR #22', 'MERGED · Agent UAT owed']);
   // Until the binding's min_toolkit reads `agent_uat.at`, no write adds it (older copies refuse it), so a
   // started agent UAT reads as owed and started, not at work.
   const older = fixture({ readers: false });
@@ -238,7 +238,7 @@ test('row 8: the board and the task page tell a started agent UAT from one not s
   older.recordAgent('STARTED');
   older.sweep();
   assert.equal(older.child(LANDED).private.agent_uat.at, undefined);
-  assert.deepEqual(cells(older), ['NOW · PAUSED', 'Agent: UAT on PR #22 owed, started', 'MERGED · Agent UAT owed, started']);
+  assert.deepEqual(cells(older), ['WORKING · PAUSED', 'Agent: UAT on PR #22 owed, started', 'MERGED · Agent UAT owed, started']);
 });
 
 // The agent's record names the owed UAT's head (uatOwer reads only that head). A write that records a

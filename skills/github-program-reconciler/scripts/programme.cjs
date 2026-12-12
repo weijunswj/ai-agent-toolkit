@@ -94,6 +94,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const state = require('./programme-state.cjs');
+const laneHome = require('./programme-lane-home.cjs');
 const { RowPainter } = require('./programme-row-paint.cjs');
 const checkpoint = require('./programme-checkpoint.cjs');
 const attentionCache = require('./programme-attention-cache.cjs');
@@ -580,25 +581,31 @@ function refuseUnstartedAgentUat(context, parentDoc, role) {
 // successors of a live G1) never get around layer 1, and it never frees or adds a lane. One refusal
 // names the layer that stopped the start. `next` turns the task's document into the one the start would
 // write, so the count is the real one; nothing is written here.
+// It returns what the start does to the task's borrow record (programme-lane-home.cjs startDecision).
 function refuseStart(context, parentDoc, { issue, role, forPr = null, successor = false, next }, deps) {
   const lanes = laneCapRefusal(context, parentDoc, { issue, role, next }, deps);
-  if (lanes) throw new ProgrammeError(lanes.code, lanes.message);
+  if (lanes?.code) throw new ProgrammeError(lanes.code, lanes.message);
   refuseNewBuild(context, parentDoc, { issue, role, forPr, successor }, deps);
+  return lanes?.decision || null;
 }
 
 function laneCapRefusal(context, parentDoc, { issue, role, next }, deps) {
   const live = laneCapOf(context);
-  if (!Number.isSafeInteger(live)) return null;
+  // With no lane cap every start has its own lane, so a start never borrows and drops any borrow record.
+  if (!Number.isSafeInteger(live)) return { decision: { clear: true } };
   const snapshot = context.store.readSnapshot();
   const docs = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
   let after;
   // A start its own write would refuse is left to that write, which names the real reason.
   try { after = next(docs.get(issue) || null); } catch (error) { if (error.code) return null; throw error; }
   if (!after) return null;
-  const count = map => state.lanesInUse(parentDoc, map, new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, map));
-  const before = count(docs);
-  const total = count(new Map(docs).set(issue, after));
-  if (total <= before || total <= live) return null;
+  const facts = map => new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, map);
+  const board = facts(docs);
+  const before = state.lanesInUse(parentDoc, docs, board);
+  const total = state.lanesInUse(parentDoc, new Map(docs).set(issue, after), facts(new Map(docs).set(issue, after)));
+  // A start that fits only on a blocked home's lent lane borrows it (INT-TK421-1707, -1708).
+  const decision = laneHome.startDecision({ cap: live, before, after: total, issue, lanes: board.lanes, recorded: laneHome.borrowHome(docs.get(issue)) !== null });
+  if (total <= before || total <= live) return { decision };
   return { code: 'LANE_CAP', message: `${role} not assigned: the lane cap comes first, and every lane is in use (${before} of ${live}; G0, G1 and G2 sessions count together, a builder and its reviewer on one task as one lane). The open-PR cap never frees a lane, and fix rounds and successors still need one. Finish or close a gate first, or the owner raises the lane cap (toolkit-controller-settings.cjs set --here --live-lanes <n or uncapped>). Nothing was written.` };
 }
 
@@ -741,8 +748,8 @@ function laneHop({ held, live }, next) {
 
 function formatQueue(result) {
   const { rows, cycles } = result.queue;
-  const lines = [`Pick order of #${result.parent_issue} (state revision ${result.revision}): NOW · LANE HELD tasks first (a lane stays on its task until every row is done), then NOW · PAUSED tasks (in each, prerequisites met first), then QUEUED tasks in work order (priority, then quick wins (size S), then other work, then tasks marked last; a task follows the tasks it waits for (after)); a task that waits keeps its place and is skipped. Next: ${result.queue.next ? `#${result.queue.next}` : 'none'}.`,
-    ...(rows.length ? rows.map(row => `${row.place}. #${row.issue} · ${row.band === 'QUEUED' ? 'queued' : row.band === 'NOW · LANE HELD' ? 'held' : 'paused'} · ${row.step} · ${row.why}`) : ['No paused or queued tasks.']),
+  const lines = [`Pick order of #${result.parent_issue} (state revision ${result.revision}): a blocked home whose lent lane comes back first, then the task that borrowed it, then WORKING · LANE HELD tasks (a lane stays on its task until every row is done, through BLOCKED too), then WORKING · PAUSED tasks (in each, prerequisites met first), then QUEUED tasks in work order (priority, then quick wins (size S), then other work, then tasks marked last; a task follows the tasks it waits for (after)); a task that waits keeps its place and is skipped. Next: ${result.queue.next ? `#${result.queue.next}` : 'none'}.`,
+    ...(rows.length ? rows.map(row => `${row.place}. #${row.issue} · ${row.band === 'QUEUED' ? 'queued' : row.band === 'WORKING · LANE HELD' ? 'held' : 'paused'} · ${row.step} · ${row.why}`) : ['No paused or queued tasks.']),
     ...cycles.map(loop => `Loop (after set aside, DEPENDENCY_CYCLE): ${loop.map(number => `#${number}`).join(', ')}`),
     ...(result.verdicts_unread ? [`G2 verdicts not read (${result.verdicts_unread}): a merge due here may be a builder's fix due.`] : []),
     ...laneLines(result.lanes)];
@@ -1749,10 +1756,11 @@ const commands = {
     const current = context.store.read('child', args.issue).doc;
     const writer = requireGateWriter(context, parentDoc, current, outcome);
     // An assignment already issued (a repeated order) is not a new gate start.
+    let lane = null;
     if (current?.gate?.assignment?.id !== args.assignment) {
       refuseUnstartedAgentUat(context, parentDoc, args.role);
       const successor = Boolean(args.supersede) && current?.gate?.role === 'G1' && SUCCESSOR_STATES.includes(current.gate.state) && !state.isFinished(outcome, current);
-      refuseStart(context, parentDoc, { issue: args.issue, role: args.role, forPr: args['for-pr'] ?? null, successor,
+      lane = refuseStart(context, parentDoc, { issue: args.issue, role: args.role, forPr: args['for-pr'] ?? null, successor,
         next: doc => state.assignGate(doc || state.newChild({ repository: context.repository, outcome }), { assignment: args.assignment, role: args.role, supersede: Boolean(args.supersede), reason: args.reason || null, now: nowText(deps) }) }, deps);
     }
     const files = context.store.listJournals(args.issue);
@@ -1762,7 +1770,7 @@ const commands = {
       change: doc => {
         const next = state.assignGate(doc, { assignment: args.assignment, role: args.role, supersede: Boolean(args.supersede), reason: args.reason || null, now: nowText(deps) });
         sessionsDropped = gateSessionDrops(doc, next);
-        return next && markJournalsSeen(next, files);
+        return next && markJournalsSeen(laneHome.applyStart(next, lane, nowText(deps)), files);
       },
     });
     cacheGateSession(context, args, result.doc, deps);
@@ -1776,9 +1784,10 @@ const commands = {
     // Reopening an accepted gate opens a new assignment of its role, or of the role --role names; sending a
     // return back does not. The agent UAT hold and the open-PR cap read the role the new assignment will have.
     const gate = context.store.read('child', args.issue).doc?.gate;
+    let lane = null;
     if (gate?.state === 'RETIRED') {
       refuseUnstartedAgentUat(context, parentDoc, args.role || gate.role);
-      refuseStart(context, parentDoc, { issue: args.issue, role: args.role || gate.role, forPr: args['for-pr'] ?? null,
+      lane = refuseStart(context, parentDoc, { issue: args.issue, role: args.role || gate.role, forPr: args['for-pr'] ?? null,
         next: doc => doc && state.reopenGate(doc, { reason: args.reason, assignment: args.assignment || null, role: args.role || null, now: nowText(deps) }) }, deps);
     }
     const files = context.store.listJournals(args.issue);
@@ -1786,7 +1795,7 @@ const commands = {
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => {
       const next = state.reopenGate(doc, { reason: args.reason, assignment: args.assignment || null, role: args.role || null, now: nowText(deps) });
       sessionsDropped = gateSessionDrops(doc, next);
-      return markJournalsSeen(next, files);
+      return markJournalsSeen(laneHome.applyStart(next, lane, nowText(deps)), files);
     } });
     if (args.assignment) cacheGateSession(context, args, result.doc, deps);
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);

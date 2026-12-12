@@ -1,7 +1,7 @@
 'use strict';
 
 // A blocker naming the task itself or the programme's parent is the lane's own wait, never a prerequisite
-// (#1808, INT-TK421-1675, -1702). On 10 Dec 2026 fifteen tasks read NOW · BLOCKED on such blockers ("task
+// (#1808, INT-TK421-1675, -1702). On 10 Dec 2026 fifteen tasks read BLOCKED on such blockers ("task
 // #421: all 6 non-v4 build slots are in use ...; this task's next G1 starts when one frees", "task #421:
 // controller chat winding down for a handover ...", and #466's own "task #466: ... its G1 starts when a
 // build slot frees"), which hid real completion on the parent page; #1258 showed "Blocked: task #1258" for
@@ -72,17 +72,17 @@ function fixture(two, three = []) {
   };
 }
 
-test('red-first (row 48): the 10 Dec lane-wait blockers never show NOW · BLOCKED; each reads LANE HELD with its wait as the reason', () => {
+test('red-first (row 48): the 10 Dec lane-wait blockers never show BLOCKED; each reads LANE HELD with its wait as the reason', () => {
   for (const text of [SLOT_ON_PARENT, HANDOVER_ON_PARENT, SLOT_ON_ITSELF, FINISHED_GATE_ON_ITSELF]) {
     const f = fixture([text]);
     const band = f.band(2);
-    assert.equal(band.status, 'NOW · LANE HELD', text);
+    assert.equal(band.status, 'WORKING · LANE HELD', text);
     assert.ok(band.reason.startsWith(`Lane wait: ${text.slice(0, 80)}`), `the wait shows on the board as its own reason: ${band.reason}`);
     assert.equal(band.chore, null, 'no controller chore: the pick takes it');
   }
   // A real prerequisite beside a lane wait still blocks, and names only what holds the task.
   const mixed = fixture([SLOT_ON_PARENT, REAL]).band(2);
-  assert.deepEqual([mixed.status, mixed.reason], ['NOW · BLOCKED', `Blocked: ${REAL}`]);
+  assert.deepEqual([mixed.status, mixed.reason], ['BLOCKED', `Blocked: ${REAL}`]);
 });
 
 test('red-first (row 48): the pick takes a lane-wait task first, ahead of the queue', () => {
@@ -90,7 +90,7 @@ test('red-first (row 48): the pick takes a lane-wait task first, ahead of the qu
   const parent = f.parent();
   const order = state.pickOrder(parent, f.docs(), f.facts());
   assert.deepEqual(order.rows.slice(0, 2).map(row => [row.outcome.issue, row.band, row.waits, row.chore]),
-    [[2, 'NOW · LANE HELD', false, null], [3, 'NOW · LANE HELD', false, null]], 'held work first, nothing marked waiting');
+    [[2, 'WORKING · LANE HELD', false, null], [3, 'WORKING · LANE HELD', false, null]], 'held work first, nothing marked waiting');
   assert.equal(state.freeLanePick(parent, f.docs(), f.facts()), 2);
   assert.deepEqual(state.heldTasks(parent, f.docs(), f.facts()), [2, 3], 'a lane wait never frees the lane either');
 });
@@ -101,7 +101,7 @@ test('red-first (row 47): a sweep clears a stale lane-wait blocker with UNBLOCKE
     const report = f.run();
     assert.deepEqual(f.open('UNBLOCKED'), [2], text);
     assert.ok(report.findings.find(entry => entry.code === 'UNBLOCKED').detail.startsWith(`every blocker it lists is met now or is its lane's own wait: its lane's own wait, not a prerequisite (put it in next_action): "${text.slice(0, 60)}`));
-    assert.notEqual(f.band(2).status, 'NOW · BLOCKED');
+    assert.notEqual(f.band(2).status, 'BLOCKED');
     // The controller removes it; the finding resolves.
     f.mutate(2, () => ({ blockers: [] }));
     f.time(epoch + HOUR); f.run();
@@ -139,7 +139,7 @@ test('red-first (row 47): the turn-end prerequisite read leaves lane waits out, 
     'only #1592 is read; #3, waiting only on its lane, has nothing to read');
 });
 
-test('red-first (row 47): status --turn-end reads every NOW · BLOCKED task first, and a lane wait reads `lane`', () => {
+test('red-first (row 47): status --turn-end reads every BLOCKED task first, and a lane wait reads `lane`', () => {
   // #2 lists only its own lane's wait (LANE HELD, graph order first); #3 waits on the open #1592 (BLOCKED).
   const f = fixture([SLOT_ON_ITSELF], [REAL]);
   f.run();
@@ -151,11 +151,11 @@ test('red-first (row 47): status --turn-end reads every NOW · BLOCKED task firs
   assert.equal(cli.main(['status', '--turn-end', '--json'], deps), 0);
   const read = JSON.parse(out);
   assert.deepEqual(read.blocked.map(task => [task.issue, task.status, task.unblocked, task.entries.map(entry => entry.result)]),
-    [[3, 'NOW · BLOCKED', false, ['unmet']], [2, 'NOW · LANE HELD', true, ['lane']]]);
+    [[3, 'BLOCKED', false, ['unmet']], [2, 'WORKING · LANE HELD', true, ['lane']]]);
   out = ''; cli.main(['status', '--turn-end'], deps);
-  assert.match(out, /^#3 NOW · BLOCKED: still blocked\n- unmet: task #1592: automation reruns/m);
-  assert.match(out, /^#2 NOW · LANE HELD: UNBLOCKED: remove its blockers \(a blocker naming the task itself or the parent is its lane's own wait: put that wait in next_action\) and resume it in its own lane when it waited only on its own pull request or its own lane, else in the next free lane\n- lane: task #2: PR 1960 landed/m);
-  assert.ok(out.indexOf('#3 NOW · BLOCKED') < out.indexOf('#2 NOW · LANE HELD'), 'blocked first');
+  assert.match(out, /^#3 BLOCKED: still blocked\n- unmet: task #1592: automation reruns/m);
+  assert.match(out, /^#2 WORKING · LANE HELD: UNBLOCKED: remove its blockers \(a blocker naming the task itself or the parent is its lane's own wait: put that wait in next_action\) and resume it in its own lane when it waited only on its own pull request or its own lane, else in the next free lane\n- lane: task #2: PR 1960 landed/m);
+  assert.ok(out.indexOf('#3 BLOCKED') < out.indexOf('#2 WORKING · LANE HELD'), 'blocked first');
 });
 
 test('red-first (row 47): a blocker no check can read is named at the first turn end, not four hours later', () => {
