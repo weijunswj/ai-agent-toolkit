@@ -30,17 +30,17 @@ const CONFLICT_TABLE = ['### Ejected', '', 'These did not board.', '', '| Pull r
 // find's --live facts: ready pull requests (G2 PASS at their head, green), lone landings (open, carrying
 // version.json, their checks as given) and open train pull requests (an extra body tail for ejections).
 function facts(f, { ready = [], lone = [], trains = [], main = green }) {
-  const pulls = ready.map(number => ({ number, draft: false, base: { ref: 'main' }, head: { sha: sha(number) }, body: `Change ${number}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}` }));
-  for (const [number] of lone) pulls.push({ number, draft: false, base: { ref: 'main' }, head: { sha: sha(number) }, body: `Landing ${number} alone.\n\nBump: minor\nUAT: NOT_REQUIRED (internal)` });
+  const pulls = ready.map(number => ({ number, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: sha(number) }, body: `Change ${number}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}` }));
+  for (const [number] of lone) pulls.push({ number, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: sha(number) }, body: `Landing ${number} alone.\n\nBump: minor\nUAT: NOT_REQUIRED (internal)` });
   for (const entry of trains) {
     const table = entry.members.map(pr => `| #${pr} | \`${sha(pr)}\` | NORMAL | patch | x |`).join('\n');
-    pulls.push({ number: entry.pr, draft: false, base: { ref: entry.base || 'main' }, head: { ref: entry.branch, sha: sha(entry.pr), repo: { full_name: 'example/repo' } },
+    pulls.push({ number: entry.pr, draft: false, user: { login: 'example-builder' }, base: { ref: entry.base || 'main' }, head: { ref: entry.branch, sha: sha(entry.pr), repo: { full_name: 'example/repo' } },
       body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n${table}\n\n${entry.tail || ''}\n` });
   }
   const file = path.join(f.root, `facts-${Math.random().toString(16).slice(2)}.json`);
   fs.writeFileSync(file, JSON.stringify({
-    default_branch: 'main', pulls, ...checkFacts.live(null, main),
-    comments: Object.fromEntries(ready.map(number => [number, [{ body: `Toolkit-G2: PASS ${sha(number)} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0`, author_association: 'OWNER', created_at: '2026-11-30T00:01:00Z' }]])),
+    default_branch: 'main', viewer: 'example-builder', pulls, ...checkFacts.live(null, main),
+    comments: Object.fromEntries(ready.map(number => [number, [{ body: `Toolkit-G2: PASS ${sha(number)} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0`, user: { login: 'example-builder' }, author_association: 'OWNER', created_at: '2026-11-30T00:01:00Z' }]])),
     ...checkFacts.liveAll([...ready.map(number => [sha(number), green]), ...lone.map(([number, checks]) => [sha(number), checks])]),
     files: Object.fromEntries([...ready.map(number => [number, [`f${number}.txt`]]), ...lone.map(([number]) => [number, [VERSION_FILE, `f${number}.txt`]])]),
   }));

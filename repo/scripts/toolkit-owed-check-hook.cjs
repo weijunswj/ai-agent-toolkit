@@ -557,8 +557,12 @@ function landingRead({ root, repository, env, deps }) {
     // The open list once, for the landing rule and the free build slot count (slotsHere) alike.
     const reader = new state.ProgrammeGraphReader({ transport, repository });
     const open = reader.graphPullRequests('open', () => {}).filter(pr => pr.state === 'OPEN');
+    // Only our own account's pull requests are judged (own-account.cjs). With our login unread this is a
+    // failed read, as the sweep's ACCOUNT_UNREAD is: the cache's landing findings still stop the turn.
+    const account = reader.ownAccount();
+    if (!account.known) return { read: false, items: [], verdicts: null, ownerWait: null, moved: null, open: null, note: `your GitHub login could not be read (${oneLine(account.reason, 80)}), so ready pull requests left waiting were not checked here` };
     const due = state.landingDue({ reader, binding, now: new Date(deps.nowMs ?? Date.now()).toISOString(), open, carries });
-    return { read: true, note: null, open, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.map(entry => entry.number) : [],
+    return { read: true, note: null, open, account, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.map(entry => entry.number) : [],
       moved: Array.isArray(due.moved) ? due.moved : [], items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing',
         restates: `${entry.code}:${entry.number}`, pr: entry.number, head: entry.head, text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
   } catch (error) {
@@ -585,7 +589,7 @@ function deadlineTransport(state, budgetMs) {
 function slotsHere({ root, repository, cache, landing, ready, deps }) {
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   const commands = new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {});
-  const loadReport = builds => require(path.join(SCRIPTS, 'landing-route.cjs')).loadReport({ load: state.buildLoad({ open: landing.open, builds, repository }),
+  const loadReport = builds => require(path.join(SCRIPTS, 'landing-route.cjs')).loadReport({ load: state.buildLoad({ open: landing.open, builds, repository, account: landing.account }),
     ready: state.readyTasks(ready, { open: landing.open, repository, tracked: [...(cache?.lanes?.picks || []), ...builds] }),
     findStep: args => commands.train('find', args) });
   return freeSlots({ repository, cache, landing, loadReport, liveLanes: () => (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))() });

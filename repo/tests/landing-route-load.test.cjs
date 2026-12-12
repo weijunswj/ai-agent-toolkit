@@ -17,8 +17,29 @@ const FIND = args => new (require('../scripts/toolkit-landing-commands.cjs').Lan
 const REPOSITORY = 'acme/app';
 const BOT = /(?:\[bot\]$|^app\/)/i;
 const isBot = author => BOT.test(author);
+const { OwnAccount } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/own-account.cjs'));
+const OWNER = OwnAccount.of('owner');
 const pr = (number, extra = {}) => ({ number, state: 'OPEN', branch: `task/${number}`, author: 'owner', head_repo: REPOSITORY, train: [], draft: false, ...extra });
-const load = (open, builds = []) => route.openPrLoad({ open, builds, repository: REPOSITORY, isBot });
+const load = (open, builds = []) => route.openPrLoad({ open, builds, repository: REPOSITORY, isBot, account: OWNER });
+
+// #1934 S1 (one controller per GitHub account): only open task PRs our own account opened count; another
+// account's are named, not counted, so a teammate's PRs never take our build slots, and a teammate's PR
+// that claims our task does not stand in for our build. With our login unread every PR counts, and the
+// line says why. Red on the parent: every author's PR counted and nothing was named.
+test('#1934: another account\'s open task PRs are named and not counted; an unread login counts every one', () => {
+  const open = [pr(1), pr(2, { author: 'teammate-2' }), pr(3, { author: 'teammate-2', draft: true }), pr(4, { author: 'OWNER' }), pr(5, { author: 'dependabot[bot]' })];
+  const builds = [{ issue: 60, prs: [2] }, { issue: 61, prs: [1] }];
+  const mine = route.openPrLoad({ open, builds, repository: REPOSITORY, isBot, account: OWNER });
+  assert.deepEqual({ prs: mine.prs, builds: mine.builds, count: mine.count, others: mine.others, unread: mine.unread }, { prs: [1, 4], builds: [60], count: 3, others: [2, 3], unread: null });
+  const line = route.loadReport({ load: mine, findStep: FIND }).line;
+  assert.match(line, /^Open task work: 3 of 9 \(2 PRs #1, #4, 1 build with no PR yet on #60\)/);
+  assert.match(line, /other accounts' open PRs #2, #3 are left alone and not counted/);
+  const unread = route.openPrLoad({ open, builds, repository: REPOSITORY, isBot, account: OwnAccount.unread('`gh api user` did not answer') });
+  assert.deepEqual({ prs: unread.prs, builds: unread.builds, count: unread.count, others: unread.others }, { prs: [1, 2, 3, 4], builds: [], count: 4, others: [] });
+  assert.match(route.loadReport({ load: unread, findStep: FIND }).line, /your GitHub login could not be read \(`gh api user` did not answer\), so every open task PR counts/);
+  assert.match(route.buildRefusal({ issue: 70, load: { ...unread, count: 9 }, findStep: FIND }).message, /your GitHub login could not be read/);
+  assert.throws(() => route.openPrLoad({ open, builds, repository: REPOSITORY, isBot }), TypeError, 'a missing account fails loudly');
+});
 
 test('M2: each PR or task shape counts or not', () => {
   const rows = [
