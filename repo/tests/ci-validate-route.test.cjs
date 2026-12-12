@@ -142,7 +142,7 @@ test('every way an earlier run differs from this code runs in full', async () =>
     ['another head commit', (r) => { r.run.head_sha = OTHER; }, /another head commit/],
   ];
   const validateCases = [
-    ['a cancelled Windows pack group', (r) => { r.jobs.find((job) => job.name === 'hook-pack-windows (env-edit+fault+gate-chat+merge-auto+merge-launch)').conclusion = 'cancelled'; }, /hook-pack-windows \(env-edit\+fault\+gate-chat\+merge-auto\+merge-launch\) finished as cancelled/],
+    ['a cancelled Windows pack group', (r) => { r.jobs.find((job) => job.name === 'hook-pack-windows (env-edit+fault+gate-chat)').conclusion = 'cancelled'; }, /hook-pack-windows \(env-edit\+fault\+gate-chat\) finished as cancelled/],
     ['a skipped clock-ahead run (an earlier light run)', (r) => { r.jobs.find((job) => job.name === 'tests-clock-ahead').conclusion = 'skipped'; }, /tests-clock-ahead finished as skipped/],
     ['a job still running', (r) => { Object.assign(r.jobs.find((job) => job.name === `hook-pack (${shards.HOOK_PACK_LINUX_GROUPS[0]})`), { status: 'in_progress', conclusion: null }); }, /hook-pack \([a-z+-]+\) finished as in_progress/],
     ['no clock-ahead summary', (r) => { r.artifacts = []; }, /kept no clock-ahead-summary artifact/],
