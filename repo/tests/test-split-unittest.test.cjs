@@ -426,7 +426,7 @@ test('the unittest reader names doctests whose header is not a plain identifier,
   assert.deepEqual(otherModules(optimised('test_m'), 'test_m'), []);
   // A class test whose docstring reads like that header is the class's test.
   assert.deepEqual(otherModules("test_a (test_m.C.test_a)\nSkipping tests from docpkg ... skipped 'later'", 'test_m'), []);
-  assert.deepEqual(otherModules('Skipping tests from docpkg\nSkipping tests from elsewhere ... ok', 'test_m'), []);
+  assert.deepEqual(otherModules('Skipping tests from docpkg\nSkipping tests from elsewhere ... ok', 'test_m'), ['unread result header Skipping tests from elsewhere']);
 
   // The reader names each skipped one by its own header, not by the test before it.
   const tail = (ran, status) => ['', '', '-'.repeat(70), ran, '', status, ''].join('\n');
@@ -443,10 +443,11 @@ test('the unittest reader names doctests whose header is not a plain identifier,
 // The reader's guards on doctest-shaped lines unittest and doctest never print: each would otherwise
 // name a doctest (PR 2004 G2 L3). The `Doctest: ` prefix of the description, the `Skipping tests
 // from ` prefix of the -OO stand-in, and the ` ... ` after its repeated header.
+// Each such result is still a result in no known shape, so it is named as that (PR 2016 G2 L4).
 test('the unittest reader names no doctest from lines that only look like one', () => {
-  assert.deepEqual(otherModules('x y (a)\nABCDEFGHIa.x y ... ok', 'test_m'), []);
-  assert.deepEqual(otherModules('custom check\ncustom check ... ok', 'test_m'), []);
-  assert.deepEqual(otherModules('Skipping tests from docpkg\nSkipping tests from docpkgx ... ok', 'test_m'), []);
+  assert.deepEqual(otherModules('x y (a)\nABCDEFGHIa.x y ... ok', 'test_m'), ['unread result header ABCDEFGHIa.x y']);
+  assert.deepEqual(otherModules('custom check\ncustom check ... ok', 'test_m'), ['unread result header custom check']);
+  assert.deepEqual(otherModules('Skipping tests from docpkg\nSkipping tests from docpkgx ... ok', 'test_m'), ['unread result header Skipping tests from docpkgx']);
   // The controls: the same lines as unittest prints them are read.
   assert.deepEqual(otherModules('x y (a)\nDoctest: a.x y ... ok', 'test_m'), ['doctest a.x y']);
   assert.deepEqual(otherModules("Skipping tests from docpkg\nSkipping tests from docpkg ... skipped 'later'", 'test_m'), ['doctest docpkg']);
@@ -477,7 +478,63 @@ test('the unittest reader names tests whose results name no module', () => {
   assert.deepEqual(otherModules(failed, 'test_m'), []);
 });
 
-const otherModuleMessage = (unit, others, module) => `${unit}: its run also ran tests outside module ${module}, or tests that name no module (${others}), so it has no result. Tests of another module would be counted again in every unit that reaches them: a package load_tests that ignores its pattern argument, a TestCase class imported from another module, or a load_tests that adds another module's doctests. A FunctionTestCase or a DocFileSuite file names no module, so its owner is unknown. Make load_tests use its pattern and add only this module's doctests, import no TestCase class, and write FunctionTestCase and DocFileSuite tests as this module's TestCase methods or doctests.\n`;
+// PR 2016 G2 L4: a FunctionTestCase subclass's header is its class's dotted name and the function's
+// name (`helpers.MyCase (check)`), so its module is read from the class; and a result whose header is
+// in no shape the reader knows (a TestCase with its own __str__) names no module, so it is named,
+// never counted unseen. Headers as Python 3.14 prints them.
+test('the unittest reader reads FunctionTestCase subclass headers and names result headers in no known shape', () => {
+  assert.deepEqual(otherModules('helpers.MyCase (check) ... ok', 'test_m'), ['function test helpers.MyCase (check)']);
+  assert.deepEqual(otherModules('pkg.helpers.MyCase (check)\nmy doc ... ok', 'test_m'), ['function test pkg.helpers.MyCase (check)']);
+  assert.deepEqual(otherModules('test_mx.MyCase (check) ... ok', 'test_m'), ['function test test_mx.MyCase (check)']);
+  assert.deepEqual(otherModules('test_m.MyCase (check) ... ok', 'test_m'), []);
+  assert.deepEqual(otherModules('test_m.Outer.MyCase (check)\nmy doc ... FAIL', 'test_m'), []);
+  // Unknown shapes, with a result on the header line or after a docstring line.
+  assert.deepEqual(otherModules('shared check ... ok', 'test_m'), ['unread result header shared check']);
+  assert.deepEqual(otherModules("shared check ... skipped 'later'", 'test_m'), ['unread result header shared check']);
+  assert.deepEqual(otherModules('custom header\nits docstring ... ERROR', 'test_m'), ['unread result header its docstring']);
+  for (const result of ['expected failure', 'unexpected success', 'FAIL', 'ERROR', 'skipped "later"']) {
+    assert.deepEqual(otherModules(`odd ... ${result}`, 'test_m'), ['unread result header odd'], result);
+  }
+  // Controls: every shape unittest and doctest print is read, a docstring line after a known header is
+  // its description, output a test writes after its header ends with the result on a line of its own,
+  // and the failure report after the first separator line is not a result.
+  const read = [
+    'test_a (test_m.T.test_a) ... ok',
+    'test_b (test_m.T.test_b)',
+    'my doc ... ok',
+    'test_c (test_m.T.test_c) ... printed by the test',
+    'ok',
+    'test_d (test_m.T.test_d) ... ',
+    '  test_d (test_m.T.test_d) [case] (i=1) ... FAIL',
+    'test_e (test_m.T)',
+    'old doc ... skipped \'later\'',
+    'setUpModule (test_m) ... ERROR',
+    'triple (test_m)',
+    'Doctest: test_m.triple ... ok',
+    'test_m ()',
+    'Doctest: test_m ... ok',
+    'odd key (test_m.__test__)',
+    'Doctest: test_m.__test__.odd key ... ok',
+    'Skipping tests from test_m',
+    "Skipping tests from test_m ... skipped 'DocTestSuite will not work with -O2 and above'",
+    '/repo/pkg/tests/own.txt',
+    'Doctest: own.txt ... ok',
+    'unittest.case.FunctionTestCase (check)',
+    'its doc ... ok',
+    '',
+    '='.repeat(70),
+    'FAIL: test_d (test_m.T.test_d) [case] (i=1)',
+    '-'.repeat(70),
+    'AssertionError: shared check ... ok',
+    'shared check ... ok',
+  ].join('\n');
+  assert.deepEqual(otherModules(read, 'test_m'), ['doc file own.txt', 'function test check']);
+  // The reader's own guard: a header-only line with a result after it is not a description when the
+  // header line already held a result.
+  assert.deepEqual(otherModules('test_a (test_m.T.test_a) ... ok\nshared check ... ok', 'test_m'), ['unread result header shared check']);
+});
+
+const otherModuleMessage = (unit, others, module) => `${unit}: its run also ran tests outside module ${module}, or tests that name no module (${others}), so it has no result. Tests of another module would be counted again in every unit that reaches them: a package load_tests that ignores its pattern argument, a TestCase class imported from another module, or a load_tests that adds another module's doctests. A FunctionTestCase whose class is not this module's, a DocFileSuite file, or a result header in no shape the reader knows (a TestCase with its own __str__) names no module, so its owner is unknown. Make load_tests use its pattern and add only this module's doctests, import no TestCase class, write FunctionTestCase and DocFileSuite tests as this module's TestCase methods or doctests, and keep unittest's own __str__.\n`;
 
 // Real Python: two units adding one DocFileSuite file, FunctionTestCases of another module's and the
 // unit's own function, and a TestCase imported from a module named `modé` give no result; a unit
@@ -515,6 +572,26 @@ test('a unittest unit refuses tests that name no module and a non-ASCII module\'
     { file: unitPath('test_nown.py'), name: 'test_sk\u00ed', kind: 'skip', suite: ['T\u00e4'] },
     { tests: 2, passed: 1, failed: 0, skipped: 1, todo: 0, cancelled: 0 },
   ]);
+});
+
+// Real Python (PR 2016 G2 L4): a unit that adds another module's FunctionTestCase subclass, or runs a
+// TestCase with its own __str__, gets no result, naming what it could not place.
+test('a unittest unit refuses another module\'s FunctionTestCase subclass and a result header in no known shape', (t) => {
+  const root = fixture(t, {
+    'helpers.py': 'import unittest\n\n\nclass MyCase(unittest.FunctionTestCase):\n    pass\n\n\ndef check():\n    pass\n',
+    'shared.py': 'import unittest\n\n\nclass Shared(unittest.TestCase):\n    def __str__(self):\n        return "shared check"\n\n    def test_shared(self):\n        pass\n',
+    'test_fsub.py': 'import unittest\nimport helpers\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTest(helpers.MyCase(helpers.check))\n    return tests\n',
+    'test_str.py': 'import unittest\nfrom shared import Shared\n',
+  });
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-unittest-unread-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  for (const [name, others] of [['test_fsub.py', 'function test helpers.MyCase (check)'], ['test_str.py', 'unread result header shared check']]) {
+    const results = path.join(work, `${name}.jsonl`);
+    const run = spawnSync(process.execPath, [RUNNER, '--results', results, '--jobs', '1', '--python', defaultPython(), unitPath(name)], { cwd: root, encoding: 'utf8' });
+    assert.equal(run.status, 1, `${name}: ${run.stderr}`);
+    assert.ok(run.stderr.includes(otherModuleMessage(unitPath(name), others, path.posix.basename(name, '.py'))), run.stderr);
+    assert.equal(fs.existsSync(results) ? fs.readFileSync(results, 'utf8') : '', '', `${name} has no result`);
+  }
 });
 
 // A package's load_tests that ignores its pattern adds its tests to every unit's run; each unit would

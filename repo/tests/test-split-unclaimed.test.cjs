@@ -54,6 +54,24 @@ test('signal 1: a tracked file named like a test that no piece claims is a findi
   assert.deepEqual(check(files, { claimed: ['repo/tests/a.test.cjs'] }), named.map((file) => `${file} is named like a test file, and no runner piece claims it`).sort());
 });
 
+// PR 2016 G2 L5: a Django-style repository (tests.py in an app, a manage.py test step) and bare
+// test*.py names (unittest's and Django's own pattern) are found; a name Python cannot import is not
+// one any runner's default pattern takes.
+test('signal 1 and signal 4 find Django-style tests: tests.py, bare test*.py names and manage.py test steps', () => {
+  const workflow = 'jobs:\n  a:\n    steps:\n      - run: pip install -r requirements.txt\n      - run: python manage.py test --parallel\n';
+  const files = { 'app/__init__.py': '', 'app/tests.py': '', 'app/models.py': '', 'tests/testapi.py': '', 'tests/test.py': '', 'tests/test-dash.py': '', 'tests/testing.md': '', 'requirements.txt': 'Django==5.2\n', '.github/workflows/ci.yml': workflow };
+  assert.deepEqual(check(files), [
+    '.github/workflows/ci.yml line 5 runs django-test tests outside the shard engine, so they run twice or unchecked (ignore key: django-test)',
+    'app/tests.py is named like a test file, and no runner piece claims it',
+    'tests/test.py is named like a test file, and no runner piece claims it',
+    'tests/testapi.py is named like a test file, and no runner piece claims it',
+  ]);
+  for (const step of ['django-admin test --settings=app.settings', 'python -m django test', 'python3 ./manage.py "test" app']) {
+    assert.deepEqual(check({ '.github/workflows/ci.yml': `jobs:\n  a:\n    steps:\n      - run: ${step}\n` }), ['.github/workflows/ci.yml line 4 runs django-test tests outside the shard engine, so they run twice or unchecked (ignore key: django-test)'], step);
+  }
+  assert.deepEqual(check({ '.github/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: python manage.py migrate\n' }), []);
+});
+
 test('signal 2: a test config for a tool no bound piece runs is a finding, and a piece of that tool clears it', () => {
   const configs = { 'pytest.ini': 'pytest', 'tests/conftest.py': 'pytest', 'tox.ini': 'tox', 'noxfile.py': 'nox', 'vitest.config.ts': 'vitest', 'vitest.workspace.mjs': 'vitest', 'jest.config.cjs': 'jest', '.mocharc.yml': 'mocha', 'karma.conf.js': 'karma', 'ava.config.js': 'ava', 'playwright.config.ts': 'playwright', 'cypress.config.js': 'cypress', 'phpunit.xml.dist': 'phpunit', '.rspec': 'rspec' };
   const files = Object.fromEntries(Object.keys(configs).map((file) => [file, '']));
@@ -84,6 +102,23 @@ test('signal 3: test tools in dependency and project files, and package.json tes
     'package.json script "test" runs jest outside the shard engine (ignore key: script:test)',
     'package.json script "test:py" runs pytest outside the shard engine (ignore key: script:test:py)',
     'package.json script "test:x" is a test script that does not run the shard engine (node repo/scripts/run-tests.cjs) (ignore key: script:test:x)',
+  ]);
+  // After the engine command, only what follows a shell separator is another command: the engine's
+  // own arguments (a test file or summary named after a test tool) are not read (PR 2016 G2 L8).
+  assert.deepEqual(check({ 'package.json': pkg({ scripts: {
+    test: `${ENGINE} repo/tests/test-split-pytest.test.cjs`,
+    'test:v': `${ENGINE} --summary vitest-summary.json --shard jest-1`,
+    'test:or': `${ENGINE} --all || python -m pytest`,
+    'test:bg': `${ENGINE} --all & jest`,
+    'test:sub': `${ENGINE} $(vitest list)`,
+    'test:tick': `${ENGINE} \`mocha --version\``,
+    'test:pipe': `${ENGINE} --all | go test ./...`,
+  } }) }), [
+    'package.json script "test:bg" runs jest outside the shard engine (ignore key: script:test:bg)',
+    'package.json script "test:or" runs pytest outside the shard engine (ignore key: script:test:or)',
+    'package.json script "test:pipe" runs go-test outside the shard engine (ignore key: script:test:pipe)',
+    'package.json script "test:sub" runs vitest outside the shard engine (ignore key: script:test:sub)',
+    'package.json script "test:tick" runs mocha outside the shard engine (ignore key: script:test:tick)',
   ]);
   // Python, Go and Ruby project files are read whole: any mention of a test tool is a finding.
   assert.deepEqual(check({
@@ -157,6 +192,9 @@ test('signal 4 reads the whole file: quotes, backslashes, folded lines and any l
     ['node --experimental-vm-modules \\  \r\n            --test repo/tests', 'node-test'],
     ['mvn -B \\\n            test', 'jvm-test'],
     ['./gradlew `\n            check', 'jvm-test'],
+    // cmd.exe's caret continuation too (PR 2016 G2 L11).
+    ['node ^\r\n            --test repo/tests', 'node-test'],
+    ['mvn -B ^  \n            test', 'jvm-test'],
   ];
   for (const [step, tool] of continued) {
     assert.deepEqual(check({ '.github/workflows/ci.yml': `jobs:\n  a:\n    steps:\n      - run: |\n          ${step}\n      - run: npm test\n` }), [
@@ -173,6 +211,43 @@ test('signal 4 reads the whole file: quotes, backslashes, folded lines and any l
     const result = hostile.timing((text) => check({ '.github/workflows/ci.yml': text }), (size) => `run: node ${unit.repeat(Math.ceil(size / unit.length))}`);
     assert.ok(result.ok, `${JSON.stringify(unit)}: ${result.message}`);
   }
+});
+
+// PR 2016 G2 L6: a CI step that calls a shell script or make runs what that file runs. Signal 4 reads
+// each tracked shell script a CI step (or a script it reads) names, and every tracked Makefile once a
+// step runs make; a test command there is a finding on that file, naming who calls it.
+test('signal 4 follows a CI step into the shell scripts and Makefiles it calls', () => {
+  const files = {
+    '.github/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: bash scripts/ci.sh\n      - run: ./tools/check.ps1 -Fast\n      - run: make lint\n      - run: cmd /c BUILD.cmd\n        working-directory: win\n',
+    'scripts/ci.sh': '#!/bin/sh\nset -e\nnpm run build\n. "$(dirname "$0")/inner.sh"\n',
+    'scripts/inner.sh': 'echo hi\npython -m pytest -q\n',
+    'tools/check.ps1': "Write-Host 'checking'\ngo test ./...\n",
+    'win/build.cmd': '@echo off\r\ndotnet test App.sln\r\n',
+    Makefile: 'lint:\n\truff check .\ncheck:\n\tcargo test\n',
+    'sub/rules.mk': 'unit:\n\tjest --ci\n',
+    'scripts/unused.sh': 'pytest\n',
+    'scripts/quiet.sh': 'echo nothing to test\n',
+  };
+  assert.deepEqual(check(files), [
+    'Makefile line 4 runs cargo-test tests outside the shard engine, so they run twice or unchecked (called from .github/workflows/ci.yml) (ignore key: cargo-test)',
+    'scripts/inner.sh line 2 runs pytest tests outside the shard engine, so they run twice or unchecked (called from scripts/ci.sh) (ignore key: pytest)',
+    'sub/rules.mk line 2 runs jest tests outside the shard engine, so they run twice or unchecked (called from .github/workflows/ci.yml) (ignore key: jest)',
+    'tools/check.ps1 line 2 runs go-test tests outside the shard engine, so they run twice or unchecked (called from .github/workflows/ci.yml) (ignore key: go-test)',
+    'win/build.cmd line 2 runs dotnet-test tests outside the shard engine, so they run twice or unchecked (called from .github/workflows/ci.yml) (ignore key: dotnet-test)',
+  ]);
+  // Red first: before, only the workflow's own lines were read, and it runs no test command itself.
+  assert.deepEqual(check({ '.github/workflows/ci.yml': files['.github/workflows/ci.yml'] }), []);
+  // No make step, no Makefile read; a called script that cannot be read is a finding; an ignore keyed
+  // by the script and its tool answers its finding.
+  const noMake = { ...files, '.github/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: bash scripts/quiet.sh\n' };
+  assert.deepEqual(check(noMake), []);
+  // A name inside a longer name is another file: unused.sh is not called by xunused.sh or unused.shx.
+  assert.deepEqual(check({ ...noMake, '.github/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: bash scripts/xunused.sh unused.shx\n' }), []);
+  assert.deepEqual(check({ ...noMake, 'scripts/quiet.sh': null }), ['scripts/quiet.sh could not be read, so its tests cannot be checked']);
+  const one = { '.github/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: bash scripts/inner.sh\n', 'scripts/inner.sh': files['scripts/inner.sh'] };
+  assert.deepEqual(check(one, { ignores: [{ glob: 'scripts/inner.sh', tool: 'pytest', reason: 'the nightly job runs it' }] }), []);
+  // A script that calls itself, or two that call each other, are read once each.
+  assert.deepEqual(check({ '.github/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: bash a.sh\n', 'a.sh': 'bash b.sh\n', 'b.sh': 'bash a.sh\nnpm test\n' }), ['b.sh line 2 runs npm-test tests outside the shard engine, so they run twice or unchecked (called from a.sh) (ignore key: npm-test)']);
 });
 
 test('an ignore with a reason answers a finding; an unused ignore, or one without a reason, is a finding', () => {
@@ -281,6 +356,7 @@ test('every file unittest discover would run below a bound folder is claimed or 
     'tests/sub/test_named.py': testCase,
     'tests/sub/testinner.py': testCase,
     'tests/sub/tests.py': testCase,
+    'tests/sub/TestCaps.py': testCase,
     'tests/sub/deeper/__init__.py': '',
     'tests/sub/deeper/testdeep.py': testCase,
     'tests/sub/nopkg/testx.py': testCase,
@@ -293,13 +369,18 @@ test('every file unittest discover would run below a bound folder is claimed or 
   const piece = unittestPiece({ dirs: ['tests'], python: 'python' });
   const claimed = engine.discoverUnits(root, [piece]).units;
   assert.deepEqual(claimed, ['tests/test_top.py']);
-  const toolTests = piece.toolTests(Object.keys(files)).map((file) => ({ file, tool: 'unittest' }));
+  const toolTests = piece.toolTests(Object.keys(files), (file) => files[file]).map((entry) => ({ ...entry, tool: 'unittest' }));
+  // Bare test*.py names are named like a test file wherever they are (PR 2016 G2 L5); the piece names
+  // the names only discover's case-blind match takes.
   const named = [
     'tests/Test_Upper.py is a file unittest would run as a test, and no runner piece claims it',
-    'tests/sub/deeper/testdeep.py is a file unittest would run as a test, and no runner piece claims it',
+    'tests/data/testdata.py is named like a test file, and no runner piece claims it',
+    'tests/sub/TestCaps.py is a file unittest would run as a test, and no runner piece claims it',
+    'tests/sub/deeper/testdeep.py is named like a test file, and no runner piece claims it',
+    'tests/sub/nopkg/testx.py is named like a test file, and no runner piece claims it',
     'tests/sub/test_named.py is named like a test file, and no runner piece claims it',
-    'tests/sub/testinner.py is a file unittest would run as a test, and no runner piece claims it',
-    'tests/sub/tests.py is a file unittest would run as a test, and no runner piece claims it',
+    'tests/sub/testinner.py is named like a test file, and no runner piece claims it',
+    'tests/sub/tests.py is named like a test file, and no runner piece claims it',
   ];
   assert.deepEqual(check(files, { claimed, pieceIds: ['unittest'], toolTests }), named);
   // Real Python: every module discover runs is claimed or named, and it does run the package files.
@@ -316,6 +397,53 @@ test('every file unittest discover would run below a bound folder is claimed or 
   const err = sink();
   assert.equal(runTests.main(['--unclaimed'], { root, out: sink(), err, pieces: [piece], ignores: [] }), 1);
   assert.deepEqual(err.text().split('\n- ').slice(1).map((line) => line.trimEnd()), named);
+});
+
+// PR 2016 G2 L9 and L10: a package below a bound folder whose __init__.py holds a load_tests runs
+// what load_tests loads under discover, whatever those modules are named, so the piece names that
+// package file; a test*.py name Python cannot import (test-dash.py) is one discover skips, so the
+// piece does not call it a file unittest would run. Real Python shows both.
+test('the unittest piece names a package load_tests below its folder, and only test names Python can import', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-unclaimed-l9-l10-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const testCase = (name) => `import unittest\n\n\nclass ${name}(unittest.TestCase):\n    def test_it(self):\n        pass\n`;
+  const files = {
+    'tests/test_top.py': testCase('Top'),
+    // The bound folder's own __init__.py: discover -s tests never calls its load_tests.
+    'tests/__init__.py': 'def load_tests(loader, tests, pattern):\n    return tests\n',
+    'tests/lt/__init__.py': 'from . import checks\n\n\ndef load_tests(loader, tests, pattern):\n    return loader.loadTestsFromModule(checks)\n',
+    'tests/lt/checks.py': testCase('Checks'),
+    'tests/a/__init__.py': '',
+    'tests/a/test-dash.py': testCase('Dash'),
+    'tests/a/TestOk.py': testCase('Ok'),
+    'tests/plain/__init__.py': '# a package with no loader\n',
+  };
+  for (const [file, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), text);
+  }
+  const piece = unittestPiece({ dirs: ['tests'], python: 'python' });
+  const listed = piece.toolTests(Object.keys(files), (file) => files[file]);
+  assert.deepEqual(listed, [
+    { file: 'tests/a/TestOk.py', text: 'is a file unittest would run as a test, and no runner piece claims it' },
+    { file: 'tests/lt/__init__.py', text: 'is a package whose load_tests unittest discover runs, and no runner piece claims the tests it loads' },
+    { file: 'tests/test_top.py', text: 'is a file unittest would run as a test, and no runner piece claims it' },
+  ]);
+  const claimed = engine.discoverUnits(root, [piece]).units;
+  assert.deepEqual(check(files, { claimed, pieceIds: ['unittest'], toolTests: listed.map((entry) => ({ ...entry, tool: 'unittest' })) }), [
+    'tests/a/TestOk.py is a file unittest would run as a test, and no runner piece claims it',
+    'tests/lt/__init__.py is a package whose load_tests unittest discover runs, and no runner piece claims the tests it loads',
+  ]);
+  // A package file that cannot be read is named too: its load_tests cannot be ruled out.
+  assert.deepEqual(piece.toolTests(['tests/lt/__init__.py', 'tests/lt/checks.py'], () => null), [
+    { file: 'tests/lt/__init__.py', text: 'is a package file unittest discover imports, and it could not be read, so its load_tests cannot be checked' },
+  ]);
+  // Real Python: discover runs lt.checks through load_tests and skips test-dash.py.
+  const run = spawnSync(defaultPython(), ['-m', 'unittest', 'discover', '-v', '-s', 'tests'], { cwd: root, encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } });
+  assert.equal(run.status, 0, run.stderr);
+  const ran = [...run.stderr.matchAll(/^test_it \(([\w.]+)\.\w+\.test_it\) \.\.\. ok$/gm)].map((match) => match[1]);
+  assert.ok(ran.includes('lt.checks'), ran.join(', '));
+  assert.ok(!ran.some((module) => module.includes('dash')), ran.join(', '));
 });
 
 // The gate command end to end in a git repository: tracked files only, a plain message naming the

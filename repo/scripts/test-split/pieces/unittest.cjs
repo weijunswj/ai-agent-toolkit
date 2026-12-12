@@ -21,6 +21,9 @@ const RUNNER = path.join(__dirname, 'unittest-runner.cjs');
 const NAMED_LIKE_A_TEST = /^test.*\.py$/;
 // A file Python can import by its name.
 const IMPORTABLE = /^[A-Za-z_][A-Za-z0-9_]*\.py$/;
+// A file discover runs: its default pattern test*.py in any case, and a name it can import (unittest's
+// own VALID_MODULE_NAME: an ASCII letter or underscore, then word characters, Unicode ones included).
+const DISCOVER_RUNS = /^test[\p{L}\p{N}_]*\.py$/iu;
 // One folder name; starting with a letter, digit or underscore also keeps out `.` and `..`.
 const DIR_PART = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
 
@@ -146,6 +149,38 @@ function readUnittestOutput(text) {
 const DOCTEST_DESCRIPTION = new RegExp(String.raw`^Doctest: (${DOTTED})(?: \.\.\. |$)`, 'u');
 // A FunctionTestCase's result header: its class, then the function's name, never its module.
 const FUNCTION_CASE_HEAD = /^unittest\.case\.FunctionTestCase \(([^)]*)\)(?: \.\.\. |$)/;
+// A FunctionTestCase subclass's result header: the subclass's dotted name (its module, then its class
+// name), then the function's name.
+const FUNCTION_SUBCLASS_HEAD = new RegExp(String.raw`^(${IDENTIFIER}(?:\.${IDENTIFIER})+) \((${IDENTIFIER})\)(?: \.\.\. |$)`, 'u');
+// A result at the end of a line: ` ... ` and one of the results unittest's verbose run writes.
+const RESULT_TAIL = / \.\.\. (?:ok|FAIL|ERROR|expected failure|unexpected success|skipped (['"]).*\1)$/;
+// The line that ends the results: the failure report and the summary each start after one.
+const SEPARATOR = /^(?:={70}|-{70})$/;
+
+// Whether a line starts with a result header the reader knows; next is the line after it.
+function knownHead(line, next) {
+  return RESULT_HEAD.test(line) || MODULE_DOCTEST_HEAD.test(line) || FUNCTION_CASE_HEAD.test(line) || FUNCTION_SUBCLASS_HEAD.test(line)
+    || unplainDoctest(line, next) !== null || optimisedSkip(line, next) !== null || (typeof next === 'string' && next.startsWith('Doctest: '));
+}
+
+// The results before the first separator line whose header is in no shape the reader knows (a
+// TestCase with its own __str__), as `unread result header <text>`: a line ending in a result that
+// neither starts with a known header, nor is a doctest's description, nor follows a known header line
+// that has no result yet (a test's docstring line). Such a test names no module, so it is named, never
+// counted unseen in every unit that adds it. A line a test itself writes that ends like a result reads
+// the same way, so that rare run is refused too: it fails loudly, never passes unseen.
+function unreadHeads(lines) {
+  const found = [];
+  const end = lines.findIndex((line) => SEPARATOR.test(line));
+  const results = end === -1 ? lines : lines.slice(0, end);
+  results.forEach((line, index) => {
+    if (!RESULT_TAIL.test(line) || knownHead(line, results[index + 1]) || line.startsWith('Doctest: ')) return;
+    const before = results[index - 1];
+    if (typeof before === 'string' && !before.includes(' ... ') && knownHead(before, line)) return;
+    found.push(`unread result header ${line.slice(0, line.indexOf(' ... '))}`);
+  });
+  return found;
+}
 // A doctest's description line with its result, `Doctest: <name> ... <result>`, the name up to the
 // first ` ... `: after a header no doctest reader took, a doctest that names no module (a DocFileSuite
 // file: its header is the file's path, its name the file's base name).
@@ -155,7 +190,10 @@ const DOC_FILE_RESULT = /^Doctest: (.+?) \.\.\. /;
 // another module's tests, `doctest <full dotted name>` for another module's doctests, and, the unit's
 // own or not, `function test <name>` for a FunctionTestCase and `doc file <name>` for a DocFileSuite
 // file, whose headers name no module (`unittest.case.FunctionTestCase (<function>)`, and the file's
-// path). Names are Python identifiers, ASCII or not. A test's id is
+// path); `function test <class> (<function>)` for a FunctionTestCase subclass whose class is not the
+// unit's own (its header is the class's dotted name, then the function's); and `unread result header
+// <text>` for a result whose header is in no shape the reader knows (unreadHeads), such as a TestCase
+// with its own __str__. Names are Python identifiers, ASCII or not. A test's id is
 // module.Class.name (Python 3.11 and later) or module.Class (before); the module part may be dotted.
 // An id of one part is a module itself: a module fixture's error (`setUpModule (test_m)`).
 // unittest's stand-in for the unit's own module skipped at import (`unittest.loader.ModuleSkipped`,
@@ -188,10 +226,14 @@ function otherModules(text, module) {
       }
       // Tests whose header names no module, the unit's own or not: a FunctionTestCase, and a doctest
       // whose header is not its name split at a dot (a DocFileSuite file, headed by its path).
+      // A FunctionTestCase subclass names its class's module: the unit's own when the class is.
       const functionCase = FUNCTION_CASE_HEAD.exec(line);
+      const subclass = functionCase ? null : FUNCTION_SUBCLASS_HEAD.exec(line);
       const docFile = DOC_FILE_RESULT.exec(lines[index + 1] || '');
       if (functionCase) found.add(`function test ${functionCase[1]}`);
-      else if (docFile) found.add(`doc file ${docFile[1]}`);
+      else if (subclass) {
+        if (!own(subclass[1])) found.add(`function test ${subclass[1]} (${subclass[2]})`);
+      } else if (docFile) found.add(`doc file ${docFile[1]}`);
       return;
     }
     const description = DOCTEST_DESCRIPTION.exec(lines[index + 1] || '');
@@ -207,6 +249,7 @@ function otherModules(text, module) {
     if (owner === 'unittest.loader' && suite === 'ModuleSkipped' && head[1] === module) return;
     if (owner !== module) found.add(`module ${owner || head[2]}`);
   });
+  for (const item of unreadHeads(lines)) found.add(item);
   return [...found].sort();
 }
 
@@ -262,18 +305,34 @@ function unittestPiece({ dirs, python = defaultPython() } = {}) {
     discover(root) {
       return entries(root).filter(({ entry }) => entry.isFile()).map(({ rel }) => rel).sort();
     },
-    // The tracked files `discover -s <folder>` would run as tests, units or not: in a folder or in a
-    // package below it (each folder down from it holding an __init__.py), named like a test in any
-    // case, as discover's -p match ignores case on Windows. The unclaimed-tests check names each one
-    // no piece claims. paths: tracked repo-relative paths with forward slashes.
-    toolTests(paths) {
+    // The tracked files `discover -s <folder>` would run as tests, units or not, as { file, text }
+    // with the unclaimed-tests finding's text: in a folder or in a package below it (each folder down
+    // from it holding an __init__.py), a test*.py name Python can import, in any case, as discover's -p
+    // match ignores case on Windows and it skips a name it cannot import (test-dash.py); and a
+    // package's __init__.py that holds a load_tests, which discover runs whatever the modules it loads
+    // are named. An __init__.py that cannot be read is named too, since its load_tests cannot be ruled
+    // out. The check names each one no piece claims. paths: tracked repo-relative paths with forward
+    // slashes; readText(path): a tracked file's text, or null.
+    toolTests(paths, readText = () => null) {
       const tracked = new Set(paths);
-      return paths.filter((file) => folders.some((dir) => {
-        if (!file.startsWith(`${dir}/`)) return false;
-        const parts = file.slice(dir.length + 1).split('/');
-        if (!/^test.*\.py$/i.test(parts[parts.length - 1])) return false;
-        return parts.slice(0, -1).every((_, index) => tracked.has(`${dir}/${parts.slice(0, index + 1).join('/')}/__init__.py`));
-      })).sort();
+      const found = [];
+      for (const file of [...paths].sort()) {
+        for (const dir of folders) {
+          if (!file.startsWith(`${dir}/`)) continue;
+          const parts = file.slice(dir.length + 1).split('/');
+          const inPackages = parts.slice(0, -1).every((_, index) => tracked.has(`${dir}/${parts.slice(0, index + 1).join('/')}/__init__.py`));
+          const name = parts[parts.length - 1];
+          if (!inPackages) continue;
+          if (DISCOVER_RUNS.test(name)) found.push({ file, text: 'is a file unittest would run as a test, and no runner piece claims it' });
+          else if (name === '__init__.py' && parts.length > 1) {
+            const text = readText(file);
+            if (typeof text !== 'string') found.push({ file, text: 'is a package file unittest discover imports, and it could not be read, so its load_tests cannot be checked' });
+            else if (/\bload_tests\b/.test(text)) found.push({ file, text: 'is a package whose load_tests unittest discover runs, and no runner piece claims the tests it loads' });
+          }
+          break;
+        }
+      }
+      return found;
     },
     // Entries named like a test that would not run as one unit: not a regular file, a name Python
     // cannot import, or a name discover -p would also match in a package below the folder. Every
