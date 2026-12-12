@@ -1,5 +1,25 @@
 # Toolkit Changelog
 
+## 3.302.2
+
+### Fixed
+
+- **Another account's pull request claims none of our tasks:** with the signed-in login read, the reconcile links, tracks and backfills a task only from pull requests this account (or a bot) opened, whether the task is named in the pull request's body or in GitHub's own links. Another account's open pull request owes no `PR_UNOWNED`, `PR_RED_UNOWNED` or `PR_WITHOUT_TASK`; `programme.cjs attention` and the handover name it as `another account (<login>)` and leave it alone. With the login unread, every pull request is read as before, so no claim or finding is dropped.
+- **The cloud sweep acts for the repository owner only when that owner is a user:** the sweep has no signed-in user, so it takes the account `GITHUB_REPOSITORY_OWNER` names only once GitHub confirms that owner is a user account. For a repository an organisation owns (it opens no pull request of its own), another owner, or a failed read, the account is unread and the sweep holds its landing and review findings instead of clearing them.
+- **A stacked build checks the commit it stacks on:** `toolkit-merge-train.cjs build` stacks only onto the current head of an open train our own account opened. An earlier head of another account's train, by `--onto` or a manifest `onto`, is refused, and so is a stale `onto` whose train moved, landed or closed (the refusal says to run find again).
+- **Another account's draft train is ignored everywhere:** find and the sweep already skipped draft pull requests, so build's beside check now skips another account's draft train too, and the train find writes beside it builds instead of being refused. An open train of theirs that is not a draft is still waited for until it lands or closes.
+- **Memory tidy checks short quotes the same way twice:** when it checks removed notes again, a quote under 8 words still covers its note only as a whole line of rule text, as it did when the note was removed. Text that now sits inside a longer line, mid-sentence in another file or in a heading counts as lost.
+- **A reused note name no longer needs a look on its own:** when a new note takes a removed note's file name, the removed note is still checked like any other. It is named only when it needs a look like any removed note; when its Toolkit text is gone or its missing path is back, the line gives its backup copy to compare with the new note by hand, since `restore-note` never writes over another note. Before, it was named after every check and every Toolkit update, and nothing could clear it.
+- **The 200-note limit is named plainly:** `preview` and `apply` refuse picks that would remove more than 200 notes from one folder, saying so before any backup is made. Before, `apply` stopped with a message that blamed the backup.
+- **The missing-path test always checks Toolkit itself:** it uses a small Toolkit copy with its own origin, so a checkout with no origin no longer skips that check without saying so.
+- **A repository git cannot read is a governance ERROR, never governance off:** a power cut can leave `.git/config` or `HEAD` as zero bytes. Governance then reported DISABLED, and the session-start line said the repository had no github.com origin remote, which switched governed safeguards off. Now `toolkit governance status` and the session-start line report ERROR with the reason `config-unreadable` or `repository-unreadable`, and name the file and how to check it (`git status`). Programme records, gate admission and finality hold until the file is restored; ordinary work continues. The identity read still needs no git process for a well-formed config. It asks `git config --file <path> --list` only about a line it cannot place in git's grammar, and a git that cannot answer counts as a refusal.
+- **A zero-filled HEAD no longer blames git settings:** the merged-binding refresh reported `remote-redirected`, whose text blames URL rewrites and proxies. It now reports `repository-unreadable` when git cannot open the repository.
+- **Readers that took a damaged repository as ungoverned now hold:** the merge card's binding read, the controller takeover refusal, the cloud refresh note, the governance check and discovery, the default-branch protection, security and ruleset readers, and the bridge's leftover-copies note now name the damaged file or report the check as unverified. Before, they read the repository as one without a GitHub origin.
+
+### Tests
+
+- **Damaged repositories:** `repo/tests/toolkit-governance-unreadable-repo.test.cjs` covers a zero-filled config and HEAD (a linked worktree's own HEAD too). It covers config shapes git refuses next to ones it reads, a git that cannot answer, and the session-start line, `status --json` and status text. Hostile line shapes from `repo/tests/support/hostile-inputs.cjs` check that any origin the reader accepts is the one git reads. Hook test pack rows `GOV.damaged-config-error` and `GOV.damaged-head-error` use the new fixture field `repo.damaged`.
+
 ## 3.302.1
 
 ### Fixed
