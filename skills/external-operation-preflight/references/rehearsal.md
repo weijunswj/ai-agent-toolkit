@@ -1,6 +1,6 @@
 # Rehearse Before Redeploy
 
-Each release creates a rehearsal app from a names-only map, tries the migration, upgrade and rollback on it, then puts the exact tested build live and deletes what the run created. The rehearsal app is the test app of [release UAT](release-uat.md); that page decides when owner UAT is needed and what the live plan must carry. This page covers how the rehearsal is set up and run.
+Each release creates a rehearsal app from a names-only map, tries the migration, upgrade and rollback on it, then puts the exact tested build live and deletes what the run created. The rehearsal app is the test app of [release UAT](release-uat.md); that page decides when owner UAT is needed and what the live plan must carry. This page covers how the rehearsal is set up and run, and the guards for a run on a copy of live data.
 
 ## One-time setup in the repository
 
@@ -61,6 +61,36 @@ One check script targets an HTTPS address, takes credentials only from env vars 
 - **live-readonly:** health, sign-in, list loads, asset hash. It creates nothing and sends no write requests.
 
 Each run writes one metadata-only JSON result: pass or fail per step, ids, hashes and timings. No personal data, file contents or addresses with credentials.
+
+## Copied live data
+
+Synthetic and schema-only data miss bugs that only show with real records, reference data and AI output. With the owner's OK, a release test run may also use a copy of named live records. One set of privacy guards covers this and every test app with `data_rule: live_copy` ([release UAT](release-uat.md), "Access and data"):
+
+- **The owner's OK per run:** each run names its records and where the owner approved that run's copy. Making the copy reads live, so it is a live action under [this skill](../SKILL.md): its approval names the live target, the copy and its cleanup (step 2). A standing OK never covers it.
+- **A copy only:** the run reads and writes the copy, never live.
+- **Outbound off:** no mail, messages, payments or webhooks leave the app that uses the copy (`outbound_off: true`).
+- **No other access:** only the owner and agents open it (the test app's `access_limit`).
+- **Metadata-only results:** pass or fail per case, opaque ids, hashes and timings. No record contents, personal data or screenshots of them.
+- **Removal by the next day:** delete the copy after the run, by the next day at the latest, and read its absence back from the provider.
+
+### The case manifest
+
+A names-only list of the live records the run uses ([example](../templates/live-cases.example.json)). Per case: `id` (the record's opaque id), `reason` (`bug_repro`, `data_shape`, `old_format`, `reference_data`, `large_record`, `ai_output` or `export`) and `approval` (where the owner approved this run: a link or record id, no quote and no email address). Plus `cleanup`: `step` (how the copy is removed) and `read_back` (how its absence is read back). Nothing else: a record's contents never enter the manifest.
+
+`node <this skill>/scripts/live-cases-check.cjs live-cases.json` checks it offline and read-only, prints no value from it, and exits 0 on PASS, 2 on FAIL and 1 on a usage error. An opaque id is text that is a number, a UUID, lower-case hex, a ULID, or a short lower-case prefix and a token with a digit (such as `doc_7k2m9q4x`). The shape cannot prove an id holds no personal data: use the app's internal ids, never ones made from a person's details.
+
+| Reason | What to do |
+|---|---|
+| `SECRET_IN_CASES` | Treat the value as exposed: rotate it, and keep only ids and references. |
+| `CASES_INVALID` | Fix the field named. |
+| `FIELD_NOT_OPAQUE` | Keep only `id`, `reason` and `approval` per case, and use the record's opaque id. |
+| `CASE_UNAPPROVED` | Ask the owner for this run's OK and cite where they gave it. |
+| `CLEANUP_MISSING` | Say how the copy is removed and how its absence is read back. |
+
+### Two passes
+
+- **Pass A, before promote:** on the copy, run every case on the live build first (the baseline), then on the candidate. A case that passes on the live build and fails on the candidate is a regression: fix it before release, or the PR names it as intended.
+- **Pass B, after promote:** the live-readonly profile on live. It creates nothing and sends no write requests.
 
 ## Approvals
 
