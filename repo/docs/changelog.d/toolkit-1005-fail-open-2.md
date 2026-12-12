@@ -1,0 +1,7 @@
+### Fixed
+
+- **A check that never finishes loading no longer lets a commit, push or pull request through:** when the attribution guard or the shell reader it loads stalls, Claude Code and Codex used to stop the hook at its timeout and run the call. A shell call a quick screen flags as a commit, a push or a pull request command (its words read as the shell gets them, so a tab or a line break between two words counts as a space) is now checked in the hook's own node process, stopped and refused if it has not loaded in 20 seconds or answered in time; a plain git read still runs, and every other call is checked as before.
+- **A caret no longer gets a user-state read past the merge hold:** cmd.exe drops a caret inside a word, so `.ai^-agent-toolkit` and `user^-state` reached Toolkit's user-state files. The user-state words and the folder reader now also read the command with its carets dropped, on both hosts.
+- **A spelled script name no longer skips the gate chat check:** a planning or build chat's `programme."cjs" bind` or `toolkit-store.c'js' save` for another job is read and refused like the plain spelling.
+- **The nested-shell refusal names its real cause:** a command that starts more than 16 nested shells with no push in it is now told it has too many nested shells to read, not that it could push.
+- **One brace budget per command, nested runner scripts included:** the merge hold's nested-shell and hook-feed readers now spend the command's one brace budget, as the hook design says.

@@ -30,6 +30,8 @@ const quotes = require('./support/hostile-inputs.cjs').POWERSHELL_QUOTES;
 const SPELLED = ['Git', 'GIT', 'git.EXE', 'g"it"', "g'it'", 'gi\\t', "$'git'", `g${quotes['left-double']}it${quotes['right-double']}`];
 const SPELLED_GUARDED = [...SPELLED.map(word => `${word} commit -m "Fix"`), 'Gh pr create --title x --body y', 'g"h" pr merge 5'];
 const SPELLED_PUSHES = SPELLED.map(word => `${word} push origin feature`);
+// Words split by a tab or a line break, not a space (#1005, PR 2055 G2 L1).
+const WHITESPACE_SPLIT = ['git\tpush origin feature', 'git\tcommit -m x', 'gh\tpr create --title x --body y', 'gh pr\tmerge 5', 'git -C .\tpush', 'echo hi\ngit push', 'echo hi\r\ngit commit -m x', 'gh pr\r\nedit 5'];
 
 test('A23: when the attribution check cannot run, only commit, push and pull request commands are refused, with a plain reason', t => {
   for (const [label, source] of [['missing guard', null], ['guard throws on load', 'throw new Error("broken");\n'],
@@ -54,6 +56,21 @@ test('A23: when the attribution check cannot run, only commit, push and pull req
       const result = run(command);
       assert.equal(result.status, 0, `${label}: ${command}`);
       assert.equal(result.stdout, '', `${label}: ${command}`);
+    }
+  }
+});
+
+// Named failure (#1005, PR 2055 G2 L1): with the guard and the shell reader both unable to load, the
+// fallback screens read the input's JSON text, where a tab or a line break is written `\t` or `\n`, so
+// these calls passed unchecked. They are refused like their spaced forms.
+test('A23: when the attribution check cannot run, words split by a tab or a line break are refused too', t => {
+  for (const [label, source] of [['missing guard', null], ['guard throws on load', 'throw new Error("broken");\n']]) {
+    const run = brokenHook(t, source);
+    for (const command of WHITESPACE_SPLIT) {
+      const result = run(command);
+      assert.equal(result.status, 2, `${label}: ${JSON.stringify(command)}`);
+      const reason = JSON.parse(result.stdout).hookSpecificOutput.permissionDecisionReason;
+      assert.equal(reason, /commit|pr\s/.test(command) ? CHECK_FAILED_REASON : PUSH_CHECK_FAILED_REASON, `${label}: ${JSON.stringify(command)}`);
     }
   }
 });
@@ -99,6 +116,30 @@ test('A23: the fallback screen is broader than the guard, never narrower', () =>
   for (const command of ['{git,push} origin feature', 'git pu{sh,} origin', "git pus$'\\x68' origin"]) assert.ok(mayPush(command), command);
   for (const command of ["$'\\x67h' pr create --title x", 'g\\h pr create --title x', '{git,commit} -m x']) assert.ok(mayCarryAttribution(command), command);
   assert.match(PUSH_CHECK_FAILED_REASON, /^Toolkit could not check this push or pull request for credentials \(the check could not load\), so it refused it\./);
+});
+
+// #1005 PR 1865 G2 L1 (owner pick 6A): a call the quick screens flag is checked in the hook's own timed
+// node process, so a check that never loads cannot hold it until the host runs it; the screens read the
+// raw tool input alone. The pack's U4.guard-stalls rows prove the stall itself.
+test('6A: the quick screens flag commit, push and pull request calls from the raw tool input', () => {
+  const { flagged, LOAD_MS, ANSWER_MS } = require('../scripts/toolkit-claude-attribution-hook.cjs');
+  const call = command => ({ tool_name: 'Bash', tool_input: { command } });
+  for (const command of [...GUARDED, ...SPELLED_GUARDED, ...PUSHES, ...SPELLED_PUSHES, 'g\\h pr create --title x', "$'\\x67it' push"]) assert.equal(flagged(call(command)), true, command);
+  for (const command of OTHER) assert.equal(flagged(call(command)), false, command);
+  assert.equal(flagged({ tool_name: 'PowerShell', tool_input: { command: 'Git push origin feature' } }), true);
+  // Named failure (#1005, PR 2055 G2 L1): the screens read the input's JSON text, where a tab or a line
+  // break between words is written `\t` or `\n`, so these were not flagged and, with the guard stalled,
+  // ran at the host's timeout. The words as the shell gets them are flagged.
+  for (const command of WHITESPACE_SPLIT) assert.equal(flagged(call(command)), true, JSON.stringify(command));
+  for (const command of ['git\tstatus', 'gh\tpr view 5', 'echo hi\nnpm test']) assert.equal(flagged(call(command)), false, JSON.stringify(command));
+  // Every string in the input counts, in order, nested ones included.
+  assert.equal(flagged({ tool_name: 'Bash', tool_input: { command: ['git', 'push'] } }), true);
+  assert.equal(flagged({ tool_name: 'Bash', tool_input: { command: 'git', args: { list: ['-C', '.', 'push'] } } }), true);
+  // The time limits fit under Claude Code's 60-second hook timeout with the push check's own 35 seconds.
+  const { PUSH_BUDGET_MS } = require('../scripts/toolkit-attribution-guard.cjs');
+  const claude = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'hooks', 'hooks.json'), 'utf8'));
+  const timeout = claude.hooks.PreToolUse.find(group => group.matcher === 'Bash|PowerShell|Monitor|mcp__terminal__run_in_terminal').hooks[0].timeout * 1000;
+  assert.ok(LOAD_MS < ANSWER_MS && ANSWER_MS > PUSH_BUDGET_MS + 5000 && ANSWER_MS < timeout, `${LOAD_MS} ${ANSWER_MS} ${timeout}`);
 });
 
 test('A23: the hook stays registered without onFailure block, so a hook that cannot start never stops other shell commands', () => {
