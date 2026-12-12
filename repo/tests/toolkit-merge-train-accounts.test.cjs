@@ -19,6 +19,7 @@ const { failedBoarding } = require('../../skills/github-program-reconciler/scrip
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
 
 const ME = 'example-builder';
 const MATE = 'teammate-2';
@@ -210,6 +211,11 @@ function sweep() {
   fx.run = () => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
     binding, writer: state.refreshWriter(store.read('parent', 421).doc), toolkitVersion: '3.9.0', refreshFacts: true, now: () => new Date(github.clock).toISOString() }).run({ apply: true });
   fx.open = code => (store.read('parent', 421).doc.attention || []).filter(entry => entry.code === code && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue).sort((a, b) => a - b);
+  // The cloud sweep's scheduled pass, as the workflow runs it: no signed-in user, the repository owner
+  // named by GITHUB_REPOSITORY_OWNER.
+  fx.cloud = owner => cli.main(['refresh', '--scheduled', '--json'], { transport: github, binding, originUrl: `https://github.com/${repository}.git`, repoRoot: '.', toolkitVersion: '3.9.0',
+    now: () => new Date(github.clock).toISOString(), passClock: () => github.clock, lockFile: null, stdout: { write: () => {} },
+    environment: { GITHUB_ACTIONS: 'true', TOOLKIT_PROGRAMME_CLOUD_SWEEP: '1', SWEEP_LOGIN: 'example-bot', ...(owner === null ? {} : { GITHUB_REPOSITORY_OWNER: owner }) } });
   return fx;
 }
 
@@ -251,4 +257,86 @@ test('sweep: a teammate\'s open train holds ours as a landing in flight whatever
   held.github.clock += 60 * 60 * 1000;
   held.run();
   assert.deepEqual(held.open('LAND_DUE'), [8], 'a raised finding is held while the login is unknown, never cleared');
+});
+
+// PR 2040 G2 L3: a stacked build checks the commit it stacks on, not only open trains' current heads.
+// Red on the parent: an earlier head of a teammate's train, by --onto or a manifest onto, stacks.
+test('build: stacks only onto the current head of our own open train; an earlier head of a teammate\'s train, or a moved head of ours, is refused: run find again', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const earlier = f.branch('toolkit-train/theirs', { 'd.txt': 'their member\n' });
+  const later = f.branch('toolkit-train/theirs-later', { 'd.txt': 'their member, moved on\n' });
+  const ours = [{ ...pull(1), head: { ...pull(1).head, sha: one } }, { ...pull(2), head: { ...pull(2).head, sha: two } }];
+  const members = [f.member(1, one), f.member(2, two)];
+  const trainAt = (by, head) => ({ ...trainPull(50, by, 7), head: { sha: head, ref: 'toolkit-train/theirs', repo: { full_name: 'example/repo' } } });
+  const build = (manifest, by, extra = []) => train.run(['build', '--manifest', manifest, '--branch', `toolkit-train/ours-${Math.random().toString(16).slice(2, 8)}`, '--main', 'main', ...extra,
+    '--live', live(f, { others: [...ours, trainAt(by, later)] })], f.repo, f.opts);
+  const onto = build(f.manifestFile({ members }), MATE, ['--onto', earlier]);
+  assert.equal(onto.ok, false, JSON.stringify(onto));
+  assert.match(onto.problems.join('\n'), /is not the current head of an open train of ours: .*run find again/);
+  const written = build(f.manifestFile({ onto: { pr: 50, branch: 'toolkit-train/theirs', head: earlier }, members }, 'onto-earlier.json'), MATE);
+  assert.equal(written.ok, false, JSON.stringify(written));
+  assert.match(written.problems.join('\n'), /train #50 was opened by teammate-2, not example-builder/);
+  // Our own train moved past the head a stale manifest names: refused, never stacked on the old commit.
+  const stale = build(f.manifestFile({ onto: { pr: 50, branch: 'toolkit-train/theirs', head: earlier }, members }, 'onto-stale.json'), ME);
+  assert.equal(stale.ok, false, JSON.stringify(stale));
+  assert.match(stale.problems.join('\n'), /is not the current head of an open train of ours: .*run find again/);
+  // Our own train's current head still stacks.
+  const current = build(f.manifestFile({ onto: { pr: 50, branch: 'toolkit-train/theirs', head: later }, members }, 'onto-current.json'), ME);
+  assert.equal(current.ok, true, JSON.stringify(current));
+  assert.equal(current.stacked, true);
+});
+
+// PR 2040 G2 L4: another account's draft train is no landing in flight (find and the sweep skip drafts),
+// so build ignores it too, and the train find writes beside it builds. Red on the parent: build refused
+// beside it, so find, build and the sweep looped.
+test('find, build and the sweep: another account\'s draft train is ignored everywhere, so the train find writes beside it builds', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const draft = { ...trainPull(50, MATE, 7), draft: true };
+  const ready = [one, two].map((head, i) => ({ pull: { ...pull(i + 1), head: { ...pull(i + 1).head, sha: head } }, comments: [verdict(head)] }));
+  const file = live(f, { ready, others: [draft], checks: { [sha(50)]: green } });
+  const found = find(f, file);
+  assert.equal(found.result.written, true, JSON.stringify(found.result));
+  assert.equal(found.manifest.onto, undefined, 'never stacked onto their draft');
+  fs.writeFileSync(path.join(f.root, 'found.json'), JSON.stringify(found.manifest));
+  const built = train.run(['build', '--manifest', path.join(f.root, 'found.json'), '--branch', 'toolkit-train/ours', '--main', 'main', '--live', file], f.repo, f.opts);
+  assert.equal(built.ok, true, JSON.stringify(built));
+  assert.deepEqual(built.boarded, [1, 2]);
+  // Not a draft, it is waited for again (find and build agree).
+  const open = live(f, { ready, others: [{ ...draft, draft: false }], checks: { [sha(50)]: green } });
+  assert.equal(find(f, open).result.written, false);
+  const beside = train.run(['build', '--manifest', path.join(f.root, 'found.json'), '--branch', 'toolkit-train/ours-2', '--main', 'main', '--live', open], f.repo, f.opts);
+  assert.match(beside.problems.join('\n'), /train #50 is open and another account opened it/);
+
+  // The sweep: a teammate's draft train raises the same landing finding for our ready pull request as none.
+  const fx = sweep();
+  fx.pr(8); fx.pass(8);
+  fx.pr(50, { by: MATE, branch: 'toolkit-train/theirs', isDraft: true, body: trainBody(7) });
+  fx.run();
+  assert.deepEqual(fx.open('LAND_DUE'), [8]);
+});
+
+// PR 2040 G2 L2: the cloud sweep has no signed-in user, so it acts for the repository's owner
+// (GITHUB_REPOSITORY_OWNER) only when GitHub says that owner is a user account. An organisation opens
+// no pull request of its own, so there the sweep's account is unread and its landing findings are held,
+// never cleared (until the programme names its account). Red on the parent: no test drove the cloud
+// account, and an organisation was taken as the account, which judged every pull request another's.
+test('cloud sweep: acts for the repository owner when it is a user account; an organisation, or no owner named, holds the landing findings', () => {
+  const run = ({ owner = 'acme', type = 'User', raised = false } = {}) => {
+    const fx = sweep();
+    fx.github.repos.get('acme/app').owner.type = type;
+    fx.pr(8, { by: 'acme' }); fx.pass(8, 'acme');
+    fx.pr(9, { by: MATE }); fx.pass(9, MATE);
+    if (raised) { fx.github.login = 'acme'; fx.run(); fx.github.clock += 60 * 60 * 1000; }
+    fx.cloud(owner);
+    return fx;
+  };
+  assert.deepEqual(run().open('LAND_DUE'), [8], 'a user-owned repository: the owner\'s ready pull request is due, a teammate\'s is not');
+  for (const [what, options] of [['an organisation', { type: 'Organization' }], ['no owner named', { owner: null }]]) {
+    assert.deepEqual(run(options).open('LAND_DUE'), [], `${what}: nothing is judged`);
+    assert.deepEqual(run({ ...options, raised: true }).open('LAND_DUE'), [8], `${what}: a raised finding is held, never cleared`);
+  }
 });

@@ -33,8 +33,9 @@ class FakeGitHub {
     this.repository = repository;
     this.storeRepository = store;
     this.repos = new Map([
-      [repository.toLowerCase(), { full_name: repository, private: false, permissions: { push: true } }],
-      [store.toLowerCase(), { full_name: store, private: storePrivate, permissions: { push: storeWritable } }],
+      // Each repository's owner, a user account unless a test makes it an organisation.
+      [repository.toLowerCase(), { full_name: repository, private: false, permissions: { push: true }, owner: { login: repository.split('/')[0], type: 'User' } }],
+      [store.toLowerCase(), { full_name: store, private: storePrivate, permissions: { push: storeWritable }, owner: { login: store.split('/')[0], type: 'User' } }],
     ]);
     this.branch = branch;
     this.issues = new Map();
@@ -635,10 +636,11 @@ class FakeGitHub {
     if (/issues\(states: OPEN/.test(body.query)) return this.inventoryRoute(body);
     if (/closedByPullRequestsReferences/.test(body.query)) {
       const repository = {};
-      const node = value => typeof value === 'object' ? value : (() => {
+      const node = value => typeof value === 'object' ? { author: { login: this.login, __typename: 'User' }, ...value } : (() => {
         const pr = this.prs.get(value);
         return { __typename: 'PullRequest', number: value, title: pr?.title || '', body: pr?.body || '', state: pr?.state || 'OPEN', merged: pr?.merged || false, mergedAt: pr?.mergedAt || null,
-          mergeCommit: pr?.merged ? {oid:pr.head} : null, repository: { nameWithOwner: this.repository } };
+          mergeCommit: pr?.merged ? {oid:pr.head} : null, repository: { nameWithOwner: this.repository },
+          author: { login: String(pr?.author || this.login).replace(/\[bot\]$/, ''), __typename: /\[bot\]$/.test(pr?.author || '') ? 'Bot' : 'User' } };
       })();
       const includeClosed=/includeClosedPrs:\s*true/.test(body.query) || body.variables?.includeClosedPrs===true;
       const fields=[...body.query.matchAll(/(i\d+): issue\(number: (\d+)\)/g)].map(([,alias,number])=>[alias,Number(number)]);

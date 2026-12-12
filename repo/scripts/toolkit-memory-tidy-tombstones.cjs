@@ -54,6 +54,18 @@ const HOOK_SCRIPT = /^repo\/scripts\/[A-Za-z0-9._-]*(?:hook|guard)[A-Za-z0-9._-]
 
 const sha = data => crypto.createHash('sha256').update(data).digest('hex');
 const fold = text => String(text).replace(/\s+/g, ' ').trim();
+const wordCount = text => (fold(text).match(/\S+/g) || []).length;
+
+// Whether a file's text holds a removal's quote as verify takes it, and recheck checks it: word for
+// word, and a quote under 8 words only as a whole line of rule text of 4 words or more (a list
+// marker aside), never a heading. Returns null when it holds, else 'absent' or 'short'.
+function quoteProblem(text, quote) {
+  const wanted = fold(quote);
+  if (!fold(text).includes(wanted)) return 'absent';
+  if (wordCount(wanted) >= 8) return null;
+  if (wordCount(wanted) >= 4 && String(text).split(/\r?\n/).some(line => !/^\s*#/.test(line) && fold(line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')) === wanted)) return null;
+  return 'short';
+}
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 const exactKeys = (value, keys) => isObject(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
@@ -156,10 +168,10 @@ class EvidenceCorpus {
     try { return fs.readFileSync(path.join(this.#root, ...file.split('/')), 'utf8'); } catch { return null; }
   }
 
-  // The first current evidence file other than `skip` that holds the folded quote, or null.
+  // The first current evidence file other than `skip` that holds the quote as verify takes it, or null.
   find(quote, skip) {
     const wanted = fold(quote);
-    for (const [file, text] of this.#all()) if (file !== skip && text.includes(wanted)) return file;
+    for (const [file, text, folded] of this.#all()) if (file !== skip && folded.includes(wanted) && quoteProblem(text, quote) === null) return file;
     return null;
   }
 
@@ -174,7 +186,7 @@ class EvidenceCorpus {
         if (entry.isDirectory()) walk(`${child}/`);
         else if (entry.isFile() && evidenceFile(child)) {
           const full = path.join(this.#root, ...child.split('/'));
-          try { if (fs.statSync(full).size <= MAX_CORPUS_FILE) this.#files.push([child, fold(fs.readFileSync(full, 'utf8'))]); } catch { /* unreadable: not evidence */ }
+          try { if (fs.statSync(full).size <= MAX_CORPUS_FILE) { const text = fs.readFileSync(full, 'utf8'); this.#files.push([child, text, fold(text)]); } } catch { /* unreadable: not evidence */ }
         }
       }
     };
@@ -184,7 +196,7 @@ class EvidenceCorpus {
     for (const name of scripts) {
       const file = `repo/scripts/${name}`;
       if (!HOOK_SCRIPT.test(file)) continue;
-      try { this.#files.push([file, fold(fs.readFileSync(path.join(this.#root, 'repo', 'scripts', name), 'utf8'))]); } catch { /* unreadable */ }
+      try { const text = fs.readFileSync(path.join(this.#root, 'repo', 'scripts', name), 'utf8'); this.#files.push([file, text, fold(text)]); } catch { /* unreadable */ }
     }
     return this.#files;
   }
@@ -196,10 +208,11 @@ class EvidenceCorpus {
 // current file), 'unchecked' (gone and in its backup; the release could not be compared), 'by-hand'
 // (the same note is back in memory: put back by hand, no longer checked), and, needing a look:
 // 'lost' (its quote is in no current file), 'path-back' (its missing path is in the release again),
-// 'no-backup' (its backup copy is gone or does not match), 'other-note' (a note of that name with
-// other text is in memory), 'pending' (the run that removed it stopped part-way), 'unread' (the
-// record cannot be read; file is null).
-const NEEDS_LOOK = Object.freeze(['lost', 'path-back', 'no-backup', 'other-note', 'pending', 'unread']);
+// 'no-backup' (its backup copy is gone or does not match), 'pending' (the run that removed it stopped
+// part-way), 'unread' (the record cannot be read; file is null). A different note that reuses the
+// removed note's file name is not itself a problem: the removed note is still gone, so it is checked
+// as any other, with `reused` set so a lost cover says to compare the two by hand.
+const NEEDS_LOOK = Object.freeze(['lost', 'path-back', 'no-backup', 'pending', 'unread']);
 const OFFERS_PUT_BACK = Object.freeze(['lost', 'path-back']);
 
 class Tombstones {
@@ -263,14 +276,20 @@ class Tombstones {
     const inMemory = path.join(ledger.folder, entry.file);
     let present = null;
     try { present = fs.readFileSync(inMemory); } catch { /* gone, as it should be */ }
-    if (present) return { status: sha(present) === entry.sha256 ? 'by-hand' : 'other-note' };
+    if (present && sha(present) === entry.sha256) return { status: 'by-hand' };
+    const result = this.#cover(dir, ledger, entry);
+    return present ? { ...result, reused: true } : result;
+  }
+
+  // A removed note's backup copy and cover, checked.
+  #cover(dir, ledger, entry) {
     if (!Tombstones.#inBackup(dir, ledger, entry)) return { status: 'no-backup' };
     const evidence = entry.evidence;
     if (!evidence || evidence.flag) return { status: 'holds' };
     if (this.#compare !== true) return { status: 'unchecked' };
     if (evidence.missing_path) return { status: fs.existsSync(path.join(this.#root, ...evidence.missing_path.split('/'))) ? 'path-back' : 'holds' };
     const text = this.#corpus.read(evidence.file);
-    if (text !== null && fold(text).includes(fold(evidence.quote))) return { status: 'holds' };
+    if (text !== null && quoteProblem(text, evidence.quote) === null) return { status: 'holds' };
     const moved = this.#corpus.find(evidence.quote, evidence.file);
     return moved ? { status: 'moved', moved_to: moved } : { status: 'lost' };
   }
@@ -293,12 +312,15 @@ function recheckText(result, { script, environment = process.env, quiet = false,
   if (!results.length) return quiet ? '' : '**Removed notes:** memory tidy has removed none of this repository\'s notes on this computer, so there is nothing to check again.';
   const out = [`**Removed notes, checked again** (${plural(results.filter(item => item.file).length, 'removed note')}${version ? ` against Toolkit ${version}` : ''})`];
   const where = item => `\`${homeRelative(item.folder, environment)}\`, removed by preview ${item.preview}`;
-  const putBack = item => `\`node "${script}" restore-note --backup "${item.dir}" --note ${item.file}\``;
+  // The put-back offer or, when a different note now has that name (restore-note refuses to write
+  // over it), the backup copy to compare with it by hand.
+  const putBack = item => (item.reused
+    ? `A different note of that name is in the folder now, so restore-note will not put it back over it: compare that note with the backup copy \`${homeRelative(path.join(item.dir, 'files', item.file), environment)}\` by hand with the owner.`
+    : `**Offer the owner:** put it back from its backup on their yes: \`node "${script}" restore-note --backup "${item.dir}" --note ${item.file}\``);
   for (const item of results) {
-    if (item.status === 'lost') out.push(`- **Needs a look: ${item.file}** (${where(item)}): the Toolkit text its removal quoted is no longer in this release: "${fold(item.evidence.quote)}" (\`${item.evidence.file}\`). **Offer the owner:** put it back from its backup on their yes: ${putBack(item)}`);
-    else if (item.status === 'path-back') out.push(`- **Needs a look: ${item.file}** (${where(item)}): this release has \`${item.evidence.missing_path}\` again, which its removal said was gone. **Offer the owner:** put it back from its backup on their yes: ${putBack(item)}`);
+    if (item.status === 'lost') out.push(`- **Needs a look: ${item.file}** (${where(item)}): the Toolkit text its removal quoted is no longer in this release: "${fold(item.evidence.quote)}" (\`${item.evidence.file}\`). ${putBack(item)}`);
+    else if (item.status === 'path-back') out.push(`- **Needs a look: ${item.file}** (${where(item)}): this release has \`${item.evidence.missing_path}\` again, which its removal said was gone. ${putBack(item)}`);
     else if (item.status === 'no-backup') out.push(`- **Needs a look: ${item.file}** (${where(item)}): its backup copy in \`${homeRelative(item.dir, environment)}\` is gone or does not match its checksum, so it cannot be put back from there.`);
-    else if (item.status === 'other-note') out.push(`- **Needs a look: ${item.file}** (${where(item)}): a note of that name with other text is in the folder now; this tool leaves it alone.`);
     else if (item.status === 'pending') out.push(`- **Needs a look: ${item.file}** (${where(item)}): the run that removed it stopped part-way, so its record is still pending. Look at the folder and its backup \`${homeRelative(item.dir, environment)}\`; restore the folder from that backup on the owner's OK if notes are missing.`);
     else if (item.status === 'unread') out.push(`- **Needs a look:** the backup \`${homeRelative(item.dir, environment)}\`: ${item.why}, so its removed notes were not checked.`);
     else if (item.status === 'moved') out.push(`- **Moved, still covered: ${item.file}** (${where(item)}): the text its removal quoted is now in \`${item.moved_to}\`.`);
@@ -316,7 +338,7 @@ function afterUpdateLine({ root, environment = process.env } = {}) {
   try {
     const look = new Tombstones({ backupRoot: backupRootFor(environment), root }).recheck().results.filter(item => NEEDS_LOOK.includes(item.status));
     if (!look.length) return '';
-    const words = { lost: 'the Toolkit text that covered it is gone', 'path-back': 'the Toolkit path it relied on is back', 'no-backup': 'its backup copy is gone', 'other-note': 'another note of that name is there', pending: 'the run that removed it stopped part-way', unread: 'its backup record cannot be read' };
+    const words = { lost: 'the Toolkit text that covered it is gone', 'path-back': 'the Toolkit path it relied on is back', 'no-backup': 'its backup copy is gone', pending: 'the run that removed it stopped part-way', unread: 'its backup record cannot be read' };
     const named = look.slice(0, 3).map(item => `${item.file || 'a backup'} in ${homeRelative(item.folder || item.dir, environment)}: ${words[item.status]}`);
     const more = look.length > 3 ? `; and ${look.length - 3} more` : '';
     return `Memory tidy: ${plural(look.length, 'note')} it removed ${look.length === 1 ? 'needs' : 'need'} a look after this update (${named.join('; ')}${more}); say toolkit memory tidy in that repository to see them and the offer to put them back.`;
@@ -327,5 +349,5 @@ function afterUpdateLine({ root, environment = process.env } = {}) {
 
 module.exports = Object.freeze({
   SCHEMA, MANIFEST_SCHEMA, LEDGER, ENTRY_LIMIT, EVIDENCE_ROOTS, EVIDENCE_EXCLUDED, HOOK_SCRIPT, NEEDS_LOOK, OFFERS_PUT_BACK,
-  Tombstones, LedgerError, afterUpdateLine, backupRootFor, canon, evidenceFile, folderId, homeRelative, readLedger, recheckText, recordRemovals, settle,
+  Tombstones, LedgerError, afterUpdateLine, backupRootFor, canon, evidenceFile, folderId, homeRelative, quoteProblem, readLedger, recheckText, recordRemovals, settle,
 });

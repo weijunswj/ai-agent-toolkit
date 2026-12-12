@@ -5105,7 +5105,7 @@ const LIST_PAGE_GUARD = 1000;
 const LINK_PAGES = 10;
 // The most merged or closed PRs one keep-open mark records as covered (the most link paging reads).
 const KEEP_OPEN_COVERS = 1000;
-const PR_NODE = 'number title body headRefOid state merged mergedAt mergeCommit { oid } repository { nameWithOwner }';
+const PR_NODE = 'number title body headRefOid state merged mergedAt mergeCommit { oid } repository { nameWithOwner } author { login __typename }';
 const LINK_FIELDS = Object.freeze({
   closing: `pageInfo { hasNextPage endCursor } nodes { ${PR_NODE} }`,
   timeline: `pageInfo { hasNextPage endCursor } nodes { ... on CrossReferencedEvent { source { __typename ... on PullRequest { ${PR_NODE} } } } }`,
@@ -6796,16 +6796,33 @@ class ProgrammeGraphReader {
   }
 
   // The account whose pull requests this controller acts on (own-account.cjs, #1934): the one it was
-  // given (the cloud sweep: the programme's account), else the signed-in user, read once. A read that
-  // fails is an unknown account, which every reader of it treats as fail closed; an expired sign-in
-  // still stops the pass.
+  // given, else in the cloud sweep the repository's owner (cloudOwnerAccount), else the signed-in user,
+  // read once. A read that fails is an unknown account, which every reader of it treats as fail closed; an
+  // expired sign-in still stops the pass.
   ownAccount() {
     if (this.account) return this.account;
     const { OwnAccount } = require('./own-account.cjs');
+    if (this.cloudOwner !== null) return (this.account = this.cloudOwnerAccount(OwnAccount));
     const response = this.transport.request('GET', 'user');
     if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
     this.account = response.status === 200 ? OwnAccount.of(response.json?.login) : OwnAccount.unread(`reading the signed-in user failed (${response.status || 'no answer'})`);
     return this.account;
+  }
+
+  // The cloud sweep has no signed-in user, so it acts for the owner its workflow names, and only when
+  // GitHub says that owner is a user account (one GET of the repository). An organisation opens no pull
+  // request of its own: taken as the account, every pull request would read as another account's and the
+  // sweep would clear landing findings a controller then raises again. So an organisation, another owner
+  // than the one named, or a read that fails is an unknown account, which holds those findings.
+  cloudOwnerAccount(OwnAccount) {
+    const named = OwnAccount.of(this.cloudOwner, 'the repository owner the workflow named');
+    if (!named.known) return named;
+    const response = this.transport.request('GET', `repos/${this.repository}`);
+    if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
+    const owner = response.status === 200 ? response.json?.owner : null;
+    if (!isObject(owner) || !named.owns(owner.login)) return OwnAccount.unread(`GitHub did not confirm the repository owner the workflow named (${response.status || 'no answer'})`);
+    if (owner.type !== 'User') return OwnAccount.unread(`the repository belongs to ${owner.type === 'Organization' ? 'an organisation' : 'an account that is no user'} (${owner.login}), which opens no pull request of its own, so the cloud sweep cannot tell whose pull requests are the programme's: a controller judges them from its own computer`);
+    return named;
   }
 
   archiveComment(id) {
@@ -6825,11 +6842,13 @@ class ProgrammeGraphReader {
     return events;
   }
 
-  constructor({ transport, repository, login = null, account = null }) {
+  // `cloudOwner`: the repository owner the cloud sweep's workflow names (null outside the cloud sweep).
+  constructor({ transport, repository, login = null, account = null, cloudOwner = null }) {
     this.transport = transport;
     this.repository = repository;
     this.login = login;
     this.account = account;
+    this.cloudOwner = cloudOwner;
   }
 
   // The repository's visibility (public, private or internal), or null when GitHub's answer does not
@@ -7051,7 +7070,7 @@ class ProgrammeGraphReader {
     for (let page = 1; page < 50; page += 1) {
       const response = this.transport.request('GET', `repos/${this.repository}/pulls?state=open&per_page=100&page=${page}`);
       if (response.status !== 200) throw ghFailure(response, 'Listing open pull requests');
-      all.push(...response.json.map(pr => ({ number: pr.number, body: pr.body || '', head_sha: pr.head?.sha || null, updated_at: pr.updated_at || null })));
+      all.push(...response.json.map(pr => ({ number: pr.number, body: pr.body || '', author: pr.user?.login || '', head_sha: pr.head?.sha || null, updated_at: pr.updated_at || null })));
       if (response.json.length < 100) return all;
     }
     throw new ProgrammeError('GH_FAILED', 'The repository has more open pull requests than this reader pages through.');
@@ -7069,7 +7088,7 @@ class ProgrammeGraphReader {
         if (!pr.merged_at) continue;
         const match = mergedCandidate({ number: pr.number, merged: true, mergedAt: pr.merged_at,
           repository: pr.base?.repo ? { nameWithOwner: pr.base.repo.full_name } : { nameWithOwner: this.repository } }, this.repository);
-        if (match) all.push({ ...match, state: 'MERGED', body: pr.body || '' });
+        if (match) all.push({ ...match, state: 'MERGED', body: pr.body || '', author: pr.user?.login || '' });
       }
       if (response.json.length < 100) return all;
     }
@@ -7369,12 +7388,14 @@ class ProgrammeInventory {
 // Issue numbers each PR body references with Refs, Completes or a closing word GitHub reads (the Rows
 // reader's words: programme-rows namedTasks), including lists such as "Refs #421, #423" and, for
 // `repository`, `owner/repo#n`: issue -> sorted PR numbers. A body that names no issue that way
-// references the tasks its own PATH block names (pathIssues).
-function referencedIssues(prs, { repository = null } = {}) {
+// references the tasks its own PATH block names (pathIssues). With `account` (own-account.cjs, #1934)
+// only the pull requests that account (or a bot) opened claim a task: another account's pull request is
+// never ours to link, track or land. With the account unknown (or none given) every pull request claims.
+function referencedIssues(prs, { repository = null, account = null } = {}) {
   const { namedTasks } = require('./programme-rows.cjs');
   const references = new Map();
   const carriers = carrierNumbers(prs.map(pr => ({ ...pr, state: pr.state || (pr.merged_at ? 'MERGED' : 'OPEN'), head: pr.head || pr.head_sha || null })));
-  for (const pr of prs) {
+  for (const pr of prs.filter(pr => claimsFor(account, pr))) {
     // A merge train Refs every member's task; the members it carries answer for them, so it names none.
     if (carriers.has(pr.number)) continue;
     const named = namedTasks(pr.body, { repository });
@@ -7384,6 +7405,13 @@ function referencedIssues(prs, { repository = null } = {}) {
     }
   }
   return references;
+}
+
+// Whether pull request `pr` may claim a task or owe an open-PR finding for `account` (own-account.cjs):
+// one that account or a bot opened, or any while the account is unknown (the reads stay as they were, so
+// a claim or finding is never dropped on a login that could not be read).
+function claimsFor(account, pr) {
+  return !account?.known || account.actsOn(pr);
 }
 
 // The tasks a PR's own PATH block names: on each path line, the issue just before "PR #<this PR>".
@@ -7705,7 +7733,7 @@ function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
   // stack; each alone where merge trains are off), only when a pull request could be ready (one open
   // and not a draft).
   if (open.some(pr => !pr.draft)) attempt(() => { facts.boarding = readBoarding(reader, binding, open, now); }, code => { facts.boarding = null; facts.boarding_unread = code; });
-  const unowned = openPrRows({ open, parent, docs, now }).filter(row => !row.task).map(row => row.number);
+  const unowned = open.length ? openPrRows({ open, parent, docs, now, account: reader.ownAccount() }).filter(row => !row.task && !row.elsewhere).map(row => row.number) : [];
   if (unowned.length) {
     attempt(() => {
       for (const [number, pr] of reader.pullRequests(unowned)) {
@@ -8173,12 +8201,19 @@ function dependencyUpdate(pr) { return DEPENDENCY_BOTS.has(String(pr?.author || 
 function dependencyPolicy(binding) {
   return { auto_merge: binding?.dependency_updates?.auto_merge === 'patch-minor' ? 'patch-minor' : 'off', ready: newReadersReady(binding) };
 }
-function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(), now, binding = null }) {
+// Another account's pull request (`account`, own-account.cjs, #1934) is only named: it claims no task
+// and owes no finding (`elsewhere` true); with the account unknown or none given, every one is read.
+function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(), now, binding = null, account = null }) {
   const time = Date.parse(now);
   const dependency = binding ? dependencyPolicy(binding) : null;
-  const claims = referencedIssues(open, { repository: parent.repository });
+  const claims = referencedIssues(open, { repository: parent.repository, account });
   const findings = new Map(openFindings(parent.attention).map(entry => [entry.id, entry]));
   const row = (where, pr) => {
+    if (where === 'repo' && !claimsFor(account, pr)) {
+      return { where, number: pr.number, title: pr.title || '', draft: pr.draft === true, opened_at: pr.created_at || null, task: null, elsewhere: true,
+        owner: `another account (${pr.author || 'not named'})`, next: `left alone: opened by ${pr.author || 'an account GitHub did not name'}, not ${account.login} (one controller per GitHub account)`,
+        red: false, failing: [], code: null, head: null };
+    }
     const tasks = where === 'store' ? [] : parent.outcomes.filter(outcome => docs.get(outcome.issue)?.pr?.number === pr.number || claims.get(outcome.issue)?.includes(pr.number));
     const task = tasks.find(outcome => statusText(outcome, docs.get(outcome.issue)) === 'IN PROGRESS')
       || tasks.find(outcome => !docs.get(outcome.issue) && !isFinished(outcome, null)) || null;
@@ -8215,7 +8250,10 @@ function graphPr(pr, repository) {
   if (mergeSha !== null && !isSha(mergeSha)) return null;
   if (merged && !Number.isFinite(Date.parse(pr.mergedAt || pr.merged_at))) return null;
   const head = typeof pr.head === 'string' ? pr.head : pr.head?.sha || pr.headRefOid || pr.head_sha || null;
-  return {number:pr.number, state:state === 'DRAFT' ? 'OPEN' : state, merge_sha:merged ? mergeSha : null,
+  // Who opened it, as REST (`user.login`) or GraphQL (`author`, an App as Bot) names it, so the task
+  // claims read only the controller's own pull requests (referencedIssues).
+  const author = pr.user?.login || (pr.author?.login ? `${pr.author.login}${pr.author.__typename === 'Bot' ? '[bot]' : ''}` : null);
+  return {number:pr.number, state:state === 'DRAFT' ? 'OPEN' : state, merge_sha:merged ? mergeSha : null, ...(author ? { author } : {}),
     merged_at:pr.mergedAt || pr.merged_at || null, head, train:pr.train === undefined ? trainRows(pr.body) : pr.train,
     ...(typeof pr.title === 'string' && pr.title.trim() ? { title: pr.title.trim() } : {}),
     ...(typeof pr.body === 'string' ? { body: pr.body } : {})};
@@ -8536,7 +8574,7 @@ class Reconciler {
     // Every open PR that names a catalogued task gets the links and status blocks, so the open
     // list is read on every pass that plans page writes.
     const openList = prGraph ? prGraph.openListed : this.reader.openPullRequests();
-    const references = prGraph ? prGraph.openReferences : referencedIssues(openList, { repository: this.binding.repository });
+    const references = prGraph ? prGraph.openReferences : referencedIssues(openList, { repository: this.binding.repository, account: this.reader.ownAccount() });
     const prHeads = new Map(openList.map(pr => [pr.number, pr.head_sha || null]));
     // When each open PR last changed; a row from an older cache has none and counts as moving.
     const prUpdated = new Map(openList.map(pr => [pr.number, pr.updated_at || null]));
@@ -8782,7 +8820,7 @@ class Reconciler {
       catch (error) { if (error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; }
     }
     return { openListed: open.list, openComplete: open.complete, closedListed: closed.list, closedComplete: closed.complete,
-      openReferences: referencedIssues(open.list, { repository: this.binding.repository }), links, requests, pages, watermark, scanStarted };
+      openReferences: referencedIssues(open.list, { repository: this.binding.repository, account: this.reader.ownAccount() }), links, requests, pages, watermark, scanStarted };
   }
 
   // The parent's comments. With a copy from an earlier pass only the comments changed since its
@@ -8844,8 +8882,11 @@ class Reconciler {
       try { closedListed=this.reader.graphPullRequests('closed',page,watermark); listed.push(...closedListed); }
       catch(error) { incomplete(outcomes.map(outcome=>outcome.issue),error); listsComplete=false; closedComplete=false; }
     }
-    const references = referencedIssues(listed, { repository: this.binding.repository });
-    const openReferences = referencedIssues(openListed, { repository: this.binding.repository });
+    // Only our own pull requests (and bots') claim a task, by body or by GitHub's links (#1934).
+    const account = this.reader.ownAccount();
+    const ours = pr => claimsFor(account, pr);
+    const references = referencedIssues(listed, { repository: this.binding.repository, account });
+    const openReferences = referencedIssues(openListed, { repository: this.binding.repository, account });
     const listedCarriers = carrierNumbers(listed);
     const linked = new Set();
     // The parent's timeline can be arbitrarily long and is not task-discovery evidence.
@@ -8865,7 +8906,8 @@ class Reconciler {
           const link=links.get(number);
           if (!link?.complete || !listsComplete) { incomplete([number],{}); continue; }
           const prior = children.get(number)?.doc?.prs || [];
-          const history=[...link.history,...listed.filter(pr=>(references.get(number)||[]).includes(pr.number))];
+          const linkedHistory=link.history.filter(ours);
+          const history=[...linkedHistory,...listed.filter(pr=>(references.get(number)||[]).includes(pr.number))];
           if (scoped && !scoped.has(number)) {
             for (const pr of [...history, ...prior, ...(children.get(number)?.doc?.pr?.number ? [children.get(number).doc.pr] : [])]) linked.add(pr.number);
             discovery.set(number, { complete: true, candidates: mergedSelection(history.filter(pr=>pr.state==='MERGED').map(pr=>({number:pr.number,merged_at:pr.merged_at}))) });
@@ -8912,7 +8954,7 @@ class Reconciler {
           const outcomeNow=outcomes.find(outcome=>outcome.issue===number); const docNow=children.get(number)?.doc;
           const issueNow=issues.get(number); const closedNow=issueNow?.state==='closed';
           const retired=isRetired(outcomeNow,docNow) || closedNow && String(issueNow.state_reason||'').toUpperCase()!=='COMPLETED';
-          const claims=[...(link.claims||[]),...(references.get(number)||[])];
+          const claims=[...(link.claims||[]).filter(pr=>linkedHistory.some(entry=>entry.number===pr)),...(references.get(number)||[])];
           const replacement=current ? replacementPr(own,current,claims,{finished:isFinished(outcomeNow,docNow) || closedNow,retired}) : null;
           if(replacement) {
             try {
@@ -8960,9 +9002,11 @@ class Reconciler {
     }
     const complete = listsComplete && [...discovery.values()].every(entry=>entry.complete);
     for(const [number,pr] of selectedPrs) if(discovery.get(number)?.complete) prs.set(number,pr);
-    const withoutTask = complete ? listed.filter(pr=> !excludedGraphPr(pr) && !listedCarriers.has(pr.number) && !linked.has(pr.number)
+    // Another account's pull request owes no PR_WITHOUT_TASK: it is never ours to link.
+    const theirs = number => { const pr = listed.find(entry => entry.number === number); return Boolean(pr) && !ours(pr); };
+    const withoutTask = complete ? listed.filter(pr=> !excludedGraphPr(pr) && !listedCarriers.has(pr.number) && !linked.has(pr.number) && ours(pr)
       && (pr.state==='OPEN' || watermark && Date.parse(pr.closed_at) > Date.parse(watermark))) : [];
-    const holdWithoutTask = (parent.attention || []).filter(entry=>entry.code==='PR_WITHOUT_TASK' && !linked.has(entry.issue)
+    const holdWithoutTask = (parent.attention || []).filter(entry=>entry.code==='PR_WITHOUT_TASK' && !linked.has(entry.issue) && !theirs(entry.issue)
       && (!complete || !excludedGraphPr(listed.find(pr=>pr.number===entry.issue)) && !listedCarriers.has(entry.issue))).map(entry=>entry.id);
     const advance = complete && (!watermark || listed.some(pr=>pr.closed_at && Date.parse(pr.closed_at)>Date.parse(watermark)));
     listed.forEach(noteTitle);
@@ -8986,7 +9030,8 @@ class Reconciler {
     let merged;
     try { merged = this.reader.mergedPullRequests(spend); }
     catch (error) { incomplete(outcomes.map(outcome => outcome.issue), error); return results; }
-    const references = referencedIssues(merged, { repository: this.binding.repository });
+    const account = this.reader.ownAccount();
+    const references = referencedIssues(merged, { repository: this.binding.repository, account });
     const byNumber = new Map(merged.map(pr => [pr.number, pr]));
     // Finish every evidence batch before detail reads, so no winner is chosen from a partial set.
     for (let start = 0; start < outcomes.length; start += 20) {
@@ -8994,7 +9039,9 @@ class Reconciler {
       try {
         for (const [number, links] of this.reader.issuePullRequestLinks(numbers, spend)) {
           if (!links.complete) { incomplete([number], {}); continue; }
-          const candidates = mergedSelection([...links.candidates, ...(references.get(number) || []).map(pr => byNumber.get(pr))]);
+          // GitHub's own links count only for our own pull requests, as the body claims do.
+          const ours = new Set(links.history.filter(pr => claimsFor(account, pr)).map(pr => pr.number));
+          const candidates = mergedSelection([...links.candidates.filter(candidate => ours.has(candidate.number)), ...(references.get(number) || []).map(pr => byNumber.get(pr))]);
           results.set(number, { complete: true, candidates });
         }
       } catch (error) { incomplete(numbers, error); }
@@ -9820,7 +9867,7 @@ class Reconciler {
       }
     }
     const now = this.now();
-    for (const row of openPrRows({ open: openRead ? observed.prGraph.openListed : [], storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding })) {
+    for (const row of openPrRows({ open: openRead ? observed.prGraph.openListed : [], storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding, account: this.reader.ownAccount() })) {
       if (!row.code) continue;
       // No title: the report is printed in the sweep's log, and a store's titles are private.
       findings.push({ code: row.code, issue: row.number, ...(row.where === 'store' ? { kind: 'store' } : {}), ...(row.head ? { head: row.head } : {}),
@@ -12185,7 +12232,7 @@ class Reconciler {
     const openPrsNow = () => {
       if (!openNow) {
         const list = this.reader.openPullRequests();
-        openNow = { references: referencedIssues(list, { repository: this.binding.repository }), numbers: new Set(list.map(pr => pr.number)) };
+        openNow = { references: referencedIssues(list, { repository: this.binding.repository, account: this.reader.ownAccount() }), numbers: new Set(list.map(pr => pr.number)) };
       }
       return openNow;
     };
@@ -12496,7 +12543,7 @@ class Reconciler {
     const number = this.binding.parent_issue;
     const facts = observed.openPrs;
     const now = this.now();
-    const rows = openPrRows({ open: observed.prGraph.openListed, storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding });
+    const rows = openPrRows({ open: observed.prGraph.openListed, storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding, account: this.reader.ownAccount() });
     const issue = observed.issues.get(number);
     const writer = new (require('./programme-handover.cjs').ParentHandover)({ binding: this.binding, state: module.exports });
     const result = writer.render({ parent, docs, unreadable, rows, storeUnread: facts.store_unread, comments: observed.comments.get(number) || [], earlier: earlier?.text ?? null,

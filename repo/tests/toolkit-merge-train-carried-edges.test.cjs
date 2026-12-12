@@ -93,7 +93,7 @@ test('a stacked build names a member already on the train below as landing with 
   const one = f.branch('pr-1', { 'b.txt': 'b\n' });
   const three = f.branch('pr-3', { 'd.txt': 'd\n' });
   const front = built(f, [f.member(1, one)]);
-  const { result } = buildTrain(f, [f.member(1, one), f.member(3, three)], { name: 'two', onto: front.result.head });
+  const { result } = buildTrain(f, [f.member(1, one), f.member(3, three)], { name: 'two', onto: front.result.head, live: front.open });
   assert.deepEqual(result.boarded, [3]);
   assert.deepEqual(result.ejected.map(row => [row.pr, row.reason]), [[1, 'already on the train this one stacks on']]);
   assert.deepEqual(result.next, ['#1: it lands with that train; drop it from this one (already on the train this one stacks on)']);
