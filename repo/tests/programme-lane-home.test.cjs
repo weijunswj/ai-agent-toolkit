@@ -211,7 +211,7 @@ test('red-first (row 42): the programme graph leads every row with one plain sta
   assert.equal(status(PREREQ), 'QUEUED');
   assert.equal(status(OTHER), 'COMPLETED');
   for (const line of rows) assert.match(line.split('|')[3], /^(?:WORKING · [A-Z -]+|BLOCKED|QUEUED|COMPLETED|RETIRED)$/, line);
-  assert.match(body, /Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED \(each most recently updated first\)/);
+  assert.match(body, /Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED \(each in queue order: by Queue #, else in work order\)/);
   assert.doesNotMatch(body, /NOW ·/);
   // The archive keeps its groups: every started row, WORKING or BLOCKED, still archives as NOW, so no part is posted again.
   assert.deepEqual(['WORKING · LANE HELD', 'BLOCKED', 'QUEUED', 'COMPLETED', 'RETIRED'].map(archive.statusGroup), ['NOW', 'NOW', 'QUEUED', 'COMPLETED', 'RETIRED']);
@@ -327,6 +327,23 @@ test('row 41: a borrower whose home is put on hold or set back to planned says s
   }
 });
 
+// #1808 row 54 (PR 2046 G2 L2): a home with every DONE WHEN row ticked holds no lane even while its prerequisite
+// still blocks it, yet its borrower read "Lane went back to #424" and show --queue agreed. Red on main 34a8e10.
+test('row 54: a borrower whose blocked home has every row done says so, and stays the first pick', () => {
+  const fx = fixture({ live: 1 });
+  ok(fx.assign(BORROW, 'G1', 'g1-borrow'), 'borrows');
+  ok(fx.run(['interrupt', '--issue', String(BORROW), '--reason', 'G1 returned']), 'gate ends');
+  fx.store.mutate('child', HOME, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, private: { ...doc.private, done_when: { ticked: 3, total: 3 } } }) });
+  assert.equal(fx.band(HOME).status, state.NOW_BLOCKED, 'the home is still blocked');
+  assert.equal(fx.inUse(), 0, 'neither task holds a lane');
+  assert.deepEqual(fx.band(BORROW), { status: state.NOW_PAUSED, reason: `Home task #${HOME} has every row done; first pick for a free lane`, chore: null });
+  const queue = fx.queue();
+  assert.equal(queue.next, BORROW);
+  const why = queue.rows.find(row => row.issue === BORROW).why;
+  assert.match(why, new RegExp(`^its borrowed lane's home #${HOME} has every row done, so it is the first pick for a free lane, `));
+  assert.doesNotMatch(why, /went back/);
+});
+
 // The board as a full pass draws it, and the row painter's write after a controller command.
 function drawn(fx) {
   for (const issue of [421, BORROW, OTHER, HOME, PREREQ]) fx.github.issues.get(issue).body = issue === 421 ? '## CURRENT\n' : `Task ${issue}.\n`;
@@ -391,12 +408,19 @@ test('red-first (row 42): the programme graph\'s Queue # column matches show --q
   for (const row of queue.rows) assert.equal(cells(row.issue)[5], String(row.place), `#${row.issue}`);
   assert.equal(cells(PREREQ)[5], '-', 'a finished task has no place');
   assert.equal(cells(HOME)[2], state.NOW_LANE_HELD, 'Status stays the third cell');
-  // A task at work has no place either.
+  // Row 56 (INT-TK421-1715): a task at work ranks first, and the pick skips it.
   ok(fx.assign(HOME, 'G1', 'g1-home'), 'the home starts');
   const again = fx.board();
   const drawn = state.renderParentBlockBody(fx.parent(), again.docs, new Map(), new Map(), again.facts);
-  assert.equal(cellsOf(drawn.split('\n').find(line => line.includes(`|#${HOME}|`)))[5], '-');
-  assert.deepEqual(fx.queue().rows.map(row => [row.issue, row.place]), [[BORROW, 1], [OTHER, 2]]);
+  const after = fx.queue();
+  assert.deepEqual(after.rows.map(row => [row.issue, row.place]), [[HOME, 1], [BORROW, 2], [OTHER, 3]]);
+  assert.equal(after.rows[0].band, state.NOW_IN_PROGRESS);
+  assert.match(after.rows[0].why, /^at work now, skipped by the pick, /);
+  assert.equal(after.next, BORROW, 'the pick skips the task at work');
+  fx.output = '';
+  cli.main(['show', '--queue'], fx.deps());
+  assert.match(fx.output, new RegExp(`\\n1\\. #${HOME} · working · [a-z]+ · at work now, skipped by the pick, `), fx.output);
+  for (const row of after.rows) assert.equal(cellsOf(drawn.split('\n').find(line => line.includes(`|#${row.issue}|`)))[5], String(row.place), `#${row.issue}`);
 });
 
 // Row 42: the row painter reads one task, so it keeps the Queue # cells as drawn; the next pass redraws them.
@@ -410,7 +434,44 @@ test('row 42: the row painter keeps Queue # as drawn and the next pass redraws i
   assert.equal(started.result.paint?.parent?.outcome, 'DONE', JSON.stringify(started.result.paint));
   assert.match(fx.row(BORROW), /\|WORKING · IN PROGRESS\|/);
   assert.equal(place(BORROW), before.BORROW, 'the painter leaves the place as drawn');
+  // Row 56: the pass ranks the task at work first; the others keep their places.
   fx.pass();
-  assert.equal(place(BORROW), '-', 'the pass draws a task at work with no place');
-  assert.equal(place(OTHER), String(Number(before.OTHER) - 1), 'and moves the rest up');
+  assert.equal(place(BORROW), '1');
+  assert.equal(place(OTHER), before.OTHER);
+});
+
+// #1808 row 55 (PR 2046 G2 L3): the painter kept the drawn Queue # on a row it moved to a band that has no place,
+// so the row showed a place it does not hold until the next pass. Red on main 34a8e10: the sign-off row kept its place.
+test('row 55: the row painter draws no Queue # for a row it moves to a band with no place', () => {
+  const fx = fixture({ live: 'uncapped' });
+  fx.store.mutate('child', OTHER, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE', private: { ...doc.private, done_when: { ticked: 1, total: 2 } } }) });
+  drawn(fx);
+  const place = issue => cellsOf(fx.row(issue))[5];
+  assert.match(fx.row(OTHER), /\|WORKING · LANE HELD\|/);
+  assert.match(place(OTHER), /^[1-9]$/, fx.row(OTHER));
+  fx.store.mutate('child', OTHER, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, private: { ...doc.private, done_when: { ticked: 2, total: 2 } } }) });
+  const painted = fx.patch(OTHER, { next_action: 'Controller: close it' });
+  ok(painted, 'a write on the task');
+  assert.equal(painted.result.paint?.parent?.outcome, 'DONE', JSON.stringify(painted.result.paint));
+  assert.match(fx.row(OTHER), /\|WORKING · AWAITING SIGN-OFF\|/);
+  assert.equal(place(OTHER), '-', 'a sign-off row has no place');
+});
+
+// #1808 row 56: the row painter moves a row that changes band into its new band in work order, as the pass orders
+// it, not to the top of the band. Red on main 34a8e10: #425 went above #430 and #431.
+test('row 56: the row painter puts a row that changes band where the queue order puts it', () => {
+  const fx = fixture({ live: 'uncapped' });
+  for (const issue of [BORROW, OTHER]) {
+    fx.store.mutate('child', issue, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE', private: { ...doc.private, done_when: { ticked: 1, total: 3 } } }) });
+  }
+  drawn(fx);
+  const order = () => fx.github.issues.get(421).body.split('\n').filter(line => /^\|[^|\n]*\|#\d+\|/.test(line)).map(line => cellsOf(line).slice(1, 3).join(' '));
+  ok(fx.assign(PREREQ, 'G1', 'g1-prereq'), 'starts');
+  const ended = fx.run(['interrupt', '--issue', String(PREREQ), '--reason', 'G1 returned']);
+  ok(ended, 'gate ends');
+  assert.equal(ended.result.paint?.parent?.outcome, 'DONE', JSON.stringify(ended.result.paint));
+  const painted = order();
+  assert.deepEqual(painted.filter(line => line.endsWith(state.NOW_LANE_HELD)), [`#${BORROW} ${state.NOW_LANE_HELD}`, `#${OTHER} ${state.NOW_LANE_HELD}`, `#${PREREQ} ${state.NOW_LANE_HELD}`]);
+  fx.pass();
+  assert.deepEqual(order(), painted, 'the pass draws the same order');
 });

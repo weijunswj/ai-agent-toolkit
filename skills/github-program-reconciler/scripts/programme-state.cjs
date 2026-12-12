@@ -3061,6 +3061,9 @@ const QUEUED = 'QUEUED';
 const IN_FLIGHT_BANDS = Object.freeze([NOW_IN_PROGRESS]);
 const NOW_BANDS = Object.freeze([NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED]);
 const GRAPH_BANDS = Object.freeze([...NOW_BANDS, QUEUED]);
+// The bands whose tasks have a place in the pick order (pickOrder, the graph's Queue #); a task in any other
+// band, or a finished one, shows `-`.
+const PLACE_BANDS = Object.freeze([NOW_IN_PROGRESS, NOW_LANE_HELD, NOW_PAUSED, QUEUED]);
 // The status rule's windows. A gate session is at work while its current assignment wrote a checkpoint
 // journal in the last LIVE_WINDOW_HOURS (a usage-limit stop fits inside it), or for its first
 // LIVE_WINDOW_HOURS after launch before its first checkpoint; a returned gate is the lane's hand-off for
@@ -3182,26 +3185,23 @@ function sgtMinute(ms) {
 }
 
 // Started rows by status band (NOW_BANDS: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING ·
-// PAUSED, BLOCKED), each band most recently updated first when `updated` (outcome -> milliseconds or null)
-// is given, unknown times last, then by `order` and child issue number. Then the one queue in work
-// order (queueOrder, ready rows before blocked ones), so its top row starts next as a lane frees. Then
-// every finished row, oldest completion first and the most recent last (unknown times last). Nested
-// children sort like any other row. The bands come from taskBand with the board facts (`facts`), so
-// the same documents, facts and times always give the same order. Native sub-issue order passes no
-// `updated`, so a task update alone never moves a native sibling.
-function graphOrder(parent, children, issues, facts, { updated = null } = {}) {
+// PAUSED, BLOCKED), each band in the queue's order, never by last updated (INT-TK421-1715): a band with places
+// (PLACE_BANDS) by its place in the pick order (pickOrder, the graph's Queue #), the others in work order
+// (queueKey), then by child issue number. Then the one queue in work order (queueOrder, ready rows before
+// blocked ones), so its top row starts next as a lane frees. Then every finished row, oldest completion first
+// and the most recent last (unknown times last). Nested children sort like any other row. The bands come from
+// taskBand with the board facts (`facts`), so the same documents and facts always give the same order, and a
+// task update alone never moves a row inside its band.
+function graphOrder(parent, children, issues, facts) {
   const finished = parent.outcomes.filter(outcome => isFinished(outcome, children.get(outcome.issue)));
   const active = parent.outcomes.filter(outcome => !finished.includes(outcome));
   const bands = new Map(active.map(outcome => [outcome.issue, NOW_BANDS.indexOf(statusCell(outcome, children.get(outcome.issue), facts))]));
   const band = outcome => bands.get(outcome.issue);
-  const when = new Map(updated ? active.map(outcome => [outcome.issue, updated(outcome)]) : []);
-  const recency = (a, b) => {
-    const left = when.get(a.issue) ?? null;
-    const right = when.get(b.issue) ?? null;
-    if (left !== null && right !== null) return right - left;
-    return left === right ? 0 : left === null ? 1 : -1;
-  };
-  const inFlight = active.filter(outcome => band(outcome) >= 0).sort((a, b) => band(a) - band(b) || recency(a, b) || a.order - b.order || a.issue - b.issue);
+  const places = queuePlaces(parent, children, facts);
+  // A band either places every row or none, so a row with no place only meets others with none.
+  const byPlace = (a, b) => (places.get(a.issue) ?? 0) - (places.get(b.issue) ?? 0);
+  const inFlight = active.filter(outcome => band(outcome) >= 0)
+    .sort((a, b) => band(a) - band(b) || byPlace(a, b) || byWork(a, b));
   const queued = active.filter(outcome => band(outcome) < 0);
   return [...inFlight, ...queueOrder(queued).rows, ...finishedOrder(finished, children, issues)];
 }
@@ -3270,6 +3270,8 @@ const compareKeys = (a, b) => {
   for (let at = 0; at < Math.max(a.length, b.length); at += 1) if (a[at] !== b[at]) return (a[at] ?? -1) - (b[at] ?? -1);
   return 0;
 };
+// Two catalogue entries in work order: by queueKey, then child issue number.
+const byWork = (a, b) => compareKeys(queueKey(a), queueKey(b)) || a.issue - b.issue;
 
 // The queue in work order: { rows, moved, cycles }. Rows sort by queueKey, then child number. Then a
 // row whose `after` names a queued row below it moves to just after its last prerequisite (a hard
@@ -3279,7 +3281,7 @@ const compareKeys = (a, b) => {
 // issues) keep their key order and their `after` is set aside, so the sort always ends. `moved` maps
 // each moved row to the prerequisite it now follows.
 function queueOrder(queued) {
-  const sorted = [...queued].sort((a, b) => compareKeys(queueKey(a), queueKey(b)) || a.issue - b.issue);
+  const sorted = [...queued].sort(byWork);
   const inQueue = new Map(sorted.map(outcome => [outcome.issue, outcome]));
   const cycles = dependencyCycles(sorted);
   const looped = new Set(cycles.flat());
@@ -3325,22 +3327,24 @@ function controllerChore(outcome, child, facts) {
   return kind ? { kind, step: CONTROLLER_CHORES[kind] } : null;
 }
 
-// The order a free lane takes work (INT-TK421-1507, -1473, -1603, -1708): a home whose lent lane comes back,
+// The order a free lane takes work (INT-TK421-1507, -1473, -1603, -1708, -1715): first every WORKING · IN
+// PROGRESS task in work order (queueKey), marked `working`: a lane is at work on it, so the pick skips it, but it
+// keeps its place so the graph's Queue # ranks the tasks being worked on too. Then a home whose lent lane comes back,
 // then the task that borrowed it (programme-lane-home.cjs), then every WORKING · LANE HELD task (its
 // lane goes back to it), then every WORKING · PAUSED task, in each band those whose
 // prerequisites cleared (an UNBLOCKED, `Ready`) first, each part in work order (queueKey); then the
 // QUEUED tasks in work order (queueOrder). A queued task that lists a blocker or waits for an unfinished
 // task (queueBlocked) keeps its place, marked `waits`, and the pick skips it. A paused task whose next
 // step is a controller chore (controllerChore) keeps its place, marked `chore`, and the pick skips it too
-// (INT-TK421-1529). Returns { rows: [{ outcome, band, waits, chore }], moved, cycles }; the next pick is
-// the first row that neither waits nor is a chore (nextPick).
+// (INT-TK421-1529). Returns { rows: [{ outcome, band, waits, chore, working }], moved, cycles }; the next pick
+// is the first row that neither waits, is a chore nor is at work (nextPick).
 function pickOrder(parent, children, facts) {
   const active = parent.outcomes.filter(outcome => !isFinished(outcome, children.get(outcome.issue)));
-  const byWork = (a, b) => compareKeys(queueKey(a), queueKey(b)) || a.issue - b.issue;
   const inBand = band => active.filter(outcome => statusCell(outcome, children.get(outcome.issue), facts) === band).sort(byWork);
   // A task its lane holds comes before any other (INT-TK421-1603): its lane goes back to it before a new task.
   const held = inBand(NOW_LANE_HELD);
   const paused = inBand(NOW_PAUSED);
+  const working = inBand(NOW_IN_PROGRESS).map(outcome => ({ outcome, band: NOW_IN_PROGRESS, waits: false, chore: null, working: true }));
   const ready = outcome => facts.unblocked.has(outcome.issue);
   const queued = active.filter(outcome => graphClass(outcome, children.get(outcome.issue)) === QUEUED);
   const blocked = queueBlocked(queued, children, active.filter(outcome => graphClass(outcome, children.get(outcome.issue)) === 'NOW'), parent.parent_issue);
@@ -3356,7 +3360,7 @@ function pickOrder(parent, children, facts) {
   const first = [...held.filter(outcome => back.has(outcome.issue)).map(started(NOW_LANE_HELD)), ...paused.filter(went).map(started(NOW_PAUSED))];
   const rest = list => list.filter(outcome => !first.some(row => row.outcome === outcome));
   return {
-    rows: first.concat([...rest(held).filter(ready), ...rest(held).filter(outcome => !ready(outcome))].map(started(NOW_LANE_HELD)))
+    rows: working.concat(first, [...rest(held).filter(ready), ...rest(held).filter(outcome => !ready(outcome))].map(started(NOW_LANE_HELD)))
       .concat([...rest(paused).filter(ready), ...rest(paused).filter(outcome => !ready(outcome))].map(started(NOW_PAUSED)))
       .concat(rows.map(outcome => ({ outcome, band: QUEUED, waits: blocked.has(outcome.issue), chore: null }))),
     moved,
@@ -3364,8 +3368,8 @@ function pickOrder(parent, children, facts) {
   };
 }
 
-// A row of the pick order a free lane may take: it neither waits nor is a controller chore.
-const nextPick = row => !row.waits && !row.chore;
+// A row of the pick order a free lane may take: it neither waits, is a controller chore nor is at work.
+const nextPick = row => !row.waits && !row.chore && !row.working;
 
 // Lanes in use (INT-TK421-1405, -1452, -1507): on each unfinished task a gate session is at work on
 // (workLive, a live gate rather than an agent UAT), its recorded gate sessions still open (no close
@@ -3475,10 +3479,11 @@ function explainQueue(parent, children, facts) {
     steps: [...QUEUE_STEPS],
     next: picks.find(nextPick)?.outcome.issue ?? null,
     chores: picks.filter(row => row.chore).map(({ outcome, chore }) => ({ issue: outcome.issue, ...chore })),
-    rows: picks.map(({ outcome, band, waits, chore }, index) => {
+    rows: picks.map(({ outcome, band, waits, chore, working }, index) => {
       const home = laneHomes().wentBack(outcome.issue, facts.lanes);
       const ended = Number.isSafeInteger(home) ? facts.lanes.ended?.get(home) : null;
       const reasons = [
+        working ? 'at work now, skipped by the pick' : null,
         band === NOW_LANE_HELD && laneHomes().homesBack(facts.lanes).has(outcome.issue) ? 'home task, its lent lane comes back first' : null,
         Number.isSafeInteger(home) ? `${ended ? `its borrowed lane's home #${home} ${ended}` : `its borrowed lane went back to #${home}`}, so it is the first pick for a free lane` : null,
         band === NOW_LANE_HELD ? (facts.unblocked.has(outcome.issue) ? 'held by its lane, prerequisites met' : 'held by its lane') : null,
@@ -3859,10 +3864,12 @@ function laneParked(child) {
 }
 
 // Why a home a borrower names holds no lane any more, in words (programme-lane-home.cjs backText), or null
-// when it only unblocked: retired, finished, put on hold or set back to planned (PR 2031 G2 L2, L7).
+// when it only unblocked: retired, finished, put on hold, set back to planned (PR 2031 G2 L2, L7), or every
+// row done, which frees its lane even while a prerequisite still blocks it (PR 2046 G2 L2).
 function homeGone(outcome, child) {
   if (isRetired(outcome, child)) return 'retired';
-  return isFinished(outcome, child) ? 'finished' : laneParked(child);
+  if (isFinished(outcome, child)) return 'finished';
+  return laneParked(child) || (child && rowsDone(child) ? 'has every row done' : null);
 }
 
 // A lane's home task (INT-TK421-1707, -1710): a started task with rows left (laneActive) that borrows no
@@ -4280,6 +4287,13 @@ function graphRowCells(line) {
   return cells;
 }
 
+// The texts an archive part may hold a graph row as: the row as drawn now, and, for a six-column row, the
+// older five-column form without its Queue # cell, which parts written before that column still hold.
+function archivedRowForms(line) {
+  const cells = graphRowCells(line);
+  return cells.length === 6 ? [line, `|${cells.slice(0, -1).join('|')}|`] : [line];
+}
+
 // A task's DONE WHEN progress, `Progress: <ticked>/<all>`, from the count its state keeps
 // (private.done_when, noteDoneWhen), or null when its page had no DONE WHEN checkbox row. Read from
 // state alone, a row draws the same for the same state, whichever pages a pass read.
@@ -4299,8 +4313,8 @@ function graphRow(outcome, child, issue, facts, at, place = null) {
 }
 
 // Each task's place in the pick order (pickOrder), 1 first, as `programme.cjs show --queue` prints it
-// (explainQueue): lane-held, borrowed, paused and queued tasks (#1808 row 42, INT-TK421-1708). A task at
-// work, blocked or finished has none.
+// (explainQueue): tasks at work, lane-held, borrowed, paused and queued tasks (#1808 rows 42 and 56,
+// INT-TK421-1708, -1715), the bands in PLACE_BANDS. A task awaiting sign-off, blocked or finished has none.
 function queuePlaces(parent, children, facts) {
   return new Map(pickOrder(parent, children, facts).rows.map(({ outcome }, index) => [outcome.issue, index + 1]));
 }
@@ -4311,13 +4325,13 @@ function queuePlaces(parent, children, facts) {
 function renderParentBlockBody(parent, children, issues, comments, facts) {
   const updated = outcome => lastUpdatedAt(outcome, children.get(outcome.issue), issues.get(outcome.issue), comments.get(outcome.issue) || []);
   const places = queuePlaces(parent, children, facts);
-  const rows = graphOrder(parent, children, issues, facts, { updated })
+  const rows = graphOrder(parent, children, issues, facts)
     .map(outcome => graphRow(outcome, children.get(outcome.issue), issues.get(outcome.issue), facts, updated(outcome), places.get(outcome.issue)).text);
   return [
     revisionLine(parent, children),
     '# PROGRAMME GRAPH',
     '',
-    `State revision ${parent.revision}. Order: ${NOW_BANDS.join(', ')} (each most recently updated first), then ${QUEUED} (tasks not started) in work order (priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for, and one waiting on another keeps its place), then the latest ${GRAPH_COMPLETED_SHOWN} COMPLETED (most recent last). Queue # is each task's place in the pick order. PRs, review and UAT are on each task page.`,
+    `State revision ${parent.revision}. Order: ${NOW_BANDS.join(', ')} (each in queue order: by Queue #, else in work order), then ${QUEUED} (tasks not started) in work order (priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for, and one waiting on another keeps its place), then the latest ${GRAPH_COMPLETED_SHOWN} COMPLETED (most recent last). Queue # is each task's place in the pick order. PRs, review and UAT are on each task page.`,
     '',
     ...GRAPH_HEADER,
     ...rows,
@@ -10465,10 +10479,14 @@ class Reconciler {
     };
     // Single-issue passes, and runs that leave the bot's archive alone, may only use archives already
     // recorded and verified by a full pass.
+    // A part holds a row as drawn now or in the older five-column form (archivedRowForms), so a part the
+    // sweep has not yet redrawn still hides its rows (#1808 row 53).
     if (registeredOnly) {
       for (const row of candidates) {
         const registered = archive.filter(entry => entry.kind === 'graph' && entry.group === row.group && entry.state === 'moved');
-        if (registered.some(entry => comments.some(comment => comment.id === entry.comment_id && comment.user?.login === entry.login && archiveTools().digest(comment.body) === entry.digest && comment.body.split('\n').includes(row.text)))) moved.push(row);
+        const forms = archivedRowForms(row.text);
+        if (registered.some(entry => comments.some(comment => comment.id === entry.comment_id && comment.user?.login === entry.login && archiveTools().digest(comment.body) === entry.digest
+          && comment.body.split('\n').some(line => forms.includes(line))))) moved.push(row);
       }
       projected = build();
       return { ...projected, overflow: [], archive: [] };
@@ -12721,7 +12739,7 @@ module.exports = Object.freeze({
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
   quietGate,
-  recordReturn, consumeReturn, readyTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, pickOrder, lanesInUse, freeLanePick, heldTasks, laneHeld, laneHome, laneVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
+  recordReturn, consumeReturn, readyTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, byWork, queueOrder, pickOrder, lanesInUse, freeLanePick, heldTasks, laneHeld, laneHome, laneVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, PLACE_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   graphRow, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,

@@ -63,7 +63,7 @@ test('red-first: the queue runs priority (small first), quick wins, other work w
   f.run();
   assert.deepEqual(f.rows().map(([issue, status]) => `${issue} ${status}`), ['#3 QUEUED', '#2 QUEUED', '#4 QUEUED', '#9 QUEUED', '#8 QUEUED', '#5 QUEUED', '#6 QUEUED', '#7 QUEUED']);
   assert.deepEqual(f.github.issues.get(1).subs, [3, 2, 4, 9, 8, 5, 6, 7], 'native sub-issues follow the queue');
-  assert.match(f.github.issues.get(1).body, /Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED \(each most recently updated first\), then QUEUED \(tasks not started\) in work order \(priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for, and one waiting on another keeps its place\)/);
+  assert.match(f.github.issues.get(1).body, /Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED \(each in queue order: by Queue #, else in work order\), then QUEUED \(tasks not started\) in work order \(priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for, and one waiting on another keeps its place\)/);
   assert.equal(f.pass().plan().effects.filter(effect => effect.kind === 'reorder').length, 0, 'a second pass plans no reorder');
 });
 
@@ -310,7 +310,7 @@ test('show --queue explains each queued row and writes nothing', () => {
   assert.equal(result.queue.rows[7].why, 'optional, order 8');
   out = '';
   assert.equal(cli.main(['show', '--queue'], deps), 0);
-  assert.match(out, /^Pick order of #1 \(state revision \d+\): a blocked home whose lent lane comes back first, then the task that borrowed it, then WORKING · LANE HELD tasks \(a lane stays on its task until every row is done, through BLOCKED too\), then WORKING · PAUSED tasks \(in each, prerequisites met first\), then QUEUED tasks in work order/);
+  assert.match(out, /^Pick order of #1 \(state revision \d+\): WORKING · IN PROGRESS tasks first in work order \(a lane is at work on each, so the pick skips them\), then a blocked home whose lent lane comes back, then the task that borrowed it, then WORKING · LANE HELD tasks \(a lane stays on its task until every row is done, through BLOCKED too\), then WORKING · PAUSED tasks \(in each, prerequisites met first\), then QUEUED tasks in work order/);
   assert.match(out, /Next: #3\.$/m);
   assert.match(out, /^5\. #8 · queued · other · order 4, after #9, moved after #9$/m);
   assert.equal(writes(), before, 'read-only');

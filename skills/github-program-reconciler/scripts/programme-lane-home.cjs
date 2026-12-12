@@ -19,7 +19,8 @@
 //   borrower once its home is not lent      -> holds no lane; the first pick for the next free lane, ahead
 //                                              of every other held, paused or queued task (`Lane went back
 //                                              to #<home>`, or `Home task #<home> finished`, `retired`,
-//                                              `put on hold` or `set back to planned`)
+//                                              `put on hold`, `set back to planned` or `has every row
+//                                              done`)
 //   borrower's next start                   -> on a free lane: the record is removed and the task is a home;
 //                                              still only fits on a lent lane: it borrows that one
 //
@@ -50,9 +51,9 @@ function borrowProblems(borrow, issue) {
 // The lane facts of one board read: `homes`, every lane's home (isHome); `lent`, the homes lending their
 // lane now (truly blocked: `blocked`); `borrowers`, each task with rows left and a borrow record (isActive)
 // -> the home it names; `lentTo`, each lent home -> the lowest borrower naming it; `ended`, each home a
-// borrower names that holds no lane any more -> why, in words: 'finished', 'retired', 'put on hold' or 'set back to
-// planned' (`ended(outcome)`). `outcomes` are the
-// catalogue, `docs` maps issue -> document. A record on a task with no rows left names no lane.
+// borrower names that holds no lane any more -> why, in words: 'finished', 'retired', 'put on hold', 'set back
+// to planned' or 'has every row done' (`ended(outcome)`). `outcomes` are the catalogue, `docs` maps issue ->
+// document. A record on a task with no rows left names no lane.
 function laneFacts({ outcomes, docs, isHome, isActive, blocked, ended = () => null }) {
   const homes = new Set(outcomes.filter(isHome).map(outcome => outcome.issue));
   const lent = new Set(outcomes.filter(outcome => homes.has(outcome.issue) && blocked(outcome)).map(outcome => outcome.issue));
@@ -80,7 +81,8 @@ function wentBack(issue, lanes) {
 }
 
 // What happened to a borrower's lane once its home is no longer lent (wentBack), in words: it went back to
-// the home, or the home finished, retired, was put on hold or set back to planned (the lane is simply free).
+// the home, or the home finished, retired, was put on hold, was set back to planned or has every row done (the
+// lane is simply free).
 // Null when the lane did not go back.
 function backText(issue, lanes) {
   const home = wentBack(issue, lanes);

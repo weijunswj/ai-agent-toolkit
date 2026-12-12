@@ -50,9 +50,10 @@ function graphRows(lines) {
 
 // The graph block body with the task's row replaced by `row` ({ status, text }) and its revision in
 // the block's revision line set to `revision`. A row whose band is unchanged keeps its place; one that
-// changed band moves to where graphOrder puts a just-updated row: the top of its NOW band, the end of
-// the queue, or the end of the finished rows. Returns null when the block has no row for the task.
-function spliceRow(blockBody, issue, row, revision) {
+// changed band moves into its NOW band or the queue in work order (`outcomes`, the catalogue: the order
+// graphOrder gives inside a band before the next pass redraws every place, INT-TK421-1715), or to the end
+// of the finished rows. Returns null when the block has no row for the task.
+function spliceRow(blockBody, issue, row, revision, outcomes = []) {
   const lines = String(blockBody).split('\n');
   const rows = graphRows(lines);
   const old = rows.find(entry => entry.issue === issue);
@@ -64,8 +65,11 @@ function spliceRow(blockBody, issue, row, revision) {
     const rank = status => { const at = BAND_ORDER.indexOf(status); return at === -1 ? BAND_ORDER.length : at; };
     const mine = rank(row.status);
     const others = rows.filter(entry => entry.issue !== issue);
-    const now = state.NOW_BANDS.includes(row.status);
-    const before = others.find(entry => (now ? rank(entry.status) >= mine : rank(entry.status) > mine));
+    const ranked = [...state.NOW_BANDS, 'QUEUED'].includes(row.status);
+    const catalogued = new Map(outcomes.map(outcome => [outcome.issue, outcome]));
+    // A row the catalogue does not list ranks last in its band.
+    const later = entry => !catalogued.has(issue) ? false : !catalogued.has(entry.issue) || state.byWork(catalogued.get(entry.issue), catalogued.get(issue)) > 0;
+    const before = others.find(entry => rank(entry.status) > mine || (ranked && rank(entry.status) === mine && later(entry)));
     const without = lines.filter((line, at) => at !== old.at);
     const shift = at => (at > old.at ? at - 1 : at);
     // Before the first row of a later band; else after the last row; a lone row keeps its line.
@@ -213,15 +217,20 @@ class RowPainter {
     // A row the other tasks' documents could change (their lanes, or which task tracks a PR the page lists)
     // is a pass's to draw: it reads every document. Any other row draws the same whatever they hold.
     // The Queue # cell stays as drawn: a task's place rests on every task's band, so the pass draws it (the
-    // turn-end refresh after every controller write redraws the column).
+    // turn-end refresh after every controller write redraws the column). A row in a band with no place shows
+    // `-` at once (#1808 row 55).
     const [facts, ...others] = state.laneVariants(outcome, child, read);
-    const row = state.graphRow(outcome, child, taskIssue, facts, at, drawn.place);
-    if (others.some(variant => state.graphRow(outcome, child, taskIssue, variant, at, drawn.place).text !== row.text)) return { decision: 'skip', detail: 'the row rests on other tasks\' lanes or PRs, which only a pass reads', mark: true };
+    const draw = variant => {
+      const { status } = state.taskBand(outcome, child, variant);
+      return state.graphRow(outcome, child, taskIssue, variant, at, state.PLACE_BANDS.includes(status) ? drawn.place : null);
+    };
+    const row = draw(facts);
+    if (others.some(variant => draw(variant).text !== row.text)) return { decision: 'skip', detail: 'the row rests on other tasks\' lanes or PRs, which only a pass reads', mark: true };
     // A cell that rests on what only a pass reads (merged-PR UAT lines, G2 verdicts) stays as drawn;
     // the mark makes the next pass read the task and draw it.
     const probe = { ...facts, owedMerged: new Map([[issue, 0]]), fixOwed: new Set([`${child.pr?.number}:${child.pr?.head}`]), verdictsUnread: 'probe' };
-    if (state.graphRow(outcome, child, taskIssue, probe, at, drawn.place).text !== row.text) return { decision: 'skip', detail: 'the row rests on facts only a pass reads', mark: true };
-    const body = spliceRow(block.body, issue, row, child.revision);
+    if (draw(probe).text !== row.text) return { decision: 'skip', detail: 'the row rests on facts only a pass reads', mark: true };
+    const body = spliceRow(block.body, issue, row, child.revision, parentDoc.outcomes || []);
     const next = withBlock(page.body, block, state.BLOCK_NAME, body, this.version);
     if (next === null) return { decision: 'skip', detail: 'the block would not read back', mark: true };
     return { decision, next, digest: state.blockDigest(body) };
