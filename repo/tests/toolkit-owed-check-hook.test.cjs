@@ -2824,3 +2824,41 @@ test('R7 (#1808 row 8): hidden and look-alike characters in the block never read
   // checkpoint hook reads it), so the value read is exactly READY_FOR_G2.
   hostile.expectDefaultDeny(assert, text => readyOf(one(t, { builder: { text } })) !== '', look, { allow: ['nbsp-verdict'] });
 });
+
+// #1467 row 108 (owner, 11 Dec 2026, INT-TK1467-2): a turn-end reply is only ".", only a **Needs you:**
+// list, or a direct answer to the owner. Seen 11 Dec: status lines followed by a lone "." line.
+test('row 108: a reply that adds a lone "." to other text stops the turn once; a lone ".", a Needs you list and an answer pass', t => {
+  const fx = fixture(t).controller().writeTranscript().net([]).desktop();
+  const run = (message, extra = {}) => fx.run({ last_assistant_message: message, ...extra });
+  const added = run('PR 2061 merged; every lane is busy.\n\n.');
+  assert.equal(added.outcome, 'DOT_ADDED');
+  assert.equal(added.output.decision, 'block');
+  assert.match(added.output.reason, /^Toolkit owed check: your last reply put a lone "\." line after other text\./);
+  assert.match(added.output.reason, /reply with only "\." \(or only the \*\*Needs you:\*\* list\), without restating the rest/);
+  // The host's repeat flag: the reply after the stop is never stopped again.
+  assert.deepEqual(run('Done.\n.', { stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: null });
+  for (const [why, message] of [
+    ['a lone "."', '.'],
+    ['a lone "." with spaces', '  .  \n'],
+    ['the task auto-merge notice after the "."', '.\n\nPR 2061 landed under task auto-merge: the lane rule now counts held tasks; undo with a revert PR.'],
+    ['a Needs you list', '**Needs you:**\n1. **Merge PR 2061:** tap Merge on the card.'],
+    ['an answer to the owner', 'Yes: lanes have had no cap since 7 Dec, so the sixth lane was fine.'],
+    ['a "." inside fenced code', 'The pattern:\n```\n.\n```'],
+    ['a sentence ending in "."', 'Nothing is owed.'],
+    ['no reply text', undefined],
+  ]) assert.equal(run(message).outcome, 'NOTHING_OWED', why);
+  // Every line break the host renders as one: a line break before the "." is still other text before it.
+  for (const { id, text } of hostile.variants('Status line.\n.')) {
+    const lines = ['crlf', 'cr', 'bom', 'tabs'].includes(id);
+    assert.equal(run(text).outcome, lines ? 'DOT_ADDED' : 'NOTHING_OWED', id);
+  }
+  // A chat that never acted as the controller is never stopped for it.
+  const plain = fixture(t).brief('Fix the typo.').writeTranscript();
+  assert.equal(plain.run({ last_assistant_message: 'Fixed.\n.' }).outcome, 'NOT_CONTROLLER');
+  // With owed work too, the one stop names both.
+  const both = fixture(t).controller().writeTranscript().net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]).desktop();
+  const stop = both.run({ last_assistant_message: 'Status.\n.' });
+  assert.equal(stop.outcome, 'BLOCK');
+  assert.match(stop.output.reason, /Findings due \(1\)/);
+  assert.match(stop.output.reason, /your last reply put a lone "\." line after other text/);
+});

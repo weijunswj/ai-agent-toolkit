@@ -1353,7 +1353,7 @@ test('the last check before a write: a block that would not be read back holds t
     ['a block that is missing', `${nav}\n`, /the STATE block cannot be written/],
     ['a block written twice', `${nav}\n\n${real}\n\n${real}\n`, /duplicate STATE block/],
     ['a block with other content', `${nav}\n\n${state.renderBlock('Other.', VERSION)}\n`, /the STATE block cannot be written/],
-    ['a BEGIN line without its END', `${nav}\n\n${real.split('\n')[0]}\nBody.\n`, /BEGIN without END/],
+    ['a BEGIN line without its END', `${nav}\n\n${real.split('\n')[0]}\nBody.\n`, /STATE block BEGIN without END \(BEGIN at line \d+\)/],
   ]) {
     assert.throws(() => state.assertBlocksReadBack(body, [['NAV', 'Links.'], ['STATE', 'Body.']], '#1'), error => error.code === 'MANAGED_BLOCK_BROKEN' && why.test(error.message) && /^#1: /.test(error.message), name);
   }

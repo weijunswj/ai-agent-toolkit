@@ -1006,3 +1006,44 @@ test('push check: git is run by absolute path, never from the pushed folder, PAT
   assert.deepEqual(programs, ['/fixed/git']);
   assert.deepEqual(pushCheck.checkOutgoing({ folder: os.tmpdir() }, { git: () => '' }), { unchecked: 'git was not found' });
 });
+
+// #1467 row 68: shell redirections and the background `&` are never a push's branch names. Read as one,
+// the gate chat check refused a builder's own push, and the credential check, unable to read the
+// "branch", checked nothing at all, so a committed credential went out with `2>&1` after the push.
+test('a push reads no shell redirection or background & as a branch, in every shell reading', () => {
+  const { outgoingTargets } = require('../scripts/toolkit-attribution-guard.cjs');
+  const folder = path.resolve(os.tmpdir(), 'row-68');
+  const P = ['git', 'push'].join(' ');
+  const read = (command, shell) => outgoingTargets(command, folder, shell).map(target => target.destinations);
+  for (const shell of ['posix', 'powershell', null]) {
+    for (const [command, branches] of [
+      [`${P} origin feat 2>&1`, ['feat']],
+      [`${P} -u origin feat 2>&1 | tail -3`, ['feat']],
+      [`${P} origin feat > push.log 2>&1`, ['feat']],
+      [`${P} origin feat >> push.log`, ['feat']],
+      [`${P} origin feat 2> err.log`, ['feat']],
+      [`${P} origin feat 2>err.log`, ['feat']],
+      [`${P} origin feat &> push.log`, ['feat']],
+      [`${P} origin feat *> push.log`, ['feat']],
+      [`${P} origin feat < /dev/null`, ['feat']],
+      [`${P} origin feat 2>&-`, ['feat']],
+      [`${P} 2>&1 origin feat`, ['feat']],
+      [`${P} origin feat>push.log`, ['feat']],
+      [`${P} origin feat2>&1`, ['feat2']],
+      [`${P} origin "feat">push.log`, ['feat']],
+      [`${P} origin feat >& push.log`, ['feat']],
+    ]) assert.deepEqual(read(command, shell), [branches], `${shell}: ${command}`);
+    // Bash expands braces first: every word of the group is read, and a group as a target is dropped whole.
+    if (shell === 'posix') {
+      assert.deepEqual(read(`${P} origin {a,b}>push.log`, shell), [['a', 'b']], 'braces before a redirection');
+      assert.deepEqual(read(`${P} origin feat > {x,y}.log`, shell), [['feat']], 'braces as a target');
+    }
+    // Quoted, the same characters are the program's own word, as the shell passes it.
+    assert.deepEqual(read(`${P} origin feat '2>&1'`, shell), [['feat', '2>&1']], `${shell}: quoted`);
+    assert.deepEqual(read(`${P} origin 'a>b'`, shell), [['a>b']], `${shell}: quoted inside`);
+    // A background & ends the command: each push on either side is read on its own.
+    assert.deepEqual(read(`${P} origin feat & ${P} origin other`, shell), [['feat'], ['other']], `${shell}: background`);
+    assert.deepEqual(read(`${P} origin feat &`, shell), [['feat']], `${shell}: trailing background`);
+    assert.deepEqual(read(`& git push origin feat`, shell), [['feat']], `${shell}: call operator`);
+  }
+});
