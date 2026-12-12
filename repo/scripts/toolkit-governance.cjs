@@ -1188,7 +1188,7 @@ class ToolkitGovernanceCli {
     try { return !fs.existsSync(settings.localFile(state.repository_id, this.#registryOptions)); } catch { return false; }
   }
 
-  // The parent document for the Controller row (programme.cjs ownerParentHolder): { holder }, null when
+  // The parent document for the Controller row (programme.cjs ownerParentHolder): { holder, epoch }, null when
   // there is no parent document yet, undefined when it is not read here (offline, tests, or a read that failed).
   #controllerFact(state) {
     if (!this.#parentHolder || !state.root) return undefined;

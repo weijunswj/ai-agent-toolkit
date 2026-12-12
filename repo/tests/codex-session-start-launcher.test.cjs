@@ -72,6 +72,7 @@ function createRealBridgePluginFixture(root) {
     'repo/scripts/toolkit-claude-account-copy.cjs',
     'repo/scripts/toolkit-update-marker.cjs',
     'repo/scripts/toolkit-update-notice.cjs',
+    'repo/scripts/toolkit-memory-tidy-tombstones.cjs',
     'repo/scripts/toolkit-canonical-path.cjs',
     'repo/scripts/toolkit-global-rules.cjs',
     'repo/scripts/toolkit-managed-block.cjs',
