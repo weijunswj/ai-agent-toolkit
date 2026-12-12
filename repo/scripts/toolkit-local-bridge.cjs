@@ -31,10 +31,7 @@ const { TOOLKIT_VERSION, compareVersions, isToolkitSourceCheckout } = require('.
 const ARCHITECTURE_VERSION = 2;
 const BRIDGE_VERSION = TOOLKIT_VERSION;
 const STATE_SCHEMA_VERSION = 1;
-const SYNC_SOURCES = ['repo', 'codex-plugin', 'claude-plugin'];
-// The app whose plugin runs the bridge with each plugin sync source (the switch registry's setup apps).
-const SETUP_APP_BY_SOURCE = Object.freeze({ 'claude-plugin': 'claude-code', 'codex-plugin': 'codex' });
-const LOCK_STALE_MS = 10 * 60 * 1000;
+const SYNC_SOURCES = ['repo', 'codex-plugin', 'claude-plugin'];const LOCK_STALE_MS = 10 * 60 * 1000;
 const DEFAULT_REPO_BRANCH = 'main';
 const DEFAULT_REPO_REMOTE = 'https://github.com/weijunswj/ai-agent-toolkit';
 const SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -895,6 +892,16 @@ function setupBankRows(root, app) {
   } catch { return null; }
 }
 
+// Each setup app's plugin sync source in the Toolkit at `root` (the switch registry's
+// setup_app_sync_sources; a CI test keeps them to the bridge's own sync sources), as { app: source }.
+// Empty when the registry cannot be read, so no app is told it has no recorded rows.
+function setupAppSyncSources(root) {
+  try {
+    const sources = JSON.parse(fs.readFileSync(path.join(root, 'repo', 'contracts', 'toolkit-switches.json'), 'utf8')).setup_app_sync_sources;
+    return plainObject(sources) ? Object.fromEntries(Object.entries(sources).filter(([, source]) => SYNC_SOURCES.includes(source))) : {};
+  } catch { return {}; }
+}
+
 // After a run that moved the checkout at `repoPath`: for each app whose setup recorded its rows here,
 // the count of that app's rows the new release asks that its last setup run did not show, a newer
 // release's settings with no value yet in that app. Read from the checkout's files, with no git or
@@ -915,7 +922,7 @@ function setupRowsAfterMove(state, update) {
     else delete unset[app];
   }
   const unrecorded = { ...state.setup_rows_unrecorded_apps };
-  for (const [source, app] of Object.entries(SETUP_APP_BY_SOURCE)) {
+  for (const [app, source] of Object.entries(setupAppSyncSources(update.repoPath))) {
     if (Object.hasOwn(state.setup_rows_seen, app) || unrecorded[app] === 'said' || !state.bridge_versions_by_source?.[source]) continue;
     if (setupBankRows(update.repoPath, app)) unrecorded[app] = 'owed';
   }
@@ -3801,6 +3808,7 @@ if (require.main === module) {
 
 module.exports = {
   BRIDGE_VERSION,
+  SYNC_SOURCES,
   defaultState,
   compareVendoredRepoChecks,
   governanceEnabledAt,

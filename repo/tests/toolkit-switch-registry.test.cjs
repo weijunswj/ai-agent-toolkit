@@ -208,6 +208,14 @@ function gaps(registry, have) {
   if (JSON.stringify(Object.keys(names)) !== JSON.stringify(Object.keys(have.bankByApp)) || !Object.values(names).every(name => typeof name === 'string' && name.trim())) {
     out.push(`setup_app_names lists ${JSON.stringify(Object.keys(names))}, setup has ${JSON.stringify(Object.keys(have.bankByApp))}, each with a name`);
   }
+  // Each setup app's plugin sync source, one each, all among the bridge's own sync sources.
+  const sources = registry.setup_app_sync_sources || {};
+  const bridgeSources = require('../scripts/toolkit-local-bridge.cjs').SYNC_SOURCES;
+  if (JSON.stringify(Object.keys(sources).sort()) !== JSON.stringify(Object.keys(have.bankByApp).sort())
+    || !Object.values(sources).every(source => bridgeSources.includes(source))
+    || new Set(Object.values(sources)).size !== Object.keys(sources).length) {
+    out.push(`setup_app_sync_sources lists ${JSON.stringify(sources)}: one bridge sync source for each app whose setup asks rows`);
+  }
   return out;
 }
 
@@ -364,6 +372,19 @@ test('the schema walker finds a nested key, a changed value list and a list item
     'programme file key required_checks has values ["validate"], its entry required-checks lists null',
     'programme file key task_prs.mode has no entry',
   ]);
+});
+
+test('each setup app names one of the bridge\'s sync sources, its own', () => {
+  for (const change of [
+    (registry) => { delete registry.setup_app_sync_sources.codex; },
+    (registry) => { registry.setup_app_sync_sources.codex = 'codex-desktop'; },
+    (registry) => { registry.setup_app_sync_sources.codex = registry.setup_app_sync_sources['claude-code']; },
+  ]) {
+    const registry = fresh();
+    const before = JSON.stringify(registry.setup_app_sync_sources);
+    change(registry);
+    assert.deepEqual(gaps(registry, sources()), [`setup_app_sync_sources lists ${JSON.stringify(registry.setup_app_sync_sources)}: one bridge sync source for each app whose setup asks rows`], before);
+  }
 });
 
 test('a setup bank row listing an app whose setup does not ask it, or missing one that does, fails', () => {
