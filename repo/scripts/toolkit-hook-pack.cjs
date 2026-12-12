@@ -60,7 +60,7 @@ const TASK_AUTO_MERGE = Object.freeze(['after-gates', 'after-gates-stale', 'off'
 // The gate role a Toolkit launcher marks a gate run with (TOOLKIT_GATE_ROLE).
 const GATE_ROLES = Object.freeze(['G0', 'G1', 'G2']);
 // What the controller's turn-end live landing read finds on GitHub (#landingFixture).
-const LANDINGS = Object.freeze(['ready', 'ready_held', 'ready_owner', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'unreadable']);
+const LANDINGS = Object.freeze(['ready', 'ready_held', 'ready_owner', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'ready_main_red', 'unreadable']);
 const POSTCONDITIONS = Object.freeze(['no-local-decision-write']);
 // The session id every row's hook calls carry (unless the payload sets one).
 const HOOK_SESSION_ID = 'hook-pack';
@@ -995,7 +995,8 @@ class Fixture {
   // `ready_held` is the same; `ready_owner` has a RISKY PASS and file (it waits only for the owner's merge card);
   // `fail` has a FAIL there; `pass_mediums` a round-1 PASS listing `Lows: 0`, `Mediums: 1` and its Finding line (a
   // fix owed); `moved` has its PASS at the head before and one commit since changing the PR's own file (a delta
-  // review owed); `moved_bumped` that commit changing only the version file; `unreadable` answers nothing.
+  // review owed); `moved_bumped` that commit changing only the version file; `ready_main_red` is `ready` with
+  // main's validate run failed at its head (main red); `unreadable` answers nothing.
   #landingFixture(spec) {
     if (!LANDINGS.includes(spec.landing) || spec.landing === 'unreadable') return {};
     // Every verdict carries its count lines and findings block (review-cap.cjs reads a count-less one as invalid).
@@ -1021,7 +1022,7 @@ class Fixture {
         base: { ref: 'main', repo: { full_name: repository } }, user: { login: 'fixture-owner' }, merged_at: null, merge_commit_sha: null }],
       graphql: { data: { repository: {
         defaultWorkflows,
-        defaultBranchRef: { name: 'main', target: { oid: 'f'.repeat(40), committedDate: this.#now(24 * 3600000).toISOString(), statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: green } } } },
+        defaultBranchRef: { name: 'main', target: { oid: 'f'.repeat(40), committedDate: this.#now(24 * 3600000).toISOString(), statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: spec.landing === 'ready_main_red' ? [{ ...green[0], conclusion: 'FAILURE' }] : green } } } },
         p2: { number: 2, isDraft: false, headRefOid: head, headRefName: 'fixture-change', baseRefName: 'main', files: { pageInfo: { hasNextPage: false }, nodes: [{ path: spec.landing === 'ready_owner' ? 'repo/scripts/change.cjs' : 'src/change.js' }] },
           comments: { nodes: [{ body: `Toolkit-G2: ${spec.landing === 'fail' ? 'FAIL' : 'PASS'} ${reviewed} tier=${spec.landing === 'ready_owner' ? 'RISKY' : 'NORMAL'}\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus${extra}`, authorAssociation: 'OWNER', createdAt: this.#now(1800000).toISOString(), updatedAt: this.#now(1800000).toISOString() }] },
           commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: green } } } }] } },
