@@ -453,12 +453,18 @@ test('L5: an unread or stale default branch stays UNAVAILABLE (U1) with a "no" f
   git(unread, ['remote', 'set-url', 'origin', 'https://github.com/example-owner/unread-repo.git']);
   const stale = gitRepo(ctx.root, 'stale', 'https://github.com/example-owner/stale-repo.git');
   cache.writeCache(dir, { ...cache.readBindingCache(governance.readIdentity(stale), dir), fetched_at: new Date(Date.now() - 48 * 3600 * 1000).toISOString() });
+  // A failure that means the read may not be the merged binding holds it.
   const failed = gitRepo(ctx.root, 'failed', 'https://github.com/example-owner/failed-repo.git');
-  cache.writeCache(dir, { ...cache.readBindingCache(governance.readIdentity(failed), dir), refresh_error: 'remote-unreachable' });
+  cache.writeCache(dir, { ...cache.readBindingCache(governance.readIdentity(failed), dir), refresh_error: 'remote-redirected' });
   for (const repo of [unread, stale, failed]) {
     writeNo(repo, `${JSON.stringify(noBody(governance.readIdentity(repo).repository_id))}\n`);
     assert.deepEqual([state(ctx, repo).state, state(ctx, repo).rule], ['UNAVAILABLE', 'U1'], path.basename(repo));
   }
+  // A passing failure leaves the read under 24 hours old (nothing merged) standing, so the clone's own "no" applies.
+  const passing = gitRepo(ctx.root, 'passing', 'https://github.com/example-owner/passing-repo.git');
+  cache.writeCache(dir, { ...cache.readBindingCache(governance.readIdentity(passing), dir), refresh_error: 'remote-unreachable' });
+  writeNo(passing, `${JSON.stringify(noBody(governance.readIdentity(passing).repository_id))}\n`);
+  assert.deepEqual([state(ctx, passing).state, state(ctx, passing).rule], ['DISABLED', 'L1']);
 });
 
 test('L6: a hostile or damaged "no" file is ignored: UNDECIDED (R7), never a throw', t => {

@@ -21,11 +21,21 @@ const STATE_MODULE = path.join(__dirname, 'toolkit-governance-state.cjs');
 
 // { root: result } with each result as refreshMergedBinding gives it. `module` is the file whose
 // refreshMergedBinding each thread runs (tests pass a stand-in); `grace` is for tests.
-function refreshAll(roots, { registryOptions = {}, deadline, module = STATE_MODULE, grace = REPORT_GRACE_MS } = {}) {
+// Folders that hold the same repository (two clones, or a clone and its worktree) share one read: one
+// thread reads the first of them and each other folder gets that result. Two threads of this process
+// must never read one repository, since a lock this process holds counts as left behind
+// (toolkit-update-lock.cjs). The caller's `repositoryOf` names a folder's repository, or null when it
+// cannot be read (that folder is then read on its own).
+function refreshAll(roots, { registryOptions = {}, deadline, module = STATE_MODULE, grace = REPORT_GRACE_MS, repositoryOf = () => null } = {}) {
   const results = new Map();
   const done = new Int32Array(new SharedArrayBuffer(4));
   const running = [];
+  const readers = new Map();
+  const sharing = [];
   for (const root of roots) {
+    const repository = repositoryOf(root);
+    if (repository !== null && readers.has(repository)) { sharing.push({ root, reader: readers.get(repository) }); continue; }
+    if (repository !== null) readers.set(repository, root);
     try {
       const { port1, port2 } = new MessageChannel();
       const thread = new Worker(__filename, { workerData: { kind: WORKER_KIND, root, registryOptions, deadline, module, done, port: port2 }, transferList: [port2] });
@@ -47,6 +57,7 @@ function refreshAll(roots, { registryOptions = {}, deadline, module = STATE_MODU
     try { port.close(); } catch { /* closing only frees the port */ }
     if (!result) thread.terminate().catch(() => {});
   }
+  for (const { root, reader } of sharing) results.set(root, results.get(reader));
   return results;
 }
 

@@ -222,8 +222,7 @@ function cacheDirFor(stateDirectory) {
 }
 
 function cacheFileFor(stateDirectory, repositoryId) {
-  const name = crypto.createHash('sha256').update(String(repositoryId)).digest('hex').slice(0, 32);
-  return path.join(cacheDirFor(stateDirectory), `${name}.json`);
+  return path.join(cacheDirFor(stateDirectory), `${cacheNameFor(repositoryId)}.json`);
 }
 
 // Runs git from its PATH location with no prompts. A bare `git` on Windows would first run a git.exe
@@ -413,6 +412,7 @@ const REFRESH_REASONS = Object.freeze({
   'tree-unreadable': 'the fetched commit could not be read',
   'blob-unreadable': 'the binding file could not be read',
   'cache-unwritable': 'this computer\'s cache of the read could not be written',
+  'refresh-busy': 'another session on this computer was reading the merged binding and did not finish in time; it is read again next time',
   offline: 'governance reads are switched off here (a test run or TOOLKIT_GOVERNANCE_OFFLINE=1)',
 });
 // An error code from a read that threw (uppercase, such as an identity read failure) gets a generic
@@ -448,6 +448,7 @@ const REFRESH_CAUSES = Object.freeze({
   'cache-unwritable': "this computer's cache of the read could not be written",
   'identity-invalid': "this repository's origin could not be read",
   'refresh-failed': 'the read stopped with an unexpected error',
+  'refresh-busy': 'another session was reading it and did not finish in time',
   offline: 'governance reads are switched off here',
 });
 // The cause for any code: an identity read failure (an uppercase code) names the origin, a code this
@@ -456,6 +457,65 @@ function refreshCause(error) {
   if (typeof error !== 'string' || error === '') return 'the cause was not recorded';
   if (Object.hasOwn(REFRESH_CAUSES, error)) return REFRESH_CAUSES[error];
   return /^[A-Z][A-Z0-9_]{0,63}$/.test(error) ? "this repository's origin could not be read" : 'an unrecognised read failure';
+}
+
+// The failed refreshes that leave the last good read standing. Each says only that this read did not
+// finish (out of time, offline, a fetch another program's fetch beat, git or the hooks folder or the
+// cache unusable here, another session's read still running); none is a sign the merged binding
+// changed, so a good read under 24 hours old stays fresh and the failure is only a note. Every other
+// code, and one this copy does not know (an older or newer Toolkit copy writes into the same cache),
+// says the read may not be the binding merged on origin's default branch, so governed effects hold
+// until a later good read.
+const TRANSIENT_REFRESH_ERRORS = Object.freeze(['read-timed-out', 'remote-unreachable', 'fetch-failed', 'git-not-started', 'hooks-unguarded', 'cache-unwritable', 'refresh-failed', 'refresh-busy']);
+function transientRefreshError(error) {
+  return typeof error === 'string' && TRANSIENT_REFRESH_ERRORS.includes(error);
+}
+
+// One refresh per repository at a time on this computer: worktrees of one repository share its git
+// folder, so fetches that run together fail on each other's tracking-ref lock. Each repository has
+// its own lock folder beside the cache (toolkit-update-lock.cjs; a lock whose session has ended is
+// taken over at once). A refresh that finds the lock held waits for it, never past its own deadline
+// (with none, one git call's time limit), then uses the read the other session finished meanwhile.
+const REFRESH_LOCKS_DIR = 'refresh-locks';
+const REFRESH_WAIT_POLL_MS = 50;
+
+function cacheNameFor(repositoryId) {
+  return crypto.createHash('sha256').update(String(repositoryId)).digest('hex').slice(0, 32);
+}
+
+function refreshLockFolder(stateDirectory, repositoryId) {
+  return path.join(cacheDirFor(stateDirectory), REFRESH_LOCKS_DIR, cacheNameFor(repositoryId));
+}
+
+// The lock for one folder: { acquired, release }. Throws when the folder cannot be written.
+function defaultRefreshLock(folder) {
+  const updateLock = require('./toolkit-update-lock.cjs');
+  const lock = updateLock.acquireLock(folder, { hook: true, syncSource: 'governance-refresh' });
+  return { acquired: lock.acquired === true, release: () => updateLock.releaseLock(lock) };
+}
+
+function sleepMs(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+// { acquired: true, waited, release } or { acquired: false, error }: 'refresh-busy' when another
+// session still held the lock at `waitUntil`, 'cache-unwritable' when the lock folder cannot be written.
+function takeRefreshLock(folder, { lock, waitUntil, sleep, clock }) {
+  let waited = false;
+  for (;;) {
+    let held;
+    try { held = lock(folder); } catch { return { acquired: false, error: 'cache-unwritable' }; }
+    if (held && held.acquired) return { acquired: true, waited, release: held.release };
+    const left = waitUntil - clock();
+    if (!(left > 0)) return { acquired: false, error: 'refresh-busy' };
+    waited = true;
+    sleep(Math.min(REFRESH_WAIT_POLL_MS, Math.ceil(left)));
+  }
+}
+
+// Whether two cache entries hold the same good read (the same fetch time and commit).
+function sameRead(a, b) {
+  return Boolean(a && b) && a.fetched_at === b.fetched_at && a.commit === b.commit;
 }
 
 // Atomic write of one cache entry; returns the entry. Throws on a write failure.
@@ -468,19 +528,47 @@ function writeCache(stateDirectory, entry) {
   return entry;
 }
 
-// Refreshes the cache for one identity (from toolkit-governance-state readIdentity). A failed read
-// keeps the existing entry: offline narrows (see freshness), it never erases what was merged.
-// Returns { refreshed, entry, error }, and for a refused shell setting also { refused_key,
-// refused_more }; only the error code goes into the cache.
-function refreshBindingCache(identity, stateDirectory, { runGit, timeout, deadline, now = () => new Date(), environment = process.env } = {}) {
+// Refreshes the cache for one identity (from toolkit-governance-state readIdentity), one refresh per
+// repository at a time (takeRefreshLock). A failed read keeps the existing entry and marks it with
+// the failure (`refresh_error`, `refresh_error_at`): offline narrows (see freshness), it never erases
+// what was merged. The mark goes only on the read this refresh began from, so a newer good read
+// another session wrote meanwhile is never marked, and a transient failure never replaces a mark that
+// holds. A read the remote's default branch moved under is made once more before 'ref-moved' stands.
+// Returns { refreshed, entry, error }, with { shared: true } when it waited for another session's read
+// and uses it, and for a refused shell setting also { refused_key, refused_more }; only the error code
+// and its time go into the cache. `refreshLock` and `sleep` are for tests.
+function refreshBindingCache(identity, stateDirectory, { runGit, timeout, deadline, now = () => new Date(), environment = process.env, refreshLock = defaultRefreshLock, sleep = sleepMs } = {}) {
   if (!identity || !identity.valid || !identity.root || !identity.repository_id) return { refreshed: false, entry: null, error: 'identity-invalid' };
+  const began = now();
+  const seen = readBindingCache(identity, stateDirectory);
+  const waitUntil = Number.isFinite(deadline) ? deadline : Date.now() + (Number.isFinite(timeout) ? timeout : GIT_TIMEOUT_MS);
+  const held = takeRefreshLock(refreshLockFolder(stateDirectory, identity.repository_id), { lock: refreshLock, waitUntil, sleep, clock: Date.now });
+  if (!held.acquired) return { refreshed: false, entry: seen, error: held.error };
+  try {
+    if (held.waited) {
+      const shared = readBindingCache(identity, stateDirectory);
+      if (shared && !shared.refresh_error && Date.parse(shared.fetched_at) >= began.getTime()) return { refreshed: true, shared: true, entry: shared, error: null };
+    }
+    return readAndRecord(identity, stateDirectory, seen, { runGit, timeout, deadline, now, environment });
+  } finally {
+    try { held.release(); } catch { /* a lock this session cannot remove is taken over once its session ends */ }
+  }
+}
+
+function readAndRecord(identity, stateDirectory, seen, { runGit, timeout, deadline, now, environment }) {
   const hooksDir = path.join(cacheDirFor(stateDirectory), NO_HOOKS_DIR);
   try { fs.mkdirSync(hooksDir, { recursive: true }); } catch { /* emptyFolder holds the read */ }
-  const read = readDefaultBranchBinding(identity.root, { runGit, timeout, deadline, expectedRemote: identity.remote.canonical, hooksDir, environment });
+  const options = { runGit, timeout, deadline, expectedRemote: identity.remote.canonical, hooksDir, environment };
+  let read = readDefaultBranchBinding(identity.root, options);
+  // A merge landing mid-read moves the branch between its two reads: read it once more.
+  if (read.status === 'unknown' && read.error === 'ref-moved') read = readDefaultBranchBinding(identity.root, options);
   if (read.status === 'unknown') {
-    const previous = readBindingCache(identity, stateDirectory);
-    if (previous) { try { writeCache(stateDirectory, { ...previous, refresh_error: read.error }); } catch { /* no new authority */ } }
-    return { refreshed: false, entry: previous, error: read.error, ...(read.refused_key ? { refused_key: read.refused_key, refused_more: read.refused_more } : {}) };
+    const current = readBindingCache(identity, stateDirectory);
+    const keepsHold = current && typeof current.refresh_error === 'string' && current.refresh_error && !transientRefreshError(current.refresh_error) && transientRefreshError(read.error);
+    if (sameRead(current, seen) && !keepsHold) {
+      try { writeCache(stateDirectory, { ...current, refresh_error: read.error, refresh_error_at: now().toISOString() }); } catch { /* no new authority */ }
+    }
+    return { refreshed: false, entry: readBindingCache(identity, stateDirectory), error: read.error, ...(read.refused_key ? { refused_key: read.refused_key, refused_more: read.refused_more } : {}) };
   }
   const entry = {
     schema: CACHE_SCHEMA,
@@ -581,5 +669,8 @@ module.exports = Object.freeze({
   refreshReason,
   refreshCause,
   REFRESH_CAUSES,
+  TRANSIENT_REFRESH_ERRORS,
+  transientRefreshError,
+  refreshLockFolder,
   defaultRunGit,
 });

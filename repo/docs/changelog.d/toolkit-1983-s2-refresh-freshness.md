@@ -1,0 +1,4 @@
+### Fixed
+
+- **A failed governance read no longer turns governance off for a day:** when a later read of the merged binding fails for a passing reason (GitHub out of time or unreachable, a fetch that did not finish, another session still reading), a good read under 24 hours old still stands, so task auto-merge, merge trains and programme writes keep working; the session start line and status say the last read failed. A failure that means the read may not be the merged binding, or one Toolkit does not recognise, still holds governance and names its cause.
+- **Sessions starting together read GitHub once:** sessions on one computer read a repository's merged binding one at a time, and a session that waited takes the read the other just made; a cloud start reads folders that clone one repository once. A failure is recorded only on the read it began from, so it never marks a newer good read another session wrote.

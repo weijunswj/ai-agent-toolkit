@@ -401,7 +401,7 @@ class ToolkitGovernanceCli {
       return 1;
     }
     if (!state.programme_records_bind) {
-      this.#print(json, { state: state.state, writes: 0 }, [`Nothing changed. The binding merged on the default branch was last read over 24 hours ago; run ${CMD('status')} online first.`]);
+      this.#print(json, { state: state.state, writes: 0 }, [`Nothing changed: ${governance.recordsHeldText(state)}; run ${CMD('status')} online first.`]);
       return 1;
     }
     const protectionOptions = this.#protectionReader ? { reader: this.#protectionReader } : {};
@@ -444,7 +444,7 @@ class ToolkitGovernanceCli {
       return 1;
     }
     if (!state.programme_records_bind) {
-      this.#print(json, { state: state.state, writes: 0 }, [`Nothing changed. The binding merged on the default branch was last read over 24 hours ago; run ${CMD('status')} online first.`]);
+      this.#print(json, { state: state.state, writes: 0 }, [`Nothing changed: ${governance.recordsHeldText(state)}; run ${CMD('status')} online first.`]);
       return 1;
     }
     let read = null;
@@ -1925,6 +1925,7 @@ function describe(state) {
 const NOTE_TEXT = Object.freeze({
   'could-not-check-governance': () => "Couldn't check governance. Ordinary work continues without governance effects or standing task auto-merge until it can be checked.",
   'binding-v2-migration-offered': () => 'The merged binding is version 1; the next setup pull request moves it to version 2.',
+  'last-refresh-failed': state => governance.lastRefreshFailedText(state),
   'merged-binding-stale': () => 'The last read of the merged binding is over 24 hours old, so governed records, gate admission and finality hold until it is read again online.',
   'binding-belongs-to-other-repository': state => `The default branch's binding belongs to ${state.merged.foreign_repository}, so it does not apply here.`,
   'pending-binding-merge': () => 'Pending: the working tree has a programme binding; merge it on the default branch to apply it.',

@@ -415,7 +415,7 @@ function requireGitHubGovernance(repoRoot, online = null, { args = null, readine
     if (merged) return merged;
   }
   if (readStop?.code) throw readStop;
-  throw new ProgrammeError('GITHUB_GOVERNANCE_OFF', `Toolkit's GitHub governance is ${current.state === 'ENABLED' ? (current.governed_rules_bind ? 'ENABLED, but the binding merged on the default branch was last read over 24 hours ago or not at all (run toolkit governance status online)' : 'ENABLED but incomplete (the binding is not merged on the default branch yet)') : current.state} for this repository, so no programme command runs. Nothing changed.`, { governance: current.state });
+  throw new ProgrammeError('GITHUB_GOVERNANCE_OFF', `Toolkit's GitHub governance is ${current.state === 'ENABLED' ? (current.governed_rules_bind ? `ENABLED, but ${governance.recordsHeldText(current)} (run toolkit governance status online)` : 'ENABLED but incomplete (the binding is not merged on the default branch yet)') : current.state} for this repository, so no programme command runs. Nothing changed.`, { governance: current.state });
 }
 
 // Binds repository identity, the store and the writer. `deps` lets tests supply a transport and the
