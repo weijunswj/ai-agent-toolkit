@@ -1887,6 +1887,15 @@ function cloudRepositories(cwd) {
 // deadline (toolkit-governance-refresh.cjs), so one slow read never spends the others' time; a line
 // that could not check governance names its own read's cause. `refreshBinding` (tests) reads them one
 // after another instead.
+// The repository a folder holds, or null when its origin cannot be read (folders of one repository
+// share one cloud read).
+function repositoryIdOf(root) {
+  try {
+    const identity = governance.readIdentity(root);
+    return identity && identity.valid && identity.repository_id ? identity.repository_id : null;
+  } catch { return null; }
+}
+
 // Each repository's decision comes from the binding merged on its default branch, as on a computer.
 // The governed rules are given once, naming the repositories they bind. The whole text stays within
 // `limit` (the hook passes what its own cloud line leaves of the host's limit): from the last
@@ -1899,7 +1908,7 @@ function cloudSessionText(cwd, { registryOptions = {}, refreshBinding = null, de
   if (!inside && refreshBinding) for (const root of roots) {
     try { refreshed.set(root, refreshBinding(root, { deadline })); } catch { /* offline keeps the last read */ }
   } else if (!inside) {
-    try { refreshed = require('./toolkit-governance-refresh.cjs').refreshAll(roots, { registryOptions, deadline, module: refreshWorker }); } catch { /* offline keeps the last read */ }
+    try { refreshed = require('./toolkit-governance-refresh.cjs').refreshAll(roots, { registryOptions, deadline, module: refreshWorker, repositoryOf: repositoryIdOf }); } catch { /* offline keeps the last read */ }
   }
   const lines = [];
   const enabled = [];

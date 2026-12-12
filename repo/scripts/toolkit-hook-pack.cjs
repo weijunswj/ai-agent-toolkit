@@ -746,8 +746,6 @@ class Fixture {
         schema: 'toolkit.programme-binding.v2', repository: `toolkit-test-fixture/hook-pack-${name}`, governance: 'disabled',
       }), now: this.#now() });
       if (spec.task_auto_merge || spec.min_toolkit) this.#enabledBinding(`toolkit-test-fixture/hook-pack-${name}`, spec, support);
-      // Another session's later refresh failed with this code: the cache keeps the good read just made
-      // and marks it with the failure, as refreshBindingCache does.
       if (spec.cached_refresh_error) this.#cachedRefreshError(spec.cached_refresh_error);
     } else {
       this.#git(this.work, ['init', '--quiet']);
@@ -800,12 +798,11 @@ class Fixture {
     if (spec.damaged === 'head') fs.writeFileSync(path.join(this.work, '.git', 'HEAD'), Buffer.alloc(41));
   }
 
+  // Marks the good read just made with a later refresh's failure `code`, as refreshBindingCache does.
   #cachedRefreshError(code) {
-    const governance = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-state.cjs'));
-    const cache = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-binding.cjs'));
+    const [governance, cache] = ['state', 'binding'].map(name => require(path.join(ROOT, 'repo', 'scripts', `toolkit-governance-${name}.cjs`)));
     const folder = governance.userStateDirectory({ userHome: this.home, testOnly: true });
-    const identity = governance.readIdentity(this.work);
-    const entry = cache.readBindingCache(identity, folder);
+    const entry = cache.readBindingCache(governance.readIdentity(this.work), folder);
     if (!entry) throw new Error('fixture.repo.cached_refresh_error found no cached read to mark');
     cache.writeCache(folder, { ...entry, refresh_error: code, refresh_error_at: this.#now().toISOString() });
   }

@@ -19,21 +19,14 @@ const REPORT_GRACE_MS = 1000;
 const WORKER_KIND = 'toolkit-governance-refresh';
 const STATE_MODULE = path.join(__dirname, 'toolkit-governance-state.cjs');
 
+// { root: result } with each result as refreshMergedBinding gives it. `module` is the file whose
+// refreshMergedBinding each thread runs (tests pass a stand-in); `grace` is for tests.
 // Folders that hold the same repository (two clones, or a clone and its worktree) share one read: one
 // thread reads the first of them and each other folder gets that result. Two threads of this process
 // must never read one repository, since a lock this process holds counts as left behind
-// (toolkit-update-lock.cjs). `repositoryOf` names a folder's repository, or null when it cannot be
-// read (that folder is then read on its own).
-function repositoryOfRoot(root) {
-  try {
-    const identity = require(STATE_MODULE).readIdentity(root);
-    return identity && identity.valid && identity.repository_id ? identity.repository_id : null;
-  } catch { return null; }
-}
-
-// { root: result } with each result as refreshMergedBinding gives it. `module` is the file whose
-// refreshMergedBinding each thread runs (tests pass a stand-in); `grace` and `repositoryOf` are for tests.
-function refreshAll(roots, { registryOptions = {}, deadline, module = STATE_MODULE, grace = REPORT_GRACE_MS, repositoryOf = repositoryOfRoot } = {}) {
+// (toolkit-update-lock.cjs). The caller's `repositoryOf` names a folder's repository, or null when it
+// cannot be read (that folder is then read on its own).
+function refreshAll(roots, { registryOptions = {}, deadline, module = STATE_MODULE, grace = REPORT_GRACE_MS, repositoryOf = () => null } = {}) {
   const results = new Map();
   const done = new Int32Array(new SharedArrayBuffer(4));
   const running = [];

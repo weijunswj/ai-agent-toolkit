@@ -275,4 +275,14 @@ test('a cloud start reads two folders of one repository once, and each gets that
   const results = refresher.refreshAll(folders, { deadline: Date.now() + 3000, module, repositoryOf, grace: 500 });
   assert.deepEqual(folders.map(folder => results.get(folder)), [{ refreshed: true, error: null }, { refreshed: true, error: null }, { refreshed: true, error: null }]);
   assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n').sort(), [folders[0], folders[2]].sort());
+  // The cloud session start names each folder's repository from its origin: two clones of one
+  // repository under the start folder are read once.
+  governedHome();
+  const start = path.join(root, 'start');
+  const clones = ['clone-a', 'clone-b', 'other'].map(name => makeGoverned(path.join(start, name), name === 'other' ? 'other' : 'shared'));
+  fs.rmSync(log, { force: true });
+  gate.cloudSessionText(start, { deadline: Date.now() + 3000, refreshWorker: module });
+  const read = fs.readFileSync(log, 'utf8').trim().split('\n');
+  assert.equal(read.length, 2, read.join(', '));
+  assert.ok(read.includes(clones[2]) && (read.includes(clones[0]) !== read.includes(clones[1])), read.join(', '));
 });
