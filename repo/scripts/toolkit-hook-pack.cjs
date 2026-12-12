@@ -60,7 +60,7 @@ const TASK_AUTO_MERGE = Object.freeze(['after-gates', 'after-gates-stale', 'off'
 // The gate role a Toolkit launcher marks a gate run with (TOOLKIT_GATE_ROLE).
 const GATE_ROLES = Object.freeze(['G0', 'G1', 'G2']);
 // What the controller's turn-end live landing read finds on GitHub (#landingFixture).
-const LANDINGS = Object.freeze(['ready', 'ready_held', 'ready_owner', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'ready_main_red', 'unreadable']);
+const LANDINGS = Object.freeze(['ready', 'ready_held', 'ready_owner', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'ready_main_red', 'unreadable', 'ready_login_unread']);
 const POSTCONDITIONS = Object.freeze(['no-local-decision-write']);
 // The session id every row's hook calls carry (unless the payload sets one).
 const HOOK_SESSION_ID = 'hook-pack';
@@ -963,15 +963,15 @@ class Fixture {
     const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
     const doc = { ...state.newParent({ repository, parentIssue: 1 }), attention };
     return { 'repos/toolkit-test-fixture/store/contents/state/parent-1.json?ref=main': { sha: 'e'.repeat(40), encoding: 'base64', content: Buffer.from(JSON.stringify(doc)).toString('base64') },
-      // With no landing fixture the landing read finds no open pull request.
-      ...(spec.landing ? {} : { [`repos/${repository}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [] }) };
+      // With no landing fixture the landing read finds no open pull request, signed in as the fixture's owner.
+      ...(spec.landing ? {} : { user: { login: 'fixture-owner' }, [`repos/${repository}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [] }) };
   }
 
-  // With lanes and no landing fixture, the landing read finds no open pull request, so the open task work
-  // is the cached builds alone.
+  // With lanes and no landing fixture, the landing read finds no open pull request (signed in as the
+  // fixture's owner), so the open task work is the cached builds alone.
   #lanesFixture(spec) {
     if (!spec.lanes || spec.landing) return {};
-    return { [`repos/toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [] };
+    return { user: { login: 'fixture-owner' }, [`repos/toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [] };
   }
 
   // What the controller's turn-end prerequisite read finds: each `waits` prerequisite's issue closed or
@@ -997,6 +997,9 @@ class Fixture {
   // fix owed); `moved` has its PASS at the head before and one commit since changing the PR's own file (a delta
   // review owed); `moved_bumped` that commit changing only the version file; `ready_main_red` is `ready` with
   // main's validate run failed at its head (main red); `unreadable` answers nothing.
+  // The signed-in account (`user`) is the one that opened #2 and wrote its verdict: only our own account's
+  // pull requests and verdicts are judged (own-account.cjs). `ready_login_unread` is `ready` with that
+  // login read unanswered.
   #landingFixture(spec) {
     if (!LANDINGS.includes(spec.landing) || spec.landing === 'unreadable') return {};
     // Every verdict carries its count lines and findings block (review-cap.cjs reads a count-less one as invalid).
@@ -1017,6 +1020,7 @@ class Fixture {
     const defaultWorkflows = { __typename: 'Tree', entries: [{ name: 'validate.yml', type: 'blob', mode: 0o100644,
       object: { byteSize: Buffer.byteLength(validate), isBinary: false, isTruncated: false, text: validate } }] };
     return {
+      ...(spec.landing === 'ready_login_unread' ? {} : { user: { login: 'fixture-owner' } }),
       [`repos/${repository}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [{ number: 2, title: 'Fixture change', body: 'Refs #1', draft: false, state: 'open',
         created_at: this.#now(7200000).toISOString(), updated_at: this.#now(3600000).toISOString(), head: { ref: 'fixture-change', sha: head, repo: { full_name: repository } },
         base: { ref: 'main', repo: { full_name: repository } }, user: { login: 'fixture-owner' }, merged_at: null, merge_commit_sha: null }],
@@ -1024,7 +1028,7 @@ class Fixture {
         defaultWorkflows,
         defaultBranchRef: { name: 'main', target: { oid: 'f'.repeat(40), committedDate: this.#now(24 * 3600000).toISOString(), statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: spec.landing === 'ready_main_red' ? [{ ...green[0], conclusion: 'FAILURE' }] : green } } } },
         p2: { number: 2, isDraft: false, headRefOid: head, headRefName: 'fixture-change', baseRefName: 'main', files: { pageInfo: { hasNextPage: false }, nodes: [{ path: spec.landing === 'ready_owner' ? 'repo/scripts/change.cjs' : 'src/change.js' }] },
-          comments: { nodes: [{ body: `Toolkit-G2: ${spec.landing === 'fail' ? 'FAIL' : 'PASS'} ${reviewed} tier=${spec.landing === 'ready_owner' ? 'RISKY' : 'NORMAL'}\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus${extra}`, authorAssociation: 'OWNER', createdAt: this.#now(1800000).toISOString(), updatedAt: this.#now(1800000).toISOString() }] },
+          comments: { nodes: [{ body: `Toolkit-G2: ${spec.landing === 'fail' ? 'FAIL' : 'PASS'} ${reviewed} tier=${spec.landing === 'ready_owner' ? 'RISKY' : 'NORMAL'}\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus${extra}`, author: { login: 'fixture-owner' }, authorAssociation: 'OWNER', createdAt: this.#now(1800000).toISOString(), updatedAt: this.#now(1800000).toISOString() }] },
           commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: green } } } }] } },
       } } },
       // The finder's carry read (programme-owner-steps.cjs carryReader): one commit since the reviewed head.

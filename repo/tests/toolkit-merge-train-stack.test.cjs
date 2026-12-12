@@ -13,13 +13,14 @@ const { fixture, built, MEMBER_BODY } = require('./support/merge-train-fixture.c
 const checkFacts = require('./support/check-facts.cjs');
 const TRAIN = new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().script('toolkit-merge-train.cjs');
 
-// GitHub facts in find's --live format: one open train pull request, its body the member table.
+// GitHub facts in find's --live format: one open train pull request, its body the member table, which the
+// signed-in account opened (own-account.cjs: only our own train is offered to stack onto).
 function openTrainFacts(f, { number = 50, branch = 'toolkit-train/one', base = 'main', head, members = [], repo = 'example/repo' }) {
   const file = path.join(f.root, `open-${number}.json`);
   const table = members.map(([pr, sha]) => `| #${pr} | \`${sha}\` | NORMAL | patch | x |`).join('\n');
   fs.writeFileSync(file, JSON.stringify({
-    default_branch: 'main',
-    pulls: [{ number, draft: false, base: { ref: base }, head: { ref: branch, sha: head, repo: { full_name: repo } }, body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n${table}\n` }],
+    default_branch: 'main', viewer: 'example-builder',
+    pulls: [{ number, draft: false, user: { login: 'example-builder', type: 'User' }, base: { ref: base }, head: { ref: branch, sha: head, repo: { full_name: repo } }, body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n${table}\n` }],
   }));
   return file;
 }

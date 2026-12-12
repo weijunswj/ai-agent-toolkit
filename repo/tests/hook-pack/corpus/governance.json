@@ -3558,6 +3558,61 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-login-unread-keeps-land-due",
+      "source": "turn-end owed check, one controller per GitHub account (#1934, G2 round 1 M2 on PR 2040): with the signed-in login unread the live landing read is a failed read, so the cached LAND_DUE still stops the turn",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "fault",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "ready_login_unread",
+        "attention_net": [
+          {
+            "code": "LAND_DUE",
+            "state": "new",
+            "age_hours": 1,
+            "issue": 2
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "LAND_DUE on PR #2",
+          "your GitHub login could not be read"
+        ]
+      },
+      "note": "Every read answers but GET user: the owed check notes the unread login and keeps the cache's landing finding instead of dropping it.",
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-agent-uat-unstarted-stops",
       "source": "owner, 21 Nov 2026 (\"can u not miss this step always\"), #1430 row 1: a landed task whose agent UAT has not started stops the controller's turn at once",
       "hosts": [

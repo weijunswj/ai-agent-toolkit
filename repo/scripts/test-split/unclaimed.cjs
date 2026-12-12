@@ -18,8 +18,13 @@
 // A piece runs a tool when its id is the tool's name (node-test, unittest, pytest, go-test, vitest,
 // jest): a repository whose generic piece runs a tool gives it that tool's name, or answers the
 // finding with an ignore. The repository answers every finding inside itself: claim the tests with a
-// runner piece, or add an ignore { glob, reason } to its binding. An ignore that matches no finding is
-// a finding too, so none outlives what it covered.
+// runner piece, or add an ignore { glob, tool?, reason } to its test config (.github/toolkit-tests.json).
+// A finding read from a file's text (a test tool or test command on a line of a project, package or CI
+// file) is keyed by its file and tool: only an ignore naming that tool answers it, so an ignore for one
+// word in a file never hides a later, different test step there. A package.json script's tool is
+// script:<name>. Every other finding (a file named like a test, a test config, a file that cannot be
+// read) is answered by an ignore for its file, with or without its tool. An ignore that matches no
+// finding is a finding too, so none outlives what it covered.
 //
 // The reads are default-deny: a package.json that is not plain JSON is a finding, and every other
 // file is scanned whole as text (any line break, quotes and backslashes removed first), so a comment
@@ -135,26 +140,41 @@ const CI_FILE = /^\.github\/.+\.ya?ml$/;
 // run inside one folder name. Reasons are one line, 1 to 300 characters.
 const GLOB_PART = /^(?:\*\*|[A-Za-z0-9._*-]+)$/;
 const REASON = /^[^\r\n]{1,300}$/;
+// An ignore's tool: a tool name as the findings give it, or script:<name> for a package.json script.
+const IGNORE_TOOL = /^(?:[a-z][a-z0-9-]{0,39}|script:[A-Za-z0-9_.:-]{1,80})$/;
 
-// Every problem with an ignore list; empty when usable. Default-deny: a list of { glob, reason }.
+// Every problem with an ignore list; empty when usable. Default-deny: a list of { glob, tool?, reason }.
 function ignoreErrors(ignores) {
   if (!Array.isArray(ignores)) return ['the unclaimed-test ignores must be a list'];
   const errors = [];
   const seen = new Set();
   ignores.forEach((entry, index) => {
     const label = `unclaimed-test ignore ${index + 1}`;
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Object.keys(entry).sort().join(',') !== 'glob,reason') {
-      errors.push(`${label} must have exactly a glob and a reason`);
+    const keys = entry && typeof entry === 'object' && !Array.isArray(entry) ? Object.keys(entry).sort().join(',') : '';
+    if (keys !== 'glob,reason' && keys !== 'glob,reason,tool') {
+      errors.push(`${label} must have exactly a glob and a reason, and optionally a tool`);
       return;
     }
+    if (keys === 'glob,reason,tool' && (typeof entry.tool !== 'string' || !IGNORE_TOOL.test(entry.tool))) errors.push(`${label} needs a tool name as the findings give it (for a package.json script, script:<name>)`);
     const parts = typeof entry.glob === 'string' ? entry.glob.split('/') : [];
     if (!parts.length || parts.some((part) => !GLOB_PART.test(part) || part === '.' || part === '..' || (part.includes('**') && part !== '**'))) {
       errors.push(`${label} needs a repo-relative glob with forward slashes, plain names, * and **`);
-    } else if (seen.has(entry.glob)) errors.push(`${label}: ${entry.glob} is listed twice`);
+    } else if (seen.has(ignoreLabel(entry))) errors.push(`${label}: ${ignoreLabel(entry)} is listed twice`);
     if (typeof entry.reason !== 'string' || !REASON.test(entry.reason) || !entry.reason.trim()) errors.push(`${label} needs a one-line reason`);
-    seen.add(entry.glob);
+    seen.add(ignoreLabel(entry));
   });
   return errors;
+}
+
+// An ignore as findings name it: its glob, and its tool when it has one.
+const ignoreLabel = (entry) => (entry.tool === undefined ? entry.glob : `${entry.glob} (${entry.tool})`);
+
+// Whether an ignore answers a finding: its glob matches the finding's file, and a finding read from a
+// line of the file's text needs the ignore to name its tool.
+function answers(ignore, pattern, finding) {
+  if (!pattern.test(finding.file)) return false;
+  if (finding.line) return ignore.tool === finding.tool;
+  return ignore.tool === undefined || ignore.tool === finding.tool;
 }
 
 // The regular expression for one ignore glob: `**` any folders (none included), `*` any characters
@@ -230,10 +250,10 @@ function packageFindings(file, text, runs, engineCommand) {
     for (const name of Object.keys(deps).sort()) {
       const scope = Object.keys(PACKAGE_SCOPES).find((prefix) => name.startsWith(prefix));
       const tool = Object.hasOwn(PACKAGE_TOOLS, name) ? PACKAGE_TOOLS[name] : scope ? PACKAGE_SCOPES[scope] : null;
-      if (tool && !runs(tool)) findings.push({ file, tool, text: `${key} names test tool ${name} (${tool}), and no ${tool} runner piece is bound` });
+      if (tool && !runs(tool)) findings.push({ file, tool, line: true, text: `${key} names test tool ${name} (${tool}), and no ${tool} runner piece is bound` });
     }
   }
-  if (Object.hasOwn(json, 'jest') && !runs('jest')) findings.push({ file, tool: 'jest', text: 'holds a jest config, and no jest runner piece is bound' });
+  if (Object.hasOwn(json, 'jest') && !runs('jest')) findings.push({ file, tool: 'jest', line: true, text: 'holds a jest config, and no jest runner piece is bound' });
   const scripts = json.scripts;
   if (scripts !== undefined && (!scripts || typeof scripts !== 'object' || Array.isArray(scripts))) {
     findings.push({ file, text: 'scripts is not an object, so its test scripts cannot be read' });
@@ -241,14 +261,14 @@ function packageFindings(file, text, runs, engineCommand) {
     for (const name of Object.keys(scripts).sort()) {
       const command = scripts[name];
       if (typeof command !== 'string') {
-        findings.push({ file, text: `script "${name}" is not a string, so it cannot be read` });
+        findings.push({ file, tool: `script:${name}`, line: true, text: `script "${name}" is not a string, so it cannot be read` });
         continue;
       }
       // A script that starts with the engine command runs the engine; what follows it is still read.
       const engine = engineCommand && (command === engineCommand || command.startsWith(`${engineCommand} `));
       const tests = toolsIn(engine ? command.slice(engineCommand.length) : command, TEST_COMMANDS);
-      if (tests.length) findings.push({ file, text: `script "${name}" runs ${tests.map((item) => item.tool).join(', ')} outside the shard engine` });
-      else if (!engine && /^test(?::|$)/.test(name) && command !== NO_TEST_SCRIPT) findings.push({ file, text: `script "${name}" is a test script that does not run the shard engine${engineCommand ? ` (${engineCommand})` : ''}` });
+      if (tests.length) findings.push({ file, tool: `script:${name}`, line: true, text: `script "${name}" runs ${tests.map((item) => item.tool).join(', ')} outside the shard engine` });
+      else if (!engine && /^test(?::|$)/.test(name) && command !== NO_TEST_SCRIPT) findings.push({ file, tool: `script:${name}`, line: true, text: `script "${name}" is a test script that does not run the shard engine${engineCommand ? ` (${engineCommand})` : ''}` });
     }
   }
   return findings;
@@ -257,7 +277,7 @@ function packageFindings(file, text, runs, engineCommand) {
 // Every unclaimed test in a repository, as sorted lines naming the file, and every problem with the
 // ignores. paths: the tracked repo-relative paths; readText(path): a tracked file's text, or null when
 // it cannot be read (a finding); claimed: the units the bound pieces claim; pieceIds: the bound
-// pieces' ids; ignores: [{ glob, reason }]; engineCommand: the command that runs the shard engine,
+// pieces' ids; ignores: [{ glob, tool?, reason }]; engineCommand: the command that runs the shard engine,
 // which a package.json test script may run; toolTests: [{ file, tool }], the tracked files a bound
 // piece's own test tool would run as tests (a folder's packages for unittest), each a finding until
 // claimed.
@@ -294,21 +314,21 @@ function unclaimedTests({ paths, readText, claimed, pieceIds, ignores = [], engi
     if (isPackage) findings.push(...packageFindings(file, text, runs, engineCommand));
     if (project) {
       for (const { tool, line } of toolsIn(text, project[1])) {
-        if (!runs(tool)) findings.push({ file, tool, text: `line ${line} names test tool ${tool}, and no ${tool} runner piece is bound` });
+        if (!runs(tool)) findings.push({ file, tool, line, text: `line ${line} names test tool ${tool}, and no ${tool} runner piece is bound` });
       }
     }
     if (isCi) {
-      for (const { tool, line } of toolsIn(text, TEST_COMMANDS)) findings.push({ file, tool, text: `line ${line} runs ${tool} tests outside the shard engine, so they run twice or unchecked` });
+      for (const { tool, line } of toolsIn(text, TEST_COMMANDS)) findings.push({ file, tool, line, text: `line ${line} runs ${tool} tests outside the shard engine, so they run twice or unchecked` });
     }
   }
   const patterns = ignores.map((entry) => ({ entry, pattern: globPattern(entry.glob), used: false }));
   const lines = [];
   for (const finding of findings) {
-    const ignore = patterns.find((item) => item.pattern.test(finding.file));
+    const ignore = patterns.find((item) => answers(item.entry, item.pattern, finding));
     if (ignore) ignore.used = true;
-    else lines.push(`${finding.file} ${finding.text}`);
+    else lines.push(`${finding.file} ${finding.text}${finding.line && finding.tool ? ` (ignore key: ${finding.tool})` : ''}`);
   }
-  for (const item of patterns) if (!item.used) lines.push(`unclaimed-test ignore ${item.entry.glob} matches no finding; remove it`);
+  for (const item of patterns) if (!item.used) lines.push(`unclaimed-test ignore ${ignoreLabel(item.entry)} matches no finding; remove it`);
   return [...new Set(lines)].sort();
 }
 

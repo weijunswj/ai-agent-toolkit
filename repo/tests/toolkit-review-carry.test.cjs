@@ -20,7 +20,7 @@ const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
 const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
 const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
 const verdict = (head, { result = 'PASS', tier = 'NORMAL', route = G2_STAMP, extra = '' } = {}) => ({
-  body: `Toolkit-G2: ${result} ${head} tier=${tier}\n${route}\nLows: 0\nMediums: 0\n${extra}---\nReport: evidence/g2.md`, author_association: 'OWNER', created_at: '2026-11-15T00:01:00Z', html_url: `https://example.test/c/${head.slice(0, 4)}`,
+  body: `Toolkit-G2: ${result} ${head} tier=${tier}\n${route}\nLows: 0\nMediums: 0\n${extra}---\nReport: evidence/g2.md`, user: { login: 'weijunswj' }, author_association: 'OWNER', created_at: '2026-11-15T00:01:00Z', html_url: `https://example.test/c/${head.slice(0, 4)}`,
 });
 const body = (uat = 'NOT_REQUIRED (internal)', bump = 'patch', more = '') => `Change.\n\n${G1_STAMP}\nBump: ${bump}\nUAT: ${uat}\n${more}`;
 const pull = (number, extra = {}) => ({ number, draft: false, title: `Change ${number}`, user: { login: 'weijunswj', type: 'User' }, base: { ref: 'main', sha: BASE, repo: { full_name: 'example/repo' } }, head: { sha: sha(number), ref: `work-${number}`, repo: { full_name: 'example/repo' } }, body: body(), ...extra });
@@ -33,8 +33,9 @@ function entry(number, { pull: over = {}, comments = [], checks = green, files =
 function judge(t, entries) {
   const f = fixture(t);
   const live = path.join(f.root, 'facts.json');
+  // The signed-in account is the one that opens and reviews the human pull requests here.
   fs.writeFileSync(live, JSON.stringify({
-    default_branch: 'main',
+    default_branch: 'main', viewer: 'weijunswj',
     pulls: entries.map(item => item.pull),
     comments: Object.fromEntries(entries.map(item => [item.pull.number, item.comments])),
     ...checkFacts.liveAll(entries.map(item => [item.pull.head.sha, item.checks])),
@@ -92,9 +93,9 @@ test('a body-only carry still needs its G2 route stamp on the pin', t => {
 
 // ---- shard-timing refresh ----
 
-const MANIFEST = 'repo/contracts/ci/test-shards.json';
+const MANIFEST = '.github/toolkit-tests.json';
 const manifest = (linux, durations = { 'repo/tests/a.test.cjs': 4 }, budget = 120) => JSON.stringify({
-  schema: 'toolkit-test-shards/v1',
+  schema: 'toolkit-tests/v1',
   systems: { linux: { shards: [{ id: 'linux-1', files: linux }, { id: 'linux-2', rest: true }] } },
   budgets: { seconds_per_file: { linux: budget } },
   durations_seconds: { linux: durations },

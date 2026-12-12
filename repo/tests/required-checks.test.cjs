@@ -242,7 +242,9 @@ test('main\'s CI at a new head runs until each required check has a run from its
       defaultBranchRef: { name: 'main', target: { oid: OTHER, committedDate: fresh, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: facts.rollup(runs, statuses) } } } },
       ...(/defaultWorkflows/.test(body.query) && tree !== NO_FIELD ? { defaultWorkflows: tree } : {}) } } } });
     const read = new ProgrammeGraphReader({ repository: 'owner/a', transport: { request } }).boardingFacts([]);
-    return boardingOf(read, [], ['validate'], new Date(now).toISOString()).inflight;
+    // No open pull request here, so whose account reads them does not matter.
+    const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
+    return boardingOf(read, [], ['validate'], new Date(now).toISOString(), { account: OwnAccount.of('owner') }).inflight;
   };
   const table = [
     ...CASES.map(([id, what, runs, statuses, , result, running]) => [id, what, runs, statuses, facts.WORKFLOWS, running || result === 'missing']),
@@ -545,9 +547,9 @@ function findFacts(f, number, head, runs, statuses) {
   const G2 = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
   const file = path.join(f.root, `facts-${number}-${Math.random().toString(16).slice(2)}.json`);
   fs.writeFileSync(file, JSON.stringify({
-    default_branch: 'main',
-    pulls: [{ number, draft: false, base: { ref: 'main' }, head: { sha: head }, body: `Change.\n\n${G1}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #1` }],
-    comments: { [number]: [{ body: `Toolkit-G2: PASS ${head} tier=NORMAL\n${G2}\nLows: 0\nMediums: 0`, author_association: 'OWNER', created_at: '2026-12-06T08:00:00Z' }] },
+    default_branch: 'main', viewer: 'example-builder',
+    pulls: [{ number, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: head }, body: `Change.\n\n${G1}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #1` }],
+    comments: { [number]: [{ body: `Toolkit-G2: PASS ${head} tier=NORMAL\n${G2}\nLows: 0\nMediums: 0`, user: { login: 'example-builder' }, author_association: 'OWNER', created_at: '2026-12-06T08:00:00Z' }] },
     files: { [number]: ['b.txt'] },
     ...facts.live(head, runs, statuses), ...facts.live(null, runs, statuses), main_committed_at: '2026-12-01T00:00:00Z',
   }));

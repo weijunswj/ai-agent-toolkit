@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 'use strict';
 
-// Runs Toolkit's tests, locally and in CI, from one shard manifest (repo/contracts/ci/test-shards.json),
-// through the test-split engine (repo/scripts/test-split/engine.cjs) and the runner pieces Toolkit's
-// binding names (ci-test-shards.cjs PIECES: node --test). A test unit two pieces claim, or two pieces
-// with one id, stops every mode before anything runs. One run may hold units of several pieces: it
+// Runs Toolkit's tests, locally and in CI, from its test config (.github/toolkit-tests.json), through
+// the test-split engine (repo/scripts/test-split/engine.cjs) and the runner pieces the config binds
+// (node --test and Python unittest). A config that is not usable, a test unit two pieces claim, or two
+// pieces with one id, stops every mode before anything runs. One run may hold units of several pieces: it
 // starts each piece's runner in turn on only that piece's units, in one temp folder, into one summary.
 //
 //   node repo/scripts/run-tests.cjs                    the test files your change affects (same as --changed)
@@ -12,9 +12,13 @@
 //   node repo/scripts/run-tests.cjs <file>...          the named test files
 //   node repo/scripts/run-tests.cjs --shard windows-2 --os windows   one CI shard
 //   node repo/scripts/run-tests.cjs --plan             the shards and their estimated times
-//   node repo/scripts/run-tests.cjs --verify-ci <dir>  the CI aggregate check over the leg summaries
-//                                                      (--legs gate: the gate job's check of the test jobs;
-//                                                      by default the validate job's check of its needs)
+//   node repo/scripts/run-tests.cjs --verify-ci <dir>  the Toolkit Tests workflow's tests-gate job: the check
+//                                                      over the leg summaries (TEST_LEGS: the legs' results)
+//   node repo/scripts/run-tests.cjs --verify-jobs gate|validate|tests
+//                                                      validate.yml's gate job (its clock-ahead and hook-pack jobs)
+//                                                      or validate job (the jobs it needs), or the Toolkit Tests
+//                                                      workflow's tests job (its tests-gate job), from TEST_LEGS
+// Both verify modes also run the drift guards of validate.yml and the Toolkit Tests workflow.
 //   node repo/scripts/run-tests.cjs --clock-ahead      the test files that pin a calendar date, with
 //                                                      Node's clock moved 400 days ahead
 //   node repo/scripts/run-tests.cjs --unclaimed        the gate's check that no tracked test, test
@@ -64,15 +68,15 @@ const { unclaimedTests } = require('./test-split/unclaimed.cjs');
 
 const { DEFAULT_CONCURRENCY, ShardRemeasure, TestRun, UsageError, changedPaths, measuringRun, readSummaries, testedCommit, totalsLine, verifyCommit, writeJson } = engine;
 const CLOCK_AHEAD_DAYS = 400;
-const USAGE = 'Usage: node repo/scripts/run-tests.cjs [--changed | --all | --shard <id> --os <linux|windows> | --clock-ahead | --plan | --unclaimed | --verify-ci <dir> [--legs gate|validate] | <test file>...] [--clock-offset-days <n>] [--temp-root <dir>] [--summary <file>] [--report-durations <file>] [--concurrency <n>] [--base <ref>]';
+const USAGE = 'Usage: node repo/scripts/run-tests.cjs [--changed | --all | --shard <id> --os <linux|windows> | --clock-ahead | --plan | --unclaimed | --verify-ci <dir> | --verify-jobs gate|validate|tests | <test file>...] [--clock-offset-days <n>] [--temp-root <dir>] [--summary <file>] [--report-durations <file>] [--concurrency <n>] [--base <ref>]';
 // The run modes a moved clock may go with: a shard run proves CI coverage, so it keeps the real clock.
 const CLOCK_MODES = new Set(['clock-ahead', 'files', 'changed', 'all']);
 
 function parseArgs(argv) {
   const options = { mode: null, files: [], concurrency: DEFAULT_CONCURRENCY, base: 'origin/main', clockOffsetDays: null };
-  const valued = new Set(['--shard', '--os', '--temp-root', '--summary', '--report-durations', '--concurrency', '--base', '--verify-ci', '--clock-offset-days', '--legs']);
+  const valued = new Set(['--shard', '--os', '--temp-root', '--summary', '--report-durations', '--concurrency', '--base', '--verify-ci', '--verify-jobs', '--clock-offset-days']);
   const setMode = (mode) => {
-    if (options.mode && options.mode !== mode) throw new UsageError(`Choose one of --changed, --all, --shard, --clock-ahead, --plan, --unclaimed, --verify-ci or test files (got ${options.mode} and ${mode}).`);
+    if (options.mode && options.mode !== mode) throw new UsageError(`Choose one of --changed, --all, --shard, --clock-ahead, --plan, --unclaimed, --verify-ci, --verify-jobs or test files (got ${options.mode} and ${mode}).`);
     options.mode = mode;
   };
   for (let index = 0; index < argv.length; index += 1) {
@@ -88,8 +92,9 @@ function parseArgs(argv) {
       else if (arg === '--report-durations') options.reportDurations = value;
       else if (arg === '--base') options.base = value;
       else if (arg === '--verify-ci') { setMode('verify-ci'); options.verifyDir = value; }
-      else if (arg === '--legs') {
-        if (!Object.hasOwn(shards.LEG_SETS, value)) throw new UsageError(`--legs is one of ${Object.keys(shards.LEG_SETS).join(', ')}.`);
+      else if (arg === '--verify-jobs') {
+        if (!shards.VERIFY_JOB_SETS.includes(value)) throw new UsageError(`--verify-jobs is one of ${shards.VERIFY_JOB_SETS.join(', ')}.`);
+        setMode('verify-jobs');
         options.legs = value;
       }
       else if (arg === '--concurrency') {
@@ -111,26 +116,42 @@ function parseArgs(argv) {
   if (!options.mode) options.mode = 'changed';
   if (options.mode === 'shard' && !options.os) throw new UsageError('--shard needs --os linux or --os windows.');
   if (options.os && options.mode !== 'shard') throw new UsageError('--os goes with --shard.');
-  if (options.legs && options.mode !== 'verify-ci') throw new UsageError('--legs goes with --verify-ci.');
   if (options.clockOffsetDays !== null && !CLOCK_MODES.has(options.mode)) throw new UsageError('--clock-offset-days goes with --clock-ahead, --changed, --all or test files.');
   if (options.mode === 'clock-ahead' && options.clockOffsetDays === null) options.clockOffsetDays = CLOCK_AHEAD_DAYS;
   return options;
 }
 
+// The jobs' results a verify mode reads: TEST_LEGS, the toJSON(needs) object or the legs step's output.
+function testLegs() {
+  try { return JSON.parse(process.env.TEST_LEGS || 'null'); }
+  catch { return null; }
+}
+
+// validate.yml's gate job (its clock-ahead and hook-pack jobs) or validate job (the jobs it needs), or the
+// Toolkit Tests tests job (its tests-gate job): every required job succeeded, and Toolkit's CI has not drifted.
+function verifyJobs(root, options, out, err) {
+  const requiredJobs = shards.LEG_SETS[options.legs];
+  const errors = [...engine.jobErrors(testLegs(), requiredJobs), ...shards.ciWorkflowErrors(root)];
+  if (errors.length) {
+    err.write(`The ${options.legs} job's checks did not pass:\n- ${errors.join('\n- ')}\n`);
+    return 1;
+  }
+  out.write(`Every job the ${options.legs} job needs passed: ${requiredJobs.join(', ')}.\n`);
+  return 0;
+}
+
 function verifyCi(root, options, out, err, pieces) {
   const manifest = shards.loadManifest(root);
   const discovered = shards.discoverTestFiles(root, pieces);
-  let needs = null;
-  try { needs = JSON.parse(process.env.TEST_LEGS || 'null'); }
-  catch { needs = null; }
+  const needs = testLegs();
   const summaries = fs.existsSync(options.verifyDir) ? readSummaries(options.verifyDir) : [];
-  const requiredJobs = shards.LEG_SETS[options.legs || 'validate'];
+  const requiredJobs = shards.LEG_SETS.legs;
   let skipList = null;
   try { skipList = shards.loadSkipList(root); }
   catch (error) { skipList = null; err.write(`${shards.SKIPS_REL} could not be read: ${error.message}\n`); }
   const { errors, totals } = shards.verifyCiSummaries({ manifest, discovered, summaries, needs, requiredJobs, commit: verifyCommit(), skipList });
   errors.push(...shards.testFileErrors(root, pieces));
-  errors.push(...shards.workflowErrors(fs.readFileSync(path.join(root, '.github', 'workflows', 'validate.yml'), 'utf8'), manifest));
+  errors.push(...shards.ciWorkflowErrors(root));
   for (const system of Object.keys(totals)) {
     const total = totals[system];
     out.write(`${system}: ${total.files} file(s), ${total.tests} test(s): ${total.passed} passed, ${total.failed} failed, ${total.skipped} skipped, ${total.cancelled} cancelled\n`);
@@ -207,13 +228,21 @@ function selectFiles(root, options, out, pieces, owner) {
   return { files: affected.map((item) => item.file), label: `changed since ${options.base}` };
 }
 
-// pieces: the runner pieces whose units this run finds (Toolkit's binding unless a test names others);
-// ignores: the unclaimed-tests check's answers (Toolkit's binding unless a test names others).
-function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.stdout, err = process.stderr, pieces = shards.PIECES, ignores = shards.UNCLAIMED_IGNORES } = {}) {
+// pieces: the runner pieces whose units this run finds (the test config's unless a test names others);
+// ignores: the unclaimed-tests check's answers (the test config's unless a test names others).
+function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.stdout, err = process.stderr, pieces = null, ignores = null } = {}) {
   let options;
   try {
     options = parseArgs(argv);
     if (options.mode === 'help') { out.write(`${USAGE}\n`); return 0; }
+    if (options.mode === 'verify-jobs') return verifyJobs(root, options, out, err);
+    if (pieces === null) {
+      try { pieces = shards.loadPieces(root); }
+      catch (error) {
+        err.write(`The test config could not be read, so nothing runs: ${error.message}\n`);
+        return 1;
+      }
+    }
     // Pieces that are not plain or bound twice, or a unit two pieces claim, stop every mode before
     // anything is read or run.
     const idErrors = engine.pieceIdErrors(pieces);
@@ -227,7 +256,7 @@ function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.
       return 1;
     }
     if (options.mode === 'verify-ci') return verifyCi(root, options, out, err, pieces);
-    if (options.mode === 'unclaimed') return unclaimed(root, out, err, pieces, claims.units, ignores);
+    if (options.mode === 'unclaimed') return unclaimed(root, out, err, pieces, claims.units, ignores === null ? shards.loadIgnores(root) : ignores);
     const fileErrors = shards.testFileErrors(root, pieces);
     if (fileErrors.length) {
       err.write(`Rename or remove these test entries before running tests:\n- ${fileErrors.join('\n- ')}\n`);

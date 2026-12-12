@@ -931,6 +931,24 @@ test('O-38 a live read that fails or runs out of time is one note, never a stop;
   assert.equal(bad.run().outcome, 'NOT_GOVERNED', 'an unreadable programme file is no governed repository');
 });
 
+test('O-38 an unread GitHub login is a failed live read: a held landing finding still stops the turn', t => {
+  // Every read answers but the signed-in user's (a deadline hit there, or a token that cannot read /user).
+  const busy = () => {
+    const fx = fixture(t).controller().writeTranscript().desktop().net([{ id: 'aaaaaaaaaaaa', code: 'LAND_DUE', issue: 2, state: 'new', changed_at: iso(NOW - HOUR) }]);
+    fx.github.mainContexts = GREEN_RUN;
+    ready(fx, 2, 'a'.repeat(40));
+    return fx;
+  };
+  assert.equal(busy().run().outcome, 'BLOCK', 'with the login read, the ready pull request is owed');
+  const fx = busy();
+  const real = fx.github;
+  fx.deps.landingTransport = { request: (method, route, ...rest) => (route === 'user' ? { status: 502, json: null } : real.request(method, route, ...rest)) };
+  const stop = fx.run();
+  assert.equal(stop.outcome, 'BLOCK', JSON.stringify(stop));
+  assert.match(stop.output.reason, /LAND_DUE on PR #2 \(aaaaaaaaaaaa\)/);
+  assert.match(stop.output.reason, /your GitHub login could not be read \(reading the signed-in user failed \(502\)\), so ready pull requests left waiting were not checked here/);
+});
+
 test('O-39 gate, helper and non-controller sessions make no live read and are never stopped for a ready pull request', t => {
   const counted = fx => {
     let calls = 0;

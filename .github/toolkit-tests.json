@@ -1,6 +1,21 @@
 {
-  "schema": "toolkit-test-shards/v1",
-  "description": "Test shards per system for CI and local runs. Each named shard lists its files; the one rest shard runs every file no other shard names. durations_seconds are per-file times from the last measurement, used to order files and balance shards; refresh them with run-tests.cjs --report-durations.",
+  "schema": "toolkit-tests/v1",
+  "description": "The test config of the test-split engine (repo/scripts/test-split/config.cjs) and the rendered Toolkit Tests workflow. pieces: the runner pieces that claim this repository's test units. unclaimed_ignores: answers to the unclaimed-tests check, each with its reason. setup: each leg runs .github/actions/toolkit-test-setup. services and secrets: what the Linux legs and the test step get. systems: the legs per system; each named shard lists its units and the one rest shard runs every unit no other shard names. budgets: the per-file time budgets. durations_seconds: per-unit times from the last measurement, which order units and balance the legs; refresh them with refresh-shard-timings.cjs.",
+  "pieces": [
+    {
+      "runner": "node-test"
+    },
+    {
+      "runner": "unittest",
+      "dirs": [
+        "skills/frontend-art-direction/tools/design-system-generator/tests"
+      ]
+    }
+  ],
+  "unclaimed_ignores": [],
+  "setup": true,
+  "services": {},
+  "secrets": [],
   "systems": {
     "linux": {
       "shards": [

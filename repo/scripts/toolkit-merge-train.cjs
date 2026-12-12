@@ -522,11 +522,11 @@ function notRebuilt(merged) {
   return merged.listed ? `; its generated files were not rebuilt: ${String(merged.reason).replace(/\s+/g, ' ').slice(0, 120)}` : '';
 }
 
-// The open pull requests (finder.readOpenPulls), or the problem that refuses when they cannot be read:
-// a train never guesses that none is inside it.
-function openPulls(cwd, manifest, options, command) {
+// The open pull requests (finder.openForBoarding), or the problem that refuses when they cannot be read (a
+// train never guesses that none is inside it) or another account opened one of `boarding`.
+function openPulls(cwd, manifest, options, command, boarding = [], onto = null) {
   try {
-    return { open: finder.readOpenPulls(cwd, manifest.repository, options.live) };
+    return finder.openForBoarding(cwd, manifest.repository, options.live, boarding, onto);
   } catch (error) {
     return { problem: `could not read the open pull requests to check for unlisted ones inside the train (${error.message}): ${command} again online` };
   }
@@ -598,7 +598,7 @@ function build(cwd, manifest, options) {
   if (!isAncestor(cwd, main, onto)) throw new TrainError('--onto must contain main; rebuild the earlier train on main first');
   const stacked = onto !== main;
   const refuse = problems => ({ ok: false, branch, main, onto, stacked, boarded: [], ejected: [], problems });
-  const { open, problem } = openPulls(cwd, manifest, options, 'build');
+  const { open, problem } = openPulls(cwd, manifest, options, 'build', [[landing(manifest).map(member => member.pr), '']], stacked ? onto : null);
   if (problem) return refuse([problem]);
   const trains = finder.openTrains(open.pulls, open.repository);
   // An open train's pushed branch only moves forward (a rebuild is no fast-forward, and a force push is
@@ -608,7 +608,7 @@ function build(cwd, manifest, options) {
   const replaced = options.replaces === undefined ? null : trains.find(entry => entry.pr === options.replaces) || null;
   if (options.replaces !== undefined && !replaced) return refuse([`#${options.replaces} is no open train pull request here, so there is nothing to replace: drop --replaces, or run find again`]);
   if (!stacked && !separate) {
-    const beside = trainsBeside(trains, branch, replaced);
+    const beside = finder.trainsBeside(open, branch, replaced);
     if (beside.length) return refuse(beside);
   }
   // A carried pull request from an earlier build boards again as a candidate after the members. What an
@@ -725,19 +725,6 @@ function ontoOf(cwd, manifest, main, options, separate) {
   return { onto: train.head, train };
 }
 
-// Why a build on main would run beside an open train, or none, from the open trains (finder.openTrains).
-// The train this build replaces (rebuilding it on main after main moved is how it catches up) and the
-// trains stacked on it or on this branch do not count.
-function trainsBeside(trains, branch, replaced) {
-  const roots = replaced ? [branch, replaced.branch] : [branch];
-  const own = new Set(roots.flatMap(root => [root, ...finder.stackedOn(trains, root).map(entry => entry.branch)]));
-  const beside = trains.filter(entry => !own.has(entry.branch));
-  if (!beside.length) return [];
-  const { tip } = finder.stackTip(beside);
-  const named = beside.map(entry => `#${entry.pr}`).join(', ');
-  return [`train ${named} ${beside.length > 1 ? 'are' : 'is'} open, so this train would run beside it and take a bump, a CI run and an owner ask of its own: stack onto #${tip.pr} instead (run find again, which writes onto, or git fetch origin ${tip.branch} and build with --onto ${tip.head}), or pass --separate "<reason>" to build beside it on purpose`];
-}
-
 // Whether `branch` is checked out in any worktree of `cwd`'s repository: the worktree, or null.
 function checkedOut(cwd, branch) {
   return git(cwd, ['worktree', 'list', '--porcelain']).stdout.split('\n\n')
@@ -770,7 +757,7 @@ function join(cwd, manifest, options) {
   const checked = verify(cwd, manifest, { main: options.main, head: start, stackedNoBump: true });
   if (!checked.ok) return { ok: false, branch, head: start, main, problems: ['the train does not verify at the head find saw, so nothing joined', ...checked.problems] };
   // An open pull request a joiner holds but neither manifest lists would land unseen with the train.
-  const { open, problem } = openPulls(cwd, manifest, options, 'join');
+  const { open, problem } = openPulls(cwd, manifest, options, 'join', [[[add.join.pr], 'train'], [joiners.map(member => member.pr), '']]);
   if (problem) return { ok: false, branch, head: start, main, problems: [problem] };
   // Listed, as at land: the train's rows, the joiners and members ejected after boarding. A row the train
   // ejected before it boarded is judged by its live head, so one moved inside a joiner is refused here.

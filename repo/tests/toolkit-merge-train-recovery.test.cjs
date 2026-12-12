@@ -36,15 +36,15 @@ const RUNNING = [{ id: 9, name: 'validate', status: 'in_progress', conclusion: n
 // find's --live facts: `ready` pull requests ([number, head]) with a G2 PASS and green checks, and open
 // train pull requests ({ pr, branch, head, members: [[pr, head]] }); main's checks `main`.
 function findFacts(f, { ready, trains, main }) {
-  const pulls = ready.map(([number, head]) => ({ number, draft: false, base: { ref: 'main' }, head: { sha: head, ref: `pr-${number}`, repo: { full_name: 'example/repo' } }, body: `Change ${number}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}` }));
+  const pulls = ready.map(([number, head]) => ({ number, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: head, ref: `pr-${number}`, repo: { full_name: 'example/repo' } }, body: `Change ${number}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}` }));
   for (const entry of trains) {
     const table = entry.members.map(([pr, sha]) => `| #${pr} | \`${sha}\` | NORMAL | patch | x |`).join('\n');
-    pulls.push({ number: entry.pr, draft: false, base: { ref: 'main' }, head: { ref: entry.branch, sha: entry.head, repo: { full_name: 'example/repo' } }, body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n${table}\n` });
+    pulls.push({ number: entry.pr, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { ref: entry.branch, sha: entry.head, repo: { full_name: 'example/repo' } }, body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n${table}\n` });
   }
   const file = path.join(f.root, 'find-facts.json');
   fs.writeFileSync(file, JSON.stringify({
-    default_branch: 'main', pulls, ...checkFacts.live(null, main),
-    comments: Object.fromEntries(ready.map(([number, head]) => [number, [{ body: `Toolkit-G2: PASS ${head} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0`, author_association: 'OWNER', created_at: '2026-12-07T00:01:00Z' }]])),
+    default_branch: 'main', viewer: 'example-builder', pulls, ...checkFacts.live(null, main),
+    comments: Object.fromEntries(ready.map(([number, head]) => [number, [{ body: `Toolkit-G2: PASS ${head} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0`, user: { login: 'example-builder' }, author_association: 'OWNER', created_at: '2026-12-07T00:01:00Z' }]])),
     ...checkFacts.liveAll(ready.map(([, head]) => [head, checkFacts.GREEN])),
     files: Object.fromEntries(ready.map(([number]) => [number, [`f${number}.txt`]])),
   }));
@@ -83,9 +83,9 @@ test('M2: join\'s refusal for a joiner inside an earlier member prints the step 
   assert.equal(found.written, true, JSON.stringify(found));
   const entry = read(out).members.find(member => member.pr === 7);
   fs.writeFileSync(first.out, JSON.stringify({ ...read(first.out), members: [...read(first.out).members, entry] }));
-  const trainPull = { number: 50, draft: false, base: { ref: 'main' }, head: { sha: first.result.head, ref: 'toolkit-train/one', repo: { full_name: 'example/repo' } }, body: train.body(train.checkManifest(read(first.out))) };
+  const trainPull = { number: 50, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: first.result.head, ref: 'toolkit-train/one', repo: { full_name: 'example/repo' } }, body: train.body(train.checkManifest(read(first.out))) };
   const rebuild = path.join(f.root, 'rebuild.json');
-  fs.writeFileSync(rebuild, JSON.stringify({ default_branch: 'main', pulls: [...JSON.parse(fs.readFileSync(openPulls(f, 'rebuild-open', [[7, j], [2, m]]), 'utf8')).pulls, trainPull] }));
+  fs.writeFileSync(rebuild, JSON.stringify({ default_branch: 'main', viewer: 'example-builder', pulls: [...JSON.parse(fs.readFileSync(openPulls(f, 'rebuild-open', [[7, j], [2, m]]), 'utf8')).pulls, trainPull] }));
   // The rebuild exactly as printed (only the fixture's --main and --live added): it writes the manifest back.
   const rebuilt = run(f, ...rebuildArgs, '--main', 'main', '--live', rebuild);
   assert.equal(rebuilt.ok, true, JSON.stringify(rebuilt));
@@ -107,10 +107,10 @@ test('M2: land and a rebuild of an open train name that step for an unlisted pul
   const m = commitOn(f, 'pr-2', j, { 'm.txt': 'm\n' });
   const first = buildTrain(f, [f.member(2, m)]);
   const head = first.result.head;
-  const trainPull = { number: 50, draft: false, base: { ref: 'main' }, head: { sha: head, ref: 'toolkit-train/one', repo: { full_name: 'example/repo' } }, body: train.body(train.checkManifest(read(first.out))) };
+  const trainPull = { number: 50, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: head, ref: 'toolkit-train/one', repo: { full_name: 'example/repo' } }, body: train.body(train.checkManifest(read(first.out))) };
   const pulls = [...JSON.parse(fs.readFileSync(openPulls(f, 'open', [[7, j], [2, m]]), 'utf8')).pulls, trainPull];
   const live = path.join(f.root, 'live.json');
-  fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live(head, checkFacts.GREEN), 50: { state: 'OPEN', head }, 2: { state: 'OPEN', head: m, body: MEMBER_BODY }, pulls }));
+  fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live(head, checkFacts.GREEN), 50: { state: 'OPEN', head }, 2: { state: 'OPEN', head: m, body: MEMBER_BODY }, viewer: 'example-builder', pulls }));
   const step = `${boardStep(7, first.out, 'toolkit-train/one-r2', 50)}; or close #7 or push its next commit first`;
   const inside = `#7 is open and not on this train's manifest, but its head ${j.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. To board it, ${step}`;
   const landed = run(f, 'land', '--manifest', first.out, '--pr', '50', '--head', head, '--main', 'main', '--live', live);
@@ -128,9 +128,9 @@ test('M2: a stacked build never tells a pull request the train below does not li
   const m = commitOn(f, 'pr-2', j, { 'm.txt': 'm\n' });
   const three = f.branch('pr-3', { 'd.txt': 'd\n' });
   const first = buildTrain(f, [f.member(2, m)]);
-  const below = { number: 50, draft: false, base: { ref: 'main' }, head: { sha: first.result.head, ref: 'toolkit-train/one', repo: { full_name: 'example/repo' } }, body: train.body(train.checkManifest(read(first.out))) };
+  const below = { number: 50, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: first.result.head, ref: 'toolkit-train/one', repo: { full_name: 'example/repo' } }, body: train.body(train.checkManifest(read(first.out))) };
   const live = path.join(f.root, 'stacked.json');
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', pulls: [...JSON.parse(fs.readFileSync(openPulls(f, 'open', [[7, j], [3, three]]), 'utf8')).pulls, below] }));
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', viewer: 'example-builder', pulls: [...JSON.parse(fs.readFileSync(openPulls(f, 'open', [[7, j], [3, three]]), 'utf8')).pulls, below] }));
   const onto = { pr: 50, branch: 'toolkit-train/one', head: first.result.head };
   const { result } = buildTrain(f, [f.member(7, j), f.member(3, three)], { name: 'two', live, extra: { onto } });
   assert.deepEqual(result.boarded, [3]);
@@ -154,7 +154,7 @@ test('M3: land refuses a row ejected before boarding whose live head moved insid
   const live = path.join(f.root, 'live.json');
   // #4's author drops the conflicting commit: its live head is o4, which #2's head holds.
   const pulls = JSON.parse(fs.readFileSync(openPulls(f, 'later', [[4, o4], [2, m]]), 'utf8')).pulls;
-  fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live(head, checkFacts.GREEN), 70: { state: 'OPEN', head }, 2: { state: 'OPEN', head: m, body: MEMBER_BODY }, pulls }));
+  fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live(head, checkFacts.GREEN), 70: { state: 'OPEN', head }, 2: { state: 'OPEN', head: m, body: MEMBER_BODY }, viewer: 'example-builder', pulls }));
   const landed = run(f, 'land', '--manifest', out, '--pr', '70', '--head', head, '--main', 'main', '--live', live);
   assert.equal(landed.ok, false, 'main landed the train and GitHub marked #4 merged, uncounted');
   assert.deepEqual(landed.problems, [`#4 is listed as ejected (it never boarded), but its live head ${o4.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. To board it, ${boardStep(4, out, '<a new branch>', 70)}; or close #4 or push its next commit first`]);
@@ -204,9 +204,9 @@ test('L8: join\'s refusal for a joiner inside a member ejected after boarding sa
   assert.equal(joined.ok, false);
   assert.deepEqual(joined.problems, ['nothing joined', `#9 is inside ejected #1, whose commits stay in the train under the eject revert, so it cannot join this train: rebuild the train without #1 on a new branch (${rebuildOn(out, 'toolkit-train/one-r2', 50)}), follow build's steps to open that train's pull request and close #50, then run find for #9 again and join it to the new train`]);
   // Followed as printed (only the fixture's --main and --live added), #9 then joins the new train.
-  const trainPull = { number: 50, draft: false, base: { ref: 'main' }, head: { sha: head, ref: 'toolkit-train/one', repo: { full_name: 'example/repo' } }, body: train.body(train.checkManifest(read(out))) };
+  const trainPull = { number: 50, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: head, ref: 'toolkit-train/one', repo: { full_name: 'example/repo' } }, body: train.body(train.checkManifest(read(out))) };
   const rebuildLive = path.join(f.root, 'rebuild.json');
-  fs.writeFileSync(rebuildLive, JSON.stringify({ default_branch: 'main', pulls: [...JSON.parse(fs.readFileSync(openNow, 'utf8')).pulls, trainPull] }));
+  fs.writeFileSync(rebuildLive, JSON.stringify({ default_branch: 'main', viewer: 'example-builder', pulls: [...JSON.parse(fs.readFileSync(openNow, 'utf8')).pulls, trainPull] }));
   const rebuilt = run(f, ...printedBuild(joined.problems[1]), '--main', 'main', '--live', rebuildLive);
   assert.equal(rebuilt.ok, true, JSON.stringify(rebuilt));
   assert.deepEqual(read(out).members.map(entry => entry.pr), [2]);

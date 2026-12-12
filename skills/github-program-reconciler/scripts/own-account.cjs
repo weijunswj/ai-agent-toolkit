@@ -1,0 +1,106 @@
+'use strict';
+
+// Whose pull requests a controller acts on: one controller per GitHub account (INT-TK421-1674). A pull
+// request is ours when the account the controller runs as opened it, and a comment counts for us only
+// when that account wrote it. Another account's pull request is only named: never counted toward the
+// open-PR cap, boarded, joined, stacked onto or landed, and its own comments (G2 verdicts, `Ejected:`
+// lines) decide nothing for ours. The failure this prevents: a teammate's pull requests filling our
+// build slots, and a teammate's ready pull request, with a PASS from any account that can write, boarding
+// our train and landing with no card.
+//
+// It reads no binding or store, only the account's login and GitHub's own author fields (a REST pull
+// request's `user.login`, the programme graph's `author`, a comment's `user.login` or GraphQL
+// `author.login`), so it works whether or not the other accounts run Toolkit, and repositories without
+// governance can use it too. Commit authors, branch names and head repositories never decide: any
+// account can push to a branch, and every collaborator's head repository is this one.
+//
+// An account whose login could not be read is unknown, and every caller fails closed: nothing boards,
+// joins or lands, every open task pull request counts toward the cap, and no comment counts. `reason`
+// says why, for the caller's message.
+
+const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+
+class OwnAccount {
+  #login;
+  #reason;
+
+  constructor(login, reason) {
+    this.#login = login;
+    this.#reason = reason;
+    Object.freeze(this);
+  }
+
+  // The account for `login`; unknown when it is not a GitHub user login (an App's `name[bot]` is not).
+  static of(login, source = 'the signed-in GitHub login') {
+    const text = typeof login === 'string' ? login.trim() : '';
+    return LOGIN.test(text) ? new OwnAccount(text, null) : OwnAccount.unread(`${source} is not a GitHub user login`);
+  }
+
+  static unread(reason) { return new OwnAccount(null, String(reason || 'the signed-in GitHub login could not be read')); }
+
+  get known() { return this.#login !== null; }
+  get login() { return this.#login; }
+  get reason() { return this.#reason; }
+
+  // GitHub logins are case-insensitive.
+  owns(login) { return this.known && typeof login === 'string' && login.toLowerCase() === this.#login.toLowerCase(); }
+  opened(pr) { return this.owns(openerOf(pr)); }
+  wrote(comment) { return this.owns(commentAuthor(comment)); }
+  // Whether this controller acts on pull request `pr`: one its account opened, or one a bot opened (a
+  // GitHub App's automation, such as a shard-timing refresh or a dependency update, is no other
+  // controller's work, so it is handled as it always was). None while the account is unknown.
+  actsOn(pr) { return this.known && (this.opened(pr) || botOpened(pr)); }
+  // The comments this account wrote; none while it is unknown. A bot's comment never counts.
+  ownComments(comments) { return (Array.isArray(comments) ? comments : []).filter(comment => this.wrote(comment)); }
+
+  // Why pull request `pr` is left alone, or null when this controller acts on it (actsOn).
+  leftAlone(pr) {
+    if (!this.known) return `your GitHub login could not be read (${this.#reason}), so no pull request boards, joins or lands: sign in with gh, then run it again`;
+    if (this.actsOn(pr)) return null;
+    const who = openerOf(pr);
+    return `opened by ${who || 'an account GitHub did not name'}, not ${this.#login}: another account's pull request is left alone (one controller per GitHub account)`;
+  }
+}
+
+// Who opened a pull request: REST `user.login`, or `author` as the programme graph reads it.
+function openerOf(pr) {
+  const login = pr?.user?.login ?? pr?.author?.login ?? pr?.author;
+  return typeof login === 'string' && login ? login : null;
+}
+
+// Why pull requests `prs` may not board a merge train (`what` names them: 'train', or '' for members),
+// from the open list `pulls` (REST shape): each open one another account opened, or, while any is open,
+// the signed-in login unread. `readAccount()` is called only when one is open, so a train whose members
+// are not on the open list reads nothing more. [] when all may board.
+function aboardProblems(pulls, prs, readAccount, what = '') {
+  const listed = [...new Set(prs)].map(pr => pulls.find(pull => pull && pull.number === pr)).filter(Boolean);
+  if (!listed.length) return [];
+  const account = readAccount();
+  if (!account.known) return [`your GitHub login could not be read (${account.reason}), so no train boards, joins or lands its open pull requests: sign in with gh, then run it again`];
+  return listed.filter(pull => !account.actsOn(pull)).map(pull => `${what ? `${what} ` : ''}#${pull.number} was opened by ${openerOf(pull) || 'an account GitHub did not name'}, not ${account.login}: another account's pull request never boards a train of ours, and its train is never joined or stacked onto (one controller per GitHub account)`);
+}
+
+// Whether a bot opened the pull request: REST `user.type` Bot, or a login GitHub gives only to Apps
+// (`name[bot]`, or `app/name` as gh prints it).
+function botOpened(pr) {
+  if (pr?.user?.type === 'Bot') return true;
+  return /(?:\[bot\]$|^app\/)/i.test(openerOf(pr) || '');
+}
+
+// Who wrote a comment: REST `user.login`, or GraphQL `author.login`.
+function commentAuthor(comment) {
+  const login = comment?.user?.login ?? comment?.author?.login;
+  return typeof login === 'string' && login ? login : null;
+}
+
+// The signed-in account through `gh api user` (the merge train's find, build and join; catchup adds no member, so it reads none). A read
+// that fails, or an answer that is no user login, is unknown.
+function readSignedIn({ run, ghPath = 'gh' } = {}) {
+  const spawn = run || require('node:child_process').spawnSync;
+  let result;
+  try { result = spawn(ghPath, ['api', 'user', '--jq', '.login'], { encoding: 'utf8', windowsHide: true, timeout: 30000 }); } catch { result = null; }
+  if (!result || result.error || result.status !== 0) return OwnAccount.unread('`gh api user` did not answer');
+  return OwnAccount.of(String(result.stdout || '').trim());
+}
+
+module.exports = { OwnAccount, aboardProblems, commentAuthor, openerOf, readSignedIn };

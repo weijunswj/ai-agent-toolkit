@@ -97,7 +97,7 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.deepEqual([...new Set([...scope.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))], ['readFileSync']);
         assert.deepEqual([...scope.matchAll(/(?<![.\w])(?:spawn|exec|execFile|fork)(?:Sync)?\s*\(([^,]*)/g)].map((match) => match[1].trim()), ["'git'"]);
         const subcommands = new Set([...scope.matchAll(/\bgit\(cwd, \['([\w-]+)'/g)].map((match) => match[1]));
-        assert.deepEqual([...subcommands].sort(), ['cat-file', 'diff', 'merge-base', 'rev-parse', 'show']);
+        assert.deepEqual([...subcommands].sort(), ['merge-base', 'rev-parse', 'show']);
         assert.doesNotMatch(scope, /\bimport\s*\(|\bfetch\s*\(|node:https?\b|node:net\b/);
         // The copy proof it loads for a refresh's standing merge starts only git, with read-only
         // subcommands, and takes from the refresh module only its snapshot, its render of the changes
