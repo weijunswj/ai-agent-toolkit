@@ -15,6 +15,12 @@
 - **Every host heals an interrupted plugin update:** `repo/tests/setup-interrupted-update.test.cjs` runs, for each host setup supports, an interrupted plugin update followed by the host refreshing the plugin by itself, then checks that the next refresh brings the plugin current and keeps the leftover record. Each host's stubbed world lives in `repo/tests/support/interrupted-update/`, and a supported host without one fails the test. The fake Codex and Claude Code CLIs moved into shared test support.
 - **Codex unfinished-step readback:** new cases cover healing when Codex installed the current version or a newer, not yet current one, and refusing with no native or journal change for a copy below the asked-for version, a missing or rebound marketplace, a record that asked for another source or carries no plain version, a copy that still fails after the repair, and an unreadable record.
 
+## 3.302.1
+
+### Fixed
+
+- **The rehearsal map checker's name compare is bounded for the whole map:** every name compare in one map shares a limit of 5,000,000 steps, and each name is compared with the live names once. A map past it, such as 200 resources with long many-part naming rules, now fails `MAP_INVALID` (exit 2) in about half a second instead of running for about 80 seconds; the names it could not compare count as live, so none of them passes as a rehearsal bucket. An ordinary map of 300 resources uses about a tenth of the limit.
+
 ## 3.302.0
 
 ### Fixed
