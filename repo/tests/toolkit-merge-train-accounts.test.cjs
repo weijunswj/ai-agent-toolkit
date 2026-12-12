@@ -101,26 +101,23 @@ test('find: our pull request whose only PASS a teammate wrote is not ready; an E
   assert.equal(failedBoarding(`${body}\nEjected: #1 at ${sha(1).slice(0, 12)} (red CI)\n`, [], OwnAccount.unread('no login')), true);
 });
 
-test('find: a teammate\'s open train is a landing in flight while its checks run, else nothing: never joined or stacked onto', t => {
+test('find: a teammate\'s open train is a landing in flight until it lands or closes, whatever its checks say: never joined or stacked onto', t => {
   const f = fixture(t);
   const their = trainPull(50, MATE, 7);
-  // Their train's checks run: ours waits for it (WAIT_FOR), as for any account's lone landing.
-  let { result } = find(f, live(f, { ready: [mine(1)], others: [their], checks: { [sha(50)]: running }, files: { 50: ['repo/contracts/toolkit-local-bridge/version.json'] } }));
-  assert.equal(result.written, false, JSON.stringify(result));
-  assert.equal(result.landing, '#50');
-  assert.deepEqual(result.ready, ['#1']);
-  // Main's checks run and their train is open: we start our own train on main, never join theirs.
-  ({ result } = find(f, live(f, { ready: [mine(1), mine(2)], others: [their], checks: { [sha(50)]: green }, main: running })));
-  assert.equal(result.join, undefined, JSON.stringify(result));
-  assert.equal(result.onto, undefined, JSON.stringify(result));
-  assert.deepEqual(result.ready, ['#1', '#2']);
-  // Their train done and waiting: one ready of ours lands alone, never stacked behind theirs.
-  ({ result } = find(f, live(f, { ready: [mine(1)], others: [their], checks: { [sha(50)]: green } })));
-  assert.equal(result.written, false);
-  assert.deepEqual(result.ready, ['#1']);
-  assert.match(result.next[0], /one ready pull request makes no train/);
+  // Ours waits for it (WAIT_FOR): its checks running or finished, main's running or done, one ready or two.
+  for (const [what, facts] of [
+    ['their checks done, main running, two ready', { ready: [mine(1), mine(2)], checks: { [sha(50)]: green }, main: running }],
+    ['their checks done, no version file, one ready', { ready: [mine(1)], checks: { [sha(50)]: green } }],
+    ['their checks run', { ready: [mine(1)], checks: { [sha(50)]: running }, files: { 50: ['repo/contracts/toolkit-local-bridge/version.json'] } }],
+    ['their checks done, two ready', { ready: [mine(1), mine(2)], checks: { [sha(50)]: green } }],
+  ]) {
+    const { result } = find(f, live(f, { ...facts, others: [their] }));
+    assert.equal(result.written, false, `${what}: ${JSON.stringify(result)}`);
+    assert.equal(result.landing, '#50', what);
+    assert.match(result.next[0], /^#50 is another account's open train, never ours to join or stack onto: .* once it lands or closes/, what);
+  }
   // Our own open train still takes joiners while main's checks run.
-  ({ result } = find(f, live(f, { ready: [mine(2)], others: [trainPull(51, ME, 1)], main: running })));
+  const { result } = find(f, live(f, { ready: [mine(2)], others: [trainPull(51, ME, 1)], main: running }));
   assert.equal(result.join.pr, 51, JSON.stringify(result));
 });
 
@@ -160,6 +157,31 @@ test('build and join: a teammate\'s open pull request never boards or joins, and
   const theirJoiner = join(ME, MATE);
   assert.equal(theirJoiner.ok, false);
   assert.match(theirJoiner.problems.join('\n'), /#2 was opened by teammate-2/);
+});
+
+test('build: never stacks onto a teammate\'s open train, by --onto or a manifest onto, and its refusal beside one never offers to', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const below = f.branch('toolkit-train/theirs', { 'd.txt': 'their member\n' });
+  const their = { ...trainPull(50, MATE, 7), head: { sha: below, ref: 'toolkit-train/theirs', repo: { full_name: 'example/repo' } } };
+  const ours = [{ ...pull(1), head: { ...pull(1).head, sha: one } }, { ...pull(2), head: { ...pull(2).head, sha: two } }];
+  const members = [f.member(1, one), f.member(2, two)];
+  const build = (manifest, extra = [], viewer = ME) => train.run(['build', '--manifest', manifest, '--branch', `toolkit-train/ours-${Math.random().toString(16).slice(2, 8)}`, '--main', 'main', ...extra, '--live', live(f, { others: [...ours, their], viewer })], f.repo, f.opts);
+  const onto = build(f.manifestFile({ members }), ['--onto', below]);
+  assert.equal(onto.ok, false, JSON.stringify(onto));
+  assert.match(onto.problems.join('\n'), /train #50 was opened by teammate-2, not example-builder: .*never joined or stacked onto/);
+  const written = build(f.manifestFile({ onto: { pr: 50, branch: 'toolkit-train/theirs', head: below }, members }, 'onto.json'));
+  assert.equal(written.ok, false, JSON.stringify(written));
+  assert.match(written.problems.join('\n'), /train #50 was opened by teammate-2/);
+  // On main beside their train: told to wait for it, never to stack onto it.
+  const beside = build(f.manifestFile({ members }, 'beside.json'));
+  assert.equal(beside.ok, false, JSON.stringify(beside));
+  assert.match(beside.problems[0], /train #50 is open and another account opened it, so it is never ours to stack onto .*wait until it lands or closes/);
+  assert.doesNotMatch(beside.problems.join('\n'), /stack onto #50|--onto/);
+  // Our own open train beside is still offered to stack onto.
+  const mineBeside = train.run(['build', '--manifest', f.manifestFile({ members }, 'mine.json'), '--branch', 'toolkit-train/ours-2', '--main', 'main', '--live', live(f, { others: [...ours, { ...their, user: { login: ME, type: 'User' } }] })], f.repo, f.opts);
+  assert.match(mineBeside.problems.join('\n'), /stack onto #50 instead/);
 });
 
 // The sweep's landing findings (programme-state.cjs boardingOf through a real refresh pass on a fake
@@ -204,13 +226,16 @@ test('sweep: no landing finding for a teammate\'s ready pull request, with or wi
   assert.deepEqual(fx.open('TRAIN_BOARD_DUE'), []);
 });
 
-test('sweep: a teammate\'s train with its checks running holds ours as a landing in flight, never boarded; an unread login holds every finding', () => {
-  const fx = sweep();
-  fx.pr(8); fx.pass(8);
-  fx.pr(50, { by: MATE, branch: 'toolkit-train/theirs', checks: fx.RUNNING, files: ['repo/contracts/toolkit-local-bridge/version.json'], body: trainBody(7) });
-  fx.run();
-  assert.deepEqual(fx.open('TRAIN_BOARD_DUE'), [], 'not told to board a teammate\'s train');
-  assert.deepEqual(fx.open('LAND_DUE'), []);
+test('sweep: a teammate\'s open train holds ours as a landing in flight whatever its checks say, never boarded; an unread login holds every finding', () => {
+  for (const checks of ['RUNNING', 'GREEN']) {
+    const fx = sweep();
+    fx.pr(8); fx.pass(8);
+    fx.pr(9); fx.pass(9);
+    fx.pr(50, { by: MATE, branch: 'toolkit-train/theirs', checks: fx[checks], files: ['repo/contracts/toolkit-local-bridge/version.json'], body: trainBody(7) });
+    fx.run();
+    assert.deepEqual(fx.open('TRAIN_BOARD_DUE'), [], `${checks}: not told to start a train beside, or board, a teammate's train`);
+    assert.deepEqual(fx.open('LAND_DUE'), [], checks);
+  }
 
   // An unread login judges nothing: no new finding is raised, and one already raised is held, not cleared.
   const blind = sweep();

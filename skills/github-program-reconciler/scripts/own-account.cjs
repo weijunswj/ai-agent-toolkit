@@ -77,7 +77,7 @@ function aboardProblems(pulls, prs, readAccount, what = '') {
   if (!listed.length) return [];
   const account = readAccount();
   if (!account.known) return [`your GitHub login could not be read (${account.reason}), so no train boards, joins or lands its open pull requests: sign in with gh, then run it again`];
-  return listed.filter(pull => !account.actsOn(pull)).map(pull => `${what ? `${what} ` : ''}#${pull.number} was opened by ${openerOf(pull) || 'an account GitHub did not name'}, not ${account.login}: another account's pull request never boards, joins or carries a train of ours (one controller per GitHub account)`);
+  return listed.filter(pull => !account.actsOn(pull)).map(pull => `${what ? `${what} ` : ''}#${pull.number} was opened by ${openerOf(pull) || 'an account GitHub did not name'}, not ${account.login}: another account's pull request never boards a train of ours, and its train is never joined or stacked onto (one controller per GitHub account)`);
 }
 
 // Whether a bot opened the pull request: REST `user.type` Bot, or a login GitHub gives only to Apps

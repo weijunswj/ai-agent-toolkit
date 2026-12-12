@@ -519,11 +519,12 @@ function checksRunning(contexts, required) {
 // train and on no train, carrying its own version bump, with a required check still running at its
 // head. While one is in flight and no train is open, a train built on main now would fight it over
 // one version (landing-route.cjs WAIT_FOR). Any account's: main is shared. Another account's open train
-// (`foreign`, its numbers) is judged as one too, since it is never ours to join.
+// (`foreign`, its numbers) is waited for whatever its checks say, since it is never ours to join or
+// stack onto (one controller per GitHub account, owner decision D2 A): ours starts once it lands or closes.
 function loneLandings(pulls, facts, { branch, required, held, trains, foreign = new Set() }) {
   return pulls.filter(pull => !pull.draft && pull.base && pull.base.ref === branch && !held.has(pull.number)
     && !trains.some(entry => entry.pr === pull.number) && (!mergeTrainMembers(pull.body) || foreign.has(pull.number)))
-    .filter(pull => checksRunning(facts.checks(pull.head && pull.head.sha), required) && facts.files(pull.number).includes(VERSION_FILE))
+    .filter(pull => foreign.has(pull.number) || (checksRunning(facts.checks(pull.head && pull.head.sha), required) && facts.files(pull.number).includes(VERSION_FILE)))
     .map(pull => pull.number);
 }
 
@@ -553,12 +554,32 @@ function readOpenPulls(cwd, repository, liveFile) {
 }
 
 // The open pull requests (readOpenPulls) for build and join, and `problem` when one about to board
-// (`boarding`: [prs, what] pairs, what 'train' or '' for members) was opened by another GitHub account or
-// the signed-in login is unread (own-account.cjs aboardProblems): a train carries only our own work.
-function openForBoarding(cwd, repository, liveFile, boarding = []) {
+// (`boarding`: [prs, what] pairs, what 'train' or '' for members), or the open train whose head is
+// `onto` (the commit a build stacks on), was opened by another GitHub account or the signed-in login is
+// unread (own-account.cjs aboardProblems): a train carries, joins and stacks onto only our own work.
+function openForBoarding(cwd, repository, liveFile, boarding = [], onto = null) {
   const open = readOpenPulls(cwd, repository, liveFile);
-  const theirs = boarding.flatMap(([prs, what]) => aboardProblems(open.pulls, prs, open.viewer, what));
+  const below = onto ? openTrains(open.pulls, open.repository).filter(entry => entry.head === onto).map(entry => entry.pr) : [];
+  const theirs = [...boarding, [below, 'train']].flatMap(([prs, what]) => aboardProblems(open.pulls, prs, open.viewer, what));
   return theirs.length ? { open, problem: theirs.join('; ') } : { open };
+}
+
+// Why a build on main would run beside an open train, or none, from the open pull requests (openPulls).
+// This branch's own train and trains stacked on it do not count: rebuilding a train on main after main
+// moved is how it catches up. Only our own train is offered to stack onto; another account's (any, while
+// the login is unread) is waited for until it lands or closes, as find does (loneLandings).
+function trainsBeside({ repository, pulls, viewer }, branch) {
+  const trains = openTrains(pulls, repository);
+  const own = new Set([branch, ...stackedOn(trains, branch).map(entry => entry.branch)]);
+  const beside = trains.filter(entry => !own.has(entry.branch));
+  if (!beside.length) return [];
+  const account = viewer();
+  const ours = beside.filter(entry => account.known && account.actsOn(pulls.find(pull => pull.number === entry.pr) || {}));
+  const named = beside.map(entry => `#${entry.pr}`).join(', ');
+  const separate = 'or pass --separate "<reason>" to build beside it on purpose';
+  if (!ours.length) return [`train ${named} ${beside.length > 1 ? 'are' : 'is'} open and ${account.known ? 'another account opened it' : `your GitHub login could not be read (${account.reason})`}, so it is never ours to stack onto (one controller per GitHub account): wait until it lands or closes, then run find again, ${separate}`];
+  const { tip } = stackTip(ours);
+  return [`train ${named} ${beside.length > 1 ? 'are' : 'is'} open, so this train would run beside it and take a bump, a CI run and an owner ask of its own: stack onto #${tip.pr} instead (run find again, which writes onto, or git fetch origin ${tip.branch} and build with --onto ${tip.head}), ${separate}`];
 }
 
 const PLAIN_REF = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
@@ -618,7 +639,8 @@ function find(cwd, options, maxMembers) {
   const mainCi = running ? 'running' : 'done';
   if (plan.route === 'WAIT_FOR') {
     return { ok: true, written: false, ready: later, skipped, main_ci: mainCi, landing: `#${plan.wait_for}`,
-      next: [`#${plan.wait_for} is landing ${foreign.has(plan.wait_for) ? 'as another account\'s train, never ours to join' : 'alone'} (it carries its own version bump and its CI is running): ${later.join(', ')} start${later.length === 1 ? 's' : ''} the next train once it merges; run find again then`] };
+      next: [foreign.has(plan.wait_for) ? `#${plan.wait_for} is another account's open train, never ours to join or stack onto: ${later.join(', ')} start${later.length === 1 ? 's' : ''} the next train once it lands or closes; run find again then`
+        : `#${plan.wait_for} is landing alone (it carries its own version bump and its CI is running): ${later.join(', ')} start${later.length === 1 ? 's' : ''} the next train once it merges; run find again then`] };
   }
   if (!members.length || plan.route === 'LAND_ALONE') {
     return { ok: true, written: false, ready: members.map(member => `#${member.pr}`), skipped, main_ci: mainCi,
@@ -649,4 +671,4 @@ function find(cwd, options, maxMembers) {
     ...(onto ? { onto } : {}), next };
 }
 
-module.exports = { VERDICT, BoardingFailures, GitHubFacts, LiveFacts, find, liveChecks, mainRunning, missingChecks, openForBoarding, openTrains, packChanges, readCommitChecks, readOpenPulls, reviewFor, stackTip, stackedOn, verdictFor };
+module.exports = { VERDICT, BoardingFailures, GitHubFacts, LiveFacts, find, liveChecks, mainRunning, missingChecks, openForBoarding, openTrains, packChanges, readCommitChecks, readOpenPulls, trainsBeside, reviewFor, stackTip, stackedOn, verdictFor };

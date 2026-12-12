@@ -7626,8 +7626,8 @@ function boardingOf(read, open, required, now, options = {}) {
   const accounts = { others: account.known ? others : [], unread: account.known ? null : account.reason };
   // A train is this repository's own pull request with the member table (a fork's never is, nor one whose
   // head repository is gone), as the merge-train finder reads it, and one our account opened: another
-  // account's train is never joined or stacked onto, only waited for as a lone landing while its checks
-  // run. A train is closed to joiners once its body or our account's comment on it records a failed
+  // account's open train is never joined or stacked onto, only waited for as a landing in flight until it
+  // lands or closes, whatever its checks say (owner decision D2 A, as find does). A train is closed to joiners once its body or our account's comment on it records a failed
   // boarding (failedBoarding): eject and join have the `Ejected:` comment posted at once, since the body
   // waits for the train's CI. With merge trains off there are none: each ready pull request merges alone.
   const here = String(repository || '').toLowerCase();
@@ -7635,6 +7635,7 @@ function boardingOf(read, open, required, now, options = {}) {
   const trainPrs = trainsOff ? [] : open.filter(pr => (pr.train || []).length && ownTrain(pr)).sort((a, b) => a.number - b.number);
   const held = new Set(trainPrs.flatMap(pr => pr.train.map(row => row.pr)));
   const isTrain = number => trainPrs.some(train => train.number === number);
+  const theirTrain = number => !trainsOff && open.some(pr => pr.number === number && (pr.train || []).length && (!here || String(pr.head_repo || '').toLowerCase() === here) && !ours(number));
   // Main's CI runs while a required check (every check when none is required) has a run not finished,
   // or has no run at main's head yet while that head is new (issue-closure.cjs mainCheckMayStart:
   // GitHub makes a push's check runs a little after it lands); after that, a check with no run on main
@@ -7681,6 +7682,7 @@ function boardingOf(read, open, required, now, options = {}) {
   const lone = [];
   for (const [number, landing] of read.pulls) {
     if (landing.draft || landing.base !== branch || held.has(number) || isTrain(number)) continue;
+    if (theirTrain(number)) { lone.push(number); continue; }
     if ((landing.files || []).includes(VERSION_FILE)) {
       if (checksRunning(landing)) lone.push(number);
       continue;
