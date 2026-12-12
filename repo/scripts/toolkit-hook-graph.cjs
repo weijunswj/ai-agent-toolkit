@@ -49,8 +49,7 @@
 // node's path (a path from a setting), a shell command line built elsewhere and passed to a helper, a
 // spec script another file hands to a helper, fork or Worker through a computed key the check cannot
 // evaluate, process.argv destructured as a list, and a data file named other than by a path from the
-// reading module's own folder (from the working folder, a setting or a caller's argument, as
-// toolkit-cloud-jobs.cjs reads cloud-jobs.json).
+// reading module's own folder (from the working folder, a setting or a caller's argument).
 //
 // Failure: ownerReach throws a GraphError (with the file it stopped at) when the scope file, a hooks
 // file or a reached module cannot be read or followed, or the deadline passes; callers treat that as
