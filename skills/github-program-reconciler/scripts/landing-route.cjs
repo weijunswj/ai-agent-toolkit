@@ -46,6 +46,7 @@
 //     wait_for  the lone landing waited for (WAIT_FOR only), else null
 
 const { WRITERS } = require('./g2-verdict.cjs');
+const { OwnAccount } = require('./own-account.cjs');
 
 const ROUTES = Object.freeze(['NONE', 'LAND_ALONE', 'TRAIN_NEW', 'JOIN', 'STACK_ONTO', 'WAIT_FOR']);
 // A train's cap: `toolkit-merge-train.cjs build` refuses a tenth member (INT-TK1467-1).
@@ -76,10 +77,13 @@ function stackTip(trains) {
 // whose reason is a conflict with the train (build's or join's). A row for a member already on main
 // is not a failure. `comments` are the train pull request's comments (REST `author_association` or
 // GraphQL `authorAssociation`): an `Ejected:` line in one from an account that can write here counts
-// too, since eject and join have it posted there at once while the body waits for the train's CI.
-function failedBoarding(body, comments = []) {
+// too, since eject and join have it posted there at once while the body waits for the train's CI, but
+// only when `account` (own-account.cjs: the controller's own account) wrote it; with that account
+// unknown no comment counts and only the body decides.
+function failedBoarding(body, comments = [], account = null) {
+  if (Array.isArray(comments) && comments.length && !(account instanceof OwnAccount)) throw new TypeError('failedBoarding needs the controller\'s own account (own-account.cjs) to read comments');
   const ejected = line => /^Ejected: #\d+ /.test(line.trim());
-  const writer = comment => WRITERS.includes(comment && (comment.author_association || comment.authorAssociation));
+  const writer = comment => WRITERS.includes(comment && (comment.author_association || comment.authorAssociation)) && account.wrote(comment);
   if ((Array.isArray(comments) ? comments : []).some(comment => writer(comment) && String(comment.body || '').split(/\r?\n/).some(ejected))) return true;
   const lines = String(body || '').split(/\r?\n/).map(line => line.trim());
   if (lines.some(ejected)) return true;
@@ -132,21 +136,39 @@ function waitsForOwner({ autoMerge, autoMergeReason = null, scopeReasons = [], r
 // counted pull request claims yet. Never counted: a merge train (this repository's own pull request with
 // the member table; its members count once each), a bot's pull request (dependency updates included),
 // an automation branch (AUTOMATION_BRANCHES), or a fork's head (or one whose head repository is gone).
+// Only the task pull requests `account` opened count (one controller per GitHub account, #1934): another
+// account's are listed in `others`, never counted, and a build whose only claiming pull request is
+// another account's still counts as a build with no PR yet. With `account` unknown every task pull
+// request counts and `unread` says why, so the cap never reads lower than it is.
 //   open        the open pull requests: { number, state, branch, author, head_repo, train }
 //   builds      the tasks whose live gate is a G1: { issue, prs } with `prs` the open pull requests
 //               that claim or track the task
 //   repository  this repository, owner/name
 //   isBot       whether a pull request author is a bot
-// returns { count, prs, builds }: the counted pull request numbers and build task numbers, each ascending.
-function openPrLoad({ open = [], builds = [], repository, isBot }) {
+//   account     the controller's own account (own-account.cjs)
+// returns { count, prs, builds, others, unread }: the counted pull request numbers, the build task numbers
+// and the other accounts' task pull request numbers, each ascending, and why the account is unknown (or null).
+function openPrLoad({ open = [], builds = [], repository, isBot, account }) {
   if (!repository || typeof isBot !== 'function') throw new TypeError('openPrLoad needs the repository and a bot test');
+  if (!(account instanceof OwnAccount)) throw new TypeError('openPrLoad needs the controller\'s own account (own-account.cjs)');
   const here = String(repository).toLowerCase();
   const taskPr = pr => pr.state === 'OPEN' && Boolean(pr.head_repo) && String(pr.head_repo).toLowerCase() === here && !(pr.train || []).length
     && !isBot(String(pr.author || '')) && !AUTOMATION_BRANCHES.some(pattern => pattern.test(String(pr.branch || '')));
-  const prs = [...new Set(open.filter(taskPr).map(pr => pr.number))].sort((a, b) => a - b);
+  const tasks = open.filter(taskPr);
+  const ours = pr => !account.known || account.opened(pr);
+  const numbers = list => [...new Set(list.map(pr => pr.number))].sort((a, b) => a - b);
+  const prs = numbers(tasks.filter(ours));
   const counted = new Set(prs);
   const waiting = [...new Set(builds.filter(build => !(build.prs || []).some(number => counted.has(number))).map(build => build.issue))].sort((a, b) => a - b);
-  return { count: prs.length + waiting.length, prs, builds: waiting };
+  return { count: prs.length + waiting.length, prs, builds: waiting, others: numbers(tasks.filter(pr => !ours(pr))), unread: account.known ? null : account.reason };
+}
+
+// The load line's read-only part about other accounts (openPrLoad's `others` and `unread`): the other
+// accounts' open task pull requests, named and left alone, or why every one counts. '' for neither.
+function accountsNote(load) {
+  const others = Array.isArray(load.others) ? load.others : [];
+  if (load.unread) return `; your GitHub login could not be read (${load.unread}), so every open task PR counts, whoever opened it`;
+  return others.length ? `; other accounts' open PRs ${others.map(number => `#${number}`).join(', ')} ${others.length === 1 ? 'is' : 'are'} left alone and not counted` : '';
 }
 
 // Why a new G1 build on task `issue` may not start now, or null when it may: a ready pull request of that
@@ -169,7 +191,7 @@ function buildRefusal({ issue, load, ready = [], skipped = [], interruptStep = n
   const list = numbers => numbers.map(number => `#${number}`).join(', ');
   const counted = [load.prs.length ? `PRs ${list(load.prs)}` : 'no PRs', ...(load.builds.length ? [`builds with no PR yet on ${list(load.builds)}`] : [])].join('; ');
   const left = skipped.length ? `; not counted: G1 gates left live on finished tasks ${list(skipped)}` : '';
-  const work = `Open task work is ${load.count} of ${cap} (${counted}${left})`;
+  const work = `Open task work is ${load.count} of ${cap} (${counted}${left}${accountsNote(load)})`;
   const clear = load.builds.length && interruptStep ? ` A counted build that is no longer running is cleared with \`${interruptStep}\`.` : '';
   const rest = 'A fix round, main merge or CI fix on an open PR starts with --for-pr <n>; a G2 reviews work its PR already counts, and G0 is outside this cap, though every start still needs a free lane. Nothing was written.';
   if (own.length) {
@@ -214,9 +236,9 @@ function loadReport({ load, ready = [], skipped = [], findStep = null, cap = OPE
   const counted = [`${plural(load.prs.length, 'PR')}${load.prs.length ? ` ${list(load.prs)}` : ''}`,
     `${plural(load.builds.length, 'build')} with no PR yet${load.builds.length ? ` on ${list(load.builds)}` : ''}`].join(', ');
   const left = skipped.length ? `; not counted: G1 gates left live on finished tasks ${list(skipped)}` : '';
-  const line = `Open task work: ${load.count} of ${cap} (${counted}${left}); ${over ? `new builds wait (at the cap, until it drops below ${cap})` : 'new builds may start'}${landing}`;
+  const line = `Open task work: ${load.count} of ${cap} (${counted}${left}); ${over ? `new builds wait (at the cap, until it drops below ${cap})` : 'new builds may start'}${landing}${accountsNote(load)}`;
   const steps = ready.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} is ready to land: ${findStep(`--pr ${entry.number}`)}`);
-  return { count: load.count, cap, prs: [...load.prs], builds: [...load.builds], skipped: [...skipped], ready: ready.map(entry => ({ number: entry.number, head: entry.head || null, tasks: [...entry.tasks] })), held, wait: over, line, steps };
+  return { count: load.count, cap, prs: [...load.prs], builds: [...load.builds], others: [...(load.others || [])], skipped: [...skipped], ready: ready.map(entry => ({ number: entry.number, head: entry.head || null, tasks: [...entry.tasks] })), held, wait: over, line, steps };
 }
 
 module.exports = { ROUTES, TRAIN_CAP, OPEN_PR_CAP, AUTOMATION_BRANCHES, atCap, buildRefusal, failedBoarding, landingRoute, loadReport, openPrLoad, stackTip, waitsForOwner };

@@ -16,12 +16,15 @@ const at = minutes => new Date(Date.UTC(2026, 10, 15, 0, minutes)).toISOString()
 // Route stamps (toolkit-gate-route.cjs): the G2 one is the verdict's second line, the G1 one a body line.
 const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
 const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
-const verdict = (head, { result = 'PASS', tier = 'NORMAL', who = 'OWNER', when = 1, route = G2_STAMP, counts = 'Lows: 0\nMediums: 0\n' } = {}) => ({
-  body: `Toolkit-G2: ${result} ${head} tier=${tier}\n${route === null ? '' : `${route}\n`}${counts}---\nReport: evidence/g2.md`, author_association: who, created_at: at(when), html_url: `https://example.test/c/${head.slice(0, 4)}-${when}`,
+// The signed-in account the finder acts for (its --live `viewer`), which opens and reviews every pull
+// request here unless a test says otherwise.
+const ME = 'example-builder';
+const verdict = (head, { result = 'PASS', tier = 'NORMAL', who = 'OWNER', by = ME, when = 1, route = G2_STAMP, counts = 'Lows: 0\nMediums: 0\n' } = {}) => ({
+  body: `Toolkit-G2: ${result} ${head} tier=${tier}\n${route === null ? '' : `${route}\n`}${counts}---\nReport: evidence/g2.md`, user: { login: by }, author_association: who, created_at: at(when), html_url: `https://example.test/c/${head.slice(0, 4)}-${when}`,
 });
 const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
 const pull = (number, extra = {}) => ({
-  number, draft: false, base: { ref: 'main' }, head: { sha: sha(number) },
+  number, draft: false, user: { login: ME }, base: { ref: 'main' }, head: { sha: sha(number) },
   body: `Change ${number}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}`, ...extra,
 });
 
@@ -33,7 +36,7 @@ function ready(number, extra = {}) {
 function facts(f, entries, more = {}) {
   const file = path.join(f.root, 'facts.json');
   fs.writeFileSync(file, JSON.stringify({
-    default_branch: 'main',
+    default_branch: 'main', viewer: ME,
     pulls: [...entries.map(entry => entry.pull), ...(more.pulls || [])],
     comments: Object.fromEntries(entries.map(entry => [entry.pull.number, entry.comments])),
     ...checkFacts.liveAll(entries.map(entry => [entry.pull.head.sha, entry.checks])),
@@ -290,7 +293,7 @@ test('find never boards a dependency update: its own workflow or the owner\'s me
 
 // An open train pull request: its body holds the member table, as `body` writes it.
 const trainBody = (...members) => `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n${members.map(n => `| #${n} | \`${sha(n)}\` | NORMAL | patch | x |\n`).join('')}`;
-const openTrain = (number, branch, base, ...members) => ({ number, draft: false, base: { ref: base }, head: { sha: sha(number), ref: branch, repo: { full_name: 'example/repo' } }, body: trainBody(...members) });
+const openTrain = (number, branch, base, ...members) => ({ number, draft: false, user: { login: ME }, base: { ref: base }, head: { sha: sha(number), ref: branch, repo: { full_name: 'example/repo' } }, body: trainBody(...members) });
 
 // A PR the train body lists under "### Ejected" never boarded: the body says it lands on its own or
 // rejoins the next train, so find judges it like any other PR instead of skipping it as held.

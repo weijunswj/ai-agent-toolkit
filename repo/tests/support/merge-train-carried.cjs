@@ -44,11 +44,12 @@ function onMain(f, files) {
   return f.git('rev-parse', 'HEAD');
 }
 
-// GitHub facts in find's --live format listing open pull requests: [number, head, body?].
+// GitHub facts in find's --live format listing open pull requests: [number, head, body?], each opened by
+// the signed-in account (the `viewer`).
 function openPulls(f, name, pulls) {
   const file = path.join(f.root, `${name}.json`);
-  fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', pulls: pulls.map(([number, sha, body = 'Change.\n']) => ({
-    number, draft: false, base: { ref: 'main' }, head: { sha, ref: `pr-${number}`, repo: { full_name: 'example/repo' } }, body,
+  fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', viewer: 'example-builder', pulls: pulls.map(([number, sha, body = 'Change.\n']) => ({
+    number, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha, ref: `pr-${number}`, repo: { full_name: 'example/repo' } }, body,
   })) }));
   return file;
 }

@@ -26,15 +26,15 @@ const running = [{ id: 9, name: 'validate', status: 'in_progress', conclusion: n
 
 // find's --live facts: ready pull requests at their real heads, and any open train pull requests.
 function facts(f, { ready = [], trains = [], main = [], committedAt = undefined }) {
-  const pulls = ready.map(([number, head]) => ({ number, draft: false, base: { ref: 'main' }, head: { sha: head }, body: `Change ${number}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}` }));
+  const pulls = ready.map(([number, head]) => ({ number, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: head }, body: `Change ${number}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}` }));
   for (const entry of trains) {
     const table = entry.members.map(([pr, sha]) => `| #${pr} | \`${sha}\` | NORMAL | patch | x |`).join('\n');
-    pulls.push({ number: entry.pr, draft: false, base: { ref: entry.base || 'main' }, head: { ref: entry.branch, sha: entry.head, repo: { full_name: 'example/repo' } }, body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n${table}\n` });
+    pulls.push({ number: entry.pr, draft: false, user: { login: 'example-builder' }, base: { ref: entry.base || 'main' }, head: { ref: entry.branch, sha: entry.head, repo: { full_name: 'example/repo' } }, body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n${table}\n` });
   }
   const file = path.join(f.root, `facts-${Math.random().toString(16).slice(2)}.json`);
   fs.writeFileSync(file, JSON.stringify({
-    default_branch: 'main', pulls, ...checkFacts.live(null, main), ...(committedAt ? { main_committed_at: committedAt } : {}),
-    comments: Object.fromEntries(ready.map(([number, head]) => [number, [{ body: `Toolkit-G2: PASS ${head} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0`, author_association: 'OWNER', created_at: at(1) }]])),
+    default_branch: 'main', viewer: 'example-builder', pulls, ...checkFacts.live(null, main), ...(committedAt ? { main_committed_at: committedAt } : {}),
+    comments: Object.fromEntries(ready.map(([number, head]) => [number, [{ body: `Toolkit-G2: PASS ${head} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0`, user: { login: 'example-builder' }, author_association: 'OWNER', created_at: at(1) }]])),
     ...checkFacts.liveAll(ready.map(([, head]) => [head, green])),
     files: Object.fromEntries(ready.map(([number]) => [number, [`f${number}.txt`]])),
   }));
