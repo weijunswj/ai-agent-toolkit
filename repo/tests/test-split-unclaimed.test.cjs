@@ -44,7 +44,7 @@ test('Toolkit claims every tracked test, and its old binding left the design-sys
     assert.ok(old.text().includes(`- ${dir}/${name} is named like a test file, and no runner piece claims it\n`), old.text());
   }
   assert.equal(shards.ENGINE_COMMAND, ENGINE);
-  assert.deepEqual(shards.PIECES.map((piece) => piece.id), ['node-test', 'unittest']);
+  assert.deepEqual(shards.loadPieces().map((piece) => piece.id), ['node-test', 'unittest']);
   assert.ok(shards.discoverTestFiles().includes(`${dir}/test_upstream_9b553f6.py`));
 });
 
@@ -64,26 +64,26 @@ test('signal 2: a test config for a tool no bound piece runs is a finding, and a
 test('signal 3: test tools in dependency and project files, and package.json test scripts outside the engine', () => {
   const pkg = (value) => JSON.stringify(value);
   assert.deepEqual(check({ 'package.json': pkg({ devDependencies: { vitest: '5.1.2', '@vitest/coverage-v8': '5.1.2', acorn: '8.19.0' }, dependencies: { '@playwright/test': '1.0.0' } }) }), [
-    'package.json dependencies names test tool @playwright/test (playwright), and no playwright runner piece is bound',
-    'package.json devDependencies names test tool @vitest/coverage-v8 (vitest), and no vitest runner piece is bound',
-    'package.json devDependencies names test tool vitest (vitest), and no vitest runner piece is bound',
+    'package.json dependencies names test tool @playwright/test (playwright), and no playwright runner piece is bound (ignore key: playwright)',
+    'package.json devDependencies names test tool @vitest/coverage-v8 (vitest), and no vitest runner piece is bound (ignore key: vitest)',
+    'package.json devDependencies names test tool vitest (vitest), and no vitest runner piece is bound (ignore key: vitest)',
   ]);
-  assert.deepEqual(check({ 'package.json': pkg({ jest: { testEnvironment: 'node' } }) }), ['package.json holds a jest config, and no jest runner piece is bound']);
+  assert.deepEqual(check({ 'package.json': pkg({ jest: { testEnvironment: 'node' } }) }), ['package.json holds a jest config, and no jest runner piece is bound (ignore key: jest)']);
   assert.deepEqual(check({ 'package.json': pkg({ devDependencies: { jest: '30.5.2' } }) }, { pieceIds: ['jest'] }), []);
   // Test scripts: the engine and npm's no-test placeholder are fine; anything else is a finding.
   assert.deepEqual(check({ 'package.json': pkg({ scripts: { test: `${ENGINE} --all`, 'test:changed': `${ENGINE} --changed`, lint: 'eslint .' } }) }), []);
   assert.deepEqual(check({ 'package.json': pkg({ scripts: { test: 'echo "Error: no test specified" && exit 1' } }) }), []);
   assert.deepEqual(check({ 'package.json': pkg({ scripts: { test: 'node scripts/check.js', 'test:e2e': 'playwright test', ci: 'npm run build && vitest run', pre: `${ENGINE}x` } }) }), [
-    'package.json script "ci" runs vitest outside the shard engine',
-    'package.json script "test" is a test script that does not run the shard engine (node repo/scripts/run-tests.cjs)',
-    'package.json script "test:e2e" runs playwright outside the shard engine',
+    'package.json script "ci" runs vitest outside the shard engine (ignore key: script:ci)',
+    'package.json script "test" is a test script that does not run the shard engine (node repo/scripts/run-tests.cjs) (ignore key: script:test)',
+    'package.json script "test:e2e" runs playwright outside the shard engine (ignore key: script:test:e2e)',
   ]);
   // A script that starts with the engine runs it, and what follows it is still read (PR 2016 G2 L2);
   // the engine command must end at a space, so a longer script name does not count as the engine.
   assert.deepEqual(check({ 'package.json': pkg({ scripts: { test: `${ENGINE} --all && jest`, 'test:py': `${ENGINE} --all && python -m pytest`, 'test:x': `${ENGINE}x --all`, 'test:ok': `${ENGINE} --shard linux-1 --os linux` } }) }), [
-    'package.json script "test" runs jest outside the shard engine',
-    'package.json script "test:py" runs pytest outside the shard engine',
-    'package.json script "test:x" is a test script that does not run the shard engine (node repo/scripts/run-tests.cjs)',
+    'package.json script "test" runs jest outside the shard engine (ignore key: script:test)',
+    'package.json script "test:py" runs pytest outside the shard engine (ignore key: script:test:py)',
+    'package.json script "test:x" is a test script that does not run the shard engine (node repo/scripts/run-tests.cjs) (ignore key: script:test:x)',
   ]);
   // Python, Go and Ruby project files are read whole: any mention of a test tool is a finding.
   assert.deepEqual(check({
@@ -93,10 +93,10 @@ test('signal 3: test tools in dependency and project files, and package.json tes
     'Gemfile': "gem 'rails'\ngem 'rspec-rails'\n",
     'setup.cfg': '[metadata]\nname = app\n',
   }), [
-    'Gemfile line 2 names test tool rspec, and no rspec runner piece is bound',
-    'go.mod line 3 names test tool go-test, and no go-test runner piece is bound',
-    'pyproject.toml line 4 names test tool pytest, and no pytest runner piece is bound',
-    'requirements-dev.txt line 2 names test tool pytest, and no pytest runner piece is bound',
+    'Gemfile line 2 names test tool rspec, and no rspec runner piece is bound (ignore key: rspec)',
+    'go.mod line 3 names test tool go-test, and no go-test runner piece is bound (ignore key: go-test)',
+    'pyproject.toml line 4 names test tool pytest, and no pytest runner piece is bound (ignore key: pytest)',
+    'requirements-dev.txt line 2 names test tool pytest, and no pytest runner piece is bound (ignore key: pytest)',
   ]);
 });
 
@@ -106,7 +106,7 @@ test('signal 3 reads package.json default-deny: anything but plain JSON with obj
     ['[]', 'package.json is not a JSON object, so its test scripts and test tools cannot be read'],
     ['{ "devDependencies": ["jest"] }', 'package.json devDependencies is not an object, so its test tools cannot be read'],
     ['{ "scripts": "jest" }', 'package.json scripts is not an object, so its test scripts cannot be read'],
-    ['{ "scripts": { "test": ["jest"] } }', 'package.json script "test" is not a string, so it cannot be read'],
+    ['{ "scripts": { "test": ["jest"] } }', 'package.json script "test" is not a string, so it cannot be read (ignore key: script:test)'],
   ];
   for (const [text, finding] of cases) assert.deepEqual(check({ 'package.json': text }), [finding], text);
   const plain = '{\n  "scripts": {\n    "test": "jest"\n  }\n}\n';
@@ -132,15 +132,15 @@ test('signal 4: a CI step that runs tests outside the shard engine is a finding,
     '      - run: node repo/scripts/run-tests.cjs --shard linux-1 --os linux',
   ].join('\n');
   assert.deepEqual(check({ '.github/workflows/ci.yml': workflow }, { pieceIds: ['node-test', 'unittest', 'pytest', 'go-test'] }), [
-    '.github/workflows/ci.yml line 10 runs npm-test tests outside the shard engine, so they run twice or unchecked',
-    '.github/workflows/ci.yml line 11 runs unittest tests outside the shard engine, so they run twice or unchecked',
-    '.github/workflows/ci.yml line 12 runs node-test tests outside the shard engine, so they run twice or unchecked',
-    '.github/workflows/ci.yml line 7 runs pytest tests outside the shard engine, so they run twice or unchecked',
-    '.github/workflows/ci.yml line 9 runs go-test tests outside the shard engine, so they run twice or unchecked',
+    '.github/workflows/ci.yml line 10 runs npm-test tests outside the shard engine, so they run twice or unchecked (ignore key: npm-test)',
+    '.github/workflows/ci.yml line 11 runs unittest tests outside the shard engine, so they run twice or unchecked (ignore key: unittest)',
+    '.github/workflows/ci.yml line 12 runs node-test tests outside the shard engine, so they run twice or unchecked (ignore key: node-test)',
+    '.github/workflows/ci.yml line 7 runs pytest tests outside the shard engine, so they run twice or unchecked (ignore key: pytest)',
+    '.github/workflows/ci.yml line 9 runs go-test tests outside the shard engine, so they run twice or unchecked (ignore key: go-test)',
   ]);
   // A composite action counts too; the engine's own steps and other YAML outside .github do not.
   assert.deepEqual(check({ '.github/actions/setup/action.yml': 'runs:\n  using: composite\n  steps:\n    - run: bundle exec rspec\n      shell: bash\n', 'docker-compose.yml': 'command: pytest\n' }), [
-    '.github/actions/setup/action.yml line 4 runs rspec tests outside the shard engine, so they run twice or unchecked',
+    '.github/actions/setup/action.yml line 4 runs rspec tests outside the shard engine, so they run twice or unchecked (ignore key: rspec)',
   ]);
   assert.deepEqual(check({ '.github/workflows/ok.yml': 'jobs:\n  a:\n    steps:\n      - run: node repo/scripts/run-tests.cjs --verify-ci x\n' }), []);
 });
@@ -160,8 +160,8 @@ test('signal 4 reads the whole file: quotes, backslashes, folded lines and any l
   ];
   for (const [step, tool] of continued) {
     assert.deepEqual(check({ '.github/workflows/ci.yml': `jobs:\n  a:\n    steps:\n      - run: |\n          ${step}\n      - run: npm test\n` }), [
-      `.github/workflows/ci.yml line 5 runs ${tool} tests outside the shard engine, so they run twice or unchecked`,
-      '.github/workflows/ci.yml line 7 runs npm-test tests outside the shard engine, so they run twice or unchecked',
+      `.github/workflows/ci.yml line 5 runs ${tool} tests outside the shard engine, so they run twice or unchecked (ignore key: ${tool})`,
+      '.github/workflows/ci.yml line 7 runs npm-test tests outside the shard engine, so they run twice or unchecked (ignore key: npm-test)',
     ], step);
   }
   const base = 'jobs:\n  a:\n    steps:\n      # a comment\n      - run: echo hi\n      - run: pytest -q\n';
@@ -210,6 +210,42 @@ test('an ignore with a reason answers a finding; an unused ignore, or one withou
   }
   assert.match(ignoreErrors([ignores[0], ignores[0]]).join('\n'), /listed twice/);
   assert.deepEqual(ignoreErrors('a/**'), ['the unclaimed-test ignores must be a list']);
+});
+
+// PR 2016 G2 L3: an ignore for a finding read from a file's content is keyed by file and tool, so an
+// ignore for one tool's line never hides a later, different test step in the same file.
+test('a finding read from a file is answered only by an ignore naming its file and tool', () => {
+  const pkg = JSON.stringify({ devDependencies: { vitest: '5.1.2' } });
+  const byFile = { glob: 'package.json', reason: 'a tool other jobs run' };
+  const byTool = { glob: 'package.json', tool: 'vitest', reason: 'a tool other jobs run' };
+  // Red first: a file-only ignore answered every finding in the file; now it answers none of them.
+  assert.deepEqual(check({ 'package.json': pkg }, { ignores: [byFile] }), [
+    'package.json devDependencies names test tool vitest (vitest), and no vitest runner piece is bound (ignore key: vitest)',
+    'unclaimed-test ignore package.json matches no finding; remove it',
+  ]);
+  assert.deepEqual(check({ 'package.json': pkg }, { ignores: [byTool] }), []);
+  // A later, different tool in the same file is still a finding.
+  const both = JSON.stringify({ devDependencies: { vitest: '5.1.2', jest: '30.5.2' } });
+  assert.deepEqual(check({ 'package.json': both }, { ignores: [byTool] }), ['package.json devDependencies names test tool jest (jest), and no jest runner piece is bound (ignore key: jest)']);
+  // A package.json script is keyed script:<name>; one script's ignore leaves another script found.
+  const scripts = JSON.stringify({ scripts: { 'test:e2e': 'playwright test', ci: 'vitest run' } });
+  assert.deepEqual(check({ 'package.json': scripts }, { ignores: [{ glob: 'package.json', tool: 'script:test:e2e', reason: 'run by the e2e job' }] }), ['package.json script "ci" runs vitest outside the shard engine (ignore key: script:ci)']);
+  // A CI line keeps its tool: a pytest ignore leaves the npm test step in the same workflow found.
+  const workflow = 'jobs:\n  a:\n    steps:\n      - run: pytest -q\n      - run: npm test\n';
+  assert.deepEqual(check({ '.github/workflows/ci.yml': workflow }, { ignores: [{ glob: '.github/workflows/ci.yml', tool: 'pytest', reason: 'a nightly job' }] }), ['.github/workflows/ci.yml line 5 runs npm-test tests outside the shard engine, so they run twice or unchecked (ignore key: npm-test)']);
+  // A file named like a test, or a test config, is answered by its file, with or without its tool.
+  assert.deepEqual(check({ 'pytest.ini': '' }, { ignores: [{ glob: 'pytest.ini', reason: 'kept for editors' }] }), []);
+  assert.deepEqual(check({ 'pytest.ini': '' }, { ignores: [{ glob: 'pytest.ini', tool: 'pytest', reason: 'kept for editors' }] }), []);
+  assert.deepEqual(check({ 'pytest.ini': '' }, { ignores: [{ glob: 'pytest.ini', tool: 'jest', reason: 'kept for editors' }] }), [
+    'pytest.ini is a pytest test config, and no pytest runner piece is bound',
+    'unclaimed-test ignore pytest.ini (jest) matches no finding; remove it',
+  ]);
+  // The same glob may carry one ignore per tool, never the same pair twice; a tool must be a tool name.
+  assert.deepEqual(ignoreErrors([byFile, byTool, { ...byTool, tool: 'jest' }]), []);
+  assert.match(ignoreErrors([byTool, byTool]).join('\n'), /package\.json \(vitest\) is listed twice/);
+  for (const tool of ['', 'Vitest', 'a b', 'script:', 'script:a b', 7, 'x'.repeat(41)]) {
+    assert.match(ignoreErrors([{ ...byTool, tool }]).join('\n'), /needs a tool name/, JSON.stringify(tool));
+  }
 });
 
 // PR 1899 G2 L9: tests in a package below a named unittest folder run under `discover -s tests` but

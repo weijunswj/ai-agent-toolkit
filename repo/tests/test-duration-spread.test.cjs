@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const shards = require('../scripts/ci-test-shards.cjs');
+const { writeTestConfig } = require('./support/test-config-fixture.cjs');
 const spread = require('../scripts/measure-test-spread.cjs');
 
 const A = 'repo/tests/a.test.cjs';
@@ -110,15 +111,14 @@ test('a measured raise for a file the new measurement no longer has (split, rena
   assert.deepEqual(plan.changes, [`windows: ${gone} is not in this measurement (split, renamed, removed or never in a passing shard); its measured raise is removed`]);
 });
 
-// A temporary checkout with two test files, the shard manifest and a kept download folder.
+// A temporary checkout with two test files, the test config and a kept download folder.
 function checkout(t, times) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'test-spread-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'repo', 'tests'), { recursive: true });
   for (const file of [A, B]) fs.writeFileSync(path.join(root, ...file.split('/')), '');
   fs.mkdirSync(path.join(root, 'repo', 'contracts', 'ci'), { recursive: true });
-  const manifest = { schema: 'toolkit-test-shards/v1', budgets: BUDGETS, durations_seconds: {} };
-  fs.writeFileSync(path.join(root, ...shards.MANIFEST_REL.split('/')), `${JSON.stringify(manifest, null, 2)}\n`);
+  writeTestConfig(root, { budgets: BUDGETS, durations_seconds: {} });
   const kept = path.join(root, 'kept');
   fs.mkdirSync(path.join(kept, '101'), { recursive: true });
   times.forEach((value, index) => fs.writeFileSync(path.join(kept, '101', `s${index}.json`), JSON.stringify(summary('windows', value))));
@@ -134,7 +134,7 @@ test('measuring a kept download reports without writing, and --write records it 
   const before = fs.readFileSync(path.join(f.root, ...shards.MANIFEST_REL.split('/')), 'utf8');
   let out = sink();
   assert.equal(await spread.main(['--repo-root', f.root, '--from', f.kept], { out, err: sink() }), 0);
-  assert.match(out.text(), /^Measured 2 passing shard summaries from 1 Validate run\(s\), 2026-12-02 to 2026-12-09\.$/m);
+  assert.match(out.text(), /^Measured 2 passing shard summaries from 1 Toolkit Tests run\(s\), 2026-12-02 to 2026-12-09\.$/m);
   assert.match(out.text(), /^- windows: repo\/tests\/b\.test\.cjs has a measured p99 of 125 s, at or over the 120 s per-file budget; raised to 140 s$/m);
   assert.equal(fs.existsSync(path.join(f.root, ...spread.SPREAD_REL.split('/'))), false, 'a report writes nothing');
   assert.equal(fs.readFileSync(path.join(f.root, ...shards.MANIFEST_REL.split('/')), 'utf8'), before);
@@ -146,7 +146,7 @@ test('measuring a kept download reports without writing, and --write records it 
   assert.deepEqual(written.measured, { from: '2026-12-02', to: '2026-12-09', runs: 1, summaries: 2 });
   assert.equal(f.read(shards.MANIFEST_REL).budgets.raised[`windows:${B}`].seconds, 140);
   assert.deepEqual(spread.spreadErrors(f.read(shards.MANIFEST_REL).budgets, written), []);
-  assert.match(out.text(), /Updated repo\/contracts\/ci\/test-duration-spread\.json and the budgets in repo\/contracts\/ci\/test-shards\.json\./);
+  assert.match(out.text(), /Updated repo\/contracts\/ci\/test-duration-spread\.json and the budgets in \.github\/toolkit-tests\.json\./);
 
   // B is then split away: the next --write drops its measured raise, so the record and the budgets
   // agree again (the record test above holds every measured raise to a measured file).
@@ -213,7 +213,7 @@ test('a download retries a broken run, skips runs with no summaries, keeps the w
   await assert.rejects(spread.downloadRecent(keep, 1, keep, broken.gh), /run 304: gh run download failed: TLS handshake timeout \(tried 3 times\)/);
   assert.equal(fs.existsSync(path.join(keep, '304')), false, 'a run that never downloaded is not kept');
   const none = fakeGh(runs.slice(2), { 301: 'none' });
-  await assert.rejects(spread.downloadRecent(keep, 1, keep, none.gh), /none of the newest 1 finished validate\.yml runs has shard summaries/);
+  await assert.rejects(spread.downloadRecent(keep, 1, keep, none.gh), /none of the newest 1 finished toolkit-tests\.yml runs has shard summaries/);
 });
 
 test('a download that gives up hands out no more runs and removes its temporary folder only after every download has stopped', async (t) => {

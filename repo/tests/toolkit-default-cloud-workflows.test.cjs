@@ -66,7 +66,8 @@ test('the one list names every Toolkit cloud workflow, and turn-on, check and re
   assert.deepEqual(Object.keys(turnOn(dir).files).sort(), Object.values(EXPECTED).flat().sort());
   assert.deepEqual([...new Set(plan(dir).rows.map(row => row.id))], Object.keys(EXPECTED));
   // A cloud workflow added to the Toolkit later joins the list, unless it only serves the Toolkit itself.
-  const listed = workflows.DEFAULT_CLOUD_WORKFLOWS.map(row => path.basename(row.file)), toolkitOnly = ['toolkit-rebump.yml', 'toolkit-shard-timings.yml'];
+  // Toolkit Tests is the Toolkit's own render; governed repositories get no copy of it yet.
+  const listed = workflows.DEFAULT_CLOUD_WORKFLOWS.map(row => path.basename(row.file)), toolkitOnly = ['toolkit-rebump.yml', 'toolkit-shard-timings.yml', 'toolkit-tests.yml'];
   for (const name of fs.readdirSync(path.join(ROOT, '.github/workflows')).filter(file => file.startsWith('toolkit-') && !toolkitOnly.includes(file))) assert.ok(listed.includes(name), `${name} is not a default cloud workflow`);
 });
 

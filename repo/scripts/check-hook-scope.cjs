@@ -15,7 +15,12 @@
 //   - a require or node child process anywhere a hook reaches (the owner-merge graph, through
 //     boundaries, that toolkit-auto-merge-eligible.cjs walks at merge time) cannot be followed and is
 //     not declared in `dynamic_requires` or `dynamic_spawns` with each site in the walker's own words
-//     (`sites`, and a `count` that matches them);
+//     (`sites`, and a `count` that matches them), or a launch spec a declared site holds names a
+//     script the declaration's `loads` do not list;
+//   - a data file (not a script) a module a hook reaches names by a path from its own folder is not
+//     listed in `data_reads` with that module among its `readers`, or a `data_reads` item names a
+//     missing file or a reader the check does not see name it (the merge scope check waits for the
+//     owner on a change to a listed file, unless the item is `ordinary`);
 //   - a `policy` or `library` module holds a harness's vocabulary: a tool name as a whole string
 //     literal or regular-expression word, a CLAUDE_ or CODEX_ name, a hook output field, or a
 //     comparison with `host`;
@@ -33,7 +38,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { SCOPE, TreeReader, graph, hookEntriesOf, siteMismatch, tokenize } = require('./toolkit-hook-graph.cjs');
+const { SCOPE, SCRIPT_EXTENSIONS, TreeReader, chainTo, dataPathsOf, graph, hookEntriesOf, siteMismatch, tokenize } = require('./toolkit-hook-graph.cjs');
 const { diffBase } = require('./toolkit-diff-base.cjs');
 
 const SCHEMA = 'toolkit-hook-scope/v1';
@@ -103,7 +108,7 @@ function readScope(text) {
   if (!isRecord(scope?.hook_files)) errors.push(`${SCOPE} needs "hook_files": { harness: [hooks.json paths] }`);
   const v = scope?.vocabulary;
   if (!isRecord(v) || !['tool_names', 'env_prefixes', 'output_fields', 'harness_names'].every(key => Array.isArray(v[key]))) errors.push(`${SCOPE} needs "vocabulary" with tool_names, env_prefixes, output_fields and harness_names lists`);
-  for (const key of ['dynamic_requires', 'dynamic_spawns', 'boundaries']) if (!Array.isArray(scope?.[key] ?? [])) errors.push(`${SCOPE} "${key}" is a list`);
+  for (const key of ['dynamic_requires', 'dynamic_spawns', 'boundaries', 'data_reads']) if (!Array.isArray(scope?.[key] ?? [])) errors.push(`${SCOPE} "${key}" is a list`);
   return { scope, errors };
 }
 
@@ -238,6 +243,12 @@ function check(root, { baseScope = null, trackedFiles } = {}) {
       if (mismatch) errors.push(mismatch);
     }
   }
+  // A launch spec a declared site holds starts the scripts it names: they are in the declaration's
+  // loads, so a swapped script cannot leave loads stale while the site's words stay the same.
+  for (const [rel, item] of declaredSpawns) {
+    for (const script of owner.get(rel)?.specScripts || []) if (!item.loads.includes(script)) errors.push(`dynamic_spawns ${rel}: its launch spec starts ${script}, which its loads do not list`);
+  }
+  errors.push(...dataReadErrors(root, scope, owner));
   for (const item of scope.boundaries || []) {
     if (!isText(item?.path) || !isText(item?.reason)) errors.push('every boundary needs a path and a reason');
     else if (!inv.reach.has(item.path)) errors.push(`boundary ${item.path} is a file no hook loads: remove it`);
@@ -306,6 +317,43 @@ function check(root, { baseScope = null, trackedFiles } = {}) {
     }
   }
   return { errors, notes };
+}
+
+// data_reads against the data files the reached modules name by a path from their own folder
+// (toolkit-hook-graph.cjs dataPathsOf), both ways: every such file is listed with each module that
+// names it among its readers, and every listed file exists and is named by each reader it lists. A
+// file a hook already reaches (required, or a module) needs no item.
+function dataReadErrors(root, scope, owner) {
+  const errors = [];
+  const reader = new TreeReader(root);
+  const reached = new Set(owner.keys());
+  for (const node of owner.values()) for (const data of node.data) reached.add(data);
+  const named = new Map();
+  for (const [rel, node] of owner) {
+    if (node.missing || !SCRIPT_EXTENSIONS.includes(path.extname(rel))) continue;
+    for (const file of dataPathsOf(reader, rel, fs.readFileSync(path.join(root, rel), 'utf8'))) {
+      if (!reached.has(file)) named.set(file, [...(named.get(file) || []), rel]);
+    }
+  }
+  const items = new Map();
+  for (const item of scope.data_reads || []) {
+    if (!isText(item?.file) || !Array.isArray(item?.readers) || !item.readers.length || !item.readers.every(isText) || !isText(item?.reason) || ![undefined, true, false].includes(item?.ordinary)) {
+      errors.push('every data_reads item needs file, readers and reason (and ordinary, when given, is true or false)');
+      continue;
+    }
+    if (items.has(item.file)) { errors.push(`data_reads ${item.file} is listed twice`); continue; }
+    items.set(item.file, item);
+    if (!fs.existsSync(path.join(root, item.file))) { errors.push(`data_reads ${item.file} is missing`); continue; }
+    for (const rel of item.readers) if (!(named.get(item.file) || []).includes(rel)) errors.push(`data_reads ${item.file} lists ${rel}, which the check does not see read it`);
+  }
+  for (const [file, readers] of named) {
+    const item = items.get(file);
+    for (const rel of readers) {
+      if (!item) errors.push(`${rel} reads ${file} (${chainTo(owner, rel).join(' -> ')}), a data file that may steer the hook: declare it in data_reads (ordinary: true when it steers nothing)`);
+      else if (!item.readers.includes(rel)) errors.push(`${rel} reads ${file}, but its data_reads item does not list it`);
+    }
+  }
+  return errors;
 }
 
 // The scope file at the base commit, or null when the base has none.

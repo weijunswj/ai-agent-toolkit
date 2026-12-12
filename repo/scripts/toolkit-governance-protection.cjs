@@ -20,8 +20,8 @@
 //      `!cancelled()` and have a step whose exit code is the declared aggregate command's: no step
 //      `if`, `continue-on-error`, custom shell or working directory, `TEST_LEGS: ${{ toJSON(needs) }}`,
 //      and a script of plain `node <file>.cjs` lines ending with `node repo/scripts/run-tests.cjs
-//      --verify-ci`, which fails unless every needed job succeeded (see aggregateProblem). Without
-//      one, P4 is unverified, never conformant.
+//      --verify-ci` or `--verify-jobs <set>`, each of which fails unless every needed job succeeded
+//      (see aggregateProblem). Without one, P4 is unverified, never conformant.
 //   P7 one run per commit: that job's workflow runs only on pull requests (`pull_request` or
 //      `pull_request_target`, not both), the merge queue (`merge_group`) and pushes to exactly one
 //      branch, the default branch or `main` (the form Toolkit's templates ship, accepted where the
@@ -82,10 +82,12 @@ const PR_EVENTS = Object.freeze(['pull_request', 'pull_request_target']);
 const ONE_RUN_EVENTS = Object.freeze([...PR_EVENTS, 'merge_group']);
 const PUSH_FILTERS = Object.freeze(['branches', 'branches-ignore', 'tags', 'tags-ignore', 'paths', 'paths-ignore']);
 const TEMPLATE_BRANCH = 'main';
-// The declared aggregate command: this repository's own check that fails unless every needed job
-// succeeded, reading the needs results from TEST_LEGS. Other repositories have none yet, so a job
-// with `needs` there is unverified.
-const AGGREGATE_LINE = /^node\s+repo\/scripts\/run-tests\.cjs\s+--verify-ci(?:\s+(?:[A-Za-z0-9_./:@%+,=-]+|"[A-Za-z0-9_./:@%+,=$ -]*"))?$/;
+// The declared aggregate commands: this repository's own checks that fail unless every needed job
+// succeeded, reading the needs results from TEST_LEGS: `--verify-ci` (the leg summaries too) and
+// `--verify-jobs <set>` (every job in needs succeeded and the set's jobs are there; a set the runner
+// does not know exits 2, so the step still fails). Other repositories have none yet, so a job with
+// `needs` there is unverified.
+const AGGREGATE_LINE = /^node\s+repo\/scripts\/run-tests\.cjs\s+(?:--verify-ci(?:\s+(?:[A-Za-z0-9_./:@%+,=-]+|"[A-Za-z0-9_./:@%+,=$ -]*"))?|--verify-jobs\s+[a-z][a-z0-9-]*)$/;
 const AGGREGATE_ENV = 'TEST_LEGS';
 const PASSES_NEEDS = /^\$\{\{\s*toJSON\(\s*needs\s*\)\s*\}\}$/;
 // A plain command line: `node <file>.cjs` and literal arguments, nothing a shell would treat
@@ -266,7 +268,7 @@ function aggregateProblem(job, workflowContext) {
     else if (typeof legs !== 'string' || !PASSES_NEEDS.test(legs.trim())) reasons.push(`the aggregate step does not get ${AGGREGATE_ENV}: \${{ toJSON(needs) }}`);
     else return null;
   }
-  return reasons[0] || `no step ends with the declared aggregate command (node repo/scripts/run-tests.cjs --verify-ci with ${AGGREGATE_ENV}: \${{ toJSON(needs) }})`;
+  return reasons[0] || `no step ends with a declared aggregate command (node repo/scripts/run-tests.cjs --verify-ci or --verify-jobs <set>, with ${AGGREGATE_ENV}: \${{ toJSON(needs) }})`;
 }
 
 // ---- the strict subset (default deny) ------------------------------------------------------------
