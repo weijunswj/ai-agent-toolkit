@@ -3058,7 +3058,8 @@ const GRAPH_BANDS = Object.freeze([...NOW_BANDS, QUEUED]);
 // TASK_IDLE_HOURS after its last checkpoint while its session stays open; an agent UAT is at work for
 // LIVE_WINDOW_HOURS after its recorded start.
 const LIVE_WINDOW_HOURS = 24;
-const GRAPH_HEADER = ['| Task | Child # | Status | Waiting on | Last Updated (SGT) |', '|---|---|---|---|---|'];
+// Queue # is last, so a reader that finds a cell by its place (Status, Waiting on) reads the same cells.
+const GRAPH_HEADER = ['| Task | Child # | Status | Waiting on | Last Updated (SGT) | Queue # |', '|---|---|---|---|---|---|'];
 // The parent keeps this many COMPLETED rows, the most recent; older ones and every RETIRED row sit
 // in archive comments behind one link line.
 const GRAPH_COMPLETED_SHOWN = 10;
@@ -4279,12 +4280,20 @@ function progressText(child) {
 }
 
 // One PROGRAMME GRAPH row, as { status, text }: the full pass draws every row with it and the row
-// painter (programme-row-paint.cjs) one task's. `at` is the row's update time in milliseconds, or null.
-function graphRow(outcome, child, issue, facts, at) {
+// painter (programme-row-paint.cjs) one task's. `at` is the row's update time in milliseconds, or null;
+// `place` the Queue # cell: the task's place in the pick order (queuePlaces), or null for `-`.
+function graphRow(outcome, child, issue, facts, at, place = null) {
   const { status, reason } = taskBand(outcome, child, facts);
   const progress = progressText(child);
   const cell = !progress ? reason : reason === '-' ? progress : `${progress}, ${reason}`;
-  return { status, text: `|${taskName(outcome, issue)}|#${outcome.issue}|${status}|${cell}|${at === null ? '-' : sgtMinute(at)}|` };
+  return { status, text: `|${taskName(outcome, issue)}|#${outcome.issue}|${status}|${cell}|${at === null ? '-' : sgtMinute(at)}|${place ?? '-'}|` };
+}
+
+// Each task's place in the pick order (pickOrder), 1 first, as `programme.cjs show --queue` prints it
+// (explainQueue): lane-held, borrowed, paused and queued tasks (#1808 row 42, INT-TK421-1708). A task at
+// work, blocked or finished has none.
+function queuePlaces(parent, children, facts) {
+  return new Map(pickOrder(parent, children, facts).rows.map(({ outcome }, index) => [outcome.issue, index + 1]));
 }
 
 // `issues` maps an issue number to what GitHub shows for it (title, close time). The Waiting on
@@ -4292,13 +4301,14 @@ function graphRow(outcome, child, issue, facts, at) {
 // `facts` are the board facts of this read (boardFacts).
 function renderParentBlockBody(parent, children, issues, comments, facts) {
   const updated = outcome => lastUpdatedAt(outcome, children.get(outcome.issue), issues.get(outcome.issue), comments.get(outcome.issue) || []);
+  const places = queuePlaces(parent, children, facts);
   const rows = graphOrder(parent, children, issues, facts, { updated })
-    .map(outcome => graphRow(outcome, children.get(outcome.issue), issues.get(outcome.issue), facts, updated(outcome)).text);
+    .map(outcome => graphRow(outcome, children.get(outcome.issue), issues.get(outcome.issue), facts, updated(outcome), places.get(outcome.issue)).text);
   return [
     revisionLine(parent, children),
     '# PROGRAMME GRAPH',
     '',
-    `State revision ${parent.revision}. Order: ${NOW_BANDS.join(', ')} (each most recently updated first), then ${QUEUED} (tasks not started) in work order (priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for, and one waiting on another keeps its place), then the latest ${GRAPH_COMPLETED_SHOWN} COMPLETED (most recent last). PRs, review and UAT are on each task page.`,
+    `State revision ${parent.revision}. Order: ${NOW_BANDS.join(', ')} (each most recently updated first), then ${QUEUED} (tasks not started) in work order (priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for, and one waiting on another keeps its place), then the latest ${GRAPH_COMPLETED_SHOWN} COMPLETED (most recent last). Queue # is each task's place in the pick order. PRs, review and UAT are on each task page.`,
     '',
     ...GRAPH_HEADER,
     ...rows,

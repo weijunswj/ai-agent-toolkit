@@ -14,7 +14,7 @@ const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/
 const { renderScaleFixture } = require('./support/programme-render-scale.cjs');
 const { boardFactsOf } = require('./support/board-facts.cjs');
 
-const HEADER = '| Task | Child # | Status | Waiting on | Last Updated (SGT) |';
+const HEADER = '| Task | Child # | Status | Waiting on | Last Updated (SGT) | Queue # |';
 const cellsOf = row => row.slice(1, -1).split(/(?<!\\)\|/);
 const rowsOf = text => text.split('\n').filter(line => line.startsWith('|') && /^#\d+$/.test(cellsOf(line)[1] || ''));
 // Agent UAT first: an owed UAT is the owner's step only once the agent's UAT passed at its head.
@@ -37,7 +37,7 @@ test('graph columns: the task name, its child number, one status, what it waits 
   assert.equal(rows.length, 72);
   for (const row of rows) {
     const cells = cellsOf(row);
-    assert.equal(cells.length, 5, row);
+    assert.equal(cells.length, 6, row);
     const issue = Number(/^#(\d+)$/.exec(cells[1])[1]);
     const child = f.children.get(issue);
     const status = child.lifecycle === 'DONE' ? 'COMPLETED' : child.lifecycle === 'RETIRED' ? 'RETIRED'

@@ -79,6 +79,8 @@ function fixture({ live = 1 } = {}) {
 }
 
 const ok = (run, what) => assert.equal(run.error, null, `${what}: ${run.error?.code} ${run.error?.message}`);
+// A graph row's cells (no cell in these fixtures holds an escaped bar).
+const cellsOf = line => String(line).split('|').slice(1, -1);
 
 test('red-first (row 41): a start on a blocked home\'s lent lane records the borrow; the home unblocks and is the lane\'s next start, then the borrower is the top pick', () => {
   const fx = fixture({ live: 1 });
@@ -369,4 +371,46 @@ test('row 41: the row painter leaves a home blocked on a listed PR another task 
   assert.equal(painted.result.paint?.parent?.outcome, 'SKIPPED', JSON.stringify(painted.result.paint));
   assert.equal(painted.result.paint.parent.marked, true, 'marked for the next pass');
   assert.doesNotMatch(fx.row(HOME), /Own PR/);
+});
+
+// Row 42 (INT-TK421-1708): the programme graph shows each task's place in the pick order, the order
+// `show --queue` prints, lane-held and borrowed tasks included, so the owner sees why a task is next. Red on
+// 716ddf9 (main): the graph had no Queue # column.
+test('red-first (row 42): the programme graph\'s Queue # column matches show --queue', () => {
+  const fx = fixture({ live: 1 });
+  ok(fx.assign(BORROW, 'G1', 'g1-borrow'), 'borrows the lent lane');
+  ok(fx.run(['interrupt', '--issue', String(BORROW), '--reason', 'G1 returned']), 'gate ends');
+  ok(fx.patch(HOME, { blockers: [] }), 'the home unblocks');
+  fx.store.mutate('child', PREREQ, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'DONE', completed_at: new Date(fx.github.clock).toISOString() }) });
+  const queue = fx.queue();
+  assert.deepEqual(queue.rows.map(row => row.issue), [HOME, BORROW, OTHER], 'the home, its borrower, then the queue');
+  const { docs, facts } = fx.board();
+  const body = state.renderParentBlockBody(fx.parent(), docs, new Map(), new Map(), facts);
+  assert.ok(body.includes('| Task | Child # | Status | Waiting on | Last Updated (SGT) | Queue # |'), body);
+  const cells = n => cellsOf(body.split('\n').find(line => line.includes(`|#${n}|`)));
+  for (const row of queue.rows) assert.equal(cells(row.issue)[5], String(row.place), `#${row.issue}`);
+  assert.equal(cells(PREREQ)[5], '-', 'a finished task has no place');
+  assert.equal(cells(HOME)[2], state.NOW_LANE_HELD, 'Status stays the third cell');
+  // A task at work has no place either.
+  ok(fx.assign(HOME, 'G1', 'g1-home'), 'the home starts');
+  const again = fx.board();
+  const drawn = state.renderParentBlockBody(fx.parent(), again.docs, new Map(), new Map(), again.facts);
+  assert.equal(cellsOf(drawn.split('\n').find(line => line.includes(`|#${HOME}|`)))[5], '-');
+  assert.deepEqual(fx.queue().rows.map(row => [row.issue, row.place]), [[BORROW, 1], [OTHER, 2]]);
+});
+
+// Row 42: the row painter reads one task, so it keeps the Queue # cells as drawn; the next pass redraws them.
+test('row 42: the row painter keeps Queue # as drawn and the next pass redraws it', () => {
+  const fx = drawn(fixture({ live: 'uncapped' }));
+  const place = issue => cellsOf(fx.row(issue))[5];
+  const before = { BORROW: place(BORROW), OTHER: place(OTHER) };
+  assert.equal(before.BORROW, '1', fx.row(BORROW));
+  const started = fx.assign(BORROW, 'G1', 'g1-borrow');
+  ok(started, 'starts');
+  assert.equal(started.result.paint?.parent?.outcome, 'DONE', JSON.stringify(started.result.paint));
+  assert.match(fx.row(BORROW), /\|WORKING · IN PROGRESS\|/);
+  assert.equal(place(BORROW), before.BORROW, 'the painter leaves the place as drawn');
+  fx.pass();
+  assert.equal(place(BORROW), '-', 'the pass draws a task at work with no place');
+  assert.equal(place(OTHER), String(Number(before.OTHER) - 1), 'and moves the rest up');
 });
