@@ -50,6 +50,14 @@ class OwnAccount {
   // GitHub App's automation, such as a shard-timing refresh or a dependency update, is no other
   // controller's work, so it is handled as it always was). None while the account is unknown.
   actsOn(pr) { return this.known && (this.opened(pr) || botOpened(pr)); }
+  // Which tasks pull request `pr` may claim in a programme: 'all' when this controller acts on it,
+  // 'none' for another account's, and while the account is unknown 'recorded' for a person's (only the
+  // tasks that already record it, so an unread login adds no claim and drops none) or 'all' for a bot's,
+  // which is no other controller's work whoever is signed in.
+  claims(pr) {
+    if (this.known) return this.actsOn(pr) ? 'all' : 'none';
+    return botOpened(pr) ? 'all' : 'recorded';
+  }
   // The comments this account wrote; none while it is unknown. A bot's comment never counts.
   ownComments(comments) { return (Array.isArray(comments) ? comments : []).filter(comment => this.wrote(comment)); }
 
