@@ -124,7 +124,7 @@ const ROWS = [
       // Stacked: train #50 holds #1, so #1 open at a head inside train #50 is that train's, not this one's.
       const first = buildTrain(f, [f.member(1, a2)], { name: 'front' });
       const z = f.branch('pr-3', { 'z.txt': 'z\n' });
-      const stacked = buildTrain(f, [f.member(3, z), f.member(2, b)], { name: 'stacked', onto: first.result.head, live: openPulls(f, 'front-open', [[1, a2], [2, b], [3, z], [50, first.result.head]]) });
+      const stacked = buildTrain(f, [f.member(3, z), f.member(2, b)], { name: 'stacked', onto: first.result.head, live: openPulls(f, 'front-open', [[1, a2], [2, b], [3, z], [50, first.result.head, `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n| #1 | \`${a2}\` | NORMAL | patch | x |\n`]]) });
       assert.equal(stacked.result.ok, true, JSON.stringify(stacked.result));
       assert.deepEqual(stacked.result.boarded, [3, 2]);
       // Unreadable open pull requests refuse: build never guesses that none is inside.
@@ -235,7 +235,7 @@ const ROWS = [
       const one = f.branch('pr-5', { 'x.txt': 'x\n' });
       const front = built(f, [f.member(5, one)]);
       const { a2, b } = stackedPair(f);
-      const stacked = buildTrain(f, [f.member(2, b), f.member(1, a2, { bump: 'minor' })], { name: 'two', onto: front.result.head });
+      const stacked = buildTrain(f, [f.member(2, b), f.member(1, a2, { bump: 'minor' })], { name: 'two', onto: front.result.head, live: front.open });
       assert.deepEqual(carriedOf(stacked.manifest), [CARRIED_BY(1, 2)]);
       f.git('merge', '--quiet', '--no-ff', '--no-edit', 'toolkit-train/one');
       const caught = run(f, 'catchup', '--manifest', stacked.out, '--branch', 'toolkit-train/two', '--main', 'main');
