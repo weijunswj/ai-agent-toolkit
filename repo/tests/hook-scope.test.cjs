@@ -10,7 +10,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const { SCOPE, check, inventory, ownerGraph, readScope } = require('../scripts/check-hook-scope.cjs');
-const { TreeReader, edgesOf } = require('../scripts/toolkit-hook-graph.cjs');
+const { TreeReader, dataPathsOf, edgesOf } = require('../scripts/toolkit-hook-graph.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const SCRIPT = path.join(ROOT, 'repo', 'scripts', 'check-hook-scope.cjs');
@@ -447,6 +447,45 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
     ['module.require(name)', 'module.exports = name => module.require(name);', { flagged: [/require\(name\)/] }],
     ['require held as a value', "const r = require;\nr('./t.cjs');", { flagged: [/require used as a value/] }],
     ['createRequire', "const { createRequire } = require('node:module');\ncreateRequire(__filename)('./t.cjs');", { flagged: [/createRequire/] }],
+    // fork and Worker reached other than by a call of their name
+    ["cp['fork'](t)", `cp['fork'](${T});`, { flagged: [/^fork used as a value \(cp\['fork'\]/] }],
+    ['cp.fork.bind(cp)', `const start = cp.fork.bind(cp);\nstart(${T});`, { flagged: [/^fork used as a value \(cp\.fork\.bind/] }],
+    ['Reflect.apply(cp.fork, ...)', `Reflect.apply(cp.fork, cp, [${T}]);`, { flagged: [/^fork used as a value \(cp\.fork,cp/] }],
+    ["new (require('node:worker_threads').Worker)(t)", `new (require('node:worker_threads').Worker)(${T});`, { flagged: [/^Worker used as a value/] }],
+    // module loads other than a require call
+    ['module.require held as a value', `const r = module.require;\nr(${T});`, { flagged: [/^require used as a value \(module\.require/] }],
+    ['{ require: r } = module', `const { require: r } = module;\nr(${T});`, { flagged: [/^require used as a value \(\{require:r\}=module/] }],
+    ['module.require.call(...)', `module.require.call(module, ${T});`, { flagged: [/^require used as a value \(module\.require\.call/] }],
+    ["require('node:module')._load(...)", `require('node:module')._load(${T});`, { flagged: [/^_load\(.*loads what the check cannot follow$/] }],
+    // node's path from argv, or handed to a helper
+    ['process.argv.at(0)', `cp.spawnSync(process.argv.at(0), [${T}]);`, { spawned: [TS] }],
+    ['process.argv.at(0) held in a spec', 'const spec = { command: process.argv.at(0) };', { flagged: [/^process\.argv\.at\(0\) held as a value/] }],
+    ['a destructured argv, argv[0]', `const { argv } = process;\ncp.spawnSync(argv[0], [${T}]);`, { spawned: [TS] }],
+    ['a renamed destructured argv, held in a spec', 'const { argv: args } = process;\nconst spec = { command: args[0] };', { flagged: [/^args\.0 held as a value/] }],
+    ["a helper given node's path alone", `function run(program) { return cp.spawnSync(program, [${T}]); }\nrun(process.execPath);`, { flagged: [/^process\.execPath given alone to run\(\.\.\.\)/] }],
+    // what a launch list or a command line hides
+    ['a variable main script after a preload', `cp.spawnSync(process.execPath, ['--require', ${A}, main]);`, { spawned: [AS], flagged: [/names a main script after a preload the check cannot follow/] }],
+    ["['node', t].join(' ') given to execSync", `cp.execSync(['node', ${T}].join(' '));`, { flagged: [/^execSync\(\['node'.*is a shell command line/] }],
+    ['npx node t', `cp.spawnSync('npx', ['node', ${T}]);`, { flagged: [/^spawnSync\('npx'.*starts node through npx/] }],
+    ["an 'npx node t' command line", "cp.execSync('npx node t.cjs');", { flagged: [/^execSync\('npx node t\.cjs.*shell command line/] }],
+    // static ESM imports and re-exports
+    ["import x from './t.cjs'", "import x from './t.cjs';", { loads: [TS] }],
+    ["import './t.cjs'", "import './t.cjs';", { loads: [TS] }],
+    ["import { a as b } from './t.cjs'", "import def, { a as b } from './t.cjs';", { loads: [TS] }],
+    ["export { y } from './t.cjs'", "export { y } from './t.cjs';", { loads: [TS] }],
+    ["export * from './a.cjs'", "export * as all from './a.cjs';", { loads: [AS] }],
+    ["import from a missing file", "import x from './gone.cjs';", { flagged: [/^import\('\.\/gone\.cjs'\) finds no file$/] }],
+    ['an import statement with no module', 'import x;', { flagged: [/^an import statement \(x;\) names no module/] }],
+    // process reached through a group, globalThis, require or a const
+    ['(process)[name]', `cp.spawnSync((process)[name], [${T}]);`, { spawned: [TS] }],
+    ['(process)[name] held in a spec', 'const spec = { command: (process)[name] };', { flagged: [/^\(process\)\[name\] held as a value/] }],
+    ["(process)['exec' + 'Path'] held in a spec", "const spec = { command: (process)['exec' + 'Path'] };", { flagged: [/^\(process\)\['exec'\+'Path'\] held as a value/] }],
+    ["globalThis['process'][name]", `cp.spawnSync(globalThis['process'][name], [${T}]);`, { spawned: [TS] }],
+    ["globalThis['process'][name] held in a spec", "const spec = { command: globalThis['process'][name] };", { flagged: [/held as a value/] }],
+    ["require('node:process')[name]", `cp.spawnSync(require('node:process')[name], [${T}]);`, { spawned: [TS] }],
+    ["require('node:process')[name] held in a spec", "const spec = { command: require('node:process')[name] };", { flagged: [/^require\('node:process'\)\[name\] held as a value/] }],
+    ['const p = process; p[name]', `const p = process;\ncp.spawnSync(p[name], [${T}]);`, { spawned: [TS] }],
+    ['const p = process; p[name] held in a spec', 'const p = process;\nconst spec = { command: p[name] };', { flagged: [/^p\[name\] held as a value/] }],
   ];
   for (const [label, body, expected] of rows) {
     const found = edges(body);
@@ -474,6 +513,20 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
     'const Kind = class { require(name) { return name; } };',
     // A computed key that is not execPath is no node read.
     "const key = 'env';\nconst seen = process[key];",
+    // A fork field of other data, fork and Worker destructured, argv items other than node's, a const
+    // holding process read for its environment, node's path checked as a file, import.meta, an
+    // import key, and npx starting a package rather than node.
+    'const isFork = repo.fork;',
+    "const { fork, spawn } = require('node:child_process');",
+    "const { Worker } = require('node:worker_threads');",
+    'const last = process.argv.at(-1);',
+    'const [, , command] = process.argv;',
+    'const { argv } = process;\nconst third = argv[2];',
+    'const p = process;\nconst home = p.env.HOME;',
+    'const there = fs.existsSync(process.execPath);',
+    'const here = import.meta.url;',
+    'const table = { import: 1 };',
+    "cp.spawnSync('npx', ['prettier', '--check', 'x.md']);",
   ].join('\n'));
   assert.deepEqual({ ...quiet }, { loads: [], data: [], spawned: [], unresolved: [], unresolvedSpawns: [], specScripts: [] });
 });
@@ -514,6 +567,42 @@ test('data files a reached module names from its own folder are declared in data
   has(runReal(copy, { ...copy.scope, data_reads: copy.scope.data_reads.filter(entry => entry !== item) }), /toolkit-gate-route\.cjs reads repo\/contracts\/controller-kernel\/stack-registry-v3\.json .*declare it in data_reads/);
 });
 
+// A data file named from the module's own folder through a parameter's default value (`root =
+// path.resolve(__dirname, ...)`, also in a destructured options object) or through a const list of
+// segments spread into the join is a read like a plain path.join(__dirname, ...). A root from the
+// working folder or a caller's argument stays the documented gap.
+test('data files named through a default-parameter root or a segment list are found', t => {
+  const root = tempRoot(t, 'data-forms');
+  for (const rel of ['repo/contracts/defaults.json', 'repo/contracts/jobs.json', 'repo/contracts/spread.json']) write(root, rel, '{}\n');
+  const found = body => dataPathsOf(new TreeReader(root), 'repo/scripts/reader.cjs', `'use strict';\nconst fs = require('node:fs');\nconst path = require('node:path');\n${body}\n`);
+  assert.deepEqual(found("const DEFAULT_REL = 'repo/contracts/defaults.json';\nfunction settings(root = path.resolve(__dirname, '..', '..')) { return fs.readFileSync(path.join(root, DEFAULT_REL), 'utf8'); }"), ['repo/contracts/defaults.json'], 'a default-parameter root');
+  assert.deepEqual(found("const CONTRACT = Object.freeze(['repo', 'contracts', 'jobs.json']);\nfunction read({ root = path.resolve(__dirname, '..', '..') } = {}) { return fs.readFileSync(path.join(root, ...CONTRACT)); }"), ['repo/contracts/jobs.json'], 'a frozen segment list under a destructured default root');
+  assert.deepEqual(found("const SEGMENTS = ['contracts', 'spread.json'];\nconst file = path.join(__dirname, '..', ...SEGMENTS);"), ['repo/contracts/spread.json'], 'a segment list under the module folder');
+  assert.deepEqual(found("const CONTRACT = ['repo', 'contracts', 'jobs.json'];\nfunction read({ root = process.cwd() } = {}) { return path.join(root, ...CONTRACT); }\nfunction other(root) { return path.join(root, 'repo', 'contracts', 'defaults.json'); }\nconst SOME = [name, 'jobs.json'];\nconst d = path.join(__dirname, ...SOME);"), [], 'a working-folder root, a caller root, a list with a part the check cannot evaluate');
+});
+
+// A launch spec that names its script through a const list, or through a helper the file calls with
+// the script, still has that script compared with the site's declared loads.
+test('a launch spec script held in a const list or handed to a helper is compared with loads', t => {
+  const site = 'process.execPath held as a value ({command:process.execPath) starts node with a script the check cannot follow';
+  const files = { 'repo/scripts/c.cjs': ENTRY('./spec.cjs'), 'repo/scripts/x.cjs': "'use strict';\n", 'repo/scripts/t.cjs': "'use strict';\n", 'repo/scripts/u.cjs': "'use strict';\n" };
+  const hooks = [row('claude', 'repo/scripts/c.cjs', ['Stop']), row('codex', 'repo/scripts/x.cjs', ['Stop'])];
+  const HEAD = "'use strict';\nconst path = require('node:path');\n";
+  const run = (source, loads) => fixture(t, {
+    claude: { Stop: ['repo/scripts/c.cjs'] }, codex: { Stop: ['repo/scripts/x.cjs'] },
+    files: { ...files, 'repo/scripts/spec.cjs': HEAD + source },
+    scope: { hooks, dynamic_spawns: [{ file: 'repo/scripts/spec.cjs', count: 1, sites: [site], loads, reason: 'Hands its launch spec to a runner.' }] },
+  })({ baseScope: null });
+  const LIST = script => `const ARGS = [path.join(__dirname, '${script}'), '--check'];\nmodule.exports = () => ({ command: process.execPath, args: ARGS });\n`;
+  const SPREAD = script => `const ARGS = Object.freeze([path.join(__dirname, '${script}')]);\nmodule.exports = () => ({ command: process.execPath, args: ['--no-warnings', ...ARGS] });\n`;
+  const HELPER = script => `const T = path.join(__dirname, '${script}');\nconst spec = (script, extra) => ({ command: process.execPath, args: [script, extra] });\nmodule.exports = () => spec(T, '--check');\n`;
+  const FUNCTION = script => `function spec(flag, script) {\n  return { command: process.execPath, args: [flag, script] };\n}\nmodule.exports = () => spec('--check', path.join(__dirname, '${script}'));\n`;
+  for (const [label, build] of [['a const list', LIST], ['a spread frozen list', SPREAD], ['an arrow helper', HELPER], ['a function helper', FUNCTION]]) {
+    assert.deepEqual(run(build('t.cjs'), ['repo/scripts/t.cjs']).errors, [], `${label}: the script is in loads`);
+    has(run(build('u.cjs'), ['repo/scripts/t.cjs']), /^dynamic_spawns repo\/scripts\/spec\.cjs: its launch spec starts repo\/scripts\/u\.cjs, which its loads do not list$/);
+  }
+});
+
 // A launch spec that holds node's path as a value (a declared site) names its script beside it; the
 // scripts it names that the check can evaluate are in the declaration's loads, so swapping the script
 // cannot leave loads stale while the site text stays the same.
@@ -533,16 +622,25 @@ test('the scripts a declared launch spec names are in its loads', t => {
 
 // The walk over the real hooks runs on every standing merge and in every hook pack merge row, so it
 // stays near the time of a plain scan of the same files (it was about 6 scans before the second
-// hook-graph review's forms, then about 12).
+// hook-graph review's forms, then about 12). Each walk runs between two scans and is measured against
+// their mean, and the test takes the median of those ratios, so load from other processes slows both
+// sides of a ratio alike and a burst lands in one ratio, not in the result.
 test('the hook graph walk over the real hooks stays within a few plain scans of the same files', () => {
   const { ownerReach } = require('../scripts/toolkit-hook-graph.cjs');
   const texts = [...ownerReach(new TreeReader(ROOT)).nodes.keys()].map(rel => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8'));
-  const best = run => { let least = Infinity; for (let round = 0; round < 5; round += 1) { const start = performance.now(); run(); least = Math.min(least, performance.now() - start); } return least; };
-  const walk = best(() => ownerReach(new TreeReader(ROOT)));
-  const scan = best(() => texts.reduce((count, text) => count + text.match(/[\w$]+|\S/g).length, 0));
-  assert.ok(walk <= WALK_SCANS * scan, `the walk took ${Math.round(walk)} ms, ${(walk / scan).toFixed(1)} scans of ${Math.round(scan)} ms (budget ${WALK_SCANS})`);
+  const timed = run => { const start = performance.now(); run(); return performance.now() - start; };
+  const scan = () => texts.reduce((count, text) => count + text.match(/[\w$]+|\S/g).length, 0);
+  const ratios = [];
+  for (let round = 0; round < WALK_PAIRS; round += 1) {
+    const before = timed(scan);
+    const walk = timed(() => ownerReach(new TreeReader(ROOT)));
+    ratios.push(walk / ((before + timed(scan)) / 2));
+  }
+  const median = [...ratios].sort((a, b) => a - b)[Math.floor(WALK_PAIRS / 2)];
+  assert.ok(median <= WALK_SCANS, `the walk took a median of ${median.toFixed(1)} scans over ${WALK_PAIRS} paired rounds (${ratios.map(ratio => ratio.toFixed(1)).join(', ')}; budget ${WALK_SCANS})`);
 });
 const WALK_SCANS = 7;
+const WALK_PAIRS = 7;
 
 test('a boundary is not walked, and a tracked hooks.json no harness lists fails', t => {
   const files = { 'repo/scripts/c.cjs': ENTRY('./updater.cjs'), 'repo/scripts/x.cjs': ENTRY('./updater.cjs'), 'repo/scripts/updater.cjs': ENTRY('./inner.cjs'), 'repo/scripts/inner.cjs': "'use strict';\nconst SHELLS = ['Bash'];\n" };
