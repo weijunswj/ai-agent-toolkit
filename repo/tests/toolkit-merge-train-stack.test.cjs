@@ -49,8 +49,9 @@ test('a build on main beside an open train refuses, names how to stack, and --se
   const beside = train.run(['build', '--manifest', manifest, '--branch', 'toolkit-train/fork-check', '--main', 'main', '--live', fork], f.repo, f.opts);
   assert.equal(beside.ok, true, JSON.stringify(beside));
 
-  // Rebuilding the open train's own branch on main (main moved) is not beside it.
-  const rebuilt = train.run(['build', '--manifest', f.manifestFile({ members: [f.member(1, one)] }, 'again.json'), '--branch', 'toolkit-train/one', '--main', 'main', '--live', open], f.repo, f.opts);
+  // Rebuilding the open train on main (main moved) is not beside it: on a new branch that replaces it,
+  // since its pushed branch only moves forward.
+  const rebuilt = train.run(['build', '--manifest', f.manifestFile({ members: [f.member(1, one)] }, 'again.json'), '--branch', 'toolkit-train/one-r2', '--replaces', '50', '--main', 'main', '--live', open], f.repo, f.opts);
   assert.equal(rebuilt.ok, true, JSON.stringify(rebuilt));
 
   const out = path.join(f.root, 'separate.json');

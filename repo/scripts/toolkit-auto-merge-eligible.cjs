@@ -112,6 +112,7 @@ const TOOLKIT = Object.freeze([
   [/^repo\/scripts\/toolkit-merge-train\.cjs$/, 'the merge train, which names the auto-merge route'],
   [/^repo\/scripts\/toolkit-merge-train-finder\.cjs$/, 'the merge train finder, which sets the member tiers the auto-merge route reads'],
   [/^repo\/scripts\/toolkit-merge-train-regen\.cjs$/, 'the merge train\'s list of generated files it rebuilds instead of ejecting a member'],
+  [/^repo\/scripts\/toolkit-merge-train-steps\.cjs$/, 'the merge train\'s printed steps, which name its rebuild and replace route'],
   [/^repo\/scripts\/toolkit-rebump-(?:prs|report)\.cjs$/, 'the re-bump scripts that run with the push key'],
   [/^repo\/scripts\/toolkit-rebump-action\.sh$/, 'the re-bump scripts that run with the push key'],
   [/^repo\/source-watch\/reviews\//, 'a source-watch notice report, which closes unmerged once triaged and never merges'],

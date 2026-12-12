@@ -774,6 +774,20 @@ test('O-37 a ready pull request left waiting with main free stops the controller
   assert.match(once, /- LAND_DUE on PR #2: /);
 });
 
+// PR 1858 G2 L5: with main red at its head, the landing step says to fix main first and names MAIN_RED.
+// Red on main: the step said "Land each this turn" with main red.
+test('O-37m with main red at its head, the landing step says to fix main first, naming MAIN_RED', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+  fx.github.mainContexts = [{ ...GREEN_RUN[0], conclusion: 'FAILURE' }];
+  ready(fx, 2, 'a'.repeat(40));
+  const result = fx.run();
+  assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
+  const lines = result.output.reason.split('\n');
+  assert.match(result.output.reason, /- LAND_DUE on PR #2: /);
+  assert.equal(lines.some(line => line.startsWith('Land each this turn')), false, result.output.reason);
+  assert.match(lines.find(line => line.startsWith('Main is red')) || result.output.reason, /^Main is red at [0-9a-f]{7} \(MAIN_RED\): fix main first \(gh run list --commit <main's head>, then gh run view <run> --log-failed; fix it or revert the change that broke it\) and land nothing on it until it is green\. Then land each by the landing rule: run node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --pr <n> --out <file>, alone/);
+});
+
 // #1467 row 8 (seen 3 Dec 2026): the owed check listed PR 1731 to board while `toolkit-merge-train.cjs find`
 // skipped it for its PASS's 2 Lows. The live ready read judges a verdict as find does: green checks and a
 // PASS listing Lows or open Mediums owe a fix (FIX_DUE), never LAND_DUE or TRAIN_BOARD_DUE, with main free
