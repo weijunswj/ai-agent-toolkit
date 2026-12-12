@@ -68,9 +68,40 @@ class MapRulesTests(unittest.TestCase):
                 self.assertEqual(result["category"], category)
                 self.assertEqual([rule["rule"] for rule in result["map_rules"]], [row["Issue"] for row in maps_rows()])
 
+    def test_a_map_named_in_the_categorys_own_row_carries_the_maps_rows(self):
+        # These categories' Decision_Rules name no map, but their own ui-reasoning row does (a map
+        # colour, a map/list toggle), so they carry the Maps rows too.
+        for query, category in (
+            ("ride hailing app", "Ride Hailing / Transportation"),
+            ("parking finder app", "Parking Finder"),
+            ("public transit guide", "Public Transit Guide"),
+            ("running and cycling GPS app", "Running & Cycling GPS"),
+            ("food delivery app", "Food Delivery / On-Demand"),
+            ("local events discovery app", "Local Events & Discovery"),
+            ("road trip planner", "Road Trip Planner"),
+            ("autonomous drone fleet manager", "Autonomous Drone Fleet Manager"),
+            ("classifieds buy sell site", "Classifieds / Buy-Sell"),
+        ):
+            with self.subTest(query=query):
+                result = self.generate(query)
+                self.assertEqual(result["category"], category)
+                self.assertEqual([rule["rule"] for rule in result["map_rules"]], [row["Issue"] for row in maps_rows()])
+                self.assertIn("- Map rules:\n", self.design_system.format_markdown(result))
+
+    def test_map_only_counts_as_a_whole_word_of_the_row_and_not_a_seat_or_heat_map(self):
+        names = self.design_system._names_a_map
+        self.assertTrue(names("Brand primary + map neutral"))
+        self.assertTrue(names("Photo-first cards + map/list toggle"))
+        self.assertTrue(names("Tactical Green + Map Dark"))
+        self.assertFalse(names("Event theme colors + seat map neutral"))
+        self.assertFalse(names("Seat-map hover states"))
+        self.assertFalse(names("Data-Dense Dashboard + Heat Map & Heatmap Style"))
+        self.assertFalse(names("Timeline roadmap + sitemap footer"))
+
     def test_products_without_a_geographic_map_carry_none(self):
         # A seat map is a seating chart, not a tiled geographic map: no tile attribution or choropleths.
-        for query in ("concert ticketing box office", "SaaS dashboard", "coffee shop website"):
+        # A heat map is a chart style, not a geographic map.
+        for query in ("concert ticketing box office", "SaaS dashboard", "coffee shop website", "analytics dashboard"):
             with self.subTest(query=query):
                 result = self.generate(query)
                 self.assertEqual(result["map_rules"], [])

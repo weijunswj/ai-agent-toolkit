@@ -218,7 +218,8 @@ class PrRebumpOperation {
   versionFromFile(cwd) { return JSON.parse(fs.readFileSync(path.join(cwd, VERSION_REL_PATH), 'utf8')).version; }
   // The scratch clone --apply makes is removed on every outcome but held, which keeps it for
   // inspection and names it in `scratch`. A clone that cannot be removed (after retrying a held
-  // file) is named in `scratch_left` and leaves the result as it was.
+  // file) is named in `scratch_left`, with the remover's error code (its message when it has none)
+  // in `scratch_left_reason`, and leaves the result as it was.
   process(pr) {
     const run = {};
     const result = this.attempt(pr, run);
@@ -226,8 +227,8 @@ class PrRebumpOperation {
     try {
       removeHeld(run.scratch, { what: 'the re-bump scratch clone' });
       return result;
-    } catch {
-      return { ...result, scratch_left: run.scratch };
+    } catch (error) {
+      return { ...result, scratch_left: run.scratch, scratch_left_reason: error.code || error.message };
     }
   }
   attempt(pr, run) {

@@ -43,6 +43,8 @@ const RULE_PART = /\{[^{}]*\}/g;
 // What a {...} part becomes when a name is compared as a pattern. NAME never allows it, so it never
 // stands for a letter of the name.
 const ANY = '*';
+// The most live places one REHEARSAL_NAME_IS_LIVE reason lists, so a big map's output stays small.
+const SHOWN_PLACES = 3;
 const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 // The one rule for printing an env key name, used by both checkers: upper-case snake case whose
@@ -228,12 +230,29 @@ function checkMap(map) {
   }
 
   // A rehearsal name that can be filled in to any live name (case aside; either may be a naming
-  // rule) could point the rehearsal at live.
-  const livePatterns = resources.filter((entry) => typeof entry.live_name === 'string').map((entry) => namePattern(entry.live_name));
-  const canBeLive = (name) => livePatterns.some((live) => patternsMeet(namePattern(name), live));
+  // rule) could point the rehearsal at live. Only names that pass NAME are compared: a name that
+  // fails it already fails the map, and NAME's length cap keeps the walk small.
+  const comparable = (name) => typeof name === 'string' && NAME.test(name);
+  const livePatterns = resources.filter((entry) => comparable(entry.live_name))
+    .map((entry) => ({ place: `${entry.where}.live_name`, pattern: namePattern(entry.live_name) }));
+  // The places of the live entries a name can match, up to `limit`; the scan stops there.
+  const livePlaces = (name, limit) => {
+    const places = [];
+    if (!comparable(name)) return places;
+    const pattern = namePattern(name);
+    for (const live of livePatterns) {
+      if (places.length >= limit) break;
+      if (patternsMeet(pattern, live.pattern)) places.push(live.place);
+    }
+    return places;
+  };
+  const canBeLive = (name) => livePlaces(name, 1).length > 0;
   for (const resource of resources) {
-    if (typeof resource.name === 'string' && canBeLive(resource.name)) {
-      fail(reasons, REASONS.REHEARSAL_NAME_IS_LIVE, `${resource.where}.name can be a live name once its {...} parts are filled in (each may stand for any text, none included); a rehearsal resource needs a name of its own`);
+    // One more than is shown, so the reason can say there are more without listing them all.
+    const places = livePlaces(resource.name, SHOWN_PLACES + 1);
+    if (places.length) {
+      const shown = places.slice(0, SHOWN_PLACES).join(', ') + (places.length > SHOWN_PLACES ? ' and more' : '');
+      fail(reasons, REASONS.REHEARSAL_NAME_IS_LIVE, `${resource.where}.name can be a live name once the {...} parts of it or of a live naming rule are filled in (each may stand for any text, none included): it can be the live name at ${shown}; a rehearsal resource needs a name of its own`);
     }
   }
 
@@ -252,7 +271,7 @@ function checkMap(map) {
   }
 
   // Cleanup may only empty or delete buckets the map names as rehearsal buckets.
-  const rehearsalBuckets = new Set(resources.filter((entry) => entry.kind === BUCKET_KIND && typeof entry.name === 'string' &&
+  const rehearsalBuckets = new Set(resources.filter((entry) => entry.kind === BUCKET_KIND && comparable(entry.name) &&
     !canBeLive(entry.name)).map((entry) => nameKey(entry.name)));
   if (!isObject(map.cleanup)) fail(reasons, REASONS.MAP_INVALID, 'cleanup must be an object with buckets');
   else {
