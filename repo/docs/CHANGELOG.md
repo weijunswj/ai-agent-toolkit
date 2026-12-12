@@ -4,16 +4,32 @@
 
 ### Fixed
 
-- **Codex setup heals an old unfinished-update record:** when an earlier setup run's plugin replacement never finished and Codex later installed a plugin copy by itself, `refresh toolkit` refused on every run, because the installed copy lacked the Windows hook launchers and runtime record that only setup adds, and because it sat below the current version. Setup now runs its own repair of the installed copy first, reads back again, and treats the old record as finished when the marketplace is still bound to the source it asked for and Codex reports a copy at or above the version it asked for that passes its checks. It then carries on as usual, bringing the copy to the current version through one new recorded step. It still refuses, with no native plugin or journal change (setup's own Toolkit-only repair writes may remain), when the binding is missing, changed or cannot be verified, or, unless the current copy already verifies, when Codex lists no copy or one without a plain `x.y.z` version, the copy is below the asked-for version, the record asked for another source, carries no plain version or cannot be read, or the copy still fails after the repair, and it never replays the unfinished marketplace or plugin step. The old record stays in the setup journal (as `previous_entry` when a new step follows) as recovery evidence.
+- **A check that never finishes loading no longer lets a commit, push or pull request through:** when the attribution guard or the shell reader it loads stalls, Claude Code and Codex used to stop the hook at its timeout and run the call. A shell call a quick screen flags as a commit, a push or a pull request command (its words read as the shell gets them, so a tab or a line break between two words counts as a space) is now checked in the hook's own node process, stopped and refused if it has not loaded in 20 seconds or answered in time; a plain git read still runs, and every other call is checked as before.
+- **A caret no longer gets a user-state read past the merge hold:** cmd.exe drops a caret inside a word, so `.ai^-agent-toolkit` and `user^-state` reached Toolkit's user-state files. The user-state words and the folder reader now also read the command with its carets dropped, on both hosts.
+- **A spelled script name no longer skips the gate chat check:** a planning or build chat's `programme."cjs" bind` or `toolkit-store.c'js' save` for another job is read and refused like the plain spelling.
+- **The nested-shell refusal names its real cause:** a command that starts more than 16 nested shells with no push in it is now told it has too many nested shells to read, not that it could push.
+- **One brace budget per command, nested runner scripts included:** the merge hold's nested-shell and hook-feed readers now spend the command's one brace budget, as the hook design says.
+
+### Added
+
+- **`toolkit env` key backup that survives Windows clearing Credential Manager:** `backup setup` seals every stored key into one encrypted file, `~/.ai-agent-toolkit/env/key-backup.json` (scrypt N=2^17 with AES-256-GCM and Curve25519 key exchange), and `restore` puts back every key Credential Manager is missing after one passphrase entry. `backup status` and `backup sync` work names-only with no passphrase, and `backup reset` makes a new backup for a forgotten passphrase, keeping the old file aside.
+- **Every save keeps the backup current with no passphrase:** `set`, edit saves, "done" and `import-codex-env` seal new values with the backup's public key; a deleted line in a saved edit file removes that key from the backup too. A failed backup write is named and never undoes the store write.
+- **The passphrase** is at least 10 characters, visible while typing and wiped from the window at Enter, read only in a PowerShell window the owner opened, never from an agent shell, a pipe, a file, an argument or an environment variable. A wrong passphrase changes nothing. Restore only adds keys.
 
 ### Changed
 
-- **Host config writes playbook: a leftover step record is evidence, never a lock:** setup decides from what it reads now. It runs only that host's own safe repair, reads back again, and refuses only when the binding is missing, changed or cannot be verified, or, unless the current copy already verifies, when the host lists no copy or one without a plain version, the copy is older than the step asked for, the record names another source or no plain version or cannot be read, or the copy still fails after the repair.
+- **A save keeps wiped key names the backup holds,** so `restore` can still put them back; it drops only names that neither the store nor the backup holds.
+- **A save that only drops old names says "No key values changed."** instead of "No changes.", which read as a contradiction next to the dropped names.
+- **The 30-minute close names what its save dropped:** when `set`, `status`, `import-codex-env`, `edit` or "done" closes an edit and applies its last save, that command names the dropped key names, once.
 
-### Tests
+## 3.302.3
 
-- **Every host heals an interrupted plugin update:** `repo/tests/setup-interrupted-update.test.cjs` runs, for each host setup supports, an interrupted plugin update followed by the host refreshing the plugin by itself, then checks that the next refresh brings the plugin current and keeps the leftover record. Each host's stubbed world lives in `repo/tests/support/interrupted-update/`, and a supported host without one fails the test. The fake Codex and Claude Code CLIs moved into shared test support.
-- **Codex unfinished-step readback:** new cases cover healing when Codex installed the current version or a newer, not yet current one, and refusing with no native or journal change for a copy below the asked-for version, a missing or rebound marketplace, a record that asked for another source or carries no plain version, a copy that still fails after the repair, and an unreadable record.
+### Fixed
+
+- **Each app's setup gap is told on its own:** once one app's setup recorded its setup rows on a computer, another app whose plugin runs there but whose setup recorded none is now told once, in the update notice, that settings may have been added since its last setup and that saying setup toolkit in that app shows them. Before, that app was never counted or told.
+- **The update notice's one-time setup lines are said once:** the bridge now marks such a line said under its lock, with the same-source downgrade check, before the notice prints it. Two session starts close together no longer both say it, and marking it no longer writes an older bridge version back over a newer one of the same source.
+- **The automatic updates registry entry names its off switch:** it now says the bridge flag --disable-auto-sync stops Codex's session-start refresh of the global rules (and, with no managed checkout recorded, the session-start hook), and a registry test fails any entry no one chooses whose bridge key a flag turns on or off without naming that flag.
+- **An acorn security fix never waits with another package's:** this repository's Dependabot config adds a security-update group of acorn alone, so with GitHub's grouped security updates setting on, an acorn security fix (held for its vet) no longer holds other npm security fixes. The Bridge doc says a repository that holds a package does the same.
 
 ## 3.302.2
 
