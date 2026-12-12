@@ -28,3 +28,10 @@ updates:
         # dependency auto-merge workflow comments on as held and never arms. Each new version is
         # vetted first (evidence/vet-acorn in the evidence store) and lands through the owner's merge.
         exclude-patterns: ["acorn"]
+      # A security-update group of acorn alone: with group rules for security updates here, GitHub
+      # groups this entry's security updates by them, not by the repository's grouped security updates
+      # setting, so an acorn security fix never shares a pull request with another package's fix.
+      # Every other npm security fix matches no rule and comes in a pull request of its own.
+      npm-held-acorn-security:
+        applies-to: security-updates
+        patterns: ["acorn"]
