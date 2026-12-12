@@ -111,7 +111,7 @@ const { mergeTrainMembers, mainCheckMayStart } = require('../../skills/github-pr
 const { dependencyUpdate } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
 const protection = require('./toolkit-governance-protection.cjs');
-const { failedBoarding, landingRoute, stackTip } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
+const { failedBoarding, landingRoute, stackTip, theirLandings } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
 const { prClaims } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
 const reviewCap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
@@ -518,14 +518,23 @@ function checksRunning(contexts, required) {
 // The pull requests landing alone right now: open, not a draft, based on the default branch, not a
 // train and on no train, carrying its own version bump, with a required check still running at its
 // head. While one is in flight and no train is open, a train built on main now would fight it over
-// one version (landing-route.cjs WAIT_FOR). Any account's: main is shared. Another account's open train
-// (`foreign`, its numbers) is waited for whatever its checks say, since it is never ours to join or
-// stack onto (one controller per GitHub account, owner decision D2 A): ours starts once it lands or closes.
+// one version (landing-route.cjs WAIT_FOR). Any account's: main is shared. Another account's landing in
+// flight (`foreign`, its train numbers from landing-route.cjs theirLandings: not a draft, on any base) is
+// waited for whatever its checks say, since it is never ours to join or stack onto (one controller per
+// GitHub account, owner decision D2 A): ours starts once it lands or closes.
 function loneLandings(pulls, facts, { branch, required, held, trains, foreign = new Set() }) {
-  return pulls.filter(pull => !pull.draft && pull.base && pull.base.ref === branch && !held.has(pull.number)
-    && !trains.some(entry => entry.pr === pull.number) && (!mergeTrainMembers(pull.body) || foreign.has(pull.number)))
-    .filter(pull => foreign.has(pull.number) || (checksRunning(facts.checks(pull.head && pull.head.sha), required) && facts.files(pull.number).includes(VERSION_FILE)))
+  const alone = pulls.filter(pull => !pull.draft && pull.base && pull.base.ref === branch && !held.has(pull.number)
+    && !trains.some(entry => entry.pr === pull.number) && !mergeTrainMembers(pull.body) && !foreign.has(pull.number))
+    .filter(pull => checksRunning(facts.checks(pull.head && pull.head.sha), required) && facts.files(pull.number).includes(VERSION_FILE))
     .map(pull => pull.number);
+  return [...foreign, ...alone];
+}
+
+// Another account's trains in flight (landing-route.cjs theirLandings), from the open pull requests and the
+// trains `ours` lists (openTrains with the account): every other open train that is not a draft, on any base.
+function foreignLandings(pulls, repository, ours) {
+  const pullOf = entry => pulls.find(pull => pull.number === entry.pr) || {};
+  return new Set(theirLandings(openTrains(pulls, repository).map(entry => ({ pr: entry.pr, draft: pullOf(entry).draft === true, ours: ours.some(own => own.pr === entry.pr) }))));
 }
 
 // The trains reached by stacking on `branch`, directly or through other stacked trains.
@@ -560,21 +569,39 @@ function readOpenPulls(cwd, repository, liveFile) {
 // open train of ours: `ontoPr`, the train a manifest's onto names, and any open train at that head are
 // checked as boarding, and a commit that is no open train's head now (an earlier head of any train, or a
 // stale manifest's) is refused, so a build never stacks onto another account's train at an older commit.
-function openForBoarding(cwd, repository, liveFile, boarding = [], onto = null, ontoPr = null) {
+// `replaces` (build --replaces: the open train this build rebuilds) changes the step the refusal names.
+function openForBoarding(cwd, repository, liveFile, boarding = [], onto = null, ontoPr = null, replaces = null) {
   const open = readOpenPulls(cwd, repository, liveFile);
-  const at = onto ? openTrains(open.pulls, open.repository).filter(entry => entry.head === onto).map(entry => entry.pr) : [];
+  const trains = onto ? openTrains(open.pulls, open.repository) : [];
+  const at = trains.filter(entry => entry.head === onto).map(entry => entry.pr);
   const below = [...new Set([...at, ...(onto && ontoPr ? [ontoPr] : [])])];
   const theirs = [...boarding, [below, 'train']].flatMap(([prs, what]) => aboardProblems(open.pulls, prs, open.viewer, what));
-  if (onto && !at.length) theirs.push(`${onto.slice(0, 12)} is not the current head of an open train of ours: the train it was taken from moved, landed or closed, or another account opened it, so run find again (it writes the onto to stack on), or build on main`);
+  if (onto && !at.length) theirs.push(staleOnto(onto, replaces, trains.find(entry => entry.pr === ontoPr) || null, ontoPr));
   return theirs.length ? { open, problem: theirs.join('; ') } : { open };
+}
+
+// Why a stacked build's `onto` is refused when it is no open train's current head, and the step that works.
+// A fresh build is told to run find again (it writes the onto to stack on). A rebuild of an open train
+// (`replaces`) is not: find writes nothing for that train's members while it is open, and a build on main
+// is refused while a train is open, so it is told to point the manifest's onto at the train below's head
+// now (`below`, the open train the manifest's onto names, `ontoPr`), or to drop the onto when that train is
+// no longer open, or to close the train it replaces and run find again, or to build beside on purpose.
+function staleOnto(onto, replaces, below, ontoPr) {
+  const stale = `${onto.slice(0, 12)} is not the current head of an open train of ours: the train it was taken from moved, landed or closed, or another account opened it`;
+  if (!replaces) return `${stale}, so run find again (it writes the onto to stack on), or build on main`;
+  const fix = below
+    ? `set the manifest's onto head to train #${below.pr}'s head now, ${below.head} (git fetch origin ${below.branch} first), and build again`
+    : `train #${ontoPr || '?'} is no longer open, so remove the manifest's onto and build again (it then builds on main)`;
+  return `${stale}, so this rebuild of #${replaces} cannot stack on it: ${fix}; or close #${replaces} and run find again (find writes nothing for #${replaces}'s members while it is open); or pass --separate "<reason>" to build on main beside the open trains on purpose`;
 }
 
 // Why a build on main would run beside an open train, or none, from the open pull requests (openPulls).
 // The train this build replaces (--replaces: rebuilding it on main after main moved is how it catches up),
 // this branch's own train and the trains stacked on either do not count. Only our own train is offered to
-// stack onto; another account's (any, while the login is unread) is waited for until it lands or closes, as
-// find does (loneLandings). Another account's draft train is no landing in flight, as find and the sweep
-// read it (they skip drafts), so it does not count either: the train find writes beside it builds.
+// stack onto; another account's landing in flight (landing-route.cjs theirLandings: its train that is not a
+// draft, on any base; any train while the login is unread) is waited for until it lands or closes, by the
+// rule find (loneLandings) and the sweep read, so the train find writes beside another account's draft
+// train builds, and find never writes one beside a train of theirs that build would refuse.
 function trainsBeside({ repository, pulls, viewer }, branch, replaced = null) {
   const trains = openTrains(pulls, repository);
   const roots = replaced ? [branch, replaced.branch] : [branch];
@@ -584,7 +611,8 @@ function trainsBeside({ repository, pulls, viewer }, branch, replaced = null) {
   const account = viewer();
   const pullOf = entry => pulls.find(pull => pull.number === entry.pr) || {};
   const isOurs = entry => account.known && account.actsOn(pullOf(entry));
-  const beside = open.filter(entry => isOurs(entry) || !pullOf(entry).draft);
+  const theirs = new Set(theirLandings(open.map(entry => ({ pr: entry.pr, draft: pullOf(entry).draft === true, ours: isOurs(entry) }))));
+  const beside = open.filter(entry => isOurs(entry) || theirs.has(entry.pr));
   if (!beside.length) return [];
   const ours = beside.filter(isOurs);
   const named = beside.map(entry => `#${entry.pr}`).join(', ');
@@ -614,7 +642,7 @@ function find(cwd, options, maxMembers) {
   // A failed boarding this computer saw closes its train at once, whatever the body says yet; on every
   // other computer the `Ejected:` comment posted on the train pull request does.
   const open = openTrains(pulls, repository, number => facts.comments(number), account);
-  const foreign = new Set(openTrains(pulls, repository).map(entry => entry.pr).filter(number => !open.some(entry => entry.pr === number)));
+  const foreign = foreignLandings(pulls, repository, open);
   const failed = new BoardingFailures(options.registryOptions || {}).closedBranches(repository, open.map(entry => entry.branch));
   const trains = open.map(entry => (failed.has(entry.branch) ? { ...entry, closed: true } : entry));
   const held = new Set(pulls.filter(pull => trains.some(entry => entry.pr === pull.number)).flatMap(pull => mergeTrainMembers(pull.body)));

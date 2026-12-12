@@ -340,3 +340,85 @@ test('cloud sweep: acts for the repository owner when it is a user account; an o
     assert.deepEqual(run({ ...options, raised: true }).open('LAND_DUE'), [8], `${what}: a raised finding is held, never cleared`);
   }
 });
+
+// PR 2058 G2 L2: find, the sweep and build share one rule for another account's landing in flight
+// (landing-route.cjs theirLandings): its train that is not a draft, on any base. Red on the parent: their
+// non-draft train stacked on their own draft train, or on any branch that is neither main nor a train, was
+// waited for by build only, so find wrote a train build then refused, and the sweep called ours due.
+test('find, build and the sweep: another account\'s train on any base, stacked on their draft train included, is waited for by all three alike', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const ready = [one, two].map((head, i) => ({ pull: { ...pull(i + 1), head: { ...pull(i + 1).head, sha: head } }, comments: [verdict(head)] }));
+  const draft = { ...trainPull(50, MATE, 7), draft: true };
+  for (const [what, above] of [
+    ['stacked on their draft train', { ...trainPull(51, MATE, 8), base: { ref: 'toolkit-train/50' } }],
+    ['on a branch that is neither main nor a train', { ...trainPull(51, MATE, 8), base: { ref: 'release/next' } }],
+  ]) {
+    const file = live(f, { ready, others: [draft, above], checks: { [sha(50)]: green, [sha(51)]: green } });
+    const found = find(f, file);
+    assert.equal(found.result.written, false, `${what}: ${JSON.stringify(found.result)}`);
+    assert.equal(found.result.landing, '#51', what);
+    assert.match(found.result.next[0], /^#51 is another account's open train, never ours to join or stack onto/, what);
+    // build agrees: on main beside it, it is refused for the same train, so find and build never loop.
+    const manifest = f.manifestFile({ members: [f.member(1, one), f.member(2, two)] }, `beside-${what.length}.json`);
+    const beside = train.run(['build', '--manifest', manifest, '--branch', `toolkit-train/ours-${what.length}`, '--main', 'main', '--live', file], f.repo, f.opts);
+    assert.equal(beside.ok, false, what);
+    assert.match(beside.problems.join('\n'), /train #51 is open and another account opened it/, what);
+    assert.doesNotMatch(beside.problems.join('\n'), /#50/, `${what}: their draft train holds nothing`);
+  }
+
+  // The sweep reads the same rule: no landing finding for our ready pull request while their train waits.
+  for (const base of ['toolkit-train/50', 'release/next']) {
+    const fx = sweep();
+    fx.pr(8); fx.pass(8);
+    fx.pr(50, { by: MATE, branch: 'toolkit-train/50', isDraft: true, body: trainBody(7) });
+    fx.pr(51, { by: MATE, branch: 'toolkit-train/51', base, body: trainBody(6) });
+    fx.run();
+    assert.deepEqual([fx.open('LAND_DUE'), fx.open('TRAIN_BOARD_DUE')], [[], []], `${base}: ours waits for their train`);
+  }
+});
+
+// PR 2058 G2 L3: a rebuild (build --replaces) of our stacked train whose manifest onto names an earlier
+// head of our train below is refused with the routes that work, never "run find again" (find writes
+// nothing for an open train's members) or "build on main" (refused while a train is open). Red on the
+// parent: the refusal named only those two.
+test('build --replaces: a stale onto names the routes that work for a rebuild, and the one it names builds', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const earlier = f.branch('toolkit-train/50', { 'd.txt': 'our train below\n' });
+  const now = f.branch('toolkit-train/50-moved', { 'd.txt': 'our train below, moved on\n' });
+  const members = [f.member(1, one), f.member(2, two)];
+  const below = { ...trainPull(50, ME, 7), head: { sha: now, ref: 'toolkit-train/50', repo: { full_name: 'example/repo' } } };
+  const ours51 = { ...pull(51), head: { sha: sha(51), ref: 'toolkit-train/51', repo: { full_name: 'example/repo' } }, base: { ref: 'toolkit-train/50' },
+    body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n| #1 | \`${one}\` | NORMAL | patch | x |\n| #2 | \`${two}\` | NORMAL | patch | x |\n` };
+  const ready = [one, two].map((head, i) => ({ pull: { ...pull(i + 1), head: { ...pull(i + 1).head, sha: head } }, comments: [verdict(head)] }));
+  const rebuild = (onto, others, branch) => train.run(['build', '--manifest', f.manifestFile({ ...(onto ? { onto } : {}), members }, `${branch.replace(/\//g, '-')}.json`), '--branch', branch, '--replaces', '51', '--main', 'main',
+    '--live', live(f, { ready, others, checks: { [now]: green, [sha(51)]: green } })], f.repo, f.opts);
+
+  const stale = rebuild({ pr: 50, branch: 'toolkit-train/50', head: earlier }, [below, ours51], 'toolkit-train/51-r2');
+  assert.equal(stale.ok, false, JSON.stringify(stale));
+  const said = stale.problems.join('\n');
+  assert.match(said, /this rebuild of #51 cannot stack on it: set the manifest's onto head to train #50's head now, [0-9a-f]{40} \(git fetch origin toolkit-train\/50 first\), and build again/);
+  assert.ok(said.includes(now), 'it names the head the train below has now');
+  assert.match(said, /or close #51 and run find again \(find writes nothing for #51's members while it is open\); or pass --separate/);
+  assert.doesNotMatch(said, /it writes the onto to stack on|or build on main$/);
+  // The route it names builds.
+  const fixed = rebuild({ pr: 50, branch: 'toolkit-train/50', head: now }, [below, ours51], 'toolkit-train/51-r3');
+  assert.equal(fixed.ok, true, JSON.stringify(fixed));
+  assert.equal(fixed.stacked, true);
+
+  // The train below landed or closed: the rebuild is told to drop the onto, and without it, it builds on main.
+  const gone = rebuild({ pr: 50, branch: 'toolkit-train/50', head: earlier }, [ours51], 'toolkit-train/51-r4');
+  assert.equal(gone.ok, false, JSON.stringify(gone));
+  assert.match(gone.problems.join('\n'), /train #50 is no longer open, so remove the manifest's onto and build again/);
+  const onMain = rebuild(null, [ours51], 'toolkit-train/51-r5');
+  assert.equal(onMain.ok, true, JSON.stringify(onMain));
+  assert.equal(onMain.stacked, false);
+
+  // A fresh build (no --replaces) keeps its own step: run find again.
+  const fresh = train.run(['build', '--manifest', f.manifestFile({ onto: { pr: 50, branch: 'toolkit-train/50', head: earlier }, members }, 'fresh.json'), '--branch', 'toolkit-train/fresh', '--main', 'main',
+    '--live', live(f, { ready, others: [below] })], f.repo, f.opts);
+  assert.match(fresh.problems.join('\n'), /is not the current head of an open train of ours: .*run find again \(it writes the onto to stack on\), or build on main/);
+});

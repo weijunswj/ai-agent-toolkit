@@ -7786,7 +7786,7 @@ function boardingOf(read, open, required, now, options = {}) {
   if (!(account instanceof OwnAccount)) throw new TypeError('boardingOf needs the controller\'s own account (own-account.cjs)');
   const { movedPast, verdictFor, verdictHeads } = require('./g2-verdict.cjs');
   const { mainCheckMayStart } = require('./issue-closure.cjs');
-  const { TRAIN_CAP, failedBoarding, landingRoute } = require('./landing-route.cjs');
+  const { TRAIN_CAP, failedBoarding, landingRoute, theirLandings } = require('./landing-route.cjs');
   const branch = read.main.branch;
   // Our own pull requests (and bots', handled as before: own-account.cjs actsOn), each with only the comments
   // our account wrote; every other account's is named only.
@@ -7806,7 +7806,10 @@ function boardingOf(read, open, required, now, options = {}) {
   const trainPrs = trainsOff ? [] : open.filter(pr => (pr.train || []).length && ownTrain(pr)).sort((a, b) => a.number - b.number);
   const held = new Set(trainPrs.flatMap(pr => pr.train.map(row => row.pr)));
   const isTrain = number => trainPrs.some(train => train.number === number);
-  const theirTrain = number => !trainsOff && open.some(pr => pr.number === number && (pr.train || []).length && (!here || String(pr.head_repo || '').toLowerCase() === here) && !ours(number));
+  // Another account's landing in flight (landing-route.cjs theirLandings, the rule find and build read):
+  // its train that is not a draft, on any base.
+  const theirs = trainsOff ? [] : theirLandings(open.filter(pr => (pr.train || []).length && (!here || String(pr.head_repo || '').toLowerCase() === here))
+    .map(pr => ({ pr: pr.number, draft: pr.draft === true, ours: ours(pr.number) })));
   // Main's CI runs while a required check (every check when none is required) has a run not finished,
   // or has no run at main's head yet while that head is new (issue-closure.cjs mainCheckMayStart:
   // GitHub makes a push's check runs a little after it lands); after that, a check with no run on main
@@ -7850,10 +7853,9 @@ function boardingOf(read, open, required, now, options = {}) {
       .filter(entry => entry.from && entry.carried !== true).sort((a, b) => a.number - b.number)
     : null;
   const ready = [];
-  const lone = [];
+  const lone = [...theirs];
   for (const [number, landing] of read.pulls) {
-    if (landing.draft || landing.base !== branch || held.has(number) || isTrain(number)) continue;
-    if (theirTrain(number)) { lone.push(number); continue; }
+    if (theirs.includes(number) || landing.draft || landing.base !== branch || held.has(number) || isTrain(number)) continue;
     if ((landing.files || []).includes(VERSION_FILE)) {
       if (checksRunning(landing)) lone.push(number);
       continue;

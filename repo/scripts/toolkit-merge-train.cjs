@@ -524,10 +524,11 @@ function notRebuilt(merged) {
 
 // The open pull requests (finder.openForBoarding), or the problem that refuses when they cannot be read (a
 // train never guesses that none is inside it), another account opened one of `boarding`, or `onto` is
-// no open train of ours at its current head (`ontoPr`: the train a manifest's onto names).
+// no open train of ours at its current head (`ontoPr`: the train a manifest's onto names; a build's
+// --replaces changes the step that refusal names).
 function openPulls(cwd, manifest, options, command, boarding = [], onto = null, ontoPr = null) {
   try {
-    return finder.openForBoarding(cwd, manifest.repository, options.live, boarding, onto, ontoPr);
+    return finder.openForBoarding(cwd, manifest.repository, options.live, boarding, onto, ontoPr, command === 'build' ? options.replaces ?? null : null);
   } catch (error) {
     return { problem: `could not read the open pull requests to check for unlisted ones inside the train (${error.message}): ${command} again online` };
   }
