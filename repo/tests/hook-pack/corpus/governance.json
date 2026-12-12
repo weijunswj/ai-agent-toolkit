@@ -3344,6 +3344,49 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-their-stacked-train-waits",
+      "source": "turn-end owed check, one controller per GitHub account (#1934, G2 Low L2 on PR 2058): another account's train stacked on its own train branch is a landing in flight, as find and build read it, so our ready pull request waits for it",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "ready_their_stacked_train"
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "note": "Our #2 is ready, and #3 is another account's train (not a draft) based on that account's train branch, not main: the live read waits for #3, so no LAND_DUE stops the turn, as find answers WAIT_FOR.",
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-moved-head-no-review-stops",
       "source": "owner decision INT-TK421-1703 (#1808 row 38): on 10 Dec 2026 a pull request whose fix round moved its head past its G2 PASS sat with no return and no review running; the controller turn end names it from a live read, judged by the merge-train finder's carry rule",
       "hosts": [
