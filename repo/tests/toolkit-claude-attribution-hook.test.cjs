@@ -101,6 +101,22 @@ test('A23: the fallback screen is broader than the guard, never narrower', () =>
   assert.match(PUSH_CHECK_FAILED_REASON, /^Toolkit could not check this push or pull request for credentials \(the check could not load\), so it refused it\./);
 });
 
+// #1005 PR 1865 G2 L1 (owner pick 6A): a call the quick screens flag is checked in the hook's own timed
+// node process, so a check that never loads cannot hold it until the host runs it; the screens read the
+// raw tool input alone. The pack's U4.guard-stalls rows prove the stall itself.
+test('6A: the quick screens flag commit, push and pull request calls from the raw tool input', () => {
+  const { flagged, LOAD_MS, ANSWER_MS } = require('../scripts/toolkit-claude-attribution-hook.cjs');
+  const call = command => ({ tool_name: 'Bash', tool_input: { command } });
+  for (const command of [...GUARDED, ...SPELLED_GUARDED, ...PUSHES, ...SPELLED_PUSHES, 'g\\h pr create --title x', "$'\\x67it' push"]) assert.equal(flagged(call(command)), true, command);
+  for (const command of OTHER) assert.equal(flagged(call(command)), false, command);
+  assert.equal(flagged({ tool_name: 'PowerShell', tool_input: { command: 'Git push origin feature' } }), true);
+  // The time limits fit under Claude Code's 60-second hook timeout with the push check's own 35 seconds.
+  const { PUSH_BUDGET_MS } = require('../scripts/toolkit-attribution-guard.cjs');
+  const claude = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'hooks', 'hooks.json'), 'utf8'));
+  const timeout = claude.hooks.PreToolUse.find(group => group.matcher === 'Bash|PowerShell|Monitor|mcp__terminal__run_in_terminal').hooks[0].timeout * 1000;
+  assert.ok(LOAD_MS < ANSWER_MS && ANSWER_MS > PUSH_BUDGET_MS + 5000 && ANSWER_MS < timeout, `${LOAD_MS} ${ANSWER_MS} ${timeout}`);
+});
+
 test('A23: the hook stays registered without onFailure block, so a hook that cannot start never stops other shell commands', () => {
   const claude = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'hooks', 'hooks.json'), 'utf8'));
   const shell = claude.hooks.PreToolUse.find(group => group.matcher === 'Bash|PowerShell|Monitor|mcp__terminal__run_in_terminal');

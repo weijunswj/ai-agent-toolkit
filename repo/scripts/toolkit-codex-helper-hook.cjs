@@ -222,13 +222,87 @@ function deny(reason) {
   process.exitCode = 2;
 }
 
+// A check that never finishes loading (the shell reader, the attribution guard or another module
+// decide loads) would hold this process until Codex stops it at its 120-second timeout and runs the
+// call. So a shell call the quick screens flag as a commit, a push or a pull request command, read from
+// the raw tool input with no other module loaded, is decided in this script's own node process
+// (CHILD_FLAG) with time limits (decideInOwnProcess): one that has not loaded its checks within LOAD_MS,
+// or not answered within ANSWER_MS, is stopped and the call refused, a plain git read excepted. Every
+// other call is decided in this process, as before (owner pick 6A on #1005). One node start per flagged call.
+const CHILD_FLAG = '--decide-child';
+const LOAD_MS = 20000;
+// Under the 120-second hook timeout, with room for the 90-second GitHub deadline (CODEX_DEADLINE_MS).
+const ANSWER_MS = 110000;
+// Codex's shell tool names (toolkit-shell-call.cjs SHELL_TOOL_NAMES), written out because that module
+// may be what stalls.
+const SHELL_TOOL_NAMES = new Set(['Bash', 'PowerShell', 'exec_command', 'shell', 'local_shell']);
+// `git ... commit`, `gh pr create|edit|merge` (also behind `--%`) and `git ... push`, in any letter
+// case, as written or as the shell may spell them (spellingReadings below).
+const FLAGGED = [/\bgit\b[\s\S]*\b(?:commit|push)\b/i, /\bgh\s+(?:--%\s+)*pr\s+(?:create|edit|merge)\b/i];
+function flagged(input) {
+  if (!SHELL_TOOL_NAMES.has(input?.tool_name) || promptEvent(input)) return false;
+  let text;
+  try { text = JSON.stringify(input.tool_input ?? '') || ''; } catch { return true; }
+  return FLAGGED.some((pattern) => pattern.test(text) || spellingReadings(text).some((reading) => pattern.test(reading)));
+}
+const stalledReason = (cause) => `Toolkit could not check this commit, push or pull request command (${cause}), so it refused it. Retry it; if this repeats, open Codex in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;
+
+// Runs decide in this script's own node process: { output } from its answer, or { stalled: cause }
+// when it did not load its checks within `loadMs`, did not answer within `answerMs`, or gave no answer
+// that can be read. The process writes `loaded` once its checks have loaded, then its answer as JSON.
+function decideInOwnProcess(raw, { loadMs = LOAD_MS, answerMs = ANSWER_MS } = {}) {
+  return new Promise((resolve) => {
+    let child;
+    try { child = require('node:child_process').spawn(process.execPath, [__filename, CHILD_FLAG], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }); }
+    catch (error) { resolve({ stalled: `the check could not start (${error?.code || 'error'})` }); return; }
+    let out = '';
+    let settled = false;
+    const finish = (result) => { if (settled) return; settled = true; clearTimeout(load); clearTimeout(answer); try { child.kill('SIGKILL'); } catch { /* already gone */ } resolve(result); };
+    const load = setTimeout(() => finish({ stalled: `the check did not load within ${loadMs / 1000} seconds` }), loadMs);
+    const answer = setTimeout(() => finish({ stalled: `the check did not finish within ${Math.round(answerMs / 1000)} seconds` }), answerMs);
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { out += chunk; if (/^loaded\n/.test(out)) clearTimeout(load); });
+    child.on('error', (error) => finish({ stalled: `the check could not start (${error?.code || 'error'})` }));
+    child.on('close', () => {
+      const lines = out.split('\n');
+      let result = null;
+      try { result = lines[0] === 'loaded' ? JSON.parse(lines[1]) : null; } catch { result = null; }
+      finish(result && typeof result === 'object' && result.output && typeof result.output === 'object' ? { output: result.output } : { stalled: 'the check gave no answer Toolkit could read' });
+    });
+    child.stdin.on('error', () => { /* a process that ended early: its close settles it */ });
+    child.stdin.end(raw);
+  });
+}
+
+// The decision's own process: loads the modules decide uses (one that throws is decide's own failure
+// case), says so, then writes decide's output as JSON; a check that failed while deciding holds the
+// call, except a plain git read, as in main.
+async function childMain(raw) {
+  for (const load of [gate, () => require('./toolkit-merge-hold.cjs'), () => require('./toolkit-shell-call.cjs'), () => require('./toolkit-attribution-guard.cjs'), () => require('./toolkit-issue-closure.cjs')]) {
+    try { load(); } catch { /* decide handles a module that cannot load */ }
+  }
+  process.stdout.write('loaded\n');
+  const input = JSON.parse(raw);
+  let output;
+  try { output = await decide(input, process.env); } catch { output = plainRead(input) ? {} : { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: HELD } }; }
+  process.stdout.write(`${JSON.stringify({ output: output || {} })}\n`);
+}
+
 async function main() {
+  let raw;
   let input;
-  try { input = JSON.parse(fs.readFileSync(0, 'utf8')); }
+  try { raw = fs.readFileSync(0, 'utf8'); input = JSON.parse(raw); }
   catch {
     // Input that is not JSON could be any call, a push or a helper launch among them, so it is
     // refused in governed work and in a gate run, and left alone elsewhere.
     if (governed({})) return deny(`Toolkit could not read this tool call, so it cannot check it; retry it. ${NEVER_OWNER}`);
+    return;
+  }
+  if (process.argv[2] === CHILD_FLAG) return childMain(raw);
+  if (flagged(input)) {
+    const result = await decideInOwnProcess(raw);
+    if (result.stalled) return plainRead(input) ? undefined : deny(stalledReason(result.stalled));
+    if (result.output?.hookSpecificOutput?.permissionDecision === 'deny') return deny(result.output.hookSpecificOutput.permissionDecisionReason);
     return;
   }
   if (promptEvent(input)) {
@@ -246,4 +320,4 @@ async function main() {
   // hook failure and continues). An admitted request is exit 0 with empty output.
 }
 if (require.main === module) main().catch(() => deny(HELD));
-module.exports = { CODEX_DEADLINE_MS, main, decide, decidePrompt, governed, promptEvent, NEVER_OWNER, PROMPT_FAILED };
+module.exports = { CODEX_DEADLINE_MS, LOAD_MS, ANSWER_MS, SHELL_TOOL_NAMES, main, decide, decideInOwnProcess, decidePrompt, flagged, governed, promptEvent, NEVER_OWNER, PROMPT_FAILED };

@@ -574,8 +574,11 @@ function preToolUse(input, { environment = process.env, registry, notes = [], ga
 
 // ---- One gate chat per job: Claude Code's reading for toolkit-gate-chats.cjs ----
 
-// A call that may carry an effect the gate chat check reads; anything else is not read further.
+// A call that may carry an effect the gate chat check reads, as written or as the shell may spell its
+// words (`programme."cjs" bind`, `program'me'.cjs bind`: mentions in toolkit-shell-call.cjs); anything
+// else is not read further.
 const CHAT_EFFECT = /\bpush\b|\bpr\s+create\b|programme\.cjs|toolkit-store\.cjs/;
+const mayCarryChatEffect = (command) => typeof command === 'string' && require('./toolkit-shell-call.cjs').mentions(CHAT_EFFECT, command);
 const HOST_CHAT = /^local_[A-Za-z0-9-]{1,100}$/;
 
 // This chat's id: the desktop app's own session id (the one start_session returns and the messaging
@@ -663,7 +666,7 @@ function chatEffects(input, verdicts) {
   const effects = [];
   for (const head of verdicts ? verdicts.heads : []) effects.push({ kind: 'verdict', head });
   const tool = (input && input.tool_input) || {};
-  if (!SHELL.test(String(input && input.tool_name || '')) || typeof tool.command !== 'string' || !CHAT_EFFECT.test(tool.command)) return effects;
+  if (!SHELL.test(String(input && input.tool_name || '')) || !mayCarryChatEffect(tool.command)) return effects;
   const shellCall = require('./toolkit-shell-call.cjs');
   const call = shellCall.ShellCall.from(input, { shell: true });
   const shell = shellCall.shellOf(input, 'claude');
@@ -674,10 +677,11 @@ function chatEffects(input, verdicts) {
   for (const reading of shellCall.shellReadings(shell)) {
     for (const { words } of shellCall.shellCommands(call.text, { powershell: reading === 'powershell', uncertainShell: reading === null })) {
       words.forEach((word, index) => {
-        if (/(?:^|[\\/])programme\.cjs$/.test(word) && words[index + 1] === 'bind') {
+        // The reader keeps a backslash inside a bare word, so a script word is also read as bash joins it.
+        if (shellCall.mentions(/(?:^|[\\/])programme\.cjs$/, word) && words[index + 1] === 'bind') {
           for (const plan of optionValues(words.slice(index + 2), '--assignment')) effects.push({ kind: 'plan', plan });
         }
-        if (/(?:^|[\\/])toolkit-store\.cjs$/.test(word) && words[index + 1] === 'save') {
+        if (shellCall.mentions(/(?:^|[\\/])toolkit-store\.cjs$/, word) && words[index + 1] === 'save') {
           for (const file of optionValues(words.slice(index + 2), '--path')) {
             const under = /^\.?\/?evidence\/([^/\\]+)[/\\]/.exec(file);
             if (under) effects.push({ kind: 'plan', plan: under[1] });
@@ -712,7 +716,7 @@ function gateChatProblem(input, decision, { environment = process.env, notes = [
     return result.deny || null;
   } catch (error) {
     const command = input && input.tool_input && input.tool_input.command;
-    if (error && error.code === 'SHELL_BRACE_LIMIT' && typeof command === 'string' && CHAT_EFFECT.test(command)) return CHAT_BRACE_LIMIT;
+    if (error && error.code === 'SHELL_BRACE_LIMIT' && mayCarryChatEffect(command)) return CHAT_BRACE_LIMIT;
     // A possible second verdict refuses, as an unreadable record does (owner decision); the rest passes with a note.
     let verdict = false;
     if (decision.gate === 'G2') { try { const read = verdictHeads(input); verdict = read.unread || read.heads.length > 0; } catch { verdict = true; } }

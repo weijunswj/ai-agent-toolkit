@@ -14,10 +14,25 @@
 // at for attribution, and every push (whose credential check the guard runs), are refused with a plain
 // reason; every other command still runs, a plain git read of the repository included (plainRead). The hook is registered without `onFailure: "block"` on purpose:
 // that would stop every shell command whenever the hook process could not start.
+//
+// A check that never finishes loading (the guard or the shell reader it loads) would hold this process
+// until the host stops it at its timeout and runs the call. So a call the quick screens below flag as a
+// commit, a push or a pull request command, read from the raw tool input with no other file loaded, is
+// checked in this script's own node process (CHILD_FLAG) with time limits (checkInOwnProcess): one that
+// has not loaded its checks within LOAD_MS, or not answered within ANSWER_MS, is stopped and the call
+// refused, a plain git read excepted. Every other call is checked in this process, as before (owner
+// pick 6A on #1005). Costs one node start per flagged call.
 const fs = require('node:fs');
 
 const CHECK_FAILED_REASON = 'Toolkit could not check this commit or pull request command for AI attribution lines. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.';
 const PUSH_CHECK_FAILED_REASON = 'Toolkit could not check this push or pull request for credentials (the check could not load), so it refused it. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.';
+const stalledReason = (cause) => `Toolkit could not check this commit, push or pull request command for AI attribution or credentials (${cause}), so it refused it. Retry it; if this repeats, run \`setup toolkit\` to repair the Toolkit plugin.`;
+const CHILD_FLAG = '--attribution-check-child';
+// Claude Code stops this hook at 60 seconds (hooks.json). The check loads in well under a second; the
+// push check it may start has 35 seconds of its own (toolkit-attribution-guard.cjs PUSH_BUDGET_MS and
+// PUSH_START_MS), so the answer comes well before the host's limit.
+const LOAD_MS = 20000;
+const ANSWER_MS = 52000;
 const UNREADABLE_REASON = 'Toolkit could not read this tool call, so it could not check it for a push or a commit that must not go out; retry it. If this repeats, run `setup toolkit` to repair the Toolkit plugin.';
 
 // The text as the shell may spell its words, as spellingReadings in toolkit-shell-call.cjs, written out
@@ -112,21 +127,80 @@ function refuse(reason) {
   return 2;
 }
 
-function main(guard = () => require('./toolkit-attribution-guard.cjs')) {
-  let input;
-  try { input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); }
-  catch { return governedHere() ? refuse(UNREADABLE_REASON) : 0; }
+// The refusal reason for one call, or '': the guard's decision, or the screens above when it fails.
+function refusalOf(input, guard) {
   let decision;
   try { decision = guard().attributionDecision(input, { host: 'claude' }); }
   catch {
-    if (plainRead(input)) return 0;
+    if (plainRead(input)) return '';
     const text = commandText(input);
-    if (mayCarryAttribution(text)) return refuse(CHECK_FAILED_REASON);
-    return mayPush(text) ? refuse(PUSH_CHECK_FAILED_REASON) : 0;
+    if (mayCarryAttribution(text)) return CHECK_FAILED_REASON;
+    return mayPush(text) ? PUSH_CHECK_FAILED_REASON : '';
   }
-  return decision?.hookSpecificOutput ? refuse(decision.hookSpecificOutput.permissionDecisionReason) : 0;
+  return decision?.hookSpecificOutput ? decision.hookSpecificOutput.permissionDecisionReason : '';
 }
 
-if (require.main === module) process.exitCode = main();
+// Whether the quick screens flag a call, read from its raw tool input alone (no module loaded).
+function flagged(input) {
+  let text;
+  try { text = JSON.stringify(input?.tool_input ?? '') || ''; } catch { return true; }
+  return mayCarryAttribution(text) || mayPush(text);
+}
 
-module.exports = { main, mayCarryAttribution, mayPush, CHECK_FAILED_REASON, PUSH_CHECK_FAILED_REASON, UNREADABLE_REASON };
+// Runs refusalOf in this script's own node process: { reason } from its answer, or { stalled: cause }
+// when it did not load its checks within `loadMs`, did not answer within `answerMs`, or gave no answer
+// that can be read. The process writes `loaded` once its checks have loaded, then its answer as JSON.
+function checkInOwnProcess(raw, { loadMs = LOAD_MS, answerMs = ANSWER_MS } = {}) {
+  return new Promise((resolve) => {
+    let child;
+    try { child = require('node:child_process').spawn(process.execPath, [__filename, CHILD_FLAG], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }); }
+    catch (error) { resolve({ stalled: `the check could not start (${error?.code || 'error'})` }); return; }
+    let out = '';
+    let settled = false;
+    const finish = (result) => { if (settled) return; settled = true; clearTimeout(load); clearTimeout(answer); try { child.kill('SIGKILL'); } catch { /* already gone */ } resolve(result); };
+    const load = setTimeout(() => finish({ stalled: `the check did not load within ${loadMs / 1000} seconds` }), loadMs);
+    const answer = setTimeout(() => finish({ stalled: `the check did not finish within ${Math.round(answerMs / 1000)} seconds` }), answerMs);
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { out += chunk; if (/^loaded\n/.test(out)) clearTimeout(load); });
+    child.on('error', (error) => finish({ stalled: `the check could not start (${error?.code || 'error'})` }));
+    child.on('close', () => {
+      const lines = out.split('\n');
+      let result = null;
+      try { result = lines[0] === 'loaded' ? JSON.parse(lines[1]) : null; } catch { result = null; }
+      finish(result && typeof result === 'object' && typeof result.reason === 'string' ? { reason: result.reason } : { stalled: 'the check gave no answer Toolkit could read' });
+    });
+    child.stdin.on('error', () => { /* a process that ended early: its close settles it */ });
+    child.stdin.end(raw);
+  });
+}
+
+// The check's own process: loads the guard (a module that throws is the screens' case in refusalOf),
+// says so, then writes the refusal reason as JSON.
+function childMain(raw, guard) {
+  try { guard(); } catch { /* refusalOf handles a guard that cannot load */ }
+  process.stdout.write('loaded\n');
+  let input;
+  try { input = JSON.parse(raw || '{}'); } catch { input = {}; }
+  process.stdout.write(`${JSON.stringify({ reason: refusalOf(input, guard) })}\n`);
+  return 0;
+}
+
+async function main(guard = () => require('./toolkit-attribution-guard.cjs'), { argv = process.argv, check = checkInOwnProcess } = {}) {
+  let raw = '';
+  try { raw = fs.readFileSync(0, 'utf8'); } catch { raw = null; }
+  if (argv[2] === CHILD_FLAG) return childMain(raw, guard);
+  let input;
+  try { if (raw === null) throw new Error('unreadable'); input = JSON.parse(raw || '{}'); }
+  catch { return governedHere() ? refuse(UNREADABLE_REASON) : 0; }
+  if (!flagged(input)) {
+    const reason = refusalOf(input, guard);
+    return reason ? refuse(reason) : 0;
+  }
+  const result = await check(raw);
+  if (result.stalled) return plainRead(input) ? 0 : refuse(stalledReason(result.stalled));
+  return result.reason ? refuse(result.reason) : 0;
+}
+
+if (require.main === module) main().then((code) => { process.exitCode = code; }, () => { process.exitCode = 1; });
+
+module.exports = { main, flagged, checkInOwnProcess, mayCarryAttribution, mayPush, stalledReason, CHECK_FAILED_REASON, PUSH_CHECK_FAILED_REASON, UNREADABLE_REASON, LOAD_MS, ANSWER_MS };
