@@ -1159,8 +1159,9 @@ class GitBlobs {
   }
 }
 
-// The files hook code may load, read ahead in the one batch: scripts and JSON outside the tests.
-const LIKELY_LOADED = rel => /\.(?:c?js|mjs|json)$/.test(rel) && !rel.startsWith('repo/tests/');
+// The files hook code may load, read ahead in the one batch: every script and JSON file, the tests'
+// too (hooks reach test helpers and a declared test), so the walk starts no git process of its own.
+const LIKELY_LOADED = rel => /\.(?:c?js|mjs|json)$/.test(rel);
 
 // One commit's files as a reader.
 class CommitReader {

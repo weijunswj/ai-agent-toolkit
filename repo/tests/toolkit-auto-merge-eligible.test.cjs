@@ -503,24 +503,29 @@ test('the scope read starts at most five git processes, however many files it co
     'repo/CONTROLLER.md': 'looser rules\n',
     'repo/docs/x.md': 'docs\n',
   }, 'head');
+  const { verdict, started } = countedScope(repo.root, tip, head);
+  assert.deepEqual(verdict.reasons.map(reason => reason.path), ['repo/CONTROLLER.md', 'repo/scripts/b.cjs', 'repo/contracts/toolkit-local-bridge/version.json']);
+  assert.ok(started.length <= 5, `${started.length} git processes: ${started.join(', ')}`);
+});
+
+// The scope verdict from base to head, read by freshly loaded modules through a passthrough
+// spawnSync that records each git process's subcommand.
+function countedScope(cwd, base, head) {
   const childProcess = require('node:child_process');
   const original = childProcess.spawnSync;
   const modules = ['../scripts/toolkit-auto-merge-eligible.cjs', '../scripts/toolkit-hook-graph.cjs'].map(rel => require.resolve(rel));
   const started = [];
-  let verdict;
   childProcess.spawnSync = function counted(command, args, ...rest) {
     if (command === 'git') started.push(args[0]);
     return original.call(this, command, args, ...rest);
   };
   for (const id of modules) delete require.cache[id];
-  try { verdict = require('../scripts/toolkit-auto-merge-eligible.cjs').eligibilityOf(repo.root, tip, head); }
+  try { return { verdict: require('../scripts/toolkit-auto-merge-eligible.cjs').eligibilityOf(cwd, base, head), started }; }
   finally {
     childProcess.spawnSync = original;
     for (const id of modules) delete require.cache[id];
   }
-  assert.deepEqual(verdict.reasons.map(reason => reason.path), ['repo/CONTROLLER.md', 'repo/scripts/b.cjs', 'repo/contracts/toolkit-local-bridge/version.json']);
-  assert.ok(started.length <= 5, `${started.length} git processes: ${started.join(', ')}`);
-});
+}
 
 test('a repository with no hook scope file keeps the fixed lists only', t => {
   // A governed repository (no Toolkit marker) and a Toolkit history from before the scope file: an
@@ -569,6 +574,21 @@ test('on the real hooks, a hook-only module change and a spawned-script change e
     assert.equal(verdict.reasons[0].path, file);
     assert.match(verdict.reasons[0].why, why);
     repo.reset(base);
+  }
+});
+
+// The real hooks reach test helpers and a declared test under repo/tests/, so the one batch read
+// takes them too: no level of the walk starts a git process of its own (G2 on PR 2042 counted 7 and 8).
+test('on the real hooks, the scope read starts at most five git processes, also behind its base', t => {
+  const { repo, base, read } = realGraphRepo(t);
+  const tip = repo.commit({ 'repo/docs/y.md': 'tip\n' }, 'the base moves on');
+  repo.reset(base);
+  const file = 'repo/scripts/toolkit-gate-route.cjs';
+  const head = repo.commit({ [file]: `${read(file)}\n// a change\n` }, file);
+  for (const [label, from, ends] of [['two ends', base, 4], ['behind its base', tip, 5]]) {
+    const { verdict, started } = countedScope(repo.root, from, head);
+    assert.deepEqual(verdict.reasons.map(reason => reason.path), [file], label);
+    assert.ok(started.length <= ends, `${label}: ${started.length} git processes: ${started.join(', ')}`);
   }
 });
 
