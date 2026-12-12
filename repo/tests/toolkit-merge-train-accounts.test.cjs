@@ -1,0 +1,254 @@
+'use strict';
+
+// One controller per GitHub account (#1934 S1, INT-TK421-1674): the merge train's find, build and join
+// and the sweep's landing findings act only on pull requests the controller's own account opened, and
+// only that account's G2 verdicts and `Ejected:` comments count. Another account's pull request is named
+// and left alone, whether or not that account runs Toolkit; its open train or lone landing makes ours
+// wait and is never joined or stacked onto; an unread login boards nothing. Rows follow the G0 plan's
+// closure matrix (TRANSPORT evidence/g0-1934-plan/PLAN.md, "Invariant model"). Red on the parent: every
+// pull request and every writer's comment counted, whoever opened or wrote it.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const train = require('../scripts/toolkit-merge-train.cjs');
+const { fixture, built } = require('./support/merge-train-fixture.cjs');
+const checkFacts = require('./support/check-facts.cjs');
+const { failedBoarding } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
+const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
+const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+
+const ME = 'example-builder';
+const MATE = 'teammate-2';
+// The route stamps' model, read from the stack registry's owner-claude stack rather than copied here.
+const REGISTRY = require('../contracts/controller-kernel/stack-registry-v3.json');
+const MODEL = (function find(node) {
+  if (!node || typeof node !== 'object') return null;
+  return node['owner-claude'] || Object.values(node).map(find).find(Boolean) || null;
+}(REGISTRY)).routes.BUILDER.model;
+const G2_STAMP = `Route: host-verified ${MODEL}/xhigh pin=owner-claude/opus`;
+const G1_STAMP = `Route: host-verified ${MODEL}/high pin=owner-claude/BUILDER`;
+const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
+const running = [{ id: 9, name: 'validate', status: 'in_progress', conclusion: null }];
+const sha = n => n.toString(16).padStart(40, 'a');
+
+// A pull request as GitHub's REST list gives it. `toolkit` false: a teammate who does not run Toolkit
+// (no Bump, UAT or Route line in the body).
+const pull = (number, { by = ME, toolkit = true, extra = {} } = {}) => ({
+  number, draft: false, user: { login: by, type: 'User' }, base: { ref: 'main' }, head: { sha: sha(number), ref: `task/${number}`, repo: { full_name: 'example/repo' } },
+  body: toolkit ? `Change ${number}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}` : `Fix the thing (${number}).`, ...extra,
+});
+// A G2 verdict comment, written by `by` (a writer here either way).
+const verdict = (head, by = ME, association = by === ME ? 'OWNER' : 'COLLABORATOR') => ({
+  body: `Toolkit-G2: PASS ${head} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0`, user: { login: by, type: 'User' }, author_association: association,
+  created_at: '2026-12-11T00:01:00Z', html_url: `https://example.test/c/${head.slice(0, 6)}`,
+});
+const trainBody = (...members) => `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n${members.map(n => `| #${n} | \`${sha(n)}\` | NORMAL | patch | x |\n`).join('')}`;
+const trainPull = (number, by, ...members) => ({ ...pull(number, { by }), head: { sha: sha(number), ref: `toolkit-train/${number}`, repo: { full_name: 'example/repo' } }, body: trainBody(...members) });
+
+// find's --live facts: `ready` pull requests, each with its verdicts and green checks; `viewer` the
+// signed-in login (null: it could not be read); `others` more pulls (trains, landings) with their checks.
+function live(f, { ready = [], others = [], viewer = ME, checks = {}, files = {}, main = [] }) {
+  const pulls = [...ready.map(entry => entry.pull), ...others];
+  const file = path.join(f.root, `facts-${Math.random().toString(16).slice(2)}.json`);
+  fs.writeFileSync(file, JSON.stringify({
+    default_branch: 'main', ...(viewer === null ? {} : { viewer }), pulls,
+    comments: Object.fromEntries(ready.map(entry => [entry.pull.number, entry.comments])),
+    ...checkFacts.live(null, main),
+    ...checkFacts.liveAll([...ready.map(entry => [entry.pull.head.sha, green]), ...Object.entries(checks)]),
+    files: { ...Object.fromEntries(ready.map(entry => [entry.pull.number, [`f${entry.pull.number}.txt`]])), ...files },
+  }));
+  return file;
+}
+const mine = number => ({ pull: pull(number), comments: [verdict(sha(number))] });
+const theirs = (number, { toolkit = true, reviewer = MATE } = {}) => ({ pull: pull(number, { by: MATE, toolkit }), comments: [verdict(sha(number), reviewer)] });
+const find = (f, file, extra = []) => {
+  const out = path.join(f.root, `found-${Math.random().toString(16).slice(2)}.json`);
+  const result = train.run(['find', '--out', out, '--live', file, ...extra], f.repo, f.opts);
+  return { result, manifest: result.written ? JSON.parse(fs.readFileSync(out, 'utf8')) : null };
+};
+const reason = (result, number) => result.skipped.find(line => line.startsWith(`#${number}: `)) || '';
+
+test('find: a teammate\'s ready pull request is left alone, with or without Toolkit, whoever reviewed it; ours boards', t => {
+  const f = fixture(t);
+  for (const [what, entry] of [
+    ['with Toolkit, their own PASS', theirs(2)],
+    ['without Toolkit (no Bump, UAT or Route line)', theirs(3, { toolkit: false })],
+    ['with a PASS from our own account', theirs(4, { reviewer: ME })],
+  ]) {
+    const { result } = find(f, live(f, { ready: [mine(1), entry] }));
+    assert.deepEqual(result.ready, ['#1'], `${what}: ${JSON.stringify(result)}`);
+    assert.match(reason(result, entry.pull.number), new RegExp(`opened by ${MATE}, not ${ME}: another account's pull request is left alone`), what);
+  }
+  // Logins are case-insensitive: our login in other letter case is still ours.
+  const upper = { pull: pull(5, { by: ME.toUpperCase() }), comments: [verdict(sha(5))] };
+  assert.deepEqual(find(f, live(f, { ready: [mine(1), upper] })).result.ready.sort(), ['#1', '#5']);
+});
+
+test('find: our pull request whose only PASS a teammate wrote is not ready; an Ejected line from a teammate never closes our train', t => {
+  const f = fixture(t);
+  const { result } = find(f, live(f, { ready: [mine(1), { pull: pull(2), comments: [verdict(sha(2), MATE)] }] }));
+  assert.deepEqual(result.ready, ['#1']);
+  assert.match(reason(result, 2), /no review verdict comment for its head/);
+  const body = trainBody(1);
+  const ejected = by => ({ body: `Ejected: #1 at ${sha(1).slice(0, 12)} (red CI); this train takes no more joiners.`, user: { login: by }, author_association: by === ME ? 'OWNER' : 'COLLABORATOR' });
+  const me = OwnAccount.of(ME);
+  assert.equal(failedBoarding(body, [ejected(MATE)], me), false, 'a teammate\'s comment decides nothing for our train');
+  assert.equal(failedBoarding(body, [ejected(ME)], me), true);
+  assert.equal(failedBoarding(body, [ejected(ME)], OwnAccount.unread('no login')), false, 'no comment counts while our login is unknown; the body still does');
+  assert.equal(failedBoarding(`${body}\nEjected: #1 at ${sha(1).slice(0, 12)} (red CI)\n`, [], OwnAccount.unread('no login')), true);
+});
+
+test('find: a teammate\'s open train is a landing in flight until it lands or closes, whatever its checks say: never joined or stacked onto', t => {
+  const f = fixture(t);
+  const their = trainPull(50, MATE, 7);
+  // Ours waits for it (WAIT_FOR): its checks running or finished, main's running or done, one ready or two.
+  for (const [what, facts] of [
+    ['their checks done, main running, two ready', { ready: [mine(1), mine(2)], checks: { [sha(50)]: green }, main: running }],
+    ['their checks done, no version file, one ready', { ready: [mine(1)], checks: { [sha(50)]: green } }],
+    ['their checks run', { ready: [mine(1)], checks: { [sha(50)]: running }, files: { 50: ['repo/contracts/toolkit-local-bridge/version.json'] } }],
+    ['their checks done, two ready', { ready: [mine(1), mine(2)], checks: { [sha(50)]: green } }],
+  ]) {
+    const { result } = find(f, live(f, { ...facts, others: [their] }));
+    assert.equal(result.written, false, `${what}: ${JSON.stringify(result)}`);
+    assert.equal(result.landing, '#50', what);
+    assert.match(result.next[0], /^#50 is another account's open train, never ours to join or stack onto: .* once it lands or closes/, what);
+  }
+  // Our own open train still takes joiners while main's checks run.
+  const { result } = find(f, live(f, { ready: [mine(2)], others: [trainPull(51, ME, 1)], main: running }));
+  assert.equal(result.join.pr, 51, JSON.stringify(result));
+});
+
+test('find --pr: a teammate\'s pull request named by number is refused with the reason; an unread login boards nothing', t => {
+  const f = fixture(t);
+  const file = live(f, { ready: [mine(1), theirs(2)] });
+  const named = find(f, file, ['--pr', '2']).result;
+  assert.deepEqual(named.ready, []);
+  assert.match(reason(named, 2), /opened by teammate-2, not example-builder/);
+  const unread = find(f, live(f, { ready: [mine(1), theirs(2)], viewer: null })).result;
+  assert.deepEqual(unread.ready, []);
+  assert.equal(unread.written, false);
+  for (const number of [1, 2]) assert.match(reason(unread, number), /your GitHub login could not be read/);
+});
+
+test('build and join: a teammate\'s open pull request never boards or joins, and their train is never joined', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const open = (viewer, ...pulls) => live(f, { others: pulls, viewer });
+  const build = file => train.run(['build', '--manifest', f.manifestFile({ members: [f.member(1, one), f.member(2, two)] }), '--branch', 'toolkit-train/one', '--main', 'main', '--live', file], f.repo, f.opts);
+  const refused = build(open(ME, { ...pull(1), head: { ...pull(1).head, sha: one } }, { ...pull(2, { by: MATE }), head: { ...pull(2).head, sha: two } }));
+  assert.equal(refused.ok, false, JSON.stringify(refused));
+  assert.match(refused.problems.join('\n'), /#2 was opened by teammate-2, not example-builder/);
+  const blind = build(open(null, { ...pull(1), head: { ...pull(1).head, sha: one } }));
+  assert.equal(blind.ok, false);
+  assert.match(blind.problems.join('\n'), /your GitHub login could not be read/);
+  assert.equal(build(open(ME, { ...pull(1), head: { ...pull(1).head, sha: one } }, { ...pull(2), head: { ...pull(2).head, sha: two } })).ok, true, 'our own members board');
+
+  const first = built(f, [f.member(1, one)]);
+  assert.equal(first.result.ok, true, JSON.stringify(first.result));
+  const join = (by, joiner) => train.run(['join', '--manifest', first.out, '--add', f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: first.result.head }, members: [f.member(2, two)] }, 'add.json'),
+    '--main', 'main', '--live', open(ME, { ...trainPull(50, by, 1), head: { sha: first.result.head, ref: 'toolkit-train/one', repo: { full_name: 'example/repo' } } }, { ...pull(2, { by: joiner }), head: { ...pull(2).head, sha: two } })], f.repo, f.opts);
+  const theirTrain = join(MATE, ME);
+  assert.equal(theirTrain.ok, false, JSON.stringify(theirTrain));
+  assert.match(theirTrain.problems.join('\n'), /train #50 was opened by teammate-2/);
+  const theirJoiner = join(ME, MATE);
+  assert.equal(theirJoiner.ok, false);
+  assert.match(theirJoiner.problems.join('\n'), /#2 was opened by teammate-2/);
+});
+
+test('build: never stacks onto a teammate\'s open train, by --onto or a manifest onto, and its refusal beside one never offers to', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const below = f.branch('toolkit-train/theirs', { 'd.txt': 'their member\n' });
+  const their = { ...trainPull(50, MATE, 7), head: { sha: below, ref: 'toolkit-train/theirs', repo: { full_name: 'example/repo' } } };
+  const ours = [{ ...pull(1), head: { ...pull(1).head, sha: one } }, { ...pull(2), head: { ...pull(2).head, sha: two } }];
+  const members = [f.member(1, one), f.member(2, two)];
+  const build = (manifest, extra = [], viewer = ME) => train.run(['build', '--manifest', manifest, '--branch', `toolkit-train/ours-${Math.random().toString(16).slice(2, 8)}`, '--main', 'main', ...extra, '--live', live(f, { others: [...ours, their], viewer })], f.repo, f.opts);
+  const onto = build(f.manifestFile({ members }), ['--onto', below]);
+  assert.equal(onto.ok, false, JSON.stringify(onto));
+  assert.match(onto.problems.join('\n'), /train #50 was opened by teammate-2, not example-builder: .*never joined or stacked onto/);
+  const written = build(f.manifestFile({ onto: { pr: 50, branch: 'toolkit-train/theirs', head: below }, members }, 'onto.json'));
+  assert.equal(written.ok, false, JSON.stringify(written));
+  assert.match(written.problems.join('\n'), /train #50 was opened by teammate-2/);
+  // On main beside their train: told to wait for it, never to stack onto it.
+  const beside = build(f.manifestFile({ members }, 'beside.json'));
+  assert.equal(beside.ok, false, JSON.stringify(beside));
+  assert.match(beside.problems[0], /train #50 is open and another account opened it, so it is never ours to stack onto .*wait until it lands or closes/);
+  assert.doesNotMatch(beside.problems.join('\n'), /stack onto #50|--onto/);
+  // Our own open train beside is still offered to stack onto.
+  const mineBeside = train.run(['build', '--manifest', f.manifestFile({ members }, 'mine.json'), '--branch', 'toolkit-train/ours-2', '--main', 'main', '--live', live(f, { others: [...ours, { ...their, user: { login: ME, type: 'User' } }] })], f.repo, f.opts);
+  assert.match(mineBeside.problems.join('\n'), /stack onto #50 instead/);
+});
+
+// The sweep's landing findings (programme-state.cjs boardingOf through a real refresh pass on a fake
+// GitHub): LAND_DUE and TRAIN_BOARD_DUE only for our own pull requests and from our own verdicts.
+function sweep() {
+  const repository = 'acme/app';
+  const github = new FakeGitHub({ repository, store: 'acme/state-store' });
+  github.login = 'owner';
+  github.clock = Date.parse('2026-12-11T09:00:00Z');
+  const request = github.request.bind(github);
+  let userRefused = false;
+  github.request = (method, endpoint, body) => (userRefused && endpoint === 'user' ? { status: 502, json: null } : request(method, endpoint, body));
+  const binding = state.validateBinding({
+    schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
+    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
+  });
+  github.addIssue(421, { body: '## CURRENT\n' });
+  const store = new state.StateStore({ transport: github, store: binding.store, now: () => new Date(github.clock).toISOString(), toolkitVersion: '3.9.0' });
+  store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: [] }), { session: 'controller-1', prefix: 'INT-TK421-' }, {}), { sha: null, previous: null });
+  const check = (status, conclusion) => [{ __typename: 'CheckRun', name: 'validate', status, conclusion, completedAt: status === 'COMPLETED' ? '2026-12-11T08:00:00Z' : null, databaseId: 1,
+    checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false }];
+  const fx = { github, GREEN: check('COMPLETED', 'SUCCESS'), RUNNING: check('IN_PROGRESS', null), refuseUser: () => { userRefused = true; } };
+  fx.pr = (number, { by = 'owner', toolkit = true, checks = fx.GREEN, ...options } = {}) => github.addPr(number, { head: sha(number), contexts: checks, author: by, branch: `task/${number}`,
+    body: toolkit ? `Change.\n\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 800}` : 'A plain change.', createdAt: '2026-12-11T08:00:00Z', ...options });
+  fx.pass = (number, by = 'owner') => github.addComment(number, { body: `Toolkit-G2: PASS ${sha(number)} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0`, login: by, association: by === 'owner' ? 'OWNER' : 'COLLABORATOR' });
+  fx.run = () => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
+    binding, writer: state.refreshWriter(store.read('parent', 421).doc), toolkitVersion: '3.9.0', refreshFacts: true, now: () => new Date(github.clock).toISOString() }).run({ apply: true });
+  fx.open = code => (store.read('parent', 421).doc.attention || []).filter(entry => entry.code === code && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue).sort((a, b) => a - b);
+  return fx;
+}
+
+test('sweep: no landing finding for a teammate\'s ready pull request, with or without Toolkit, or for ours with only a teammate\'s PASS; a bot\'s is judged as before', () => {
+  const fx = sweep();
+  fx.pr(8); fx.pass(8); // ours, ready
+  fx.pr(9, { by: MATE }); fx.pass(9, MATE); // theirs, their own PASS
+  fx.pr(10, { by: MATE, toolkit: false }); fx.pass(10, MATE); // theirs, no Toolkit lines
+  fx.pr(11, { by: MATE }); fx.pass(11); // theirs, a PASS from us
+  fx.pr(12); fx.pass(12, MATE); // ours, only a teammate's PASS
+  fx.pr(13, { by: 'github-actions[bot]' }); fx.pass(13); // an automation PR with our PASS: no other controller's work
+  fx.run();
+  assert.deepEqual(fx.open('LAND_DUE'), [8, 13]);
+  assert.deepEqual(fx.open('TRAIN_BOARD_DUE'), []);
+});
+
+test('sweep: a teammate\'s open train holds ours as a landing in flight whatever its checks say, never boarded; an unread login holds every finding', () => {
+  for (const checks of ['RUNNING', 'GREEN']) {
+    const fx = sweep();
+    fx.pr(8); fx.pass(8);
+    fx.pr(9); fx.pass(9);
+    fx.pr(50, { by: MATE, branch: 'toolkit-train/theirs', checks: fx[checks], files: ['repo/contracts/toolkit-local-bridge/version.json'], body: trainBody(7) });
+    fx.run();
+    assert.deepEqual(fx.open('TRAIN_BOARD_DUE'), [], `${checks}: not told to start a train beside, or board, a teammate's train`);
+    assert.deepEqual(fx.open('LAND_DUE'), [], checks);
+  }
+
+  // An unread login judges nothing: no new finding is raised, and one already raised is held, not cleared.
+  const blind = sweep();
+  blind.pr(8); blind.pass(8);
+  blind.refuseUser();
+  blind.run();
+  assert.deepEqual(blind.open('LAND_DUE'), [], 'nothing is due while the login is unknown');
+  const held = sweep();
+  held.pr(8); held.pass(8);
+  held.run();
+  assert.deepEqual(held.open('LAND_DUE'), [8]);
+  held.refuseUser();
+  held.github.clock += 60 * 60 * 1000;
+  held.run();
+  assert.deepEqual(held.open('LAND_DUE'), [8], 'a raised finding is held while the login is unknown, never cleared');
+});
