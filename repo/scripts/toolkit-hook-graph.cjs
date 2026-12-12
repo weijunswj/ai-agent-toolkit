@@ -1094,10 +1094,11 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
 
 // The repository data files (not scripts) a file names by a path: path.join / path.resolve (or bare
 // join / resolve) of `__dirname`, `__filename` and literals, directly or through a const, as edgesOf
-// evaluates a load's argument, a const list of segments spread into it (`...SEGMENTS`, also inside
-// Object.freeze), and a root the file does not fix (a parameter, its default, a caller's argument)
-// followed by a repository path of at least two segments (`path.join(root, 'repo/contracts/x.json')`).
-// A sorted list of repository paths. The hook scope check holds the files a reached module names to
+// evaluates a load's argument, a parameter read through its default value
+// (`root = path.resolve(__dirname, '..')`), and a const list of segments spread into it
+// (`...SEGMENTS`, also inside Object.freeze). A root the file does not fix (the working folder, a
+// parameter with no default, a caller's argument) leaves the path unread. A sorted list of
+// repository paths. The hook scope check holds the files a reached module names to
 // the scope file's `data_reads`; the merge walk reads only that list, so it stays as fast as before.
 function dataPathsOf(reader, rel, source, tokens = tokenize(source)) {
   const file = path.join(reader.root, rel);
