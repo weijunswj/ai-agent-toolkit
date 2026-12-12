@@ -3,17 +3,20 @@
 // The unclaimed-tests check of the test-split engine: tests a repository holds that no bound runner
 // piece runs, so CI would never run them. It reads only tracked files, through four signals:
 //
-//   1. a file named like a test (test_*.py, *.spec.ts, *_test.go and the like), or one a bound
-//      piece's own test tool would run (unittest discover in a package below its folder), that no
-//      piece claims;
+//   1. a file named like a test (test_*.py, test*.py, *.spec.ts, *_test.go and the like), or one a
+//      bound piece's own test tool would run (unittest discover in a package below its folder,
+//      including a package whose load_tests loads tests by other names), that no piece claims;
 //   2. a test config (pytest.ini, conftest.py, vitest.config.*, jest.config.* and the like) for a
 //      test tool no bound piece runs;
 //   3. a test tool named in a dependency or project file (package.json, pyproject.toml,
 //      requirements*.txt, go.mod, Gemfile and the like) that no bound piece runs, or a package.json
 //      test script that does not run the shard engine;
 //   4. a CI step in a .github workflow or action file that runs a test command (pytest, python -m
-//      unittest, go test, npm test, node --test and the like): tests run there run outside the
-//      engine's legs, so they would run twice or unchecked.
+//      unittest, manage.py test, go test, npm test, node --test and the like): tests run there run
+//      outside the engine's legs, so they would run twice or unchecked. The check follows a step into
+//      the files it calls: each tracked shell script (.sh, .ps1, .cmd and the like) whose name a CI
+//      file, or a script it calls, holds, and every tracked Makefile once one of them runs make. A
+//      script in another language (a Python or JavaScript file a step runs) is not read.
 //
 // A piece runs a tool when its id is the tool's name (node-test, unittest, pytest, go-test, vitest,
 // jest): a repository whose generic piece runs a tool gives it that tool's name, or answers the
@@ -38,6 +41,8 @@ const path = require('node:path');
 const TEST_FILE_NAMES = Object.freeze([
   /\.(?:test|spec)\.[A-Za-z0-9]+$/,
   /^test_[^/]*\.py$/,
+  // unittest's and Django's own pattern, test*.py, for names Python can import (tests.py, testapi.py).
+  /^test\w*\.py$/,
   /_tests?\.py$/,
   /_test\.go$/,
   /(?:Test|Tests|IT)\.(?:java|kt|scala|groovy)$/,
@@ -107,6 +112,7 @@ function onLineAfter(first, later) {
 const TEST_COMMANDS = Object.freeze([
   [/\bpy\.?test\b/i, 'pytest'],
   [/-m\s+unittest\b|\bunittest\s+discover\b/, 'unittest'],
+  [/\bmanage\.py\s+test\b|\bdjango-admin\s+test\b|-m\s+django\s+test\b/, 'django-test'],
   [/\bnose2\b|\bnosetests\b/, 'nose2'],
   [/\btox\b/, 'tox'],
   [/\bnox\b/, 'nox'],
@@ -135,6 +141,25 @@ const TEST_COMMANDS = Object.freeze([
 
 // A CI file Signal 4 reads: any YAML file under .github (workflows and composite actions).
 const CI_FILE = /^\.github\/.+\.ya?ml$/;
+// Files a CI step calls that Signal 4 reads too: shell scripts by extension, and Makefiles.
+const SCRIPT_FILE = /\.(?:sh|bash|zsh|ksh|ps1|psm1|cmd|bat)$/i;
+const MAKE_FILE = /^(?:(?:GNU)?[Mm]akefile|[^/]*\.mk)$/;
+const MAKE_COMMAND = /\bmake\b/;
+// A character that may sit next to a file name inside a longer name.
+const NAME_CHAR = /[A-Za-z0-9_.-]/;
+
+// Whether a scanned text names a file: its base name in any case (Windows finds `Build.cmd` as
+// `build.cmd`), not inside a longer name. A path or a folder before it does not matter, so a step's
+// working directory cannot hide the script it runs.
+function mentions(scanned, base) {
+  const text = scanned.toLowerCase();
+  const name = base.toLowerCase();
+  for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) {
+    const end = at + name.length;
+    if ((at === 0 || !NAME_CHAR.test(text[at - 1])) && (end === text.length || !NAME_CHAR.test(text[end]))) return true;
+  }
+  return false;
+}
 
 // Ignore globs: repo-relative, forward slashes; a part is `**` or plain characters with `*` for any
 // run inside one folder name. Reasons are one line, 1 to 300 characters.
@@ -190,9 +215,9 @@ function globPattern(glob) {
   return new RegExp(`^${source}$`);
 }
 
-// Lines that end in a shell line continuation (a backslash, or PowerShell's backtick) joined to the
-// next, as the shell runs them; each joined line leaves an empty line behind, so later lines keep
-// their numbers.
+// Lines that end in a shell line continuation (a backslash, PowerShell's backtick or cmd.exe's caret)
+// joined to the next, as the shell runs them; each joined line leaves an empty line behind, so later
+// lines keep their numbers.
 function joinContinued(text) {
   const out = [];
   let held = [];
@@ -204,7 +229,7 @@ function joinContinued(text) {
   };
   for (const line of text.split('\n')) {
     const trimmed = line.trimEnd();
-    const continued = trimmed.endsWith('\\') || trimmed.endsWith('`');
+    const continued = trimmed.endsWith('\\') || trimmed.endsWith('`') || trimmed.endsWith('^');
     held.push(continued ? trimmed.slice(0, -1) : line);
     if (!continued) flush();
   }
@@ -230,6 +255,13 @@ function toolsIn(text, table) {
     if (match && !found.has(tool)) found.set(tool, lineAt(scanned, match.index));
   }
   return [...found].map(([tool, line]) => ({ tool, line }));
+}
+
+// What follows the engine command's own arguments in a script: the text from the first shell
+// separator (`&&`, `||`, `;`, `|`, `&`, a line break, `$(` or a backtick) on, or nothing.
+function afterEngine(rest) {
+  const at = rest.search(/[;|&\n`]|\$\(/);
+  return at === -1 ? '' : rest.slice(at);
 }
 
 // Findings from one package.json: test-tool dependencies, a jest config key, test scripts that do not
@@ -264,9 +296,11 @@ function packageFindings(file, text, runs, engineCommand) {
         findings.push({ file, tool: `script:${name}`, line: true, text: `script "${name}" is not a string, so it cannot be read` });
         continue;
       }
-      // A script that starts with the engine command runs the engine; what follows it is still read.
+      // A script that starts with the engine command runs the engine; any command after it is still
+      // read, from its first shell separator on, so the engine's own arguments (a test file or a
+      // summary named after a test tool) are not read as a command.
       const engine = engineCommand && (command === engineCommand || command.startsWith(`${engineCommand} `));
-      const tests = toolsIn(engine ? command.slice(engineCommand.length) : command, TEST_COMMANDS);
+      const tests = toolsIn(engine ? afterEngine(command.slice(engineCommand.length)) : command, TEST_COMMANDS);
       if (tests.length) findings.push({ file, tool: `script:${name}`, line: true, text: `script "${name}" runs ${tests.map((item) => item.tool).join(', ')} outside the shard engine` });
       else if (!engine && /^test(?::|$)/.test(name) && command !== NO_TEST_SCRIPT) findings.push({ file, tool: `script:${name}`, line: true, text: `script "${name}" is a test script that does not run the shard engine${engineCommand ? ` (${engineCommand})` : ''}` });
     }
@@ -278,9 +312,9 @@ function packageFindings(file, text, runs, engineCommand) {
 // ignores. paths: the tracked repo-relative paths; readText(path): a tracked file's text, or null when
 // it cannot be read (a finding); claimed: the units the bound pieces claim; pieceIds: the bound
 // pieces' ids; ignores: [{ glob, tool?, reason }]; engineCommand: the command that runs the shard engine,
-// which a package.json test script may run; toolTests: [{ file, tool }], the tracked files a bound
-// piece's own test tool would run as tests (a folder's packages for unittest), each a finding until
-// claimed.
+// which a package.json test script may run; toolTests: [{ file, tool, text }], the tracked files a
+// bound piece's own test tool would run as tests (a folder's packages for unittest), each a finding
+// with its text until claimed.
 function unclaimedTests({ paths, readText, claimed, pieceIds, ignores = [], engineCommand = null, toolTests = [] }) {
   const errors = ignoreErrors(ignores);
   if (errors.length) return errors;
@@ -291,13 +325,26 @@ function unclaimedTests({ paths, readText, claimed, pieceIds, ignores = [], engi
     const text = readText(file);
     return typeof text === 'string' ? text : null;
   };
-  const toolFiles = new Map(toolTests.map(({ file, tool }) => [file, tool]));
+  const toolFiles = new Map(toolTests.map(({ file, text }) => [file, text]));
   const findings = [];
+  // Signal 4 follows CI steps into the files they call: each tracked shell script whose name a CI file
+  // (or a script it calls) holds, and every tracked Makefile once one of them runs make. called maps
+  // each such file to the first file that calls it; each is read once.
+  const scripts = [...paths].filter((file) => SCRIPT_FILE.test(file) || MAKE_FILE.test(path.posix.basename(file))).sort();
+  const called = new Map();
+  const follow = (caller, text) => {
+    const scanned = scanText(text);
+    const make = MAKE_COMMAND.test(scanned);
+    for (const file of scripts) {
+      const base = path.posix.basename(file);
+      if (!called.has(file) && (MAKE_FILE.test(base) ? make : mentions(scanned, base))) called.set(file, caller);
+    }
+  };
   for (const file of [...paths].sort()) {
     const base = path.posix.basename(file);
     if (!units.has(file)) {
       if (TEST_FILE_NAMES.some((pattern) => pattern.test(base))) findings.push({ file, text: 'is named like a test file, and no runner piece claims it' });
-      else if (toolFiles.has(file)) findings.push({ file, text: `is a file ${toolFiles.get(file)} would run as a test, and no runner piece claims it` });
+      else if (toolFiles.has(file)) findings.push({ file, text: toolFiles.get(file) });
     }
     for (const [pattern, tool] of CONFIG_NAMES) {
       if (pattern.test(base) && !runs(tool)) findings.push({ file, tool, text: `is a ${tool} test config, and no ${tool} runner piece is bound` });
@@ -319,7 +366,18 @@ function unclaimedTests({ paths, readText, claimed, pieceIds, ignores = [], engi
     }
     if (isCi) {
       for (const { tool, line } of toolsIn(text, TEST_COMMANDS)) findings.push({ file, tool, line, text: `line ${line} runs ${tool} tests outside the shard engine, so they run twice or unchecked` });
+      follow(file, text);
     }
+  }
+  // A Map's loop also visits the files a script it reads calls, each once.
+  for (const [file, caller] of called) {
+    const text = read(file);
+    if (text === null) {
+      findings.push({ file, text: 'could not be read, so its tests cannot be checked' });
+      continue;
+    }
+    for (const { tool, line } of toolsIn(text, TEST_COMMANDS)) findings.push({ file, tool, line, text: `line ${line} runs ${tool} tests outside the shard engine, so they run twice or unchecked (called from ${caller})` });
+    follow(file, text);
   }
   const patterns = ignores.map((entry) => ({ entry, pattern: globPattern(entry.glob), used: false }));
   const lines = [];

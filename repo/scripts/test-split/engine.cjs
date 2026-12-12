@@ -14,8 +14,9 @@
 // one result record per line to resultsFile), `clockEnv(env, days)` (the environment that moves the
 // test clock; a piece that cannot move it has none), `readResults(resultsFile)` and `summaryFields()`
 // (fields every summary of the piece's runs carries; two pieces of one run never set the same one),
-// and optionally `toolTests(paths)` (the tracked paths its own test tool would run as tests, units or
-// not, so the unclaimed-tests check names those it does not claim). A
+// and optionally `toolTests(paths, readText)` (the tracked files its own test tool would run as tests,
+// units or not, each as `{ file, text }` with the finding's text, so the unclaimed-tests check names
+// those it does not claim; readText(path) gives a tracked file's text, or null). A
 // result record is `{ file, counts, duration_ms }` per unit, or `{ skipped_test: { file, name, kind,
 // suite } }` per skipped or todo test; a unit that did not load has no record.
 //

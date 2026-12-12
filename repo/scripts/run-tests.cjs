@@ -185,7 +185,7 @@ function unclaimed(root, out, err, pieces, claimed, ignores) {
   };
   const paths = engine.trackedPaths(root);
   // The files each bound piece's own test tool would run, for pieces that can tell (unittest).
-  const toolTests = pieces.flatMap((piece) => (typeof piece.toolTests === 'function' ? piece.toolTests(paths).map((file) => ({ file, tool: piece.id })) : []));
+  const toolTests = pieces.flatMap((piece) => (typeof piece.toolTests === 'function' ? piece.toolTests(paths, readText).map((entry) => ({ ...entry, tool: piece.id })) : []));
   const problems = unclaimedTests({ paths, readText, claimed, pieceIds: pieces.map((piece) => piece.id), ignores, engineCommand: shards.ENGINE_COMMAND, toolTests });
   if (problems.length) {
     err.write(`Tests no runner piece claims, so CI would not run them. Claim each with a runner piece (the generic piece takes a file pattern and a per-file command), or add an ignore with its reason to ${shards.UNCLAIMED_IGNORES_REL}:\n- ${problems.join('\n- ')}\n`);

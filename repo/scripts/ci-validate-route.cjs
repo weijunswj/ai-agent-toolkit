@@ -26,10 +26,11 @@
 //   - it kept every summary artifact the workflow names its tested commit by (each leg's summary for
 //     Toolkit Tests, the clock-ahead summary for Validate) whose name ends with one tested commit, not
 //     expired: this run's own (GITHUB_SHA, the pull request merge commit), or an older merge commit
-//     of the same head into a base commit that today's base still contains. The required check is
-//     not strict (a pull request merges on results from an older base), and no later run at
-//     the head tested anything else, so reusing them after a body edit adds no untested code, while
-//     the edit's own run checks the body and the repository checks again. A merge commit that is not
+//     of the same head into a base commit that today's base still contains. Both rulesets on main
+//     require the checks strictly, so a head behind the base merges only after an update (a new
+//     head and a full run), and no later run at the head tested anything else, so reusing them
+//     after a body edit adds no untested code, while the edit's own run checks the body and the
+//     repository checks again. A merge commit that is not
 //     the head merged into an ancestor of today's base, or any doubt reading it, means a full run.
 // The route job reads the event: only the `edited` action without a base change can be light. Any
 // other event, any doubt and any error is a full run, and the route job always exits 0, so it can
