@@ -273,6 +273,35 @@ test('an exception or not-a-switch with no reason fails', () => {
   assert.deepEqual(gaps(registry, sources()), ['toolkit-ref: exception has no reason', 'placement: not-a-switch has no reason']);
 });
 
+// The bridge flags that turn a computer state key to different values: read from the bridge's own
+// argument parser (flag -> args property) and its requested-state writes (args property -> key = value).
+function bridgeKeyFlags() {
+  const source = fs.readFileSync(path.join(ROOT, 'repo/scripts/toolkit-local-bridge.cjs'), 'utf8');
+  const flagOf = new Map([...source.matchAll(/arg === '(--[a-z-]+)'\) args\.(\w+) = true;/g)].map(([, flag, prop]) => [prop, flag]));
+  const byKey = new Map();
+  for (const [, prop, key, value] of source.matchAll(/if \(args\.(\w+)\) next\.(\w+) = (true|false);/g)) {
+    assert.ok(flagOf.has(prop), `args.${prop} has a flag`);
+    if (!byKey.has(key)) byKey.set(key, new Map());
+    byKey.get(key).set(flagOf.get(prop), value);
+  }
+  return new Map([...byKey].filter(([, flags]) => new Set(flags.values()).size > 1));
+}
+
+test('an exception or not-a-switch whose bridge key a flag turns on or off names that flag', () => {
+  const flags = bridgeKeyFlags();
+  assert.ok(flags.has('auto_sync_enabled'), 'the reader finds the auto-sync flags');
+  const missing = [];
+  for (const item of fresh().switches) {
+    if (!['exception', 'not-a-switch'].includes(item.kind)) continue;
+    for (const key of item.keys || []) {
+      const named = flags.get(key.replace(/^bridge:/, ''));
+      if (!key.startsWith('bridge:') || !named) continue;
+      for (const flag of named.keys()) if (!String(item.reason).includes(flag)) missing.push(`${item.id}: ${key} is set by ${flag}, which its reason does not name`);
+    }
+  }
+  assert.deepEqual(missing, []);
+});
+
 test('the silent list can only shrink, and only with the test list, so an id never comes back', () => {
   const registry = fresh();
   registry.silent = [...registry.silent, 'live-lanes'];

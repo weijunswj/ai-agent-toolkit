@@ -839,8 +839,15 @@ test('acorn is pinned to its vetted release and held from auto-merge', () => {
     if (/^ {6}\S/.test(line)) groups.push({ name: line.trim(), keys: [] });
     else groups.at(-1).keys.push(line.trim());
   }
-  assert.ok(groups.length > 0, 'at least one npm group');
-  for (const group of groups) assert.ok(group.keys.includes('exclude-patterns: ["acorn"]'), `${group.name} leaves acorn out: ${group.keys.join(' | ')}`);
+  // A group without applies-to covers version updates; every one leaves acorn out. GitHub's grouped
+  // security updates setting would put an acorn security fix in one pull request with other packages'
+  // fixes, so the first security-update group is acorn alone: with any security-update group here,
+  // GitHub groups this entry's security updates by these rules instead of that setting.
+  const security = groups.filter(group => group.keys.includes('applies-to: security-updates'));
+  const versions = groups.filter(group => !security.includes(group));
+  assert.ok(versions.length > 0, 'at least one npm version-update group');
+  for (const group of versions) assert.ok(group.keys.includes('exclude-patterns: ["acorn"]'), `${group.name} leaves acorn out: ${group.keys.join(' | ')}`);
+  assert.deepEqual(security[0]?.keys, ['applies-to: security-updates', 'patterns: ["acorn"]'], 'an acorn security fix comes alone, never grouped with another package');
 });
 
 test('this repository passes its own readers-first check', () => {

@@ -130,7 +130,9 @@ test('a move that brings a setup row an app\'s last setup run did not show is co
     { name: 'a Codex-only row new where both apps recorded', seen: { codex: without(CODEX, CODEX_ONLY), 'claude-code': CLAUDE }, unset: { codex: 1 }, said: ['Codex'] },
     { name: 'a Claude Code row new where both apps recorded', seen: { codex: CODEX, 'claude-code': without(CLAUDE, CLAUDE_ONLY) }, unset: { 'claude-code': 1 }, said: ['Claude Code'] },
     { name: 'only Claude Code recorded: Codex rows are not its settings', seen: { 'claude-code': CLAUDE }, unset: {}, said: [] },
-    { name: 'only Codex recorded, a Claude Code row is not its new setting', seen: { codex: CODEX }, unset: {}, said: [] },
+    // PR 2036 G2 L4: Claude Code's plugin ran here (the fixture records its source) but its setup
+    // recorded no rows, so it is told once on its own.
+    { name: 'only Codex recorded, a Claude Code row is not its new setting', seen: { codex: CODEX }, unset: {}, said: [], told: ['claude-code'] },
     { name: 'every row seen', seen: { codex: CODEX, 'claude-code': CLAUDE }, unset: {}, said: [] },
     // Row 14: setup ran before rows were recorded, so nothing can be counted; the move says so once.
     { name: 'no setup run recorded its rows', seen: undefined, unset: {}, said: [], unrecorded: true },
@@ -150,6 +152,8 @@ test('a move that brings a setup row an app\'s last setup run did not show is co
     assert.equal((result.stdout.match(/no value yet/g) || []).length, row.said.length, row.name);
     assert.equal(result.stdout.split(UNRECORDED_SETTINGS).length - 1, row.unrecorded ? 1 : 0, `${row.name}: the line for a computer with no setup rows recorded`);
     assert.equal(state.setup_rows_unrecorded, row.unrecorded ? 'said' : '', row.name);
+    assert.equal((result.stdout.match(/may have been added since \S+( \S+)?'s last setup/g) || []).length, (row.told || []).length, `${row.name}: the per-app line`);
+    assert.deepEqual(state.setup_rows_unrecorded_apps ?? {}, Object.fromEntries((row.told || []).map((app) => [app, 'said'])), row.name);
   }
 });
 

@@ -32,6 +32,8 @@ const ARCHITECTURE_VERSION = 2;
 const BRIDGE_VERSION = TOOLKIT_VERSION;
 const STATE_SCHEMA_VERSION = 1;
 const SYNC_SOURCES = ['repo', 'codex-plugin', 'claude-plugin'];
+// The app whose plugin runs the bridge with each plugin sync source (the switch registry's setup apps).
+const SETUP_APP_BY_SOURCE = Object.freeze({ 'claude-plugin': 'claude-code', 'codex-plugin': 'codex' });
 const LOCK_STALE_MS = 10 * 60 * 1000;
 const DEFAULT_REPO_BRANCH = 'main';
 const DEFAULT_REPO_REMOTE = 'https://github.com/weijunswj/ai-agent-toolkit';
@@ -800,6 +802,7 @@ function defaultState() {
     setup_rows_seen: null,
     setup_rows_unset: {},
     setup_rows_unrecorded: '',
+    setup_rows_unrecorded_apps: {},
     update_report_open_enabled: false,
     update_report_open_behavior: 'action-required-only',
     legacy_update_report_open_migrated: false,
@@ -867,6 +870,12 @@ function normalizedState(raw) {
   // notice has printed the line that settings may have been added since, then 'said'. Any app's setup
   // run that records rows clears it.
   state.setup_rows_unrecorded = !state.setup_rows_seen && ['owed', 'said'].includes(state.setup_rows_unrecorded) ? state.setup_rows_unrecorded : '';
+  // The same, per app, once another app's setup recorded rows: an app whose plugin ran here (its sync
+  // source has a recorded bridge version) but whose setup recorded no rows is 'owed' its own line, then
+  // 'said'. That app's setup run recording its rows ends it. Older Toolkit copies read only the key above.
+  state.setup_rows_unrecorded_apps = plainObject(state.setup_rows_unrecorded_apps) && state.setup_rows_seen
+    ? Object.fromEntries(Object.entries(state.setup_rows_unrecorded_apps)
+      .filter(([app, said]) => !Object.hasOwn(state.setup_rows_seen, app) && ['owed', 'said'].includes(said))) : {};
   return state;
 }
 
@@ -892,7 +901,8 @@ function setupBankRows(root, app) {
 // network call. An app whose rows cannot be read keeps the count it had. With no app's rows recorded
 // (a setup run before rows were recorded), nothing can be counted: the move marks the line owed, and
 // the next update notice that prints says settings may have been added since this computer's last
-// setup, once (markUnrecordedSaid).
+// setup, once (markUnrecordedSaid). Once another app recorded rows, each app whose plugin ran here but
+// whose setup recorded none is marked owed on its own, for the same once-per-app line.
 function setupRowsAfterMove(state, update) {
   if (!update || !update.fromCommit || update.fromCommit === update.toCommit || !update.repoPath) return state;
   if (!state.setup_rows_seen) return state.setup_rows_unrecorded === 'said' ? state : { ...state, setup_rows_unrecorded: 'owed' };
@@ -904,7 +914,12 @@ function setupRowsAfterMove(state, update) {
     if (count) unset[app] = count;
     else delete unset[app];
   }
-  return { ...state, setup_rows_unset: unset };
+  const unrecorded = { ...state.setup_rows_unrecorded_apps };
+  for (const [source, app] of Object.entries(SETUP_APP_BY_SOURCE)) {
+    if (Object.hasOwn(state.setup_rows_seen, app) || unrecorded[app] === 'said' || !state.bridge_versions_by_source?.[source]) continue;
+    if (setupBankRows(update.repoPath, app)) unrecorded[app] = 'owed';
+  }
+  return { ...state, setup_rows_unset: unset, setup_rows_unrecorded_apps: unrecorded };
 }
 
 function applyRequestedState(state, args) {
@@ -937,6 +952,8 @@ function applyRequestedState(state, args) {
       next.setup_rows_seen = { ...(next.setup_rows_seen || {}), [app]: rows };
       const { [app]: cleared, ...unset } = next.setup_rows_unset;
       next.setup_rows_unset = unset;
+      const { [app]: recorded, ...unrecorded } = next.setup_rows_unrecorded_apps;
+      next.setup_rows_unrecorded_apps = unrecorded;
     }
   }
   return next;
@@ -3392,32 +3409,43 @@ class RepositoryAutoUpdateOperation {
     const args = this.#args;
     const hooksRunCheckout = args.syncSource === 'claude-plugin' && !process.env[HANDOFF_ENV]
       && samePath(runtimeClaudePluginRoot(), update.repoPath);
-    let printed = false;
+    // The owed one-time lines are marked said under the lock before the notice prints, so of two moves
+    // close together only one says them (a run that dies between the mark and the print loses them).
+    const said = this.#markUnrecordedSaid();
     try {
-      const owed = this.#hubState(this.#statusState).setup_rows_unrecorded === 'owed';
       const notice = updateNotice({ git: (gitArgs) => gitCommand(update.repoPath, gitArgs), fromCommit: update.fromCommit,
         toCommit: update.toCommit, changedFiles: update.changedFiles, syncSource: args.syncSource, hooksRunCheckout,
-        unsetSettings: this.#statusState?.setup_rows_unset || {}, unrecordedSettings: owed });
-      if (notice) { console.log(notice); printed = owed; }
+        unsetSettings: this.#statusState?.setup_rows_unset || {}, unrecordedSettings: said.computer, unrecordedApps: said.apps });
+      if (notice) console.log(notice);
     } catch { /* no notice */ }
     const removedNotes = afterUpdateLine({ root: update.repoPath });
     if (removedNotes) console.log(removedNotes);
-    if (printed) this.#markUnrecordedSaid();
   }
 
-  // The owed line was printed: record it as said, so no later notice repeats it. A run that cannot take
-  // the lock or write leaves it owed, and the next notice says it again.
+  // Takes the owed one-time lines (the computer's, and each app's) from owed to said under the lock and
+  // returns the ones this run took, which only this run's notice then says. A run that cannot take the
+  // lock or write, or whose source a newer bridge already recorded (assertSourceDowngradeAllowed), takes
+  // none: they stay owed for the next notice.
   #markUnrecordedSaid() {
+    const none = { computer: false, apps: [] };
+    const owedApps = (state) => Object.keys(state.setup_rows_unrecorded_apps).filter((app) => state.setup_rows_unrecorded_apps[app] === 'owed').sort();
     let lock = null;
     try {
+      const peek = this.#hubState(this.#statusState);
+      if (peek.setup_rows_unrecorded !== 'owed' && !owedApps(peek).length) return none;
+      if (this.#testHooks.beforeUnrecordedMark) this.#testHooks.beforeUnrecordedMark({ hubPath: this.#hubPath });
       lock = acquireLock(path.dirname(this.#hubPath), this.#args);
-      if (!lock.acquired) return;
+      if (!lock.acquired) return none;
       const latest = this.#hubState(this.#statusState);
-      if (latest.setup_rows_unrecorded !== 'owed') return;
-      const snapshot = this.#snapshotFor({ ...latest, setup_rows_unrecorded: 'said' });
+      assertSourceDowngradeAllowed(latest, this.#args);
+      const taken = { computer: latest.setup_rows_unrecorded === 'owed', apps: owedApps(latest) };
+      if (!taken.computer && !taken.apps.length) return none;
+      const snapshot = this.#snapshotFor({ ...latest, setup_rows_unrecorded: taken.computer ? 'said' : latest.setup_rows_unrecorded,
+        setup_rows_unrecorded_apps: { ...latest.setup_rows_unrecorded_apps, ...Object.fromEntries(taken.apps.map((app) => [app, 'said'])) } });
       this.#write(snapshot);
       this.#snapshot = snapshot;
-    } catch { /* left owed */ } finally {
+      return taken;
+    } catch { return none; } finally {
       if (lock) releaseLock(lock);
     }
   }
