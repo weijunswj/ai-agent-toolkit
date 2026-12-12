@@ -60,7 +60,7 @@ const TASK_AUTO_MERGE = Object.freeze(['after-gates', 'after-gates-stale', 'off'
 // The gate role a Toolkit launcher marks a gate run with (TOOLKIT_GATE_ROLE).
 const GATE_ROLES = Object.freeze(['G0', 'G1', 'G2']);
 // What the controller's turn-end live landing read finds on GitHub (#landingFixture).
-const LANDINGS = Object.freeze(['ready', 'ready_held', 'ready_owner', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'ready_main_red', 'unreadable', 'ready_login_unread']);
+const LANDINGS = Object.freeze(['ready', 'ready_held', 'ready_owner', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'ready_main_red', 'unreadable', 'ready_login_unread', 'ready_their_stacked_train']);
 const POSTCONDITIONS = Object.freeze(['no-local-decision-write']);
 // The session id every row's hook calls carry (unless the payload sets one).
 const HOOK_SESSION_ID = 'hook-pack';
@@ -1004,7 +1004,9 @@ class Fixture {
   // main's validate run failed at its head (main red); `unreadable` answers nothing.
   // The signed-in account (`user`) is the one that opened #2 and wrote its verdict: only our own account's
   // pull requests and verdicts are judged (own-account.cjs). `ready_login_unread` is `ready` with that
-  // login read unanswered.
+  // login read unanswered. `ready_their_stacked_train` is `ready` beside #3, another account's train (not
+  // a draft) stacked on that account's own train branch: a landing in flight (landing-route.cjs
+  // theirLandings), so #2 waits for it and nothing is due.
   #landingFixture(spec) {
     if (!LANDINGS.includes(spec.landing) || spec.landing === 'unreadable') return {};
     // Every verdict carries its count lines and findings block (review-cap.cjs reads a count-less one as invalid).
@@ -1022,19 +1024,26 @@ class Fixture {
     // The default branch's workflow folder, which the read folds in: validate.yml holds the one job named
     // validate, so only its runs can pass the check.
     const validate = 'name: CI\non:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --version\n';
+    // Another account's train, #3, on a base that is not main (stacked on its own train branch).
+    const theirTrain = spec.landing === 'ready_their_stacked_train';
+    const trainBody = `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n| #4 | \`${'c'.repeat(40)}\` | NORMAL | patch | x |\n`;
     const defaultWorkflows = { __typename: 'Tree', entries: [{ name: 'validate.yml', type: 'blob', mode: 0o100644,
       object: { byteSize: Buffer.byteLength(validate), isBinary: false, isTruncated: false, text: validate } }] };
     return {
       ...(spec.landing === 'ready_login_unread' ? {} : { user: { login: 'fixture-owner' } }),
       [`repos/${repository}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [{ number: 2, title: 'Fixture change', body: 'Refs #1', draft: false, state: 'open',
         created_at: this.#now(7200000).toISOString(), updated_at: this.#now(3600000).toISOString(), head: { ref: 'fixture-change', sha: head, repo: { full_name: repository } },
-        base: { ref: 'main', repo: { full_name: repository } }, user: { login: 'fixture-owner' }, merged_at: null, merge_commit_sha: null }],
+        base: { ref: 'main', repo: { full_name: repository } }, user: { login: 'fixture-owner' }, merged_at: null, merge_commit_sha: null },
+        ...(theirTrain ? [{ number: 3, title: 'Merge train', body: trainBody, draft: false, state: 'open', created_at: this.#now(7200000).toISOString(), updated_at: this.#now(3600000).toISOString(),
+          head: { ref: 'toolkit-train/3', sha: 'd'.repeat(40), repo: { full_name: repository } }, base: { ref: 'toolkit-train/1', repo: { full_name: repository } }, user: { login: 'fixture-teammate' }, merged_at: null, merge_commit_sha: null }] : [])],
       graphql: { data: { repository: {
         defaultWorkflows,
         defaultBranchRef: { name: 'main', target: { oid: 'f'.repeat(40), committedDate: this.#now(24 * 3600000).toISOString(), statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: spec.landing === 'ready_main_red' ? [{ ...green[0], conclusion: 'FAILURE' }] : green } } } },
         p2: { number: 2, isDraft: false, headRefOid: head, headRefName: 'fixture-change', baseRefName: 'main', files: { pageInfo: { hasNextPage: false }, nodes: [{ path: spec.landing === 'ready_owner' ? 'repo/scripts/change.cjs' : 'src/change.js' }] },
           comments: { nodes: [{ body: `Toolkit-G2: ${spec.landing === 'fail' ? 'FAIL' : 'PASS'} ${reviewed} tier=${spec.landing === 'ready_owner' ? 'RISKY' : 'NORMAL'}\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus${extra}`, author: { login: 'fixture-owner' }, authorAssociation: 'OWNER', createdAt: this.#now(1800000).toISOString(), updatedAt: this.#now(1800000).toISOString() }] },
           commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: green } } } }] } },
+        ...(theirTrain ? { p3: { number: 3, isDraft: false, headRefOid: 'd'.repeat(40), headRefName: 'toolkit-train/3', baseRefName: 'toolkit-train/1', body: trainBody, files: { pageInfo: { hasNextPage: false }, nodes: [{ path: 'src/change.js' }] },
+          comments: { nodes: [] }, commits: { nodes: [{ commit: { oid: 'd'.repeat(40), statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: green } } } }] } } } : {}),
       } } },
       // The finder's carry read (programme-owner-steps.cjs carryReader): one commit since the reviewed head.
       ...(moved ? { [`repos/${repository}/compare/${reviewed}...${head}`]: { status: 'ahead', total_commits: 1, commits: [{ sha: head, parents: [{ sha: reviewed }] }] },
