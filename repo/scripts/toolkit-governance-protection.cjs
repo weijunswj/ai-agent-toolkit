@@ -1130,6 +1130,7 @@ function toolkitRulesetLeft(read, requiredChecks) {
 function defaultBranchProtection(root, { requiredChecks = [], commit = null, offline = false, reader = ghProtectionReader, runGit } = {}) {
   let identity;
   try { identity = governance.readIdentity(root); } catch { return verdict('unverified', 'identity-unreadable'); }
+  if (governance.UNREADABLE_REPOSITORY.includes(identity.reason)) return verdict('unverified', 'identity-unreadable');
   const slug = identity.valid ? governance.remoteSlug(identity.remote) : null;
   if (!identity.valid || identity.remote.host !== 'github.com' || !slug) return verdict('not-applicable', 'not-a-github-repository');
   if (!Array.isArray(requiredChecks) || requiredChecks.length === 0) return verdict('unverified', 'binding-has-no-required-checks');

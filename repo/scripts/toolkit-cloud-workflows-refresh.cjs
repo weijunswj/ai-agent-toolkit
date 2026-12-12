@@ -315,7 +315,7 @@ function bodyText(files, commit, notes) {
 function prepare({ target, root, commit, ci, workflows, governance, github }) {
   const state = governance(target);
   if (state.state !== 'ENABLED') {
-    const why = state.rule === 'S1' ? 'it is an evidence store' : state.state === 'UNDECIDED' ? 'its governance is not decided' : state.state === 'ERROR' ? 'its programme binding cannot be used' : 'its governance is off';
+    const why = state.rule === 'S1' ? 'it is an evidence store' : state.state === 'UNDECIDED' ? 'its governance is not decided' : state.rule === 'E1' ? 'git cannot read it here' : state.state === 'ERROR' ? 'its programme binding cannot be used' : 'its governance is off';
     return { note: `No refresh pull request: ${why}, and only governed repositories carry Toolkit copies.` };
   }
   if (state.governed_effects_hold || state.notes?.includes('could-not-check-governance')) throw new RefreshError('the merged programme binding could not be read in the last 24 hours; run refresh governance online first.');

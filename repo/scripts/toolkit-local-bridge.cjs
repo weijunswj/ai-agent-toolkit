@@ -1407,7 +1407,7 @@ function runAgentRulesPreflight(args, options = {}) {
   // Toolkit also means its checks may come from that newer Toolkit.
   const reported = !sourceVersion && (governedLeftovers || findings.some((finding) => finding.kind === 'repo-check'));
   const held = reported ? (options.governanceStateAt || governanceStateAt)(gitRoot) : null;
-  const governanceError = held?.state === 'ERROR' ? (held.reason === 'toolkit-too-old' ? 'toolkit-too-old' : 'unusable') : null;
+  const governanceError = held?.state === 'ERROR' ? (held.reason === 'toolkit-too-old' ? 'toolkit-too-old' : require('./toolkit-governance-state.cjs').UNREADABLE_REPOSITORY.includes(held.reason) ? 'repository-unreadable' : 'unusable') : null;
   const known = sourceVersion || newestKnownToolkitVersion(options.state);
   const needed = governanceError === 'toolkit-too-old' && isValidBridgeVersion(held.minToolkit) ? held.minToolkit : '';
   const authorVersion = needed && (!known || compareVersions(needed, known) > 0) ? needed : known;
@@ -1436,6 +1436,8 @@ function formatAgentRulesPreflight(result) {
     ? `this repository still carries Toolkit instruction copies (${copies}) from an older setup. Governance is not on here, so the installed Toolkit does not replace them; the leftover scan (toolkit-leftover-files.cjs scan) lists them, and removing them is the owner's choice; nothing is due in this task.`
     : result.governanceError === 'toolkit-too-old'
       ? `this repository still carries Toolkit instruction copies (${copies}) from an older setup. Removing them is the owner's choice: its programme file needs a newer Toolkit than the running copy, so update Toolkit (setup toolkit) first; then \`refresh governance\` asks about them. Nothing is due in this task.`
+      : result.governanceError === 'repository-unreadable'
+        ? `this repository still carries Toolkit instruction copies (${copies}) from an older setup. Removing them is the owner's choice: git cannot read this repository here, so restore its damaged file first (\`git status\` names it); then \`refresh governance\` asks about them. Nothing is due in this task.`
       : result.governanceError
         ? `this repository still carries Toolkit instruction copies (${copies}) from an older setup. Removing them is the owner's choice: \`refresh governance\` shows them once the programme file can be used. Nothing is due in this task.`
         : `this repository still carries Toolkit instruction copies (${copies}) that the installed Toolkit now delivers itself. Removing them is the owner's choice: \`refresh governance\` shows them (Toolkit instruction copies), and only the owner's answer to it removes them, for one cleanup pull request; nothing is due in this task.`;
