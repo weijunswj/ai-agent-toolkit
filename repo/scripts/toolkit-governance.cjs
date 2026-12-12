@@ -127,6 +127,7 @@ const RULES_TEXT = Object.freeze({
   ENABLED: 'Global rules and coding gates, plus GitHub governance: programme records, decision traces and evidence custody.',
   UNAVAILABLE: "Couldn't check governance. Continue with global rules and coding gates; no governance effects or standing task auto-merge until it can be checked.",
   ERROR: 'Global rules and coding gates. The binding merged on the default branch cannot be used, so governed records, gate admission and finality hold until a pull request fixes it.',
+  REPOSITORY_UNREADABLE: 'Global rules and coding gates. Git cannot read this repository here, so governance cannot be read: governed records, gate admission and finality hold until git can read it. Never treat this as ENABLED or as DISABLED.',
   DISABLED: 'Global rules and coding gates, without GitHub governance. Any governed block in AGENTS.md is an old copy and is not followed.',
   UNDECIDED: `GitHub governance is not decided yet, so it counts as off: work continues under the global rules, without governance effects or standing task auto-merge, and nothing waits on the answer, and Toolkit asks once per session. An account that can write decides by answering yes, no or later when Toolkit asks, or by saying toolkit governance and following its steps.`,
 });
@@ -1905,6 +1906,7 @@ function label(state) {
 }
 
 function describe(state) {
+  if (state.rule === 'E1') return ['State: ERROR', `Rules: ${RULES_TEXT.REPOSITORY_UNREADABLE}`, `Problem: ${governance.unreadableRepositoryText(state.reason)} (${state.reason}). \`git status\` names what it cannot read; restore that file from a good copy (a backup, or a fresh clone's).`, ...(state.root ? [`Repository: ${state.root}`] : [])];
   if (state.state === 'ERROR') return ['State: ERROR', `Rules: ${RULES_TEXT.ERROR}`, `Problem: ${(state.merged && state.merged.problems.join(', ')) || 'unreadable'}`, ...(state.root ? [`Repository: ${state.root}`] : [])];
   const key = state.state;
   const lines = [`State: ${label(state)}`, `Rules: ${RULES_TEXT[key]}`];

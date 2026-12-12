@@ -267,7 +267,8 @@ function fixtureErrors(fixture) {
   if (repo !== undefined) {
     if (!repo || typeof repo !== 'object') errors.push('fixture.repo must be an object');
     else {
-      for (const key of Object.keys(repo)) if (!['governance', 'name', 'owner', 'commits', 'worktrees', 'nested_worktrees', 'staged', 'branch', 'task_auto_merge', 'cached_binding_store', 'legacy_answer', 'binding_status', 'can_write', 'remote_main', 'min_toolkit', 'toolkit_refresh', 'origin_copies', 'proof_receipt'].includes(key)) errors.push(`fixture.repo has unknown key ${key}`);
+      for (const key of Object.keys(repo)) if (!['governance', 'name', 'owner', 'commits', 'worktrees', 'nested_worktrees', 'staged', 'branch', 'task_auto_merge', 'cached_binding_store', 'legacy_answer', 'binding_status', 'can_write', 'remote_main', 'min_toolkit', 'toolkit_refresh', 'origin_copies', 'proof_receipt', 'damaged'].includes(key)) errors.push(`fixture.repo has unknown key ${key}`);
+      if (repo.damaged !== undefined && (!['config', 'head'].includes(repo.damaged) || repo.governance !== 'enabled')) errors.push('fixture.repo.damaged needs governance enabled and is config or head');
       if (repo.origin_copies !== undefined && (repo.origin_copies !== true || repo.governance !== 'enabled')) errors.push('fixture.repo.origin_copies needs governance enabled and is true or left out');
       if (repo.toolkit_refresh !== undefined && (!['proved', 'edited'].includes(repo.toolkit_refresh) || repo.task_auto_merge === undefined)) errors.push('fixture.repo.toolkit_refresh needs task_auto_merge and is proved or edited');
       if (repo.proof_receipt !== undefined && (repo.proof_receipt !== true || repo.toolkit_refresh !== 'proved')) errors.push('fixture.repo.proof_receipt needs toolkit_refresh proved and is true or left out');
@@ -789,6 +790,10 @@ class Fixture {
       }
     }
     if (spec.staged) { this.#files(this.work, spec.staged); this.#git(this.work, ['add', '-A']); }
+    // A power cut's damage, last, so every step above still ran git: .git/config as 49 KB of zero bytes,
+    // or HEAD as 41.
+    if (spec.damaged === 'config') fs.writeFileSync(path.join(this.work, '.git', 'config'), Buffer.alloc(49 * 1024));
+    if (spec.damaged === 'head') fs.writeFileSync(path.join(this.work, '.git', 'HEAD'), Buffer.alloc(41));
   }
 
   // Another governed repository on this computer whose cached programme binding (the copy a refresh

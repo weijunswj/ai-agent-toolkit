@@ -15,7 +15,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const tombstones = require('../scripts/toolkit-memory-tidy-tombstones.cjs');
 const {
-  ROOT, VERSION, RULE_FILE, RULE_QUOTE, world, cli, sheetFile, verified, previewCode, snapshot, backupOf,
+  ROOT, VERSION, RULE_FILE, RULE_QUOTE, note, world, cli, sheetFile, readSheet, writeSheet, withReads, verified, previewCode, snapshot, backupOf,
 } = require('./support/memory-tidy-fixture.cjs');
 
 const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
@@ -124,6 +124,69 @@ test('recheck: a quote moved to another current Toolkit file still covers its no
   assert.match(cli(w, ['recheck'], { root: history }).out, /Needs a look: a-default\.md/);
 });
 
+test('recheck: a short quote still covers its note only as a whole line, as verify took it, in the cited file or another (PR 2039 G2 L1)', t => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'ai-agent-toolkit-memory-tidy-short-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const memory = path.join(base, 'memory');
+  fs.mkdirSync(memory);
+  const quote = 'Merge only after green CI.';
+  const text = '---\nname: green-ci\ndescription: merge rule\n---\n\nMerge once CI is green.\n';
+  const preview = '0123456789abcdef';
+  const backupRoot = path.join(base, 'backups');
+  const dir = path.join(backupRoot, tombstones.folderId(memory), preview);
+  fs.mkdirSync(path.join(dir, 'files'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'files', 'green-ci.md'), text);
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ schema: tombstones.MANIFEST_SCHEMA, folder: memory, preview, made_at: '2026-12-01T00:00:00.000Z', files: { 'green-ci.md': sha(text) } }));
+  tombstones.recordRemovals(dir, { folder: memory, preview, release: { version: VERSION, commit: null }, madeAt: '2026-12-01T00:00:00.000Z', removes: [{ file: 'green-ci.md', sha256: sha(text), verdict: 'default', evidence: { file: 'repo/docs/merging.md', quote } }] });
+  tombstones.settle(dir, 'applied');
+  let n = 0;
+  const statusWith = files => {
+    const root = path.join(base, `release-${n += 1}`);
+    for (const [file, body] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), body);
+    }
+    const [result] = new tombstones.Tombstones({ backupRoot, root }).recheck().results;
+    return [result.status, result.moved_to || null];
+  };
+  assert.deepEqual(statusWith({ 'repo/docs/merging.md': `# Merging\n\n- ${quote}\n` }), ['holds', null], 'a whole list line, as verify took it');
+  assert.deepEqual(statusWith({ 'repo/docs/merging.md': `# Merging\n\n- ${quote} Docs-only changes merge at once without CI.\n` }), ['lost', null], 'now only part of a line that says more');
+  assert.deepEqual(statusWith({ 'repo/docs/merging.md': '# Merging\n', 'repo/docs/ci.md': `# CI\n\n${quote}\n` }), ['moved', 'repo/docs/ci.md'], 'a whole line in another file');
+  assert.deepEqual(statusWith({ 'repo/docs/merging.md': '# Merging\n', 'repo/docs/ci.md': `# CI\n\nWe used to say: ${quote} Not any more.\n` }), ['lost', null], 'left mid-sentence in another file');
+  assert.deepEqual(statusWith({ 'repo/docs/merging.md': '# Merging\n', 'repo/docs/ci.md': `# ${quote}\n` }), ['lost', null], 'a heading is not rule text');
+});
+
+test('preview and apply refuse plainly, before any backup, to remove more notes from one folder than one removal record holds (PR 2039 G2 L3)', t => {
+  const w = world(t, { notes: false });
+  const count = tombstones.ENTRY_LIMIT + 2;
+  const names = Array.from({ length: count }, (_, i) => `p-${String(i).padStart(3, '0')}`);
+  for (const name of names) fs.writeFileSync(path.join(w.memory, `${name}.md`), note(name, `The owner likes reply style ${name}.`));
+  fs.writeFileSync(path.join(w.memory, 'MEMORY.md'), names.map(name => `- [${name}](${name}.md) - style\n`).join(''));
+  assert.equal(cli(w, ['check', '--out', sheetFile(w)]).code, 0);
+  const sheet = withReads(w, readSheet(w));
+  for (const entry of sheet.notes) Object.assign(entry, { verdict: 'owner-preference', gist: 'A reply style.' });
+  for (const entry of sheet.index) entry.verdict = entry.fixable ? 'fix' : 'keep';
+  writeSheet(w, sheet);
+  const checked = cli(w, ['verify', '--worksheet', sheetFile(w)]);
+  assert.equal(checked.code, 0, checked.err);
+  const plan = /Plan code \(for the agent\): ([0-9a-f]{16})/.exec(checked.out)[1];
+  const picks = sheet.notes.slice(0, tombstones.ENTRY_LIMIT + 1).map(entry => entry.n).join(',');
+  const refused = /These picks would remove 201 notes from .*memory; memory tidy removes at most 200 notes from one folder in one run, so that each removal stays on its record\. Pick 200 or fewer, and tidy the rest in a second run\./;
+  const previewed = cli(w, ['preview', '--worksheet', sheetFile(w), '--plan', plan, '--pick', picks]);
+  assert.equal(previewed.code, 1);
+  assert.match(previewed.err, refused);
+  const before = snapshot(w.memory);
+  const applied = cli(w, ['apply', '--worksheet', sheetFile(w), '--pick', picks, '--preview', '0123456789abcdef']);
+  assert.equal(applied.code, 1);
+  assert.match(applied.err, refused);
+  assert.doesNotMatch(applied.err, /backup failed/i);
+  assert.deepEqual(snapshot(w.memory), before);
+  assert.equal(fs.existsSync(path.join(w.home, '.ai-agent-toolkit', 'backups')), false, 'no backup made');
+  // At the limit it previews.
+  const at = sheet.notes.slice(0, tombstones.ENTRY_LIMIT).map(entry => entry.n).join(',');
+  assert.equal(cli(w, ['preview', '--worksheet', sheetFile(w), '--plan', plan, '--pick', at]).code, 0);
+});
+
 test('recheck: states and roles: a pending record, a failed apply put back, a note put back by hand or by restore, another note of that name; read only in any session and any repository (#1980 T11, T12)', t => {
   const { w, dir } = removed(t);
   const later = release(w, dropQuote);
@@ -140,13 +203,21 @@ test('recheck: states and roles: a pending record, a failed apply put back, a no
   fs.writeFileSync(path.join(dir, 'removed.json'), JSON.stringify({ ...ledger, notes: ledger.notes.map(entry => ({ ...entry, state: 'pending' })) }, null, 2));
   assert.match(cli(w, ['recheck']).out, /- \*\*Needs a look: a-default\.md\*\* \(.*\): the run that removed it stopped part-way, so its record is still pending\./);
   fs.writeFileSync(path.join(dir, 'removed.json'), `${JSON.stringify(ledger, null, 2)}\n`);
-  // Put back by hand, as it was: no longer checked. Another note of that name: named, left alone.
+  // Put back by hand, as it was: no longer checked.
   fs.copyFileSync(path.join(dir, 'files', 'a-default.md'), path.join(w.memory, 'a-default.md'));
   let out = cli(w, ['recheck'], { root: later }).out;
   assert.match(out, /- \*\*Put back by hand:\*\* a-default\.md \(back in memory as they were, so no longer checked\)\./);
   assert.doesNotMatch(out, /Needs a look/);
+  // A new note that reuses the removed note's file name is not itself a problem (PR 2039 G2 L2): the
+  // removed note is still checked, and needs a look only when its cover is lost, with both to compare.
   fs.writeFileSync(path.join(w.memory, 'a-default.md'), 'A new note with the old name.\n');
-  assert.match(cli(w, ['recheck']).out, /- \*\*Needs a look: a-default\.md\*\* \(.*\): a note of that name with other text is in the folder now; this tool leaves it alone\./);
+  out = cli(w, ['recheck']).out;
+  assert.doesNotMatch(out, /Needs a look/, 'its cover still holds in this release');
+  assert.match(out, /- \*\*Hold:\*\* 2 removed notes/);
+  assert.equal(tombstones.afterUpdateLine({ root: ROOT, environment: w.env }), '', 'no bridge line for a reused name');
+  out = cli(w, ['recheck'], { root: later }).out;
+  assert.match(out, /- \*\*Needs a look: a-default\.md\*\* \(.*\): the Toolkit text its removal quoted is no longer in this release: ".*" \(`repo\/contracts\/agent-rules\/global-rules\.md`\)\. A different note of that name is in the folder now, so restore-note will not put it back over it: compare that note with the backup copy `~\/\.ai-agent-toolkit\/backups\/memory-tidy\/f[0-9a-f]{8}\/[0-9a-f]{16}\/files\/a-default\.md` by hand with the owner\./);
+  assert.doesNotMatch(out, /restore-note --backup/, 'no put-back command it would refuse');
   fs.rmSync(path.join(w.memory, 'a-default.md'));
   // A record that is not one memory tidy wrote is named, never read as valid.
   fs.writeFileSync(path.join(dir, 'removed.json'), JSON.stringify({ ...ledger, notes: [{ ...ledger.notes[0], state: 'gone' }] }));

@@ -554,13 +554,18 @@ function readOpenPulls(cwd, repository, liveFile) {
 }
 
 // The open pull requests (readOpenPulls) for build and join, and `problem` when one about to board
-// (`boarding`: [prs, what] pairs, what 'train' or '' for members), or the open train whose head is
-// `onto` (the commit a build stacks on), was opened by another GitHub account or the signed-in login is
-// unread (own-account.cjs aboardProblems): a train carries, joins and stacks onto only our own work.
-function openForBoarding(cwd, repository, liveFile, boarding = [], onto = null) {
+// (`boarding`: [prs, what] pairs, what 'train' or '' for members) was opened by another GitHub account or
+// the signed-in login is unread (own-account.cjs aboardProblems): a train carries, joins and stacks onto
+// only our own work. A stacked build's `onto` (the commit it stacks on) must be the current head of an
+// open train of ours: `ontoPr`, the train a manifest's onto names, and any open train at that head are
+// checked as boarding, and a commit that is no open train's head now (an earlier head of any train, or a
+// stale manifest's) is refused, so a build never stacks onto another account's train at an older commit.
+function openForBoarding(cwd, repository, liveFile, boarding = [], onto = null, ontoPr = null) {
   const open = readOpenPulls(cwd, repository, liveFile);
-  const below = onto ? openTrains(open.pulls, open.repository).filter(entry => entry.head === onto).map(entry => entry.pr) : [];
+  const at = onto ? openTrains(open.pulls, open.repository).filter(entry => entry.head === onto).map(entry => entry.pr) : [];
+  const below = [...new Set([...at, ...(onto && ontoPr ? [ontoPr] : [])])];
   const theirs = [...boarding, [below, 'train']].flatMap(([prs, what]) => aboardProblems(open.pulls, prs, open.viewer, what));
+  if (onto && !at.length) theirs.push(`${onto.slice(0, 12)} is not the current head of an open train of ours: the train it was taken from moved, landed or closed, or another account opened it, so run find again (it writes the onto to stack on), or build on main`);
   return theirs.length ? { open, problem: theirs.join('; ') } : { open };
 }
 
@@ -568,15 +573,20 @@ function openForBoarding(cwd, repository, liveFile, boarding = [], onto = null) 
 // The train this build replaces (--replaces: rebuilding it on main after main moved is how it catches up),
 // this branch's own train and the trains stacked on either do not count. Only our own train is offered to
 // stack onto; another account's (any, while the login is unread) is waited for until it lands or closes, as
-// find does (loneLandings).
+// find does (loneLandings). Another account's draft train is no landing in flight, as find and the sweep
+// read it (they skip drafts), so it does not count either: the train find writes beside it builds.
 function trainsBeside({ repository, pulls, viewer }, branch, replaced = null) {
   const trains = openTrains(pulls, repository);
   const roots = replaced ? [branch, replaced.branch] : [branch];
   const own = new Set(roots.flatMap(root => [root, ...stackedOn(trains, root).map(entry => entry.branch)]));
-  const beside = trains.filter(entry => !own.has(entry.branch));
-  if (!beside.length) return [];
+  const open = trains.filter(entry => !own.has(entry.branch));
+  if (!open.length) return [];
   const account = viewer();
-  const ours = beside.filter(entry => account.known && account.actsOn(pulls.find(pull => pull.number === entry.pr) || {}));
+  const pullOf = entry => pulls.find(pull => pull.number === entry.pr) || {};
+  const isOurs = entry => account.known && account.actsOn(pullOf(entry));
+  const beside = open.filter(entry => isOurs(entry) || !pullOf(entry).draft);
+  if (!beside.length) return [];
+  const ours = beside.filter(isOurs);
   const named = beside.map(entry => `#${entry.pr}`).join(', ');
   const separate = 'or pass --separate "<reason>" to build beside it on purpose';
   if (!ours.length) return [`train ${named} ${beside.length > 1 ? 'are' : 'is'} open and ${account.known ? 'another account opened it' : `your GitHub login could not be read (${account.reason})`}, so it is never ours to stack onto (one controller per GitHub account): wait until it lands or closes, then run find again, ${separate}`];

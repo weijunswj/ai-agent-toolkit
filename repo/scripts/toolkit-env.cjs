@@ -22,12 +22,16 @@
 //   revoke --feeders           put connected MCP entries back as they were
 //   import-codex-env           copy the keys in ~/.codex/.env into the store (the file is unchanged)
 //   retire-codex-env           move ~/.codex/.env into a private backup once nothing needs it
+//   backup setup|status|sync|reset, restore
+//                              the encrypted key backup (toolkit-env-backup.cjs): every store write
+//                              keeps it current with its public key; setup, reset and restore ask for
+//                              the passphrase in the owner's own terminal only
 //
 // The edit file is the only way Toolkit deletes a key: a line deleted in a saved edit file. No command,
 // and nothing else in Toolkit (setup, refresh, remove toolkit, cleanup), deletes one. By hand in Windows
 // Credential Manager still works.
 //
-// Values exist only in the store, in the edit file while it is open (and the editor's own copies
+// Values exist only in the store, sealed in the key backup, in the edit file while it is open (and the editor's own copies
 // of that tab, which Toolkit removes for VS Code-style editors at "done"), on the stdout of `header`,
 // in the environment of the program `run` starts, and in the owner's own terminal or clipboard
 // after `show`.
@@ -44,6 +48,8 @@ const {
   EnvStoreError, MAX_VALUE_BYTES, PlatformStore, assertName, assertValue, nameProblem, supportReference,
 } = require('./toolkit-env-store.cjs');
 const editor = require('./toolkit-env-editor.cjs');
+const { BackupError, EnvKeyBackup, PassphraseReader } = require('./toolkit-env-backup.cjs');
+const { EnvBackupCommands } = require('./toolkit-env-backup-commands.cjs');
 const {
   ClaudeCodeFeeder, CodexFeeder, FeederError, HARNESSES, OPENCODE_SLOT, STATES, assertHeader, assertServer, helperCommand,
 } = require('./toolkit-env-feeders.cjs');
@@ -116,6 +122,7 @@ class EnvPaths {
   get envDir() { return path.join(this.toolkitHome, 'env'); }
   get manifest() { return path.join(this.envDir, 'manifest.json'); }
   get editDir() { return path.join(this.envDir, 'edit'); }
+  get keyBackup() { return path.join(this.envDir, 'key-backup.json'); }
   get backupsDir() { return path.join(this.toolkitHome, 'backups'); }
   get hubState() { return path.join(this.toolkitHome, 'current', 'state.json'); }
   get codexHome() { return path.resolve(this.#environment.CODEX_HOME || path.join(this.#home, '.codex')); }
@@ -774,7 +781,7 @@ function listNames(names) { return names.length ? names.join(', ') : 'none'; }
 // directly. Every value-free message is safe to show; values never reach out or err.
 class ToolkitEnv {
   #store; #manifest; #edit; #feeders; #paths; #ask; #askHidden; #askTerminal; #commandFor; #platform; #spawnChild; #now;
-  #environment; #scriptPath; #tty; #clipboard; #findApp; #cleanCopies;
+  #environment; #scriptPath; #tty; #clipboard; #findApp; #cleanCopies; #backup; #backups;
 
   // commandFor(binding) is the helper command an MCP entry runs; it is recorded with each connection.
   // scriptPath is the script people are told to run. ask(question, effect) resolves to the answer:
@@ -783,12 +790,15 @@ class ToolkitEnv {
   // terminal, never from a pipe. tty() says whether stdin and stdout are terminals, and clipboard(text) copies.
   // findApp() gives the app that opens .env files ({ program, name }); cleanCopies({ keep }) removes
   // editors' saved copies of edit files other than `keep` and returns how many. Both do nothing
-  // unless given (forUser gives the real ones).
+  // unless given (forUser gives the real ones). backup is the EnvKeyBackup every store write keeps
+  // current (null: none on this computer); askPassphrase(prompt, { before }) reads a passphrase in the
+  // owner's own terminal (PassphraseReader), only for backup setup, reset and restore.
   constructor({
     store, manifest, editSession, feeders, paths, ask, askHidden, askTerminal, commandFor, platform = process.platform, spawnChild = spawn, now = () => new Date(),
     environment = process.env, scriptPath = __filename, tty = () => ({ stdin: Boolean(process.stdin.isTTY), stdout: Boolean(process.stdout.isTTY) }), clipboard = copyToClipboard,
-    findApp = () => ({ program: '', name: '' }), cleanCopies = () => 0,
+    findApp = () => ({ program: '', name: '' }), cleanCopies = () => 0, backup = null, askPassphrase = () => Promise.reject(new EnvError('No passphrase reader.')),
   }) {
+    this.#backup = backup;
     this.#findApp = findApp;
     this.#cleanCopies = cleanCopies;
     this.#store = store;
@@ -807,6 +817,11 @@ class ToolkitEnv {
     this.#scriptPath = scriptPath;
     this.#tty = tty;
     this.#clipboard = clipboard;
+    this.#backups = new EnvBackupCommands({
+      backup, store, manifest, paths, askPassphrase, askTerminal, tty,
+      agentShell: () => agentContext(environment), commandLine: (sub) => this.commandLine(sub),
+      personCommand: (sub) => this.#personCommand(sub), feederLines: () => this.#feederLines(),
+    });
   }
 
   // How to name a command in a message: `toolkit env <sub>` for an agent (which runs the script
@@ -820,7 +835,7 @@ class ToolkitEnv {
   // The real wiring for this user. The helper command always names the managed Toolkit checkout
   // (it survives updates), falling back to this copy only when no managed checkout is recorded.
   // The home folder comes from the given environment, so a test environment never reads real files.
-  static forUser({ environment = process.env, homeDir = (process.platform === 'win32' ? environment.USERPROFILE : environment.HOME) || os.homedir(), toolkitRoot, ask, askHidden, askTerminal, platform = process.platform } = {}) {
+  static forUser({ environment = process.env, homeDir = (process.platform === 'win32' ? environment.USERPROFILE : environment.HOME) || os.homedir(), toolkitRoot, ask, askHidden, askTerminal, askPassphrase, platform = process.platform } = {}) {
     const paths = new EnvPaths({ homeDir, environment });
     let root = toolkitRoot;
     if (!root) {
@@ -849,11 +864,25 @@ class ToolkitEnv {
       paths,
       ask,
       askHidden,
+      askPassphrase,
+      backup: new EnvKeyBackup({ file: paths.keyBackup, environment, platform, privateFile: (file) => restrictToCurrentUser(file, false, { platform, environment }) }),
       commandFor,
     });
   }
 
   #feeder(id) { return this.#feeders.find((feeder) => feeder.id === id); }
+
+  // The one delete path's backup side: drops the entries of keys whose edit-file line was deleted, after
+  // the store delete read back. Returns the lines to report when it could not.
+  #dropFromBackup(names) {
+    if (!this.#backup || !names.length) return [];
+    try {
+      if (this.#backup.exists()) this.#backup.dropForEditSave(names);
+      return [];
+    } catch (error) {
+      return [this.#backups.failure(`still holds ${names.join(', ')}`, error)];
+    }
+  }
 
   // Settles every edit file but the open edit's, and closes an edit 30 minutes after its last save.
   // An older tab (any other edit file, such as an ended tab an editor brought back) is never saved: when
@@ -871,13 +900,19 @@ class ToolkitEnv {
       // The close applies a save not applied yet; a tab whose last save was refused is kept as an older tab.
       const file = this.#edit.currentFile();
       let kept = false;
+      let applied = null;
       if (file) {
-        kept = this.#edit.hash(file) !== state.handled || state.pending?.length ? !this.#applySave(file, state).ok : Boolean(state.refused);
+        if (this.#edit.hash(file) !== state.handled || state.pending?.length) {
+          applied = this.#applySave(file, state);
+          kept = !applied.ok;
+        } else kept = Boolean(state.refused);
         if (!kept) { this.#edit.discard(file); ended = state; }
       }
       this.#edit.clearState();
       state = null;
       lines.push(`Closed your env edit 30 minutes after its last save${kept ? '; its last save was not applied, so the tab is kept as an older tab' : ''}.`);
+      // The save this close applied may have dropped names; the command that closed it says so.
+      if (applied?.ok) lines.push(...applied.notes);
     }
     const older = this.#edit.olderTabs();
     const recorded = JSON.stringify(older);
@@ -1011,7 +1046,7 @@ class ToolkitEnv {
     }
     out.push(...this.#feederLines(record));
     const saved = this.#edit.result();
-    if (saved) out.push(...this.#resultLines(saved, 'Saved from the edit file since the last "done"'));
+    if (saved) out.push(...this.#resultLines(saved, 'Saved from the edit file since the last "done"', out));
     out.push('Values are never shown.');
     return { code: 0, out, err: [] };
   }
@@ -1045,7 +1080,7 @@ class ToolkitEnv {
         }
       }
       if (state) this.#edit.clearState();
-      out.push(...this.#resultLines(this.#edit.takeResult(), 'Saved from the earlier tab'));
+      out.push(...this.#resultLines(this.#edit.takeResult(), 'Saved from the earlier tab', out));
       const names = this.#store.list();
       const values = this.#store.readAll(names);
       const record = this.#manifest.read();
@@ -1087,7 +1122,7 @@ class ToolkitEnv {
     if (!file) {
       if (state) this.#edit.clearState();
       const earlier = this.#edit.takeResult();
-      if (earlier) return { done: { code: 0, out: [...out, ...this.#resultLines(earlier, 'Saved'), ...this.#feederLines()], err: [] } };
+      if (earlier) return { done: { code: 0, out: [...out, ...this.#resultLines(earlier, 'Saved', out), ...this.#feederLines()], err: [] } };
       return { done: { code: 0, out: [...out, `There is no open edit. Ask your agent to show your keys, or run ${this.commandLine('edit')} first.`], err: [] } };
     }
     if (this.#unhandled(file, state)) {
@@ -1103,15 +1138,16 @@ class ToolkitEnv {
     this.#edit.clearState();
     const removed = this.#cleanEditorCopies();
     const result = this.#edit.takeResult();
-    return { code: 0, out: [...out, ...this.#resultLines(result, null), ...copyNotes(state.app, removed), ...this.#feederLines()], err: [] };
+    return { code: 0, out: [...out, ...this.#resultLines(result, null, out), ...copyNotes(state.app, removed), ...this.#feederLines()], err: [] };
   }
 
-  // The names-only lines for a result; `label` prefixes them when they report an earlier tab.
-  #resultLines(result, label) {
+  // The names-only lines for a result; `label` prefixes them when they report an earlier tab. A note
+  // already in `shown` (said by the close that applied the save) is not repeated.
+  #resultLines(result, label, shown = []) {
     if (!result) return label ? [] : ['No changes.'];
-    const lines = [...result.notes];
+    const lines = result.notes.filter((note) => !shown.includes(note));
     const named = [['changed', result.changed], ['added', result.added], ['removed', result.removed]].filter(([, names]) => names.length);
-    if (!named.length) { if (!label) lines.push('No changes.'); return lines; }
+    if (!named.length) { if (!label) lines.push(result.notes.length ? 'No key values changed.' : 'No changes.'); return lines; }
     for (const [kind, names] of named) lines.push(`${label ? `${label}, ` : ''}${kind}: ${names.join(', ')}`);
     return lines;
   }
@@ -1137,7 +1173,7 @@ class ToolkitEnv {
     const time = this.#now().toISOString().slice(11, 16);
     const skipped = outcome.skipped.length;
     return {
-      text: `saved (${time} UTC).${outcome.removed.length ? ` Removed: ${outcome.removed.join(', ')}.` : ''}${skipped ? ` Skipped the empty line${skipped === 1 ? '' : 's'} below.` : ''}`,
+      text: `saved (${time} UTC).${outcome.removed.length ? ` Removed: ${outcome.removed.join(', ')}.` : ''}${skipped ? ` Skipped the empty line${skipped === 1 ? '' : 's'} below.` : ''}${outcome.backupTrouble ? ' Your key backup was not updated; "done" says why.' : ''}`,
       notes: outcome.skipped.map(({ name, line }) => ({ line, why: `${name} has no value, so it was skipped: nothing stored or changed for it` })),
     };
   }
@@ -1157,7 +1193,7 @@ class ToolkitEnv {
     }
     // The status block is rewritten only when it has something to say (keys removed, empty lines
     // skipped) or still shows an earlier refusal or notes, so an ordinary save leaves the open tab alone.
-    const written = outcome.removed.length || outcome.skipped.length || state.refused || state.notes || state.pending?.length
+    const written = outcome.removed.length || outcome.skipped.length || outcome.backupTrouble || state.refused || state.notes || state.pending?.length
       ? this.#edit.writeStatus(file, () => this.#savedBlock(outcome), bytes) : null;
     // An earlier version's marks (pending) are settled by this save, so they are dropped.
     const next = { ...state };
@@ -1213,6 +1249,7 @@ class ToolkitEnv {
       const failed = [...writes.keys()].filter((name) => after.get(name) !== writes.get(name)).sort();
       if (failed.length) throw new EnvError(`The store did not keep ${failed.join(', ')}; check it with ${this.commandLine('status')}.`);
     }
+    const sealed = this.#backups.keep(writes);
     // A deleted line removes its key in this same save, after the writes have been read back.
     for (const name of removals) this.#store.removeForEditSave(name);
     // A name another command saves after this listing is recorded after listedAt, so it is never dropped below.
@@ -1220,6 +1257,9 @@ class ToolkitEnv {
     const left = this.#store.list();
     const stuck = removals.filter((name) => left.includes(name));
     if (stuck.length) throw new EnvError(`The store did not remove ${stuck.join(', ')}; check it with ${this.commandLine('status')}.`);
+    const unsealed = this.#dropFromBackup(removals);
+    // A name the backup holds is a wiped key waiting for restore, not an old one, so it stays listed.
+    const held = this.#backups.heldNames();
     const placeholders = skipped.map(({ name }) => name).filter((name) => !left.includes(name));
     let at = '';
     let forgotten = [];
@@ -1228,10 +1268,12 @@ class ToolkitEnv {
       this.#manifest.touch(current, [...writes.keys()], now);
       // The record keeps only names with a stored value, and placeholders whose empty line is in this
       // file: a deleted line's key, a placeholder whose line was deleted, and a name whose value went
-      // outside a save (a Windows wipe, a delete by hand) all leave. Only `names` changes: the store and
-      // the connections (bindings) are never touched here.
+      // outside a save (a Windows wipe, a delete by hand) all leave, unless the key backup holds it (or
+      // cannot be read). Only `names` changes: the store, the backup and the connections (bindings) are
+      // never touched here.
       const gone = Object.keys(current.names).filter((name) => !left.includes(name) && !placeholders.includes(name)
-        && !((current.names[name]?.updated_at || '') > listedAt));
+        && !((current.names[name]?.updated_at || '') > listedAt)
+        && (removals.includes(name) || current.names[name]?.placeholder === true || (held !== null && !held.has(name))));
       forgotten = gone.filter((name) => !removals.includes(name) && current.names[name]?.placeholder !== true).sort();
       for (const name of gone) delete current.names[name];
       for (const name of placeholders) current.names[name] = { placeholder: true, added_at: current.names[name]?.added_at || now };
@@ -1245,9 +1287,11 @@ class ToolkitEnv {
       return users.length ? [`${users.join(' and ')} will stop connecting until you add ${name} again.`] : [];
     });
     if (forgotten.length) notes.push(`Dropped from your key list, because no value is saved for them: ${forgotten.join(', ')}.`);
+    notes.push(...sealed.lines, ...unsealed);
     return {
       ok: true,
       notes,
+      backupTrouble: sealed.lines.length + unsealed.length > 0,
       at,
       snapshot: kept.sort(),
       // What each listed key now holds: this save's value, or the stored one it left alone.
@@ -1319,21 +1363,24 @@ class ToolkitEnv {
     return 0;
   }
 
-  // Writes only what differs, reads it back and records names.
+  // Writes only what differs, reads it back, records names and keeps the key backup current.
   #save(values) {
     const names = [...values.keys()].sort();
     const before = this.#store.readAll(names);
     const changes = new Map(names.filter((name) => before.get(name) !== values.get(name)).map((name) => [name, values.get(name)]));
+    let backupLines = [];
     if (changes.size) {
       this.#store.writeAll(changes);
       const after = this.#store.readAll([...changes.keys()]);
       const failed = [...changes.keys()].filter((name) => after.get(name) !== changes.get(name));
       if (failed.length) throw new EnvError(`The store did not keep ${failed.join(', ')}; check it with ${this.commandLine('status')}.`);
       this.#manifest.update((record, at) => this.#manifest.touch(record, [...changes.keys()], at));
+      backupLines = this.#backups.keep(changes).lines;
     }
     return {
       changed: [...changes.keys()].filter((name) => before.has(name)),
       added: [...changes.keys()].filter((name) => !before.has(name)),
+      backupLines,
     };
   }
 
@@ -1345,7 +1392,7 @@ class ToolkitEnv {
     assertValue(name, value);
     const result = this.#save(new Map([[name, value]]));
     out.push(result.added.length ? `added: ${name}` : result.changed.length ? `changed: ${name}` : `${name} already had that value; nothing changed.`);
-    out.push(...this.#feederLines());
+    out.push(...result.backupLines, ...this.#feederLines());
     return { code: 0, out, err: [] };
   }
 
@@ -1556,7 +1603,8 @@ class ToolkitEnv {
       if (failed.length) throw new EnvError(`Read-back failed for ${failed.join(', ')}. Nothing else was changed; keep ${this.#paths.show(file)}.`);
       this.#manifest.update((record, at) => this.#manifest.touch(record, [...toWrite.keys()], at));
     }
-    out.push(`imported: ${toWrite.size} name${toWrite.size === 1 ? '' : 's'}${toWrite.size ? ` (${[...toWrite.keys()].sort().join(', ')})` : ''}`);
+    const sealed = this.#backups.keep(toWrite);
+    out.push(`imported: ${toWrite.size} name${toWrite.size === 1 ? '' : 's'}${toWrite.size ? ` (${[...toWrite.keys()].sort().join(', ')})` : ''}`, ...sealed.lines);
     if (already.length) out.push(`already in the store with the same value: ${already.sort().join(', ')}`);
     if (differs.length) out.push(`kept the store's value (it differs from the file): ${differs.sort().join(', ')}`);
     if (notRule.length) out.push(`not imported, line${notRule.length === 1 ? '' : 's'} ${notRule.join(', ')}: the text before = is not a valid key name (names look like PROVIDER_SOLUTION_PURPOSE; check ${notRule.length === 1 ? 'it' : 'them'} in your editor)`);
@@ -1625,6 +1673,12 @@ class ToolkitEnv {
       err: [],
     };
   }
+  // The key backup commands (toolkit-env-backup-commands.cjs).
+  backupSetup() { return this.#backups.setup(); }
+  backupStatus() { return this.#backups.status(); }
+  backupSync() { return this.#backups.sync(); }
+  restore() { return this.#backups.restore(); }
+  backupReset() { return this.#backups.reset(); }
 }
 
 // Commands that would print the whole environment, run directly or through a shell.
@@ -1651,6 +1705,11 @@ const USAGE = [
   '  header NAME                  print the header an app asks for (used by the apps)',
   '  import-codex-env             copy ~/.codex/.env into the store (the file is unchanged)',
   '  retire-codex-env             move ~/.codex/.env to a private backup once nothing needs it',
+  '  backup setup                 make your encrypted key backup (asks for a passphrase; your own PowerShell only)',
+  '  backup status                what your backup holds against the store, by name only',
+  '  backup sync                  seal every stored key into your backup (no passphrase)',
+  '  restore                      put keys missing from the store back from your backup (your own PowerShell only)',
+  '  backup reset                 make a new backup with a new passphrase, keeping the old file aside',
 ];
 
 function takeOption(args, flag) {
@@ -1734,12 +1793,22 @@ class ToolkitEnvCli {
         }
         case 'import-codex-env': noExtra(args, env); return this.#print(env.importCodexEnv());
         case 'retire-codex-env': noExtra(args, env); return this.#print(await env.retireCodexEnv());
+        case 'backup': {
+          const [sub, ...extra] = args;
+          noExtra(extra, env);
+          if (sub === 'setup') return this.#print(await env.backupSetup());
+          if (sub === 'status') return this.#print(env.backupStatus());
+          if (sub === 'sync') return this.#print(env.backupSync());
+          if (sub === 'reset') return this.#print(await env.backupReset());
+          throw new EnvError(`Usage: ${env.commandLine('backup setup|status|sync|reset')}`);
+        }
+        case 'restore': noExtra(args, env); return this.#print(await env.restore());
         case undefined: case 'help': case '--help': this.#stdout.write(`${USAGE.join('\n')}\n`); return 0;
         default: throw new EnvError(`That is not a toolkit env command. Run ${env.commandLine('help')} for help.`);
       }
     } catch (error) {
       const reference = supportReference();
-      const known = error instanceof EnvError || error instanceof EnvStoreError || error instanceof FeederError;
+      const known = error instanceof EnvError || error instanceof EnvStoreError || error instanceof FeederError || error instanceof BackupError;
       this.#stderr.write(known
         ? `${error.message} (${reference})\n`
         : `Toolkit env stopped because of an unexpected problem (${error?.name || 'Error'}${error?.code ? ` ${error.code}` : ''}). Nothing was shown or logged. (${reference})\n`);
@@ -1789,7 +1858,8 @@ function terminalEnter(effect) {
 }
 
 if (require.main === module) {
-  const cli = new ToolkitEnvCli({ env: () => ToolkitEnv.forUser({ ask: confirmReader, askHidden: hiddenReader, askTerminal: terminalEnter }) });
+  const passphrases = new PassphraseReader();
+  const cli = new ToolkitEnvCli({ env: () => ToolkitEnv.forUser({ ask: confirmReader, askHidden: hiddenReader, askTerminal: terminalEnter, askPassphrase: (prompt, options) => passphrases.read(prompt, options) }) });
   cli.main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
 }
 

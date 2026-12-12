@@ -71,35 +71,115 @@ function gitConfigValues(text, section, subsection, key) {
   const values = [];
   const wantSection = section.toLowerCase();
   const wantKey = key.toLowerCase();
-  let inTarget = false;
+  scanGitConfig(text, (name, sub, variable, hasValue, raw) => {
+    if (name === wantSection && sub === subsection && variable === wantKey) values.push(hasValue ? parseGitConfigValue(raw) : '');
+  });
+  return values;
+}
+
+// Walks one git config file's lines as gitConfigValues reads them, calling `visit(section, subsection,
+// key, hasValue, raw)` for each variable (section and key lowercased, a dotted legacy subsection too).
+// Returns how many lines it could not place in git's own grammar: not blank, not a comment, not a
+// section header of plain name characters, not a variable followed by nothing or `=`, or a value with
+// an unclosed quote or an escape git does not know. Such a line may be one git also refuses (a damaged
+// file), or one git reads that this reader does not (configDamaged asks git about those).
+const CONFIG_BLANK = /^[ \t\r]*$/;
+const CONFIG_COMMENT = /^[ \t\r]*[#;]/;
+function scanGitConfig(text, visit) {
+  let section = null;
+  let subsection = null;
+  let unplaced = 0;
   const lines = String(text).replace(/^﻿/, '').split(/\r?\n/);
   for (let index = 0; index < lines.length; index += 1) {
     let line = lines[index];
-    const header = /^\s*\[([^\]"\s]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\](.*)$/.exec(line);
+    // Git's own whitespace here is a space, a tab or a carriage return, nothing wider.
+    const header = /^[ \t\r]*\[([^\]"\s]+)(?:[ \t]+"((?:[^"\\]|\\.)*)")?\](.*)$/.exec(line);
     if (header) {
       let name = header[1];
       let sub = header[2] === undefined ? null : header[2].replace(/\\(.)/g, '$1');
       const dot = name.indexOf('.');
       if (sub === null && dot !== -1) { sub = name.slice(dot + 1).toLowerCase(); name = name.slice(0, dot); }
-      inTarget = name.toLowerCase() === wantSection && sub === subsection;
+      if (!/^[A-Za-z0-9.-]+$/.test(header[1])) unplaced += 1;
+      section = name.toLowerCase();
+      subsection = sub;
       line = header[3];
-      if (!line.trim()) continue;
-    } else if (/^\s*\[/.test(line)) {
-      inTarget = false;
+      if (CONFIG_BLANK.test(line) || CONFIG_COMMENT.test(line)) continue;
+    } else if (/^[ \t\r]*\[/.test(line)) {
+      section = null;
+      unplaced += 1;
       continue;
     }
-    const variable = /^\s*([A-Za-z][A-Za-z0-9-]*)\s*(=?)(.*)$/.exec(line);
-    if (!variable) continue;
+    const variable = /^[ \t\r]*([A-Za-z][A-Za-z0-9-]*)[ \t\r]*(=?)(.*)$/.exec(line);
+    if (!variable) {
+      if (!CONFIG_BLANK.test(line) && !CONFIG_COMMENT.test(line)) unplaced += 1;
+      continue;
+    }
     // Continuation lines belong to this variable whether or not it is the one wanted.
     let raw = variable[3];
     while (/(^|[^\\])(\\\\)*\\$/.test(raw) && index + 1 < lines.length) {
       raw = raw.slice(0, -1) + lines[index + 1];
       index += 1;
     }
-    if (!inTarget || variable[1].toLowerCase() !== wantKey) continue;
-    values.push(variable[2] === '=' ? parseGitConfigValue(raw) : '');
+    const placed = variable[2] === '=' ? gitValueWellFormed(raw) : CONFIG_BLANK.test(raw);
+    if (!placed) unplaced += 1;
+    if (section !== null) visit(section, subsection, variable[1].toLowerCase(), variable[2] === '=', raw);
   }
-  return values;
+  return unplaced;
+}
+
+// Whether a value (after `=`, continuations joined) is one git reads: every quote closed before a
+// comment or the end, and every backslash one of git's escapes.
+function gitValueWellFormed(raw) {
+  let quoted = false;
+  for (let index = 0; index < raw.length; index += 1) {
+    const char = raw[index];
+    if (!quoted && (char === '#' || char === ';')) return true;
+    if (char === '"') quoted = !quoted;
+    else if (char === '\\') {
+      if (index + 1 >= raw.length || !'ntb"\\'.includes(raw[index + 1])) return false;
+      index += 1;
+    }
+  }
+  return !quoted;
+}
+
+// Why git cannot read this checkout at all, when the identity read can tell from the files alone:
+// 'config-unreadable' (the shared .git/config) or 'repository-unreadable' (this worktree's HEAD). A
+// power cut can leave either file as zero bytes; git then refuses every command here, and governance
+// reports an ERROR that names the file, never "no origin" (which would read as governance off).
+const UNREADABLE_REPOSITORY = Object.freeze(['config-unreadable', 'repository-unreadable']);
+// What git cannot read, in the words every ERROR line uses for these reasons.
+const UNREADABLE_TEXT = Object.freeze({
+  'config-unreadable': "git cannot read this repository's config file (.git/config)",
+  'repository-unreadable': "git cannot read this checkout's HEAD file (HEAD in its git folder)",
+});
+function unreadableRepositoryText(reason) { return UNREADABLE_TEXT[reason] || null; }
+
+// Whether a git config file is damaged: it holds a NUL byte (zero-filled, binary or UTF-16, none of
+// which git reads as config), or a line this reader cannot place that git itself also refuses. Only
+// in that last case is git asked (`git config --file <path> --list`), so a well-formed config costs
+// no subprocess; a git that cannot be started or answered there counts as refused (fail closed).
+function configDamaged(root, file, bytes, runGit) {
+  if (bytes.includes(0)) return true;
+  if (scanGitConfig(bytes.toString('utf8'), () => {}) === 0) return false;
+  let run;
+  try { run = (runGit || bindingCache.defaultRunGit)(['config', '--no-includes', '--file', file, '--list'], { cwd: root, timeout: bindingCache.GIT_TIMEOUT_MS }); } catch { return true; }
+  return !run || run.status !== 0;
+}
+
+// Whether this worktree's HEAD is damaged: present but neither `ref: refs/...` nor an object id, as a
+// zero-filled HEAD is. A HEAD that is missing is left to git (hand-made test repositories have none),
+// and a symbolic link (an old git layout) only needs to point into refs/.
+function headDamaged(gitDir) {
+  const file = path.join(gitDir, 'HEAD');
+  let stat;
+  try { stat = fs.lstatSync(file); } catch { return false; }
+  try {
+    if (stat.isSymbolicLink()) return !/^refs\//.test(fs.readlinkSync(file));
+    if (!stat.isFile() || stat.size > GIT_FILE_READ_LIMIT) return true;
+    const text = fs.readFileSync(file).toString('latin1');
+    return !/^(?:ref:[ \t]*refs\/[^\0\s]+|[0-9a-f]{40}(?:[0-9a-f]{24})?)[ \t]*\r?\n?$/.test(text);
+  } catch { return true; }
 }
 
 function parseGitConfigValue(raw) {
@@ -143,7 +223,10 @@ function findGitRoot(start) {
 
 // The git folder this clone and its worktrees share, found without a subprocess from the `.git`
 // folder, or a worktree's `gitdir:` pointer and its `commondir` file.
-function gitCommonDir(root) {
+function gitCommonDir(root) { return gitDirs(root).commonDir; }
+
+// { gitDir, commonDir }: this worktree's own git folder (its HEAD) and the folder it shares.
+function gitDirs(root) {
   const dotGit = path.join(root, '.git');
   let stat;
   try { stat = fs.lstatSync(dotGit); } catch { fail('GIT_DIR_UNREADABLE'); }
@@ -155,11 +238,8 @@ function gitCommonDir(root) {
     gitDir = path.resolve(root, pointer[1]);
   } else fail('GIT_DIR_UNREADABLE');
   const commonDir = readSmallFile(path.join(gitDir, 'commondir'), GIT_FILE_READ_LIMIT, 'GIT_DIR_UNREADABLE');
-  return commonDir ? path.resolve(gitDir, commonDir.toString('utf8').trim()) : gitDir;
+  return { gitDir, commonDir: commonDir ? path.resolve(gitDir, commonDir.toString('utf8').trim()) : gitDir };
 }
-
-// The config file `git config --local` reads for this worktree.
-function gitConfigPath(root) { return path.join(gitCommonDir(root), 'config'); }
 
 // Where this clone's own "no" is kept: never committed, pushed or cloned by Git.
 function localNoPath(root) { return path.join(gitCommonDir(root), ...LOCAL_NO_FILE); }
@@ -208,11 +288,17 @@ function forgetLocalNo(root) {
 }
 
 // { root, valid, reason, repository_id, remote } where `remote` is the parsed remote identity.
-// Reads the origin from Git's own config, without a subprocess or a local decision store.
-function readIdentity(cwd) {
+// Reads the origin from Git's own config, without a local decision store and, for a config this
+// reader can place line by line, without a subprocess. A damaged config or HEAD gives reason
+// 'config-unreadable' or 'repository-unreadable' (UNREADABLE_REPOSITORY). `runGit` is for tests.
+function readIdentity(cwd, { runGit = null } = {}) {
   const root = findGitRoot(typeof cwd === 'string' && cwd ? cwd : process.cwd());
   if (!root) return { root: null, valid: false, reason: 'no-git-root' };
-  const configBytes = readSmallFile(gitConfigPath(root), GIT_CONFIG_READ_LIMIT, 'GIT_CONFIG_TOO_LARGE');
+  const dirs = gitDirs(root);
+  const configFile = path.join(dirs.commonDir, 'config');
+  const configBytes = readSmallFile(configFile, GIT_CONFIG_READ_LIMIT, 'GIT_CONFIG_TOO_LARGE');
+  if (configBytes && configDamaged(root, configFile, configBytes, runGit)) return { root, valid: false, reason: 'config-unreadable' };
+  if (headDamaged(dirs.gitDir)) return { root, valid: false, reason: 'repository-unreadable' };
   const origins = configBytes ? gitConfigValues(configBytes.toString('utf8'), 'remote', 'origin', 'url') : [];
   if (origins.length === 0 || (origins.length === 1 && origins[0].trim() === '')) return { root, valid: false, reason: 'origin-missing' };
   if (origins.length !== 1) return { root, valid: false, reason: 'origin-ambiguous' };
@@ -292,12 +378,12 @@ function mergedBinding(root, options = {}) {
 // status ('unknown' when this computer holds no readable cache entry, never read or damaged),
 // 'no-origin' without a supported origin, 'other-host' for an origin not on github.com (governance
 // never reads a programme file there, so it is off, never unread), or 'unreadable' when the read
-// failed.
+// failed or git cannot read this checkout (UNREADABLE_REPOSITORY), so it is never taken as ungoverned.
 function mergedBindingRead(root, options = {}) {
   const none = status => ({ binding: null, fresh: false, refresh_error: null, status, commit: null });
   try {
     const identity = readIdentity(root);
-    if (!identity.valid) return none('no-origin');
+    if (!identity.valid) return none(UNREADABLE_REPOSITORY.includes(identity.reason) ? 'unreadable' : 'no-origin');
     if (notGitHubOf(identity)) return none('other-host');
     const judged = judgeMerged(bindingCache.readBindingCache(identity, userStateDirectory(options)), identity, new Date());
     return { binding: judged.status === 'enabled' ? judged.binding : null, fresh: judged.fresh === true, refresh_error: judged.refresh_error || null, status: judged.status,
@@ -730,6 +816,9 @@ class GovernanceState {
   // `declined` reads this clone's own "no" and runs only where the table would otherwise say UNDECIDED.
   static derive({ identity, materials, merged = { status: 'unknown', fresh: false }, store = null, scratch = false, declined = () => false }) {
     const base = { root: identity.root, repository_id: identity.repository_id, repository: remoteSlug(identity.remote), materials };
+    // Git cannot read this checkout (a damaged config or HEAD): governance cannot be read, which is an
+    // ERROR that holds governed effects, never "no origin" (DISABLED, R8).
+    if (identity.valid === false && UNREADABLE_REPOSITORY.includes(identity.reason)) return result({ ...base, state: 'ERROR', rule: 'E1', reason: identity.reason });
     const notGitHub = notGitHubOf(identity);
     if (notGitHub) {
       const fields = { ...base, host: notGitHub.host, reason: notGitHub.reason };
@@ -853,6 +942,7 @@ function refreshMergedBinding(cwd, options = {}, { runGit, timeout, deadline, no
   if (!runGit && (environment.TOOLKIT_GOVERNANCE_OFFLINE === '1' || options.testOnly === true)) return { refreshed: false, error: 'offline' };
   try {
     const identity = readIdentity(cwd);
+    if (identity.root && UNREADABLE_REPOSITORY.includes(identity.reason)) return { refreshed: false, error: identity.reason };
     if (!identity.root || !identity.valid || notGitHubOf(identity)) return { refreshed: false, error: 'not-applicable' };
     const outcome = bindingCache.refreshBindingCache(identity, userStateDirectory(options), { runGit, timeout, deadline, now, environment });
     if (!outcome.refreshed) return { refreshed: false, error: outcome.error, ...(outcome.refused_key ? { refused_key: outcome.refused_key, refused_more: outcome.refused_more } : {}) };
@@ -912,6 +1002,8 @@ module.exports = Object.freeze({
   userStateDirectory,
   bindingProblems,
   gitConfigValues,
+  UNREADABLE_REPOSITORY,
+  unreadableRepositoryText,
   findGitRoot,
   remoteSlug,
   localNoPath,

@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const governanceApp = require('./toolkit-governance-app.cjs');
 
+const TOOLKIT_ROOT = path.resolve(__dirname, '..', '..');
 const CONTRACT_PATH = Object.freeze(['repo', 'contracts', 'cloud-jobs.json']);
 const CONTRACT_SCHEMA = 'toolkit.cloud-jobs.v1';
 const NEVER_GRANTED = Object.freeze(['administration', 'secrets', 'workflows', 'account']);
@@ -73,7 +74,8 @@ function validateCloudJobsContract(contract) {
   return contract.jobs;
 }
 
-function readCloudJobsContract({ root = process.cwd(), readFile = fs.readFileSync } = {}) {
+// The contract is Toolkit's own file, read from this module's Toolkit folder unless a root is given.
+function readCloudJobsContract({ root = TOOLKIT_ROOT, readFile = fs.readFileSync } = {}) {
   let bytes;
   try { bytes = readFile(path.join(root, ...CONTRACT_PATH)); }
   catch { throw new CloudJobsContractError('Cloud jobs contract could not be read.'); }
@@ -90,7 +92,7 @@ function tokenPermissions(token) {
   return Object.fromEntries(token.takes.map(name => [name, (token.read_only || []).includes(name) ? 'read' : governanceApp.APP.permissions[name]]));
 }
 
-function buildCloudJobsGuide({ root = process.cwd(), contract = null } = {}) {
+function buildCloudJobsGuide({ root = TOOLKIT_ROOT, contract = null } = {}) {
   const source = contract || readCloudJobsContract({ root });
   const jobs = validateCloudJobsContract(source);
   return { jobs: jobs.map(job => structuredClone(job)), never_granted: [...source.never_granted] };

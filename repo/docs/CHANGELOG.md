@@ -1,5 +1,87 @@
 # Toolkit Changelog
 
+## 3.304.2
+
+### Changed
+
+- **Bridge source tidy:** two constants in the Toolkit Local Bridge script that had been joined on one line sit on their own lines again. No behaviour change.
+
+## 3.304.1
+
+### Fixed
+
+- **Hook load graph: more load and launch forms followed or flagged, never silent:** the walk behind the hook scope check and the merge scope check now follows static ESM imports and re-exports (`import x from`, `import '...'`, `export ... from`), and node launched through `process.argv.at(0)`, a name destructured from `argv`, or process reached as `(process)`, `globalThis['process']`, a require of `node:process` or a name bound to process, read through a computed key. It flags, so the hook graph counts as unknown and the merge waits for the owner: fork or Worker used as a value (`cp['fork']`, `cp.fork.bind`, `Reflect.apply(cp.fork, ...)`, `new (require('node:worker_threads').Worker)`), `module.require` held as a value, destructured or called through `call`, `Module._load`, node's path given alone to a call that is not a path reader (a launch helper), a main script after a preload the check cannot evaluate, a node command line joined from a list, and npx starting node. Still not followed: fork or Worker through a computed key the check cannot evaluate, `process.argv` destructured as a list, and a spec script another file hands to a helper. Four new hook test pack rows show a change to a module reached only through these forms waiting for the owner.
+- **Hook data reads through a default parameter or a segment list:** the hook scope check now sees data files a reached module names through a parameter's default value (`root = path.resolve(__dirname, ...)`) or a const list of segments spread into a join. The cloud jobs module now reads its contract from Toolkit's own folder unless a root is given (it read the working folder before, so from another folder it could not find it). The scope file now lists `.claude-plugin/plugin.json`, the cloud jobs contract and `controller-settings-default.json`, and more readers of the version file and the stack registry, so changes to them wait for the owner's merge OK; a version-only bump stays stamp-only. A data file read from the working folder or a caller's argument stays the documented gap.
+- **Launch spec scripts held through a const list or a helper:** the check that a declared launch spec's scripts are in its declared loads now also reads a const list the spec names (`args: ARGS`, `...ARGS`, `Object.freeze([...])`) and, for a helper's parameter, what the file's own calls pass in its place.
+- **Timed hook graph walk test steadier under load:** it now measures each walk against the mean of a scan just before and just after it and takes the median of seven such ratios, so a burst of load from other processes lands in one ratio instead of failing the run.
+- **Session shell check keeps a checked copy of the host-session variable name:** it runs with zero imports, so it keeps its own copy of the shared name; the shared module's note now says so and a test checks the copy matches.
+
+## 3.304.0
+
+### Fixed
+
+- **Codex setup heals an old unfinished-update record:** when an earlier setup run's plugin replacement never finished and Codex later installed a plugin copy by itself, `refresh toolkit` refused on every run, because the installed copy lacked the Windows hook launchers and runtime record that only setup adds, and because it sat below the current version. Setup now runs its own repair of the installed copy first, reads back again, and treats the old record as finished when the marketplace is still bound to the source it asked for and Codex reports a copy at or above the version it asked for that passes its checks. It then carries on as usual, bringing the copy to the current version through one new recorded step. It still refuses, with no native plugin or journal change (setup's own Toolkit-only repair writes may remain), when the binding is missing, changed or cannot be verified, or, unless the current copy already verifies, when Codex lists no copy or one without a plain `x.y.z` version, the copy is below the asked-for version, the record asked for another source, carries no plain version or cannot be read, or the copy still fails after the repair, and it never replays the unfinished marketplace or plugin step. The old record stays in the setup journal (as `previous_entry` when a new step follows) as recovery evidence.
+
+### Changed
+
+- **Host config writes playbook: a leftover step record is evidence, never a lock:** setup decides from what it reads now. It runs only that host's own safe repair, reads back again, and refuses only when the binding is missing, changed or cannot be verified, or, unless the current copy already verifies, when the host lists no copy or one without a plain version, the copy is older than the step asked for, the record names another source or no plain version or cannot be read, or the copy still fails after the repair.
+
+### Tests
+
+- **Every host heals an interrupted plugin update:** `repo/tests/setup-interrupted-update.test.cjs` runs, for each host setup supports, an interrupted plugin update followed by the host refreshing the plugin by itself, then checks that the next refresh brings the plugin current and keeps the leftover record. Each host's stubbed world lives in `repo/tests/support/interrupted-update/`, and a supported host without one fails the test. The fake Codex and Claude Code CLIs moved into shared test support.
+- **Codex unfinished-step readback:** new cases cover healing when Codex installed the current version or a newer, not yet current one, and refusing with no native or journal change for a copy below the asked-for version, a missing or rebound marketplace, a record that asked for another source or carries no plain version, a copy that still fails after the repair, and an unreadable record.
+
+## 3.303.0
+
+### Fixed
+
+- **A check that never finishes loading no longer lets a commit, push or pull request through:** when the attribution guard or the shell reader it loads stalls, Claude Code and Codex used to stop the hook at its timeout and run the call. A shell call a quick screen flags as a commit, a push or a pull request command (its words read as the shell gets them, so a tab or a line break between two words counts as a space) is now checked in the hook's own node process, stopped and refused if it has not loaded in 20 seconds or answered in time; a plain git read still runs, and every other call is checked as before.
+- **A caret no longer gets a user-state read past the merge hold:** cmd.exe drops a caret inside a word, so `.ai^-agent-toolkit` and `user^-state` reached Toolkit's user-state files. The user-state words and the folder reader now also read the command with its carets dropped, on both hosts.
+- **A spelled script name no longer skips the gate chat check:** a planning or build chat's `programme."cjs" bind` or `toolkit-store.c'js' save` for another job is read and refused like the plain spelling.
+- **The nested-shell refusal names its real cause:** a command that starts more than 16 nested shells with no push in it is now told it has too many nested shells to read, not that it could push.
+- **One brace budget per command, nested runner scripts included:** the merge hold's nested-shell and hook-feed readers now spend the command's one brace budget, as the hook design says.
+
+### Added
+
+- **`toolkit env` key backup that survives Windows clearing Credential Manager:** `backup setup` seals every stored key into one encrypted file, `~/.ai-agent-toolkit/env/key-backup.json` (scrypt N=2^17 with AES-256-GCM and Curve25519 key exchange), and `restore` puts back every key Credential Manager is missing after one passphrase entry. `backup status` and `backup sync` work names-only with no passphrase, and `backup reset` makes a new backup for a forgotten passphrase, keeping the old file aside.
+- **Every save keeps the backup current with no passphrase:** `set`, edit saves, "done" and `import-codex-env` seal new values with the backup's public key; a deleted line in a saved edit file removes that key from the backup too. A failed backup write is named and never undoes the store write.
+- **The passphrase** is at least 10 characters, visible while typing and wiped from the window at Enter, read only in a PowerShell window the owner opened, never from an agent shell, a pipe, a file, an argument or an environment variable. A wrong passphrase changes nothing. Restore only adds keys.
+
+### Changed
+
+- **A save keeps wiped key names the backup holds,** so `restore` can still put them back; it drops only names that neither the store nor the backup holds.
+- **A save that only drops old names says "No key values changed."** instead of "No changes.", which read as a contradiction next to the dropped names.
+- **The 30-minute close names what its save dropped:** when `set`, `status`, `import-codex-env`, `edit` or "done" closes an edit and applies its last save, that command names the dropped key names, once.
+
+## 3.302.3
+
+### Fixed
+
+- **Each app's setup gap is told on its own:** once one app's setup recorded its setup rows on a computer, another app whose plugin runs there but whose setup recorded none is now told once, in the update notice, that settings may have been added since its last setup and that saying setup toolkit in that app shows them. Before, that app was never counted or told.
+- **The update notice's one-time setup lines are said once:** the bridge now marks such a line said under its lock, with the same-source downgrade check, before the notice prints it. Two session starts close together no longer both say it, and marking it no longer writes an older bridge version back over a newer one of the same source.
+- **The automatic updates registry entry names its off switch:** it now says the bridge flag --disable-auto-sync stops Codex's session-start refresh of the global rules (and, with no managed checkout recorded, the session-start hook), and a registry test fails any entry no one chooses whose bridge key a flag turns on or off without naming that flag.
+- **An acorn security fix never waits with another package's:** this repository's Dependabot config adds a security-update group of acorn alone, so with GitHub's grouped security updates setting on, an acorn security fix (held for its vet) no longer holds other npm security fixes. The Bridge doc says a repository that holds a package does the same.
+
+## 3.302.2
+
+### Fixed
+
+- **Another account's pull request claims none of our tasks:** with the signed-in login read, the reconcile links, tracks and backfills a task only from pull requests this account (or a bot) opened, whether the task is named in the pull request's body or in GitHub's own links. Another account's open pull request owes no `PR_UNOWNED`, `PR_RED_UNOWNED` or `PR_WITHOUT_TASK`; `programme.cjs attention` and the handover name it as `another account (<login>)` and leave it alone. With the login unread, every pull request is read as before, so no claim or finding is dropped.
+- **The cloud sweep acts for the repository owner only when that owner is a user:** the sweep has no signed-in user, so it takes the account `GITHUB_REPOSITORY_OWNER` names only once GitHub confirms that owner is a user account. For a repository an organisation owns (it opens no pull request of its own), another owner, or a failed read, the account is unread and the sweep holds its landing and review findings instead of clearing them.
+- **A stacked build checks the commit it stacks on:** `toolkit-merge-train.cjs build` stacks only onto the current head of an open train our own account opened. An earlier head of another account's train, by `--onto` or a manifest `onto`, is refused, and so is a stale `onto` whose train moved, landed or closed (the refusal says to run find again).
+- **Another account's draft train is ignored everywhere:** find and the sweep already skipped draft pull requests, so build's beside check now skips another account's draft train too, and the train find writes beside it builds instead of being refused. An open train of theirs that is not a draft is still waited for until it lands or closes.
+- **Memory tidy checks short quotes the same way twice:** when it checks removed notes again, a quote under 8 words still covers its note only as a whole line of rule text, as it did when the note was removed. Text that now sits inside a longer line, mid-sentence in another file or in a heading counts as lost.
+- **A reused note name no longer needs a look on its own:** when a new note takes a removed note's file name, the removed note is still checked like any other. It is named only when it needs a look like any removed note; when its Toolkit text is gone or its missing path is back, the line gives its backup copy to compare with the new note by hand, since `restore-note` never writes over another note. Before, it was named after every check and every Toolkit update, and nothing could clear it.
+- **The 200-note limit is named plainly:** `preview` and `apply` refuse picks that would remove more than 200 notes from one folder, saying so before any backup is made. Before, `apply` stopped with a message that blamed the backup.
+- **The missing-path test always checks Toolkit itself:** it uses a small Toolkit copy with its own origin, so a checkout with no origin no longer skips that check without saying so.
+- **A repository git cannot read is a governance ERROR, never governance off:** a power cut can leave `.git/config` or `HEAD` as zero bytes. Governance then reported DISABLED, and the session-start line said the repository had no github.com origin remote, which switched governed safeguards off. Now `toolkit governance status` and the session-start line report ERROR with the reason `config-unreadable` or `repository-unreadable`, and name the file and how to check it (`git status`). Programme records, gate admission and finality hold until the file is restored; ordinary work continues. The identity read still needs no git process for a well-formed config. It asks `git config --file <path> --list` only about a line it cannot place in git's grammar, and a git that cannot answer counts as a refusal.
+- **A zero-filled HEAD no longer blames git settings:** the merged-binding refresh reported `remote-redirected`, whose text blames URL rewrites and proxies. It now reports `repository-unreadable` when git cannot open the repository.
+- **Readers that took a damaged repository as ungoverned now hold:** the merge card's binding read, the controller takeover refusal, the cloud refresh note, the governance check and discovery, the default-branch protection, security and ruleset readers, and the bridge's leftover-copies note now name the damaged file or report the check as unverified. Before, they read the repository as one without a GitHub origin.
+
+### Tests
+
+- **Damaged repositories:** `repo/tests/toolkit-governance-unreadable-repo.test.cjs` covers a zero-filled config and HEAD (a linked worktree's own HEAD too). It covers config shapes git refuses next to ones it reads, a git that cannot answer, and the session-start line, `status --json` and status text. Hostile line shapes from `repo/tests/support/hostile-inputs.cjs` check that any origin the reader accepts is the one git reads. Hook test pack rows `GOV.damaged-config-error` and `GOV.damaged-head-error` use the new fixture field `repo.damaged`.
+
 ## 3.302.1
 
 ### Fixed

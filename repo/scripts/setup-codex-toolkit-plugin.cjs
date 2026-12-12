@@ -121,6 +121,12 @@ function compareSemver(left, right) {
   return 0;
 }
 
+// A plain x.y.z version, or '' for anything else. A version read from Codex or a journal names a
+// plugin cache folder, so only this shape is used to build a path.
+function releaseVersion(value) {
+  return typeof value === 'string' && /^\d+\.\d+\.\d+$/.test(value) ? value : '';
+}
+
 function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
 }
@@ -863,7 +869,9 @@ function evaluateCodexToolkitPluginState(pluginList, options = {}) {
     errors.push(`${pluginId()} source path does not match this local repo: ${installed.source.path}`);
   }
 
-  errors.push(...verifyInstalledCache(codexHome, expectedVersion, { repoRoot }).errors);
+  // A copy checked at its own older version (see CodexToolkitWriteTransaction#resolvePending) is
+  // not expected to hold this source's file bytes, so only its shape and hooks are checked then.
+  errors.push(...verifyInstalledCache(codexHome, expectedVersion, { repoRoot: options.sourceBytes === false ? '' : repoRoot }).errors);
 
   return {
     ok: errors.length === 0,
@@ -1266,7 +1274,7 @@ function setupJournalPath(codexHome) {
 // Records each native mutation before it starts so an interrupted or ambiguous outcome is never
 // retried blindly. Holds identities, versions and digests only, never Codex config contents.
 class CodexSetupJournal {
-  #path; #entry = null;
+  #path; #entry = null; #resolved = null;
 
   constructor(codexHome) { this.#path = setupJournalPath(codexHome); }
 
@@ -1284,8 +1292,11 @@ class CodexSetupJournal {
     return SETUP_JOURNAL_RESOLVED.has(entry?.status) ? null : entry;
   }
 
+  // A step begun after this run resolved an earlier entry keeps that entry inside the new one, so
+  // the earlier record stays as recovery evidence.
   begin(step, fields) {
-    this.#entry = { schema: 1, status: 'in-progress', step, steps: [step], started_at: new Date().toISOString(), ...fields };
+    const previous = this.#resolved ? { previous_entry: this.#resolved } : {};
+    this.#entry = { schema: 1, status: 'in-progress', step, steps: [step], started_at: new Date().toISOString(), ...fields, ...previous };
     this.#flush();
   }
 
@@ -1302,7 +1313,10 @@ class CodexSetupJournal {
   }
 
   resolveByReadback(previous) {
-    this.#entry = { ...previous, status: 'completed', resolved_by: 'verified-readback', resolved_at: new Date().toISOString() };
+    const entry = { ...previous };
+    delete entry.previous_entry; // one earlier record is enough evidence; the chain never grows
+    this.#entry = { ...entry, status: 'completed', resolved_by: 'verified-readback', resolved_at: new Date().toISOString() };
+    this.#resolved = this.#entry;
     this.#flush();
   }
 
@@ -1436,11 +1450,8 @@ class CodexToolkitWriteTransaction {
     let pluginList = this.#listPlugins();
     let state = this.#evaluate(pluginList);
     if (pending) {
-      if (state.ok && this.#inspectBinding(pluginList).status === 'bound') {
-        this.#journal.resolveByReadback(pending);
-        return this.#result(state);
-      }
-      throw new Error(pendingJournalMessage(pending, this.#journal.path));
+      ({ pluginList, state } = this.#resolvePending(pending, pluginList, state));
+      if (state.ok) return this.#result(state);
     }
     if (state.ok && !this.#options.rebindFrom) return this.#result(state);
     if (state.refusesDowngrade) return this.#result(state);
@@ -1480,6 +1491,45 @@ class CodexToolkitWriteTransaction {
     if (addOutcome.warning) this.#warnings.push(addOutcome.warning);
     this.#complete({ installed_version: addOutcome.state.installed?.version || null });
     return this.#result(addOutcome.state);
+  }
+
+  // A leftover journal entry is recovery evidence, never a lock (host config writes playbook), and
+  // its native step is never replayed. Setup runs only its own repair of the installed copy, reads
+  // back, and resolves the entry when the marketplace is bound and the current copy verifies, or
+  // when Codex reports a copy at or above the entry's requested version, from the source it
+  // requested, that verifies at its own version. The rest of the run then decides from that
+  // readback as if no entry were left; anything else refuses with the entry unchanged and no
+  // native marketplace or plugin call.
+  #resolvePending(pending, pluginList, state) {
+    const requested = pending.requested || {};
+    const binding = this.#inspectBinding(pluginList);
+    const version = releaseVersion(findInstalledEntry(pluginList)?.version);
+    const requestedVersion = releaseVersion(requested.version);
+    const reached = binding.status === 'bound' && Boolean(version && requestedVersion) &&
+      typeof requested.marketplace_root === 'string' && comparablePath(requested.marketplace_root) === comparablePath(binding.root) &&
+      compareSemver(version, requestedVersion) >= 0;
+    let ownCopyVerifies = false;
+    if (reached) {
+      try {
+        const prepared = prepareInstalledSessionStartIfPresent({ codexHome: this.#options.codexHome, expectedVersion: version });
+        this.#pluginChanged = this.#pluginChanged || prepared.hooksChanged;
+      } catch {
+        // The readback below decides.
+      }
+      pluginList = this.#listPlugins();
+      state = this.#evaluate(pluginList);
+      ownCopyVerifies = evaluateCodexToolkitPluginState(pluginList, {
+        codexHome: this.#options.codexHome,
+        repoRoot: this.#options.repoRoot,
+        expectedVersion: version,
+        sourceBytes: false
+      }).ok;
+    }
+    if (!(state.ok || ownCopyVerifies) || this.#inspectBinding(pluginList).status !== 'bound') {
+      throw new Error(pendingJournalMessage(pending, this.#journal.path));
+    }
+    this.#journal.resolveByReadback(pending);
+    return { pluginList, state };
   }
 
   // Runs on the state found at the start of this run, before any native mutation or journal entry.
@@ -1751,7 +1801,8 @@ function usage() {
     'If the marketplace is missing but Toolkit plugin config or cache remains, --write stops with no changes.',
     'If it is bound to a different source, --write stops with no changes. With separate owner approval,',
     '  --write --rebind-marketplace-from <current-source> runs the native marketplace remove + add once,',
-    '  journaled, read back and rolled back on failure. An unresolved journal blocks every later retry.',
+    '  journaled, read back and rolled back on failure. An unfinished journal step is never replayed:',
+    '  a later --write repairs the installed copy, reads back, and refuses unless readback supersedes it.',
     '',
     'On Windows, pass the app-managed Codex CLI directly if bare `codex` resolves to WindowsApps:',
     `  node repo/scripts/setup-codex-toolkit-plugin.cjs --write --codex-cli "${windowsAliasCliCandidate()}"`,
