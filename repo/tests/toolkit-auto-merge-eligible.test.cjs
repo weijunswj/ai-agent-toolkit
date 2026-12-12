@@ -148,7 +148,7 @@ test('nothing in the repository still uses the old label, its workflow or its st
   // runs; it holds nothing for readiness, a raise keeps the card, without the user-state module the
   // ceiling is this copy's own release, and without the graph reader a Toolkit pull request waits.
   assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-hook-graph.cjs'", "'./toolkit-governance-ready.cjs'"], 'it needs nothing but Node\'s own modules and the optional reads');
-  assert.match(source, /try \{ graphs = require\('\.\/toolkit-hook-graph\.cjs'\); \} catch \{ return \{ problem: 'the hook load graph reader could not load'/, 'a missing graph reader makes the pull request wait');
+  assert.match(source, /try \{ graphs = require\('\.\/toolkit-hook-graph\.cjs'\); \} catch \{ return \{ eligible: false, reasons: \[\{ path: HOOK_GRAPH, why: 'the hook load graph reader could not load' \}\] \}; \}/, 'a missing graph reader makes the pull request wait');
   assert.match(source, /try \{ managed = version\.readToolkitVersion\(require\('\.\/toolkit-user-state\.cjs'\)\.managedToolkitFile\(.*\); \} catch \{ managed = null; \}/, 'the managed checkout read is optional');
   assert.match(source, /try \{ ready = require\('\.\/toolkit-governance-ready\.cjs'\); \} catch \{ return null; \}/, 'the readiness read is optional');
   assert.match(source, /try \{ version = require\('\.\/toolkit-version\.cjs'\); limit = require\('\.\/toolkit-governance-binding\.cjs'\)\.BINDING_READ_LIMIT; \} catch \{ return null; \}/, 'the raise reads are optional and fail to the card');
@@ -463,6 +463,70 @@ test('the hook load graph fails closed when its walk runs out of time, and the m
   assert.match(proved.reasons[0].why, /ran out of time/);
 });
 
+// A data file a module a hook reaches reads with a file read (declared in the scope file's data_reads)
+// steers that hook like a module does, so a change to it waits for the owner; an item marked ordinary
+// (release notes and the like) stays eligible.
+test('a data file declared in data_reads waits for the owner, unless it is ordinary', t => {
+  const repo = gitRepo(t, 'data-reads');
+  const reader = "'use strict';\nconst fs = require('node:fs');\nconst path = require('node:path');\nmodule.exports = () => [fs.readFileSync(path.join(__dirname, '..', 'contracts', 'steer.json')), fs.readFileSync(path.join(__dirname, '..', 'docs', 'CHANGELOG.md'))];\n";
+  const reads = [
+    { file: 'repo/contracts/steer.json', readers: ['repo/scripts/b.cjs'], reason: 'Steers the hook.' },
+    { file: 'repo/docs/CHANGELOG.md', readers: ['repo/scripts/b.cjs'], ordinary: true, reason: 'Release notes the hook only shows.' },
+  ];
+  const base = repo.commit({ ...GRAPH_FILES, [HOOK_SCOPE]: scopeFile({ data_reads: reads }), 'repo/scripts/b.cjs': reader, 'repo/contracts/steer.json': '{ "route": 1 }\n', 'repo/docs/CHANGELOG.md': '# Changelog\n' }, 'base');
+  const steer = repo.commit({ 'repo/contracts/steer.json': '{ "route": 2 }\n' }, 'steer');
+  assert.deepEqual(eligible.eligibilityOf(repo.root, base, steer), { eligible: false, reasons: [{ path: 'repo/contracts/steer.json', why: 'a data file a host hook module reads (toolkit-x-hook.cjs -> a.cjs -> b.cjs -> steer.json)' }] });
+  repo.reset(base);
+  const notes = repo.commit({ 'repo/docs/CHANGELOG.md': '# Changelog\n\n- more\n' }, 'notes');
+  assert.deepEqual(eligible.eligibilityOf(repo.root, base, notes), { eligible: true, reasons: [] }, 'an ordinary data file stays eligible');
+  // Dropping the item in the same pull request still waits: the merge base lists it.
+  repo.reset(base);
+  const dropped = repo.commit({ [HOOK_SCOPE]: scopeFile({ data_reads: [reads[1]] }), 'repo/contracts/steer.json': '{ "route": 3 }\n' }, 'drop');
+  assert.ok(eligible.eligibilityOf(repo.root, base, dropped).reasons.some(reason => reason.path === 'repo/contracts/steer.json' && /a data file a host hook module reads/.test(reason.why)));
+  // A list the walk cannot read fails closed.
+  repo.reset(base);
+  const unreadable = repo.commit({ [HOOK_SCOPE]: scopeFile({ data_reads: [{ readers: ['repo/scripts/b.cjs'] }] }) }, 'unreadable');
+  assert.ok(eligible.eligibilityOf(repo.root, base, unreadable).reasons.some(reason => /^the hook load graph could not be followed: .*data_reads/.test(reason.why)));
+});
+
+// The merge hold reads the scope inside a hook call, where each git process costs most of the time on
+// a busy Windows computer (PR 1871's review: the merge rows that walk the hook graph failed under load):
+// one merge base, one tree listing per end and one batch read of every text it compares.
+test('the scope read starts at most five git processes, however many files it compares', t => {
+  const repo = gitRepo(t, 'processes');
+  const start = repo.commit({ ...GRAPH_FILES, 'repo/contracts/toolkit-local-bridge/version.json': '{ "version": "3.0.0" }\n', 'repo/CONTROLLER.md': 'rules\n' }, 'base');
+  const tip = repo.commit({ 'repo/docs/y.md': 'tip\n' }, 'the base moves on');
+  repo.reset(start);
+  const head = repo.commit({
+    'repo/scripts/b.cjs': edit('repo/scripts/b.cjs', text => `${text}module.exports.loose = true;\n`),
+    'repo/contracts/toolkit-local-bridge/version.json': '{ "version": "4.0.0" }\n',
+    'repo/CONTROLLER.md': 'looser rules\n',
+    'repo/docs/x.md': 'docs\n',
+  }, 'head');
+  const { verdict, started } = countedScope(repo.root, tip, head);
+  assert.deepEqual(verdict.reasons.map(reason => reason.path), ['repo/CONTROLLER.md', 'repo/scripts/b.cjs', 'repo/contracts/toolkit-local-bridge/version.json']);
+  assert.ok(started.length <= 5, `${started.length} git processes: ${started.join(', ')}`);
+});
+
+// The scope verdict from base to head, read by freshly loaded modules through a passthrough
+// spawnSync that records each git process's subcommand.
+function countedScope(cwd, base, head) {
+  const childProcess = require('node:child_process');
+  const original = childProcess.spawnSync;
+  const modules = ['../scripts/toolkit-auto-merge-eligible.cjs', '../scripts/toolkit-hook-graph.cjs'].map(rel => require.resolve(rel));
+  const started = [];
+  childProcess.spawnSync = function counted(command, args, ...rest) {
+    if (command === 'git') started.push(args[0]);
+    return original.call(this, command, args, ...rest);
+  };
+  for (const id of modules) delete require.cache[id];
+  try { return { verdict: require('../scripts/toolkit-auto-merge-eligible.cjs').eligibilityOf(cwd, base, head), started }; }
+  finally {
+    childProcess.spawnSync = original;
+    for (const id of modules) delete require.cache[id];
+  }
+}
+
 test('a repository with no hook scope file keeps the fixed lists only', t => {
   // A governed repository (no Toolkit marker) and a Toolkit history from before the scope file: an
   // ordinary script change is eligible, a hook entry still waits.
@@ -510,6 +574,21 @@ test('on the real hooks, a hook-only module change and a spawned-script change e
     assert.equal(verdict.reasons[0].path, file);
     assert.match(verdict.reasons[0].why, why);
     repo.reset(base);
+  }
+});
+
+// The real hooks reach test helpers and a declared test under repo/tests/, so the one batch read
+// takes them too: no level of the walk starts a git process of its own (G2 on PR 2042 counted 7 and 8).
+test('on the real hooks, the scope read starts at most five git processes, also behind its base', t => {
+  const { repo, base, read } = realGraphRepo(t);
+  const tip = repo.commit({ 'repo/docs/y.md': 'tip\n' }, 'the base moves on');
+  repo.reset(base);
+  const file = 'repo/scripts/toolkit-gate-route.cjs';
+  const head = repo.commit({ [file]: `${read(file)}\n// a change\n` }, file);
+  for (const [label, from, ends] of [['two ends', base, 4], ['behind its base', tip, 5]]) {
+    const { verdict, started } = countedScope(repo.root, from, head);
+    assert.deepEqual(verdict.reasons.map(reason => reason.path), [file], label);
+    assert.ok(started.length <= ends, `${label}: ${started.length} git processes: ${started.join(', ')}`);
   }
 });
 
