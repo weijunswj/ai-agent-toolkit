@@ -1,5 +1,14 @@
 # Toolkit Changelog
 
+## 3.302.3
+
+### Fixed
+
+- **Each app's setup gap is told on its own:** once one app's setup recorded its setup rows on a computer, another app whose plugin runs there but whose setup recorded none is now told once, in the update notice, that settings may have been added since its last setup and that saying setup toolkit in that app shows them. Before, that app was never counted or told.
+- **The update notice's one-time setup lines are said once:** the bridge now marks such a line said under its lock, with the same-source downgrade check, before the notice prints it. Two session starts close together no longer both say it, and marking it no longer writes an older bridge version back over a newer one of the same source.
+- **The automatic updates registry entry names its off switch:** it now says the bridge flag --disable-auto-sync stops Codex's session-start refresh of the global rules (and, with no managed checkout recorded, the session-start hook), and a registry test fails any entry no one chooses whose bridge key a flag turns on or off without naming that flag.
+- **An acorn security fix never waits with another package's:** this repository's Dependabot config adds a security-update group of acorn alone, so with GitHub's grouped security updates setting on, an acorn security fix (held for its vet) no longer holds other npm security fixes. The Bridge doc says a repository that holds a package does the same.
+
 ## 3.302.2
 
 ### Fixed
