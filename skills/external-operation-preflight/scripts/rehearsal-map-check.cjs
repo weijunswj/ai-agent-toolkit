@@ -45,6 +45,11 @@ const RULE_PART = /\{[^{}]*\}/g;
 const ANY = '*';
 // The most live places one REHEARSAL_NAME_IS_LIVE reason lists, so a big map's output stays small.
 const SHOWN_PLACES = 3;
+// The most walk steps the name compare may take across the whole map. NAME's length cap bounds one
+// pair (two near-200-character rules with 48 parts each take about 21,000 steps), not the map; an
+// ordinary map of 300 resources takes about a tenth of the limit. A name not compared in full counts
+// as live.
+const COMPARE_STEPS = 5000000;
 const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 // The one rule for printing an env key name, used by both checkers: upper-case snake case whose
@@ -126,11 +131,14 @@ function namePattern(name) {
 }
 
 // True when some name fits both patterns. A walk over (place in a, place in b): an ANY may stand
-// for nothing or take the other side's next letter or ANY; two letters must match.
-function patternsMeet(a, b) {
+// for nothing or take the other side's next letter or ANY; two letters must match. Each step
+// spends one of budget.steps; null when they run out before an answer.
+function patternsMeet(a, b, budget) {
   const seen = new Set();
   const todo = [[0, 0]];
   while (todo.length) {
+    if (budget.steps <= 0) return null;
+    budget.steps -= 1;
     const [i, j] = todo.pop();
     const key = i * (b.length + 1) + j;
     if (seen.has(key)) continue;
@@ -231,29 +239,40 @@ function checkMap(map) {
 
   // A rehearsal name that can be filled in to any live name (case aside; either may be a naming
   // rule) could point the rehearsal at live. Only names that pass NAME are compared: a name that
-  // fails it already fails the map, and NAME's length cap keeps the walk small.
+  // fails it already fails the map, and NAME's length cap bounds each pair. One step budget bounds
+  // the whole map; each name is compared once.
   const comparable = (name) => typeof name === 'string' && NAME.test(name);
   const livePatterns = resources.filter((entry) => comparable(entry.live_name))
     .map((entry) => ({ place: `${entry.where}.live_name`, pattern: namePattern(entry.live_name) }));
-  // The places of the live entries a name can match, up to `limit`; the scan stops there.
+  const budget = { steps: COMPARE_STEPS };
+  // The places of the live entries a name can match, up to `limit`; the scan stops there. null
+  // when the budget runs out first.
   const livePlaces = (name, limit) => {
     const places = [];
-    if (!comparable(name)) return places;
     const pattern = namePattern(name);
     for (const live of livePatterns) {
       if (places.length >= limit) break;
-      if (patternsMeet(pattern, live.pattern)) places.push(live.place);
+      const meet = patternsMeet(pattern, live.pattern, budget);
+      if (meet === null) return null;
+      if (meet) places.push(live.place);
     }
     return places;
   };
-  const canBeLive = (name) => livePlaces(name, 1).length > 0;
+  // Lower-cased names compared in full that can be no live name.
+  const ownNames = new Set();
+  let uncompared = 0;
   for (const resource of resources) {
+    if (!comparable(resource.name)) continue;
     // One more than is shown, so the reason can say there are more without listing them all.
     const places = livePlaces(resource.name, SHOWN_PLACES + 1);
-    if (places.length) {
+    if (places === null) uncompared += 1;
+    else if (places.length) {
       const shown = places.slice(0, SHOWN_PLACES).join(', ') + (places.length > SHOWN_PLACES ? ' and more' : '');
       fail(reasons, REASONS.REHEARSAL_NAME_IS_LIVE, `${resource.where}.name can be a live name once the {...} parts of it or of a live naming rule are filled in (each may stand for any text, none included): it can be the live name at ${shown}; a rehearsal resource needs a name of its own`);
-    }
+    } else ownNames.add(nameKey(resource.name));
+  }
+  if (uncompared) {
+    fail(reasons, REASONS.MAP_INVALID, `resource names not compared with the live names: ${uncompared}. Each counts as one that can be live: comparing the map's names takes more than the checker's limit of ${COMPARE_STEPS.toLocaleString('en-US')} steps. Use shorter naming rules with fewer {...} parts, or fewer resources`);
   }
 
   // Every env name the rehearsal app reads comes from exactly one place in the map.
@@ -272,7 +291,7 @@ function checkMap(map) {
 
   // Cleanup may only empty or delete buckets the map names as rehearsal buckets.
   const rehearsalBuckets = new Set(resources.filter((entry) => entry.kind === BUCKET_KIND && comparable(entry.name) &&
-    !canBeLive(entry.name)).map((entry) => nameKey(entry.name)));
+    ownNames.has(nameKey(entry.name))).map((entry) => nameKey(entry.name)));
   if (!isObject(map.cleanup)) fail(reasons, REASONS.MAP_INVALID, 'cleanup must be an object with buckets');
   else {
     closedKeys(map.cleanup, CLEANUP_KEYS, 'cleanup', reasons);
@@ -336,4 +355,4 @@ function main(argv) {
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = { BUCKET_KIND, MAP_SCHEMA, REASONS, SECRET_ENV_NAME, SECRET_SOURCES, checkMap, printable, readJson };
+module.exports = { BUCKET_KIND, COMPARE_STEPS, MAP_SCHEMA, REASONS, SECRET_ENV_NAME, SECRET_SOURCES, checkMap, printable, readJson };

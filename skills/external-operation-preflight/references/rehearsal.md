@@ -13,13 +13,13 @@ Each release creates a rehearsal app from a names-only map, tries the migration,
 
 Both are offline and read-only, print no setting values, and exit 0 on PASS, 2 on FAIL and 1 on a usage error. They print a key name only when it is upper-case snake case with words of at most 12 characters, and any other by its place, so a pasted value with a word longer than 12 characters is never printed. Any value shaped like such a name (upper-case words of at most 12 characters, joined by `_`) placed in a name list can still print, whatever its length: keep values out of name lists.
 
-- `node <this skill>/scripts/rehearsal-map-check.cjs resources.json`. It fails on a value in a secret field, a resource with no delete step, a rehearsal name that can be filled in to any live name (case aside; each `{...}` part may stand for any text, none included, and a live naming rule is read the same way), an app env name nothing in the map supplies, and cleanup naming a bucket that is not a rehearsal bucket in the map. On PASS it prints the map hash and `standing_ok_covers`: what the owner's standing OK may cover.
+- `node <this skill>/scripts/rehearsal-map-check.cjs resources.json`. It fails on a value in a secret field, a resource with no delete step, a rehearsal name that can be filled in to any live name (case aside; each `{...}` part may stand for any text, none included, and a live naming rule is read the same way), an app env name nothing in the map supplies, and cleanup naming a bucket that is not a rehearsal bucket in the map. The name compare has a fixed step limit for the whole map; a name it cannot finish counts as live, and the map fails `MAP_INVALID`. On PASS it prints the map hash and `standing_ok_covers`: what the owner's standing OK may cover.
 - `node <this skill>/scripts/settings-names-check.cjs settings.json --names app-env-names.json`. The names file is `{ "schema": "toolkit.app-env-names.v1", "names": [...] }`, read from the provider's env key listing without values. Missing or extra names fail; equal sets pass.
 
 | Reason | What to do |
 |---|---|
 | `SECRET_IN_MAP`, `SECRET_IN_SETTINGS` | Treat the value as exposed: rotate it, then put its source or name in its place. |
-| `MAP_INVALID`, `SETTINGS_INVALID` | Fix the field named. |
+| `MAP_INVALID`, `SETTINGS_INVALID` | Fix the field named. Past the compare limit, use shorter naming rules with fewer `{...}` parts, or fewer resources. |
 | `DELETE_STEP_MISSING` | Say how the resource is deleted, or emptied and later retired. |
 | `REHEARSAL_NAME_IS_LIVE` | Give the rehearsal resource a name of its own. |
 | `ENV_NAME_UNCOVERED` | Name where the value comes from: a resource's `env_names` or `settings_env_names`. |
