@@ -112,7 +112,7 @@ class OwnerFormat {
     if (typeof message !== 'string') return false;
     let fence = null;
     let text = false;
-    for (const line of message.replace(/^﻿/, '').split(/\r\n|\r|\n/)) {
+    for (const line of message.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/)) {
       const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
       if (fence) {
         if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^ {0,3}[`~]+[ \t]*$/.test(line)) fence = null;
