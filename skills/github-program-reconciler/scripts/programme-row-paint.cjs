@@ -201,6 +201,9 @@ class RowPainter {
     const finished = new Set((parentDoc.outcomes || []).filter(entry => state.isFinished(entry, entry.issue === issue ? child : null)
       || ['COMPLETED', 'RETIRED'].includes(shown.get(entry.issue)) || !shown.has(entry.issue)).map(entry => entry.issue));
     const facts = { ...state.boardFacts(parentDoc, docs, { now: this.now(), journals }), finished };
+    // A borrower's lane rests on its home's document, and a blocked home's on whether a task borrowed its
+    // lane: a pass reads every document, so it draws such a row (here the home and borrowers are unseen).
+    if (state.restsOnLanes(outcome, child, facts)) return { decision: 'skip', detail: 'the row rests on other tasks\' lanes, which only a pass reads', mark: true };
     const taskIssue = { number: issue, title: taskPage.title, closed_at: taskPage.closed_at };
     // The row's update time: the document's, or the time the page already shows when that is later
     // (a comment the pass read). A finished row shows its completion.

@@ -37,6 +37,42 @@ function writeLock(cwd, lock) {
   fs.writeFileSync(path.join(cwd, googleLock), `${JSON.stringify(lock, null, 2)}\n`, 'utf8');
 }
 
+// One audit run over many active third-party scratch locks, each in its own folder; returns the
+// result and each lock's path.
+function runScratchLocks(cwd, cases) {
+  const provenance = path.join(cwd, 'repo/source-watch/provenance');
+  for (const name of fs.readdirSync(provenance)) {
+    if (name.startsWith('example-skill-')) fs.rmSync(path.join(provenance, name), { recursive: true, force: true });
+  }
+  const relPaths = cases.map(({ sourceRepo, files }, index) => {
+    const relPath = `repo/source-watch/provenance/example-skill-${index}/SOURCE-LOCK.json`;
+    const lock = {
+      source_repo: sourceRepo,
+      source_ref: 'main',
+      source_commit: 'b'.repeat(40),
+      source_lifecycle: 'active',
+      source_role: 'third_party_attribution_source',
+      source_update_policy: 'manual_review_required',
+      public_attribution_required: true,
+      files
+    };
+    fs.mkdirSync(path.join(cwd, path.dirname(relPath)), { recursive: true });
+    fs.writeFileSync(path.join(cwd, relPath), `${JSON.stringify(lock, null, 2)}\n`, 'utf8');
+    return relPath;
+  });
+  return { result: runAudit(cwd), relPaths };
+}
+
+// Every case's lock is refused with `refusal`.
+function expectScratchRefusals(cwd, cases, refusal) {
+  const { result, relPaths } = runScratchLocks(cwd, cases);
+  assert.notEqual(result.status, 0);
+  const lines = result.stderr.split(/\r?\n/);
+  cases.forEach(({ sourceRepo, label }, index) => {
+    assert.ok(lines.some((line) => line.includes(`${relPaths[index]} ${refusal}`)), `${JSON.stringify(sourceRepo)} ${label}`);
+  });
+}
+
 test('active source locks reject duplicate source/root/blob mappings', () => {
   const cwd = copyRepo();
   try {
@@ -374,38 +410,8 @@ test('repository names are read the way source watch reads them: URL, ssh, .git 
     notes: 'Scratch adapted entry for the audit test.'
   };
   const exact = { ...exactCopy, source_path: 'skills/x/SKILL.md' };
-  // One audit run over many scratch locks, each in its own folder; returns each lock's path.
-  const runLocks = (cases) => {
-    const provenance = path.join(cwd, 'repo/source-watch/provenance');
-    for (const name of fs.readdirSync(provenance)) {
-      if (name.startsWith('example-skill-')) fs.rmSync(path.join(provenance, name), { recursive: true, force: true });
-    }
-    const relPaths = cases.map(({ sourceRepo, files }, index) => {
-      const relPath = `repo/source-watch/provenance/example-skill-${index}/SOURCE-LOCK.json`;
-      const lock = {
-        source_repo: sourceRepo,
-        source_ref: 'main',
-        source_commit: 'b'.repeat(40),
-        source_lifecycle: 'active',
-        source_role: 'third_party_attribution_source',
-        source_update_policy: 'manual_review_required',
-        public_attribution_required: true,
-        files
-      };
-      fs.mkdirSync(path.join(cwd, path.dirname(relPath)), { recursive: true });
-      fs.writeFileSync(path.join(cwd, relPath), `${JSON.stringify(lock, null, 2)}\n`, 'utf8');
-      return relPath;
-    });
-    return { result: runAudit(cwd), relPaths };
-  };
-  const expectRefusals = (cases, refusal) => {
-    const { result, relPaths } = runLocks(cases);
-    assert.notEqual(result.status, 0);
-    const lines = result.stderr.split(/\r?\n/);
-    cases.forEach(({ sourceRepo, label }, index) => {
-      assert.ok(lines.some((line) => line.includes(`${relPaths[index]} ${refusal}`)), `${JSON.stringify(sourceRepo)} ${label}`);
-    });
-  };
+  const runLocks = (cases) => runScratchLocks(cwd, cases);
+  const expectRefusals = (cases, refusal) => expectScratchRefusals(cwd, cases, refusal);
   try {
     // Controls: an outside upstream written as a URL or ssh address is still that upstream, for an
     // adapted docs/ entry and an exact skills/ copy (one run each: the same mapping twice is refused).
@@ -428,6 +434,84 @@ test('repository names are read the way source watch reads them: URL, ssh, .git 
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
   }
+});
+
+// Source watch strips trailing slashes before a .git suffix, so `name.git/` is the plain name, as
+// GitHub reads it; one .git comes off, so `name.git.git` stays `name.git`.
+test('source watch reads name.git/ as the plain name', () => {
+  const { parseGitHubRepo } = require('../scripts/source-watch-github.cjs');
+  for (const value of ['example-owner/example-skill.git/', 'example-owner/example-skill.git//', 'example-owner/example-skill/',
+    'https://github.com/example-owner/example-skill.git/', 'git@github.com:example-owner/example-skill.GIT/']) {
+    assert.deepEqual(parseGitHubRepo(value), { owner: 'example-owner', repo: 'example-skill' }, value);
+  }
+  assert.deepEqual(parseGitHubRepo('example-owner/example-skill.git.git'), { owner: 'example-owner', repo: 'example-skill.git' });
+});
+
+// An active lock is the one source watch follows, so its source_repo must read, the way source watch
+// reads it, as one plain GitHub owner/name. Otherwise the watcher asks GitHub for a repository that is
+// not there, or cannot read the name at all, and a retired internal repository or Toolkit's own name
+// could hide behind a spelling the name checks never match.
+test('an active lock whose source_repo is not one plain owner/name as source watch reads it is refused', () => {
+  const cwd = copyRepo();
+  const n8nLock = JSON.parse(fs.readFileSync(path.join(cwd, 'repo/source-watch/provenance/n8n-io-skills/SOURCE-LOCK.json'), 'utf8'));
+  const exactCopy = n8nLock.files.find((file) => file.mode === 'exact' && file.source_path.startsWith('skills/'));
+  const exact = { ...exactCopy, source_path: 'skills/x/SKILL.md' };
+  const adaptedDocs = {
+    mode: 'adapted',
+    source_path: 'docs/x.md',
+    root_surface_path: 'skills/frontend-art-direction/references/component-patterns.md',
+    source_blob_sha: 'c'.repeat(40),
+    notes: 'Scratch adapted entry for the audit test.'
+  };
+  const cp = (point) => String.fromCodePoint(point);
+  const plainRefusal = 'active source_repo must name one plain GitHub owner/name as source watch reads it';
+  const retiredRefusal = 'known retired internal source repo must stay retired_after_migration';
+  const rootSurfaceRefusal = 'root-surface source_path is allowed only for retired same-repo migrations';
+  try {
+    // Controls: an outside upstream with a trailing slash after .git is still that upstream.
+    for (const sourceRepo of ['example-owner/example-skill', 'example-owner/example-skill.git/', 'https://github.com/example-owner/example-skill.git/']) {
+      const { result } = runScratchLocks(cwd, [{ sourceRepo, files: [adaptedDocs, exact] }]);
+      assert.equal(result.status, 0, `${sourceRepo}: ${result.stderr}`);
+    }
+
+    // A retired internal repository with slashes after .git is that repository.
+    expectScratchRefusals(cwd, ['weijunswj/ai-cicd-installer.git/', 'weijunswj/ai-cicd-installer.git//',
+      'https://github.com/weijunswj/ai-cicd-installer.git/', 'git@github.com:weijunswj/codex-n8n-local-setup.GIT/']
+      .map((sourceRepo) => ({ sourceRepo, files: [adaptedDocs], label: 'retired name with slashes after .git' })), retiredRefusal);
+
+    // Names source watch reads as something other than a plain owner/name, or cannot read at all.
+    const unreadable = [
+      'weijunswj/ai-cicd-installer.git.git', 'weijunswj/ai-cicd-installer.git.git/',
+      `weijunswj/ai-cicd-in${cp(0x200b)}staller`, `weijunswj/ai-cicd-installer${cp(0x200b)}`,
+      `weijunswj/ai-${cp(0x0441)}icd-installer`, `weijunswj/ai-cicd-installer${cp(0x85)}`, `weijunswj/ai${cp(0x2011)}cicd-installer`,
+      // The Kelvin sign lower-cases to a plain k, but source watch asks GitHub for the name as written.
+      `example-owner/${cp(0x212a)}it-skill`,
+      'http://github.com/weijunswj/ai-cicd-installer', 'ssh://git@github.com/weijunswj/ai-cicd-installer.git',
+      'www.github.com/weijunswj/ai-cicd-installer', 'github.com/weijunswj/ai-cicd-installer',
+      'weijunswj/ai-cicd-installer/extra', 'weijunswj', '', 'weijunswj /ai-cicd-installer', '-owner/example-skill', 'example-owner/..'
+    ];
+    expectScratchRefusals(cwd, unreadable.map((sourceRepo) => ({ sourceRepo, files: [adaptedDocs], label: 'not a plain owner/name' })), plainRefusal);
+
+    // Toolkit's own name never gets the exact-copy allowance under repo/contracts/third-party/,
+    // whatever follows its .git.
+    expectScratchRefusals(cwd, ['weijunswj/ai-agent-toolkit.git/', 'https://github.com/weijunswj/ai-agent-toolkit.git/',
+      'weijunswj/ai-agent-toolkit.git.git', `weijunswj/ai-agent-toolkit${cp(0x200b)}`]
+      .map((sourceRepo) => ({ sourceRepo, files: [exact], label: 'exact skills/ copy' })), rootSurfaceRefusal);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+// The active source_repo reader is default-deny: a hostile shape inside an otherwise plain name is
+// never read as one plain owner/name. Only plain ASCII names (a number, a word, capitals) pass.
+test('the active source_repo reader refuses every hostile input shape', () => {
+  const { plainSourceRepo } = require(auditScript);
+  const { shapes, expectDefaultDeny } = require('./support/hostile-inputs.cjs');
+  assert.equal(plainSourceRepo('Example-Owner/Example-Skill.git/'), 'example-owner/example-skill');
+  // A character that lower-cases to a plain letter is read as written, not after lower-casing.
+  assert.equal(plainSourceRepo(`example-owner/${String.fromCodePoint(0x212a)}it-skill`), null);
+  const accepts = (text) => plainSourceRepo(`example-owner/exam${text}ple-skill`) !== null;
+  expectDefaultDeny(assert, accepts, shapes, { allow: ['name-yaml-number', 'name-yaml-boolean', 'name-letter-case'] });
 });
 
 // watch_path names the one upstream folder source watch follows for a lock. It must be a plain

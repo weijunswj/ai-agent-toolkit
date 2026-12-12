@@ -67,7 +67,7 @@ test('red-first: status on a #1539-shaped task prints rows 3/5, the close-out li
   const { code, out } = f.run(['status', '--issue', '2']);
   assert.equal(code, 0);
   assert.match(out, /^#2 Task 2 title$/m);
-  assert.match(out, /^- NOW · LANE HELD · Waiting on: Note: Row 5: automation tidies its own memory \(replace with a readable blocker\)$/m);
+  assert.match(out, /^- WORKING · LANE HELD · Waiting on: Note: Row 5: automation tidies its own memory \(replace with a readable blocker\)$/m);
   assert.match(out, /^- Rows: 3\/5 ticked$/m);
   assert.match(out, /^- Next: Row 5 automation half; then close$/m);
   assert.match(out, /^- Owner record: TEST-12 2026-11-28: TEST-12 OWNER-DECISION: SQAG's half of row 4 counts as done https:\/\/github\.com\/example\.test\/app\/issues\/2#issuecomment-\d+$/m);
@@ -103,11 +103,11 @@ test('a list and --open give one block per task, --open in band order with finis
   assert.deepEqual(listed.tasks.map(task => task.owner_record?.record), ['TEST-20', 'TEST-20']);
   assert.equal(listed.tasks[0].owner_record.on, 1, 'a record on the parent that names the task');
   const open = f.json(['status', '--open']);
-  assert.deepEqual(open.tasks.map(task => [task.issue, task.status]), [[3, 'NOW · IN PROGRESS'], [2, 'NOW · LANE HELD'], [5, 'QUEUED']]);
+  assert.deepEqual(open.tasks.map(task => [task.issue, task.status]), [[3, 'WORKING · IN PROGRESS'], [2, 'WORKING · LANE HELD'], [5, 'QUEUED']]);
   assert.match(f.run(['status', '--open']).out, /^Status of 3 tasks under #1 \(state revision \d+\)\. Answer the owner from these lines, not from row counts alone\.$/m);
 });
 
-test('red-first: the status read agrees with the board: a gate whose session checkpointed reads NOW · IN PROGRESS, a stored active gate with no checkpoint a day after its launch stays in progress for the controller to confirm', () => {
+test('red-first: the status read agrees with the board: a gate whose session checkpointed reads WORKING · IN PROGRESS, a stored active gate with no checkpoint a day after its launch stays in progress for the controller to confirm', () => {
   const checkpoint = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-checkpoint.cjs'));
   const f = fixture([{ issue: 2 }, { issue: 3 }]);
   for (const n of [2, 3]) {
@@ -119,7 +119,7 @@ test('red-first: the status read agrees with the board: a gate whose session che
   }
   f.store.writeJournal(2, `g1-2--${'1'.repeat(16)}.json`, checkpoint.newJournal({ repository: 'example.test/app', issue: 2, assignment: 'g1-2', hash: '1'.repeat(16) }), {});
   const open = f.json(['status', '--open']);
-  assert.deepEqual(open.tasks.map(task => [task.issue, task.status, task.waiting]), [[2, 'NOW · IN PROGRESS', 'G1'], [3, 'NOW · IN PROGRESS', 'G1 quiet since 2026-11-28 07:00 SGT, controller to confirm']]);
+  assert.deepEqual(open.tasks.map(task => [task.issue, task.status, task.waiting]), [[2, 'WORKING · IN PROGRESS', 'G1'], [3, 'WORKING · IN PROGRESS', 'G1 quiet since 2026-11-28 07:00 SGT, controller to confirm']]);
 });
 
 test('status writes nothing, needs no --controller and leaves no journal or checkpoint', () => {

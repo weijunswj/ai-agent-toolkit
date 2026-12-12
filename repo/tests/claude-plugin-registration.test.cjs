@@ -58,6 +58,11 @@ function registryPaths(stateDir) {
 //   installFails    install exits 1 and changes nothing (a reinstall that cannot complete)
 //   updateDisables  update turns the plugin off in settings.json and exits 1 (an update that breaks
 //                   the copy Claude Code runs)
+//   updateMovesSource  update points the marketplace at another folder and exits 1 (the plugin stays on
+//                   but fails setup's checks)
+//   listFailsAfterUpdate  every `plugin list` after an update acts exits 1 (no state can be read after it)
+//   updateDelayMs   update waits this long before it acts, as a real update does work before it writes,
+//                   so the helper's first `plugin list` reads the state from before the update
 function writeRegistryFakeClaude(stateDir, options = {}) {
   const paths = registryPaths(stateDir);
   const recordVersion = options.recordVersion || expectedVersion();
@@ -73,7 +78,7 @@ function writeRegistryFakeClaude(stateDir, options = {}) {
   fs.writeFileSync(script, `'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const options = ${JSON.stringify({ recordVersion, updateNoop: Boolean(options.updateNoop), installStale: Boolean(options.installStale), corruptRegistry: Boolean(options.corruptRegistry), updateFails: Boolean(options.updateFails), installFails: Boolean(options.installFails), updateDisables: Boolean(options.updateDisables) })};
+const options = ${JSON.stringify({ recordVersion, updateNoop: Boolean(options.updateNoop), installStale: Boolean(options.installStale), corruptRegistry: Boolean(options.corruptRegistry), updateFails: Boolean(options.updateFails), installFails: Boolean(options.installFails), updateDisables: Boolean(options.updateDisables), listFailsAfterUpdate: Boolean(options.listFailsAfterUpdate), updateDelayMs: options.updateDelayMs || 0, updateMovesSource: Boolean(options.updateMovesSource) })};
 const id = ${JSON.stringify(REGISTRY_FAKE_PLUGIN_ID)};
 const market = ${JSON.stringify(setup.TOOLKIT_MARKETPLACE_NAME)};
 const configDir = process.env.CLAUDE_CONFIG_DIR;
@@ -98,6 +103,7 @@ if (args[0] === 'plugin' && ['install', 'uninstall'].includes(args[1]) && option
 const now = new Date().toISOString();
 if (args[0] === '--version') { process.stdout.write('2.1.329 (Claude Code)\\n'); process.exit(0); }
 if (args[0] === 'plugin' && args[1] === 'list') {
+  if (options.listFailsAfterUpdate && read(files.calls, {}).update) { process.stderr.write('Failed to list plugins\\n'); process.exit(1); }
   const records = registry().plugins[id] || [];
   const enabled = read(files.settings, {}).enabledPlugins?.[id] !== false;
   process.stdout.write(JSON.stringify(records.map((record) => ({ id, version: record.version, scope: record.scope, enabled,
@@ -111,12 +117,20 @@ if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'add') {
   process.exit(0);
 }
 if (args[0] === 'plugin' && args[1] === 'update') {
+  if (options.updateDelayMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, options.updateDelayMs);
   count('update');
   const state = registry();
   const record = (state.plugins[id] || [])[0];
   if (!record) { process.stderr.write('Plugin not installed\\n'); process.exit(1); }
   if (options.corruptRegistry) { fs.writeFileSync(files.installed, '{invalid'); process.stderr.write('Failed to save installed_plugins.json\\n'); process.exit(1); }
   if (options.updateFails) { process.stderr.write('Failed to update plugin\\n'); process.exit(1); }
+  if (options.updateMovesSource) {
+    const elsewhere = path.join(pluginsDir, 'elsewhere');
+    fs.mkdirSync(elsewhere, { recursive: true });
+    write(files.known, { [market]: { source: { source: 'directory', path: elsewhere }, installLocation: elsewhere, lastUpdated: now } });
+    process.stderr.write('Failed to update plugin\\n');
+    process.exit(1);
+  }
   if (options.updateDisables) {
     const settings = read(files.settings, {});
     settings.enabledPlugins = { ...(settings.enabledPlugins || {}), [id]: false };
@@ -275,13 +289,58 @@ test('a registration-only lag whose update does not verify is reported stale and
     assert.doesNotMatch(result.stderr, /falling back to uninstall|^FAIL:/m, label);
     assert.match(result.stderr, /setup leaves the plugin installed as Claude Code runs it/, label);
     assert.match(result.stderr, new RegExp(`runs Toolkit ${escapeRegExp(expectedVersion())} .*registration still says ${escapeRegExp(old)} \\(stale\\)`), label);
-    assert.match(result.stderr, /run `claude plugin update ai-agent-toolkit@ai-agent-toolkit-local --scope user`/, label);
     const summary = JSON.parse(result.stdout);
     assert.equal(summary.current, true, `${label}: the copy Claude Code runs is still current`);
     assert.equal(summary.registered_version, old, label);
     assert.equal(summary.registration_current, false, label);
     assert.equal(summary.running_copy_changed, false, label);
+    // PR 2020 G2 L1: the update already ran and left the record unchanged, so the fix named must not
+    // repeat it, directly or through refresh; it names a reinstall by hand instead.
+    for (const named of [result.stderr, summary.registration_action]) {
+      assert.match(named, new RegExp(`left the registration at ${escapeRegExp(old)}, so running it or \`refresh toolkit\` again will not fix it\\.`), label);
+      assert.match(named, /Reinstall the plugin by hand: `claude plugin uninstall ai-agent-toolkit@ai-agent-toolkit-local --scope user --keep-data`, then `claude plugin install ai-agent-toolkit@ai-agent-toolkit-local --scope user`, then start a new Claude Code session\./, label);
+      assert.doesNotMatch(named, /Run `refresh toolkit`|run `claude plugin update/, label);
+    }
   }
+});
+
+// A registration still stale with no update run this time (verify) keeps the update as its fix.
+test('--verify on a stale registration names the plugin update as the fix', () => {
+  const stateDir = tmpRoot();
+  const result = runSetup('--verify', writeRegistryFakeClaude(stateDir, { recordVersion: releasesFrom(expectedVersion(), -2) }));
+  assert.equal(result.status, setup.REGISTRATION_STALE_EXIT, result.stderr);
+  const action = 'Run `refresh toolkit`; if it stays stale, run `claude plugin update ai-agent-toolkit@ai-agent-toolkit-local --scope user`.';
+  assert.equal(JSON.parse(result.stdout).registration_action, action);
+  assert.ok(result.stderr.includes(action), result.stderr);
+});
+
+// PR 2020 G2 L2: when no `plugin list` read succeeds after the update, the helper cannot know the state,
+// so it reports it unknown and fails, never the state from before the update as current. The update
+// waits before it acts, so the first read always succeeds with the state from before it (PR 2030 G2 M1).
+test('a registration-only lag with no state readable after the update reports unknown, not current', () => {
+  const stateDir = tmpRoot();
+  const fake = writeRegistryFakeClaude(stateDir, { recordVersion: releasesFrom(expectedVersion(), -2), updateNoop: true, listFailsAfterUpdate: true, updateDelayMs: 600 });
+  const result = runSetup('--write', fake, [], { env: FAST_FALLBACK_ENV() });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stdout.trim(), '', 'no summary claims the plugin current');
+  assert.match(result.stderr, /^FAIL: No Claude Code plugin list read succeeded after `claude plugin update` finished, so whether ai-agent-toolkit@ai-agent-toolkit-local is installed, turned on and current is unknown\./m);
+  assert.match(result.stderr, /Failed to list plugins/);
+  assert.doesNotMatch(result.stderr, /setup leaves the plugin installed as Claude Code runs it|^STALE:/m);
+  assert.deepEqual(readCalls(stateDir), { ...ZERO_CALLS, update: 1 }, 'never uninstalled');
+});
+
+// An update still running at the deadline leaves no read taken after it, so its state is unknown too,
+// even though every read while it ran succeeded.
+test('a registration-only lag whose update is still running at the deadline reports unknown, not current', () => {
+  const stateDir = tmpRoot();
+  const fake = writeRegistryFakeClaude(stateDir, { recordVersion: releasesFrom(expectedVersion(), -2), updateNoop: true, updateDelayMs: 5000 });
+  const result = runSetup('--write', fake, [], { env: FAST_FALLBACK_ENV() });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stdout.trim(), '');
+  assert.match(result.stderr, /^FAIL: No Claude Code plugin list read succeeded after `claude plugin update` finished/m);
+  assert.match(result.stderr, /did not produce a verified install within 1500ms/);
+  const calls = readCalls(stateDir);
+  assert.deepEqual([calls.uninstall, calls.marketplaceAdd, calls.install], [0, 0, 0], 'never uninstalled or reinstalled');
 });
 
 // An update that breaks the copy Claude Code runs on a registration-only lag fails loudly with the state
@@ -293,8 +352,29 @@ test('a registration-only lag whose update breaks the running copy fails loudly 
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /^FAIL: .*not enabled/m);
   assert.doesNotMatch(result.stderr, /falling back to uninstall/);
+  // PR 2020 G2 L3: the warning says what the update did, and that the next refresh reinstalls it.
+  assert.match(result.stderr, /^WARN: claude plugin update turned the plugin off, so Claude Code no longer runs it; this run does not reinstall it, and the next `refresh toolkit` reinstalls it: /m);
+  assert.doesNotMatch(result.stderr, /setup leaves the plugin installed as Claude Code runs it/);
   assert.deepEqual(readCalls(stateDir), { ...ZERO_CALLS, update: 1 });
   assert.ok(registeredRecord(stateDir), 'the install record is kept');
+  // What the warning promises: the next refresh takes the full install path and ends current.
+  const next = runSetup('--write', fake, [], { env: FAST_FALLBACK_ENV() });
+  assert.equal(next.status, 0, next.stderr);
+  assert.deepEqual(readCalls(stateDir), { update: 1, uninstall: 1, marketplaceAdd: 1, install: 1 });
+  assert.equal(JSON.parse(next.stdout).registration_current, true);
+});
+
+// PR 2030 G2 L1: an update that leaves the plugin on but failing setup's checks is worded by what is known,
+// never as a plugin Claude Code no longer runs.
+test('a registration-only lag whose update leaves the plugin on but failing its checks says only that', () => {
+  const stateDir = tmpRoot();
+  const fake = writeRegistryFakeClaude(stateDir, { recordVersion: releasesFrom(expectedVersion(), -2), updateMovesSource: true });
+  const result = runSetup('--write', fake, [], { env: FAST_FALLBACK_ENV() });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /^FAIL: .*not the managed Toolkit checkout/m);
+  assert.match(result.stderr, /^WARN: claude plugin update left the plugin turned on but failing setup's checks \(the FAIL lines\); this run does not reinstall it, and the next `refresh toolkit` reinstalls it: /m);
+  assert.doesNotMatch(result.stderr, /no longer runs it|setup leaves the plugin installed as Claude Code runs it/);
+  assert.deepEqual(readCalls(stateDir), { ...ZERO_CALLS, update: 1 });
 });
 
 // A plugin that is turned off is not a registration-only lag: the full install path runs, and an install
@@ -356,6 +436,7 @@ test("setup's Claude plugin step reports the registered version, never the expec
   assert.equal(result.registration_current, false);
   assert.equal(result.status, 'registration stale');
   assert.equal(result.current, true, 'the copy Claude Code runs is still current');
+  assert.equal(result.registration_action, `Update the managed Toolkit checkout to ${newer} or newer, or leave the newer registration as it is.`);
 
   stateDir = tmpRoot();
   const old = releasesFrom(expectedVersion(), -2);
@@ -374,7 +455,21 @@ test("setup's Claude plugin step reports the registered version, never the expec
   assert.equal(result.status, 'already fresh');
   assert.equal(result.installed_version, expectedVersion());
   assert.equal(result.registration_current, true);
+  assert.equal(result.registration_action, '');
   assert.deepEqual(readCalls(stateDir), ZERO_CALLS);
+});
+
+// PR 2020 G2 L1 through setup's own plugin step: an update that ran and left the registration unchanged
+// carries the reinstall fix from the write to the install check, not the update its later verify would name.
+test("setup's Claude plugin step names a reinstall, not the update again, when the update left the registration stale", () => {
+  const stateDir = tmpRoot();
+  const old = releasesFrom(expectedVersion(), -2);
+  const result = runCorePluginStep(stateDir, writeRegistryFakeClaude(stateDir, { recordVersion: old, updateNoop: true }));
+  assert.equal(result.status, 'registration stale');
+  assert.equal(result.registered_version, old);
+  assert.match(result.registration_action, /Reinstall the plugin by hand: `claude plugin uninstall ai-agent-toolkit@ai-agent-toolkit-local --scope user --keep-data`/);
+  assert.doesNotMatch(result.registration_action, /Run `refresh toolkit`|run `claude plugin update/);
+  assert.deepEqual(readCalls(stateDir), { ...ZERO_CALLS, update: 1 });
 });
 
 // Setup's keep answer verifies only: a registration two releases behind exits REGISTRATION_STALE_EXIT, and
@@ -396,6 +491,7 @@ test("setup's keep path reports a registration two releases behind as stale, cha
   assert.equal(result.registration_line, `Claude registered Toolkit version: ${old} (stale; Claude Code runs ${expectedVersion()})`);
   assert.equal(result.updated_this_run, false);
   assert.equal(result.restart_required, false);
+  assert.equal(result.registration_action, 'Run `refresh toolkit`; if it stays stale, run `claude plugin update ai-agent-toolkit@ai-agent-toolkit-local --scope user`.');
   assert.deepEqual(readCalls(stateDir), ZERO_CALLS);
   assert.deepEqual(fs.readFileSync(registryPaths(stateDir).installed), before);
 });
