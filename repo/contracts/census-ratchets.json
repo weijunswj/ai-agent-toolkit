@@ -50,10 +50,6 @@
         "max_lines": 1624
       },
       {
-        "path": "repo/tests/codex-toolkit-plugin-setup.test.cjs",
-        "max_lines": 1782
-      },
-      {
         "path": "repo/tests/external-operation-preflight.test.cjs",
         "max_lines": 2043
       },
