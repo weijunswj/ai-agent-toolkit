@@ -13,21 +13,21 @@ const { spawnSync } = require('node:child_process');
 const { fetchFixture, foreignFetch, loadWithCommands } = require('./support/toolkit-fetch-race-fixture.cjs');
 const { git } = require('./support/toolkit-local-bridge-fixture.cjs');
 const shards = require('../scripts/ci-test-shards.cjs');
+const { testConfig } = require('./support/test-config-fixture.cjs');
 const refresh = require('../scripts/refresh-shard-timings.cjs');
 const { uatVerdict } = require('../scripts/toolkit-auto-merge-eligible.cjs');
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f'].map((name) => `repo/tests/${name}.test.cjs`);
 
 function manifest(durations, extra = {}) {
-  return {
-    schema: shards.MANIFEST_SCHEMA,
+  return testConfig({
     systems: {
       linux: { shards: [{ id: 'linux-1', files: [FILES[0]] }, { id: 'linux-2', rest: true }] },
       windows: { shards: [{ id: 'windows-1', files: [FILES[0], FILES[1]] }, { id: 'windows-2', rest: true }] },
     },
     durations_seconds: { linux: { ...durations }, windows: { ...durations } },
     ...extra,
-  };
+  });
 }
 
 function summary(system, times) {
@@ -130,7 +130,7 @@ function checkout(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-refresh-root-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'repo', 'tests'), { recursive: true });
-  fs.mkdirSync(path.join(root, 'repo', 'contracts', 'ci'), { recursive: true });
+  fs.mkdirSync(path.join(root, '.github'), { recursive: true });
   for (const file of FILES) fs.writeFileSync(path.join(root, ...file.split('/')), '// fixture\n');
   fs.writeFileSync(path.join(root, ...shards.MANIFEST_REL.split('/')), refresh.manifestText(manifest({})));
   return root;
@@ -354,7 +354,7 @@ for (const mode of ['after-fetch', 'before-worktree', 'fetch-failure', 'resoluti
   });
 }
 
-test('v1 stays as it was: the Toolkit root reads validate.yml and Validate runs and writes the v1 manifest', () => {
+test('the Toolkit root reads toolkit-tests.yml and Toolkit Tests runs and writes the test config', () => {
   const calls = [];
   const { latestGreenRun, prBody } = loadWithCommands('refresh-shard-timings.cjs', ['latestGreenRun', 'prBody'], (program, args) => {
     calls.push([program, ...args]);
@@ -362,7 +362,7 @@ test('v1 stays as it was: the Toolkit root reads validate.yml and Validate runs 
     return { status: 0, stdout: JSON.stringify({ databaseId: 2, conclusion: 'success', workflowName: 'Toolkit Test Shards' }) };
   }, os.tmpdir());
   latestGreenRun(shards.ROOT, null);
-  assert.deepEqual(calls[0], ['gh', 'run', 'list', '--workflow', 'validate.yml', '--branch', 'main', '--event', 'push', '--status', 'success', '--limit', '1', '--json', 'databaseId,headSha,conclusion,headBranch,workflowName']);
-  assert.throws(() => latestGreenRun(shards.ROOT, '2'), /^Error: run 2 is not a finished Validate run$/);
-  assert.equal(prBody({ databaseId: 123, headSha: 'a'.repeat(40) }, { findings: [] }).split('\n')[0], 'Refreshes the measured test times in `repo/contracts/ci/test-shards.json` from the test summaries of Validate run 123 on main (aaaaaaa).');
+  assert.deepEqual(calls[0], ['gh', 'run', 'list', '--workflow', 'toolkit-tests.yml', '--branch', 'main', '--event', 'push', '--status', 'success', '--limit', '1', '--json', 'databaseId,headSha,conclusion,headBranch,workflowName']);
+  assert.throws(() => latestGreenRun(shards.ROOT, '2'), /^Error: run 2 is not a finished Toolkit Tests run$/);
+  assert.equal(prBody({ databaseId: 123, headSha: 'a'.repeat(40) }, { findings: [] }).split('\n')[0], 'Refreshes the measured test times in `.github/toolkit-tests.json` from the test summaries of Toolkit Tests run 123 on main (aaaaaaa).');
 });

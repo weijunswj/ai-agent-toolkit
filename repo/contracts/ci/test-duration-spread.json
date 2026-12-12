@@ -1,6 +1,6 @@
 {
   "schema": "toolkit-test-duration-spread/v1",
-  "description": "Per-file test times across recent CI runs, from passing shard summaries: sample count, median, 99th percentile and maximum, in seconds. Each file's time limit in test-shards.json sits above its 99th percentile. Refresh with node repo/scripts/measure-test-spread.cjs --runs 400 --write.",
+  "description": "Per-file test times across recent CI runs, from passing shard summaries: sample count, median, 99th percentile and maximum, in seconds. Each file's time limit in .github/toolkit-tests.json sits above its 99th percentile. Refresh with node repo/scripts/measure-test-spread.cjs --runs 400 --write.",
   "measured": {
     "from": "2026-12-08",
     "to": "2026-12-09",

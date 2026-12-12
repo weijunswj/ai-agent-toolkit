@@ -16,6 +16,7 @@ const { RUNNER, defaultPython, dirsErrors, otherModules, readUnittestOutput, uni
 const nodeTest = require('../scripts/test-split/pieces/node-test.cjs');
 const runTests = require('../scripts/run-tests.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
+const { writeTestConfig } = require('./support/test-config-fixture.cjs');
 
 const DIR = 'pkg/tests';
 const unitPath = (name) => `${DIR}/${name}`;
@@ -638,8 +639,7 @@ test('a named-file run over a node --test unit and a unittest unit passes into o
   const root = fixture(t, { 'test_py.py': SOURCES['test_pass.py'], 'helper.py': SOURCES['helper.py'] });
   fs.mkdirSync(path.join(root, 'repo', 'tests'), { recursive: true });
   fs.writeFileSync(path.join(root, 'repo', 'tests', 'mixed.test.cjs'), "require('node:test')('runs under node --test', () => {});\n");
-  fs.mkdirSync(path.join(root, 'repo', 'contracts', 'ci'), { recursive: true });
-  fs.writeFileSync(path.join(root, 'repo', 'contracts', 'ci', 'test-shards.json'), `${JSON.stringify({ schema: engine.MANIFEST_SCHEMA, systems: { linux: { shards: [{ id: 'linux-1', rest: true }] }, windows: { shards: [{ id: 'windows-1', rest: true }] } } })}\n`);
+  writeTestConfig(root);
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-mixed-named-'));
   t.after(() => fs.rmSync(work, { recursive: true, force: true }));
   // The inner node --test is a fresh run, not a file of this one.

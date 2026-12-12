@@ -11,4 +11,4 @@
 
 For version bumps, plugin-packaged content means files read or copied by an installed plugin, installed skill, setup or Bridge, including their dependencies. Files used only from a development or CI checkout do not require a bump merely because the package physically contains them. Check the actual consumers rather than deciding by path alone.
 
-For example, the shard manifest `repo/contracts/ci/test-shards.json` is read from the target development or CI checkout. The scheduled refresh uses that checkout's refresh script, which prepares its candidate from fetched main. A manifest-only timing or shard redistribution change does not require a Toolkit bump; changes to the Bridge or installed skill guidance do.
+For example, the test config `.github/toolkit-tests.json` is read from the target development or CI checkout. The scheduled refresh uses that checkout's refresh script, which prepares its candidate from fetched main. A change of only its measured times or of which leg runs which file does not require a Toolkit bump; changes to the Bridge or installed skill guidance do.
