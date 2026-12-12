@@ -17,8 +17,12 @@ Claude Code and future OpenCode support, including native CLI commands that chan
    lock: the host may have updated or reinstalled the plugin by itself since. Never
    replay the recorded step. Run only that host's own safe, Toolkit-side repair of
    the installed copy, read back again and carry on from that readback, keeping the
-   record. Refuse only when the binding is missing or changed, or the copy still
-   fails after the repair. `repo/tests/setup-interrupted-update.test.cjs` checks
+   record. Refuse only when the binding is missing or changed, the copy is older
+   than the step asked for, the record names another source or no plain version,
+   the record is unreadable and the current copy does not already verify, or the
+   copy still fails after the repair. A refusal makes no native or record change;
+   the repair's own Toolkit-side writes may remain.
+   `repo/tests/setup-interrupted-update.test.cjs` checks
    this for every host setup supports; a new host adds its stubbed world under
    `repo/tests/support/interrupted-update/`.
 4. G1 UAT must exercise every configuration-writing path with a real host restart
