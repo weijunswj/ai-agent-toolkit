@@ -12,7 +12,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
-const { changesBetween, updateNotice, MAX_CHANGES } = require('../scripts/toolkit-update-notice.cjs');
+const { changesBetween, updateNotice, MAX_CHANGES, UNRECORDED_SETTINGS } = require('../scripts/toolkit-update-notice.cjs');
 const marker = require('../scripts/toolkit-update-marker.cjs');
 const {
   repoRoot, script, NOTICE, tmpRoot, writeJson, readJson, git, installToolkit, staleManagedCheckout, recordCheckout, hook, validations,
@@ -132,7 +132,8 @@ test('a move that brings a setup row an app\'s last setup run did not show is co
     { name: 'only Claude Code recorded: Codex rows are not its settings', seen: { 'claude-code': CLAUDE }, unset: {}, said: [] },
     { name: 'only Codex recorded, a Claude Code row is not its new setting', seen: { codex: CODEX }, unset: {}, said: [] },
     { name: 'every row seen', seen: { codex: CODEX, 'claude-code': CLAUDE }, unset: {}, said: [] },
-    { name: 'no setup run recorded its rows', seen: undefined, unset: {}, said: [] },
+    // Row 14: setup ran before rows were recorded, so nothing can be counted; the move says so once.
+    { name: 'no setup run recorded its rows', seen: undefined, unset: {}, said: [], unrecorded: true },
   ];
   for (const row of cases) {
     const root = tmpRoot(t);
@@ -147,6 +148,8 @@ test('a move that brings a setup row an app\'s last setup run did not show is co
     assert.deepEqual(state.setup_rows_unset, row.unset, row.name);
     for (const name of row.said) assert.equal((result.stdout.match(new RegExp(unsetLine(name).source, 'gm')) || []).length, 1, `${row.name}: ${name}`);
     assert.equal((result.stdout.match(/no value yet/g) || []).length, row.said.length, row.name);
+    assert.equal(result.stdout.split(UNRECORDED_SETTINGS).length - 1, row.unrecorded ? 1 : 0, `${row.name}: the line for a computer with no setup rows recorded`);
+    assert.equal(state.setup_rows_unrecorded, row.unrecorded ? 'said' : '', row.name);
   }
 });
 
