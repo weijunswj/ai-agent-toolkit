@@ -1816,6 +1816,7 @@ function decidedLine(state, refresh = null) {
   if (state.rule === 'R1s') return "Toolkit governance: DISABLED here: this repository is a scratch clone in another repository's ignored .tmp folder (not governed). Follow the global rules, coding gates included.";
   if (state.rule === 'R1') return 'Toolkit governance: DISABLED automatically (this folder is not a git repository, so there is no GitHub governance). Follow the global rules, coding gates included.';
   if (state.rule === 'R8') return `Toolkit governance: DISABLED automatically (it ${whereText(state)}, so GitHub governance cannot run here). Follow the global rules, coding gates included; any TOOLKIT-GOVERNED-RULES block in AGENTS.md does not apply.`;
+  if (state.rule === 'E1') return `Toolkit governance: ERROR for this repository: ${governance.unreadableRepositoryText(state.reason)}, so governance cannot be read here. \`git status\` names what it cannot read; restore that file from a good copy (a backup, or a fresh clone's). Follow the global rules, coding gates included; ordinary work continues, but programme records, gate admission and finality hold until git can read it. Never treat this as ENABLED or as DISABLED.`;
   if (state.state === 'ERROR' && state.reason === 'toolkit-too-old') return `Toolkit governance: ERROR for this repository: it needs Toolkit ${state.merged?.min_toolkit} or later, and this copy is older, so it cannot give this session the governed rules. Update Toolkit (setup toolkit). Follow the global rules, coding gates included; ordinary work continues, but programme records, gate admission and finality hold until Toolkit is updated.`;
   if (state.state === 'ERROR') return 'Toolkit governance: ERROR for this repository (the programme binding merged on the default branch cannot be used). Follow the global rules, coding gates included; ordinary work continues, but programme records, gate admission and finality hold until a pull request fixes the binding. Never treat this as ENABLED or as DISABLED.';
   if (state.state === 'DISABLED') return 'Toolkit governance: DISABLED for this repository (no GitHub governance). Follow the global rules, coding gates included; any TOOLKIT-GOVERNED-RULES block in AGENTS.md does not apply.';
@@ -1927,6 +1928,7 @@ function shortState(state, refresh = null) {
   if (state.state === 'UNAVAILABLE') return `could not check governance (${causeOf(state, refresh)})`;
   if (state.notes?.includes('could-not-check-governance')) return `could not check governance (${causeOf(state, refresh)}); last decision ${state.state.toLowerCase()}, governed effects hold`;
   if (state.rule === 'S1') return 'DISABLED (evidence store)';
+  if (state.rule === 'E1') return `ERROR (${governance.unreadableRepositoryText(state.reason)}; governed effects hold)`;
   if (state.state === 'ENABLED') return state.governed_effects_hold ? 'ENABLED (binding read over 24 hours ago; governed effects hold)' : 'ENABLED';
   if (state.state === 'UNDECIDED') return 'not decided yet (counts as off)';
   return state.state === 'ERROR' ? 'ERROR (governed effects hold)' : 'DISABLED';

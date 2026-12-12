@@ -11368,6 +11368,65 @@
         ]
       },
       "status": "pass"
+    },
+    {
+      "id": "GOV.damaged-config-error",
+      "source": "#1983 S1: a power cut left .git/config as 49 KB of zero bytes and the session start said the repository has no github.com origin remote (governance off); it is an ERROR that names the file",
+      "kind": "state",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "event": "SessionStart",
+      "payload": {
+        "source": "startup"
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "damaged": "config"
+        }
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "Toolkit governance: ERROR for this repository: git cannot read this repository's config file (.git/config), so governance cannot be read here."
+        ],
+        "context_excludes": [
+          "no github.com origin remote",
+          "Toolkit governance: DISABLED"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.damaged-head-error",
+      "source": "#1983 S1 (owner option 1A): a zero-filled HEAD is an ERROR that names the file, never the last read's ENABLED",
+      "kind": "state",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "event": "SessionStart",
+      "payload": {
+        "source": "startup"
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "damaged": "head"
+        }
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "Toolkit governance: ERROR for this repository: git cannot read this checkout's HEAD file (HEAD in its git folder), so governance cannot be read here."
+        ],
+        "context_excludes": [
+          "Toolkit governance: ENABLED for this repository."
+        ]
+      },
+      "status": "pass"
     }
   ]
 }

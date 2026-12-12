@@ -90,6 +90,10 @@ function checkConformance(cwd, options = {}) {
     findings.push(finding('STATE_ERROR', 'error', `The governance state could not be read (${state.error_code}); ordinary work continues without governance effects.`));
     return report(2, state, findings, toolkitRoot);
   }
+  if (state.rule === 'E1') {
+    findings.push(finding('STATE_ERROR', 'error', `The governance state could not be read: ${governance.unreadableRepositoryText(state.reason)}. Restore that file from a good copy; ordinary work continues, but governed records, gate admission and finality hold.`));
+    return report(2, state, findings, toolkitRoot);
+  }
   if (state.rule === 'R1') {
     findings.push(finding('NOT_A_REPOSITORY', 'info', 'Not inside a git repository: GitHub governance is DISABLED automatically, and the global rules and coding gates apply.'));
     return report(0, state, findings, toolkitRoot);

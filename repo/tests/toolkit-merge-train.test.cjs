@@ -184,7 +184,7 @@ test('a train stacked on a running train combines early, takes no bump and canno
   const two = f.branch('pr-2', { 'c.txt': 'c\n' });
   const first = built(f, [f.member(1, one)]);
   const out = path.join(f.root, 'next.json');
-  const next = train.run(['build', '--manifest', f.manifestFile({ members: [f.member(2, two)] }, 'next-in.json'), '--branch', 'toolkit-train/two', '--main', 'main', '--onto', first.result.head, '--live', f.noTrains, '--out', out], f.repo, f.opts);
+  const next = train.run(['build', '--manifest', f.manifestFile({ members: [f.member(2, two)] }, 'next-in.json'), '--branch', 'toolkit-train/two', '--main', 'main', '--onto', first.result.head, '--live', first.open, '--out', out], f.repo, f.opts);
   assert.equal(next.stacked, true);
   assert.equal(next.bump, null);
   const live = path.join(f.root, 'live.json');
@@ -201,7 +201,7 @@ test('once the running train lands, catchup merges main into the stacked train, 
   const two = f.branch('pr-2', { 'c.txt': 'c\n' });
   const first = built(f, [f.member(1, one)]);
   const out = path.join(f.root, 'next.json');
-  const next = train.run(['build', '--manifest', f.manifestFile({ members: [f.member(2, two, { bump: 'minor' })] }, 'next-in.json'), '--branch', 'toolkit-train/two', '--main', 'main', '--onto', first.result.head, '--live', f.noTrains, '--out', out], f.repo, f.opts);
+  const next = train.run(['build', '--manifest', f.manifestFile({ members: [f.member(2, two, { bump: 'minor' })] }, 'next-in.json'), '--branch', 'toolkit-train/two', '--main', 'main', '--onto', first.result.head, '--live', first.open, '--out', out], f.repo, f.opts);
   assert.equal(next.stacked, true);
   const manifest = JSON.parse(fs.readFileSync(out, 'utf8'));
   // Main moving under the stacked train refuses catch-up until the running train is in.
@@ -238,7 +238,7 @@ test('a failed catch-up bump leaves the train at its pre-merge head, and verify 
   const two = f.branch('pr-2', { 'c.txt': 'c\n' });
   const first = built(f, [f.member(1, one)]);
   const out = path.join(f.root, 'next.json');
-  train.run(['build', '--manifest', f.manifestFile({ members: [f.member(2, two)] }, 'next-in.json'), '--branch', 'toolkit-train/two', '--main', 'main', '--onto', first.result.head, '--live', f.noTrains, '--out', out], f.repo, f.opts);
+  train.run(['build', '--manifest', f.manifestFile({ members: [f.member(2, two)] }, 'next-in.json'), '--branch', 'toolkit-train/two', '--main', 'main', '--onto', first.result.head, '--live', first.open, '--out', out], f.repo, f.opts);
   // A stacked train holds no bump, so verify refuses it until catchup adds one.
   const early = train.run(['verify', '--manifest', out, '--head', 'toolkit-train/two', '--main', first.result.head], f.repo, f.opts);
   assert.equal(early.ok, false);
@@ -260,7 +260,7 @@ test('catchup refuses a main that clashes with the stacked train and leaves the 
   const two = f.branch('pr-2', { 'a.txt': 'one\nTWO from 2\nthree\n' });
   const first = built(f, [f.member(1, one)]);
   const out = path.join(f.root, 'next.json');
-  train.run(['build', '--manifest', f.manifestFile({ members: [f.member(2, two)] }, 'next-in.json'), '--branch', 'toolkit-train/two', '--main', 'main', '--onto', first.result.head, '--live', f.noTrains, '--out', out], f.repo, f.opts);
+  train.run(['build', '--manifest', f.manifestFile({ members: [f.member(2, two)] }, 'next-in.json'), '--branch', 'toolkit-train/two', '--main', 'main', '--onto', first.result.head, '--live', first.open, '--out', out], f.repo, f.opts);
   f.git('switch', '--quiet', 'main');
   f.write('a.txt', 'one\nTWO on main\nthree\n');
   f.git('commit', '--quiet', '-am', 'clash on main');

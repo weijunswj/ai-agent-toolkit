@@ -801,10 +801,10 @@ class MemoryTidy {
     if (typeof quote !== 'string' || !quote.trim() || quote.length > 1000 || INVISIBLE.test(quote.replace(/[\r\n\t]/g, ' '))) return [`${at}: the quote is plain text copied from ${file}.`];
     let text;
     try { text = fs.readFileSync(path.join(this.#root, file), 'utf8'); } catch { return [`${at}: ${file} is not in this release.`]; }
-    const wanted = fold(quote);
-    if (!fold(text).includes(wanted)) return [`${at}: ${file} does not hold that quote word for word.`];
-    // A short quote counts only as a whole line of rule text of 4 words or more, never a heading.
-    if (wordCount(wanted) < 8 && (wordCount(wanted) < 4 || !text.split(/\r?\n/).some(line => !/^\s*#/.test(line) && fold(line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')) === wanted))) return [`${at}: the quote is under 8 words and is not a whole line of ${file}.`];
+    // The same rule recheck uses later: a short quote counts only as a whole line of rule text.
+    const problem = tombstones.quoteProblem(text, quote);
+    if (problem === 'absent') return [`${at}: ${file} does not hold that quote word for word.`];
+    if (problem === 'short') return [`${at}: the quote is under 8 words and is not a whole line of ${file}.`];
     return [];
   }
 
@@ -875,6 +875,8 @@ class MemoryTidy {
         }
       }
       const gone = new Set(change.removes.map(entry => entry.row.file));
+      // Each removal goes on the backup's record of removed notes, which holds at most ENTRY_LIMIT.
+      if (gone.size > tombstones.ENTRY_LIMIT) throw new TidyError('TIDY_PICK', `These picks would remove ${gone.size} notes from ${folder.path}; memory tidy removes at most ${tombstones.ENTRY_LIMIT} notes from one folder in one run, so that each removal stays on its record. Pick ${tombstones.ENTRY_LIMIT} or fewer, and tidy the rest in a second run.`);
       if (gone.size && gone.size >= notes.length) throw new TidyError('TIDY_WIPE', `These picks would remove every note in ${folder.path}. A tidy never empties a folder: keep at least one note, or remove them by hand if the owner truly wants that.`);
       const lines = index ? indexLines(index.text) : [];
       for (const entry of lines) {

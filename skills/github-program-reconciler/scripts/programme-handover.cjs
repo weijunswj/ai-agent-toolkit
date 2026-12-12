@@ -318,7 +318,7 @@ function parentFile(context, args, state, parentDoc, now) {
   const { docs, unreadable } = readChildren(parentDoc.outcomes, number => store.snapshotDoc(snapshot, 'child', number).doc);
   const prs = reader.graphPullRequests('open', () => {});
   const facts = state.readOpenPrFacts({ reader, binding, parent: parentDoc, docs, open: prs, now });
-  const rows = state.openPrRows({ open: prs, storeOpen: facts.store || [], parent: parentDoc, docs, checks: facts.checks, now });
+  const rows = state.openPrRows({ open: prs, storeOpen: facts.store || [], parent: parentDoc, docs, checks: facts.checks, now, account: reader.ownAccount() });
   const earlier = readFile(transport, binding.store, handoverPath(binding.store, args.issue));
   const result = new ParentHandover({ binding, state }).render({ parent: parentDoc, docs, unreadable, rows, storeUnread: facts.store_unread, comments: comments(transport, repository, args.issue),
     earlier: earlier.text, title: issue.title, open: issue.state === 'open', writer: /^(?:by|after|at) /.test(args.gate || '') ? args.gate : `at the end of ${args.gate || 'a gate'}`, now,
