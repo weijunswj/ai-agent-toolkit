@@ -256,7 +256,7 @@ test('state matrix: every state and event gives its one result, with no message 
     if (state === 'D') recordMerged(repo, { registryPath: ctx.registryPath, text: JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: 'example-owner/example-repo', governance: 'disabled' }) });
     if (state === 'U?') {
       const dir = path.dirname(ctx.registryPath);
-      cache.writeCache(dir, { ...cache.readBindingCache(governance.readIdentity(repo), dir), refresh_error: 'remote-unreachable' });
+      cache.writeCache(dir, { ...cache.readBindingCache(governance.readIdentity(repo), dir), refresh_error: 'remote-redirected' });
     }
     if (state !== 'bare') gate.startSession({ session_id: 's', source: 'startup', cwd: repo }, { registryOptions: ctx.options, environment });
     if (state === 'L') { say('set up the site'); assert.match(say('toolkit governance disable').context, /kept in this copy of the repository only/); }

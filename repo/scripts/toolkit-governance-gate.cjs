@@ -1798,11 +1798,15 @@ function stalePinLines(rows, root) {
 }
 
 // Why governance could not be checked, as fixed words (toolkit-governance-binding.cjs refreshCause):
-// this start's own failed refresh first, else the failed refresh this computer's cache recorded, else
-// the identity read's code. Nothing from git's output, the environment or a path is ever shown.
+// a failure that holds governed effects (not a transient one), this start's own first, then the one
+// this computer's cache recorded; else this start's own failed refresh, else the recorded failure, else
+// the identity read's code. A passing failure of this start, or 'offline' (no read at all), never hides
+// a recorded failure that holds. Nothing from git's output, the environment or a path is ever shown.
 function causeOf(state, refresh = null) {
   const own = refresh && typeof refresh === 'object' && refresh.refreshed === false && refresh.error !== 'not-applicable' ? refresh.error : null;
-  return bindingCache.refreshCause(own || state?.merged?.refresh_error || state?.error_code || null);
+  const recorded = state?.merged?.refresh_error || null;
+  const holds = code => (code && !bindingCache.transientRefreshError(code) ? code : null);
+  return bindingCache.refreshCause((own !== 'offline' && holds(own)) || holds(recorded) || own || recorded || state?.error_code || null);
 }
 const PROPOSAL_CAUSE = 'the open governance proposal on GitHub could not be checked';
 function unavailableText(cause) {
@@ -1821,7 +1825,11 @@ function decidedLine(state, refresh = null) {
   if (state.state === 'ERROR') return 'Toolkit governance: ERROR for this repository (the programme binding merged on the default branch cannot be used). Follow the global rules, coding gates included; ordinary work continues, but programme records, gate admission and finality hold until a pull request fixes the binding. Never treat this as ENABLED or as DISABLED.';
   if (state.state === 'DISABLED') return 'Toolkit governance: DISABLED for this repository (no GitHub governance). Follow the global rules, coding gates included; any TOOLKIT-GOVERNED-RULES block in AGENTS.md does not apply.';
   const enabled = 'Toolkit governance: ENABLED for this repository. Follow the global rules, coding gates included, and the Toolkit-governed rules below (GitHub governance: records and evidence).';
-  return state.governed_effects_hold ? `${enabled} The binding merged on the default branch was last read over 24 hours ago, so programme records, gate admission and finality hold until it is read again online.` : enabled;
+  if (state.governed_effects_hold) return `${enabled} The binding merged on the default branch was last read over 24 hours ago, so programme records, gate admission and finality hold until it is read again online.`;
+  if (!state.notes?.includes('last-refresh-failed')) return enabled;
+  // This start's own passing failure is the newest; else the one recorded.
+  const own = refresh && typeof refresh === 'object' && refresh.refreshed === false && bindingCache.transientRefreshError(refresh.error) ? refresh.error : null;
+  return `${enabled} ${governance.lastRefreshFailedText(state, new Date(), own)}`;
 }
 
 // The governed rules as this Toolkit copy ships them (repo/contracts/agent-rules/toolkit-governed-rules.md),

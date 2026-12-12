@@ -267,8 +267,9 @@ function fixtureErrors(fixture) {
   if (repo !== undefined) {
     if (!repo || typeof repo !== 'object') errors.push('fixture.repo must be an object');
     else {
-      for (const key of Object.keys(repo)) if (!['governance', 'name', 'owner', 'commits', 'worktrees', 'nested_worktrees', 'staged', 'branch', 'task_auto_merge', 'cached_binding_store', 'legacy_answer', 'binding_status', 'can_write', 'remote_main', 'min_toolkit', 'toolkit_refresh', 'origin_copies', 'proof_receipt', 'damaged'].includes(key)) errors.push(`fixture.repo has unknown key ${key}`);
+      for (const key of Object.keys(repo)) if (!['governance', 'name', 'owner', 'commits', 'worktrees', 'nested_worktrees', 'staged', 'branch', 'task_auto_merge', 'cached_binding_store', 'legacy_answer', 'binding_status', 'can_write', 'remote_main', 'min_toolkit', 'toolkit_refresh', 'origin_copies', 'proof_receipt', 'damaged', 'cached_refresh_error'].includes(key)) errors.push(`fixture.repo has unknown key ${key}`);
       if (repo.damaged !== undefined && (!['config', 'head'].includes(repo.damaged) || repo.governance !== 'enabled')) errors.push('fixture.repo.damaged needs governance enabled and is config or head');
+      if (repo.cached_refresh_error !== undefined && (typeof repo.cached_refresh_error !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(repo.cached_refresh_error) || repo.governance !== 'enabled')) errors.push('fixture.repo.cached_refresh_error needs governance enabled and is a refresh failure code');
       if (repo.origin_copies !== undefined && (repo.origin_copies !== true || repo.governance !== 'enabled')) errors.push('fixture.repo.origin_copies needs governance enabled and is true or left out');
       if (repo.toolkit_refresh !== undefined && (!['proved', 'edited'].includes(repo.toolkit_refresh) || repo.task_auto_merge === undefined)) errors.push('fixture.repo.toolkit_refresh needs task_auto_merge and is proved or edited');
       if (repo.proof_receipt !== undefined && (repo.proof_receipt !== true || repo.toolkit_refresh !== 'proved')) errors.push('fixture.repo.proof_receipt needs toolkit_refresh proved and is true or left out');
@@ -745,6 +746,9 @@ class Fixture {
         schema: 'toolkit.programme-binding.v2', repository: `toolkit-test-fixture/hook-pack-${name}`, governance: 'disabled',
       }), now: this.#now() });
       if (spec.task_auto_merge || spec.min_toolkit) this.#enabledBinding(`toolkit-test-fixture/hook-pack-${name}`, spec, support);
+      // Another session's later refresh failed with this code: the cache keeps the good read just made
+      // and marks it with the failure, as refreshBindingCache does.
+      if (spec.cached_refresh_error) this.#cachedRefreshError(spec.cached_refresh_error);
     } else {
       this.#git(this.work, ['init', '--quiet']);
       if (spec.governance === 'undecided') {
@@ -794,6 +798,16 @@ class Fixture {
     // or HEAD as 41.
     if (spec.damaged === 'config') fs.writeFileSync(path.join(this.work, '.git', 'config'), Buffer.alloc(49 * 1024));
     if (spec.damaged === 'head') fs.writeFileSync(path.join(this.work, '.git', 'HEAD'), Buffer.alloc(41));
+  }
+
+  #cachedRefreshError(code) {
+    const governance = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-state.cjs'));
+    const cache = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-binding.cjs'));
+    const folder = governance.userStateDirectory({ userHome: this.home, testOnly: true });
+    const identity = governance.readIdentity(this.work);
+    const entry = cache.readBindingCache(identity, folder);
+    if (!entry) throw new Error('fixture.repo.cached_refresh_error found no cached read to mark');
+    cache.writeCache(folder, { ...entry, refresh_error: code, refresh_error_at: this.#now().toISOString() });
   }
 
   // Another governed repository on this computer whose cached programme binding (the copy a refresh

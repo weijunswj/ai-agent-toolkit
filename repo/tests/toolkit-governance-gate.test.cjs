@@ -86,7 +86,7 @@ test('session start never prints a task advisory, whatever the start observation
   seed(new Date());
   const identity = governance.readIdentity(repo), dir = path.dirname(ctx.registryPath);
   const entry = cache.readBindingCache(identity, dir);
-  cache.writeCache(dir, { ...entry, refresh_error: 'remote-unreachable' });
+  cache.writeCache(dir, { ...entry, refresh_error: 'remote-redirected' });
   assert.doesNotMatch(line(), /Toolkit tasks:/);
   assert.match(line(), /couldn't check governance/);
   seed(new Date());

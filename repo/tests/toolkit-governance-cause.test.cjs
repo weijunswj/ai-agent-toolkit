@@ -24,7 +24,8 @@ const failedBefore = (ctx, repo, error = 'remote-unreachable') => {
 test('T1: a session start whose own read was held names the cause; governed effects still hold', (t) => {
   const ctx = scratch(t);
   const unknown = gitRepo(ctx, 'unknown');
-  failedBefore(ctx, unknown);
+  // The start's own read records its cause, as the real refresh does.
+  failedBefore(ctx, unknown, 'remote-redirected');
   const line = computerStart(ctx, unknown, { refreshed: false, error: 'remote-redirected' });
   assert.match(line, /^Toolkit: couldn't check governance \(git settings here would send the read somewhere other than origin\)\. Continue with the global rules; no governance effects or standing task auto-merge until it can be checked\.$/m);
   // A refused shell Git setting gets its own fixed phrase, which points to status for the key.
@@ -33,9 +34,16 @@ test('T1: a session start whose own read was held names the cause; governed effe
   assert.doesNotMatch(shell, /<url>/, 'the session line shows fixed words only');
   const enabled = gitRepo(ctx, 'enabled');
   seedMerged(enabled, 'enable', { registryOptions: ctx.options });
-  failedBefore(ctx, enabled);
+  // A passing failure on a read under 24 hours old leaves that read standing, and says the last read failed.
+  failedBefore(ctx, enabled, 'fetch-failed');
+  const kept = computerStart(ctx, enabled, { refreshed: false, error: 'fetch-failed' });
+  assert.match(kept, /^Toolkit governance: ENABLED for this repository\..* A later read of GitHub failed \(the default branch could not be fetched\); the last good read of the merged binding/m);
+  const fresh = stateOf(ctx, enabled);
+  assert.deepEqual([fresh.state, fresh.governed_effects_hold, fresh.notes.includes('last-refresh-failed')], ['ENABLED', false, true]);
+  // One that means the read may not be the merged binding holds, and names that cause over this start's passing one.
+  failedBefore(ctx, enabled, 'remote-redirected');
   const decided = computerStart(ctx, enabled, { refreshed: false, error: 'fetch-failed' });
-  assert.match(decided, /^Toolkit: couldn't check governance \(the default branch could not be fetched\)\. The last repository decision was enabled\. Ordinary work continues without governance effects or standing task auto-merge until it can be checked\./m);
+  assert.match(decided, /^Toolkit: couldn't check governance \(git settings here would send the read somewhere other than origin\)\. The last repository decision was enabled\. Ordinary work continues without governance effects or standing task auto-merge until it can be checked\./m);
   const state = stateOf(ctx, enabled);
   assert.deepEqual([state.state, state.governed_effects_hold, state.notes.includes('could-not-check-governance')], ['ENABLED', true, true], 'I1: the cause text changes no effect');
 });
@@ -52,7 +60,9 @@ test('T2: every cause is a fixed phrase; an unknown or missing code gets a gener
   for (const [code, phrase] of rows) {
     failedBefore(ctx, repo, code);
     const line = computerStart(ctx, repo, { refreshed: false, error: code }, { environment: { GIT_CONFIG_PARAMETERS: SENTINEL } });
-    assert.ok(line.includes(`couldn't check governance (${phrase}). The last repository decision was enabled.`), `${JSON.stringify(code)}: ${line.slice(0, 160)}`);
+    // A passing failure leaves the read under 24 hours old standing and names its cause; any other holds.
+    const expected = cache.transientRefreshError(code) ? `A later read of GitHub failed (${phrase}); the last good read` : `couldn't check governance (${phrase}). The last repository decision was enabled.`;
+    assert.ok(line.includes(expected), `${JSON.stringify(code)}: ${line.slice(0, 400)}`);
     assert.doesNotMatch(line, new RegExp(SENTINEL), JSON.stringify(code));
     assert.doesNotMatch(line, new RegExp(ctx.root.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')), 'no path');
   }
@@ -60,10 +70,10 @@ test('T2: every cause is a fixed phrase; an unknown or missing code gets a gener
   assert.equal(cache.refreshCause(null), 'the cause was not recorded');
   // A read that succeeded, or a repository that is not on github.com, never stands in for a cause.
   failedBefore(ctx, repo, 'remote-unreachable');
-  assert.match(computerStart(ctx, repo, { refreshed: false, error: 'not-applicable' }), /couldn't check governance \(GitHub could not be reached\)/, 'the recorded cause');
+  assert.match(computerStart(ctx, repo, { refreshed: false, error: 'not-applicable' }), /A later read of GitHub failed \(GitHub could not be reached\)/, 'the recorded cause');
   // I5: a hook whose refresh throws still gives one line and never fails the start.
   assert.match(claudeHook.respond('SessionStart', { cwd: repo, session_id: 's2', source: 'startup' }, { registryOptions: ctx.options, environment: {}, refreshBinding: () => { throw new Error(SENTINEL); } }).hookSpecificOutput.additionalContext,
-    /couldn't check governance \(GitHub could not be reached\)/);
+    /A later read of GitHub failed \(GitHub could not be reached\)/);
 });
 
 test('T3: the hook and status give the same state word, and for a held read the same cause', async (t) => {
@@ -79,17 +89,25 @@ test('T3: the hook and status give the same state word, and for a held read the 
   seedMerged(enabled, 'enable', { registryOptions: ctx.options });
   assert.match(computerStart(ctx, enabled, { refreshed: true }), /^Toolkit governance: ENABLED for this repository\./m);
   assert.equal((await status(enabled, { refreshed: true })).state, 'ENABLED');
-  for (const code of ['read-timed-out', 'remote-redirected']) {
-    failedBefore(ctx, enabled, code);
-    const held = await status(enabled, { refreshed: false, error: code });
-    assert.deepEqual([held.state, held.notes.includes('could-not-check-governance'), held.refresh.reason, held.merged.refresh_error], ['ENABLED', true, code, code]);
-    assert.ok(computerStart(ctx, enabled, { refreshed: false, error: code }).includes(`(${cache.refreshCause(code)}). The last repository decision was enabled.`));
-  }
+  // A passing failure on a read under 24 hours old: both say ENABLED with the last-read-failed note.
+  failedBefore(ctx, enabled, 'read-timed-out');
+  const kept = await status(enabled, { refreshed: false, error: 'read-timed-out' });
+  assert.deepEqual([kept.state, kept.notes.includes('could-not-check-governance'), kept.notes.includes('last-refresh-failed'), kept.refresh.reason, kept.merged.refresh_error], ['ENABLED', false, true, 'read-timed-out', 'read-timed-out']);
+  assert.ok(computerStart(ctx, enabled, { refreshed: false, error: 'read-timed-out' }).includes(`A later read of GitHub failed (${cache.refreshCause('read-timed-out')})`));
+  // One that holds: both name the same cause.
+  failedBefore(ctx, enabled, 'remote-redirected');
+  const holds = await status(enabled, { refreshed: false, error: 'remote-redirected' });
+  assert.deepEqual([holds.state, holds.notes.includes('could-not-check-governance'), holds.refresh.reason, holds.merged.refresh_error], ['ENABLED', true, 'remote-redirected', 'remote-redirected']);
+  assert.ok(computerStart(ctx, enabled, { refreshed: false, error: 'remote-redirected' }).includes(`(${cache.refreshCause('remote-redirected')}). The last repository decision was enabled.`));
   const unavailable = gitRepo(ctx, 'agree-unavailable');
+  // A passing failure leaves the absent read under 24 hours old standing (no decision yet); one that holds is UNAVAILABLE.
   failedBefore(ctx, unavailable, 'fetch-failed');
-  const held = await status(unavailable, { refreshed: false, error: 'fetch-failed' });
-  assert.deepEqual([held.state, held.refresh.reason], ['UNAVAILABLE', 'fetch-failed']);
-  assert.ok(computerStart(ctx, unavailable, { refreshed: false, error: 'fetch-failed' }).includes(`couldn't check governance (${cache.refreshCause('fetch-failed')}). Continue`));
+  const passing = await status(unavailable, { refreshed: false, error: 'fetch-failed' });
+  assert.deepEqual([passing.state, passing.refresh.reason], ['UNDECIDED', 'fetch-failed']);
+  failedBefore(ctx, unavailable, 'commit-unreadable');
+  const held = await status(unavailable, { refreshed: false, error: 'commit-unreadable' });
+  assert.deepEqual([held.state, held.refresh.reason], ['UNAVAILABLE', 'commit-unreadable']);
+  assert.ok(computerStart(ctx, unavailable, { refreshed: false, error: 'commit-unreadable' }).includes(`couldn't check governance (${cache.refreshCause('commit-unreadable')}). Continue`));
   const disabled = gitRepo(ctx, 'agree-disabled');
   seedMerged(disabled, 'disable', { registryOptions: ctx.options });
   assert.match(computerStart(ctx, disabled, { refreshed: true }), /^Toolkit governance: DISABLED for this repository/m);
@@ -131,7 +149,8 @@ test('T6: a read whose time ran out says so at session start; a later status tha
   const read = (options) => governance.refreshMergedBinding(repo, ctx.options, options);
   const started = claudeHook.respond('SessionStart', { cwd: repo, session_id: 's1', source: 'resume' },
     { registryOptions: ctx.options, environment: {}, refreshBinding: () => read({ runGit: runGitFor(repo, { slowFetch: true }), deadline: Date.now() + 150 }) }).hookSpecificOutput.additionalContext;
-  assert.match(started, /^Toolkit: couldn't check governance \(a read of GitHub ran out of time\)\. The last repository decision was enabled\./m);
+  // A passing failure on a read under 24 hours old: governance stands, and the line says the read failed.
+  assert.match(started, /^Toolkit governance: ENABLED for this repository\..* A later read of GitHub failed \(a read of GitHub ran out of time\); the last good read/m);
   const { ToolkitGovernanceCli } = require(path.join(scripts, 'toolkit-governance.cjs'));
   const out = [];
   const cli = new ToolkitGovernanceCli({ cwd: repo, registryOptions: ctx.options, interactive: false, stdout: { write: text => out.push(text) }, stderr: { write: () => {} }, refresh: () => read({ runGit: runGitFor(repo) }) });
@@ -178,8 +197,9 @@ test('T6: a cloud session start reads its repositories side by side, so a slow f
   const began = Date.now();
   const text = gate.cloudSessionText(ctx.root, { registryOptions: ctx.options, deadline: Date.now() + TIME_MS, refreshWorker: STAND_IN });
   const took = Date.now() - began;
-  assert.match(text, /- example-owner\/a-slow: Toolkit: couldn't check governance \(a read of GitHub ran out of time\)\./);
-  for (const name of ['b-next', 'c-last']) assert.match(text, new RegExp(`- example-owner/${name}: Toolkit: couldn't check governance \\(the default branch could not be fetched\\)\\.`), `${name} had its own time`);
+  // Each start's own passing failure is named, and the reads under 24 hours old stand.
+  assert.match(text, /- example-owner\/a-slow: Toolkit governance: ENABLED for this repository\..* A later read of GitHub failed \(a read of GitHub ran out of time\)/);
+  for (const name of ['b-next', 'c-last']) assert.match(text, new RegExp(`- example-owner/${name}: Toolkit governance: ENABLED for this repository\\..* A later read of GitHub failed \\(the default branch could not be fetched\\)`), `${name} had its own time`);
   assert.ok(took < TIME_MS + refresher().REPORT_GRACE_MS + 1500, `one deadline for all, not one each (${took} ms)`);
 });
 
