@@ -769,7 +769,7 @@ test('a started task with no open PR, no live gate session, no holder and no cha
   assert.equal(found.length, 1);
   assert.equal(found[0].issue, 806);
   assert.equal(found[0].code, 'TASK_IDLE');
-  assert.match(found[0].detail, /shown NOW · LANE HELD \(Nobody on it\) with no moving PR, no live gate session and no holder/);
+  assert.match(found[0].detail, /shown WORKING · LANE HELD \(Nobody on it\) with no moving PR, no live gate session and no holder/);
   assert.equal(idle({ lifecycle: 'HOLD' }).length, 1, 'a held task is flagged too');
   assert.equal(idle({ gate: { role: 'G1', state: 'RETIRED' } }).length, 1, 'an ended assignment is not a live lane');
   assert.equal(idle({ gate: { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-806', role: 'G1' } } }).length, 1, 'a stored active gate whose session never checkpointed is not a live lane');
@@ -1070,13 +1070,13 @@ for (const code of ['TASK_IDLE', 'TASK_MERGED_OPEN']) test(`an open ${code} find
   assert.deepEqual(finding(), before, 'an unread open PR list neither raises nor settles a work-queue finding');
 });
 
-test('the parent page counts the work queue and the graph row is the task, its number and NOW · AWAITING SIGN-OFF', () => {
+test('the parent page counts the work queue and the graph row is the task, its number and WORKING · AWAITING SIGN-OFF', () => {
   const f = idleRun({ merged: true, pr: { number: 900, state: 'MERGED' }, hours: 2 });
   f.reconciler().run({ apply: true });
   const body = f.github.issues.get(421).body;
   assert.match(body, /Attention: \d+ new, 0 acknowledged, 1 in the work queue/);
   assert.doesNotMatch(body, /\*\*Work queue\*\*/, 'CURRENT counts the work queue; the attention command lists it');
-  assert.match(body, /^\|Issue 806\|#806\|NOW · AWAITING SIGN-OFF\|Controller: close it\|/m, 'a merged task with nothing owed awaits its close, not in progress');
+  assert.match(body, /^\|Issue 806\|#806\|WORKING · AWAITING SIGN-OFF\|Controller: close it\|/m, 'a merged task with nothing owed awaits its close, not in progress');
 });
 
 // Blocks that are only shown: an example of a block inside a code fence, a quote, a list item or
