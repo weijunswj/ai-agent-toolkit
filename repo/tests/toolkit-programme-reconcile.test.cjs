@@ -1049,7 +1049,7 @@ test('apply shows state writes from the same pass on the parent without a second
   const doc = store.read('child', 423).doc;
   const expected = new Date(Date.parse(doc.private.worked_at) + 8 * 60 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ');
   const parent = github.issues.get(421).body;
-  assert.ok(parent.includes(`|Issue 423|#423|NOW · LANE HELD|Nobody on it|${expected}|`), 'the parent shows the task\'s last real work (its lifecycle and PR), whatever bookkeeping the pass wrote');
+  assert.ok(parent.includes(`|Issue 423|#423|WORKING · LANE HELD|Nobody on it|${expected}|`), 'the parent shows the task\'s last real work (its lifecycle and PR), whatever bookkeeping the pass wrote');
   assert.equal(patchCount(github, 421) - before, 1, 'the parent is edited once in this pass');
   const writes = { commits: github.commits, mutations: github.mutations() };
   assert.equal(reconciler().run({ apply: true }).summary, 'No changes');
@@ -1080,7 +1080,7 @@ test('a nested reorder keeps the NOW task time unchanged with parent-owned inten
       change: doc => state.applyPatch('child', doc, { lifecycle: 'ACTIVE' }) });
     reconciler().run({ apply: true });
     assert.equal(reconciler().run().summary, 'No changes');
-    assert.ok(github.issues.get(421).body.includes('|Issue 423|#423|NOW · LANE HELD|Nobody on it|2026-11-01 14:00|'));
+    assert.ok(github.issues.get(421).body.includes('|Issue 423|#423|WORKING · LANE HELD|Nobody on it|2026-11-01 14:00|'));
 
     github.issues.get(423).subs.reverse();
     store.now = () => '2026-11-01T07:00:00Z';
@@ -1095,7 +1095,7 @@ test('a nested reorder keeps the NOW task time unchanged with parent-owned inten
     assert.deepEqual(report.holds, []);
     assert.deepEqual(github.issues.get(423).subs, [424, 425]);
     assert.equal(store.read('child', 423).doc.volatile.written_at, '2026-11-01T06:00:00Z');
-    assert.ok(github.issues.get(421).body.includes('|Issue 423|#423|NOW · LANE HELD|Nobody on it|2026-11-01 14:00|'), 'bookkeeping preserves the last task update time');
+    assert.ok(github.issues.get(421).body.includes('|Issue 423|#423|WORKING · LANE HELD|Nobody on it|2026-11-01 14:00|'), 'bookkeeping preserves the last task update time');
     assert.equal(patchCount(github, 421) - before, 0, 'an unchanged parent needs no edit');
     const writes = { commits: github.commits, mutations: github.mutations() };
     const again = reconciler().run({ apply: true });
@@ -1118,7 +1118,7 @@ test('an issue-scoped pass keeps every NOW task comment time and skips queued ta
   comment(github, 424, 'Second task update.', { createdAt: '2026-11-01T10:00:00Z' });
   reconciler().run({ apply: true });
   const parent = github.issues.get(421).body;
-  const sibling = '|Task 424|#424|NOW · LANE HELD|Nobody on it|2026-11-01 18:00|';
+  const sibling = '|Task 424|#424|WORKING · LANE HELD|Nobody on it|2026-11-01 18:00|';
   assert.ok(parent.includes(sibling));
   for (const apply of [false, true]) {
     const start = github.calls.length;
@@ -1179,7 +1179,7 @@ test('recovering a parent-owned PR link intent preserves the NOW task time', () 
   assert.deepEqual(doc.pending_effects, []);
   const expected = new Date(Date.parse(doc.private.worked_at) + 8 * 60 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ');
   const parent = github.issues.get(421).body;
-  assert.ok(parent.includes(`|Issue 423|#423|NOW · LANE HELD|Nobody on it|${expected}|`));
+  assert.ok(parent.includes(`|Issue 423|#423|WORKING · LANE HELD|Nobody on it|${expected}|`));
   assert.equal(patchCount(github, 421) - before, 0, 'recovery needs no unchanged parent edit');
   assert.deepEqual(store.read('parent', 421).doc.pending_effects, []);
   assert.equal(patchCount(github, 540), prPatches + 1, 'the landed PR link write is not replayed');
@@ -1451,7 +1451,7 @@ test('a moved PR head marks evidence STALE_HEAD and updates both projections tog
   assert.match(parentBlock, new RegExp(`423:${doc.revision}\\b`));
   assert.match(childBlock, new RegExp(`child=423@${doc.revision} -->`));
   assert.match(childBlock, /^\|[^|]*\|#540\|OPEN\b[^|]*\|-\|$/m, 'the open PR leads the PR GRAPH; GitHub shows its head');
-  assert.match(parentBlock, /^\|Issue 423\|#423\|NOW · LANE HELD\|Progress: 0\/1, Nobody on it\|-\|$/m, 'an open PR with no live gate session is started work that waits');
+  assert.match(parentBlock, /^\|Issue 423\|#423\|WORKING · LANE HELD\|Progress: 0\/1, Nobody on it\|-\|$/m, 'an open PR with no live gate session is started work that waits');
 });
 
 test('a body edited between read and write is held, then completed on the next pass with the edit kept', () => {
@@ -1602,7 +1602,7 @@ test('native sub-issues follow the status bands: a task in progress moves ahead 
   const dry = reconciler().run();
   assert.deepEqual(dry.findings.filter(finding => finding.code === 'NATIVE_ORDER_DRIFT').map(finding => finding.issue), [7]);
   reconciler().run({ apply: true });
-  assert.deepEqual(github.issues.get(7).subs, [9, 8], 'NOW · IN PROGRESS (its G1 just launched), then the started task with only a note (NOW · LANE HELD)');
+  assert.deepEqual(github.issues.get(7).subs, [9, 8], 'WORKING · IN PROGRESS (its G1 just launched), then the started task with only a note (WORKING · LANE HELD)');
 });
 
 test('merged PRs with green checks list open issues for the controller without closing them', () => {

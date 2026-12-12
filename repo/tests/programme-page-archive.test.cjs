@@ -776,7 +776,7 @@ for (const [group, row] of [['OPTIONAL', 'OPTIONAL · QUEUED'], ['LATER', 'LATER
   const entry = f.parent().page_archive.find(item => item.key === key);
   assert.ok(entry, 'the part stays registered');
   assert.match(f.github.comments.get(entry.comment_id).body, /No rows are archived in this part\./, 'its rows now show, or archive, as QUEUED');
-  assert.doesNotMatch(f.page(), new RegExp(`${group}|NOW · QUEUED`));
+  assert.doesNotMatch(f.page(), new RegExp(`${group}|WORKING · QUEUED`));
   assert.deepEqual(state.validateParent(f.parent()), []);
 });
 
