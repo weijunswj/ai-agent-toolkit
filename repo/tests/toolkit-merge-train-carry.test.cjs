@@ -136,15 +136,15 @@ test('row 11: a PASS carries over a clean main merge (PR 1608 shape); hand-resol
   const { reviewed, heads, api } = scratch();
   const numbers = { clean: 1, cleanUnread: 2, rewritten: 3, keepBoth: 4, movedGuard: 5, reordered: 6, changed: 7 };
   const pulls = Object.entries(numbers).map(([name, number]) => ({
-    number, draft: false, base: { ref: 'main' }, head: { sha: heads[name] },
+    number, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: heads[name] },
     body: `Change ${number}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}`,
   }));
   const plain = '8'.repeat(40);
-  pulls.push({ number: 8, draft: false, base: { ref: 'main' }, head: { sha: plain }, body: `Change 8.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #108` });
-  const verdict = { body: `Toolkit-G2: PASS ${reviewed} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0\n---\nReport: evidence/g2.md`, author_association: 'OWNER', created_at: '2026-11-30T00:00:00Z', html_url: 'https://example.test/c/pass' };
+  pulls.push({ number: 8, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: plain }, body: `Change 8.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #108` });
+  const verdict = { body: `Toolkit-G2: PASS ${reviewed} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0\n---\nReport: evidence/g2.md`, user: { login: 'example-builder' }, author_association: 'OWNER', created_at: '2026-11-30T00:00:00Z', html_url: 'https://example.test/c/pass' };
   const live = path.join(f.root, 'facts.json');
   fs.writeFileSync(live, JSON.stringify({
-    default_branch: 'main', pulls,
+    default_branch: 'main', viewer: 'example-builder', pulls,
     comments: Object.fromEntries(pulls.map(pull => [pull.number, [pull.number === 8 ? { ...verdict, body: verdict.body.replace(reviewed, plain) } : verdict]])),
     ...checkFacts.liveAll(pulls.map(pull => [pull.head.sha, green])),
     files: Object.fromEntries(pulls.map(pull => [pull.number, ['rules.js']])),
@@ -166,12 +166,12 @@ test('row 11: a PASS carries over a clean main merge (PR 1608 shape); hand-resol
 test('row 11: a newest verdict that is a FAIL, or a PASS from a non-writer, carries nothing', t => {
   const f = fixture(t);
   const { reviewed, heads, api } = scratch();
-  const pass = when => ({ body: `Toolkit-G2: PASS ${reviewed} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0\n---\nReport: x`, author_association: 'OWNER', created_at: `2026-11-30T00:0${when}:00Z`, html_url: 'https://example.test/c/pass' });
-  const fail = { body: `Toolkit-G2: FAIL ${reviewed} tier=NORMAL\n${G2_STAMP}\n---\nReport: x`, author_association: 'OWNER', created_at: '2026-11-30T00:05:00Z', html_url: 'https://example.test/c/fail' };
-  const pulls = [1, 2].map(number => ({ number, draft: false, base: { ref: 'main' }, head: { sha: heads.clean },
+  const pass = when => ({ body: `Toolkit-G2: PASS ${reviewed} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0\n---\nReport: x`, user: { login: 'example-builder' }, author_association: 'OWNER', created_at: `2026-11-30T00:0${when}:00Z`, html_url: 'https://example.test/c/pass' });
+  const fail = { body: `Toolkit-G2: FAIL ${reviewed} tier=NORMAL\n${G2_STAMP}\n---\nReport: x`, user: { login: 'example-builder' }, author_association: 'OWNER', created_at: '2026-11-30T00:05:00Z', html_url: 'https://example.test/c/fail' };
+  const pulls = [1, 2].map(number => ({ number, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: heads.clean },
     body: `Change ${number}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}` }));
   const live = path.join(f.root, 'facts.json');
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', pulls,
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', viewer: 'example-builder', pulls,
     comments: { 1: [pass(1), fail], 2: [{ ...pass(1), author_association: 'CONTRIBUTOR' }] },
     ...checkFacts.live(heads.clean, green), files: { 1: ['rules.js'], 2: ['rules.js'] }, api }));
   const result = train.run(['find', '--out', path.join(f.root, 'found.json'), '--live', live, '--pr', '1,2'], f.repo, f.opts);
@@ -332,12 +332,12 @@ test('row 5: the finder boards the generated-only merge with its carried PASS an
   for (const head of Object.values(heads)) reader()(reviewed, head);
   const numbers = { synced: 1, handEdit: 2, row: 3 };
   const pulls = Object.entries(numbers).map(([name, number]) => ({
-    number, draft: false, base: { ref: 'main' }, head: { sha: heads[name] },
+    number, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: heads[name] },
     body: `Change ${number}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}`,
   }));
-  const verdict = { body: `Toolkit-G2: PASS ${reviewed} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0\n---\nReport: evidence/g2.md`, author_association: 'OWNER', created_at: '2026-11-30T00:00:00Z', html_url: 'https://example.test/c/pass' };
+  const verdict = { body: `Toolkit-G2: PASS ${reviewed} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0\n---\nReport: evidence/g2.md`, user: { login: 'example-builder' }, author_association: 'OWNER', created_at: '2026-11-30T00:00:00Z', html_url: 'https://example.test/c/pass' };
   const live = path.join(f.root, 'facts.json');
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', pulls,
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', viewer: 'example-builder', pulls,
     comments: Object.fromEntries(pulls.map(pull => [pull.number, [verdict]])),
     ...checkFacts.liveAll(pulls.map(pull => [pull.head.sha, green])),
     files: Object.fromEntries(pulls.map(pull => [pull.number, ['rules.js', 'README.md']])), api }));

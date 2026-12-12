@@ -1892,8 +1892,8 @@ test('setup ends with the TOOLKIT_REF line, and the setup pull request shows the
 // sweep's DONE_WHEN_ROWS_MISSING finding already asks the controller, so the row names it instead.
 test('the DONE WHEN backfill is offered only while no real controller holds the parent', () => {
   const pages = { pages: [7], missing: [8] };
-  // facts.controller is the parent document's { holder } (programme.cjs ownerParentHolder), or null with none.
-  const held = summary.renderSummary({ ...COMPLETE, doneWhen: pages, controller: { holder: 'claude-code-desktop-controller-4' } });
+  // facts.controller is the parent document's { holder, epoch } (programme.cjs ownerParentHolder), or null with none.
+  const held = summary.renderSummary({ ...COMPLETE, doneWhen: pages, controller: { holder: 'claude-code-desktop-controller-4', epoch: 9 } });
   assert.equal(rowOf(held, 'Task DONE WHEN rows'), '| Task DONE WHEN rows | Progress rows on each open task | OUT OF DATE - 1 page has plain rows (#7), for your controller to convert; 1 without rows for the controller to write (#8) | A. MANDATORY | - |');
   assert.doesNotMatch(held, /convert done-when rows/, 'no backfill offer under a real controller');
   assert.doesNotMatch(held, /Waiting for you: [^\n]*Task DONE WHEN rows/, 'the rows are the controller\'s, not a step for the owner');

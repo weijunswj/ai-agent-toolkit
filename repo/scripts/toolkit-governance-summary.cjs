@@ -768,7 +768,7 @@ function unreadAgentLine(unread) {
 // table that read Controller Disabled, as if setup had left a part off, owner test 30 Nov 2026).
 // `parent` is the parent document (programme.cjs ownerParentHolder): undefined where it is not read here,
 // null with no parent state yet (setup is not finished, and the Parent issue step says so), else
-// { holder }. 'toolkit-setup' is the reserved setup holder (programme-state.cjs SETUP_HOLDER), which
+// { holder, epoch }. 'toolkit-setup' is the reserved setup holder (programme-state.cjs SETUP_HOLDER), which
 // counts as no controller.
 const NEXT_CONTROLLER = 'Next: type controller takeover in a new chat.';
 function controllerLines(parent) {
@@ -777,7 +777,7 @@ function controllerLines(parent) {
 const realHolder = holder => typeof holder === 'string' && holder !== '' && holder !== 'toolkit-setup';
 
 // Whether the owner is offered the DONE WHEN backfill: pages with plain rows to convert, and no real
-// controller holding the parent (facts.controller is the parent document's { holder }, or null or
+// controller holding the parent (facts.controller is the parent document's { holder, epoch }, or null or
 // undefined). Under one, the pages its refresh draws are its own, and the sweep's
 // DONE_WHEN_ROWS_MISSING finding already asks it (setup in a second chat never changes what a
 // working controller holds). No holder yet, the setup-only holder or a holder not read here: offered.

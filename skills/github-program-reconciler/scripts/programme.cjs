@@ -458,7 +458,11 @@ function openContext(args, deps = {}) {
   store.verify();
   // The session comes from --session only; an inherited environment never makes a session a writer.
   const writer = args.session ? { session: args.session, prefix: args.prefix || binding.writer_prefix } : null;
-  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, cloud, login: cloud ? environment.SWEEP_LOGIN : null, settingsHome: settingsHomeOf(repoRoot, cloud, deps) };
+  // The account whose pull requests this run acts on (own-account.cjs, #1934): in the cloud sweep, which
+  // has no signed-in user, the programme's own account, the repository owner; elsewhere the signed-in user,
+  // which the graph reader reads when it needs it.
+  const account = cloud ? require('./own-account.cjs').OwnAccount.of(environment.GITHUB_REPOSITORY_OWNER, 'the repository owner the workflow named') : null;
+  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, cloud, login: cloud ? environment.SWEEP_LOGIN : null, account, settingsHome: settingsHomeOf(repoRoot, cloud, deps) };
 }
 
 // Where this computer keeps the controller settings for the repository (toolkit-controller-settings.cjs
@@ -1335,7 +1339,7 @@ function prComments(context, number) {
 function makeReconciler(context) {
   return new state.Reconciler({
     store: context.store,
-    reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository, login: context.login || null }),
+    reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository, login: context.login || null, account: context.account || null }),
     mutator: new state.GitHubMutator({ transport: context.transport, repository: context.repository }),
     binding: context.binding, writer: context.writer, toolkitVersion: context.version,
     refreshFacts: context.writer?.by_hash === true, now: context.now,

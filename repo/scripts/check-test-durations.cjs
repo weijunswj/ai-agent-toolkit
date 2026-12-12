@@ -7,7 +7,7 @@
 //   node repo/scripts/check-test-durations.cjs --ci
 //
 // Each report is a run-tests.cjs --summary or --report-durations file. --ci reads every shard summary
-// the validate job downloaded to $RUNNER_TEMP/test-summaries (the same folder run-tests.cjs
+// the Toolkit Tests tests-gate job downloaded to $RUNNER_TEMP/test-summaries (the same folder run-tests.cjs
 // --verify-ci checks), so CI fails a file over its budget. When that file's newest time is from a
 // passing shard of this same run (GITHUB_RUN_ID) at an earlier attempt than GITHUB_RUN_ATTEMPT, the
 // failure says a failed-only rerun read the same time again and asks for a rerun of all jobs. A light
@@ -18,7 +18,7 @@
 // over its budget in the shard run passes only when that shard passed and the re-run passed, ran the
 // same tests and stayed within the same budget; the output then names both times. With no
 // re-measure, a failed one, one marked `not_counted` or one still over, the file fails as before. The budget lives in the
-// shard manifest (repo/contracts/ci/test-shards.json) under `budgets`:
+// test config (.github/toolkit-tests.json) under `budgets`:
 //
 //   "budgets": {
 //     "seconds_per_file": { "linux": 30, "windows": 60 },
@@ -34,7 +34,7 @@ const path = require('node:path');
 const shards = require('./ci-test-shards.cjs');
 
 const CI_ARGUMENT = '--ci';
-// The validate job's gate command; a local gate run has no shard summaries and leaves it out.
+// The Toolkit Tests tests-gate job's command; a local gate run has no leg summaries and leaves it out.
 const CI_COMMAND = `node repo/scripts/check-test-durations.cjs ${CI_ARGUMENT}`;
 const REPORT_SCHEMAS = new Set(['toolkit-test-durations/v1', shards.SUMMARY_SCHEMA]);
 
@@ -143,7 +143,7 @@ function checkDurations(reports, budgets = {}, run = {}) {
   return { errors, lines };
 }
 
-// The shard summaries the validate job downloaded. No summary at all is an error, never a pass.
+// The leg summaries the Toolkit Tests tests-gate job downloaded. No summary at all is an error, never a pass.
 function ciReportFiles(env = process.env) {
   if (!env.RUNNER_TEMP) throw new Error('--ci needs RUNNER_TEMP, which only the CI runner sets');
   const dir = path.join(env.RUNNER_TEMP, 'test-summaries');

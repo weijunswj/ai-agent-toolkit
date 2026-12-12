@@ -29,9 +29,13 @@ const QUOTE_MAX = 240;
 // issue, an optional short parenthetical, an optional Toolkit version, then the end of the tie (a
 // space, punctuation, a closing bracket or the line end).
 const TIE_AT = /Works around:(?:\*\*)? (?:([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100}))?#([1-9][0-9]{0,6})(?: \([\x20-\x27\x2a-\x7e]{1,120}\))?(?:, Toolkit [0-9]{1,4}\.[0-9]{1,5}\.[0-9]{1,6})?(?=[ \t.;,)]|$)/y;
-// A second issue joined to a tie ("#12 and #13", "#12, #13"): the tie reads one issue, so the rest
-// counts as unread instead of being dropped without a word.
-const TIE_MORE = /^[ \t]*(?:,|and|or|&|\/)[ \t]*(?:[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100})?#[0-9]/;
+// A further issue on a tie's clause ("#12 and #13", "#12; #13", "#12 (and #13)", "#12 and 13"): a tie
+// reads one issue, so the rest counts as unread instead of being dropped without a word. The clause
+// is the tie itself and the line after it, up to a sentence end (a full stop before a space or the
+// line end) or the next `Works around` mention.
+const ISSUE_REF = /#[0-9]/;
+const JOINED_NUMBER = /^[ \t]*[,;]?[ \t]*(?:and|or|plus|&|\+|\/)[ \t]*[0-9]/i;
+const CLAUSE_END = /\.(?=\s|$)|Works around\b/;
 const TIE_BEFORE = /[ \t*(>-]/;
 const FENCE = /^ {0,3}(?:```|~~~)/;
 const EPOCH = /\bepoch ([0-9]{1,6})\b/gi;
@@ -46,9 +50,12 @@ const LANE_PHRASES = Object.freeze([
 ]);
 
 const fold = text => String(text).replace(/\s+/g, ' ').trim();
+// Words as a reader counts them (runs of non-space), for the 6-word minimum.
 const words = text => (fold(text).match(/\S+/g) || []);
-// Words compared without case or the punctuation around them, padded so a match is whole words.
-const plainWords = text => words(text).map(word => word.toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')).filter(Boolean);
+// Words compared without case: each run of letters (any script, with their marks) and digits, so a
+// word edge is wherever a letter or digit meets anything else (a space, punctuation, a dash or a
+// slash). Padded so a match is whole words.
+const plainWords = text => String(text).toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) || [];
 const padded = list => ` ${list.join(' ')} `;
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const unique = list => [...new Set(list)].slice(0, NAMED_PER_FLAG);
@@ -60,7 +67,7 @@ function bodyOf(text) {
 
 // Every tie in a note: { ties: [{ repository: 'owner/repo' or null, issue }], unread }. Up to 5
 // distinct ties; a `Works around` mention in any other form, on a line holding an invisible
-// character, or past the fifth tie, and a second issue joined to a tie, count as unread.
+// character, or past the fifth tie, and a further issue on a tie's clause, count as unread.
 function tiesOf(text) {
   const ties = [];
   const seen = new Set();
@@ -77,7 +84,10 @@ function tiesOf(text) {
       TIE_AT.lastIndex = at;
       const found = clean && (at === 0 || TIE_BEFORE.test(open[at - 1])) ? TIE_AT.exec(open) : null;
       if (!found) { unread += 1; continue; }
-      if (TIE_MORE.test(open.slice(at + found[0].length))) unread += 1;
+      const after = open.slice(at + found[0].length);
+      const end = CLAUSE_END.exec(after);
+      const clause = `${found[0].slice(found[0].indexOf(`#${found[3]}`) + found[3].length + 1)}${end ? after.slice(0, end.index) : after}`;
+      if (ISSUE_REF.test(clause) || JOINED_NUMBER.test(after)) unread += 1;
       const tie = { repository: found[1] ? `${found[1]}/${found[2]}` : null, issue: Number(found[3]) };
       const key = `${tie.repository || ''}#${tie.issue}`;
       if (seen.has(key)) continue;
@@ -89,30 +99,35 @@ function tiesOf(text) {
   return { ties, unread };
 }
 
-// The texts a quote must not come from, as padded plain words: the note's description and name.
-const knownTexts = front => [front && front.description, front && front.name].filter(Boolean).map(item => padded(plainWords(item)));
+// The texts a quote must not come from, as padded plain words: the note's description and name, and
+// its MEMORY.md lines (link markup read as its text), which load in every chat without the note.
+const knownTexts = (front, indexLines = []) => [front && front.description, front && front.name, ...indexLines.map(line => String(line).replace(/\[([^\]]*)\]\([^)]*\)/g, '$1'))]
+  .filter(Boolean).map(item => padded(plainWords(item)));
 
-// Whether the body holds any 6-word span that is not in the description or name.
-function bodyNew(text, front) {
-  const list = plainWords(bodyOf(text));
-  const known = knownTexts(front);
+// Whether the body holds any 6-word span that is not in the description, name or index lines (each
+// such span is itself a quote readProblem accepts).
+function bodyNew(text, front, indexLines = []) {
+  const list = words(bodyOf(text));
+  const known = knownTexts(front, indexLines);
   for (let at = 0; at + QUOTE_WORDS <= list.length; at += 1) {
-    const span = padded(list.slice(at, at + QUOTE_WORDS));
-    if (!known.some(item => item.includes(span))) return true;
+    const span = padded(plainWords(list.slice(at, at + QUOTE_WORDS).join(' ')));
+    if (span.trim() && !known.some(item => item.includes(span))) return true;
   }
   return false;
 }
 
 // Why an agent's `read` quote does not show the note was opened: 'description-only' (the body says
-// nothing beyond its description, so read is null), 'missing' (no usable quote), 'not-opened' (not in
-// the body, or inside the description), or null when it stands.
-function readProblem(read, text, front, isNew) {
+// nothing beyond its description, so read is null), 'missing' (no usable quote of 6 words or more),
+// 'not-in-body' (not word for word in the body), 'mid-word' (in the body, but starting or ending
+// inside a word), 'known' (inside the description, name or index lines), or null when it stands.
+function readProblem(read, text, front, isNew, indexLines = []) {
   if (!isNew) return read === null ? null : 'description-only';
   if (typeof read !== 'string' || read.length > QUOTE_MAX || /[\r\n\t]/.test(read) || INVISIBLE.test(read) || words(read).length < QUOTE_WORDS) return 'missing';
-  // Verbatim in the body (whitespace folded), and whole words there: no quote starts or ends mid-word.
   const own = padded(plainWords(read));
   const body = bodyOf(text);
-  if (!fold(body).includes(fold(read)) || !padded(plainWords(body)).includes(own) || knownTexts(front).some(item => item.includes(own))) return 'not-opened';
+  if (!fold(body).includes(fold(read))) return 'not-in-body';
+  if (!padded(plainWords(body)).includes(own)) return 'mid-word';
+  if (knownTexts(front, indexLines).some(item => item.includes(own))) return 'known';
   return null;
 }
 

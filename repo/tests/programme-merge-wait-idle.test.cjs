@@ -349,7 +349,8 @@ test('red-first (#1467): the status read draws the same Fix due as the board for
     binding: { ...fx.binding, parent_issue: 421, repository: 'acme/app' }, now: () => iso(START) });
   const task = reader.read({ issues: [9] }).tasks[0];
   assert.equal(task.waiting, 'Fix due: PR #90 (its G2 PASS lists fixes)', 'status draws the same Fix due');
-  assert.equal(board, `|Issue 9|#9|${task.status}|${task.waiting}|2026-11-30 17:00|`, 'the board line carries the same cells');
+  // The board's last cell is the task's Queue # (the pick order), which the status read does not draw.
+  assert.equal(board.replace(/[^|]*\|$/, ''), `|Issue 9|#9|${task.status}|${task.waiting}|2026-11-30 17:00|`, 'the board line carries the same cells');
 });
 
 // #1467 (seen 4 Dec 2026 by the PR 1733 G2): a pass whose G2 verdict read failed cannot tell a merge due

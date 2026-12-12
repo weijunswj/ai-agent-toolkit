@@ -1,8 +1,8 @@
 # Toolkit Shard Timings: the test shard timing refresh, run on GitHub instead of a computer.
 #
 # Once a day (and when started by hand) it reads the per-file test times from the latest green
-# Validate run on main and, when the shards have drifted, opens one pull request that updates the
-# shard manifest. While an earlier refresh pull request is open it opens no second one. It makes no
+# Toolkit Tests run on main and, when the legs have drifted, opens one pull request that updates the
+# test config (.github/toolkit-tests.json). While an earlier refresh pull request is open it opens no second one. It makes no
 # model calls.
 #
 # A push to main also starts it, as a catch-all in case the daily schedule stops firing. A push run

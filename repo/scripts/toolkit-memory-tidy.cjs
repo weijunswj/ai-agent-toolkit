@@ -14,6 +14,8 @@
 //   node toolkit-memory-tidy.cjs keep-all --worksheet <worksheet.json>
 //   node toolkit-memory-tidy.cjs apply   --worksheet <worksheet.json> --pick <n,n,...> --preview <code> [--repo-root <checkout>]
 //   node toolkit-memory-tidy.cjs restore --backup <folder> [--repo-root <checkout>]
+//   node toolkit-memory-tidy.cjs restore-note --backup <folder> --note <file> [--repo-root <checkout>]
+//   node toolkit-memory-tidy.cjs recheck [--all] [--repo-root <checkout>]
 //
 // Flow: find lists the folders; check writes a worksheet (one row per note and per index problem)
 // outside any tracked tree; the agent fills one verdict per note; verify checks every verdict against
@@ -54,6 +56,13 @@
 // goes only on the owner's pick and yes to the exact preview. The failure it prevents: a note that
 // contradicts the current holder, lane setting or release keeps steering later chats.
 //
+// Removed notes: apply records each note it removes in its backup (toolkit-memory-tidy-tombstones.cjs)
+// before changing any, and recheck (after apply, at each check, by hand, and from the bridge after a
+// Toolkit update) checks that each is still gone, still in its backup and still covered by the text
+// its removal quoted. A lost cover names the note and offers restore-note, which puts back only that
+// note and its MEMORY.md line on the owner's yes. The failure it prevents: a later release drops the
+// Toolkit text a removal relied on, and the owner's rule is gone from both places unnoticed.
+//
 // Scope: only the memory folders of the repository it runs for (by Git identity), never another
 // repository's, a parent folder's, Projects or Codex. It writes no file outside those memory folders
 // except the worksheet and its store summary at the path the agent names, and its backups in
@@ -61,7 +70,8 @@
 // outside every memory folder and Claude Code's cleanup, and kept by remove toolkit). It never writes
 // AGENTS.md or the owner's instructions: a moved note goes only once its new home already holds its
 // line. apply is all or nothing: it backs up every folder it will change before changing any, and on
-// any failure puts every changed folder back. apply and restore refuse gate and helper sessions.
+// any failure puts every changed folder back. apply, restore and restore-note refuse gate and helper
+// sessions; recheck only reads, in any session.
 //
 // Host facts, from the Claude Code memory docs (https://code.claude.com/docs/en/memory, sections
 // "Auto memory", "How it works" and "Storage location", read 26 Nov 2026): each git repository has
@@ -83,10 +93,11 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { findBlocks } = require('./toolkit-managed-block.cjs');
 const noteFacts = require('./toolkit-memory-tidy-facts.cjs');
+const tombstones = require('./toolkit-memory-tidy-tombstones.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const SCHEMA = 'toolkit-memory-tidy/2';
-const MANIFEST_SCHEMA = 'toolkit-memory-tidy-backup/1';
+const { MANIFEST_SCHEMA, canon, folderId } = tombstones;
 const INDEX = 'MEMORY.md';
 const START_LINES = 200;
 const START_BYTES = 25 * 1024;
@@ -109,11 +120,9 @@ const VERDICTS = Object.freeze({
 const VERDICT_ORDER = Object.keys(VERDICTS);
 const FOLDER_KINDS = Object.freeze({ main: 'main folder', worktree: 'old worktree folder', clone: 'another clone', setting: 'folder set by autoMemoryDirectory', named: 'folder named by CLAUDE_CODE_PROJECT_DIR_NAME', included: 'unresolved folder, included' });
 
-// Where a removal's quote may come from: the release's current rules, docs, skills and hooks. History,
-// audits and third-party text never stand in for a current rule.
-const EVIDENCE_ROOTS = ['repo/contracts/', 'repo/docs/', 'skills/'];
-const EVIDENCE_EXCLUDED = ['repo/contracts/third-party/', 'repo/docs/CHANGELOG.md', 'repo/docs/changelog.d/', 'repo/docs/audits/'];
-const HOOK_SCRIPT = /^repo\/scripts\/[A-Za-z0-9._-]*(?:hook|guard)[A-Za-z0-9._-]*\.(?:cjs|js|ps1)$/;
+// Where a removal's quote may come from (tombstones.evidenceFile): the release's current rules, docs,
+// skills and hooks, never history, audits or third-party text.
+const { EVIDENCE_ROOTS } = tombstones;
 const RELATIVE_PATH = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
 const TOOLKIT_PATH = /^(?:repo|skills|\.claude-plugin|\.codex-plugin)\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
 const ROUTE = /^(?:#[1-9][0-9]{0,6}|new)$/;
@@ -139,10 +148,8 @@ const code16 = value => sha(JSON.stringify(value)).slice(0, 16);
 const fold = text => String(text).replace(/\s+/g, ' ').trim();
 const plain = (value, max) => typeof value === 'string' && value.trim() !== '' && value.length <= max && !/[\r\n\t]/.test(value) && !INVISIBLE.test(value);
 const wordCount = text => (fold(text).match(/\S+/g) || []).length;
-const canon = file => { let full = path.resolve(file); try { full = fs.realpathSync.native(full); } catch { /* not there */ } return WIN ? full.toLowerCase() : full; };
 const inside = (child, parent) => { const rel = path.relative(parent, child); return rel === '' || (!!rel && !rel.startsWith('..') && !path.isAbsolute(rel)); };
 const projectName = folder => folder.replace(/[^A-Za-z0-9]/g, '-');
-const folderId = folder => `f${sha(canon(folder)).slice(0, 8)}`;
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 const kb = bytes => `${(bytes / 1024).toFixed(1)} KB`;
 // A failed read's reason for a visible note: its error code, else the start of its message.
@@ -354,7 +361,7 @@ function readWorksheetFile(file) {
 // ---- The owner object ----
 
 class MemoryTidy {
-  #root; #repoRoot; #environment; #home; #configDir; #now; #files; #refused; #issues; #programme; #lanes;
+  #root; #repoRoot; #environment; #home; #configDir; #now; #files; #refused; #issues; #programme; #lanes; #toolkitOrigin;
 
   // `files` holds the file operations apply and restore write with (write, remove); `refused` says
   // which sessions may not write (toolkit-controller-settings.cjs refusedSession by default); `issues`
@@ -517,27 +524,31 @@ class MemoryTidy {
     return full;
   }
 
-  // The worksheet rows for the folders as they are now, and each note's text as the flags read it
-  // (`texts`, by row number: the note whole plus its MEMORY.md lines, which load in every chat).
+  // The worksheet rows for the folders as they are now, each note's text as the flags read it
+  // (`texts`, by row number: the note whole plus its MEMORY.md lines, which load in every chat) and
+  // its MEMORY.md lines alone (`lines`, which a read quote may not come from).
   #sheetFacts(folders) {
     const notes = [];
     const index = [];
     const folderRows = [];
     const texts = [];
+    const ownLines = [];
     for (const folder of folders) {
       const { index: file, notes: read } = readFolder(folder.path);
       folderRows.push({ id: folder.id, path: folder.path, kind: folder.kind, index_sha256: file ? sha(file.bytes) : null });
       const lines = file ? indexLines(file.text) : [];
       for (const note of read) {
         const { ties, unread } = tiesOf(note.text);
-        notes.push({ n: 0, folder: folder.id, file: note.file, sha256: sha(note.bytes), bytes: note.bytes.length, name: note.front ? note.front.name : null, description: note.front ? note.front.description : null, type: note.front ? note.front.type : null, indexed: !indexProblems(file, read).some(row => row.kind === 'unindexed' && row.target === note.file), links_in: note.links_in, links_out: note.links_out, ties, ties_unread: unread, body_new: noteFacts.bodyNew(note.text, note.front) });
-        texts.push([note.text, ...lines.filter(entry => entry.targets.includes(note.file)).map(entry => entry.text)].join('\n'));
+        const linking = lines.filter(entry => entry.targets.includes(note.file)).map(entry => entry.text);
+        notes.push({ n: 0, folder: folder.id, file: note.file, sha256: sha(note.bytes), bytes: note.bytes.length, name: note.front ? note.front.name : null, description: note.front ? note.front.description : null, type: note.front ? note.front.type : null, indexed: !indexProblems(file, read).some(row => row.kind === 'unindexed' && row.target === note.file), links_in: note.links_in, links_out: note.links_out, ties, ties_unread: unread, body_new: noteFacts.bodyNew(note.text, note.front, linking) });
+        texts.push([note.text, ...linking].join('\n'));
+        ownLines.push(linking);
       }
       for (const row of indexProblems(file, read)) index.push({ n: 0, folder: folder.id, ...row });
     }
     notes.forEach((row, at) => { row.n = at + 1; });
     index.forEach((row, at) => { row.n = notes.length + at + 1; });
-    return { folders: folderRows, notes, index, texts: new Map(notes.map((row, at) => [row.n, texts[at]])) };
+    return { folders: folderRows, notes, index, texts: new Map(notes.map((row, at) => [row.n, texts[at]])), lines: new Map(notes.map((row, at) => [row.n, ownLines[at]])) };
   }
 
   // What check flags on each note, read now: { rows: Map of row number to { flags, named }, workarounds
@@ -553,11 +564,20 @@ class MemoryTidy {
       if (issues.closed.has(row.n)) named['issue-closed'] = issues.closed.get(row.n);
       if (programme.controller) named['controller-superseded'] = noteFacts.controllerNamed(text, programme.record);
       if (programme.lanes) named['lane-count'] = noteFacts.lanesNamed(text, programme.record.lanes);
-      named['missing-path'] = noteFacts.missingPaths(text, this.#root, TOOLKIT_PATH);
+      named['missing-path'] = noteFacts.missingPaths(text, this.#root, TOOLKIT_PATH).filter(item => !this.#repositoryOwns(item, repository));
       for (const flag of NOTE_FLAGS) if (named[flag] && !named[flag].length) delete named[flag];
       rows.set(row.n, { flags: NOTE_FLAGS.filter(flag => named[flag]), named });
     }
     return { rows, workarounds: issues.workarounds, issueFailure: issues.failure, programme };
+  }
+
+  // Whether a Toolkit-shaped path may be this repository's own: in a repository other than Toolkit
+  // (another origin) whose checkout has its own top folder of that name (its own skills/ or repo/),
+  // the path cannot be told from a Toolkit path, so it is never flagged or taken as missing.
+  #repositoryOwns(named, repository) {
+    if (this.#toolkitOrigin === undefined) this.#toolkitOrigin = normOrigin(git(this.#root, ['config', '--get', 'remote.origin.url']));
+    if (this.#toolkitOrigin && repository.origin() === this.#toolkitOrigin) return false;
+    return fs.existsSync(path.join(repository.main, named.split('/')[0]));
   }
 
   // The programme's facts for this repository: the parent's holder and epoch, and this computer's
@@ -701,7 +721,7 @@ class MemoryTidy {
       || !(record.lanes === null || record.lanes === 'uncapped' || Number.isSafeInteger(record.lanes)) || !(record.note === null || plain(record.note, 600))) problems.push('The programme record is not the one check wrote. Run check again.');
     for (const row of sheet.notes) {
       if (!validFlags(row)) problems.push(`Row ${row.n} (${row.file}): its flags are not the ones check wrote. Run check again.`);
-      problems.push(...this.#noteProblems(row, folders));
+      problems.push(...this.#noteProblems(row, folders, now.lines.get(row.n)));
     }
     for (const row of sheet.index) {
       if (row.verdict === 'fix' && !row.fixable) problems.push(`Row ${row.n}: this index row cannot be fixed by the tool; its verdict is keep.`);
@@ -716,18 +736,20 @@ class MemoryTidy {
   }
 
   // Why a note row's verdict cannot stand, as a list (empty when it stands).
-  #noteProblems(row, folders) {
+  #noteProblems(row, folders, lines) {
     const at = `Row ${row.n} (${row.file})`;
     const out = [];
     if (!Object.hasOwn(VERDICTS, row.verdict)) return [`${at}: give exactly one verdict: ${VERDICT_ORDER.join(', ')}.`];
     if (!plain(row.gist, 240)) out.push(`${at}: the gist is one line of plain text, up to 240 characters.`);
     const text = this.#noteText(row, folders);
-    const unread = noteFacts.readProblem(row.read, text, frontmatter(text), row.body_new === true);
+    const unread = noteFacts.readProblem(row.read, text, frontmatter(text), row.body_new === true, lines);
     if (unread) {
       out.push({
-        'description-only': `${at}: the note's body holds no 6 words in a row beyond its description, so read is null.`,
+        'description-only': `${at}: the note's body holds no 6 words in a row beyond its description and ${INDEX} line, so read is null.`,
         missing: `${at}: give read, 6 or more words copied from the note's body (not its description), to show the note was opened.`,
-        'not-opened': `${at}: the read quote is not in the note's body, or only repeats its description, so the note was not opened. Copy 6 or more words from the body.`,
+        'not-in-body': `${at}: the read quote is not in the note's body word for word, so the note was not opened. Copy 6 or more words from the body.`,
+        'mid-word': `${at}: the read quote starts or ends inside a word of the note's body. Start and end it on whole words.`,
+        known: `${at}: the read quote only repeats the note's description, name or ${INDEX} line, which load without the note, so the note was not opened. Copy 6 or more words from the body that those do not hold.`,
       }[unread]);
     }
     if (row.index_line !== null) {
@@ -761,6 +783,7 @@ class MemoryTidy {
       const missing = evidence.missing_path;
       if (typeof missing !== 'string' || !TOOLKIT_PATH.test(missing) || missing.split('/').includes('..')) return [`${at}: missing_path is a Toolkit path such as repo/scripts/<name>.cjs.`];
       if (fs.existsSync(path.join(this.#root, missing))) return [`${at}: ${missing} is still in this release, so it is not missing.`];
+      if (this.#repositoryOwns(missing, this.#repository())) return [`${at}: this repository has its own ${missing.split('/')[0]}/ folder, so ${missing} may be its own path, not Toolkit's.`];
       if (!this.#noteText(row, folders).includes(missing)) return [`${at}: the note does not name ${missing}, so it does not rely on it.`];
       return [];
     }
@@ -772,8 +795,7 @@ class MemoryTidy {
     }
     if (!exactKeys(evidence, ['file', 'quote'])) return [`${at}: ${row.verdict === 'outdated' ? 'evidence is { file, quote }, { missing_path } or { flag }' : 'evidence is { file, quote }'}.`];
     const { file, quote } = evidence;
-    if (typeof file !== 'string' || !RELATIVE_PATH.test(file) || file.split('/').includes('..')
-      || !(EVIDENCE_ROOTS.some(rootPath => file.startsWith(rootPath)) || HOOK_SCRIPT.test(file)) || EVIDENCE_EXCLUDED.some(excluded => file === excluded || file.startsWith(excluded))) {
+    if (!tombstones.evidenceFile(file)) {
       return [`${at}: the evidence file must be a current rule, doc, skill or hook of this release (under ${EVIDENCE_ROOTS.join(', ')} or a repo/scripts hook or guard), not a changelog, audit or third-party file.`];
     }
     if (typeof quote !== 'string' || !quote.trim() || quote.length > 1000 || INVISIBLE.test(quote.replace(/[\r\n\t]/g, ' '))) return [`${at}: the quote is plain text copied from ${file}.`];
@@ -957,8 +979,15 @@ class MemoryTidy {
     const touched = changes.filter(change => change.removes.length || change.rewrites.length || change.drops.length);
     // Every folder that will change is backed up and read back before any of them changes.
     const backups = new Map();
+    const removing = touched.filter(change => change.removes.length);
     try {
       for (const change of touched) backups.set(change, this.#backup(change.folder, preview));
+      // Each backup also records the notes its folder loses, before any note changes, so a later
+      // recheck can tell whether what covered them still holds.
+      for (const change of removing) {
+        tombstones.recordRemovals(backups.get(change).dir, { folder: change.folder.path, preview, release: checked.sheet.release, madeAt: this.#now().toISOString(),
+          removes: change.removes.map(entry => ({ file: entry.row.file, sha256: entry.row.sha256, verdict: entry.row.verdict, evidence: entry.row.evidence })) });
+      }
     } catch (error) {
       for (const made of backups.values()) if (made.created) fs.rmSync(made.dir, { recursive: true, force: true });
       const said = String(error.message || error.code);
@@ -981,13 +1010,23 @@ class MemoryTidy {
           return `- ${change.folder.path}: NOT put back (${restoreError.message}); restore it with node "${__filename}" restore --backup "${dir}"`;
         }
       });
+      // A folder put back, or never changed, lost no note; one not put back keeps its record pending.
+      for (const change of removing) {
+        if (states.some(state => state.startsWith(`- ${change.folder.path}: NOT put back`))) continue;
+        try { tombstones.settle(backups.get(change).dir, 'put-back'); } catch { /* stays pending: recheck reports it */ }
+      }
       const all = states.every(state => !state.includes('NOT put back'));
       record(`- ${this.#now().toISOString()}: preview ${preview} failed (${error.message || error.code}); ${all ? 'every changed folder was put back from its backup' : 'some folders were not put back'}: ${written.map(change => change.folder.id).join(', ')}.\n`);
       throw new TidyError('TIDY_APPLY', `The change failed (${error.message || error.code}). ${all ? 'Nothing stays changed: every folder this run changed was put back from its backup and read back.' : 'Some folders could not be put back: restore each one with its command below.'}\n${states.join('\n')}`);
     }
     const done = changes.map(change => ({ change, backup: backups.has(change) ? backups.get(change).dir : null }));
     record(applySummary(done, preview, this.#now()));
-    return { done, text: appliedText(done, preview) };
+    const unsettled = [];
+    for (const change of removing) {
+      try { tombstones.settle(backups.get(change).dir, 'applied'); } catch (error) { unsettled.push(`- **The record of removed notes in \`${backups.get(change).dir}\` was not updated** (${error.message}); a recheck shows its notes as pending.`); }
+    }
+    const recheck = this.#recheckText({ ids: removing.map(change => change.folder.id), quiet: true });
+    return { done, text: [appliedText(done, preview), ...unsettled, recheck].filter(Boolean).join('\n\n') };
   }
 
   #write(change) {
@@ -1080,8 +1119,8 @@ class MemoryTidy {
 
   // ---- restore ----
 
-  restore({ backup }) {
-    this.#requireController('restore memory notes');
+  // A backup folder named as apply printed it, and the memory folder of this repository it belongs to.
+  #namedBackup(backup) {
     const dir = path.resolve(backup);
     const id = path.basename(path.dirname(dir));
     if (canon(path.dirname(path.dirname(dir))) !== canon(this.#backupRoot()) || !/^f[0-9a-f]{8}$/.test(id) || !CODE.test(path.basename(dir))) {
@@ -1092,9 +1131,85 @@ class MemoryTidy {
     if (typeof named !== 'string' || !path.isAbsolute(named) || folderId(named) !== id) throw new TidyError('TIDY_BACKUP', `The backup ${dir} does not belong to the folder its manifest names, so it is not used.`);
     const folderPath = path.resolve(named);
     if (!this.#belongs(folderPath)) throw new TidyError('TIDY_SCOPE', `${folderPath} is not a memory folder of this repository, so nothing was restored.`);
+    return { dir, folderPath };
+  }
+
+  restore({ backup }) {
+    this.#requireController('restore memory notes');
+    const { dir, folderPath } = this.#namedBackup(backup);
     fs.mkdirSync(folderPath, { recursive: true });
     const { manifest, extra } = this.#putBack(dir, folderPath);
-    return { folder: folderPath, files: Object.keys(manifest.files).length, extra };
+    // The notes this backup's run removed are back, so a recheck no longer counts them as removed.
+    let unsettled = null;
+    if (fs.existsSync(path.join(dir, tombstones.LEDGER))) {
+      try { tombstones.settle(dir, 'put-back', { from: ['pending', 'applied'] }); } catch (error) { unsettled = error.message; }
+    }
+    return { folder: folderPath, files: Object.keys(manifest.files).length, extra, unsettled };
+  }
+
+  // ---- restore-note ----
+
+  // Puts one removed note back from its backup, with its MEMORY.md line from the backup's index
+  // (appended when the index has no line for it), and marks its record restored. Everything else in
+  // the folder stays as it is now, later edits included. Refuses when a different file of that name is
+  // in the folder.
+  restoreNote({ backup, note }) {
+    this.#requireController('put a memory note back');
+    const { dir, folderPath } = this.#namedBackup(backup);
+    let ledger;
+    try { ledger = tombstones.readLedger(dir); } catch (error) { throw new TidyError('TIDY_BACKUP', `The backup ${dir}: ${error.message}, so nothing was put back.`); }
+    const entry = ledger.notes.find(item => item.file === note);
+    if (!entry || !['applied', 'pending'].includes(entry.state)) throw new TidyError('TIDY_BACKUP', `The backup ${dir} records no removed note ${note} that is still removed, so nothing was put back.`);
+    const manifest = this.#readBackup(dir, folderPath);
+    const bytes = fs.readFileSync(path.join(dir, 'files', note));
+    if (manifest.files[note] !== entry.sha256) throw new TidyError('TIDY_BACKUP', `The backup copy of ${note} is not the note that was removed, so nothing was put back.`);
+    const target = path.join(folderPath, note);
+    let now = null;
+    try { now = fs.readFileSync(target); } catch { /* gone, as expected */ }
+    if (now && !now.equals(bytes)) throw new TidyError('TIDY_RESTORE', `A different ${note} is in ${folderPath} now, so nothing was put back. Look at both by hand.`);
+    let index = null;
+    try { index = fs.readFileSync(path.join(folderPath, INDEX)); } catch { /* no index now */ }
+    let saved = '';
+    try { saved = fs.readFileSync(path.join(dir, 'files', INDEX), 'utf8'); } catch { /* the backup had no index */ }
+    const present = new Set(readFolder(folderPath).notes.map(item => item.file).concat(note));
+    const indexText = index ? index.toString('utf8') : '';
+    const has = indexLines(indexText).some(line => line.targets.includes(note));
+    const line = has ? null : indexLines(saved).find(item => item.targets.includes(note) && item.targets.every(other => present.has(other)));
+    if (!now) this.#files.write(target, null, bytes);
+    if (line) {
+      const eol = /\r\n/.test(indexText) ? '\r\n' : '\n';
+      const next = `${indexText}${indexText && !/\n$/.test(indexText) ? eol : ''}${line.text}${eol}`;
+      try { this.#files.write(path.join(folderPath, INDEX), index, Buffer.from(next)); } catch (error) {
+        throw new TidyError('TIDY_RESTORE', `${note} is back in ${folderPath}, but its ${INDEX} line was not added (${error.message}). Add this line to ${INDEX} by hand: ${line.text}`);
+      }
+    }
+    if (!fs.readFileSync(target).equals(bytes)) throw new TidyError('TIDY_RESTORE', `${note} did not read back the same after it was put back.`);
+    let unsettled = null;
+    try { tombstones.settle(dir, 'restored', { from: ['applied', 'pending'], file: note }); } catch (error) { unsettled = error.message; }
+    return { folder: folderPath, note, line: line ? line.text : null, hadLine: has, unsettled };
+  }
+
+  // ---- recheck ----
+
+  // The removed notes of this repository's memory folders (`all`: every folder on this computer),
+  // checked against this release when the user's global rules came from it, as one text for a chat.
+  #recheckText({ ids = null, quiet = false } = {}) {
+    let compare = true;
+    try { this.#requireLoadedRelease(); } catch (error) { compare = error.message.replace(/\.$/, ''); }
+    let release = null;
+    try { release = this.#release().version; } catch { /* named as unknown */ }
+    try {
+      const result = new tombstones.Tombstones({ backupRoot: this.#backupRoot(), root: this.#root, compare }).recheck({ ids });
+      return tombstones.recheckText(result, { script: __filename, environment: this.#environment, quiet, version: release });
+    } catch (error) {
+      return `**Removed notes were not checked again:** the backups folder could not be read (${error.code || error.name}).`;
+    }
+  }
+
+  recheck({ all = false, quiet = false } = {}) {
+    if (all) return this.#recheckText({ quiet });
+    const found = this.find();
+    return this.#recheckText({ ids: [...found.included, ...found.unresolved].map(folder => folder.id), quiet });
   }
 }
 
@@ -1279,12 +1394,14 @@ function applySummary(done, preview, now) {
 
 // ---- Command line ----
 
-const USAGE = 'Usage: toolkit-memory-tidy.cjs find | check --out <file> [--include <folder>]... | verify --worksheet <file> | preview --worksheet <file> --plan <code> --pick <n,...> | keep-all --worksheet <file> | apply --worksheet <file> --pick <n,...> --preview <code> | restore --backup <folder>   [--repo-root <checkout>]';
+const USAGE = 'Usage: toolkit-memory-tidy.cjs find | check --out <file> [--include <folder>]... | verify --worksheet <file> | preview --worksheet <file> --plan <code> --pick <n,...> | keep-all --worksheet <file> | apply --worksheet <file> --pick <n,...> --preview <code> | restore --backup <folder> | restore-note --backup <folder> --note <file> | recheck [--all]   [--repo-root <checkout>]';
 const FLAGS = Object.freeze({
   find: [], check: ['out', 'include'], verify: ['worksheet'], preview: ['worksheet', 'plan', 'pick'],
-  'keep-all': ['worksheet'], apply: ['worksheet', 'pick', 'preview'], restore: ['backup'],
+  'keep-all': ['worksheet'], apply: ['worksheet', 'pick', 'preview'], restore: ['backup'], 'restore-note': ['backup', 'note'], recheck: ['all'],
 });
-const REQUIRED = Object.freeze({ check: ['out'], verify: ['worksheet'], preview: ['worksheet', 'plan', 'pick'], 'keep-all': ['worksheet'], apply: ['worksheet', 'pick', 'preview'], restore: ['backup'] });
+const REQUIRED = Object.freeze({ check: ['out'], verify: ['worksheet'], preview: ['worksheet', 'plan', 'pick'], 'keep-all': ['worksheet'], apply: ['worksheet', 'pick', 'preview'], restore: ['backup'], 'restore-note': ['backup', 'note'] });
+// Flags that take no value.
+const SWITCHES = Object.freeze(['all']);
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
@@ -1295,6 +1412,12 @@ function parseArgs(argv) {
     const value = rest[at + 1];
     const key = typeof flag === 'string' && flag.startsWith('--') ? flag.slice(2) : null;
     if (!key || !(FLAGS[command].includes(key) || key === 'repo-root')) throw new TidyError('TIDY_ARGUMENTS', `Unknown flag ${flag} for ${command}. ${USAGE}`);
+    if (SWITCHES.includes(key)) {
+      if (options[key] !== undefined) throw new TidyError('TIDY_ARGUMENTS', `${flag} is given twice.`);
+      options[key] = true;
+      at -= 1;
+      continue;
+    }
     if (value === undefined || value.startsWith('--')) throw new TidyError('TIDY_ARGUMENTS', `${flag} needs a value.`);
     if (key === 'include') { options.include.push(value); continue; }
     if (options[key] !== undefined) throw new TidyError('TIDY_ARGUMENTS', `${flag} is given twice.`);
@@ -1327,6 +1450,8 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
         const contradicting = sheet.notes.filter(row => row.flags.some(flag => PROGRAMME_FLAGS.includes(flag)));
         if (contradicting.length) say(`Notes that disagree with this repository's programme facts or this release: ${contradicting.map(row => `${row.n}. ${row.file} (${row.flags.filter(flag => PROGRAMME_FLAGS.includes(flag)).map(flag => FLAG_WORDS[flag]).join(', ')})`).join(', ')}. Read each one whole and judge it as usual: a flag never removes a note. For an earlier controller or another lane count, the outdated verdict may cite { "flag": "<that flag>" } and either remove the note or rewrite it to the current facts, with index_line for its new ${INDEX} line; the owner's list marks each one, and nothing changes until the owner picks it and says yes to the exact preview.`);
         for (const note of [sheet.workarounds.note, sheet.programme.note]) if (note) say(`Note: ${note}.`);
+        const recheck = tidy.recheck({ quiet: true });
+        if (recheck) say(`\n${recheck}`);
         return 0;
       }
       case 'verify': {
@@ -1338,10 +1463,17 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
       case 'keep-all': { const { summaryFile } = tidy.keepAll({ worksheet: options.worksheet }); say(`**Kept everything:** no note changed and no backup was made. Recorded in ${summaryFile}.`); return 0; }
       case 'apply': say(tidy.apply({ worksheet: options.worksheet, picks: options.picks, preview: options.preview }).text); return 0;
       case 'restore': {
-        const { folder, files: count, extra } = tidy.restore({ backup: options.backup });
-        say(`**Restored** ${folder} from the backup: ${plural(count, 'file')} read back.${extra.length ? ` Files made after the backup were left in place: ${extra.join(', ')}.` : ''}`);
+        const { folder, files: count, extra, unsettled } = tidy.restore({ backup: options.backup });
+        say(`**Restored** ${folder} from the backup: ${plural(count, 'file')} read back.${extra.length ? ` Files made after the backup were left in place: ${extra.join(', ')}.` : ''}${unsettled ? ` The backup's record of removed notes was not updated (${unsettled}); a recheck shows those notes as put back by hand.` : ''}`);
         return 0;
       }
+      case 'restore-note': {
+        const { folder, note, line, hadLine, unsettled } = tidy.restoreNote({ backup: options.backup, note: options.note });
+        const index = line ? ` Its ${INDEX} line is back: ${line}` : hadLine ? ` ${INDEX} already links it.` : ` The backup's ${INDEX} has no line for it that links only notes in the folder now; add one by hand.`;
+        say(`**Put back** ${note} in ${folder} from the backup, read back; every other file in the folder is as it was.${index}${unsettled ? ` The backup's record was not updated (${unsettled}); a recheck shows it as put back by hand.` : ''}`);
+        return 0;
+      }
+      case 'recheck': say(tidy.recheck({ all: options.all === true })); return 0;
       default: return 2;
     }
   } catch (error) {
