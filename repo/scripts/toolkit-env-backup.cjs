@@ -448,13 +448,27 @@ class PassphraseReader {
     return new Promise((resolve, reject) => {
       const rl = readline.createInterface({ input: this.#input, output: this.#output, terminal: true, historySize: 0 });
       let answered = false;
+      let rows = 1;
+      // Runs before readline's own key handler. At Enter readline moves to the end of the line, then to a
+      // fresh row, so the rows used are readline's display rows at the end of the line, plus one. Readline
+      // counts display width (wide characters take 2 columns), and text that exactly fills the window ends
+      // on a fresh row.
+      const measure = (_text, key) => {
+        if (!key || (key.name !== 'return' && key.name !== 'enter')) return;
+        const cursor = rl.cursor;
+        rl.cursor = rl.line.length;
+        rows = rl.getCursorPos().rows + 1;
+        rl.cursor = cursor;
+      };
+      this.#input.prependListener('keypress', measure);
       rl.on('SIGINT', () => { rl.close(); });
-      rl.on('close', () => { if (!answered) reject(new BackupError('Stopped; nothing was changed.', 'stopped')); });
+      rl.on('close', () => {
+        this.#input.removeListener('keypress', measure);
+        if (!answered) reject(new BackupError('Stopped; nothing was changed.', 'stopped'));
+      });
       rl.question(prompt, (answer) => {
         answered = true;
         rl.close();
-        const columns = Math.max(1, this.#output.columns || 80);
-        const rows = Math.max(1, Math.ceil([...`${prompt}${answer}`].length / columns));
         // Up one row and clear it, for each row the prompt and the typed text took.
         this.#output.write(`${'\u001b[1A\u001b[2K'.repeat(rows)}\r`);
         this.#output.write('Passphrase received (wiped from the window).\n');

@@ -677,3 +677,33 @@ test('the passphrase reader shows the typed text, then wipes it from the window 
   stdin.write('\u0003');
   await assert.rejects(stopped, (error) => error.code === 'stopped');
 });
+
+test('the passphrase reader wipes every row the prompt and the typed text took, by display width', async () => {
+  // 'Backup passphrase: ' takes 19 columns. The terminal uses floor(width / columns) + 1 rows before the
+  // Enter line: text that exactly fills the window moves to a fresh row, and wide characters take 2 columns.
+  const LEFT = '\u001b[D';
+  const wrong = [];
+  for (const [label, keys, answer, columns, rows] of [
+    ['short', 'a'.repeat(18), 'a'.repeat(18), 40, 1],
+    ['one short of the width', 'a'.repeat(20), 'a'.repeat(20), 40, 1],
+    ['exactly the width', 'a'.repeat(21), 'a'.repeat(21), 40, 2],
+    ['one over the width', 'a'.repeat(22), 'a'.repeat(22), 40, 2],
+    ['exactly two rows', 'a'.repeat(61), 'a'.repeat(61), 40, 3],
+    ['exactly the width at 80 columns', 'a'.repeat(61), 'a'.repeat(61), 80, 2],
+    ['wide characters (CJK)', '密'.repeat(11), '密'.repeat(11), 40, 2],
+    ['emoji', '\u{1f511}'.repeat(11), '\u{1f511}'.repeat(11), 40, 2],
+    ['cursor moved back before Enter', `${'a'.repeat(21)}${LEFT.repeat(5)}`, 'a'.repeat(21), 40, 2],
+  ]) {
+    const { stdin, stdout } = terminal();
+    stdout.columns = columns;
+    const reader = new PassphraseReader({ input: stdin, output: stdout, environment: {} });
+    const read = reader.read('Backup passphrase: ', { before: ['A note that stays.'] });
+    stdin.write(`${keys}\r`);
+    assert.equal(await read, answer, label);
+    const text = stdout.text;
+    const wiped = text.split('\u001b[1A\u001b[2K').length - 1;
+    if (wiped !== rows) wrong.push(`${label}: wiped ${wiped} of ${rows} rows`);
+    assert.ok(text.endsWith('\rPassphrase received (wiped from the window).\n'), label);
+  }
+  assert.deepEqual(wrong, []);
+});
