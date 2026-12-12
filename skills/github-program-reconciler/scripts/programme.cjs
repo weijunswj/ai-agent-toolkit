@@ -1451,8 +1451,9 @@ const commands = {
       // A close-due finding names its gate's host session, from the parent's private part only.
       ...(entry.code === 'CLOSE_DUE' ? { host: closeDue[entry.id]?.host ?? null, session: closeDue[entry.id]?.session ?? null } : {}),
       first_seen: entry.first_seen, changed_at: entry.changed_at,
-      // A FREEZE_HELD with stored reasons names them; without, its fixed next action stands.
-      next_action: entry.code === 'FREEZE_HELD' && entry.diagnostics ? require('./programme-freeze.cjs').heldText(entry.diagnostics) : state.FINDING_CODES[entry.code]?.next_action ?? state.findingText(entry),
+      // A FREEZE_HELD with stored reasons names them; without, its fixed next action stands. A landing
+      // finding names an open MAIN_RED first.
+      next_action: entry.code === 'FREEZE_HELD' && entry.diagnostics ? require('./programme-freeze.cjs').heldText(entry.diagnostics) : state.findingNextAction(entry, parentDoc.attention) ?? state.findingText(entry),
       ...(entry.due ? { due: entry.due, overdue: state.ackOverdue(entry, Date.parse(nowText(deps))) } : {}),
       ...(entry.due && parentDoc.private?.attention_notes?.[entry.id] ? { promised: parentDoc.private.attention_notes[entry.id] } : {}),
       ...(entry.diagnostics ? { diagnostics: entry.diagnostics } : {}) }));
