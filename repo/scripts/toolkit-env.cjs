@@ -924,13 +924,19 @@ class ToolkitEnv {
       // The close applies a save not applied yet; a tab whose last save was refused is kept as an older tab.
       const file = this.#edit.currentFile();
       let kept = false;
+      let applied = null;
       if (file) {
-        kept = this.#edit.hash(file) !== state.handled || state.pending?.length ? !this.#applySave(file, state).ok : Boolean(state.refused);
+        if (this.#edit.hash(file) !== state.handled || state.pending?.length) {
+          applied = this.#applySave(file, state);
+          kept = !applied.ok;
+        } else kept = Boolean(state.refused);
         if (!kept) { this.#edit.discard(file); ended = state; }
       }
       this.#edit.clearState();
       state = null;
       lines.push(`Closed your env edit 30 minutes after its last save${kept ? '; its last save was not applied, so the tab is kept as an older tab' : ''}.`);
+      // The save this close applied may have dropped names; the command that closed it says so.
+      if (applied?.ok) lines.push(...applied.notes);
     }
     const older = this.#edit.olderTabs();
     const recorded = JSON.stringify(older);
@@ -1064,7 +1070,7 @@ class ToolkitEnv {
     }
     out.push(...this.#feederLines(record));
     const saved = this.#edit.result();
-    if (saved) out.push(...this.#resultLines(saved, 'Saved from the edit file since the last "done"'));
+    if (saved) out.push(...this.#resultLines(saved, 'Saved from the edit file since the last "done"', out));
     out.push('Values are never shown.');
     return { code: 0, out, err: [] };
   }
@@ -1098,7 +1104,7 @@ class ToolkitEnv {
         }
       }
       if (state) this.#edit.clearState();
-      out.push(...this.#resultLines(this.#edit.takeResult(), 'Saved from the earlier tab'));
+      out.push(...this.#resultLines(this.#edit.takeResult(), 'Saved from the earlier tab', out));
       const names = this.#store.list();
       const values = this.#store.readAll(names);
       const record = this.#manifest.read();
@@ -1140,7 +1146,7 @@ class ToolkitEnv {
     if (!file) {
       if (state) this.#edit.clearState();
       const earlier = this.#edit.takeResult();
-      if (earlier) return { done: { code: 0, out: [...out, ...this.#resultLines(earlier, 'Saved'), ...this.#feederLines()], err: [] } };
+      if (earlier) return { done: { code: 0, out: [...out, ...this.#resultLines(earlier, 'Saved', out), ...this.#feederLines()], err: [] } };
       return { done: { code: 0, out: [...out, `There is no open edit. Ask your agent to show your keys, or run ${this.commandLine('edit')} first.`], err: [] } };
     }
     if (this.#unhandled(file, state)) {
@@ -1156,15 +1162,16 @@ class ToolkitEnv {
     this.#edit.clearState();
     const removed = this.#cleanEditorCopies();
     const result = this.#edit.takeResult();
-    return { code: 0, out: [...out, ...this.#resultLines(result, null), ...copyNotes(state.app, removed), ...this.#feederLines()], err: [] };
+    return { code: 0, out: [...out, ...this.#resultLines(result, null, out), ...copyNotes(state.app, removed), ...this.#feederLines()], err: [] };
   }
 
-  // The names-only lines for a result; `label` prefixes them when they report an earlier tab.
-  #resultLines(result, label) {
+  // The names-only lines for a result; `label` prefixes them when they report an earlier tab. A note
+  // already in `shown` (said by the close that applied the save) is not repeated.
+  #resultLines(result, label, shown = []) {
     if (!result) return label ? [] : ['No changes.'];
-    const lines = [...result.notes];
+    const lines = result.notes.filter((note) => !shown.includes(note));
     const named = [['changed', result.changed], ['added', result.added], ['removed', result.removed]].filter(([, names]) => names.length);
-    if (!named.length) { if (!label) lines.push('No changes.'); return lines; }
+    if (!named.length) { if (!label) lines.push(result.notes.length ? 'No key values changed.' : 'No changes.'); return lines; }
     for (const [kind, names] of named) lines.push(`${label ? `${label}, ` : ''}${kind}: ${names.join(', ')}`);
     return lines;
   }

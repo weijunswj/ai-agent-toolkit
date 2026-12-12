@@ -786,7 +786,7 @@ test('old names, row 29b: a refused save forgets nothing', async (t) => {
   }
 });
 
-test('old names, row 29c: set and import-codex-env never forget a name', async (t) => {
+test('old names, row 29c: set and import-codex-env forget no name themselves', async (t) => {
   const runs = {
     set: (h) => h.run('set', 'X1_TEST_SET_KEY'),
     'import-codex-env': (h) => {
@@ -802,6 +802,68 @@ test('old names, row 29c: set and import-codex-env never forget a name', async (
       assert.equal(result.code, 0, result.stderr);
       const names = Object.keys(recordOf(h).names);
       for (const name of Object.values(OLD)) assert.ok(names.includes(name), `${label} kept ${name}`);
+      assert.equal(h.store.removes, 0);
+    });
+  }
+});
+
+const DROPPED = new RegExp(`^Dropped from your key list, because no value is saved for them: ${OLD.linked}, ${OLD.wiped}\\.$`, 'gm');
+
+test('old names: a save that only drops names says so without "No changes."', async (t) => {
+  const { h } = await afterWipe(t);
+  await h.run('edit');
+  const file = editFile(h.paths);
+  save(file, `${fs.readFileSync(file, 'utf8')}# a note\n`);
+  const done = await h.run('apply');
+  assert.equal(done.code, 0, done.stderr);
+  assert.match(done.stdout, DROPPED);
+  assert.match(done.stdout, /^No key values changed\.$/m);
+  assert.doesNotMatch(done.stdout, /^No changes\.$/m);
+  assert.equal(h.store.removes, 0);
+});
+
+test('old names: a save that retypes one wiped key keeps it and drops only the other wiped name', async (t) => {
+  const { h } = await afterWipe(t);
+  await h.run('edit');
+  const file = editFile(h.paths);
+  const value = sentinel();
+  save(file, `${fs.readFileSync(file, 'utf8')}${OLD.wiped}=${value}\n`);
+  const done = await h.run('apply');
+  assert.equal(done.code, 0, done.stderr);
+  assert.match(done.stdout, new RegExp(`^added: ${OLD.wiped}$`, 'm'));
+  assert.match(done.stdout, new RegExp(`^Dropped from your key list, because no value is saved for them: ${OLD.linked}\\.$`, 'm'));
+  assert.deepEqual(Object.keys(recordOf(h).names).sort(), [OLD.kept, OLD.wiped].sort());
+  assert.deepEqual(recordOf(h).bindings.map((binding) => binding.name), [OLD.linked], 'the connection stays');
+  assert.equal(h.store.peek(OLD.wiped), value);
+  assert.equal(h.store.removes, 0);
+  assert.ok(!done.stdout.includes(value) && !done.stderr.includes(value), 'no value printed');
+});
+
+test('old names: a command that closes an edit 30 minutes after an unapplied save names the names that save dropped, once', async (t) => {
+  const runs = {
+    set: (h) => h.run('set', 'X1_TEST_SET_KEY'),
+    status: (h) => h.run('status'),
+    'import-codex-env': (h) => {
+      fs.mkdirSync(path.dirname(h.paths.codexEnvFile), { recursive: true });
+      fs.writeFileSync(h.paths.codexEnvFile, `X1_TEST_IMPORTED_KEY=${sentinel()}\n`);
+      return h.run('import-codex-env');
+    },
+    edit: (h) => h.run('edit'),
+    done: (h) => h.run('apply'),
+  };
+  for (const [label, command] of Object.entries(runs)) {
+    await t.test(label, async (t) => {
+      const { h, clock } = await afterWipe(t, { hidden: [sentinel(), sentinel(), sentinel(), sentinel()] });
+      await h.run('edit');
+      const file = editFile(h.paths);
+      // A save no helper applied, then nothing for more than 30 minutes.
+      save(file, `${fs.readFileSync(file, 'utf8')}# a note\n`);
+      clock.ms += 31 * 60 * 1000;
+      const result = await command(h);
+      assert.equal(result.code, 0, result.stderr);
+      assert.match(result.stdout, /^Closed your env edit 30 minutes after its last save\.$/m);
+      assert.equal(result.stdout.match(DROPPED)?.length, 1, `${label} names the dropped names once`);
+      assert.deepEqual(Object.keys(recordOf(h).names).filter((name) => name === OLD.wiped || name === OLD.linked), []);
       assert.equal(h.store.removes, 0);
     });
   }

@@ -7,3 +7,5 @@
 ### Changed
 
 - **A save keeps wiped key names the backup holds,** so `restore` can still put them back; it drops only names that neither the store nor the backup holds.
+- **A save that only drops old names says "No key values changed."** instead of "No changes.", which read as a contradiction next to the dropped names.
+- **The 30-minute close names what its save dropped:** when `set`, `status`, `import-codex-env`, `edit` or "done" closes an edit and applies its last save, that command names the dropped key names, once.
