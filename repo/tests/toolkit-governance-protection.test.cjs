@@ -209,7 +209,7 @@ test('P-18: a types list masks nothing only when it keeps opened, synchronize an
     assert.equal(verdict(types), 'unverified', types.join(' '));
   }
   // This repository's own required check and the personal-data template.
-  for (const [file, check] of [['.github/workflows/validate.yml', 'validate'], ['skills/secure-ci-cd/templates/github-actions/personal-data-guard.yml', 'personal-data']]) {
+  for (const [file, check] of [['.github/workflows/validate.yml', 'validate'], ['.github/workflows/toolkit-tests.yml', 'tests'], ['skills/secure-ci-cd/templates/github-actions/personal-data-guard.yml', 'personal-data']]) {
     const workflow = protection.readWorkflow(fs.readFileSync(path.join(__dirname, '..', '..', file), 'utf8'));
     assert.equal(protection.producerVerdict([check], [{ file, workflow }], 'main').P4.status, 'ok', file);
   }
@@ -225,6 +225,9 @@ test('P-14: the aggregate step counts only when its exit code is the step result
   assert.equal(verdict(job({ run: ['        run: |', '          node repo/scripts/validate-toolkit.cjs', '          node repo/scripts/sync-repo-doc-contract.cjs --check', '          node repo/scripts/run-tests.cjs --verify-ci "$RUNNER_TEMP/s"'] })).status, 'ok');
   assert.equal(verdict(job({ jobLines: ['    env:', '      TEST_LEGS: ${{ toJSON(needs) }}'], env: [] })).status, 'ok');
   assert.equal(verdict(job({ stepLines: ['        shell: bash', '        continue-on-error: false'] })).status, 'ok');
+  // The job-results check counts too: it fails unless every needed job succeeded.
+  assert.equal(verdict(job({ run: ['        run: node repo/scripts/run-tests.cjs --verify-jobs validate'] })).status, 'ok');
+  assert.equal(verdict(job({ run: ['        run: |', '          node repo/scripts/validate-toolkit.cjs', '          node repo/scripts/run-tests.cjs --verify-jobs tests'] })).status, 'ok');
   // Every route below can let the step pass while a needed job failed, so none is verified.
   const mustFail = {
     'or true': job({ run: ['        run: node repo/scripts/run-tests.cjs --verify-ci s || true'] }),
@@ -265,6 +268,12 @@ test('P-14: the aggregate step counts only when its exit code is the step result
     'github env write': job({ stepLines: [], run: ['        run: node repo/scripts/run-tests.cjs --verify-ci s'] }).replace('      - uses: actions/checkout@v4', '      - uses: actions/checkout@v4\n      - run: echo "NODE_OPTIONS=--require ./x.cjs" >> "$GITHUB_ENV"'),
     'aggregate in a uses step': job({ stepLines: ['        uses: ./x'] }),
     'flow env': job({ env: ['        env: {TEST_LEGS: "${{ toJSON(needs) }}"}'] }),
+    'jobs check or true': job({ run: ['        run: node repo/scripts/run-tests.cjs --verify-jobs validate || true'] }),
+    'jobs check without a set': job({ run: ['        run: node repo/scripts/run-tests.cjs --verify-jobs'] }),
+    'jobs check with two sets': job({ run: ['        run: node repo/scripts/run-tests.cjs --verify-jobs validate tests'] }),
+    'jobs check set from an expression': job({ run: ['        run: node repo/scripts/run-tests.cjs --verify-jobs ${{ inputs.set }}'] }),
+    'jobs check not last': job({ run: ['        run: |', '          node repo/scripts/run-tests.cjs --verify-jobs validate', '          node repo/scripts/validate-toolkit.cjs'] }),
+    'jobs check without legs': job({ env: [], run: ['        run: node repo/scripts/run-tests.cjs --verify-jobs validate'] }),
   };
   // Each route fails for its own reason, not by accident.
   const reasons = {
@@ -280,6 +289,8 @@ test('P-14: the aggregate step counts only when its exit code is the step result
     'step overrides job legs': /does not get TEST_LEGS/, 'legs in a longer expression': /does not get TEST_LEGS/, 'no legs': /does not get TEST_LEGS/,
     'node options': /NODE_OPTIONS is set/, 'workflow path env': /PATH is set/, 'bash env': /BASH_ENV is set/, 'github env write': /writes GITHUB_ENV/,
     'aggregate in a uses step': /no step ends with/, 'flow env': /outside the YAML subset/,
+    'jobs check or true': /no step ends with/, 'jobs check without a set': /no step ends with/, 'jobs check with two sets': /no step ends with/,
+    'jobs check set from an expression': /no step ends with/, 'jobs check not last': /no step ends with/, 'jobs check without legs': /does not get TEST_LEGS/,
   };
   assert.deepEqual(Object.keys(reasons).sort(), Object.keys(mustFail).sort());
   for (const [name, text] of Object.entries(mustFail)) {

@@ -1451,7 +1451,7 @@ test('a moved PR head marks evidence STALE_HEAD and updates both projections tog
   assert.match(parentBlock, new RegExp(`423:${doc.revision}\\b`));
   assert.match(childBlock, new RegExp(`child=423@${doc.revision} -->`));
   assert.match(childBlock, /^\|[^|]*\|#540\|OPEN\b[^|]*\|-\|$/m, 'the open PR leads the PR GRAPH; GitHub shows its head');
-  assert.match(parentBlock, /^\|Issue 423\|#423\|WORKING · LANE HELD\|Progress: 0\/1, Nobody on it\|-\|$/m, 'an open PR with no live gate session is started work that waits');
+  assert.match(parentBlock, /^\|Issue 423\|#423\|WORKING · LANE HELD\|Progress: 0\/1, Nobody on it\|-\|\d+\|$/m, 'an open PR with no live gate session is started work that waits');
 });
 
 test('a body edited between read and write is held, then completed on the next pass with the edit kept', () => {

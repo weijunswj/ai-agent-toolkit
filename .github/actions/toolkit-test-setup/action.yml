@@ -1,0 +1,13 @@
+name: Toolkit test setup
+description: What every leg of the Toolkit Tests workflow needs after checkout and Node, owned by this repository; here the npm dev dependencies and Python 3.12 for the unittest piece.
+runs:
+  using: composite
+  steps:
+    - name: Install dependencies
+      shell: bash
+      run: npm ci --ignore-scripts
+
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.12'

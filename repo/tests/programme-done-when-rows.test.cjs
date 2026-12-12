@@ -355,8 +355,8 @@ test('under a real controller, typed convert done-when rows is not read as a cha
       stdout: { write: chunk => { out += chunk; return true; } }, stderr: { write: chunk => { err += chunk; return true; } },
       cwd: repoDir, interactive: false, registryOptions, ask: async () => '', refresh: () => ({ refreshed: true }), hookReader: () => null, queueReader: () => null,
       permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), environment: { TOOLKIT_HOST_SESSION: SESSION }, doneWhenBackfill,
-      // programme.cjs ownerParentHolder's shape: the parent document's holder, or null with none.
-      parentHolder: () => ({ holder: 'claude-code-desktop-controller-4' }),
+      // programme.cjs ownerParentHolder's shape: the parent document's holder and epoch, or null with none.
+      parentHolder: () => ({ holder: 'claude-code-desktop-controller-4', epoch: 9 }),
     }).main(argv);
     return { code, out, err };
   };

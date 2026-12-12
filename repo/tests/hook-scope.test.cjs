@@ -28,14 +28,15 @@ const tempRoot = (t, name) => {
   return root;
 };
 
-// A throwaway copy of the real hooks.json files, the scope file and every script the hooks load or
-// start (the owner-merge graph, which holds every harness graph).
+// A throwaway copy of the real hooks.json files, the scope file, every script the hooks load or
+// start (the owner-merge graph, which holds every harness graph) and the data files they read.
 function realCopy(t) {
   const root = tempRoot(t, 'real');
   const scope = realScope();
   const files = new Set([SCOPE, ...Object.values(scope.hook_files).flat()]);
   for (const [rel, node] of ownerGraph(ROOT, scope)) for (const file of [rel, ...(node.data || [])]) files.add(file);
   for (const item of [...scope.dynamic_requires, ...scope.dynamic_spawns]) for (const rel of item.loads) files.add(rel);
+  for (const item of scope.data_reads) files.add(item.file);
   for (const rel of files) write(root, rel, fs.readFileSync(path.join(ROOT, ...rel.split('/'))));
   return { root, scope, tracked: Object.values(scope.hook_files).flat() };
 }
@@ -428,6 +429,17 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
     ['a require, then a block on the next line', "require('./t.cjs')\n{\n  const x = 1;\n}", { loads: [TS] }],
     ['a require in an if, then a block on the next line', "if (ok) require('./t.cjs')\n{\n  const x = 1;\n}", { loads: [TS] }],
     ['a require in a block, then a block', "{\n  require('./t.cjs')\n  {\n    const x = 1;\n  }\n}", { loads: [TS] }],
+    // a property named class, and a bare yield or return on its own line, open a block, not a class
+    // body or an object literal
+    ['a block after a line ending in a property named class', "const kind = el.class\n{\n  require('./t.cjs')\n  {}\n}", { loads: [TS] }],
+    ['a block after a bare yield on its own line', "function* steps() {\n  yield\n  {\n    require('./t.cjs')\n    {}\n  }\n}", { loads: [TS] }],
+    ['a block after a bare return on its own line', "function done() {\n  return\n  {\n    require('./t.cjs')\n    {}\n  }\n}", { loads: [TS] }],
+    // execPath read through a computed key
+    ["process[k], k a const holding 'execPath'", `const k = 'execPath';\ncp.spawnSync(process[k], [${T}]);`, { spawned: [TS] }],
+    ["proc[k], k a const holding 'execPath', held in a spec", "const k = 'execPath';\nconst spec = { command: proc[k] };", { flagged: [/^proc\[k\] held as a value/] }],
+    ["process['exec' + 'Path'] as a launch's program", `cp.spawnSync(process['exec' + 'Path'], [${T}]);`, { spawned: [TS] }],
+    ["process['exec' + 'Path'] held in a spec", "const spec = { command: process['exec' + 'Path'] };", { flagged: [/^process\['exec'\+'Path'\] held as a value/] }],
+    ['process[name] held in a spec', 'const spec = { command: process[name] };', { flagged: [/^process\[name\] held as a value/] }],
     // loads other than require(...)
     ["import('./t.cjs')", "module.exports = () => import('./t.cjs');", { loads: [TS] }],
     ['import(name)', 'module.exports = name => import(name);', { flagged: [/import\(name\)/] }],
@@ -456,9 +468,81 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
     'class Loader { require(name) { return name; } }',
     'class Tool { static async fork(name) { return name; } }',
     'const api = { createRequire(name) { return name; }, import(name) { return name; } };',
+    // An object returned or yielded on the same line, and a class keyword, still hold members.
+    'function* steps() { yield { require(name) { return name; } }; }',
+    'function make() { return { require(name) { return name; } }; }',
+    'const Kind = class { require(name) { return name; } };',
+    // A computed key that is not execPath is no node read.
+    "const key = 'env';\nconst seen = process[key];",
   ].join('\n'));
-  assert.deepEqual({ ...quiet }, { loads: [], data: [], spawned: [], unresolved: [], unresolvedSpawns: [] });
+  assert.deepEqual({ ...quiet }, { loads: [], data: [], spawned: [], unresolved: [], unresolvedSpawns: [], specScripts: [] });
 });
+
+// Data files a module a hook reaches names from its own folder (path.join(__dirname, ...), directly or
+// through a const) are listed in data_reads, exactly: the owner's merge OK covers a listed file unless
+// the item says it is ordinary (it steers no hook decision), and CI fails when the list and the reads it
+// can see differ either way.
+test('data files a reached module names from its own folder are declared in data_reads, exactly', t => {
+  const READER = [
+    "'use strict';",
+    "const fs = require('node:fs');",
+    "const path = require('node:path');",
+    "const STEER = path.join(__dirname, '..', 'contracts', 'steer.json');",
+    "module.exports = () => fs.readFileSync(STEER, 'utf8') + fs.readFileSync(path.join(__dirname, '..', 'docs', 'CHANGELOG.md'), 'utf8');",
+    '',
+  ].join('\n');
+  const files = { 'repo/scripts/c.cjs': ENTRY('./reader.cjs'), 'repo/scripts/x.cjs': "'use strict';\n", 'repo/scripts/reader.cjs': READER, 'repo/contracts/steer.json': '{}\n', 'repo/docs/CHANGELOG.md': '# Changelog\n' };
+  const hooks = [row('claude', 'repo/scripts/c.cjs', ['Stop']), row('codex', 'repo/scripts/x.cjs', ['Stop'])];
+  const STEER = { file: 'repo/contracts/steer.json', readers: ['repo/scripts/reader.cjs'], reason: 'Steers which route the hook takes.' };
+  const LOG = { file: 'repo/docs/CHANGELOG.md', readers: ['repo/scripts/reader.cjs'], ordinary: true, reason: 'Release notes the hook only shows.' };
+  const run = reads => fixture(t, { claude: { Stop: ['repo/scripts/c.cjs'] }, codex: { Stop: ['repo/scripts/x.cjs'] }, files, scope: { hooks, ...(reads === undefined ? {} : { data_reads: reads }) } })({ baseScope: null });
+  assert.deepEqual(run([STEER, LOG]).errors, [], 'both reads declared, one of them ordinary');
+  has(run(undefined), /^repo\/scripts\/reader\.cjs reads repo\/contracts\/steer\.json .*declare it in data_reads/);
+  has(run([STEER]), /^repo\/scripts\/reader\.cjs reads repo\/docs\/CHANGELOG\.md .*declare it in data_reads/);
+  has(run([STEER, LOG, { file: 'repo/contracts/gone.json', readers: ['repo/scripts/reader.cjs'], reason: 'Steers.' }]), /^data_reads repo\/contracts\/gone\.json is missing$/);
+  has(run([{ ...STEER, readers: ['repo/scripts/c.cjs'] }, LOG]), /^data_reads repo\/contracts\/steer\.json lists repo\/scripts\/c\.cjs, which the check does not see read it$/);
+  has(run([{ ...STEER, readers: ['repo/scripts/c.cjs'] }, LOG]), /^repo\/scripts\/reader\.cjs reads repo\/contracts\/steer\.json, but its data_reads item does not list it$/);
+  has(run([{ file: STEER.file, reason: STEER.reason }, LOG]), /^every data_reads item needs file, readers and reason/);
+  has(run([STEER, { ...LOG, ordinary: 'yes' }]), /^every data_reads item needs file, readers and reason/);
+  has(run([STEER, STEER, LOG]), /^data_reads repo\/contracts\/steer\.json is listed twice$/);
+  has(run({}), /"data_reads" is a list/);
+  // In the real hook files: the stack registry the gate route check reads is declared, and dropping it
+  // fails.
+  const copy = realCopy(t);
+  const item = copy.scope.data_reads.find(entry => entry.file === 'repo/contracts/controller-kernel/stack-registry-v3.json');
+  assert.ok(item && !item.ordinary && item.readers.includes('repo/scripts/toolkit-gate-route.cjs'), 'the stack registry waits for the owner');
+  has(runReal(copy, { ...copy.scope, data_reads: copy.scope.data_reads.filter(entry => entry !== item) }), /toolkit-gate-route\.cjs reads repo\/contracts\/controller-kernel\/stack-registry-v3\.json .*declare it in data_reads/);
+});
+
+// A launch spec that holds node's path as a value (a declared site) names its script beside it; the
+// scripts it names that the check can evaluate are in the declaration's loads, so swapping the script
+// cannot leave loads stale while the site text stays the same.
+test('the scripts a declared launch spec names are in its loads', t => {
+  const SPEC = script => `'use strict';\nconst path = require('node:path');\nconst T = path.join(__dirname, '${script}');\nmodule.exports = () => ({ command: process.execPath, args: [T, '--check'] });\n`;
+  const site = 'process.execPath held as a value ({command:process.execPath) starts node with a script the check cannot follow';
+  const files = { 'repo/scripts/c.cjs': ENTRY('./spec.cjs'), 'repo/scripts/x.cjs': "'use strict';\n", 'repo/scripts/t.cjs': "'use strict';\n", 'repo/scripts/u.cjs': "'use strict';\n" };
+  const hooks = [row('claude', 'repo/scripts/c.cjs', ['Stop']), row('codex', 'repo/scripts/x.cjs', ['Stop'])];
+  const run = (script, loads) => fixture(t, {
+    claude: { Stop: ['repo/scripts/c.cjs'] }, codex: { Stop: ['repo/scripts/x.cjs'] },
+    files: { ...files, 'repo/scripts/spec.cjs': SPEC(script) },
+    scope: { hooks, dynamic_spawns: [{ file: 'repo/scripts/spec.cjs', count: 1, sites: [site], loads, reason: 'Hands its launch spec to a runner.' }] },
+  })({ baseScope: null });
+  assert.deepEqual(run('t.cjs', ['repo/scripts/t.cjs']).errors, []);
+  has(run('u.cjs', ['repo/scripts/t.cjs']), /^dynamic_spawns repo\/scripts\/spec\.cjs: its launch spec starts repo\/scripts\/u\.cjs, which its loads do not list$/);
+});
+
+// The walk over the real hooks runs on every standing merge and in every hook pack merge row, so it
+// stays near the time of a plain scan of the same files (it was about 6 scans before the second
+// hook-graph review's forms, then about 12).
+test('the hook graph walk over the real hooks stays within a few plain scans of the same files', () => {
+  const { ownerReach } = require('../scripts/toolkit-hook-graph.cjs');
+  const texts = [...ownerReach(new TreeReader(ROOT)).nodes.keys()].map(rel => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8'));
+  const best = run => { let least = Infinity; for (let round = 0; round < 5; round += 1) { const start = performance.now(); run(); least = Math.min(least, performance.now() - start); } return least; };
+  const walk = best(() => ownerReach(new TreeReader(ROOT)));
+  const scan = best(() => texts.reduce((count, text) => count + text.match(/[\w$]+|\S/g).length, 0));
+  assert.ok(walk <= WALK_SCANS * scan, `the walk took ${Math.round(walk)} ms, ${(walk / scan).toFixed(1)} scans of ${Math.round(scan)} ms (budget ${WALK_SCANS})`);
+});
+const WALK_SCANS = 7;
 
 test('a boundary is not walked, and a tracked hooks.json no harness lists fails', t => {
   const files = { 'repo/scripts/c.cjs': ENTRY('./updater.cjs'), 'repo/scripts/x.cjs': ENTRY('./updater.cjs'), 'repo/scripts/updater.cjs': ENTRY('./inner.cjs'), 'repo/scripts/inner.cjs': "'use strict';\nconst SHELLS = ['Bash'];\n" };

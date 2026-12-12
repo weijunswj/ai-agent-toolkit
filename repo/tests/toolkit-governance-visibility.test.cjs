@@ -17,6 +17,8 @@ const scripts = path.resolve(__dirname, '..', 'scripts');
 const { ToolkitGovernanceCli } = require(path.join(scripts, 'toolkit-governance.cjs'));
 const ruleset = require(path.join(scripts, 'toolkit-governance-ruleset.cjs'));
 const managedBlock = require(path.join(scripts, 'toolkit-managed-block.cjs'));
+const security = require(path.join(scripts, 'toolkit-governance-security.cjs'));
+const guard = require(path.join(scripts, 'toolkit-attribution-guard.cjs'));
 
 function governedRepo(t, { governance = 'enabled', merged = true } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-governance-visibility-'));
@@ -38,21 +40,34 @@ function governedRepo(t, { governance = 'enabled', merged = true } = {}) {
 const unprotected = () => ({ ok: true, default_branch: 'main', repository: { allow_merge_commit: true, allow_squash_merge: true, allow_rebase_merge: true }, rules: [], classic: null, toolkit_ruleset: null });
 const FREE_ON_PUBLIC = ['secret_scanning', 'push_protection', 'code_scanning', 'private_reporting'];
 
-// GitHub as the fakes show it: `visibility`, and the public-only security settings off until written.
-function github(ctx, visibility) {
-  const written = { security: [], rulesets: [], protection: [] };
+// GitHub as the fakes show it: `visibility`, and the public-only security settings off until written
+// (`on` lists any already on). With `gh`, Toolkit's own writer runs and the fake reads the request body
+// it sends, so a setting turns on only when the body asks for it; `written.bodies` keeps each body.
+function github(ctx, visibility, { on = [], gh = false } = {}) {
+  const written = { security: [], rulesets: [], protection: [], bodies: [] };
   const rulesets = [];
-  const security = Object.fromEntries(FREE_ON_PUBLIC.map(key => [key, visibility === 'public' ? 'disabled' : 'not-on-plan']));
+  const settings = Object.fromEntries(FREE_ON_PUBLIC.map(key => [key, on.includes(key) ? 'enabled' : visibility === 'public' ? 'disabled' : 'not-on-plan']));
+  const spawn = (command, args, options) => {
+    const body = options?.input ? JSON.parse(options.input) : null;
+    if (body) written.bodies.push(body);
+    const analysis = body?.security_and_analysis || {};
+    if (analysis.secret_scanning?.status === 'enabled') settings.secret_scanning = 'enabled';
+    if (analysis.secret_scanning_push_protection?.status === 'enabled') settings.push_protection = 'enabled';
+    if (/code-scanning\/default-setup$/.test(args.find(arg => String(arg).startsWith('repos/')) || '')) settings.code_scanning = 'enabled';
+    if (/private-vulnerability-reporting$/.test(args.find(arg => String(arg).startsWith('repos/')) || '')) settings.private_reporting = 'enabled';
+    return { status: 0, stdout: '', stderr: '' };
+  };
   const binding = { status: 'ok', text: fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8') };
   const free = visibility === 'public';
   return {
     written,
     options: {
-      securityReader: () => ({ ok: true, binding, visibility, allow_auto_merge: false, delete_branch_on_merge: 'enabled', alerts: 'enabled', security_updates: 'enabled', advanced_codeql: null, ...security }),
+      securityReader: () => ({ ok: true, binding, visibility, allow_auto_merge: false, delete_branch_on_merge: 'enabled', alerts: 'enabled', security_updates: 'enabled', advanced_codeql: null, ...settings }),
       securityWriter: (slug, plan) => {
         written.security.push(plan);
+        if (gh) return security.ghSecurityWriter(slug, plan, { spawn });
         return Object.entries(plan).filter(([, wanted]) => wanted).map(([setting]) => {
-          for (const key of setting === 'secret_scanning' ? ['secret_scanning', 'push_protection'] : [setting]) security[key] = 'enabled';
+          for (const key of setting === 'secret_scanning' ? ['secret_scanning', 'push_protection'] : [setting]) settings[key] = 'enabled';
           return { setting, ok: true, reason: null };
         });
       },
@@ -96,10 +111,39 @@ test('made public: the free security settings and the no-force-push ruleset are 
   assert.deepEqual(gh.written.rulesets, ['no-force-push']);
 });
 
+// Row 13 (#1546): push protection is part of what a public repository gets, sent in Toolkit's own
+// request and read back on, also when secret scanning alone was on already. Red on a writer that leaves
+// push protection out of its request body.
+test('made public: push protection is written with secret scanning in Toolkit\'s own request and read back on', async t => {
+  for (const on of [[], ['secret_scanning']]) {
+    const ctx = governedRepo(t);
+    const gh = github(ctx, 'public', { on, gh: true });
+    const result = await run(ctx, ['--expect', 'public'], gh.options);
+    assert.equal(result.code, 0, result.out);
+    assert.deepEqual(result.asked, []);
+    assert.equal(gh.written.security[0].secret_scanning, true, `${on}: secret scanning and push protection are in the plan`);
+    const sent = gh.written.bodies.find(body => body.security_and_analysis);
+    assert.deepEqual(sent?.security_and_analysis?.secret_scanning_push_protection, { status: 'enabled' }, `${on}: push protection is in the request`);
+    assert.equal(gh.options.securityReader().push_protection, 'enabled', `${on}: push protection reads back on`);
+    assert.match(result.out, /\*\*Changed and read back:\*\*/);
+    const again = await run(ctx, [], gh.options);
+    assert.equal(again.code, 0, again.out);
+    assert.equal(gh.written.security.length, 1, `${on}: nothing more to write once it is on`);
+  }
+});
+
 test('made private on GitHub Free: nothing is written, and what GitHub cannot enforce is named', async t => {
   const ctx = governedRepo(t);
   const gh = github(ctx, 'private');
+  // Row 13 (#1546): the local force-push guard is the fallback where GitHub cannot enforce the ruleset,
+  // so the visibility step leaves what it reads in place: the governed programme file, unchanged.
+  const bindingFile = path.join(ctx.repo, '.github', 'toolkit-programme.json');
+  const bindingBefore = fs.readFileSync(bindingFile, 'utf8');
+  const force = 'git push --force origin main';
+  assert.equal(guard.forceRefusal(force, ctx.repo, 0, ctx.registryOptions), guard.FORCE_MESSAGE, 'the guard refuses a force push before');
   const result = await run(ctx, ['--expect', 'private'], gh.options);
+  assert.equal(fs.readFileSync(bindingFile, 'utf8'), bindingBefore, 'the programme file is left as it was');
+  assert.equal(guard.forceRefusal(force, ctx.repo, 0, ctx.registryOptions), guard.FORCE_MESSAGE, 'the local force-push guard still refuses a force push');
   assert.equal(result.code, 0, result.out);
   assert.deepEqual([...gh.written.security, ...gh.written.rulesets, ...gh.written.protection], []);
   assert.match(result.out, /is private on GitHub\./);

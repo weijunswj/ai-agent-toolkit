@@ -1,5 +1,73 @@
 # Toolkit Changelog
 
+## 3.301.1
+
+### Fixed
+
+- **`toolkit env` stops listing old key names:** an applied edit save now drops every name from the key list that has no saved value, such as keys Windows cleared from Credential Manager or keys deleted there by hand. Empty `NAME=` placeholder lines stay, connected app entries still show a missing key, and "done" names what it dropped. `set` and `import-codex-env` never drop a name, and dropping a name never touches the store.
+
+## 3.301.0
+
+### Added
+
+- **Memory tidy checks the notes it removed again:** each backup now records the notes its run removed, with the evidence each removal cited. `check`, `apply` and the new read-only `recheck` (any session; `--all` for every memory folder on this computer) check that each removed note is still gone, still in its backup and still covered by the Toolkit text its removal quoted. A quote that moved to another current Toolkit file still covers its note; one left only in history does not. A note whose cover is gone, whose missing path is back, whose backup copy is gone or whose run stopped part-way is named, and a lost cover or a returned path comes with the offer to put it back.
+- **Put one note back:** the new `restore-note --backup <folder> --note <file>` puts back just that note and its MEMORY.md line from the backup, on the owner's yes, leaving later edits in the folder as they are. It refuses gate sessions and never writes over a different note of that name.
+- **After an update:** a session start that moves the Toolkit checkout adds one line to its update notice when a note memory tidy removed on this computer needs a look (at most 200 records read, local files only).
+
+### Changed
+
+- **Read quotes:** a quote may now start or end at any letter or digit edge in any script, such as right after a dash or slash, and a cut inside an accented word counts as mid-word. A quote that only repeats the note's MEMORY.md line no longer shows the note was opened, and each refusal names its own reason (not in the body, mid-word, or only text that loads without the note).
+- **Missing paths:** in a repository that has its own folder of the same name, a Toolkit path this release lacks is no longer flagged or accepted as evidence, since it may be the repository's own path (Toolkit's own checkout still flags it).
+- **Works around ties:** any further issue on a tie's clause (a second issue after a semicolon or in brackets, or a bare number after "and") now counts as unread instead of being read as one tie.
+- **Tests:** the memory tidy tests are split into three files, so each stays inside its time budget.
+
+## 3.300.0 (one controller per GitHub account)
+
+### Added
+
+- **The programme graph shows each task's queue number:** a new last column, `Queue #`, gives each task's place in the pick order, the same order and numbers `programme.cjs show --queue` prints, so you can see why a task is next: a home whose lent lane comes back, then its borrower, then the lane-held, paused and queued tasks. A task at work, blocked or finished shows `-`. The draw-on-write painter keeps the column as drawn and the next pass redraws it. Pages drawn by an older Toolkit copy in the five-column layout are left to the pass, and archive comments are edited once to the new layout.
+
+### Fixed
+
+- **A borrower says when its home was put on hold or set back to planned:** a task that borrowed a lane whose home is now on hold or set back to planned reads `Home task #<home> put on hold` or `set back to planned`, then `first pick for a free lane`, instead of `Lane went back to #<home>`, since the home holds no lane in either state. `show --queue` says the same.
+- **The draw-on-write painter skips only rows other tasks can change:** after a controller write, the painter now draws a task's programme graph row unless another task's document could change its text, so a borrower whose gate is at work shows `WORKING · IN PROGRESS` at once instead of its old row until the next pass. A home blocked on a pull request its page lists but does not track (another task may track it) is now left to the pass, marked, instead of being drawn `WORKING · LANE HELD` `Own PR: ...` while it is really `BLOCKED` with its lane lent.
+
+### Changed
+
+- **The open-PR cap counts only your own account's PRs:** another GitHub account's open pull requests in a governed repository no longer use your build slots; the load line names them as left alone. If your GitHub login cannot be read, every open task PR counts and the line says why.
+- **Merge trains act only on your own account's PRs:** `find`, `build` and `join` skip or refuse a pull request another account opened, named with `--pr` or not (a bot's is handled as before), and a G2 verdict or `Ejected:` line counts only when your account wrote it. Another account's open train is never joined or stacked onto: your ready PRs wait for it until it lands or closes, and `build` refuses `--onto` its head. With your login unread, nothing boards.
+- **The sweep's landing findings cover only your own PRs:** `LAND_DUE`, `TRAIN_BOARD_DUE`, review and fix findings, and the turn-end owed check, read only pull requests your account opened and verdicts it wrote. With your login unread, findings already raised are kept, not cleared. The cloud sweep acts for the repository owner's account.
+
+## 3.299.0
+
+### Added
+
+- **Toolkit's tests run in their own workflow, Toolkit Tests:** `.github/workflows/toolkit-tests.yml` runs the test files in legs on Linux and Windows, and its `tests-gate` job proves each system ran every test file exactly once with no failure, no unclaimed test and no file over its time budget. Its `tests` job, the check to make required, fails unless the `tests-gate` job passed. The workflow is rendered (`node repo/scripts/toolkit-tests-workflow.cjs --write`) from one template, `repo/contracts/ci/toolkit-tests.yml`, and the repository's test config; `--check` fails on any difference except a Dependabot pin update, so a narrowed command, a masked exit code, a matrix edit or a leg that ignores its leg cannot slip in.
+- **One test config, `.github/toolkit-tests.json`:** it replaces the shard manifest and holds the runner pieces Toolkit binds, the unclaimed-test ignores, the legs, budgets and measured times, a `setup` switch (each leg runs the repository's `.github/actions/toolkit-test-setup` action) and the Linux legs' service containers and secret names. Its reader is default-deny, and no value it accepts can carry a quote, an expression or a line break into the workflow. The legs reach the workflow through its route job, so adding or moving a leg needs no new render.
+- **Merge scope: data files a hook reads wait for the owner:** `repo/contracts/hooks/hook-scope.json` now lists, in `data_reads`, the data files (not scripts) that modules a hook reaches name by a path from their own folder, such as the gate route registry, the governed rules, the version file, the switches file and the plain-text workflow template, each with the modules that read it and a reason. A pull request that changes a listed file waits for the owner's merge, like a change to a module a hook loads; an item marked `ordinary: true`, such as the changelog, stays eligible, and a version-only bump stays eligible as before. The hook scope check fails when the list and the reads it can see differ either way: a read file not listed, a listed file missing, or a listed reader that does not read it.
+
+### Changed
+
+- **Validate keeps the repository checks:** the clock-ahead run, the hook pack, the closure check and the gate's command list stay in `validate.yml`, whose `gate` job now checks only the jobs left there (`run-tests.cjs --verify-jobs gate`). The required `validate` job also waits for the Toolkit Tests run on the same commit and fails unless its `tests` job passed, so a failed test still fails the required check until the owner makes `tests` a required check of its own.
+- **Light runs on a title or body edit work in both workflows:** each reuses its own earlier run's results only when that run tested the same code; Validate now names its tested commit through the clock-ahead summary it uploads.
+- **Unclaimed-test ignores for a line in a file name its tool:** an ignore for a finding read from a file's content (a dependency, a jest key, a package.json script, a CI line) now answers it only when it names that finding's tool (`script:<name>` for a script), and each such finding prints its ignore key, so an ignore for one tool's line never hides a later, different test step in the same file.
+- **The timing refresh, the spread measurement and the CI check-up read the new config and Toolkit Tests runs.**
+- **The update notice tells an older setup once that settings may have been added:** on a computer whose setup ran before Toolkit recorded the settings it showed, nothing could be counted, so a Toolkit update said nothing about new settings. The first update notice that prints now says once that Toolkit settings may have been added since this computer's last setup and that `setup toolkit` shows them; an update that fails before its notice keeps the line for the next one. Any app's setup run that records its settings ends it. It reads local files only, with no git or network call of its own.
+- **Every computer state key is in the settings registry:** the registry test now also reads the keys of the computer's Toolkit state file and the keys only a version 1 programme file has, and fails a key with no entry. Owner choices name their state keys, and always-on, retired and bookkeeping keys each have an entry with its reason. The repository's own risk tier list and CI check-up settings are listed as its own data.
+- **Visibility changes and release data updates are no longer silent:** their registry entries say what runs today (the sweep notices a visibility change and the controller applies it with no question; the sweep runs each release's one-time document updates once) and why neither needs a question or a table row.
+
+### Tests
+
+- **Drift guards for both workflows:** every narrowing and masking case runs against the rendered Toolkit Tests workflow and against `validate.yml`, also after a Dependabot update of each pinned action; new tests cover the render (services, setup, secrets and a governed copy's pinned Toolkit checkout), the config reader's hostile inputs, the setup action guard, the route's leg lists, the Toolkit Tests result read and the light route for both workflows.
+- **Changed switches ask nothing new:** a governed repository with its switches on is asked nothing and gets no programme file update when a release changes an entry under the same id, and a computer counts only a new setup row id, never a changed one.
+- **Visibility:** a repository made public gets push protection in Toolkit's own request, read back on, also when secret scanning alone was on; a private one on GitHub Free keeps the local force-push guard.
+
+### Fixed
+
+- **Merge scope walk is faster:** the hook load graph walk over the real hooks takes about 4 to 5 times a plain scan of the same files again (it had grown to about 12), and the merge scope read starts at most five git processes (one merge base, one tree listing per commit and one batch read) instead of about ten, so the merge hold's scope read fits its hook call on a busy Windows computer.
+- **Merge scope: more forms read right:** a load call after `el.class` or after a bare `return` or `yield` on its own line is now followed (an older walk took it for a method definition), and node's path read through a computed key (`process[k]` with `const k = 'execPath'`, `process['exec' + 'Path']`, or `process[name]`, which may be it) counts as a node launch or is flagged.
+- **Hook scope check: a declared launch spec's scripts are in its loads:** a script named beside node's path in a declared launch spec (`dynamic_spawns`) must be in that item's `loads`, so a swapped script can no longer leave the loads stale while the site's words stay the same. The node test runner's summary reporter is now listed.
+
 ## 3.298.2
 
 ### Fixed
