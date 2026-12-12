@@ -4,11 +4,14 @@
 const crypto = require('node:crypto');
 const digest = text => crypto.createHash('sha256').update(text).digest('hex');
 const COMMENT_LIMIT = 60000;
-// Archive groups follow the first word of the graph's Status: every started open task, NOW ·
-// BLOCKED included, archives as NOW, and every task never started as QUEUED. A parent may still list a part of a legacy group (LEGACY_GROUPS) from
+// Archive groups follow the first word of the graph's Status (statusGroup): every started open task,
+// WORKING or BLOCKED, archives as NOW (the group and key names stay, so no part is posted again), and
+// every task never started as QUEUED. A parent may still list a part of a legacy group (LEGACY_GROUPS) from
 // before the one queue: it is kept and redrawn empty.
 const GROUPS = ['RETIRED', 'COMPLETED', 'QUEUED', 'NOW'];
 const LEGACY_GROUPS = ['OPTIONAL', 'LATER'];
+// The archive group of a graph row's Status cell: its first word, the started words (WORKING, BLOCKED) as NOW.
+const statusGroup = status => { const word = String(status).split(' · ')[0]; return ['WORKING', 'BLOCKED'].includes(word) ? 'NOW' : word; };
 // A graph part's fixed key: its group in lower case, then its part number.
 const GRAPH_KEY = new RegExp(`^graph-(?:${[...GROUPS, ...LEGACY_GROUPS].map(group => group.toLowerCase()).join('|')})-[1-9][0-9]*$`);
 const marker = key => `<!-- programme-page-archive key=${key} -->`;
@@ -415,4 +418,4 @@ function markArchive(body, { before, remove } = {}, { parent = false } = {}) {
   return next;
 }
 
-module.exports = { GROUPS, LEGACY_GROUPS, GRAPH_KEY, digest, marker, graphComments, NOTE_MARKER_LINE, NOTE_KEY, NOTE_REASONS, noteArea, noteText, markArchive };
+module.exports = { GROUPS, LEGACY_GROUPS, statusGroup, GRAPH_KEY, digest, marker, graphComments, NOTE_MARKER_LINE, NOTE_KEY, NOTE_REASONS, noteArea, noteText, markArchive };

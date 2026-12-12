@@ -101,6 +101,7 @@ test('a clone that cannot be removed is named in scratch_left and the result sta
   assert.equal(f.pr().head.sha, result.head, 'the push stands');
   assert.equal(f.clones().length, 1);
   assert.equal(result.scratch_left, f.clones()[0]);
+  assert.equal(result.scratch_left_reason, 'EACCES', 'the remover\'s error code says why the clone was left');
   fs.rmSync(result.scratch_left, { recursive: true, force: true });
 
   // Windows can hold a file in the clone for a moment after git is done with it.
@@ -110,6 +111,7 @@ test('a clone that cannot be removed is named in scratch_left and the result sta
   await seen.hold.released;
   assert.equal(unchanged.status, 'unchanged', JSON.stringify(unchanged));
   assert.equal(Object.hasOwn(unchanged, 'scratch_left'), false, JSON.stringify(unchanged));
+  assert.equal(Object.hasOwn(unchanged, 'scratch_left_reason'), false, JSON.stringify(unchanged));
   assert.deepEqual(f.clones(), []);
 });
 
