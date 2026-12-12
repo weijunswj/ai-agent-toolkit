@@ -152,7 +152,7 @@ test('a move that brings a setup row an app\'s last setup run did not show is co
     assert.equal((result.stdout.match(/no value yet/g) || []).length, row.said.length, row.name);
     assert.equal(result.stdout.split(UNRECORDED_SETTINGS).length - 1, row.unrecorded ? 1 : 0, `${row.name}: the line for a computer with no setup rows recorded`);
     assert.equal(state.setup_rows_unrecorded, row.unrecorded ? 'said' : '', row.name);
-    assert.equal((result.stdout.match(/may have been added since \S+( \S+)?'s last setup/g) || []).length, (row.told || []).length, `${row.name}: the per-app line`);
+    assert.equal((result.stdout.match(/'s last setup on this computer: tell the user once to say setup toolkit in /g) || []).length, (row.told || []).length, `${row.name}: the per-app line`);
     assert.deepEqual(state.setup_rows_unrecorded_apps ?? {}, Object.fromEntries((row.told || []).map((app) => [app, 'said'])), row.name);
   }
 });
