@@ -308,3 +308,65 @@ test('row 41: the row painter leaves a borrower\'s row to the pass, which draws 
   assert.match(row(BORROW), new RegExp(`\\|WORKING · LANE HELD\\|[^|]*; lane borrowed from #${HOME}\\|`));
   assert.match(row(HOME), new RegExp(`\\|BLOCKED\\|[^|]*; lane lent to #${BORROW}\\|`));
 });
+
+// PR 2031 G2 L7: a borrower whose home was put on hold or set back to planned read "Lane went back to #424", though
+// the home holds no lane in either state. Red on 716ddf9 (main).
+test('row 41: a borrower whose home is put on hold or set back to planned says so, and stays the first pick', () => {
+  for (const [lifecycle, words] of [['HOLD', 'put on hold'], ['PLANNED', 'set back to planned']]) {
+    const fx = fixture({ live: 1 });
+    ok(fx.assign(BORROW, 'G1', 'g1-borrow'), 'borrows');
+    ok(fx.run(['interrupt', '--issue', String(BORROW), '--reason', 'G1 returned']), 'gate ends');
+    fx.store.mutate('child', HOME, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle }) });
+    assert.equal(fx.inUse(), 0, `${lifecycle}: neither task holds a lane`);
+    assert.deepEqual(fx.band(BORROW), { status: state.NOW_PAUSED, reason: `Home task #${HOME} ${words}; first pick for a free lane`, chore: null }, lifecycle);
+    const queue = fx.queue();
+    assert.equal(queue.next, BORROW, lifecycle);
+    assert.match(queue.rows[0].why, new RegExp(`^its borrowed lane's home #${HOME} ${words}, so it is the first pick for a free lane, `), lifecycle);
+  }
+});
+
+// The board as a full pass draws it, and the row painter's write after a controller command.
+function drawn(fx) {
+  for (const issue of [421, BORROW, OTHER, HOME, PREREQ]) fx.github.issues.get(issue).body = issue === 421 ? '## CURRENT\n' : `Task ${issue}.\n`;
+  fx.pass = () => new state.Reconciler({ store: fx.store, reader: new state.ProgrammeGraphReader({ transport: fx.github, repository: REPOSITORY }),
+    mutator: new state.GitHubMutator({ transport: fx.github, repository: REPOSITORY }), binding: fx.binding, writer: controller, toolkitVersion: '3.9.0',
+    now: () => new Date(fx.github.clock).toISOString(), pageWriter: 'refresh' }).run({ apply: true });
+  fx.row = issue => fx.github.issues.get(421).body.split('\n').find(line => line.startsWith('|') && line.includes(`|#${issue}|`));
+  fx.pass();
+  return fx;
+}
+
+// PR 2031 G2 L6: the painter left every borrower's row to the pass, so a borrower whose G1 was at work kept its
+// old QUEUED row until the next pass, though its row reads the same whatever its home does. Red on 716ddf9:
+// the assign's paint was SKIPPED.
+test('row 41: the row painter draws a borrower whose gate is at work on write', () => {
+  const fx = drawn(fixture({ live: 1 }));
+  const started = fx.assign(BORROW, 'G1', 'g1-borrow');
+  ok(started, 'borrows');
+  assert.equal(fx.child(BORROW).private.lane_borrow?.home, HOME);
+  assert.equal(fx.band(BORROW).status, state.NOW_IN_PROGRESS);
+  assert.equal(started.result.paint?.parent?.outcome, 'DONE', JSON.stringify(started.result.paint));
+  assert.match(fx.row(BORROW), /\|WORKING · IN PROGRESS\|/);
+  // A row the lanes do change is still left to the pass: the borrower between gates.
+  const between = fx.run(['interrupt', '--issue', String(BORROW), '--reason', 'G1 returned']);
+  ok(between, 'gate ends');
+  assert.equal(between.result.paint?.parent?.outcome, 'SKIPPED', JSON.stringify(between.result.paint));
+  assert.equal(between.result.paint.parent.marked, true);
+});
+
+// PR 2031 G2 L5: with only the home's document, the painter read a `pr #88` the home's page lists as its own PR,
+// though #431 tracks it, so it drew the lent home `WORKING · LANE HELD | Own PR: ...`, unmarked. Red on 716ddf9.
+test('row 41: the row painter leaves a home blocked on a listed PR another task may track to the pass', () => {
+  const fx = drawn(fixture({ live: 'uncapped' }));
+  const pr = { number: 88, state: 'OPEN', head: 'b'.repeat(40), checks: { state: 'UNKNOWN', required_total: 0, required_passed: 0, at_head: null } };
+  fx.store.mutate('child', OTHER, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, pr }) });
+  fx.store.mutate('child', HOME, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, blockers: ['pr #88: lands first'], prs: [{ number: 88, state: 'OPEN', merge_sha: null }] }) });
+  fx.store.mutate('child', BORROW, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE',
+    private: { ...doc.private, done_when: { ticked: 0, total: 2 }, lane_borrow: { home: HOME, at: '2026-12-11T00:00:00.000Z' } } }) });
+  assert.deepEqual(fx.band(HOME), { status: state.NOW_BLOCKED, reason: `Blocked: pr #88: lands first; lane lent to #${BORROW}` }, 'the board reads #88 as #431\'s');
+  const painted = fx.patch(HOME, { next_action: 'Controller: wait for #431' });
+  ok(painted, 'a write on the home');
+  assert.equal(painted.result.paint?.parent?.outcome, 'SKIPPED', JSON.stringify(painted.result.paint));
+  assert.equal(painted.result.paint.parent.marked, true, 'marked for the next pass');
+  assert.doesNotMatch(fx.row(HOME), /Own PR/);
+});

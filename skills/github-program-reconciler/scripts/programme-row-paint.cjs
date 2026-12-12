@@ -200,10 +200,7 @@ class RowPainter {
     const shown = new Map(graphRows(lines).map(entry => [entry.issue, entry.status]));
     const finished = new Set((parentDoc.outcomes || []).filter(entry => state.isFinished(entry, entry.issue === issue ? child : null)
       || ['COMPLETED', 'RETIRED'].includes(shown.get(entry.issue)) || !shown.has(entry.issue)).map(entry => entry.issue));
-    const facts = { ...state.boardFacts(parentDoc, docs, { now: this.now(), journals }), finished };
-    // A borrower's lane rests on its home's document, and a blocked home's on whether a task borrowed its
-    // lane: a pass reads every document, so it draws such a row (here the home and borrowers are unseen).
-    if (state.restsOnLanes(outcome, child, facts)) return { decision: 'skip', detail: 'the row rests on other tasks\' lanes, which only a pass reads', mark: true };
+    const read = { ...state.boardFacts(parentDoc, docs, { now: this.now(), journals }), finished };
     const taskIssue = { number: issue, title: taskPage.title, closed_at: taskPage.closed_at };
     // The row's update time: the document's, or the time the page already shows when that is later
     // (a comment the pass read). A finished row shows its completion.
@@ -211,7 +208,11 @@ class RowPainter {
     const own = state.isFinished(outcome, child) ? Date.parse(state.completedAt(child, taskIssue) || '') : started ? Date.parse(child.private?.worked_at || child.volatile?.written_at || '') : NaN;
     const times = [own, started ? sgtMs(drawn.time) : null].filter(Number.isFinite);
     const at = times.length ? Math.max(...times) : null;
+    // A row the other tasks' documents could change (their lanes, or which task tracks a PR the page lists)
+    // is a pass's to draw: it reads every document. Any other row draws the same whatever they hold.
+    const [facts, ...others] = state.laneVariants(outcome, child, read);
     const row = state.graphRow(outcome, child, taskIssue, facts, at);
+    if (others.some(variant => state.graphRow(outcome, child, taskIssue, variant, at).text !== row.text)) return { decision: 'skip', detail: 'the row rests on other tasks\' lanes or PRs, which only a pass reads', mark: true };
     // A cell that rests on what only a pass reads (merged-PR UAT lines, G2 verdicts) stays as drawn;
     // the mark makes the next pass read the task and draw it.
     const probe = { ...facts, owedMerged: new Map([[issue, 0]]), fixOwed: new Set([`${child.pr?.number}:${child.pr?.head}`]), verdictsUnread: 'probe' };

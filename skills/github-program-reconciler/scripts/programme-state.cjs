@@ -3526,7 +3526,7 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
     // each borrower and the home it names, and each lent home's borrower.
     lanes: laneHomes().laneFacts({ outcomes, docs: docMap, isActive: outcome => laneActive(outcome, docMap.get(outcome.issue)),
       isHome: outcome => laneHome(outcome, docMap.get(outcome.issue)), blocked: outcome => prerequisiteHolds(outcome, docMap.get(outcome.issue), known),
-      ended: outcome => (isRetired(outcome, docMap.get(outcome.issue)) ? 'retired' : isFinished(outcome, docMap.get(outcome.issue)) ? 'finished' : null) }),
+      ended: outcome => homeGone(outcome, docMap.get(outcome.issue)) }),
     // Open states only, unlike `unblocked`: a disposed ROWS_UNTICKED is the controller leaving those rows, so
     // the task's rows left are lane work again.
     rowsDue: new Set((parent?.attention || []).filter(entry => entry.code === 'ROWS_UNTICKED' && OPEN_FINDING_STATES.includes(entry.state)).map(entry => entry.issue)),
@@ -3808,17 +3808,51 @@ function laneHeld(outcome, child, facts) {
   return !Number.isSafeInteger(laneHomes().wentBack(outcome.issue, facts?.lanes));
 }
 
-// Whether the task's graph row rests on other tasks' documents through the lane facts: a borrower (its
-// home's state decides its lane) or a home a prerequisite holds (it may have lent its lane). The row
-// painter, which reads only the task's own document, leaves such a row to the next full pass.
-function restsOnLanes(outcome, child, facts) {
-  return laneActive(outcome, child) && (laneHomes().borrowHome(child) !== null || prerequisiteHolds(outcome, child, facts));
+// The board facts a task's row could read once every task's document is seen, for a reader that holds only
+// the task's own (the row painter): `facts` with `tracked` and `lanes` set each way other documents could
+// set them. Two things rest on them: whether a pull request the page lists, other than the one the task
+// tracks, is another task's (a wait on it is then a prerequisite, ownPrs; PR 2031 G2 L5), and the lanes: a
+// borrower's home lent, gone back, or ended (homeGone), and a blocked home's lane lent to a borrower or
+// not. The painter draws the row only when every variant draws it the same, so a row whose text the lanes
+// do not change (a borrower whose gate is at work) is still drawn on write (PR 2031 G2 L6). Task 0 stands
+// for a task whose document was not read.
+function laneVariants(outcome, child, facts) {
+  const unseen = 0;
+  const issue = outcome.issue;
+  const listed = (Array.isArray(child?.prs) ? child.prs.map(entry => entry?.number) : []).filter(number => Number.isSafeInteger(number) && number !== child?.pr?.number);
+  const othersTrack = new Map(facts.tracked);
+  for (const number of listed) othersTrack.set(number, new Set([...(othersTrack.get(number) || []), unseen]));
+  const active = laneActive(outcome, child);
+  const home = active ? laneHomes().borrowHome(child) : null;
+  const lanes = ({ lent = [], lentTo = [], ended = [] } = {}) => ({ homes: new Set(active && home === null ? [issue] : []), lent: new Set(lent),
+    borrowers: new Map(home !== null ? [[issue, home]] : []), lentTo: new Map(lentTo), ended: new Map(ended) });
+  return (listed.length ? [facts.tracked, othersTrack] : [facts.tracked]).flatMap(tracked => {
+    const known = { ...facts, tracked };
+    const shapes = home !== null ? [lanes({ lent: [home], lentTo: [[home, issue]] }), lanes(), lanes({ ended: [[home, 'finished']] })]
+      : active && prerequisiteHolds(outcome, child, known) ? [lanes({ lent: [issue] }), lanes({ lent: [issue], lentTo: [[issue, unseen]] })]
+        : [lanes()];
+    return shapes.map(shape => ({ ...known, lanes: shape }));
+  });
 }
 
 // A started task with rows left that is not on hold or set back to planned: a lane's home, or a borrower.
 function laneActive(outcome, child) {
   if (!child || graphClass(outcome, child) !== 'NOW' || isFinished(outcome, child) || rowsDone(child)) return false;
-  return !(child.lifecycle === 'HOLD' || (child.lifecycle === 'PLANNED' && !['OPEN', 'DRAFT'].includes(child.pr?.state)));
+  return !laneParked(child);
+}
+
+// Why a task is parked off its lane, in words, or null: put on hold, or set back to planned with no open
+// pull request (a planned task with its PR open is started by that PR).
+function laneParked(child) {
+  if (child?.lifecycle === 'HOLD') return 'put on hold';
+  return child?.lifecycle === 'PLANNED' && !['OPEN', 'DRAFT'].includes(child.pr?.state) ? 'set back to planned' : null;
+}
+
+// Why a home a borrower names holds no lane any more, in words (programme-lane-home.cjs backText), or null
+// when it only unblocked: retired, finished, put on hold or set back to planned (PR 2031 G2 L2, L7).
+function homeGone(outcome, child) {
+  if (isRetired(outcome, child)) return 'retired';
+  return isFinished(outcome, child) ? 'finished' : laneParked(child);
 }
 
 // A lane's home task (INT-TK421-1707, -1710): a started task with rows left (laneActive) that borrows no
@@ -12577,7 +12611,7 @@ module.exports = Object.freeze({
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
   quietGate,
-  recordReturn, consumeReturn, readyTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, pickOrder, lanesInUse, freeLanePick, heldTasks, laneHeld, laneHome, restsOnLanes, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
+  recordReturn, consumeReturn, readyTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, pickOrder, lanesInUse, freeLanePick, heldTasks, laneHeld, laneHome, laneVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   graphRow, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,

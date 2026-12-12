@@ -1,0 +1,4 @@
+### Fixed
+
+- **A borrower says when its home was put on hold or set back to planned:** a task that borrowed a lane whose home is now on hold or set back to planned reads `Home task #<home> put on hold` or `set back to planned`, then `first pick for a free lane`, instead of `Lane went back to #<home>`, since the home holds no lane in either state. `show --queue` says the same.
+- **The draw-on-write painter skips only rows other tasks can change:** after a controller write, the painter now draws a task's programme graph row unless another task's document could change its text, so a borrower whose gate is at work shows `WORKING · IN PROGRESS` at once instead of its old row until the next pass. A home blocked on a pull request its page lists but does not track (another task may track it) is now left to the pass, marked, instead of being drawn `WORKING · LANE HELD` `Own PR: ...` while it is really `BLOCKED` with its lane lent.
