@@ -670,3 +670,165 @@ test('a line break other than CRLF or LF refuses the whole save, so no key is de
     }
   }
 });
+
+// Old names: every applied edit save forgets each recorded name that has no stored value after the
+// save, except a placeholder whose empty line is in the saved file. Forgetting touches only `names` in
+// the record: never the store, never the connections. Rows from the key-backup plan's closure matrix.
+const OLD = { kept: 'X1_TEST_KEPT_KEY', wiped: 'X1_TEST_WIPED_KEY', linked: 'X1_TEST_LINKED_KEY' };
+
+function recordOf(h) { return JSON.parse(fs.readFileSync(h.paths.manifest, 'utf8')); }
+
+// Three keys saved with toolkit env, one of them used by an app entry, then two of them gone from the
+// store outside a save (a Windows wipe, or a delete by hand). The record still names all three.
+async function afterWipe(t, options = {}) {
+  const clock = clockAt();
+  const h = harness(t, { clock, hidden: [sentinel(), sentinel(), sentinel(), sentinel()], ...options });
+  for (const name of Object.values(OLD)) assert.equal((await h.run('set', name)).code, 0);
+  new EnvManifest({ file: h.paths.manifest, now: () => new Date(clock.ms) }).update((record, at) => {
+    record.bindings.push({ harness: 'test-app', server: 'linked-server', name: OLD.linked, header: 'Authorization', scheme: 'Bearer', command: 'x', bound_at: at });
+  });
+  h.store.dropByHand(OLD.wiped);
+  h.store.dropByHand(OLD.linked);
+  clock.ms += 1000;
+  return { h, clock };
+}
+
+test('old names, rows 24 and 28: after a wipe the tab lists no missing name, and an applied save forgets them in the record only', async (t) => {
+  for (const route of ['the save helper', 'done']) {
+    await t.test(route, async (t) => {
+      const { h, clock } = await afterWipe(t);
+      assert.match((await h.run('status')).stdout, new RegExp(`^ {2}${OLD.wiped}: missing$`, 'm'), 'before the save the old name shows as missing');
+      await h.run('edit');
+      const file = editFile(h.paths);
+      assert.deepEqual(bodyOf(fs.readFileSync(file, 'utf8')), [`${OLD.kept}=${h.store.peek(OLD.kept)}`], 'row 24: missing names are not listed');
+      const added = sentinel();
+      const text = `${fs.readFileSync(file, 'utf8')}X1_TEST_ADDED_KEY=${added}\n`;
+      if (route === 'done') save(file, text);
+      else {
+        const watcher = h.env.editWatcher(file, { pid: 813, alive: () => true });
+        assert.equal(watcher.start(), true);
+        saveAndSettle({ clock, file, watcher }, text);
+      }
+      const done = await h.run('apply');
+      assert.equal(done.code, 0, done.stderr);
+      assert.match(done.stdout, /^added: X1_TEST_ADDED_KEY$/m);
+      assert.match(done.stdout, new RegExp(`^Dropped from your key list, because no value is saved for them: ${OLD.linked}, ${OLD.wiped}\\.$`, 'm'));
+      const record = recordOf(h);
+      assert.deepEqual(Object.keys(record.names).sort(), ['X1_TEST_ADDED_KEY', OLD.kept].sort(), 'only stored names stay');
+      assert.deepEqual(record.bindings.map((binding) => binding.name), [OLD.linked], 'row 29a: the connection stays');
+      assert.equal(h.store.removes, 0, 'forgetting a name never deletes from the store');
+      assert.equal(h.store.peek(OLD.kept) !== undefined && h.store.peek('X1_TEST_ADDED_KEY'), added);
+      const status = (await h.run('status')).stdout;
+      assert.doesNotMatch(status, new RegExp(OLD.wiped), 'the old name is gone from status');
+      assert.match(status, new RegExp(`^ {2}${OLD.linked}: missing, used by test-app \\(linked-server\\)$`, 'm'), 'row 29a: a connected entry still shows its missing key');
+      assert.match(status, /^3 keys:$/m);
+    });
+  }
+});
+
+test('old names, row 30: a placeholder whose empty line is in the saved file stays, while an old name goes in the same save', async (t) => {
+  const { h } = await afterWipe(t);
+  await h.run('edit');
+  const file = editFile(h.paths);
+  save(file, `${fs.readFileSync(file, 'utf8')}X1_TEST_LATER_KEY=\n`);
+  assert.equal((await h.run('apply')).code, 0);
+  let record = recordOf(h);
+  assert.equal(record.names.X1_TEST_LATER_KEY?.placeholder, true, 'the placeholder stays');
+  assert.ok(!(OLD.wiped in record.names) && !(OLD.linked in record.names));
+  // A later save that keeps the empty line keeps the placeholder; the old names stay gone.
+  await h.run('edit');
+  const next = editFile(h.paths);
+  assert.match(fs.readFileSync(next, 'utf8'), /^X1_TEST_LATER_KEY=\r?$/m);
+  save(next, `${fs.readFileSync(next, 'utf8')}# a note\n`);
+  assert.equal((await h.run('apply')).code, 0);
+  record = recordOf(h);
+  assert.equal(record.names.X1_TEST_LATER_KEY?.placeholder, true);
+  assert.match((await h.run('status')).stdout, /^ {2}X1_TEST_LATER_KEY: no value yet \(an empty line in your edit file\)$/m);
+  assert.equal(h.store.removes, 0);
+});
+
+test('old names, row 23: with nothing missing, a save forgets nothing and says nothing about it', async (t) => {
+  const clock = clockAt();
+  const h = harness(t, { clock, hidden: [sentinel(), sentinel(), sentinel()] });
+  for (const name of [OLD.kept, OLD.wiped]) assert.equal((await h.run('set', name)).code, 0);
+  clock.ms += 1000;
+  await h.run('edit');
+  const file = editFile(h.paths);
+  assert.deepEqual(bodyOf(fs.readFileSync(file, 'utf8')).map((line) => line.split('=')[0]), [OLD.kept, OLD.wiped]);
+  // A key added elsewhere while the tab is open is stored, so it stays in the record too.
+  assert.equal((await h.run('set', 'X1_TEST_ELSEWHERE_KEY')).code, 0);
+  clock.ms += 1000;
+  save(file, `${fs.readFileSync(file, 'utf8')}# a note\n`);
+  const done = await h.run('apply');
+  assert.equal(done.code, 0, done.stderr);
+  assert.doesNotMatch(done.stdout, /Dropped from your key list/);
+  assert.deepEqual(Object.keys(recordOf(h).names).sort(), ['X1_TEST_ELSEWHERE_KEY', OLD.kept, OLD.wiped].sort());
+});
+
+test('old names, row 29b: a refused save forgets nothing', async (t) => {
+  const refusals = {
+    'a line to fix': (text) => `${text}not a line\n`,
+    'a key changed elsewhere': (text, h) => { h.store.writeAll(new Map([[OLD.kept, sentinel()]])); return text.replace(new RegExp(`^${OLD.kept}=.*$`, 'm'), `${OLD.kept}=${sentinel()}`); },
+    'every key removed': (text) => without(text, OLD.kept),
+  };
+  for (const [label, change] of Object.entries(refusals)) {
+    await t.test(label, async (t) => {
+      const { h } = await afterWipe(t);
+      const before = JSON.stringify(recordOf(h).names);
+      await h.run('edit');
+      const file = editFile(h.paths);
+      save(file, change(fs.readFileSync(file, 'utf8'), h));
+      const done = await h.run('apply');
+      assert.equal(done.code, 1, label);
+      assert.equal(JSON.stringify(recordOf(h).names), before, `${label}: the record is unchanged`);
+      assert.equal(h.store.removes, 0);
+    });
+  }
+});
+
+test('old names, row 29c: set and import-codex-env never forget a name', async (t) => {
+  const runs = {
+    set: (h) => h.run('set', 'X1_TEST_SET_KEY'),
+    'import-codex-env': (h) => {
+      fs.mkdirSync(path.dirname(h.paths.codexEnvFile), { recursive: true });
+      fs.writeFileSync(h.paths.codexEnvFile, `X1_TEST_IMPORTED_KEY=${sentinel()}\n`);
+      return h.run('import-codex-env');
+    },
+  };
+  for (const [label, command] of Object.entries(runs)) {
+    await t.test(label, async (t) => {
+      const { h } = await afterWipe(t, { hidden: [sentinel(), sentinel(), sentinel(), sentinel()] });
+      const result = await command(h);
+      assert.equal(result.code, 0, result.stderr);
+      const names = Object.keys(recordOf(h).names);
+      for (const name of Object.values(OLD)) assert.ok(names.includes(name), `${label} kept ${name}`);
+      assert.equal(h.store.removes, 0);
+    });
+  }
+});
+
+test('old names: a key saved by another command while a save runs is never dropped from the record', async (t) => {
+  const { h, clock } = await afterWipe(t);
+  await h.run('edit');
+  const file = editFile(h.paths);
+  save(file, `${fs.readFileSync(file, 'utf8')}# a note\n`);
+  // The save lists the store after its writes; right after that listing, another command saves a key.
+  const list = h.store.list.bind(h.store);
+  let calls = 0;
+  h.store.list = () => {
+    const names = list();
+    // The second listing inside the save is the one taken after its writes.
+    if (new Error().stack.includes('checkSave')) calls += 1;
+    if (calls === 2 && !h.store.peek('X1_TEST_RACE_KEY')) {
+      clock.ms += 1000;
+      h.store.writeAll(new Map([['X1_TEST_RACE_KEY', sentinel()]]));
+      new EnvManifest({ file: h.paths.manifest, now: () => new Date(clock.ms) }).update((record, at) => { record.names.X1_TEST_RACE_KEY = { added_at: at, updated_at: at }; });
+    }
+    return names;
+  };
+  const done = await h.run('apply');
+  assert.equal(done.code, 0, done.stderr);
+  const names = Object.keys(recordOf(h).names);
+  assert.ok(names.includes('X1_TEST_RACE_KEY'), 'the key saved meanwhile keeps its name');
+  assert.ok(!names.includes(OLD.wiped), 'the old name still goes');
+});
