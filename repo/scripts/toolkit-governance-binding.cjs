@@ -318,6 +318,13 @@ function readDefaultBranchBinding(root, { runGit = defaultRunGit, timeout = GIT_
   }
   const effectiveText = effective.stdout.toString('utf8').trim();
   const resolved = validateRemoteIdentity(effectiveText);
+  // Outside a repository git prints the remote's name itself ("origin") as its URL. Before calling an
+  // address it cannot read a redirect, ask whether git can open this repository at all (a damaged HEAD).
+  if (!resolved.valid) {
+    const opened = git(['rev-parse', '--git-dir']);
+    if (opened.timedOut) return held(opened);
+    if (opened.status !== 0) return { status: 'unknown', error: 'repository-unreadable' };
+  }
   // The same repository spelt another way (https, ssh, with or without .git) is the same origin.
   if (!expectedRemote || !resolved.valid || repositoryIdForCanonicalRemote(resolved.canonical) !== repositoryIdForCanonicalRemote(expectedRemote)) return { status: 'unknown', error: 'remote-redirected' };
   if (/^(?:ssh|scp):\/\//.test(resolved.canonical) && HELD_SSH_ENVIRONMENT.some(set)) return { status: 'unknown', error: 'remote-redirected' };
@@ -394,6 +401,7 @@ const REFRESH_REASONS = Object.freeze({
   'remote-redirected': 'git would fetch origin from somewhere else (a URL rewrite, or a transport, proxy or TLS override in this repository\'s git config, git -c, GIT_CONFIG_COUNT or GIT_CONFIG_PARAMETERS, or GIT_SSH or GIT_SSH_COMMAND for an ssh origin), so the merged binding was not read. A GIT_SSH or GIT_SSH_COMMAND set for good (Plink or TortoiseGit) keeps every refresh of an ssh origin held, and turns queued offline are then dropped unwritten after seven days; an https origin is read normally',
   'shell-setting-refused': 'a Git setting this shell sets for every git command is not one Toolkit accepts for reading the merged settings',
   'config-unreadable': 'git could not read the git config here (this repository\'s own config, or the user\'s global or system config), so the merged binding was not read; git status names the file it cannot read',
+  'repository-unreadable': 'git could not open this repository here (its HEAD or git folder is damaged), so the merged binding was not read; git status names what it cannot read',
   'git-not-started': 'git could not be started here (it was not found, or this computer could not start it), so the merged binding was not read',
   'remote-unreachable': 'GitHub could not be reached (offline?)',
   'fetch-failed': 'the default branch could not be fetched',
@@ -426,6 +434,7 @@ const REFRESH_CAUSES = Object.freeze({
   'remote-redirected': 'git settings here would send the read somewhere other than origin',
   'shell-setting-refused': 'a Git setting this shell sets is not one Toolkit accepts; toolkit governance status names it',
   'config-unreadable': 'git could not read the git config here',
+  'repository-unreadable': 'git could not open this repository here',
   'git-not-started': 'git could not be started here',
   'remote-unreachable': 'GitHub could not be reached',
   'fetch-failed': 'the default branch could not be fetched',

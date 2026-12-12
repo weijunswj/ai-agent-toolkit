@@ -523,10 +523,11 @@ function notRebuilt(merged) {
 }
 
 // The open pull requests (finder.openForBoarding), or the problem that refuses when they cannot be read (a
-// train never guesses that none is inside it) or another account opened one of `boarding`.
-function openPulls(cwd, manifest, options, command, boarding = [], onto = null) {
+// train never guesses that none is inside it), another account opened one of `boarding`, or `onto` is
+// no open train of ours at its current head (`ontoPr`: the train a manifest's onto names).
+function openPulls(cwd, manifest, options, command, boarding = [], onto = null, ontoPr = null) {
   try {
-    return finder.openForBoarding(cwd, manifest.repository, options.live, boarding, onto);
+    return finder.openForBoarding(cwd, manifest.repository, options.live, boarding, onto, ontoPr);
   } catch (error) {
     return { problem: `could not read the open pull requests to check for unlisted ones inside the train (${error.message}): ${command} again online` };
   }
@@ -598,7 +599,7 @@ function build(cwd, manifest, options) {
   if (!isAncestor(cwd, main, onto)) throw new TrainError('--onto must contain main; rebuild the earlier train on main first');
   const stacked = onto !== main;
   const refuse = problems => ({ ok: false, branch, main, onto, stacked, boarded: [], ejected: [], problems });
-  const { open, problem } = openPulls(cwd, manifest, options, 'build', [[landing(manifest).map(member => member.pr), '']], stacked ? onto : null);
+  const { open, problem } = openPulls(cwd, manifest, options, 'build', [[landing(manifest).map(member => member.pr), '']], stacked ? onto : null, under ? under.pr : null);
   if (problem) return refuse([problem]);
   const trains = finder.openTrains(open.pulls, open.repository);
   // An open train's pushed branch only moves forward (a rebuild is no fast-forward, and a force push is

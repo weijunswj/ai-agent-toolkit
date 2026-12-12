@@ -459,10 +459,11 @@ function openContext(args, deps = {}) {
   // The session comes from --session only; an inherited environment never makes a session a writer.
   const writer = args.session ? { session: args.session, prefix: args.prefix || binding.writer_prefix } : null;
   // The account whose pull requests this run acts on (own-account.cjs, #1934): in the cloud sweep, which
-  // has no signed-in user, the programme's own account, the repository owner; elsewhere the signed-in user,
-  // which the graph reader reads when it needs it.
-  const account = cloud ? require('./own-account.cjs').OwnAccount.of(environment.GITHUB_REPOSITORY_OWNER, 'the repository owner the workflow named') : null;
-  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, cloud, login: cloud ? environment.SWEEP_LOGIN : null, account, settingsHome: settingsHomeOf(repoRoot, cloud, deps) };
+  // has no signed-in user, the repository owner the workflow names, which the graph reader takes only when
+  // GitHub says that owner is a user account; elsewhere the signed-in user. The reader reads either when it
+  // needs it.
+  const cloudOwner = cloud ? String(environment.GITHUB_REPOSITORY_OWNER || '') : null;
+  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, cloud, login: cloud ? environment.SWEEP_LOGIN : null, cloudOwner, settingsHome: settingsHomeOf(repoRoot, cloud, deps) };
 }
 
 // Where this computer keeps the controller settings for the repository (toolkit-controller-settings.cjs
@@ -798,7 +799,7 @@ function openPrsOf(context, parentDoc, docs, deps) {
     const open = reader.graphPullRequests('open', () => {});
     const now = nowText(deps);
     const facts = state.readOpenPrFacts({ reader, binding: context.binding, parent: parentDoc, docs: docs.map, open, now });
-    return { open_prs: state.openPrRows({ open, storeOpen: facts.store || [], parent: parentDoc, docs: docs.map, checks: facts.checks, now, binding: context.binding }),
+    return { open_prs: state.openPrRows({ open, storeOpen: facts.store || [], parent: parentDoc, docs: docs.map, checks: facts.checks, now, binding: context.binding, account: reader.ownAccount() }),
       ...(facts.store_unread ? { open_prs_store_unread: facts.store_unread } : {}), ...(facts.checks_unread ? { open_prs_checks_unread: facts.checks_unread } : {}) };
   } catch (error) {
     if (!error.code) throw error;
@@ -1339,7 +1340,7 @@ function prComments(context, number) {
 function makeReconciler(context) {
   return new state.Reconciler({
     store: context.store,
-    reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository, login: context.login || null, account: context.account || null }),
+    reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository, login: context.login || null, cloudOwner: context.cloudOwner ?? null }),
     mutator: new state.GitHubMutator({ transport: context.transport, repository: context.repository }),
     binding: context.binding, writer: context.writer, toolkitVersion: context.version,
     refreshFacts: context.writer?.by_hash === true, now: context.now,

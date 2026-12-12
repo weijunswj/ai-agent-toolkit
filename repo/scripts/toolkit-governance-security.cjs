@@ -795,6 +795,7 @@ function sameValues(a, b) {
 function dependencySecurity(root, { offline = false, reader = ghSecurityReader, protectionResult = null, toolkitRoot = ROOT } = {}) {
   let identity;
   try { identity = governance.readIdentity(root); } catch { return verdict('unverified', 'identity-unreadable'); }
+  if (governance.UNREADABLE_REPOSITORY.includes(identity.reason)) return verdict('unverified', 'identity-unreadable');
   const slug = identity.valid ? governance.remoteSlug(identity.remote) : null;
   if (!identity.valid || identity.remote.host !== 'github.com' || !slug) return verdict('not-applicable', 'not-a-github-repository');
   const detected = detectEcosystems(root);

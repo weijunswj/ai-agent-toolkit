@@ -200,6 +200,7 @@ function takeoverContext({ folder = process.cwd(), environment = process.env, ho
     return `Nothing is started. Run exactly \`node "${managedScript('toolkit-governance.cjs')}" status --json\` in this folder once, then this command once more. `
       + `Only if it says this again, tell the user exactly this, then end your turn: "\`controller takeover\` could not check Toolkit's GitHub governance for ${name}, so nothing was started. Type it again in a moment."`;
   }
+  if (governance.rule === 'E1') return refuse(`found that ${require('./toolkit-governance-state.cjs').unreadableRepositoryText(governance.reason)} in this folder, so governance cannot be read: restore that file from a good copy, then type it again.`);
   if (governance.state === 'ERROR') return refuse(`found that the programme file of ${name} cannot be used: type \`toolkit governance\` there first.`);
   if (governance.state === 'UNDECIDED') return refuse(`${takes} Toolkit's GitHub governance is not decided yet for ${name}: type \`toolkit governance\` there first. ${TAKEOVER_SENTENCE}`);
   if (governance.reason === 'no-git') return refuse(`${takes} its folder is in no Git repository. Open a chat in the repository's folder and type it there. ${TAKEOVER_SENTENCE}`);

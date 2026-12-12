@@ -104,6 +104,7 @@ function noForcePushRuleset(root, { reader = ghRulesetReader } = {}) {
 function readVerdict(root, reader, verdict) {
   let identity;
   try { identity = governance.readIdentity(root); } catch { return Object.freeze({ status: 'unverified', reason: 'identity-unreadable', bypass: null }); }
+  if (governance.UNREADABLE_REPOSITORY.includes(identity.reason)) return Object.freeze({ status: 'unverified', reason: 'identity-unreadable', bypass: null });
   const slug = identity.valid ? governance.remoteSlug(identity.remote) : null;
   if (!identity.valid || identity.remote.host !== 'github.com' || !slug) {
     return Object.freeze({ status: 'not-applicable', reason: 'not-a-github-repository', bypass: null });
