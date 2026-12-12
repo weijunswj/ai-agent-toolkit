@@ -1,7 +1,7 @@
 'use strict';
 
-// The test-split engine: runner pieces claim test units, the shard manifest
-// (repo/contracts/ci/test-shards.json) splits them into legs per system by measured time, one leg
+// The test-split engine: runner pieces claim test units, the legs of the repository's test config
+// (.github/toolkit-tests.json, read by config.cjs) split them per system by measured time, one leg
 // runs in its own temp folder and writes a summary, a passing leg re-measures its over-budget units
 // alone, and the CI check proves from the leg summaries that every unit ran exactly once per system
 // with no failure. The completeness model and its table test are in
@@ -31,8 +31,8 @@ const { removeHeld } = require('../toolkit-held-remove.cjs');
 const nodeTest = require('./pieces/node-test.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
-const MANIFEST_REL = 'repo/contracts/ci/test-shards.json';
-const MANIFEST_SCHEMA = 'toolkit-test-shards/v1';
+// The shard manifest is the legs, budgets and durations of the repository's test config.
+const { CONFIG_REL: MANIFEST_REL, CONFIG_SCHEMA: MANIFEST_SCHEMA } = require('./config.cjs');
 const SUMMARY_SCHEMA = 'toolkit-test-summary/v1';
 // The keys a summary keeps for its own values: summarize() and TestRun.run() set the first six,
 // run-tests.cjs adds the shard, attempt, run id and commit. A piece field never takes one of them.
@@ -309,6 +309,20 @@ function relativeTestFile(root, file) {
   return path.relative(root, path.resolve(root, file)).split(path.sep).join('/');
 }
 
+// Every problem with the results of the jobs a check needs (the toJSON(needs) object): each required
+// job is there, and every job in it succeeded. A skipped, failed or cancelled job fails the check.
+function jobErrors(needs, requiredJobs) {
+  if (!Array.isArray(requiredJobs) || requiredJobs.length === 0) return ['the jobs the check requires are not named'];
+  if (!needs || typeof needs !== 'object' || Array.isArray(needs) || Object.keys(needs).length === 0) return ['the test leg results (needs) are missing'];
+  const errors = [];
+  for (const job of requiredJobs) if (!Object.hasOwn(needs, job)) errors.push(`required job ${job} is missing from needs`);
+  for (const [job, value] of Object.entries(needs)) {
+    const result = value && value.result;
+    if (result !== 'success') errors.push(`test job ${job} finished as ${result || 'unknown'}, not success`);
+  }
+  return errors;
+}
+
 // The one check behind the aggregate CI step: every leg succeeded, and for each system the leg
 // summaries cover the discovered files exactly once, each with at least one test and no failure.
 // requiredJobs: the jobs `needs` must hold; a missing or empty list fails the check. commit: when
@@ -325,14 +339,7 @@ function verifyCiSummaries({ manifest, discovered, summaries, needs, requiredJob
   errors.push(...listErrors.map((error) => `${SKIPS_REL}: ${error}`));
   const allowed = skipList === undefined || listErrors.length ? new Map() : allowedSkips(skipList);
   const skippedOn = new Map(SYSTEMS.map((system) => [system, new Set()]));
-  if (!needs || typeof needs !== 'object' || Array.isArray(needs) || Object.keys(needs).length === 0) errors.push('the test leg results (needs) are missing');
-  else {
-    for (const job of requiredJobs) if (!Object.hasOwn(needs, job)) errors.push(`required job ${job} is missing from needs`);
-    for (const [job, value] of Object.entries(needs)) {
-      const result = value && value.result;
-      if (result !== 'success') errors.push(`test job ${job} finished as ${result || 'unknown'}, not success`);
-    }
-  }
+  errors.push(...jobErrors(needs, requiredJobs));
   const bySystem = new Map(SYSTEMS.map((system) => [system, new Map()]));
   for (const summary of summaries) {
     if (!summary || summary.schema !== SUMMARY_SCHEMA) {
@@ -801,6 +808,7 @@ module.exports = Object.freeze({
   discoverUnits,
   estimateShardSeconds,
   fileLimit,
+  jobErrors,
   loadManifest,
   loadSkipList,
   manifestErrors,

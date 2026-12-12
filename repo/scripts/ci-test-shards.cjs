@@ -1,81 +1,119 @@
 'use strict';
 
-// Toolkit's binding of the test-split engine (repo/scripts/test-split/engine.cjs): its runner pieces
-// (node --test over repo/tests/*.test.cjs, Python unittest over the design-system generator's tests),
-// the unclaimed-tests check's ignores, the jobs of .github/workflows/validate.yml the CI check
-// requires, and the drift guard that pins validate.yml word for word. The shard manifest
-// (repo/contracts/ci/test-shards.json) splits the test files of each system (linux, windows) into
-// named shards: every shard but one lists its files, and exactly one `rest` shard takes every file no
-// other shard names, so a new test file always runs. These are pure functions: run-tests.cjs and the
-// engine own the effects (temp folder, child processes, summaries).
+// Toolkit's binding of the test-split engine (repo/scripts/test-split/engine.cjs). Its test config,
+// .github/toolkit-tests.json (repo/scripts/test-split/config.cjs), names the runner pieces (node --test
+// over repo/tests/*.test.cjs, Python unittest over the design-system generator's tests), the
+// unclaimed-tests check's ignores and the legs: each system's named shards list their files, and one
+// `rest` shard takes every file no other shard names, so a new test file always runs. The tests run
+// only in the rendered Toolkit Tests workflow (.github/workflows/toolkit-tests.yml, its drift guard in
+// toolkit-tests-workflow.cjs). This file holds the jobs each of Toolkit's CI checks requires, the two
+// workflows' light-route profiles, and the drift guard that pins .github/workflows/validate.yml word
+// for word. These are pure functions apart from the config reads: run-tests.cjs and the engine own the
+// effects (temp folder, child processes, summaries).
 
+const fs = require('node:fs');
+const path = require('node:path');
 const engine = require('./test-split/engine.cjs');
-const nodeTest = require('./test-split/pieces/node-test.cjs');
-const { unittestPiece } = require('./test-split/pieces/unittest.cjs');
+const testConfig = require('./test-split/config.cjs');
+const testsWorkflow = require('./toolkit-tests-workflow.cjs');
 
 const { ROOT, SYSTEMS, shardIds } = engine;
-// The runner pieces whose units Toolkit's CI runs.
-const PIECES = Object.freeze([nodeTest, unittestPiece({ dirs: ['skills/frontend-art-direction/tools/design-system-generator/tests'] })]);
 // The command that runs the shard engine: a package.json test script may run it.
 const ENGINE_COMMAND = 'node repo/scripts/run-tests.cjs';
-// The unclaimed-tests check's answers (run-tests.cjs --unclaimed): { glob, reason } for tracked
-// files that look like tests but are not, each with its reason. None today.
-const UNCLAIMED_IGNORES_REL = 'repo/scripts/ci-test-shards.cjs UNCLAIMED_IGNORES';
-const UNCLAIMED_IGNORES = Object.freeze([]);
-// The jobs that run the test files and the hook pack. On a pull request title or body edit the route
+// Where the unclaimed-tests check's answers live: { glob, tool?, reason } entries, each with its reason.
+const UNCLAIMED_IGNORES_REL = `${testConfig.CONFIG_REL} unclaimed_ignores`;
+
+// The runner pieces Toolkit's test config binds; a config that is not usable stops every runner mode.
+function loadPieces(root = ROOT) {
+  return testConfig.piecesFrom(testConfig.loadConfig(root));
+}
+
+// The unclaimed-tests check's answers in Toolkit's test config.
+function loadIgnores(root = ROOT) {
+  return testConfig.assertConfig(testConfig.loadConfig(root)).unclaimed_ignores;
+}
+
+// The Toolkit Tests workflow's legs: one job per system, a matrix member per shard.
+const LEG_JOBS = Object.freeze(SYSTEMS.map((system) => `tests-${system}`));
+// The validate.yml jobs that run tests or the hook pack. On a pull request title or body edit the route
 // job can skip them all and the gate job reuses their results from an earlier run that tested the
 // same commit (repo/scripts/ci-validate-route.cjs); every other event runs them.
-const TEST_JOBS = Object.freeze(['tests-linux', 'tests-windows', 'tests-clock-ahead', 'hook-pack', 'hook-pack-windows']);
-// The jobs the required validate check needs: the gate (every repository check plus the test legs,
-// run here or reused) and the issue-closure job, which reads the pull request text on every event.
-// Personal data is the copied guard's own required check (personal-data), as in every governed repository.
+const TEST_JOBS = Object.freeze(['tests-clock-ahead', 'hook-pack', 'hook-pack-windows']);
+// The jobs the required validate check needs: the gate (every repository check, and the test jobs
+// above, run here or reused) and the issue-closure job, which reads the pull request text on every
+// event. Personal data is the copied guard's own required check (personal-data), as in every governed
+// repository, and the test legs are the Toolkit Tests workflow's (its tests job).
 const REQUIRED_JOBS = Object.freeze(['gate', 'issue-closure']);
-// The jobs each `--verify-ci --legs <name>` call needs to see succeed.
-const LEG_SETS = Object.freeze({ validate: REQUIRED_JOBS, gate: TEST_JOBS });
+// The Toolkit Tests job the required tests check needs: the tests-gate job, which checks the legs (run
+// here or reused) from their summaries. On a light run the legs are skipped, so the tests job needs only
+// the tests-gate job, as validate.yml's validate job needs its gate.
+const TESTS_REQUIRED_JOBS = Object.freeze(['tests-gate']);
+// The jobs each check needs to see succeed: `--verify-ci` (the tests-gate job, the legs from their
+// summaries) and `--verify-jobs gate|validate|tests` (validate.yml's gate and validate jobs, and the
+// Toolkit Tests tests job).
+const LEG_SETS = Object.freeze({ legs: LEG_JOBS, gate: TEST_JOBS, validate: REQUIRED_JOBS, tests: TESTS_REQUIRED_JOBS });
+// The job sets `--verify-jobs` takes.
+const VERIFY_JOB_SETS = Object.freeze(['gate', 'validate', 'tests']);
 const JOB_ORDER = Object.freeze(['route', ...TEST_JOBS, 'issue-closure', 'gate', 'validate']);
-// The Windows hook-pack groups: each matrix member runs the families joined by +.
+// The hook-pack groups: each matrix member runs the families joined by +.
+const HOOK_PACK_LINUX_GROUPS = Object.freeze(['attribution+closure-matrix+env-edit+governance+merge+merge-auto+merge-launch+push', 'closure-shell+fault+gate-chat+issue-closure+merge-sequence']);
 const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+issue-closure', 'closure-matrix', 'closure-shell', 'env-edit+fault+gate-chat+merge-auto+merge-launch', 'governance', 'merge', 'merge-sequence+push']);
+// The prefix of the clock-ahead job's summary artifact, which names the commit a validate run tested.
+const CLOCK_AHEAD_SUMMARY = 'clock-ahead-summary';
+
+// The two workflows the light route serves (ci-validate-route.cjs): the file, the check runs each of
+// its reusable jobs reports in a run that ran it (a matrix job adds its value in brackets), and the
+// artifact prefixes whose `<prefix>-attempt-<n>-<commit>` names say which commit that run tested.
+const WORKFLOWS = Object.freeze({
+  validate: Object.freeze({
+    path: '.github/workflows/validate.yml',
+    name: 'Validate',
+    checkNames: () => ({
+      'tests-clock-ahead': ['tests-clock-ahead'],
+      'hook-pack': HOOK_PACK_LINUX_GROUPS.map((group) => `hook-pack (${group})`),
+      'hook-pack-windows': HOOK_PACK_WINDOWS_GROUPS.map((group) => `hook-pack-windows (${group})`),
+    }),
+    artifactPrefixes: () => [CLOCK_AHEAD_SUMMARY],
+  }),
+  tests: Object.freeze({
+    path: testsWorkflow.WORKFLOW_REL,
+    name: 'Toolkit Tests',
+    checkNames: (manifest) => Object.fromEntries(SYSTEMS.map((system) => [`tests-${system}`, shardIds(manifest, system).map((id) => `tests-${system} (${id})`)])),
+    artifactPrefixes: (manifest) => SYSTEMS.flatMap((system) => shardIds(manifest, system)).map((id) => `test-summary-${id}`),
+  }),
+});
 
 // Every test unit the pieces find, repo-relative with forward slashes, sorted. A unit two pieces
 // claim stops every runner mode.
-function discoverTestFiles(root = ROOT, pieces = PIECES) {
+function discoverTestFiles(root = ROOT, pieces = loadPieces(root)) {
   const { units, errors } = engine.discoverUnits(root, pieces);
   if (errors.length) throw new Error(`Test units claimed by more than one runner piece:\n- ${errors.join('\n- ')}`);
   return units;
 }
 
 // Entries named like a test that would not run; every runner mode refuses to run while one exists.
-function testFileErrors(root = ROOT, pieces = PIECES) {
+function testFileErrors(root = ROOT, pieces = loadPieces(root)) {
   return pieces.flatMap((piece) => piece.unitErrors(root)).sort();
 }
 
-// The engine's CI check, requiring the validate job's needs unless the call names other jobs.
+// The engine's summary check, requiring the Toolkit Tests legs unless the call names other jobs.
 function verifyCiSummaries(options) {
-  return engine.verifyCiSummaries({ ...options, requiredJobs: options.requiredJobs === undefined ? REQUIRED_JOBS : options.requiredJobs });
+  return engine.verifyCiSummaries({ ...options, requiredJobs: options.requiredJobs === undefined ? LEG_JOBS : options.requiredJobs });
 }
 
-const RUNNER = { linux: 'ubuntu-latest', windows: 'windows-latest' };
-// The gate job's summary check (the test legs) and the validate job's (the jobs it needs). Both
-// re-read the shard summaries and the commit they tested.
-const GATE_VERIFY_COMMAND = 'node repo/scripts/run-tests.cjs --verify-ci "$RUNNER_TEMP/test-summaries" --legs gate';
-const VERIFY_COMMAND = 'node repo/scripts/run-tests.cjs --verify-ci "$RUNNER_TEMP/test-summaries"';
+// The tests-gate job's summary check, the validate.yml gate's check of its test jobs and the validate job's
+// check of the jobs it needs.
+const TESTS_VERIFY_COMMAND = 'node repo/scripts/run-tests.cjs --verify-ci "$RUNNER_TEMP/test-summaries"';
+const GATE_VERIFY_COMMAND = 'node repo/scripts/run-tests.cjs --verify-jobs gate';
+const VERIFY_COMMAND = 'node repo/scripts/run-tests.cjs --verify-jobs validate';
+const TESTS_RESULT_COMMAND = 'node repo/scripts/ci-validate-route.cjs tests-result';
 const GATE_STEP = 'Run validation';
-const ROUTE_COMMAND = 'node repo/scripts/ci-validate-route.cjs route';
-const LEGS_COMMAND = 'node repo/scripts/ci-validate-route.cjs legs';
+const TESTS_STEP = 'Check the test legs';
+const ROUTE_COMMAND = 'node repo/scripts/ci-validate-route.cjs route validate';
+const LEGS_COMMAND = 'node repo/scripts/ci-validate-route.cjs legs validate';
 // A gate command other than the last: one repository script with plain arguments and no shell syntax.
 const PLAIN_GATE_COMMAND = /^node repo\/scripts\/[A-Za-z0-9._-]+\.cjs( [A-Za-z0-9._=\/-]+)*$/;
-// Ways to make a test step pass without running the tests; none may appear anywhere in the workflow.
-const FORBIDDEN = [
-  [/continue-on-error/, 'continue-on-error'],
-  [/\|\|\s*(true|exit|:|echo\b)/, 'a command that hides a failure with ||'],
-  [/\bset\s+\+e\b/, 'set +e'],
-  [/shell["']?\s*:/, 'a shell: setting (a custom shell can drop bash -e)'],
-  [/(^|[;&|]\s*|\s)exit\s+0\b/m, 'exit 0'],
-  [/--test-(name|skip)-pattern|--test-only|--test-shard/, 'a node --test filter'],
-  [/^\s*if:\s*(false|\$\{\{\s*false\s*\}\})\s*$/m, 'if: false'],
-  [/^\s*(include|exclude):/m, 'a matrix include or exclude'],
-  [/node --test\b/, 'node --test outside the runner'],
-];
+const { FORBIDDEN, withPinUpdatesAccepted } = testsWorkflow;
 
 const CHECKOUT_STEP = [
   '      - name: Checkout',
@@ -96,48 +134,6 @@ const SKIPPED_ON_LIGHT = [
   '    needs: [route]',
   "    if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}",
 ];
-
-// The exact text of one system's test job. Pinning it whole means a narrowed file list, a filter,
-// a condition, a masked exit code or a matrix edit is a visible change to this function too.
-function testJobText(system, ids) {
-  return [
-    `  tests-${system}:`,
-    ...SKIPPED_ON_LIGHT,
-    `    runs-on: ${RUNNER[system]}`,
-    '    timeout-minutes: 30',
-    '    strategy:',
-    '      fail-fast: false',
-    '      matrix:',
-    `        shard: [${ids.join(', ')}]`,
-    '    steps:',
-    ...CHECKOUT_STEP,
-    '',
-    '      - name: Install dependencies',
-    '        run: npm ci --ignore-scripts',
-    '',
-    '      - name: Set up Python',
-    '        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0',
-    '        with:',
-    "          python-version: '3.12'",
-    '',
-    '      - name: Run test shard',
-    `        run: node repo/scripts/run-tests.cjs --shard \${{ matrix.shard }} --os ${system} --temp-root "\${{ runner.temp }}/tests" --summary "\${{ runner.temp }}/summary/test-summary-\${{ matrix.shard }}-attempt-\${{ github.run_attempt }}.json"`,
-    '',
-    // A failed shard still uploads its summary, so the gate job names the failed tests. Each run
-    // attempt uploads its own artifact: a re-run of a failed shard adds a second one, and the
-    // gate job keeps the newest attempt of each shard (two artifacts of one name would leave it
-    // reading whichever the download picked, the failed one included). The name ends with the
-    // tested commit, so the route job can tell which commit a run's summaries belong to.
-    '      - name: Upload test summary',
-    '        if: ${{ !cancelled() }}',
-    '        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2',
-    '        with:',
-    '          name: test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}-${{ github.sha }}',
-    '          path: ${{ runner.temp }}/summary/test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json',
-    '          if-no-files-found: error',
-    '          retention-days: 7',
-  ].join('\n');
-}
 
 // The route job: a full or a light run (repo/scripts/ci-validate-route.cjs). It reads the event and
 // earlier runs of this workflow with a read-only token, and on any doubt or error it chooses full.
@@ -162,8 +158,9 @@ const ROUTE_JOB = [
 ].join('\n');
 
 // The exact text of the clock-ahead job: the test files that pin a calendar date, run with Node's
-// clock moved 400 days ahead (run-tests.cjs --clock-ahead). It uploads no summary, so it never
-// counts toward shard coverage; the gate job needs it, so a failure fails the required check.
+// clock moved 400 days ahead (run-tests.cjs --clock-ahead). Its summary never counts toward leg
+// coverage; its artifact name records the commit this run tested, so a light run knows which commit
+// an earlier run's results belong to. The gate job needs it, so a failure fails the required check.
 const CLOCK_AHEAD_JOB = [
   '  tests-clock-ahead:',
   ...SKIPPED_ON_LIGHT,
@@ -181,11 +178,17 @@ const CLOCK_AHEAD_JOB = [
   "          python-version: '3.12'",
   '',
   '      - name: Run the tests that pin a date with the clock 400 days ahead',
-  '        run: node repo/scripts/run-tests.cjs --clock-ahead --clock-offset-days 400 --temp-root "${{ runner.temp }}/tests"',
+  `        run: node repo/scripts/run-tests.cjs --clock-ahead --clock-offset-days 400 --temp-root "\${{ runner.temp }}/tests" --summary "\${{ runner.temp }}/summary/${CLOCK_AHEAD_SUMMARY}-attempt-\${{ github.run_attempt }}.json"`,
+  '',
+  '      - name: Upload the clock-ahead summary',
+  '        if: ${{ !cancelled() }}',
+  '        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2',
+  '        with:',
+  `          name: ${CLOCK_AHEAD_SUMMARY}-attempt-\${{ github.run_attempt }}-\${{ github.sha }}`,
+  `          path: \${{ runner.temp }}/summary/${CLOCK_AHEAD_SUMMARY}-attempt-\${{ github.run_attempt }}.json`,
+  '          if-no-files-found: error',
+  '          retention-days: 7',
 ].join('\n');
-
-// The Linux hook-pack groups, joined by + as on Windows.
-const HOOK_PACK_LINUX_GROUPS = Object.freeze(['attribution+closure-matrix+env-edit+governance+merge+merge-auto+merge-launch+push', 'closure-shell+fault+gate-chat+issue-closure+merge-sequence']);
 
 // Each system splits the hook pack into groups of families balanced by measured time (the pack's
 // scoreboard gives each family's seconds), each group in its own job: not one job per family, since
@@ -219,16 +222,9 @@ function hookPackJob(name, runsOn, groups, budgetSeconds) {
 const HOOK_PACK_JOB = hookPackJob('hook-pack', 'ubuntu-latest', HOOK_PACK_LINUX_GROUPS, 360);
 const HOOK_PACK_WINDOWS_JOB = hookPackJob('hook-pack-windows', 'windows-latest', HOOK_PACK_WINDOWS_GROUPS, 420);
 
-// The check run names each test job reports in a run that ran it, by job: a matrix job adds its
-// value in brackets. The route job requires every one of them to have passed in a run it reuses.
-function testJobCheckNames(manifest) {
-  return {
-    'tests-linux': shardIds(manifest, 'linux').map((id) => `tests-linux (${id})`),
-    'tests-windows': shardIds(manifest, 'windows').map((id) => `tests-windows (${id})`),
-    'tests-clock-ahead': ['tests-clock-ahead'],
-    'hook-pack': HOOK_PACK_LINUX_GROUPS.map((group) => `hook-pack (${group})`),
-    'hook-pack-windows': HOOK_PACK_WINDOWS_GROUPS.map((group) => `hook-pack-windows (${group})`),
-  };
+// The check run names each reusable job of a workflow reports in a run that ran it, by job.
+function testJobCheckNames(manifest, workflow = 'validate') {
+  return WORKFLOWS[workflow].checkNames(manifest);
 }
 
 const ISSUE_CLOSURE_JOB = [
@@ -263,17 +259,14 @@ const GATE_HEADER = [
   '    permissions:',
   '      actions: read',
   '      contents: read',
-  '    outputs:',
-  '      legs_run_id: ${{ steps.legs.outputs.run_id }}',
-  '      legs_reused: ${{ steps.legs.outputs.reused }}',
-  '      legs_tested: ${{ steps.legs.outputs.tested }}',
   '    steps:',
 ];
+const GATE_STEP_NAMES = Object.freeze(['Checkout', 'Set up Node', 'Install dependencies', 'Find the test legs', GATE_STEP]);
 
 // The exact text of the gate job around its gate commands. The commands stay listed only in
 // validate.yml, the one gate list; each is checked on its own (PLAIN_GATE_COMMAND, GATE_VERIFY_COMMAND
-// last). The "Find the test legs" step gives the test job results and the run whose summaries to
-// read: this run's, or, on a light run, the earlier run's, checked again here.
+// last). The "Find the test legs" step gives the test job results: this run's, or, on a light run,
+// the earlier run's, checked again here.
 function gateJobText(commands) {
   return [
     ...GATE_HEADER,
@@ -292,27 +285,12 @@ function gateJobText(commands) {
     '          NEEDS: ${{ toJSON(needs) }}',
     `        run: ${LEGS_COMMAND}`,
     '',
-    '      - name: Download test summaries',
-    '        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2',
-    '        with:',
-    '          pattern: test-summary-*',
-    '          path: ${{ runner.temp }}/test-summaries',
-    '          merge-multiple: true',
-    '          run-id: ${{ steps.legs.outputs.run_id }}',
-    "          github-token: ${{ steps.legs.outputs.reused == 'true' && github.token || '' }}",
-    '',
-    '      - name: Set up Python',
-    '        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0',
-    '        with:',
-    "          python-version: '3.12'",
-    '',
     '      # The one gate list: `npm run validate:all` runs these same commands (repo/scripts/run-validation-gate.cjs),',
-    '      # except that locally the last command runs every test file instead of checking the shard summaries.',
+    '      # with the Toolkit Tests checks in place of the last one and every test file run locally.',
     `      - name: ${GATE_STEP}`,
     '        env:',
     '          DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}',
     '          TEST_LEGS: ${{ steps.legs.outputs.legs }}',
-    '          TESTED_COMMIT: ${{ steps.legs.outputs.tested }}',
     '          PR_BODY: ${{ github.event.pull_request.body }}',
     '        run: |',
     ...commands.map((command) => `          ${command}`),
@@ -324,41 +302,38 @@ const AGGREGATE_HEADER = [
   `    needs: [${REQUIRED_JOBS.join(', ')}]`,
   '    if: ${{ !cancelled() }}',
   '    runs-on: ubuntu-latest',
-  '    timeout-minutes: 15',
+  '    timeout-minutes: 45',
   '    permissions:',
   '      actions: read',
   '      contents: read',
   '    steps:',
 ];
+const VALIDATE_STEP_NAMES = Object.freeze(['Checkout', 'Set up Node', 'Check every job passed', 'Check the Toolkit Tests result']);
 
-// The exact text of the required validate job: no condition on any step, the summaries the gate
-// job checked downloaded again, and one command, the summary check over the jobs it needs.
+// The exact text of the required validate job: no condition on any step, the jobs it needs checked,
+// then the Toolkit Tests result on this commit. Until the owner adds `tests` to the required checks,
+// this cross-workflow read keeps a failed test failing the required validate check too.
 const VALIDATE_JOB = [
   ...AGGREGATE_HEADER,
   ...CHECKOUT_STEP,
   '',
-  '      - name: Download test summaries',
-  '        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2',
-  '        with:',
-  '          pattern: test-summary-*',
-  '          path: ${{ runner.temp }}/test-summaries',
-  '          merge-multiple: true',
-  '          run-id: ${{ needs.gate.outputs.legs_run_id || github.run_id }}',
-  "          github-token: ${{ needs.gate.outputs.legs_reused == 'true' && github.token || '' }}",
-  '',
   '      - name: Check every job passed',
   '        env:',
   '          TEST_LEGS: ${{ toJSON(needs) }}',
-  '          TESTED_COMMIT: ${{ needs.gate.outputs.legs_tested }}',
-  '        run: |',
-  `          ${VERIFY_COMMAND}`,
+  `        run: ${VERIFY_COMMAND}`,
+  '',
+  '      - name: Check the Toolkit Tests result',
+  '        env:',
+  '          GH_TOKEN: ${{ github.token }}',
+  '          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}',
+  `        run: ${TESTS_RESULT_COMMAND}`,
 ].join('\n');
 
 // The commands of the named step's `run: |` block, one per line.
 function gateCommands(source, stepName = GATE_STEP) {
   const lines = source.replace(/\r\n/g, '\n').split('\n');
   const start = lines.findIndex((line) => line === `      - name: ${stepName}`);
-  if (start === -1) throw new Error(`validate.yml has no "${stepName}" step.`);
+  if (start === -1) throw new Error(`the workflow has no "${stepName}" step.`);
   const run = lines.findIndex((line, index) => index > start && /^ {8}run: \|\s*$/.test(line));
   const nextStep = lines.findIndex((line, index) => index > start && /^ {6}- /.test(line));
   if (run === -1 || (nextStep !== -1 && run > nextStep)) throw new Error(`The "${stepName}" step has no multi-line run block.`);
@@ -396,44 +371,39 @@ const WORKFLOW_HEADER = [
   "  group: validate-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",
   "  cancel-in-progress: ${{ github.event.action != 'edited' }}",
   '',
-  '# The route job decides first (repo/scripts/ci-validate-route.cjs). A pull request title or body',
-  '# edit is a light run when an earlier run of this workflow tested the same head: the same tested',
-  '# merge commit (named in its summary artifacts), or an older merge of that head into a base commit',
-  '# today\'s base contains when the base moved nothing that decides what the tests run (the required',
-  '# check is not strict, so the pull request already stood on those results); every test and',
-  '# hook-pack job passed in its newest attempt, and its summaries still kept. A light run skips the test and',
-  '# hook-pack jobs and the gate job reuses that run\'s results. Every other event, and any doubt or',
-  '# error, is a full run. The test files run in shards on Linux and Windows',
-  '# (repo/contracts/ci/test-shards.json), and each summary records the commit it tested. The gate',
-  '# job runs after every shard, also when one failed: its "Run validation" step runs the repository',
-  '# checks, fails any test file over its time budget (check-test-durations.cjs), and then proves from',
-  '# the shard summaries that each system ran every test file once with no failure on this run\'s',
-  '# commit. A failed, cancelled or skipped shard fails it (a shard over its timeout counts as',
-  '# cancelled). Each run attempt uploads its own summary artifact and the check keeps the newest',
-  '# attempt of each shard, so re-running a failed shard can clear it. The tests-clock-ahead job runs',
-  '# the test files that pin a calendar date with Node\'s clock 400 days ahead, so a test that only',
-  '# passes near the date it pins fails now rather than months later. The hook-pack job runs the pack',
-  '# on Linux and hook-pack-windows on Windows, each in groups of families. The issue-closure job checks live',
-  '# PR text and all commits against native descendant state, and that each known-bad hook-pack row',
-  '# names an open issue (toolkit-hook-pack.cjs check-issues). It runs on every event, light runs',
-  '# included, so a fixed body clears it without a new commit. Personal data and plain text are',
-  '# checked by the copied personal data guard and plain-text workflows, each its own required check.',
-  '# The required validate job needs the gate and issue-closure jobs and checks the shard summaries',
-  '# again; a cancelled run reports it as cancelled, not failed.',
+  '# The test files run in the Toolkit Tests workflow (toolkit-tests.yml, rendered from the test config',
+  '# .github/toolkit-tests.json), whose tests job proves every test file ran once per system with no',
+  '# failure. This workflow runs the repository checks and the jobs that are not test legs. The route',
+  '# job decides first (repo/scripts/ci-validate-route.cjs). A pull request title or body edit is a',
+  '# light run when an earlier run of this workflow ran its test and hook-pack jobs on the same head:',
+  '# the same tested merge commit (named in its clock-ahead summary artifact), or an older merge of that',
+  '# head into a base commit today\'s base contains when the base moved nothing that decides what the',
+  '# tests run (the required check is not strict, so the pull request already stood on those results);',
+  '# every such job passed in its newest attempt, and its summary still kept. A light run skips them and',
+  '# the gate job reuses that run\'s results. Every other event, and any doubt or error, is a full run.',
+  '# The tests-clock-ahead job runs the test files that pin a calendar date with Node\'s clock 400 days',
+  '# ahead, so a test that only passes near the date it pins fails now rather than months later. The',
+  '# hook-pack job runs the pack on Linux and hook-pack-windows on Windows, each in groups of families.',
+  '# The gate job runs after them, also when one failed: its "Run validation" step runs the repository',
+  '# checks, then fails unless every one of those jobs passed (a cancelled or skipped one fails it, and a',
+  '# job over its timeout counts as cancelled). The issue-closure job checks live PR text and all',
+  '# commits against native descendant state, and that each known-bad hook-pack row names an open issue',
+  '# (toolkit-hook-pack.cjs check-issues). It runs on every event, light runs included, so a fixed body',
+  '# clears it without a new commit. Personal data and plain text are checked by the copied personal',
+  '# data guard and plain-text workflows, each its own required check. The required validate job needs',
+  '# the gate and issue-closure jobs, and then waits for the Toolkit Tests run on this commit and fails',
+  '# unless its tests job passed, so a failed test fails this required check too until the tests check',
+  '# is required on its own. A cancelled run reports it as cancelled, not failed.',
   'jobs:',
 ].join('\n');
 
-// The exact text of the whole of validate.yml for a manifest and a gate command list. Comparing the
-// file against it leaves no room for a line the job parser or a pattern does not see: a comment that
-// ends a job early, a quoted or flow-style key, a workflow-wide default or env value.
-function workflowText(manifest, commands) {
+// The exact text of the whole of validate.yml for a gate command list. Comparing the file against it
+// leaves no room for a line the job parser or a pattern does not see: a comment that ends a job
+// early, a quoted or flow-style key, a workflow-wide default or env value.
+function workflowText(commands) {
   return [
     WORKFLOW_HEADER,
     ROUTE_JOB,
-    '',
-    testJobText('linux', shardIds(manifest, 'linux')),
-    '',
-    testJobText('windows', shardIds(manifest, 'windows')),
     '',
     CLOCK_AHEAD_JOB,
     '',
@@ -469,28 +439,13 @@ function workflowJobs(source) {
   }));
 }
 
-// One pinned action line: the action, a full commit SHA and its version comment.
-const PINNED_USES = /^( {8}uses: [A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@)[0-9a-f]{40} # v\d+\.\d+\.\d+$/;
-
-// The workflow text with each action pin update put back to its pinned line, so a Dependabot update
-// that changes only the commit SHA and version comment of the same action passes. A different
-// action, a tag or short ref, a missing version comment or any other edit stays a difference.
-function withPinUpdatesAccepted(text, expected) {
-  const lines = text.split('\n');
-  const pinned = expected.split('\n');
-  if (lines.length !== pinned.length) return text;
-  return lines.map((line, index) => {
-    const found = line.match(PINNED_USES);
-    const want = pinned[index].match(PINNED_USES);
-    return found && want && found[1] === want[1] ? pinned[index] : line;
-  }).join('\n');
-}
+const stepNames = (job) => job.split('\n').filter((line) => /^ {6}- name: /.test(line)).map((line) => line.replace(/^ {6}- name: /, ''));
 
 // Drift guard for .github/workflows/validate.yml: the whole file matches its pinned text, with only
 // the gate command list taken from the file and action pin updates accepted (withPinUpdatesAccepted);
-// each command but the last is a plain repository script and the last is the summary check. The
-// per-job checks before the whole-file comparison say what moved when they can.
-function workflowErrors(source, manifest) {
+// each command but the last is a plain repository script and the last is the jobs check. The per-job
+// checks before the whole-file comparison say what moved when they can.
+function workflowErrors(source) {
   const errors = [];
   const raw = source.replace(/\r\n/g, '\n');
   for (const [pattern, label] of FORBIDDEN) if (pattern.test(raw)) errors.push(`validate.yml must not contain ${label}`);
@@ -498,40 +453,29 @@ function workflowErrors(source, manifest) {
   let commandError = null;
   try { commands = gateCommands(raw); }
   catch (error) { commandError = error.message; }
-  const text = commands ? withPinUpdatesAccepted(raw, workflowText(manifest, commands)) : raw;
+  const text = commands ? withPinUpdatesAccepted(raw, workflowText(commands)) : raw;
   const jobs = workflowJobs(text);
-  if ([...jobs.keys()].join(',') !== JOB_ORDER.join(',')) errors.push(`validate.yml jobs must be exactly ${JOB_ORDER.join(', ')} in that order (found ${[...jobs.keys()].join(', ') || 'none'})`);
-  const route = jobs.get('route');
-  if (route !== undefined && route !== ROUTE_JOB) errors.push('the route job differs from its pinned text');
-  for (const system of SYSTEMS) {
-    const job = jobs.get(`tests-${system}`);
-    if (job !== undefined && job !== testJobText(system, shardIds(manifest, system))) errors.push(`the tests-${system} job differs from the pinned text for shards ${shardIds(manifest, system).join(', ')}`);
+  if ([...jobs.keys()].join(',') !== JOB_ORDER.join(',')) errors.push(`validate.yml jobs must be exactly ${JOB_ORDER.join(', ')} in that order (found ${[...jobs.keys()].join(', ') || 'none'}); the test legs run in ${testsWorkflow.WORKFLOW_REL}`);
+  const pinned = [['route', ROUTE_JOB], ['tests-clock-ahead', CLOCK_AHEAD_JOB], ['hook-pack', HOOK_PACK_JOB], ['hook-pack-windows', HOOK_PACK_WINDOWS_JOB], ['issue-closure', ISSUE_CLOSURE_JOB]];
+  for (const [id, want] of pinned) {
+    const job = jobs.get(id);
+    if (job !== undefined && job !== want) errors.push(`the ${id} job differs from its pinned text`);
   }
-  const hookPack = jobs.get('hook-pack');
-  if (hookPack !== undefined && hookPack !== HOOK_PACK_JOB) errors.push('the hook-pack job differs from its pinned text');
-  const hookPackWindows = jobs.get('hook-pack-windows');
-  if (hookPackWindows !== undefined && hookPackWindows !== HOOK_PACK_WINDOWS_JOB) errors.push('the hook-pack-windows job differs from its pinned text');
-  const clockAhead = jobs.get('tests-clock-ahead');
-  if (clockAhead !== undefined && clockAhead !== CLOCK_AHEAD_JOB) errors.push('the tests-clock-ahead job differs from its pinned text');
-  const issueClosure = jobs.get('issue-closure');
-  if (issueClosure !== undefined && issueClosure !== ISSUE_CLOSURE_JOB) errors.push('the issue-closure job differs from its pinned text');
   const gate = jobs.get('gate');
   if (gate !== undefined) {
     const lines = gate.split('\n');
-    if (lines.slice(0, GATE_HEADER.length).join('\n') !== GATE_HEADER.join('\n')) errors.push(`the gate job must start with needs: [route, ${TEST_JOBS.join(', ')}], if: \${{ !cancelled() }}, runs-on: ubuntu-latest, timeout-minutes: 15, read-only permissions and its three outputs`);
-    const names = lines.filter((line) => /^ {6}- name: /.test(line)).map((line) => line.replace(/^ {6}- name: /, ''));
-    if (names.join('|') !== `Checkout|Set up Node|Install dependencies|Find the test legs|Download test summaries|Set up Python|${GATE_STEP}`) errors.push(`the gate job steps must be Checkout, Set up Node, Install dependencies, Find the test legs, Download test summaries, Set up Python, ${GATE_STEP}`);
+    if (lines.slice(0, GATE_HEADER.length).join('\n') !== GATE_HEADER.join('\n')) errors.push(`the gate job must start with needs: [route, ${TEST_JOBS.join(', ')}], if: \${{ !cancelled() }}, runs-on: ubuntu-latest, timeout-minutes: 15 and read-only permissions`);
+    if (stepNames(gate).join('|') !== GATE_STEP_NAMES.join('|')) errors.push(`the gate job steps must be ${GATE_STEP_NAMES.join(', ')}`);
     if (lines.filter((line) => /^ {8}if:/.test(line)).length) errors.push('no step in the gate job may have a condition');
     if (lines[lines.length - 1].trim() !== GATE_VERIFY_COMMAND) errors.push(`the ${GATE_STEP} step must end with ${GATE_VERIFY_COMMAND}`);
   }
   const aggregate = jobs.get('validate');
   if (aggregate !== undefined) {
     const lines = aggregate.split('\n');
-    if (lines.slice(0, AGGREGATE_HEADER.length).join('\n') !== AGGREGATE_HEADER.join('\n')) errors.push(`the validate job must start with needs: [${REQUIRED_JOBS.join(', ')}], if: \${{ !cancelled() }}, runs-on: ubuntu-latest, timeout-minutes: 15 and read-only permissions`);
-    const names = lines.filter((line) => /^ {6}- name: /.test(line)).map((line) => line.replace(/^ {6}- name: /, ''));
-    if (names.join('|') !== 'Checkout|Set up Node|Download test summaries|Check every job passed') errors.push('the validate job steps must be Checkout, Set up Node, Download test summaries, Check every job passed');
+    if (lines.slice(0, AGGREGATE_HEADER.length).join('\n') !== AGGREGATE_HEADER.join('\n')) errors.push(`the validate job must start with needs: [${REQUIRED_JOBS.join(', ')}], if: \${{ !cancelled() }}, runs-on: ubuntu-latest, timeout-minutes: 45 and read-only permissions`);
+    if (stepNames(aggregate).join('|') !== VALIDATE_STEP_NAMES.join('|')) errors.push(`the validate job steps must be ${VALIDATE_STEP_NAMES.join(', ')}`);
     if (lines.filter((line) => /^ {8}if:/.test(line)).length) errors.push('no step in the validate job may have a condition');
-    if (lines[lines.length - 1].trim() !== VERIFY_COMMAND) errors.push(`the validate job must end with ${VERIFY_COMMAND}`);
+    if (lines[lines.length - 1].trim() !== `run: ${TESTS_RESULT_COMMAND}`) errors.push(`the validate job must end with ${TESTS_RESULT_COMMAND}`);
     if (!/^ {10}TEST_LEGS: \$\{\{ toJSON\(needs\) \}\}$/m.test(aggregate)) errors.push('the validate job must pass TEST_LEGS: ${{ toJSON(needs) }}');
   }
   if (commandError) errors.push(commandError);
@@ -539,38 +483,61 @@ function workflowErrors(source, manifest) {
     for (const command of commands.slice(0, -1)) {
       if (!PLAIN_GATE_COMMAND.test(command)) errors.push(`the ${GATE_STEP} command "${command}" must be a plain node repo/scripts/<name>.cjs line with no shell syntax`);
     }
-    if (text !== workflowText(manifest, commands)) errors.push(`validate.yml differs from its pinned text (repo/scripts/ci-test-shards.cjs workflowText); only the ${GATE_STEP} command list and the commit SHA and version comment of a pinned action may change`);
+    if (text !== workflowText(commands)) errors.push(`validate.yml differs from its pinned text (repo/scripts/ci-test-shards.cjs workflowText); only the ${GATE_STEP} command list and the commit SHA and version comment of a pinned action may change`);
   }
   return errors;
 }
 
+// Every drift problem of Toolkit's CI in a checkout: validate.yml against its pinned text, the
+// Toolkit Tests workflow against its render, its setup action, and the test config.
+function ciWorkflowErrors(root = ROOT) {
+  let text;
+  try { text = fs.readFileSync(path.join(root, ...WORKFLOWS.validate.path.split('/')), 'utf8'); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const errors = text === undefined ? [`${WORKFLOWS.validate.path} is missing`] : workflowErrors(text);
+  errors.push(...testsWorkflow.checkoutErrors(root));
+  return errors;
+}
+
 module.exports = Object.freeze({
+  CLOCK_AHEAD_SUMMARY,
   ENGINE_COMMAND,
   MANIFEST_REL: engine.MANIFEST_REL,
-  PIECES,
-  UNCLAIMED_IGNORES,
   UNCLAIMED_IGNORES_REL,
   MANIFEST_SCHEMA: engine.MANIFEST_SCHEMA,
   ROOT,
   SUMMARY_SCHEMA: engine.SUMMARY_SCHEMA,
+  GATE_STEP,
   GATE_VERIFY_COMMAND,
   HOOK_PACK_LINUX_GROUPS,
   HOOK_PACK_WINDOWS_GROUPS,
   JOB_ORDER,
+  LEG_JOBS,
   LEG_SETS,
   REQUIRED_JOBS,
   SKIPS_REL: engine.SKIPS_REL,
   SKIPS_SCHEMA: engine.SKIPS_SCHEMA,
   SYSTEMS,
+  TESTS_RESULT_COMMAND,
+  TESTS_STEP,
+  TESTS_VERIFY_COMMAND,
   TEST_JOBS,
+  TESTS_REQUIRED_JOBS,
   VERIFY_COMMAND,
+  VERIFY_JOB_SETS,
+  WORKFLOWS,
   affectedTestFiles: engine.affectedTestFiles,
   assertManifest: engine.assertManifest,
+  ciWorkflowErrors,
   discoverTestFiles,
   estimateShardSeconds: engine.estimateShardSeconds,
   fileLimit: engine.fileLimit,
   gateCommands,
+  gateJobText,
+  jobErrors: engine.jobErrors,
+  loadIgnores,
   loadManifest: engine.loadManifest,
+  loadPieces,
   loadSkipList: engine.loadSkipList,
   manifestErrors: engine.manifestErrors,
   platformSystem: engine.platformSystem,
@@ -581,11 +548,9 @@ module.exports = Object.freeze({
   skipListErrors: engine.skipListErrors,
   systemShards: engine.systemShards,
   testFileErrors,
-  gateJobText,
   testJobCheckNames,
-  testJobText,
-  workflowText,
   verifyCiSummaries,
   workflowErrors,
   workflowJobs,
+  workflowText,
 });

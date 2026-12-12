@@ -7,7 +7,7 @@
 //   node repo/scripts/measure-test-spread.cjs [--repo-root <checkout>] (--runs <n> [--keep <folder>] | --from <folder>) [--write]
 //
 // --runs <n> reads the shard summaries (test-summary-* artifacts, every attempt) of the newest n
-// finished Validate runs on any branch through read-only `gh`; GitHub keeps them 7 days. About 4 in
+// finished Toolkit Tests runs on any branch through read-only `gh`; GitHub keeps them 7 days. About 4 in
 // 10 runs have summaries (light runs reuse another run's), and each of those costs about ten calls of
 // the hourly GitHub API allowance other sessions share, so 400 runs is a fair measurement. --keep
 // keeps that download in a folder (a run already there is not downloaded again), and --from measures
@@ -17,7 +17,7 @@
 //
 // Without --write it only reports. --write records, per system and test file, the sample count,
 // median, 99th percentile and maximum in repo/contracts/ci/test-duration-spread.json. A file whose
-// measured 99th percentile reaches its per-file budget gets a raised budget in the shard manifest
+// measured 99th percentile reaches its per-file budget gets a raised budget in the test config
 // just above it, with the measurement as its reason; a raise an earlier measurement wrote is removed
 // once the file's 99th percentile is back under the per-file budget, or once the measurement no longer
 // has the file (split, renamed or removed). Raises written by hand stay.
@@ -37,7 +37,7 @@ const COLUMNS = Object.freeze(['samples', 'p50', 'p99', 'max']);
 const RAISE_HEADROOM = 1.1;
 // Every raise this script writes starts with this text; only those does a later measurement remove.
 const RAISE_REASON_PREFIX = 'measured p99';
-const WORKFLOW_FILE = 'validate.yml';
+const WORKFLOW_FILE = 'toolkit-tests.yml';
 const ARTIFACT_PATTERN = 'test-summary-*';
 const DOWNLOADS_AT_ONCE = 8;
 // A kept download folder records its window here, so --from can name the dates it covers.
@@ -163,7 +163,7 @@ function planBudgets(budgets, record) {
 }
 
 function report(record, out) {
-  out.write(`Measured ${record.measured.summaries} passing shard summaries from ${record.measured.runs} Validate run(s), ${record.measured.from} to ${record.measured.to}.\n`);
+  out.write(`Measured ${record.measured.summaries} passing shard summaries from ${record.measured.runs} Toolkit Tests run(s), ${record.measured.from} to ${record.measured.to}.\n`);
   for (const system of shards.SYSTEMS) {
     const rows = Object.entries(record.files[system] || {}).sort((a, b) => b[1][2] - a[1][2]);
     if (!rows.length) { out.write(`${system}: no samples\n`); continue; }
@@ -228,7 +228,7 @@ function readWindow(dir, window) {
   return { runs: window.run_ids.length, from: window.from, to: window.to, summaries: window.run_ids.flatMap((id) => readSummaryFolder(path.join(dir, id))) };
 }
 
-// Downloads the shard summaries of the newest `count` finished Validate runs and returns { runs,
+// Downloads the shard summaries of the newest `count` finished Toolkit Tests runs and returns { runs,
 // summaries, from, to } for the runs that had summaries. A run whose summaries have expired or that
 // never uploaded any is skipped. With `keep` the files stay in that folder, with the window in
 // WINDOW_FILE, so --from can read them again; otherwise a temporary folder is removed afterwards.
@@ -292,7 +292,7 @@ async function main(argv = process.argv.slice(2), { root = shards.ROOT, out = pr
     if (!spread.summaries) throw new Error('no passing shard summary was found');
     const record = {
       schema: SPREAD_SCHEMA,
-      description: 'Per-file test times across recent CI runs, from passing shard summaries: sample count, median, 99th percentile and maximum, in seconds. Each file\'s time limit in test-shards.json sits above its 99th percentile. Refresh with node repo/scripts/measure-test-spread.cjs --runs 400 --write.',
+      description: 'Per-file test times across recent CI runs, from passing shard summaries: sample count, median, 99th percentile and maximum, in seconds. Each file\'s time limit in .github/toolkit-tests.json sits above its 99th percentile. Refresh with node repo/scripts/measure-test-spread.cjs --runs 400 --write.',
       measured: { from: source.from, to: source.to, runs: source.runs, summaries: spread.summaries },
       columns: [...COLUMNS],
       files: spread.files,

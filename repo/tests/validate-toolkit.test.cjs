@@ -385,12 +385,14 @@ function parseValidationWorkflowSteps(source, jobName = 'validate') {
   return { steps, errors: [] };
 }
 
-// Every job of the validation workflow (the route job, test shards, the issue-closure check, the
-// gate and the validate job) checks out the event's full history before its validation floor.
-function validationWorkflowCheckoutErrors(source) {
+// Every job of a validation workflow (Validate: the route job, clock-ahead and hook-pack jobs, the
+// issue-closure check, the gate and the validate job; Toolkit Tests: the route job, the legs, the
+// tests-gate and the tests job) checks out the event's full history before its validation floor.
+// requiredJob: the workflow's required check, which must be there.
+function validationWorkflowCheckoutErrors(source, requiredJob = 'validate') {
   const names = workflowJobNames(source);
   if (!names.length) return ['missing jobs section'];
-  if (!names.includes('validate')) return ['missing validate job'];
+  if (!names.includes(requiredJob)) return [`missing ${requiredJob} job`];
   return names.flatMap((name) => jobCheckoutErrors(source, name).map((error) => `${name}: ${error}`));
 }
 
@@ -689,8 +691,11 @@ test('source locks are discovered only from canonical source-watch provenance', 
   assert.ok(result.locks.every((relPath) => relPath.startsWith('repo/source-watch/provenance/')));
 });
 
-test('automatic validation keeps the canonical full gate and is the only validation workflow', () => {
+// The test legs run in the Toolkit Tests workflow, rendered from its template; Validate keeps the
+// repository checks and requires the Toolkit Tests result. Neither runs the other's work.
+test('automatic validation keeps the canonical full gate across Validate and Toolkit Tests, with no manual duplicate', () => {
   const validate = readText('.github/workflows/validate.yml');
+  const tests = readText('.github/workflows/toolkit-tests.yml');
 
   assert.match(validate, /^on:\n  pull_request:\n/m);
   assert.match(validate, /^  push:\n    branches:\n      - main$/m);
@@ -700,9 +705,18 @@ test('automatic validation keeps the canonical full gate and is the only validat
   assert.match(validate, /node repo\/scripts\/audit-project-source-locks\.cjs/);
   assert.match(validate, /node repo\/scripts\/audit-published-surfaces\.cjs --check/);
   assert.match(validate, /node repo\/scripts\/validate-toolkit\.cjs/);
-  assert.match(validate, /node repo\/scripts\/run-tests\.cjs --shard \$\{\{ matrix\.shard \}\} --os linux /);
-  assert.match(validate, /node repo\/scripts\/run-tests\.cjs --shard \$\{\{ matrix\.shard \}\} --os windows /);
-  assert.match(validate, /node repo\/scripts\/run-tests\.cjs --verify-ci /);
+  assert.match(validate, /node repo\/scripts\/run-tests\.cjs --verify-jobs validate$/m);
+  assert.match(validate, /node repo\/scripts\/ci-validate-route\.cjs tests-result$/m);
+  assert.doesNotMatch(validate, /run-tests\.cjs --shard |run-tests\.cjs --verify-ci /, 'validate runs no test leg and no leg check');
+  for (const text of [tests, readText('repo/contracts/ci/toolkit-tests.yml')]) {
+    assert.match(text, /^on:\n  pull_request:\n/m);
+    assert.match(text, /^  push:\n    branches:\n      - main$/m);
+    assert.doesNotMatch(text, /^  workflow_dispatch:$/m);
+    assert.match(text, /node repo\/scripts\/run-tests\.cjs --shard \$\{\{ matrix\.shard \}\} --os linux /);
+    assert.match(text, /node repo\/scripts\/run-tests\.cjs --shard \$\{\{ matrix\.shard \}\} --os windows /);
+    assert.match(text, /node repo\/scripts\/run-tests\.cjs --verify-ci /);
+    assert.match(text, /node repo\/scripts\/run-tests\.cjs --verify-jobs tests$/m);
+  }
   assert.doesNotMatch(validate, /sync-toolkit-projects\.cjs|package-skills\.cjs|package-packs\.cjs/);
   // The manual-only duplicate of the validator line was removed; Validate runs it on every change.
   assert.equal(fs.existsSync(path.join(repoRoot, '.github', 'workflows', 'validate-toolkit.yml')), false);
@@ -723,30 +737,41 @@ test('the Toolkit runs the plain-text check and the personal data guard only fro
   assert.doesNotMatch(readText('repo/scripts/validate-toolkit.cjs'), /check-plain-references|plainReferences/);
 });
 
+const VALIDATION_WORKFLOWS = [
+  { relPath: '.github/workflows/validate.yml', required: 'validate', jobs: ['route', 'tests-clock-ahead', 'hook-pack', 'hook-pack-windows', 'issue-closure', 'gate', 'validate'] },
+  { relPath: '.github/workflows/toolkit-tests.yml', required: 'tests', jobs: ['route', 'tests-linux', 'tests-windows', 'tests-gate', 'tests'] },
+];
+
 test('every validation job fetches full history before its own validation floor', () => {
-  const relPath = '.github/workflows/validate.yml';
-  const source = readText(relPath);
-  assert.deepEqual(validationWorkflowCheckoutErrors(source), [], relPath);
-  assert.deepEqual(workflowJobNames(source), ['route', 'tests-linux', 'tests-windows', 'tests-clock-ahead', 'hook-pack', 'hook-pack-windows', 'issue-closure', 'gate', 'validate']);
-  assert.match(source, /^permissions:\n  contents: read$/m, relPath + ' read-only permissions');
-  assert.match(source, /^on:\n  pull_request:\n/m, relPath + ' pull_request trigger');
-  assert.match(source, /^  push:\n    branches:\n      - main$/m, relPath + ' main push trigger');
-  assert.doesNotMatch(source, /^  workflow_dispatch:$/m, relPath + ' retains its existing trigger set');
+  for (const { relPath, required, jobs } of VALIDATION_WORKFLOWS) {
+    const source = readText(relPath);
+    assert.deepEqual(validationWorkflowCheckoutErrors(source, required), [], relPath);
+    assert.deepEqual(workflowJobNames(source), jobs, relPath);
+    assert.match(source, /^permissions:\n  contents: read$/m, relPath + ' read-only permissions');
+    assert.match(source, /^on:\n  pull_request:\n/m, relPath + ' pull_request trigger');
+    assert.match(source, /^  push:\n    branches:\n      - main$/m, relPath + ' main push trigger');
+    assert.doesNotMatch(source, /^  workflow_dispatch:$/m, relPath + ' retains its existing trigger set');
+  }
+  // A workflow without its required job is refused.
+  assert.deepEqual(validationWorkflowCheckoutErrors(readText('.github/workflows/toolkit-tests.yml')), ['missing validate job']);
 });
 
 test('validation workflow checkout regressions reject missing, shallow, misplaced, overridden, or bypassed acquisition', () => {
-  const relPath = '.github/workflows/validate.yml';
-  const full = readText(relPath);
-  // Each mutation covers the route job, a test shard, the closure backstop, the gate and the aggregate validator.
-  const split = full.indexOf('\n  validate:\n');
-  const closureSplit = full.indexOf('\n  issue-closure:\n');
-  const gateSplit = full.indexOf('\n  gate:\n');
-  const shardSplit = full.indexOf('\n  tests-linux:\n');
-  const targets = [['first job', '', full], ['validate job', full.slice(0, split), full.slice(split)],
-    ['issue-closure job', full.slice(0, closureSplit), full.slice(closureSplit)],
-    ['gate job', full.slice(0, gateSplit), full.slice(gateSplit)],
-    ['first test job', full.slice(0, shardSplit), full.slice(shardSplit)]];
-  for (const [where, head, source] of targets) {
+  // Each mutation covers, in Validate, the route job, the first test job, the closure backstop, the
+  // gate and the aggregate validator, and in Toolkit Tests, its route job, a leg, the tests-gate and
+  // the required tests job.
+  const targets = [];
+  const jobsToMutate = { validate: ['tests-clock-ahead', 'issue-closure', 'gate', 'validate'], tests: ['tests-linux', 'tests-gate', 'tests'] };
+  for (const { relPath, required } of VALIDATION_WORKFLOWS) {
+    const full = readText(relPath);
+    targets.push([`${relPath} first job`, '', full, required]);
+    for (const job of jobsToMutate[required]) {
+      const split = full.indexOf(`\n  ${job}:\n`);
+      assert.ok(split > 0, `${relPath} has a ${job} job`);
+      targets.push([`${relPath} ${job} job`, full.slice(0, split), full.slice(split), required]);
+    }
+  }
+  for (const [where, head, source, required] of targets) {
     const withoutDepth = source.replace(/^          fetch-depth: 0\n/m, '');
     const variants = [
       ['omitted fetch depth', withoutDepth],
@@ -758,7 +783,7 @@ test('validation workflow checkout regressions reject missing, shallow, misplace
     ];
     for (const [label, variant] of variants) {
       assert.ok(variant !== source, `${where} variant must mutate source: ${label}`);
-      assert.notDeepEqual(validationWorkflowCheckoutErrors(head + variant), [], `${where} must reject ${label}`);
+      assert.notDeepEqual(validationWorkflowCheckoutErrors(head + variant, required), [], `${where} must reject ${label}`);
     }
   }
 });
