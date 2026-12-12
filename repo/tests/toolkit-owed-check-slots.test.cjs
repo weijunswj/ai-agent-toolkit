@@ -140,7 +140,9 @@ test('S-7 assign and the cache count the same builds (programme-state.cjs buildT
   const children = new Map([[5, doc('G1', live, 'BUILD', 50)], [3, doc('G1', live, 'BUILD')], [7, doc('G2', live, 'BUILD')], [8, doc('G1', live, 'DONE')], [9, doc('G0', live, 'PLAN')]]);
   assert.deepEqual(state.buildTasks(children), { builds: [{ issue: 3, pr: null }, { issue: 5, pr: 50 }], skipped: [8] });
   const open = [50, 51].map(number => ({ number, state: 'OPEN', head_repo: 'o/r', author: 'someone', branch: `toolkit/x-${number}`, body: '', train: [] }));
-  assert.deepEqual(state.buildLoad({ open, builds: state.buildTasks(children).builds, repository: 'o/r' }), { count: 3, prs: [50, 51], builds: [3] });
+  // The signed-in account opened both pull requests, so both count.
+  const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
+  assert.deepEqual(state.buildLoad({ open, builds: state.buildTasks(children).builds, repository: 'o/r', account: OwnAccount.of('someone') }), { count: 3, prs: [50, 51], builds: [3], others: [], unread: null });
 });
 
 // G2 round 1 M1 (g2-1467-pr2011): once the cache held builds, the free-lane item (INT-TK421-1445, -1526) was

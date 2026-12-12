@@ -11,6 +11,7 @@ const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture, built } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
 const { failedBoarding } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
+const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 const { userStateDirectory } = require('../scripts/toolkit-user-state.cjs');
 
 const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
@@ -18,15 +19,17 @@ const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
 const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
 const running = [{ id: 9, name: 'validate', status: 'in_progress', conclusion: null }];
 const sha = n => n.toString(16).padStart(40, 'a');
+// The signed-in account (the --live `viewer`), which opens, reviews and trains every pull request here.
+const ME = 'example-builder';
 
 // find's --live facts with ready pull requests (G2 PASS at their head, green) and train #50 at `head`.
 function liveWithTrain(f, head, ready) {
-  const pulls = ready.map(number => ({ number, draft: false, base: { ref: 'main' }, head: { sha: sha(number) }, body: `Change ${number}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}` }));
-  pulls.push({ number: 50, draft: false, base: { ref: 'main' }, head: { ref: 'toolkit-train/one', sha: head, repo: { full_name: 'example/repo' } },
+  const pulls = ready.map(number => ({ number, draft: false, user: { login: ME }, base: { ref: 'main' }, head: { sha: sha(number) }, body: `Change ${number}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}` }));
+  pulls.push({ number: 50, draft: false, user: { login: ME }, base: { ref: 'main' }, head: { ref: 'toolkit-train/one', sha: head, repo: { full_name: 'example/repo' } },
     body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n| #1 | \`${sha(1)}\` | NORMAL | patch | x |\n` });
   const file = path.join(f.root, `facts-${Math.random().toString(16).slice(2)}.json`);
-  fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', pulls, ...checkFacts.live(null, running),
-    comments: Object.fromEntries(ready.map(number => [number, [{ body: `Toolkit-G2: PASS ${sha(number)} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0`, author_association: 'OWNER', created_at: '2026-11-30T00:01:00Z' }]])),
+  fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', viewer: ME, pulls, ...checkFacts.live(null, running),
+    comments: Object.fromEntries(ready.map(number => [number, [{ body: `Toolkit-G2: PASS ${sha(number)} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0`, user: { login: ME }, author_association: 'OWNER', created_at: '2026-11-30T00:01:00Z' }]])),
     ...checkFacts.liveAll(ready.map(number => [sha(number), green])),
     files: Object.fromEntries(ready.map(number => [number, [`f${number}.txt`]])) }));
   return file;
@@ -104,7 +107,7 @@ test('R2-L1: on another computer, the posted Ejected comment closes the train; a
   const withComment = (association) => {
     const file = liveWithTrain(f, out.head, [4]);
     const value = JSON.parse(fs.readFileSync(file, 'utf8'));
-    value.comments[50] = [{ body: out.comment, author_association: association, created_at: '2026-11-30T00:02:00Z' }];
+    value.comments[50] = [{ body: out.comment, user: { login: ME }, author_association: association, created_at: '2026-11-30T00:02:00Z' }];
     fs.writeFileSync(file, JSON.stringify(value));
     return file;
   };
@@ -114,6 +117,7 @@ test('R2-L1: on another computer, the posted Ejected comment closes the train; a
   assert.equal(after.manifest.join, undefined, 'the next ready pull request stacks behind the train');
   assert.equal(after.manifest.onto.pr, 50);
   // The same line read by the rule itself, in GraphQL's shape (the sweep's boarding read).
-  assert.equal(failedBoarding('', [{ body: out.comment, authorAssociation: 'MEMBER' }]), true);
-  assert.equal(failedBoarding('', [{ body: `Notes\n${out.comment}`, authorAssociation: 'CONTRIBUTOR' }]), false);
+  const account = OwnAccount.of(ME);
+  assert.equal(failedBoarding('', [{ body: out.comment, author: { login: ME }, authorAssociation: 'MEMBER' }], account), true);
+  assert.equal(failedBoarding('', [{ body: `Notes\n${out.comment}`, author: { login: ME }, authorAssociation: 'CONTRIBUTOR' }], account), false);
 });
