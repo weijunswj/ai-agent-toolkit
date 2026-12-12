@@ -1,0 +1,84 @@
+'use strict';
+
+// The next steps the merge train prints (toolkit-merge-train.cjs): the rebuild of an open train, the
+// pull request lines of a stacked or rebuilt train, and what happens to each pull request a build or
+// join leaves off. Text only: nothing here reads Git or GitHub.
+const { LandingCommands } = require('./toolkit-landing-commands.cjs'); // its steps' commands, by installed path
+const commands = new LandingCommands();
+
+// Why build or join leaves a listed pull request off: its head is already on main, already on the
+// train this one stacks on, or inside a member that boarded before it (then it is carried, not left).
+const ON_MAIN = 'already on main';
+const ON_STACKED = 'already on the train this one stacks on';
+const INSIDE = 'inside a member that boarded before it';
+// Inside the train this one stacks on, which does not list it: that train's land refuses it, so it does
+// not land with that train until that train is rebuilt with it.
+const UNLISTED_BELOW = 'inside the train this one stacks on, which does not list it';
+// What a joiner join dropped for conflicting with a train does next (the owner's rule): no train at
+// once, since every later train carries that train's content.
+const JOIN_CONFLICT = 'conflicts with the train';
+const CONFLICT_PATH = pr => `once this train lands, its builder merges main into #${pr}'s branch and resolves the conflict there, a delta review checks the resolution at the new head, then it boards the next train (${commands.train('find', `--pr ${pr}`)})`;
+
+// A pushed train branch only moves forward: a rebuild starts again from main, so it is no fast-forward,
+// and Toolkit's guard refuses every force push in a governed repository. A rebuild of an open train
+// therefore goes on a new branch (<branch>-r2, then -r3 and on) and replaces that train's pull request.
+function nextBranch(branch) {
+  if (!branch) return '<a new branch>';
+  const at = /^(.*)-r(\d+)$/.exec(branch);
+  return at ? `${at[1]}-r${Number(at[2]) + 1}` : `${branch}-r2`;
+}
+
+// The rebuild of open train `train` ({ pr, branch }): on a new branch, replacing that train.
+const rebuildOf = train => ({ branch: nextBranch(train.branch), replaces: train.pr });
+
+// The build line that rebuilds from `manifest` as `rebuild` says ({ branch, replaces }), writing the
+// rebuilt manifest back over it (build writes no manifest without --out).
+function rebuildLine(manifest, rebuild) {
+  return commands.train('build', `--manifest ${manifest} --branch ${rebuild.branch} --replaces ${rebuild.replaces} --out ${manifest}`);
+}
+
+// What build names after a rebuild of the open train it replaces ({ pr, branch }; the trains stacked on
+// it, `above`): the new branch is pushed (a new branch, so no force), its pull request opened (a stacked
+// one's base line comes from stackSteps), then the old train pull request closed. A train stacked on the
+// old branch is closed too, and its members board again from find. The old branches stay: deleting a
+// branch is the owner's.
+function replaceSteps(replaced, branch, { stacked, above = [] }) {
+  const close = `close train #${replaced.pr}, which this train replaces: gh pr close ${replaced.pr} --comment "Rebuilt as the train on ${branch}"`;
+  return [
+    stacked ? `push ${branch} (git push origin ${branch}), open its pull request as below, then ${close}`
+      : `push ${branch} (git push origin ${branch}) and open its train pull request (gh pr create --head ${branch} --base main, with the body from body), then ${close}`,
+    ...above.map(entry => `train #${entry.pr} is stacked on #${replaced.pr}'s old branch: close it too (gh pr close ${entry.pr} --comment "Its base train was rebuilt on ${branch}"), then run find for its members, which boards them behind this train`),
+  ];
+}
+
+// The step that boards pull request `pr` into an open train it is inside of: find judges it alone and
+// writes its member entry (find with the train's members named skips them as already on an open train,
+// so it never rebuilds that train), the entry goes into the train's manifest, and the rebuild boards it as
+// carried by the member whose head holds it (rebuild: { branch, replaces }, a new branch). When find skips
+// it (not ready), it cannot board.
+function rebuildStep(pr, manifest, rebuild) {
+  return `run find for it alone (${commands.train('find', `--pr ${pr} --out <file>`)}), add the member entry it writes for #${pr} to the members in ${manifest}, then rebuild the train with it on a new branch (${rebuildLine(manifest, rebuild)}), where it boards as carried, and follow build's steps to open that train's pull request and close #${rebuild.replaces}`;
+}
+
+// What to do with a train stacked on an open train: its pull request base, then the retarget.
+function stackSteps(train, branch, options) {
+  const manifest = options.out || options.manifest;
+  return [
+    `open this train's pull request against train #${train.pr}'s branch, not main: gh pr create --head ${branch} --base ${train.branch} (with the body from body)`,
+    `once train #${train.pr} lands: gh pr edit ${branch} --base main, then ${commands.train('catchup', `--manifest ${manifest} --branch ${branch}`)}`,
+  ];
+}
+
+// What the merging agent does about each ejected member: it never just drops off the train.
+// `under` is the train a stacked build stacks on ({ pr, branch }), for the step that rebuilds it.
+function ejectedNext(ejected = [], under = null) {
+  return ejected.map(row => `#${row.pr}: ${row.reason === ON_MAIN ? 'already landed; record it and drop it from the queue'
+    : row.reason === ON_STACKED ? 'it lands with that train; drop it from this one'
+      : row.reason === UNLISTED_BELOW ? `that train cannot land while it holds it unlisted, and this one leaves it off: ${under
+        ? `to board it there, ${rebuildStep(row.pr, `<train #${under.pr}'s manifest>`, rebuildOf(under))}; or close #${row.pr} or push its next commit first`
+        : 'rebuild that train with it listed, or close it or push its next commit first'}`
+      : row.reason === JOIN_CONFLICT ? CONFLICT_PATH(row.pr)
+        : 'land it on its own, or rejoin the next train once its review passes the head it boards at'} (${row.reason})`);
+}
+
+module.exports = Object.freeze({ CONFLICT_PATH, INSIDE, JOIN_CONFLICT, ON_MAIN, ON_STACKED, UNLISTED_BELOW, ejectedNext, nextBranch, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackSteps });

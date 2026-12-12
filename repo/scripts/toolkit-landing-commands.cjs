@@ -63,10 +63,11 @@ class LandingCommands {
   }
 
   // The landing rule the owed check names for ready pull requests left waiting: the installed find, the
-  // eligibility check before a lone merge under task auto-merge, and land by its allowed form.
-  landingRule() {
+  // eligibility check before a lone merge under task auto-merge, and land by its allowed form. With main
+  // red at its head (`red`, its short SHA), nothing lands on it until it is green: that comes first.
+  landingRule(red = null) {
     const head = '<its full head>';
-    return `Land each this turn by the landing rule: run ${this.train('find', '--pr <n> --out <file>')}, alone, and follow its next step. With main free one ready pull request merges alone: with task auto-merge on, first save its body to a file and run ${this.eligibility({ base: 'origin/<default branch>', head })}, and merge only on exit 0, with ${LandingCommands.merge('<n>', head)} alone; otherwise run that merge and the merge hold shows the owner's card. Two or more go as one train, landed with ${this.land(`--manifest <file> --pr <train PR> --head ${head}`)}, alone and unpiped; while a landing is in flight it joins or starts a train. Where its merge waits for the owner's merge card, put the card up this turn.`;
+    return `${red ? `Main is red at ${red} (MAIN_RED): fix main first (gh run list --commit <main's head>, then gh run view <run> --log-failed; fix it or revert the change that broke it) and land nothing on it until it is green. Then land each` : 'Land each this turn'} by the landing rule: run ${this.train('find', '--pr <n> --out <file>')}, alone, and follow its next step. With main free one ready pull request merges alone: with task auto-merge on, first save its body to a file and run ${this.eligibility({ base: 'origin/<default branch>', head })}, and merge only on exit 0, with ${LandingCommands.merge('<n>', head)} alone; otherwise run that merge and the merge hold shows the owner's card. Two or more go as one train, landed with ${this.land(`--manifest <file> --pr <train PR> --head ${head}`)}, alone and unpiped; while a landing is in flight it joins or starts a train. Where its merge waits for the owner's merge card, put the card up this turn.`;
   }
 }
 

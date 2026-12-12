@@ -7,10 +7,13 @@
 // PR_UNOWNED (the shard timings refresh sat open behind main for 4 hours on 26 November 2026).
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
+const cli = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme.cjs'));
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 
 const HOUR = 3600 * 1000;
@@ -337,6 +340,33 @@ test('a landing finding raised while main is red names MAIN_RED', () => {
   fx.github.mainContexts = GREEN;
   fx.now += 60000;
   assert.match(fx.pass().findings.find(row => row.code === 'LAND_DUE').detail, /it merges alone$/);
+});
+
+// PR 1858 G2 L5: the attention work queue prints each landing finding's next step; while MAIN_RED is open
+// that step says first that main is red, naming the finding. Red on main: it printed only LAND_DUE's
+// fixed "land it this turn".
+test('the attention work queue says main is red on a landing finding while MAIN_RED is open', t => {
+  const fx = fixture({ minToolkit: '3.229.0' });
+  fx.pr(8, { head: sha('8') }); fx.pass_(8, sha('8'));
+  fx.github.mainHead = sha('9');
+  fx.github.mainContexts = RED;
+  fx.pass();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'board-due-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const queueLine = () => {
+    let out = '';
+    cli.main(['attention'], { transport: fx.github, binding: fx.binding, originUrl: 'https://github.com/acme/app.git', repoRoot: dir,
+      toolkitVersion: '3.9.0', lockFile: path.join(dir, 'pass.lock'), attentionDir: dir, environment: {}, now: () => iso(fx.now), stdout: { write: text => { out += text; } }, stderr: { write: () => {} } });
+    return out.split('\n').find(line => / LAND_DUE #8: /.test(line)) || out;
+  };
+  const red = fx.parent().attention.find(row => row.code === 'MAIN_RED' && row.state === 'new');
+  assert.ok(red, JSON.stringify(fx.parent().attention));
+  assert.ok(queueLine().endsWith(`LAND_DUE #8: Controller: main is red at 9999999 (${red.id} MAIN_RED): fix main first and land nothing on it until it is green; then land it this turn (\`node <Toolkit>/repo/scripts/toolkit-merge-train.cjs find --pr <n> --out <file>\`): one ready PR merges alone (auto-merge: once \`toolkit-auto-merge-eligible.cjs\` exits 0 at its head, else merge card), 2+ as one train. If it cannot land, dispose it with that reason`), queueLine());
+  // Green main: MAIN_RED clears and the step is the plain one.
+  fx.github.mainContexts = GREEN;
+  fx.now += 60000;
+  fx.pass();
+  assert.match(queueLine(), /LAND_DUE #8: Controller: land it this turn \(/);
 });
 
 test('MAIN_RED waits for readers: a binding whose min_toolkit does not read it raises none', () => {

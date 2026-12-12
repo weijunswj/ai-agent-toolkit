@@ -565,12 +565,14 @@ function openForBoarding(cwd, repository, liveFile, boarding = [], onto = null) 
 }
 
 // Why a build on main would run beside an open train, or none, from the open pull requests (openPulls).
-// This branch's own train and trains stacked on it do not count: rebuilding a train on main after main
-// moved is how it catches up. Only our own train is offered to stack onto; another account's (any, while
-// the login is unread) is waited for until it lands or closes, as find does (loneLandings).
-function trainsBeside({ repository, pulls, viewer }, branch) {
+// The train this build replaces (--replaces: rebuilding it on main after main moved is how it catches up),
+// this branch's own train and the trains stacked on either do not count. Only our own train is offered to
+// stack onto; another account's (any, while the login is unread) is waited for until it lands or closes, as
+// find does (loneLandings).
+function trainsBeside({ repository, pulls, viewer }, branch, replaced = null) {
   const trains = openTrains(pulls, repository);
-  const own = new Set([branch, ...stackedOn(trains, branch).map(entry => entry.branch)]);
+  const roots = replaced ? [branch, replaced.branch] : [branch];
+  const own = new Set(roots.flatMap(root => [root, ...stackedOn(trains, root).map(entry => entry.branch)]));
   const beside = trains.filter(entry => !own.has(entry.branch));
   if (!beside.length) return [];
   const account = viewer();
