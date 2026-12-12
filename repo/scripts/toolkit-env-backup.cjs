@@ -382,7 +382,10 @@ class EnvKeyBackup {
         if (error.code !== 'EEXIST') throw error;
         let holder = null;
         let age = 0;
-        try { age = Date.now() - fs.statSync(lock).mtimeMs; holder = JSON.parse(fs.readFileSync(lock, 'utf8')); } catch {}
+        // The holder's own start time, on the same clock as Date.now(); the file time only when it has none.
+        try { holder = JSON.parse(fs.readFileSync(lock, 'utf8')); } catch {}
+        const started = Date.parse(holder?.started_at);
+        try { age = Number.isFinite(started) ? Date.now() - started : Date.now() - fs.statSync(lock).mtimeMs; } catch {}
         if ((Number.isInteger(holder?.pid) && !this.#alive(holder.pid)) || age > LOCK_STALE_MS) { fs.rmSync(lock, { force: true }); continue; }
         if (Date.now() > until) throw new BackupError('Another toolkit env command is writing your key backup right now. Try again in a moment.', 'busy');
         sleepSync(50);
