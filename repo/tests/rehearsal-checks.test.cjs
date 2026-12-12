@@ -279,6 +279,14 @@ test('map: the shape is closed and fails closed', async (t) => {
       assert.deepEqual(codes(MAP.checkMap(map)), [MAP.REASONS.MAP_INVALID]);
     });
   }
+  await t.test('a bucket whose name is not text fails, never throws', () => {
+    for (const value of [42, null, ['app-files-rehearsal'], { name: 'app-files-rehearsal' }]) {
+      const map = mapExample();
+      resource(map, 'rehearsal-bucket').name = value;
+      const result = MAP.checkMap(map);
+      assert.deepEqual(codes(result), [MAP.REASONS.CLEANUP_NOT_REHEARSAL, MAP.REASONS.MAP_INVALID], JSON.stringify(value));
+    }
+  });
   await t.test('no resources', () => {
     const map = mapExample();
     map.resources = [];
@@ -849,7 +857,20 @@ test('map: the live-name reason lists at most 3 places, and a map where every na
     assert.match(live.detail, /it can be the live name at resources\[1\]\.live_name, resources\[2\]\.live_name, resources\[3\]\.live_name and more;/);
     assert.ok(!live.detail.includes('resources[4]'), live.detail);
   });
+  // PR 2035 G2d L5: a mutant that said "and more" at exactly 3 matches passed every test.
+  await t.test('exactly 3 places: all listed, no "and more"', () => {
+    const map = mapExample();
+    resource(map, 'rehearsal-database').name = 'app-{run}';
+    const live = MAP.checkMap(map).reasons.find((reason) => reason.code === MAP.REASONS.REHEARSAL_NAME_IS_LIVE);
+    assert.ok(live);
+    assert.match(live.detail, /it can be the live name at resources\[1\]\.live_name, resources\[2\]\.live_name, resources\[3\]\.live_name; /);
+    assert.doesNotMatch(live.detail, /and more/);
+  });
+  // PR 2035 G2d L5: the scan stops at the 4th match. Without that stop, 5,000 names against
+  // 5,000 live names take at least 25,000,000 compare steps, past the whole-map step limit, so the
+  // map also fails MAP_INVALID: this is caught by the result, not by the timeout.
   await t.test('5,000 resources that all meet every live name: exit 2, small output, quickly', () => {
+    assert.ok(5000 * 5000 > MAP.COMPARE_STEPS, 'a scan with no early stop must run past the step limit');
     const resources = [];
     for (let i = 0; i < 5000; i += 1) {
       resources.push({ id: `r${i}`, kind: 'database', name: `a${i}{x}`, live_name: 'a{y}', creator: 'rehearsal', per_run: true, delete_step: 'delete it', secret_source: 'none', env_names: [] });
@@ -862,6 +883,53 @@ test('map: the live-name reason lists at most 3 places, and a map where every na
     const result = JSON.parse(run.stdout);
     assert.deepEqual(codes(result), [MAP.REASONS.REHEARSAL_NAME_IS_LIVE]);
     assert.equal(result.reasons.length, 5000);
+  });
+});
+
+// PR 2035 G2 L3: each pair of names was bounded, the whole map was not. 200 resources with
+// 198-character many-part names that never meet took about 80 s.
+test('map: name compare work across the whole map is bounded and fails closed past the limit', async (t) => {
+  const longRules = (count) => {
+    const resources = [];
+    for (let i = 0; i < count; i += 1) {
+      // Each name fits NAME (up to 197 characters, 48 parts) and is unique. The two sides agree
+      // up to the last part, so the walk visits most pairs of places, but no name fits both: one
+      // ends in b<i>, the other in c<i>.
+      resources.push({
+        id: `r${i}`, kind: 'database', name: `a${'{x}a'.repeat(48)}b${i}`, live_name: `a${'a{x}'.repeat(48)}c${i}`,
+        creator: 'rehearsal', per_run: true, delete_step: 'delete it', secret_source: 'none', env_names: []
+      });
+    }
+    return { schema: MAP.MAP_SCHEMA, app_env_names: [], settings_env_names: [], resources, cleanup: { buckets: [] } };
+  };
+  await t.test('200 long many-part naming rules: exit 2 with MAP_INVALID by the CLI, quickly', () => {
+    const map = longRules(200);
+    // Bounded: main took about 80 s here.
+    const run = spawnSync(process.execPath, [mapCheckerPath, scratch(t, 'map.json', map)], { encoding: 'utf8', timeout: 10000 });
+    assert.equal(run.status, 2, `${run.signal || ''} ${run.error ? run.error.code : ''} ${(run.stderr || '').slice(0, 300)}`);
+    const result = JSON.parse(run.stdout);
+    assert.equal(result.verdict, 'FAIL');
+    assert.equal(result.standing_ok_covers, null);
+    assert.deepEqual(codes(result), [MAP.REASONS.MAP_INVALID]);
+    assert.equal(result.reasons.length, 1, JSON.stringify(result.reasons));
+    const match = /^(\d+) resource names were not compared with the live names, so each counts as one that can be live/.exec(result.reasons[0].detail);
+    assert.ok(match && Number(match[1]) >= 1 && Number(match[1]) <= 200, result.reasons[0].detail);
+    assertNoEcho(result, map.resources[0].name, map.resources[0].live_name);
+  });
+  await t.test('a name not compared in full is no rehearsal bucket', () => {
+    const map = longRules(200);
+    map.resources[199].kind = MAP.BUCKET_KIND;
+    map.cleanup.buckets = [map.resources[199].name];
+    const result = MAP.checkMap(map);
+    assert.deepEqual(codes(result), [MAP.REASONS.CLEANUP_NOT_REHEARSAL, MAP.REASONS.MAP_INVALID], JSON.stringify(result.reasons));
+  });
+  await t.test('a large ordinary map stays within the limit and passes', () => {
+    const map = mapExample();
+    for (let i = 0; i < 300; i += 1) {
+      map.resources.push({ ...resource(map, 'rehearsal-app'), id: `svc-${i}`, name: `svc-${i}-rehearsal-{run}`, live_name: `svc-${i}`, env_names: [] });
+    }
+    const result = MAP.checkMap(map);
+    assert.equal(result.verdict, 'PASS', JSON.stringify(result.reasons.slice(0, 3)));
   });
 });
 
