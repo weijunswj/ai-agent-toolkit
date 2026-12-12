@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const shards = require('../scripts/ci-test-shards.cjs');
+const { writeTestConfig } = require('./support/test-config-fixture.cjs');
 const runner = require('../scripts/run-tests.cjs');
 const durations = require('../scripts/check-test-durations.cjs');
 
@@ -32,8 +33,7 @@ function ciCheck(t, value, budgets = BUDGETS) {
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
   fs.mkdirSync(path.join(temp, 'test-summaries'));
   fs.writeFileSync(path.join(temp, 'test-summaries', 'test-summary-windows-1-attempt-1.json'), JSON.stringify(value));
-  fs.mkdirSync(path.join(temp, 'repo', 'contracts', 'ci'), { recursive: true });
-  fs.writeFileSync(path.join(temp, 'repo', 'contracts', 'ci', 'test-shards.json'), JSON.stringify({ budgets }));
+  writeTestConfig(temp, { budgets });
   const out = sink();
   const err = sink();
   const code = durations.main(['--ci'], { root: temp, out, err, env: { RUNNER_TEMP: temp, GITHUB_RUN_ATTEMPT: '2', GITHUB_RUN_ID: '700' } });
@@ -151,13 +151,9 @@ describe('B', () => {
 function fixtureRepo(t, names) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'remeasure-run-'));
   t.after(() => fs.rmSync(work, { recursive: true, force: true }));
-  for (const dir of [['repo', 'tests'], ['repo', 'contracts', 'ci'], ['state']]) fs.mkdirSync(path.join(work, ...dir), { recursive: true });
+  for (const dir of [['repo', 'tests'], ['state']]) fs.mkdirSync(path.join(work, ...dir), { recursive: true });
   for (const name of names) fs.writeFileSync(path.join(work, 'repo', 'tests', name), FIXTURES[name]);
-  fs.writeFileSync(path.join(work, 'repo', 'contracts', 'ci', 'test-shards.json'), JSON.stringify({
-    schema: shards.MANIFEST_SCHEMA,
-    systems: { linux: { shards: [{ id: 'linux-1', rest: true }] }, windows: { shards: [{ id: 'windows-1', rest: true }] } },
-    budgets: { seconds_per_file: { linux: 3, windows: 3 } },
-  }));
+  writeTestConfig(work, { budgets: { seconds_per_file: { linux: 3, windows: 3 } } });
   return work;
 }
 

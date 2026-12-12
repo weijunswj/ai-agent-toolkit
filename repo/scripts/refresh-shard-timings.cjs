@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 'use strict';
 
-// Refreshes the measured per-file test times in the shard manifest (repo/contracts/ci/test-shards.json)
-// from the test summaries of the latest green Validate run on main. It makes no model calls.
+// Refreshes the measured per-file test times in the legs of the test config (.github/toolkit-tests.json)
+// from the leg summaries of the latest green Toolkit Tests run on main. It makes no model calls.
 //
 //   node repo/scripts/refresh-shard-timings.cjs [--repo-root <checkout>] [--run <id>] [--write | --open-pr]
-// --repo-root selects another repository using the same shard manifest and Validate summary contract.
+// --repo-root selects another repository using the same test config and Toolkit Tests summary contract.
 //
 // Without a flag it only reports. Each shard job already uploads its run-tests.cjs summary (per-file
 // seconds) as a test-summary-<shard>-attempt-<n>-<commit> artifact, so this reads those through read-only `gh` and changes
-// nothing. --run <id> reads that finished Validate run instead, for example a pull request's run
+// nothing. --run <id> reads that finished Toolkit Tests run instead, for example a pull request's run
 // that measured a new or split test file. It reports the refresh triggers it checks:
 //   - more than 10% of test files have no measured time;
 //   - with the fresh times, the slowest shard is over 1.5x its fastest on Linux, 1.3x on Windows;
@@ -31,15 +31,15 @@ const { randomBytes } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const shards = require('./ci-test-shards.cjs');
 
-const WORKFLOW_FILE = 'validate.yml';
+const WORKFLOW_FILE = 'toolkit-tests.yml';
 const ARTIFACT_PATTERN = 'test-summary-*';
 const UNTIMED_SHARE = 0.1;
 const IMBALANCE_RATIO = Object.freeze({ linux: 1.5, windows: 1.3 });
 const CONCURRENCY = 3; // run-tests.cjs default; node --test runs three files at a time per shard
 const STALE_PR_DAYS = 7;
-// What the refresh reads and writes: the Toolkit's v1 manifest and its Validate runs on main.
+// What the refresh reads and writes: the test config's legs and its Toolkit Tests runs on main.
 const BRANCH = 'main';
-const WORKFLOW_NAME = 'Validate';
+const WORKFLOW_NAME = 'Toolkit Tests';
 
 const USAGE = 'Usage: node repo/scripts/refresh-shard-timings.cjs [--repo-root <checkout>] [--run <id>] [--write | --open-pr | --warn-if-due]\nBalance trigger: over 1.5x on Linux, over 1.3x on Windows.';
 

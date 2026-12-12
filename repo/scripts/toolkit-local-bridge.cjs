@@ -799,6 +799,7 @@ function defaultState() {
     codex_doc_limit_enabled: false,
     setup_rows_seen: null,
     setup_rows_unset: {},
+    setup_rows_unrecorded: '',
     update_report_open_enabled: false,
     update_report_open_behavior: 'action-required-only',
     legacy_update_report_open_migrated: false,
@@ -862,6 +863,10 @@ function normalizedState(raw) {
   state.setup_rows_seen = seen.length ? Object.fromEntries(seen) : null;
   state.setup_rows_unset = plainObject(state.setup_rows_unset) && state.setup_rows_seen ? Object.fromEntries(Object.entries(state.setup_rows_unset)
     .filter(([app, count]) => Object.hasOwn(state.setup_rows_seen, app) && Number.isInteger(count) && count > 0)) : {};
+  // A move found no setup rows recorded here (setup ran before rows were recorded): 'owed' until a
+  // notice has printed the line that settings may have been added since, then 'said'. Any app's setup
+  // run that records rows clears it.
+  state.setup_rows_unrecorded = !state.setup_rows_seen && ['owed', 'said'].includes(state.setup_rows_unrecorded) ? state.setup_rows_unrecorded : '';
   return state;
 }
 
@@ -884,9 +889,13 @@ function setupBankRows(root, app) {
 // After a run that moved the checkout at `repoPath`: for each app whose setup recorded its rows here,
 // the count of that app's rows the new release asks that its last setup run did not show, a newer
 // release's settings with no value yet in that app. Read from the checkout's files, with no git or
-// network call. An app whose rows cannot be read keeps the count it had.
+// network call. An app whose rows cannot be read keeps the count it had. With no app's rows recorded
+// (a setup run before rows were recorded), nothing can be counted: the move marks the line owed, and
+// the next update notice that prints says settings may have been added since this computer's last
+// setup, once (markUnrecordedSaid).
 function setupRowsAfterMove(state, update) {
-  if (!update || !update.fromCommit || update.fromCommit === update.toCommit || !state.setup_rows_seen || !update.repoPath) return state;
+  if (!update || !update.fromCommit || update.fromCommit === update.toCommit || !update.repoPath) return state;
+  if (!state.setup_rows_seen) return state.setup_rows_unrecorded === 'said' ? state : { ...state, setup_rows_unrecorded: 'owed' };
   const unset = { ...state.setup_rows_unset };
   for (const [app, seen] of Object.entries(state.setup_rows_seen)) {
     const rows = setupBankRows(update.repoPath, app);
@@ -3383,14 +3392,34 @@ class RepositoryAutoUpdateOperation {
     const args = this.#args;
     const hooksRunCheckout = args.syncSource === 'claude-plugin' && !process.env[HANDOFF_ENV]
       && samePath(runtimeClaudePluginRoot(), update.repoPath);
+    let printed = false;
     try {
+      const owed = this.#hubState(this.#statusState).setup_rows_unrecorded === 'owed';
       const notice = updateNotice({ git: (gitArgs) => gitCommand(update.repoPath, gitArgs), fromCommit: update.fromCommit,
         toCommit: update.toCommit, changedFiles: update.changedFiles, syncSource: args.syncSource, hooksRunCheckout,
-        unsetSettings: this.#statusState?.setup_rows_unset || {} });
-      if (notice) console.log(notice);
+        unsetSettings: this.#statusState?.setup_rows_unset || {}, unrecordedSettings: owed });
+      if (notice) { console.log(notice); printed = owed; }
     } catch { /* no notice */ }
     const removedNotes = afterUpdateLine({ root: update.repoPath });
     if (removedNotes) console.log(removedNotes);
+    if (printed) this.#markUnrecordedSaid();
+  }
+
+  // The owed line was printed: record it as said, so no later notice repeats it. A run that cannot take
+  // the lock or write leaves it owed, and the next notice says it again.
+  #markUnrecordedSaid() {
+    let lock = null;
+    try {
+      lock = acquireLock(path.dirname(this.#hubPath), this.#args);
+      if (!lock.acquired) return;
+      const latest = this.#hubState(this.#statusState);
+      if (latest.setup_rows_unrecorded !== 'owed') return;
+      const snapshot = this.#snapshotFor({ ...latest, setup_rows_unrecorded: 'said' });
+      this.#write(snapshot);
+      this.#snapshot = snapshot;
+    } catch { /* left owed */ } finally {
+      if (lock) releaseLock(lock);
+    }
   }
 
   run() {
@@ -3744,6 +3773,7 @@ if (require.main === module) {
 
 module.exports = {
   BRIDGE_VERSION,
+  defaultState,
   compareVendoredRepoChecks,
   governanceEnabledAt,
   governanceStateAt,

@@ -35,8 +35,8 @@ const SETTINGS_REL = '.github/ci-checkup.json';
 const SETTINGS_SCHEMA = 'ci-checkup/v1';
 const REPORT_SCHEMA = 'ci-checkup-report/v1';
 const DEFAULT_STATUS_DOC = 'docs/ci-cd/CURRENT_CICD_STATUS.md';
-const TOOLKIT_SHARDS_REL = 'repo/contracts/ci/test-shards.json';
-const TOOLKIT_SHARDS_SCHEMA = 'toolkit-test-shards/v1';
+const TOOLKIT_SHARDS_REL = '.github/toolkit-tests.json';
+const TOOLKIT_SHARDS_SCHEMA = 'toolkit-tests/v1';
 // Starting values, not measurements: a repository sets its own in the settings file.
 const DEFAULTS = Object.freeze({ job_seconds: null, unsharded_test_job_seconds: 600, runs: 5 });
 // Shard findings: at most this many suggested shards, and matrix legs are lopsided when the
@@ -1067,8 +1067,8 @@ function checkSpeed(root, fileList, workflows, analysis, settings, options) {
   let manifest = null;
   try { manifest = manifestText && JSON.parse(manifestText); } catch { manifest = null; }
   if (manifest && manifest.schema === TOOLKIT_SHARDS_SCHEMA) {
-    if (manifest.budgets === undefined) items.push(item('GAP', 'speed.budget', TOOLKIT_SHARDS_REL, 'the shard manifest declares no per-file time budget, so the duration check only reports', 'measure, then add budgets.seconds_per_file per system to the manifest'));
-    if (!/check-test-durations/.test(workflows.map((w) => w.text).join('\n'))) items.push(item('GAP', 'speed.budget', TOOLKIT_SHARDS_REL, 'no CI step runs the per-file duration check, so a slow file never fails anything', 'add the duration check to the CI gate job that reads the shard summaries'));
+    if (manifest.budgets === undefined) items.push(item('GAP', 'speed.budget', TOOLKIT_SHARDS_REL, 'the test config declares no per-file time budget, so the duration check only reports', 'measure, then add budgets.seconds_per_file per system to the test config'));
+    if (!/check-test-durations/.test(workflows.map((w) => w.text).join('\n'))) items.push(item('GAP', 'speed.budget', TOOLKIT_SHARDS_REL, 'no CI step runs the per-file duration check, so a slow file never fails anything', 'add the duration check to the CI job that reads the leg summaries'));
     const tests = fileList.filter((rel) => /^repo\/tests\/[^/]+\.test\.cjs$/.test(rel));
     for (const [system, durations] of Object.entries(manifest.durations_seconds || {})) {
       const missing = tests.filter((rel) => !(durations && Object.prototype.hasOwnProperty.call(durations, rel)));

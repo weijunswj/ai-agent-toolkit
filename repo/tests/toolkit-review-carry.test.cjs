@@ -92,9 +92,9 @@ test('a body-only carry still needs its G2 route stamp on the pin', t => {
 
 // ---- shard-timing refresh ----
 
-const MANIFEST = 'repo/contracts/ci/test-shards.json';
+const MANIFEST = '.github/toolkit-tests.json';
 const manifest = (linux, durations = { 'repo/tests/a.test.cjs': 4 }, budget = 120) => JSON.stringify({
-  schema: 'toolkit-test-shards/v1',
+  schema: 'toolkit-tests/v1',
   systems: { linux: { shards: [{ id: 'linux-1', files: linux }, { id: 'linux-2', rest: true }] } },
   budgets: { seconds_per_file: { linux: budget } },
   durations_seconds: { linux: durations },
