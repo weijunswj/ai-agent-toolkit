@@ -83,7 +83,7 @@ test('build stacks onto the manifest onto at the head find saw, prints the base 
   const onto = { pr: 50, branch: 'toolkit-train/one', head: first.result.head };
   const manifest = f.manifestFile({ onto, members: [f.member(2, two)] }, 'stack-in.json');
   const out = path.join(f.root, 'stack.json');
-  const stacked = train.run(['build', '--manifest', manifest, '--branch', 'toolkit-train/two', '--main', 'main', '--live', f.noTrains, '--out', out], f.repo, f.opts);
+  const stacked = train.run(['build', '--manifest', manifest, '--branch', 'toolkit-train/two', '--main', 'main', '--live', first.open, '--out', out], f.repo, f.opts);
   assert.equal(stacked.ok, true, JSON.stringify(stacked));
   assert.equal(stacked.stacked, true);
   assert.equal(stacked.onto, first.result.head);

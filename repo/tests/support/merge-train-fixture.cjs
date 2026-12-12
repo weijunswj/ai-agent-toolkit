@@ -78,8 +78,18 @@ function fixture(t) {
   // open trains first and refuses beside one).
   const noTrains = path.join(root, 'no-trains.json');
   fs.writeFileSync(noTrains, JSON.stringify({ default_branch: 'main', pulls: [] }));
+  // GitHub facts for a build stacked onto `head`: our own open train #`pr` at that head, with `members`
+  // ([pr, sha] pairs) on its table. find writes onto only for an open train of ours, and build stacks
+  // only onto the current head of one (#1934).
+  const openTrain = (head, { pr = 50, branch = 'toolkit-train/one', members = [] } = {}) => {
+    const file = path.join(root, `open-train-${pr}-${String(head).slice(0, 12)}.json`);
+    const table = members.map(([number, sha]) => `| #${number} | \`${sha}\` | NORMAL | patch | x |\n`).join('');
+    fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', viewer: 'example-builder', pulls: [{ number: pr, draft: false, user: { login: 'example-builder', type: 'User' },
+      base: { ref: 'main' }, head: { ref: branch, sha: head, repo: { full_name: 'example/repo' } }, body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n${table}` }] }));
+    return file;
+  };
   const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args, '--json'], { cwd: repo, encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home } });
-  return { root, repo, git, write, main, branch, member, manifestFile, cli, opts, governed, noTrains };
+  return { root, repo, git, write, main, branch, member, manifestFile, cli, opts, governed, noTrains, openTrain };
 }
 
 // Writes this computer's fresh read of the binding merged on the default branch (null: none merged).
@@ -100,7 +110,9 @@ function mergedBinding(repo, main, registryOptions, value) {
 function built(f, members, extra = {}) {
   const out = path.join(f.root, 'boarded.json');
   const result = train.run(['build', '--manifest', f.manifestFile({ members, ...extra }), '--branch', 'toolkit-train/one', '--main', 'main', '--live', f.noTrains, '--out', out], f.repo, f.opts);
-  return { result, out, boarded: JSON.parse(fs.readFileSync(out, 'utf8')) };
+  // `open`: GitHub facts with this train open as #50 at its head, ours, for a build stacked onto it.
+  const open = result.ok ? f.openTrain(result.head, { members: members.map(member => [member.pr, member.head]) }) : null;
+  return { result, out, open, boarded: JSON.parse(fs.readFileSync(out, 'utf8')) };
 }
 
 module.exports = { fixture, built, MEMBER_BODY };

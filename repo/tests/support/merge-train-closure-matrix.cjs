@@ -49,7 +49,7 @@ function stackedPair(f) {
   const first = built(f, [f.member(1, a)]);
   const out = path.join(f.root, 'stacked.json');
   const stacked = train.run(['build', '--manifest', f.manifestFile({ members: [f.member(2, x2), f.member(3, z)] }, 'stacked-in.json'),
-    '--branch', 'toolkit-train/two', '--main', 'main', '--onto', first.result.head, '--live', f.noTrains, '--out', out], f.repo, f.opts);
+    '--branch', 'toolkit-train/two', '--main', 'main', '--onto', first.result.head, '--live', first.open, '--out', out], f.repo, f.opts);
   assert.deepEqual(stacked.boarded, [2, 3], JSON.stringify(stacked.ejected));
   return { a, x1, x2, z, runningHead: first.result.head, out };
 }

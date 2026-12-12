@@ -59,7 +59,7 @@ test('eject and catchup work on --branch in a worktree of their own and leave th
   const three = f.branch('pr-3', { 'd.txt': 'd\n' });
   const first = built(f, [f.member(1, one)]);
   const out = path.join(f.root, 'stacked.json');
-  const stacked = train.run(['build', '--manifest', f.manifestFile({ members: [f.member(2, two), f.member(3, three)] }, 'stacked-in.json'), '--branch', 'toolkit-train/two', '--main', 'main', '--onto', first.result.head, '--live', f.noTrains, '--out', out], f.repo, f.opts);
+  const stacked = train.run(['build', '--manifest', f.manifestFile({ members: [f.member(2, two), f.member(3, three)] }, 'stacked-in.json'), '--branch', 'toolkit-train/two', '--main', 'main', '--onto', first.result.head, '--live', first.open, '--out', out], f.repo, f.opts);
   assert.equal(stacked.ok, true, JSON.stringify(stacked));
   f.git('switch', '--quiet', '-c', 'my-work', f.main);
   f.write('notes.txt', 'unsaved\n');
@@ -149,7 +149,7 @@ test('a stacked train ejects with one revert, and land waits until the ejected p
   const three = f.branch('pr-3', { 'd.txt': 'd\n' });
   const first = built(f, [f.member(1, one)]);
   const out = path.join(f.root, 'stacked.json');
-  const stacked = train.run(['build', '--manifest', f.manifestFile({ members: [f.member(2, two), f.member(3, three)] }, 'stacked-in.json'), '--branch', 'toolkit-train/two', '--main', 'main', '--onto', first.result.head, '--live', f.noTrains, '--out', out], f.repo, f.opts);
+  const stacked = train.run(['build', '--manifest', f.manifestFile({ members: [f.member(2, two), f.member(3, three)] }, 'stacked-in.json'), '--branch', 'toolkit-train/two', '--main', 'main', '--onto', first.result.head, '--live', first.open, '--out', out], f.repo, f.opts);
   const result = train.run(['eject', '--manifest', out, '--branch', 'toolkit-train/two', '--pr', '3', '--reason', 'failed review', '--main', first.result.head], f.repo, f.opts);
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(result.reverts.length, 1, 'no bump to replace on a stacked train');
