@@ -1134,6 +1134,65 @@ test('cases: a secret anywhere stops the check and is never echoed', async (t) =
   });
 });
 
+// PR 2060 G2 L1: a secret's place printed its whole key path, so key names from a pasted record
+// (an email or a person's name used as a key) reached the output.
+test('cases: a secret is placed only by the manifest\'s own fields, never by a pasted key', async (t) => {
+  const BEARER = ['Bear', 'er ', 'a1b2c3d4e5f6g7h8i9j0k1l2'].join('');
+  const EMAIL_KEY = 'jane.doe@example.com';
+  const places = [
+    ['an email key over a field named like a secret', 'cases[0]', (manifest) => {
+      manifest.cases[0].contacts = { [EMAIL_KEY]: { password: PLAIN_SECRET } };
+    }, [EMAIL_KEY, PLAIN_SECRET]],
+    ['an email key holding a bearer-shaped value', 'cases[1]', (manifest) => {
+      manifest.cases[1].notes = { [EMAIL_KEY]: BEARER };
+    }, [EMAIL_KEY, BEARER]],
+    ['a person\'s name in a key named like a secret', 'cases[0]', (manifest) => {
+      manifest.cases[0].extra = { 'Jane Doe api_key': PLAIN_SECRET };
+    }, ['Jane Doe api_key', PLAIN_SECRET]],
+    ['a secret-shaped key under an email key', 'cases[0]', (manifest) => {
+      manifest.cases[0].extra = { [EMAIL_KEY]: { [OPENAI_KEY]: 1 } };
+    }, [EMAIL_KEY, OPENAI_KEY]],
+    ['an email key in the clean-up', 'cleanup', (manifest) => {
+      manifest.cleanup.owner = { [EMAIL_KEY]: AWS_KEY };
+    }, [EMAIL_KEY, AWS_KEY]],
+    ['a top-level personal key', 'a top-level field', (manifest) => {
+      manifest['Jane Doe'] = OPENAI_KEY;
+    }, ['Jane Doe', OPENAI_KEY]],
+    ['a top-level personal key named like a secret', 'a top-level field', (manifest) => {
+      manifest['Jane Doe token'] = PLAIN_SECRET;
+    }, ['Jane Doe token', PLAIN_SECRET]]
+  ];
+  for (const [name, place, put, values] of places) {
+    await t.test(name, () => {
+      const manifest = casesExample();
+      put(manifest);
+      const result = CASES.checkCases(manifest);
+      assert.deepEqual(codes(result), [CASES.REASONS.SECRET_IN_CASES]);
+      assertNoEcho(result, ...values, 'Jane', 'jane', 'example.com');
+      assert.deepEqual(result.reasons.map((reason) => reason.detail.split(' holds ')[0]), [place]);
+    });
+  }
+  await t.test('several secrets: one reason per manifest field, in order', () => {
+    const manifest = casesExample();
+    manifest['Jane Doe'] = OPENAI_KEY;
+    manifest.cases[1].notes = { [EMAIL_KEY]: BEARER, other: AWS_KEY };
+    manifest.cases[0].approval = AWS_KEY;
+    manifest.cleanup.step = `delete it with ${OPENAI_KEY}`;
+    const result = CASES.checkCases(manifest);
+    assertNoEcho(result, EMAIL_KEY, 'Jane', BEARER, AWS_KEY, OPENAI_KEY);
+    assert.deepEqual(result.reasons.map((reason) => reason.detail.split(' holds ')[0]),
+      ['cases[0]', 'cases[1]', 'cleanup', 'a top-level field']);
+  });
+  await t.test('the CLI output carries no pasted key either', (tt) => {
+    const manifest = casesExample();
+    manifest.cases[0].contacts = { [EMAIL_KEY]: { password: PLAIN_SECRET } };
+    const run = cli(casesCheckerPath, [scratch(tt, 'live-cases.json', manifest)]);
+    assert.equal(run.status, 2);
+    assert.ok(!run.stdout.includes(EMAIL_KEY) && !run.stderr.includes(EMAIL_KEY), 'the CLI must not print the key');
+    assert.ok(!run.stdout.includes(PLAIN_SECRET), 'the CLI must not print the value');
+  });
+});
+
 test('cases: the shape is closed and fails closed', async (t) => {
   const cases = [
     ['unknown top field', (manifest) => { manifest.copy_of = 'live'; }],

@@ -88,6 +88,24 @@ function checkCase(item, where, reasons) {
   return typeof item.id === 'string' ? item.id : null;
 }
 
+// Where each secret sits, named only up to the manifest's own fields: `cases[<i>]`, `schema`,
+// `cleanup`, or "a top-level field". A deeper key path could hold names from a pasted record, such
+// as an email address used as a key, so it is never printed.
+function secretPlaces(manifest) {
+  const places = new Set();
+  for (const [key, value] of Object.entries(manifest)) {
+    if (!findSecrets({ [key]: value }, '', []).length) continue;
+    if (key === 'cases' && Array.isArray(value)) {
+      value.forEach((item, index) => {
+        if (findSecrets(item, '', []).length) places.add(`cases[${index}]`);
+      });
+    } else {
+      places.add(TOP_KEYS.includes(key) ? key : 'a top-level field');
+    }
+  }
+  return [...places];
+}
+
 function checkCases(manifest) {
   const result = { schema: RESULT_SCHEMA, verdict: 'FAIL', reasons: [], cases_sha256: null, case_count: null };
   if (!isObject(manifest)) {
@@ -96,10 +114,10 @@ function checkCases(manifest) {
   }
   result.cases_sha256 = planHash(manifest);
   // A secret anywhere stops the check before anything else is read or reported.
-  const secrets = findSecrets(manifest, '', []);
+  const secrets = secretPlaces(manifest);
   if (secrets.length) {
     for (const where of secrets) {
-      fail(result.reasons, REASONS.SECRET_IN_CASES, `${where} looks like a secret value; the manifest carries opaque ids and references only. Treat it as exposed`);
+      fail(result.reasons, REASONS.SECRET_IN_CASES, `${where} holds a value that looks like a secret; the manifest carries opaque ids and references only. Treat it as exposed`);
     }
     return result;
   }
