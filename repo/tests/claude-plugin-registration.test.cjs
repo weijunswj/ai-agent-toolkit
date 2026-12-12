@@ -38,6 +38,7 @@ function registryPaths(stateDir) {
     known: path.join(pluginsDir, 'known_marketplaces.json'),
     settings: path.join(configDir, 'settings.json'),
     calls: path.join(stateDir, 'calls.json'),
+    events: path.join(stateDir, 'events.log'),
     cacheFor: (version) => path.join(pluginsDir, 'cache', setup.TOOLKIT_MARKETPLACE_NAME, setup.TOOLKIT_PLUGIN_NAME, version),
     backupDir: path.join(stateDir, '.ai-agent-toolkit', 'backups', 'claude-settings'),
   };
@@ -63,6 +64,8 @@ function registryPaths(stateDir) {
 //   listFailsAfterUpdate  every `plugin list` after an update acts exits 1 (no state can be read after it)
 //   updateDelayMs   update waits this long before it acts, as a real update does work before it writes,
 //                   so the helper's first `plugin list` reads the state from before the update
+// The fake also appends to events.log, in order: `list` as each `plugin list` starts, and `update-done`
+// or `install-done` as that command exits by itself (a command the helper stops logs nothing).
 function writeRegistryFakeClaude(stateDir, options = {}) {
   const paths = registryPaths(stateDir);
   const recordVersion = options.recordVersion || expectedVersion();
@@ -84,7 +87,8 @@ const market = ${JSON.stringify(setup.TOOLKIT_MARKETPLACE_NAME)};
 const configDir = process.env.CLAUDE_CONFIG_DIR;
 const pluginsDir = path.join(configDir, 'plugins');
 const files = { installed: path.join(pluginsDir, 'installed_plugins.json'), known: path.join(pluginsDir, 'known_marketplaces.json'),
-  settings: path.join(configDir, 'settings.json'), calls: ${JSON.stringify(paths.calls)} };
+  settings: path.join(configDir, 'settings.json'), calls: ${JSON.stringify(paths.calls)}, events: ${JSON.stringify(paths.events)} };
+const logEvent = (event) => fs.appendFileSync(files.events, event + '\\n');
 const cacheFor = (version) => path.join(pluginsDir, 'cache', market, ${JSON.stringify(setup.TOOLKIT_PLUGIN_NAME)}, version);
 const read = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } };
 const write = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\\n'); };
@@ -101,8 +105,10 @@ if (args[0] === 'plugin' && ['install', 'uninstall'].includes(args[1]) && option
   process.exit(1);
 }
 const now = new Date().toISOString();
+if (args[0] === 'plugin' && ['update', 'install'].includes(args[1])) process.on('exit', () => logEvent(args[1] + '-done'));
 if (args[0] === '--version') { process.stdout.write('2.1.329 (Claude Code)\\n'); process.exit(0); }
 if (args[0] === 'plugin' && args[1] === 'list') {
+  logEvent('list');
   if (options.listFailsAfterUpdate && read(files.calls, {}).update) { process.stderr.write('Failed to list plugins\\n'); process.exit(1); }
   const records = registry().plugins[id] || [];
   const enabled = read(files.settings, {}).enabledPlugins?.[id] !== false;
@@ -183,7 +189,46 @@ process.exit(9);
 const readCalls = (stateDir) => readJsonFile(registryPaths(stateDir).calls);
 const registeredRecord = (stateDir) => readJsonFile(registryPaths(stateDir).installed).plugins[REGISTRY_FAKE_PLUGIN_ID]?.[0];
 function readJsonFile(file) { return JSON.parse(fs.readFileSync(file, 'utf8')); }
-const FAST_FALLBACK_ENV = () => ({ ...process.env, CLAUDE_TOOLKIT_CLAUDE_PLUGIN_MUTATION_DEADLINE_MS: '1500', CLAUDE_TOOLKIT_CLAUDE_PLUGIN_MUTATION_POLL_MS: '50' });
+const deadlineEnv = (deadlineMs) => ({ ...process.env, CLAUDE_TOOLKIT_CLAUDE_PLUGIN_MUTATION_DEADLINE_MS: String(deadlineMs), CLAUDE_TOOLKIT_CLAUDE_PLUGIN_MUTATION_POLL_MS: '50' });
+// A fake update that exits by itself (with an error, or by making the plugin current) ends the helper's
+// wait at its exit, so a long deadline costs nothing and a slow machine cannot outrun it. It stays inside
+// runSetup's 30 s process timeout.
+const EXITING_UPDATE_ENV = () => deadlineEnv(25000);
+function runExitingUpdate(arrange) {
+  const arranged = arrange();
+  return { ...arranged, result: runSetup('--write', arranged.fake, [], { env: EXITING_UPDATE_ENV() }) };
+}
+
+// Plugin list reads logged after the last update or install exited by itself; null when none exited.
+function listsAfterMutationExit(stateDir) {
+  const file = registryPaths(stateDir).events;
+  const events = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
+  const exited = Math.max(events.lastIndexOf('update-done'), events.lastIndexOf('install-done'));
+  return exited < 0 ? null : events.slice(exited + 1).filter((event) => event === 'list').length;
+}
+
+// A fake update or install that exits 0 without making the plugin current runs the helper to its
+// deadline, so the case is set up only when the command exited and the helper read the plugin list after
+// seeing that exit before the deadline. Two reads logged after the exit prove a poll wait came between
+// them, in which the helper sees the exit. On a loaded machine the fake can start too slowly for that, so
+// such a run is repeated in a fresh state with twice the deadline. The rerun is decided from the fake's own
+// log, never from what the helper reported, and every assertion runs on the run that set the case up.
+const DEADLINE_RUN_FIRST_MS = 2000;
+const DEADLINE_RUN_ATTEMPTS = 4; // 2, 4, 8 and 16 s: the last stays inside runSetup's 30 s process timeout
+function runSetupToDeadline(t, arrange) {
+  const notSetUp = [];
+  for (let attempt = 0, deadlineMs = DEADLINE_RUN_FIRST_MS; attempt < DEADLINE_RUN_ATTEMPTS; attempt += 1, deadlineMs *= 2) {
+    const arranged = arrange();
+    const result = runSetup('--write', arranged.fake, [], { env: deadlineEnv(deadlineMs) });
+    const reads = listsAfterMutationExit(arranged.stateDir);
+    if (reads !== null && reads >= 2) {
+      if (notSetUp.length) t.diagnostic(`deadline run set up at ${deadlineMs} ms after: ${notSetUp.join('; ')}`);
+      return { ...arranged, result, deadlineMs };
+    }
+    notSetUp.push(`${deadlineMs} ms: ${reads === null ? 'the fake command had not exited' : `${reads} plugin list read after its exit`}`);
+  }
+  assert.fail(`the fake command never exited in time to be read after its exit: ${notSetUp.join('; ')}`);
+}
 
 // Matrix row 2 (verify): the main case, a registration two releases behind the folder Claude Code runs.
 test('--verify reports a registration two releases behind as stale and refresh-required, changing nothing', () => {
@@ -272,15 +317,20 @@ test('--write never downgrades a registration newer than the folder and reports 
 // Claude Code runs is current) never reaches the uninstall + reinstall fallback, so a reinstall that
 // cannot complete can never leave a working plugin uninstalled. Still stale is action required, naming
 // both versions and the fix (owner answer 2A).
-test('a registration-only lag whose update does not verify is reported stale and never uninstalled', () => {
+test('a registration-only lag whose update does not verify is reported stale and never uninstalled', (t) => {
   const old = releasesFrom(expectedVersion(), -2);
   for (const fakeOptions of [{ updateFails: true, installFails: true }, { updateNoop: true }]) {
-    const stateDir = tmpRoot();
+    const arrange = () => {
+      const stateDir = tmpRoot();
+      const paths = registryPaths(stateDir);
+      const fake = writeRegistryFakeClaude(stateDir, { recordVersion: old, ...fakeOptions });
+      return { stateDir, fake, registryBefore: fs.readFileSync(paths.installed), settingsBefore: fs.readFileSync(paths.settings) };
+    };
+    // The failing update exits by itself; the no-op update exits 0, so the helper runs to its deadline.
+    const { stateDir, registryBefore, settingsBefore, result } = fakeOptions.updateNoop
+      ? runSetupToDeadline(t, arrange)
+      : runExitingUpdate(arrange);
     const paths = registryPaths(stateDir);
-    const fake = writeRegistryFakeClaude(stateDir, { recordVersion: old, ...fakeOptions });
-    const registryBefore = fs.readFileSync(paths.installed);
-    const settingsBefore = fs.readFileSync(paths.settings);
-    const result = runSetup('--write', fake, [], { env: FAST_FALLBACK_ENV() });
     const label = JSON.stringify(fakeOptions);
     assert.equal(result.status, setup.REGISTRATION_STALE_EXIT, `${label}\n${result.stderr}`);
     assert.deepEqual(readCalls(stateDir), { ...ZERO_CALLS, update: 1 }, label);
@@ -317,10 +367,11 @@ test('--verify on a stale registration names the plugin update as the fix', () =
 // PR 2020 G2 L2: when no `plugin list` read succeeds after the update, the helper cannot know the state,
 // so it reports it unknown and fails, never the state from before the update as current. The update
 // waits before it acts, so the first read always succeeds with the state from before it (PR 2030 G2 M1).
-test('a registration-only lag with no state readable after the update reports unknown, not current', () => {
-  const stateDir = tmpRoot();
-  const fake = writeRegistryFakeClaude(stateDir, { recordVersion: releasesFrom(expectedVersion(), -2), updateNoop: true, listFailsAfterUpdate: true, updateDelayMs: 600 });
-  const result = runSetup('--write', fake, [], { env: FAST_FALLBACK_ENV() });
+test('a registration-only lag with no state readable after the update reports unknown, not current', (t) => {
+  const { stateDir, result } = runSetupToDeadline(t, () => {
+    const dir = tmpRoot();
+    return { stateDir: dir, fake: writeRegistryFakeClaude(dir, { recordVersion: releasesFrom(expectedVersion(), -2), updateNoop: true, listFailsAfterUpdate: true, updateDelayMs: 600 }) };
+  });
   assert.equal(result.status, 1, result.stderr);
   assert.equal(result.stdout.trim(), '', 'no summary claims the plugin current');
   assert.match(result.stderr, /^FAIL: No Claude Code plugin list read succeeded after `claude plugin update` finished, so whether ai-agent-toolkit@ai-agent-toolkit-local is installed, turned on and current is unknown\./m);
@@ -330,11 +381,13 @@ test('a registration-only lag with no state readable after the update reports un
 });
 
 // An update still running at the deadline leaves no read taken after it, so its state is unknown too,
-// even though every read while it ran succeeded.
+// even though every read while it ran succeeded. The fake update cannot exit before its 5000 ms wait ends,
+// so a 1500 ms deadline always comes first, however slowly the machine starts it.
 test('a registration-only lag whose update is still running at the deadline reports unknown, not current', () => {
   const stateDir = tmpRoot();
   const fake = writeRegistryFakeClaude(stateDir, { recordVersion: releasesFrom(expectedVersion(), -2), updateNoop: true, updateDelayMs: 5000 });
-  const result = runSetup('--write', fake, [], { env: FAST_FALLBACK_ENV() });
+  const result = runSetup('--write', fake, [], { env: deadlineEnv(1500) });
+  assert.equal(listsAfterMutationExit(stateDir), null, 'the helper stopped the update before it exited');
   assert.equal(result.status, 1, result.stderr);
   assert.equal(result.stdout.trim(), '');
   assert.match(result.stderr, /^FAIL: No Claude Code plugin list read succeeded after `claude plugin update` finished/m);
@@ -348,7 +401,7 @@ test('a registration-only lag whose update is still running at the deadline repo
 test('a registration-only lag whose update breaks the running copy fails loudly and never uninstalls', () => {
   const stateDir = tmpRoot();
   const fake = writeRegistryFakeClaude(stateDir, { recordVersion: releasesFrom(expectedVersion(), -2), updateDisables: true });
-  const result = runSetup('--write', fake, [], { env: FAST_FALLBACK_ENV() });
+  const result = runSetup('--write', fake, [], { env: EXITING_UPDATE_ENV() });
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /^FAIL: .*not enabled/m);
   assert.doesNotMatch(result.stderr, /falling back to uninstall/);
@@ -358,7 +411,7 @@ test('a registration-only lag whose update breaks the running copy fails loudly 
   assert.deepEqual(readCalls(stateDir), { ...ZERO_CALLS, update: 1 });
   assert.ok(registeredRecord(stateDir), 'the install record is kept');
   // What the warning promises: the next refresh takes the full install path and ends current.
-  const next = runSetup('--write', fake, [], { env: FAST_FALLBACK_ENV() });
+  const next = runSetup('--write', fake, [], { env: EXITING_UPDATE_ENV() });
   assert.equal(next.status, 0, next.stderr);
   assert.deepEqual(readCalls(stateDir), { update: 1, uninstall: 1, marketplaceAdd: 1, install: 1 });
   assert.equal(JSON.parse(next.stdout).registration_current, true);
@@ -369,7 +422,7 @@ test('a registration-only lag whose update breaks the running copy fails loudly 
 test('a registration-only lag whose update leaves the plugin on but failing its checks says only that', () => {
   const stateDir = tmpRoot();
   const fake = writeRegistryFakeClaude(stateDir, { recordVersion: releasesFrom(expectedVersion(), -2), updateMovesSource: true });
-  const result = runSetup('--write', fake, [], { env: FAST_FALLBACK_ENV() });
+  const result = runSetup('--write', fake, [], { env: EXITING_UPDATE_ENV() });
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /^FAIL: .*not the managed Toolkit checkout/m);
   assert.match(result.stderr, /^WARN: claude plugin update left the plugin turned on but failing setup's checks \(the FAIL lines\); this run does not reinstall it, and the next `refresh toolkit` reinstalls it: /m);
@@ -378,13 +431,16 @@ test('a registration-only lag whose update leaves the plugin on but failing its 
 });
 
 // A plugin that is turned off is not a registration-only lag: the full install path runs, and an install
-// still stale after it is reported with both versions.
-test('a turned-off plugin reinstalls, and a reinstall still stale names both versions', () => {
+// still stale after it is reported with both versions. The stale install exits 0, so the helper runs to
+// its deadline.
+test('a turned-off plugin reinstalls, and a reinstall still stale names both versions', (t) => {
   const old = releasesFrom(expectedVersion(), -2);
-  const stateDir = tmpRoot();
-  const fake = writeRegistryFakeClaude(stateDir, { recordVersion: old, installStale: true });
-  writeJson(registryPaths(stateDir).settings, { enabledPlugins: { [REGISTRY_FAKE_PLUGIN_ID]: false } });
-  const result = runSetup('--write', fake, [], { env: FAST_FALLBACK_ENV() });
+  const { stateDir, result } = runSetupToDeadline(t, () => {
+    const dir = tmpRoot();
+    const fake = writeRegistryFakeClaude(dir, { recordVersion: old, installStale: true });
+    writeJson(registryPaths(dir).settings, { enabledPlugins: { [REGISTRY_FAKE_PLUGIN_ID]: false } });
+    return { stateDir: dir, fake };
+  });
   assert.equal(result.status, setup.REGISTRATION_STALE_EXIT, result.stderr);
   assert.match(result.stderr, new RegExp(`runs Toolkit ${escapeRegExp(expectedVersion())} .*registration still says ${escapeRegExp(old)} \\(stale\\)`));
   const summary = JSON.parse(result.stdout);
