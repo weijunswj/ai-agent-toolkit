@@ -108,6 +108,15 @@
     },
     {
       "file": "repo/CONTROLLER.md",
+      "rule": "**Split to fill lanes:**",
+      "rule_sha": "32369220be4b",
+      "instruction_only": {
+        "basis": "judgement",
+        "why": "Which remaining task is biggest and where it splits along file lines is the controller's call at each pick; the owner chose a written rule applied by hand over coding it into the turn-end check (INT-TK421-1713)."
+      }
+    },
+    {
+      "file": "repo/CONTROLLER.md",
       "rule": "**Batch small fixes:**",
       "rule_sha": "2fe93067b063",
       "instruction_only": {
@@ -167,10 +176,10 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "Substantive returns include programme/release/child/role",
-      "rule_sha": "cb4a814678ea",
+      "rule_sha": "7ea0674a3888",
       "instruction_only": {
         "basis": "judgement",
-        "why": "What a return says is free text read by the controller; no schema checks it."
+        "why": "What a return says is free text read by the controller; no schema checks it. Whether a saved key was tried before an access gap is reported happens inside the turn; a turn-end check for no-access claims comes only if the written rule keeps slipping (#1467 row 111)."
       }
     },
     {

@@ -879,6 +879,16 @@ test('the global rules keep every clause and point keys and tokens at toolkit-en
   assert.match(text, /Never ask for or repeat a key or token in chat; use `toolkit-env`\./);
 });
 
+// #1467 row 111 (owner, 13 Dec 2026): a controller kept reporting no access without checking the keys
+// already saved on the computer. Every agent checks them first and says access is missing only after.
+test('the global rules check saved keys before any agent says access is missing (#1467 row 111)', () => {
+  const text = fs.readFileSync(path.join(ROOT, 'repo', 'contracts', 'agent-rules', 'global-rules.md'), 'utf8');
+  const section = text.slice(text.indexOf('## Tool Preference'), text.indexOf('## Model Safety Flags'));
+  assert.match(section, /Before saying a key or token is missing, check the saved ones \(`toolkit env status`, names only\) and use a fitting one through `toolkit env run --names NAME -- <tool>`; say access is missing only when none fits, naming `toolkit env edit` to add one\./);
+  const controller = fs.readFileSync(path.join(ROOT, 'repo', 'CONTROLLER.md'), 'utf8');
+  assert.match(controller, /a saved key first \(global Tool Preference\)/);
+});
+
 test('the real wiring takes the home folder from the environment it is given', (t) => {
   const home = tempHome(t);
   const environment = { USERPROFILE: home, HOME: home, SystemRoot: process.env.SystemRoot || 'C:\\Windows' };

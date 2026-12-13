@@ -64,7 +64,7 @@ The root session owns integration, validation, conflict resolution and final jud
 
 ## Tool Preference
 
-For an external service, prefer in order: its connector or plugin, its MCP server, its official API or CLI, browser automation, computer use. A lower option may win when much better for one operation. If missing, guide its setup rather than silently downgrade. Never ask for or repeat a key or token in chat; use `toolkit-env`.
+For an external service, prefer in order: its connector or plugin, its MCP server, its official API or CLI, browser automation, computer use. A lower option may win when much better for one operation. If missing, guide its setup rather than silently downgrade. Never ask for or repeat a key or token in chat; use `toolkit-env`. Before saying a key or token is missing, check the saved ones (`toolkit env status`, names only) and use a fitting one through `toolkit env run --names NAME -- <tool>`; say access is missing only when none fits, naming `toolkit env edit` to add one.
 
 ## Model Safety Flags
 

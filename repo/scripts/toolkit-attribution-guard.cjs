@@ -90,9 +90,15 @@ function rawWord(text, start, powershell) {
   let quote = '';
   let cut = -1;
   let index = start;
+  let redirectAt = -1;
   for (; index < text.length; index += 1) {
     const char = text[index];
     const next = text[index + 1];
+    // The bash reading keeps a backtick span whole (shellCommands backtickSpans).
+    if (!powershell && quote !== "'" && char === '`') {
+      for (index += 1; index < text.length && text[index] !== '`'; index += 1) if (text[index] === '\\') index += 1;
+      continue;
+    }
     if (quote !== "'" && ((char === '\\' && !powershell) || char === '`') && next) { index += 1; continue; }
     if (quote) {
       if (char === quote && quote === "'" && next === "'") index += 1;
@@ -101,9 +107,10 @@ function rawWord(text, start, powershell) {
     }
     if (char === '"' || char === "'") { quote = char; continue; }
     if (/\s/.test(char) || ';|()'.includes(char)) break;
-    // A word's first `&` (a call operator, `&>out.log`) and one after `<` or `>` (`2>&1`) are its own.
-    if (char === '&' && (next === '&' || (index > start && !/[<>]/.test(text[index - 1])))) break;
-    if (cut === -1 && (char === '<' || char === '>')) cut = index - start;
+    // A word's first `&` (a call operator, `&>out.log`) and one right after an unescaped `<` or `>`
+    // (`2>&1`) are its own; after an escaped `\>` it ends the word, as shellCommands reads it (#1467 row 115).
+    if (char === '&' && (next === '&' || (index > start && redirectAt !== index - 1))) break;
+    if (char === '<' || char === '>') { redirectAt = index; if (cut === -1) cut = index - start; }
   }
   return { raw: text.slice(start, index), cut };
 }
@@ -137,7 +144,7 @@ function withoutRedirections(current, text, powershell) {
     const before = raw.slice(0, cut);
     if (!before || /^(?:\d+|&|\*)$/.test(before)) return;
     // The words written right before the redirection (`feat>out.log`), read as the shell reads them.
-    for (const own of shellCommands(before, { powershell })) for (const piece of own.words) keep(piece, at, index);
+    for (const own of shellCommands(before, { powershell, backtickSpans: !powershell })) for (const piece of own.words) keep(piece, at, index);
   });
   return words.length ? [{ ...current, words, offsets, expanding }] : [];
 }
@@ -148,10 +155,12 @@ function withoutRedirections(current, text, powershell) {
 // `quoting` 'posix' (Claude Code's Bash tool, or a script a POSIX shell runs) reads it as bash only;
 // 'powershell' as PowerShell only; null, where PowerShell may run it (Claude Code's PowerShell tool, a
 // Codex call), reads a line with a backslash both ways, and a check refuses when either reading does.
+// A line with a backtick is read both ways too: the bash reading keeps a backtick span whole as one word
+// (so `> \`echo push.log\`` is one redirection target, #1467 row 112), while PowerShell escapes with it.
 function quotings(text, quoting) {
   if (quoting === 'posix') return [false];
   if (quoting === 'powershell') return [true];
-  return text.includes('\\') ? [false, true] : [false];
+  return /[\\`]/.test(text) ? [false, true] : [false];
 }
 
 // The quoting of a script a shell word hands on (bash -c "..."): a POSIX shell reads it as bash, eval
@@ -503,7 +512,7 @@ function eachGitCommand(command, cwd, depth, shell, quoting, judge, braces) {
   const [powershell] = readings;
   const budget = braces || braceBudget(text);
   let root = cwd || process.cwd();
-  const commands = shellCommands(text, { powershell, braces: budget }).flatMap((command) => withoutRedirections(command, text, powershell));
+  const commands = shellCommands(text, { powershell, backtickSpans: !powershell, braces: budget }).flatMap((command) => withoutRedirections(command, text, powershell));
   for (const current of withVariables(commands, shell)) {
     if (LOCATION_COMMAND.test(current.words[0])) {
       const target = locationTarget(current.words);
@@ -735,7 +744,7 @@ function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = tr
   let root = cwd || process.cwd();
   const withPreceding = (target) => (preceding.length ? { ...target, preceding: preceding.slice() } : target);
   const marked = (entry, known) => (known ? entry : { ...entry, folderConfirmed: false });
-  const commands = shellCommands(text, { powershell, braces: budget }).flatMap((command) => withoutRedirections(command, text, powershell));
+  const commands = shellCommands(text, { powershell, backtickSpans: !powershell, braces: budget }).flatMap((command) => withoutRedirections(command, text, powershell));
   for (const read of withVariables(commands, shell)) {
     const current = withoutStopParsing(read, text);
     if (/^(?:cd|pushd|set-location|sl)$/i.test(current.words[0]) && current.words.length === 2) {
