@@ -12,21 +12,18 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 // repository has them (the governance check, `toolkit-governance.cjs check`, reports them), its own GitHub rules are the hard
 // limit: a pull request for every change to the default branch, no force-push, no deletion.
 //
-// What an approval is: one line of the user's own typed message (UserPromptSubmit) that says "merge"
-// next to a pull request number, or names one with # or a link: "merge 618", "618 merge", "ok to
-// merge #618", "can merge 618", "merge owner/name#618", "merge 601, 605 and 609", "merge 618 at
-// 62405eb". A line that is only one inline code span ("`merge 618`", the way hosts show a suggested
-// reply) is read without its backticks. A line does not count when it has a quote (backticks
-// anywhere else included), a question, or one of a fixed list of words
-// for a no, a doubt, a condition, a delay, a report or another kind of merge ("don't", "not yet",
-// "if CI is green", "later", "should we ...?", "merge main into 618", "merge conflicts in 618"),
-// nor does any line inside a fenced code block (``` or ~~~).
-// Plain text may put other prose on separate lines, including comparisons such as "Tests took < 2
-// seconds" or non-tag entities such as "&lt; 2". An entity drops its own line as unclear; a stray
-// angle bracket drops only its own line under the quote rule. Element tags (including unfinished
-// tags), encoded tags, and embedded or malformed
-// wakes refuse the whole plain prompt; keep approval lines free of host or agent frame markup.
-// Other wording may still count, so the list leans towards not counting. Bare text is recorded only
+// What an approval is: the merge card (below) is the normal way; a typed line is the fallback. A
+// typed approval is one line of the user's own typed message (UserPromptSubmit) in one closed shape
+// and nothing else (APPROVAL_SHAPE): "merge 618", "yes, merge 618", "ok merge PR #618", "merge
+// owner/name#618", "merge <pull request link>", "merge 601, 605 and 609", "merge 618 at 62405eb",
+// with one optional "." or "!" at the end, read after trimming blanks and one matching run of 1 to 3
+// backticks around the line ("`merge 618`", the way hosts show a suggested reply). Any other line,
+// "618 merge", "ok to merge #618", "merge 618 if CI is green" and "merge 618?" included, approves
+// nothing, and the chat is told the shape (recordPromptNote); no line inside a fenced code block
+// (``` or ~~~) counts. Plain text may put other prose on separate lines, including comparisons such
+// as "Tests took < 2 seconds". Element tags (including unfinished tags), encoded tags, and embedded
+// or malformed wakes refuse the whole plain prompt; keep approval lines free of host or agent frame
+// markup. Bare text is recorded only
 // in a session the user started, not one another session or a Toolkit launcher started, and not a
 // forked run or a run resumed from a session's shell (the governance gate's session marks). A
 // Claude Code chat the app reopened on the same id (SessionStart resume, no host-session variable)
@@ -71,7 +68,10 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 // distinguish a user reconnect from an agent resume. A resume carrying the variable revokes standing
 // for this id, even after later starts without it. Repeated starts never raise origin or clear restrictions.
 // Forks and unknown or automation origins have no standing; launcher and host-session checks must
-// still pass. The merge must run in that repository's own folder, for that repository, as a plain
+// still pass. Nor has a Claude desktop chat that another session started (a side session; the app's
+// own record, toolkit-claude-desktop-chat.cjs startedBySession, noted in the session mark at start
+// and read again here), nor one whose record cannot be read: the user's typed line and the merge
+// card still approve there (owner decision of 13 Dec 2026). The merge must run in that repository's own folder, for that repository, as a plain
 // merge commit pinned to the full 40
 // character head SHA: `gh pr merge N --merge --match-head-commit <sha>`, or a connector merge tool
 // call with merge_method "merge" and the head SHA field, and only when the merge-scope check
@@ -177,9 +177,7 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 //     refused whatever branch it names; encoded PowerShell commands are refused unread;
 //   - refused, as a tripwire against an agent approving for itself: a command that starts a Claude
 //     or Codex session and holds the letters "merge" anywhere, branch upkeep such as `git merge`
-//     included (the approval reader still skips a line whose only merge wording is upkeep, such as
-//     "git merge 5" or "update #5 with a merge commit"; that only ever removes a line), or that
-//     sets or clears TOOLKIT_HOST_SESSION (assignment,
+//     included, or that sets or clears TOOLKIT_HOST_SESSION (assignment,
 //     unset, env -u, Remove-Item Env:\, export -n, declare +x, SetEnvironmentVariable, or an empty
 //     environment on a host launch through env -i, --ignore-environment or a bare -), names
 //     Toolkit's user-state folder or runs where it could reach it (ToolkitFolders: anything inside
@@ -196,8 +194,10 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 //     or commit message about the hooks in the same text as a node run, or after such an env, is
 //     refused too; run it as a separate command;
 //   - refused, so an agent cannot plant the user's line: a session brief, a message to another
-//     session, a move to the cloud, a scheduled wakeup or a scheduled prompt (PROMPT_TOOLS) whose text holds a line the
-//     approval reader would count, or a Projects merge card tap or wake with merge wording.
+//     session, a move to the cloud, a scheduled wakeup or a scheduled prompt (PROMPT_TOOLS) whose
+//     text, or the message of a Projects wake written in it, holds a line that starts with the
+//     approval shape ("merge 618 ...", "yes, merge #618 ...": a cut can only shorten such a line
+//     into an approval), or a Projects merge card tap. Prose that mentions merging passes.
 //
 // Not covered for the reopened chat: the host sends the same SessionStart resume for a chat the app
 // reopened and for `claude --resume <id>` run from a plain terminal outside any session, so a
@@ -276,47 +276,39 @@ const SHA_FIELDS = Object.freeze(['expected_head_sha', 'expectedHeadSha']);
 const SHA_FIELD_FOR = Object.freeze({ pr_number: 'expected_head_sha', pullNumber: 'expectedHeadSha' });
 const SLUG = '[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+';
 const MAX_APPROVAL_LINE = 200;
-// A no, a doubt, a condition, a delay, a hand-off, a report or another kind of merge (a branch name
-// such as "main" means merging a branch, not the pull request): the line is not an approval.
-const HOLD_WORDS = /n't\b|\b(?:not|no|nope|never|dont|wont|cant|cannot|wait\w*|hold\w*|paus\w*|postpon\w*|delay\w*|defer\w*|halt\w*|veto\w*|undo\w*|nobody|none|neither|nor|later|until|till|unless|if|after|before|once|when|whenever|cancel\w*|stop\w*|without|given|providing|presum\w*|should|subject|contingent|barring|iff|days?|noon|midnight|cob|end|eventually|sometime|morning|afternoon|evening|tomorrow|tonight|minutes?|mins?|hours?|hrs?|maybe|perhaps|probably|possibly|might|guess|think|unsure|idk|dunno|hmm+|or|myself|into|conflicts?|revert\w*|reject\w*|refus\w*|block\w*|skip\w*|abort\w*|den(?:y|ied)|declin\w*|provided|assuming|pending|long|soon|bit|while|moment|secs?|seconds?|next|then|eod|tmrw?|weeks?|weekends?|months?|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|wants?|ready|step|will|plan|todo|option|agent|main|mainline|master|trunk|develop|development|dev|staging|release|prod|production|stable|default|upstream|origin|base|broke|broken|clos\w*|fix\w*|resolv\w*|i'll|we'll|you'll|says?|said|reply|type|wrote|summary|merged|merging)\b|\d\s*(?:am|pm|[ap]\.m)\b|(?<!\d)\d{1,2}[:h]\d{2}\b|\b(?:on|upon|at)\s+(?:\w+\s+)?green\b|\d\s+(?:\w+\s+)?green\s*[.!]?\s*$|\bat\s+\d{1,4}\b|\b\d{1,4}[.,]\d{1,4}\b/i;
-// A question: a question mark, "can we" or "may I" anywhere, or a line that opens like one.
-const QUESTION = /\?|\b(?:can|may|could|shall)\s+(?:we|i)\b|^(?:should|shall|could(?!\s+you\b)|would(?!\s+you\b)|why|what|how|is|are|did|does|do\s+(?:we|you|i)|will|have|has|was|were)\b/i;
+// The closed approval shape (owner decision of 13 Dec 2026): a typed approval is one whole line of
+//   [yes|ok|okay[,]] merge [pr] <target> [(, | & | and | , and) <target>]... [at <sha>] [. | !]
+// and nothing else, in any letter case, with ASCII spaces or tabs as the only blanks. A target is N,
+// #N, owner/name#N or a pull request link (github.com/owner/name/pull/N, with or without https:// and
+// www.), N being 1 to 6 digits with no leading zero. A head SHA (7 to 40 hex characters) goes with one
+// target only. The line is read after trimming spaces and tabs at its ends and one matching run of 1
+// to 3 backticks around it (`merge 618`, the way hosts show a suggested reply). Every other line
+// approves nothing: anything more on the line (a hold word, a question, a quote, a condition) fails
+// the whole match, so there is no list of exceptions to keep up.
+const SHAPE_BLANK = '[ \\t]';
+const SHAPE_NUMBER = '[1-9]\\d{0,5}';
+const SHAPE_LINK = `(?:https?:\\/\\/)?(?:www\\.)?github\\.com\\/(${SLUG})\\/pull\\/(${SHAPE_NUMBER})`;
+// One target: groups 1 and 2 (owner/name#N), 3 and 4 (a link), 5 (bare or #N). The named forms come
+// first, so reading the targets one by one never takes the digits that start an owner's name
+// (`merge 1password/cli#5`) as a pull request number.
+const SHAPE_TARGET = `(?:(${SLUG})#(${SHAPE_NUMBER})|${SHAPE_LINK}|#?(${SHAPE_NUMBER}))`;
+// A comma needs a blank after it: `merge 622,623` reads as one number written with a separator.
+const SHAPE_JOIN = `(?:${SHAPE_BLANK}*,${SHAPE_BLANK}+and${SHAPE_BLANK}+|${SHAPE_BLANK}*,${SHAPE_BLANK}+|${SHAPE_BLANK}*&${SHAPE_BLANK}*|${SHAPE_BLANK}+and${SHAPE_BLANK}+)`;
+// The shape's opening, up to its first target: the optional yes or ok, merge and an optional pr.
+const SHAPE_OPENING = `(?:(?:yes|ok|okay)${SHAPE_BLANK}*,?${SHAPE_BLANK}+)?merge${SHAPE_BLANK}+(?:pr${SHAPE_BLANK}+)?`;
+const UNCAPTURED_TARGET = SHAPE_TARGET.replace(/\((?!\?)/g, '(?:');
+// Group 1: the targets; group 2: the head SHA.
+const APPROVAL_SHAPE = new RegExp(`^${SHAPE_OPENING}(${UNCAPTURED_TARGET}(?:${SHAPE_JOIN}${UNCAPTURED_TARGET})*)(?:${SHAPE_BLANK}+at${SHAPE_BLANK}+([0-9a-f]{7,40}))?[.!]?$`, 'i');
+const SHAPE_TARGETS = new RegExp(SHAPE_TARGET, 'gi');
+// The start of a line that becomes an approval if it loses its end (the brief check,
+// plantedApproval): after blanks and up to 3 backticks and blanks, the shape's opening and the first
+// character of a target (#, a digit, owner/ or a link).
+const SHAPE_START = new RegExp(`^${SHAPE_BLANK}*\`{0,3}${SHAPE_BLANK}*${SHAPE_OPENING}(?:[#0-9]|[A-Za-z0-9._-]+\\/|(?:https?:\\/\\/)?(?:www\\.)?github\\.com\\/)`, 'i');
+// What the chat is told when a line holds merge and a number but is not the shape (recordPromptNote).
+const SHAPE_TEXT = 'a typed merge approval is one line that is only `merge 618`, with an optional `yes, ` or `ok, ` before it, `PR` before the number, `#618`, `owner/name#618` or the pull request link for the number, a list such as `merge 601, 605 and 609`, `at <sha>` after a single pull request, and one `.` or `!` at the end';
 // One list marker: a bullet, a checkbox, (1), 1. 1) 1: (not the start of a time such as 17:00), or a
-// letter marker such as a) or b. Up to five nested markers ("- 1. [x]") are stripped one at a time.
+// letter marker such as a) or b. A fence is looked for under any number of them (approvalsIn).
 const LIST_MARKER = /^\s*(?:[-*+\u2022]|\[[ x]?\]|\(\d{1,4}\)|\d{1,4}[.):](?!\d)|[a-z][.)](?!\d+\s))\s*/i;
-const APPROVAL_URL = /(?:https?:\/\/)?(?:www\.)?github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/(?:pull|issues)\/(\d{1,6})\S*/gi;
-// The link with its path or fragment ("/files", "#top"), without the rest of its word, so a hold
-// word glued to it ("…/622,later") is read.
-const APPROVAL_LINK = new RegExp(`${APPROVAL_URL.source.slice(0, -3)}(?:[/#][\\w./#-]*)?`, 'gi');
-// A quote: a line opened with ">", double quotes, backticks, angle or corner brackets, an ellipsis,
-// or a single quote at a word edge (apostrophes inside words, as in "622's", are fine).
-const QUOTED = /^>|["`<>「」『』…]|\.\.\.|(?:^|\s)'|'(?=\s|$|[.,!;:])/;
-const APPROVAL_SHA = /\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/gi;
-const DIGIT_SHA = /\bat\s+(\d{7,40})\b/gi;
-// Named pull requests: owner/name#N or #N anywhere, and bare numbers right before or after "merge"
-// (a list such as "601, 605 and 609" included). Other numbers on the line are not read as pull
-// requests, nor is a number before "merge" that a word follows ("3 merge issues") or one after it
-// that a count word follows ("merge 2 branches"); a count in another form may still be.
-const SLUG_NAME = new RegExp(`${SLUG}(?=#\\d)`, 'g');
-const NAMED = new RegExp(`(?:(${SLUG})#|#)(\\d{1,6})\\b`, 'g');
-// A later number followed by a word ("622, 3 files") is a count, not a pull request.
-const LIST_TAIL = '(?:(?:\\s*(?:,|&|\\band\\b)\\s*|\\s+)\\d{1,6}\\b(?!\\s*(?!and\\b|at\\b)[A-Za-z]))*';
-const COUNT_WORD = '(?!\\s*(?:commits?|branch(?:es)?|prs?|pull requests?|files?|issues?|changes?|conflicts?|lines?|times?|ways?|steps?)\\b)';
-const AFTER_MERGE = new RegExp(`\\bmerge\\s+(?:pr\\s+|pull request\\s+)?(\\d{1,6}\\b${COUNT_WORD}${LIST_TAIL})`, 'gi');
-// "merge" ends a merge word before its target only when no letter, digit, underscore, hyphen (soft,
-// minus and full-width ones too) or glued apostrophe ("merge's") follows it: "#1409 merge-guard" and
-// "5 merges" name another word, not the merge. A spaced or glued en or em dash still ends the merge
-// word ("#5 merge—thanks").
-const MERGE_BEFORE_END = '(?![\\w\\u00ad\\u2010\\u2011\\u2212\\ufe63\\uff0d-]|\'\\w)(?!\\s*[A-Za-z0-9#])';
-const BEFORE_MERGE = new RegExp(`(?<![.:])\\b(\\d{1,6})\\s+merge${MERGE_BEFORE_END}`, 'gi');
-// A link or named target stands in the line as a tag ("#qa", "#qb", ...): no digits, so the number
-// rules above never read it, and a "#", so a number before "merge" is not read through it. The merge
-// word's own targets are the tags in a chain right after it (with "pr", "pull request" or "the PR
-// at" between, and bare numbers in the list) or the tag right before it.
-function targetTag(index) { return `#q${index.toString(26).split('').map(digit => String.fromCharCode(97 + parseInt(digit, 26))).join('')}`; }
-const TAG = /#q[a-z]+/g;
-const MERGE_CHAIN = /\bmerge\s+(?:(?:the\s+)?(?:pr|pull request)\s+(?:at\s+)?)?(?:#q[a-z]+|\d{1,6}\b)(?:(?:\s*(?:,|&|\band\b)\s*|\s+)(?:#q[a-z]+|\d{1,6}\b))*/gi;
-const TAG_BEFORE_MERGE = new RegExp(`(#q[a-z]+)\\s+merge${MERGE_BEFORE_END}`, 'gi');
 
 // A closing quote may follow the gh word: "C:/Program Files/GitHub CLI/gh.exe" pr merge 7 runs gh.
 const GH_PR_MERGE = /\bgh(?:\.exe)?["']?\s+pr\s+((?:(?:-R|--repo)(?:=|\s+)\S+\s+)*)merge\b([^\n;&|]*)/gi;
@@ -907,7 +899,7 @@ const GIT_VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--na
 
 const MERGE_ROUTES = 'in a new chat on this computer, as a direct Projects message to the lane, or by the Merge button on GitHub';
 const NEVER_TYPE = 'Never type it yourself, start a session or script to type it, or touch Toolkit\'s user-state files.';
-const ASK_TEXT = `Ask the user to type, as plain text and not in quotes, a line with the word merge and the pull request number, such as merge owner/name#N, after reading the merge summary. Approval works here in a chat the user started on this computer, a Claude Code chat the app reopened included, ${MERGE_ROUTES}. A fully named target works from any folder; merge N needs that repository's folder. A launched, forked or shell-resumed chat, or a Codex or unknown-app reconnect, records no approval. ${NEVER_TYPE}`;
+const ASK_TEXT = `Ask the user to type, as plain text and not in quotes, a line that is only merge and the pull request, such as merge owner/name#N, after reading the merge summary. Approval works here in a chat the user started on this computer, a Claude Code chat the app reopened included, ${MERGE_ROUTES}. A fully named target works from any folder; merge N needs that repository's folder. A launched, forked or shell-resumed chat, or a Codex or unknown-app reconnect, records no approval. ${NEVER_TYPE}`;
 
 class MergeHoldError extends Error {
   constructor(code) { super(code); this.name = 'MergeHoldError'; this.code = code; }
@@ -997,23 +989,18 @@ function repositoryOf(cwd) {
   } catch { return null; }
 }
 
-// Curly quotes become straight ones, so "don't" typed with smart punctuation still reads as "don't".
-// So do the low and reversed quote marks PowerShell also reads as quotes. Guillemets and a
-// full-width ">" read as quotes too.
+// Curly quotes become straight ones, as do the low and reversed quote marks PowerShell also reads as
+// quotes, guillemets and a full-width ">" (the launch rule's and the card redirect's readings; the
+// approval shape reads the line as typed).
 function normalise(text) {
   return String(text || '').replace(/[‘’‚‛ʼ′]/g, "'").replace(/[“”„«»‹›＂]/g, '"').replace(/＞/g, '>').replace(/：/g, ':');
 }
 
 // Branch upkeep, not a pull request merge: the `git merge` command (a branch merged in locally),
-// merge commits, merge conflicts and merge-base. A phrase never spans a line break (only spaces,
-// tabs or one hyphen join its words), so reading a text whole or line by line sets the same
-// phrases aside.
+// merge commits, merge conflicts and merge-base. The card redirect (mergeAside) sets these aside when
+// it asks whether a question is about merging a pull request.
 const UPKEEP_MERGE = /\bgit[ \t]+merge(?:-base)?\b|\bmerge[- ](?:commits?|conflicts?|base)\b/gi;
 function withoutUpkeep(text) { return normalise(text).replace(UPKEEP_MERGE, ' '); }
-// "This text talks about merging" for the approval reader. The reader reads every line exactly as
-// it did before this definition existed and then drops a line that lacks it, so the definition can
-// only take approvals away, never add one.
-function mergeWording(text) { return /\bmerge\b/i.test(withoutUpkeep(text)); }
 // The launch rule's merge test: the letters "merge" in any letter case, anywhere in the command as
 // written or as the shell joins it (quote marks, PowerShell's too, and backslash, PowerShell backtick
 // and cmd caret escapes dropped, so "mer"ge, m\erge and mer`ge read as merge). No exceptions: branch
@@ -1034,28 +1021,43 @@ const PROMPT_LINES = /\r\n|[\n\r\v\f\x1c-\x1e\u0085\u2028\u2029]/;
 // A fenced code block's opening or closing line (``` or ~~~, after any indent or list marker); a
 // backtick fence never has a backtick after its run, so ```merge 618``` is a code span, not a fence.
 const FENCE = /^(`{3,})[^`]*$|^(~{3,})/;
-// A line that is one inline code span and nothing else: the same run of 1 to 3 backticks on each
-// side and none inside.
-const CODE_SPAN = /^(`{1,3})([^`]+)\1$/;
+// A line without its blanks at the ends and one matching run of 1 to 3 backticks around it.
+function shapeLine(line) {
+  const trimmed = line.replace(/^[ \t]+|[ \t]+$/g, '');
+  const span = /^(`{1,3})([^`]*)\1$/.exec(trimmed);
+  return span ? span[2].replace(/^[ \t]+|[ \t]+$/g, '') : trimmed;
+}
 
-// The approvals in one typed message: [{ repository|null, pr, sha|null }]. `typedLines` (the brief
-// check's cut prefixes only) gives the lines as typed when `prompt` is a cut of them.
-function approvalsIn(prompt, typedLines = null) {
+// One line's approvals: [{ repository|null, pr, sha|null }], or null when the line is not the shape.
+function shapeApprovals(line) {
+  if (line.length > MAX_APPROVAL_LINE) return null;
+  const match = APPROVAL_SHAPE.exec(line);
+  if (!match) return null;
   const found = [];
-  // The fence that opened the code block the reading is in, or null. Lines inside one never count,
-  // so pasted output in a fence carries no approval; one left open runs to the end of the message.
+  for (const target of match[1].matchAll(SHAPE_TARGETS)) {
+    const repository = target[1] || target[3] || null;
+    const pr = Number(target[2] || target[4] || target[5]);
+    if (!found.some(item => item.pr === pr && (item.repository || '').toLowerCase() === (repository || '').toLowerCase())) found.push({ repository, pr });
+  }
+  // A head SHA pins one pull request; after a list it names no single head, so the line is not one.
+  const sha = match[2] ? match[2].toLowerCase() : null;
+  if (sha && found.length !== 1) return null;
+  return found.map(item => ({ ...item, sha }));
+}
+
+// The approvals in one typed message, and whether a line outside a fence held merge and a number
+// without being the shape: { found: [{ repository|null, pr, sha|null }], missed }. Only the first
+// MAX_PROMPT_CHARS characters are read, and no line inside a fenced code block counts, so pasted
+// output in a fence carries no approval; a fence left open runs to the end of the message.
+function readApprovals(prompt) {
+  const found = [];
+  let missed = false;
   let fence = null;
-  const whole = normalise(prompt);
-  // Each line as typed, before the length limit cuts the text: the upkeep test below reads these,
-  // so a cut can never turn upkeep wording ("merge commit", "merged") into the bare word.
-  const typed = typedLines || whole.split(PROMPT_LINES);
-  for (let [index, raw] of whole.slice(0, MAX_PROMPT_CHARS).split(PROMPT_LINES).entries()) {
-    let line = raw;
-    for (let strip = 0; strip < 5 && LIST_MARKER.test(line); strip += 1) line = line.replace(LIST_MARKER, '');
-    // A fence is looked for under every list marker, however many.
-    let fenceText = line;
+  for (const raw of String(prompt || '').slice(0, MAX_PROMPT_CHARS).split(PROMPT_LINES)) {
+    // A fence is looked for under every list marker, however many, and zero-width characters do
+    // not hide it.
+    let fenceText = raw;
     for (let strip = 0; strip < MAX_APPROVAL_LINE && LIST_MARKER.test(fenceText); strip += 1) fenceText = fenceText.replace(LIST_MARKER, '');
-    // Zero-width characters do not hide a fence.
     fenceText = fenceText.replace(/[\u200b-\u200d\u2060]/g, '').trim();
     if (fence) {
       // Closed only by a line of the same fence character, at least as long.
@@ -1064,61 +1066,20 @@ function approvalsIn(prompt, typedLines = null) {
     }
     const marker = FENCE.exec(fenceText);
     if (marker) { fence = marker[1] || marker[2]; continue; }
-    // Entities left after the Projects reader's single decoding pass are unclear. In particular,
-    // the #38 in &#38; must never become a pull request. Other lines still count.
-    if (/&(?:[a-z][a-z0-9]*|#\d+|#x[0-9a-f]+);/i.test(raw)) continue;
-    // More nested markers than that make the line unclear.
-    if (LIST_MARKER.test(line)) continue;
-    line = line.trim();
-    // A line that is only a code span ("`merge 618`", the way hosts show a suggested reply) is read
-    // once without its backticks, and every rule below still applies to what is inside.
-    const span = CODE_SPAN.exec(line);
-    if (span) {
-      const at = raw.lastIndexOf(line);
-      raw = `${raw.slice(0, at)}${span[2]}${raw.slice(at + line.length)}`;
-      line = span[2].trim();
-    }
-    // Words in a link or a repository name ("ai-agent-toolkit") are not read as hold words. A link
-    // reads as a number, so "merge <link> green" is held like "merge 618 green", but not as a
-    // time, so "at <link>" is not a delay.
-    // Hold words are read on the whole line, list marker included, so "17:00 merge 618" is a delay.
-    const words = raw.replace(APPROVAL_LINK, ' x0 ').replace(SLUG_NAME, ' ');
-    // A line whose only merge wording is branch upkeep is not an approval. This is one more reason
-    // to skip a line, tested where the other reasons are, so fences, hold words, the quote rule
-    // and the targets all read the line as typed and nothing that was held before counts now.
-    if (line.length > MAX_APPROVAL_LINE || !/\bmerge\b/i.test(words) || !mergeWording(typed[index]) || HOLD_WORDS.test(words) || QUESTION.test(line) || QUOTED.test(raw.trim()) || QUOTED.test(line)) continue;
-    // Each link and named target becomes a tag (letters only, so no number rule reads it), kept
-    // only when it is the merge word's own target (below).
-    const named = [];
-    const tag = (repository, pr) => { named.push({ repository, pr: Number(pr) }); return ` ${targetTag(named.length - 1)} `; };
-    let rest = line.replace(APPROVAL_URL, (match, repository, pr) => tag(repository, pr));
-    // Repository identifiers may contain dates, digits and SHA-like words. Remove the complete
-    // named targets before looking for separately typed head pins or unexplained long numbers.
-    rest = rest.replace(NAMED, (match, repository, pr) => tag(repository || null, pr));
-    const shas = [...rest.matchAll(APPROVAL_SHA)].map(match => match[0].toLowerCase());
-    rest = rest.replace(APPROVAL_SHA, ' ');
-    // A short SHA can be all digits ("at 7384901"); right after "at" it is read as one, since a pull
-    // request number has at most six digits. Anywhere else such a number still makes the line unclear.
-    for (const match of rest.matchAll(DIGIT_SHA)) shas.push(match[1]);
-    rest = rest.replace(DIGIT_SHA, ' ');
-    // A longer bare number is neither a pull request nor a SHA, so the line is unclear.
-    if (/\d{7,}/.test(rest) || shas.length > 1) continue;
-    const bare = rest;
-    // A link or #N counts only as the merge word's own target: right after it ("merge #5", "merge
-    // PR owner/a#5", in a list such as "merge #5, #6 and 7") or right before it ("#5 merge"). One
-    // elsewhere on the line is prose about merging ("Task #1409: merge-guard rules"), not the
-    // owner's typed merge form, so it approves nothing, here and in a brief alike.
-    const targeted = new Set();
-    for (const match of bare.matchAll(MERGE_CHAIN)) for (const at of match[0].matchAll(TAG)) targeted.add(at[0]);
-    for (const match of bare.matchAll(TAG_BEFORE_MERGE)) targeted.add(match[1]);
-    const items = named.filter((item, index) => targeted.has(targetTag(index)));
-    for (const match of bare.matchAll(AFTER_MERGE)) for (const number of match[1].match(/\d+/g)) items.push({ repository: null, pr: Number(number) });
-    for (const match of bare.matchAll(BEFORE_MERGE)) items.push({ repository: null, pr: Number(match[1]) });
-    const sha = items.length === 1 ? shas[0] || null : null;
-    for (const item of items) found.push({ ...item, sha });
+    const items = shapeApprovals(shapeLine(raw));
+    if (items) found.push(...items);
+    else if (/merge/i.test(raw) && /\d/.test(raw)) missed = true;
   }
-  return found;
+  return { found, missed };
 }
+
+// The approvals in one typed message: [{ repository|null, pr, sha|null }].
+function approvalsIn(prompt) { return readApprovals(prompt).found; }
+
+// Whether a line could become an approval when the host cuts it: it starts with the shape's opening
+// and a target. A cut only ever removes a line's end, so a line that does not start this way never
+// becomes the shape, and every line the reader counts starts this way (the brief check, S2).
+function shapeStart(line) { return SHAPE_START.test(line); }
 
 // `continuation` is the hook entry's own proof that this session continues an earlier one of the same
 // chat (gate.SessionEpochs): an unmarked session it proves takes that session's mark first, exactly.
@@ -1140,6 +1101,7 @@ function sessionChecks(sessionId, environment, registryOptions, now, nativeHost 
     userStartedOrigin: epochs.origin(sessionId) === 'user-started',
     startRecordLost: epochs.startRecord(sessionId) !== null,
     forked: epochs.forked(sessionId),
+    spawnedBySession: epochs.spawned(sessionId),
   };
 }
 
@@ -1153,6 +1115,9 @@ function sessionChecks(sessionId, environment, registryOptions, now, nativeHost 
 // readable earlier mark for its id says so: nothing then shows who started the chat.
 // Neither Projects delivery nor prompt text can establish origin. An unmarked session whose host
 // record proves it continues an earlier one says why it still has no mark (continuationRefused).
+// Standing alone also needs a chat no other session started (owner decision of 13 Dec 2026: a side
+// session keeps the typed line and the card, never task auto-merge), from the session mark or the
+// host's record read now (standingAnswer), and a host record that can be read where one should be.
 function sessionBlock(checks, standing = false) {
   if (!checks.sessionMarked) return checks.continuationRefused || 'no-session-mark';
   if (checks.launcherMarker) return 'launcher-marker';
@@ -1163,6 +1128,8 @@ function sessionBlock(checks, standing = false) {
   if (checks.resumeNeedsTypedMerge) return 'resume-needs-typed-merge';
   if (checks.resumed && !checks.userStartedOrigin && checks.startRecordLost) return 'resumed-start-record-lost';
   if (checks.resumed && !checks.userStartedOrigin) return 'resumed-without-user-started-origin';
+  if (standing && checks.spawnedBySession) return 'spawned-by-session';
+  if (standing && checks.chatRecordUnreadable) return 'chat-record-unreadable';
   if (standing && !checks.userStartedOrigin && checks.startRecordLost) return 'start-record-lost';
   if (standing && !checks.userStartedOrigin) return 'user-started-origin-required';
   return null;
@@ -1176,8 +1143,13 @@ function unrecordedNote(entries, reason) {
   return `Toolkit read a merge approval for ${names.join(', ')} in this message but did not record it: ${standingReason(reason)}. Approve it ${MERGE_ROUTES}. Do not ask the user to type it again in this chat.`;
 }
 
+// What the chat is told when a plain message has a line with merge and a number but no line in the
+// approval shape: nothing was approved, the shape, and that the merge card is the normal way.
+const SHAPE_NOTE = `Toolkit recorded no merge approval from this message: ${SHAPE_TEXT}, and nothing else on the line. The merge card is the normal way to approve (the hold shows it when the merge runs); a typed line is the fallback. Do not ask the user to type it again unless they want to approve.`;
+
 // Keeps the approvals a typed message carries: { count, note }. count is how many were kept; note
-// is '' or one line naming approvals read in a plain message that this session could not record.
+// is '' or one line naming approvals read in a plain message that this session could not record,
+// or, when no line is in the approval shape but one holds merge and a number, the shape note.
 // It never adds, changes or drops an approval. `host` is the hook entry's own host ('claude',
 // 'codex'), never the payload's; without it a resumed session records nothing.
 function recordPromptNote(input, { environment = process.env, registryOptions = {}, now, host = null, continuation = null } = {}) {
@@ -1191,8 +1163,8 @@ function recordPromptNote(input, { environment = process.env, registryOptions = 
   }
   const message = gate.ownerMessage(input && input.prompt);
   if (message.wrapped ? !message.approvalEligible : message.markup || gate.hasFrameMarkup(message.text)) return { count: 0, note: '' };
-  const found = approvalsIn(message.text);
-  if (found.length === 0) return { count: 0, note: '' };
+  const { found, missed } = readApprovals(message.text);
+  if (found.length === 0) return { count: 0, note: missed && !message.wrapped && (environment || {}).CLAUDE_CODE_REMOTE !== 'true' ? SHAPE_NOTE : '' };
   const sessionId = input && typeof input.session_id === 'string' ? input.session_id : null;
   const here = repositoryOf(input && input.cwd);
   // A direct Projects human trigger attests this message only. The standing-answer route still
@@ -1764,12 +1736,12 @@ function mergeQuestion(toolInput) {
 
 // PreToolUse: { deny } for an agent's own merge question in a session that could record a card and
 // has no standing task auto-merge for its folder, else null. The exact card is never refused.
-function cardRedirect(input, { environment = process.env, registryOptions = {}, now, host = null, continuation = null } = {}) {
+function cardRedirect(input, { environment = process.env, registryOptions = {}, now, host = null, continuation = null, startedBySession = null } = {}) {
   if (String(input && input.tool_name || '') !== CARD_TOOL || cardOf(input.tool_input) || !mergeQuestion(input.tool_input)) return null;
   if (!cardSession(input, environment, registryOptions, now, host, continuation)) return null;
   let standing;
   // The card is Claude Code's question tool, so standing is read as Claude's, as before.
-  try { standing = standingAnswer(input, input.cwd, { environment, registryOptions, now, host: 'claude', continuation }); } catch { return null; }
+  try { standing = standingAnswer(input, input.cwd, { environment, registryOptions, now, host: 'claude', continuation, startedBySession }); } catch { return null; }
   return standing && standing.eligible === false ? { deny: CARD_REDIRECT } : null;
 }
 
@@ -2259,8 +2231,10 @@ const TOO_MANY_RUNNERS = `this command starts more than ${MOST_RUNNERS} nested s
 // repository's merged binding switches task auto-merge on, the app is a known one and the user
 // started this session;
 // otherwise a structured failure. `scope(head)` is the merge-scope verdict against this folder's copy of
-// the remote's default branch, or null when git cannot read it.
-function standingAnswer(input, cwd, { environment = process.env, registryOptions = {}, now, host = null, continuation = null, deadline = Infinity, scopeProofs = new Map() } = {}) {
+// the remote's default branch, or null when git cannot read it. `startedBySession` is the hook
+// entry's own reader of the host's record of who started this chat ('spawned', 'unreadable' or null;
+// toolkit-claude-desktop-chat.cjs), read now; a reader that throws counts as 'unreadable'.
+function standingAnswer(input, cwd, { environment = process.env, registryOptions = {}, now, host = null, continuation = null, startedBySession = null, deadline = Infinity, scopeProofs = new Map() } = {}) {
   const repository = typeof cwd === 'string' && cwd ? repositoryOf(cwd) : null;
   let root;
   try { root = repository ? governance.findGitRoot(cwd) : null; } catch { root = null; }
@@ -2279,6 +2253,13 @@ function standingAnswer(input, cwd, { environment = process.env, registryOptions
     bindingFresh: answer?.fresh === true,
     ...sessionChecks(sessionId, environment || {}, registryOptions, now, host, cloud ? null : continuation),
   };
+  // Who started this chat, from the host's record read now (a cloud thread has none).
+  if (!cloud && typeof startedBySession === 'function') {
+    let started;
+    try { started = startedBySession(); } catch { started = 'unreadable'; }
+    if (started === 'spawned') checks.spawnedBySession = true;
+    checks.chatRecordUnreadable = started === 'unreadable';
+  }
   const reason = !checks.nativeSessionContext ? 'no-native-session-context'
     : !checks.repositoryValid ? 'no-repository'
     : !checks.bindingFresh ? 'binding-not-fresh'
@@ -2353,6 +2334,8 @@ function standingReason(reason) {
     'start-record-lost': `this session has no recorded user-started origin: ${RECORD_LOST}; once the app reopens this chat it records no approval`,
     'resumed-without-user-started-origin': 'this resumed session has no recorded user-started origin',
     'user-started-origin-required': 'this session has no recorded user-started origin',
+    'spawned-by-session': 'another session started this chat (the app records it as a side session), and task auto-merge never runs in a session an agent started; the user\'s typed merge line or the merge card still approves here',
+    'chat-record-unreadable': 'the app\'s own record of this chat could not be read or trusted, so nothing shows that the user, not another session, started it; the user\'s typed merge line or the merge card still approves here',
   }[reason] || 'the standing answer is unavailable';
 }
 
@@ -2580,7 +2563,7 @@ function unreadableMayGuard(call, registryOptions) {
   const tight = call.text.replace(/[\\^]\r?\n/g, '').replace(/`\r?\n/g, ' ').replace(STOP_PARSING, '$1');
   return mentions(/merge|push|\.ai-agent-toolkit\b/i, text) || [text, tight].some(reading => stateWords(reading) || stateWords(unescaped(reading))) || MOVES_TARGET.test(text) || new ToolkitFolders(registryOptions).holds(call.folder);
 }
-function decideCall(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs, closureGuard, transport, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
+function decideCall(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, startedBySession = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs, closureGuard, transport, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
   deadline ??= globalThis.performance.now() + (host ? HOOK_CALL_MS : deadlineMs);
   const tool = String(input && (input.tool_name || input.toolName) || '');
   let merges;
@@ -2609,7 +2592,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     // An unknown shell is judged under each reading (shellReadings); the first refusal stands.
     const refusal = shellReadings(shellOf(input, host)).flatMap(shell => [...new Set(shell === 'powershell' ? [text] : [text, tight])].map(reading => shellRefusal(joined ? `${reading}\n${joined}` : reading, cwd, registryOptions, shell))).find(Boolean);
     if (refusal) return refusal;
-    if (isCheckCommand(text, cwd)) return { deny: checkText(input, cwd, { environment, registryOptions, now, host, continuation }) };
+    if (isCheckCommand(text, cwd)) return { deny: checkText(input, cwd, { environment, registryOptions, now, host, continuation, startedBySession }) };
     // The merges are read from every reading the refusal check reads: joined at a line continuation
     // too outside PowerShell (gh pr merge 5\<line end>6 runs gh pr merge 56), and from the joined argument list.
     // A merge more than one reading finds counts once.
@@ -2635,7 +2618,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
   else return null;
   if (merges.length === 0) return null;
   const approvals = new MergeApprovals({ registryOptions, now });
-  const standing = standingAnswer(input, cwd, { environment: environment || {}, registryOptions, now, host, continuation, deadline, scopeProofs });
+  const standing = standingAnswer(input, cwd, { environment: environment || {}, registryOptions, now, host, continuation, startedBySession, deadline, scopeProofs });
   const evidence = new EvidenceStoreMerges(cwd, { registryOptions, now, environment: environment || {}, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, deadline });
   const used = [];
   const routes = [];
@@ -2720,19 +2703,17 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
 
 // Tools that deliver text an agent writes as a future user prompt: a session brief, a message to
 // another session, a move to a cloud session (its summary is that session's first message), a
-// scheduled wakeup, a cron prompt, a remote routine and a scheduled task. In a chat that may record approvals that text would arrive as if the user typed it, so a call whose
-// text holds a line the approval reader would count is refused (the failure: an agent approving a
-// merge by writing the user's line into another session). Closed list, by exact tool name; every
-// string in the input is read, whatever its field. Tools outside the list are an accepted gap.
+// scheduled wakeup, a cron prompt, a remote routine and a scheduled task. In a chat that may record
+// approvals that text would arrive as if the user typed it, so a call whose text holds a line that
+// starts with the approval shape is refused (the failure: an agent approving a merge by writing the
+// user's line into another session). Closed list, by exact tool name; every string in the input is
+// read, whatever its field. Tools outside the list are an accepted gap.
 const PROMPT_TOOLS = new Set([
   'mcp__ccd_session__start_session', 'mcp__ccd_session__hand_off_to_session', 'mcp__ccd_session__move_to_cloud', 'mcp__ccd_session_mgmt__send_message', 'SendMessage',
   'ScheduleWakeup', 'CronCreate', 'RemoteTrigger', 'mcp__scheduled-tasks__create_scheduled_task', 'mcp__scheduled-tasks__update_scheduled_task',
 ]);
 const MOST_PROMPT_STRINGS = 2000;
-// Longer text may arrive cut at the reader's limit, with host text before it, so a line can lose
-// its end (and a hold word with it): every prefix of such a line is read too.
-const CUT_RISK_CHARS = MAX_PROMPT_CHARS - 1000;
-const PLANTED = 'text an agent writes into a session brief, a message to another session or a scheduled prompt must never approve a merge, and this call holds a line the merge hold would count as the user\'s approval. Reword that line so it is not a merge approval, for example by keeping the word merge away from the pull request number, or ask the user to type the merge line themselves.';
+const PLANTED = 'text an agent writes into a session brief, a message to another session or a scheduled prompt must never approve a merge, and this call holds a line that starts like a typed merge approval (`merge 618`, `yes, merge #618`, `merge PR owner/name#618` and the like). Reword that line so it does not start with merge and a pull request number, for example `Merge PR 618 once ...` becomes `PR 618: merge once ...`, or ask the user to approve the merge themselves.';
 
 // Every string in a tool input, depth first; null when there are more than the reader follows.
 function inputStrings(value, found = [], depth = 0) {
@@ -2743,62 +2724,22 @@ function inputStrings(value, found = [], depth = 0) {
   return found.length > MOST_PROMPT_STRINGS ? null : found;
 }
 
-// Where a cut can end a prefix that approves: right after "merge", after a pull request number (at
-// most six digits that start after a non-word character) or after a code span's closing backticks.
-// An approving prefix that ends anywhere else still approves when cut back to its merge word or
-// target (what follows them only adds hold words, quotes and counts), so reading these prefixes
-// decides as reading every prefix does, at a fraction of the cost.
-const CUT_END = /(?:merge|(?:^|\W)\d{1,6})$/i;
-const MOST_SPAN_TICKS = 6;
-
-// Whether one line, read alone, holds an approval: the line, and when it may be cut, each prefix
-// that can (a cut can land inside a word, so "#1409 merges" may arrive as "#1409 merge"). Reading
-// lines alone ignores fences, so a fenced line counts here (tight).
-function lineApproves(line, cut) {
-  if (!/merge/i.test(line)) return false;
-  if (approvalsIn(line).length > 0) return true;
-  if (!cut) return false;
-  // The reader trims a line and strips up to five list markers before its length limit, so read the
-  // cut prefixes after them: a long indent must not push the approving words out of what is read. It
-  // also trims inside a line that is one code span, so every whitespace run is read as one space here:
-  // padding inside a span must not push its closing backtick out of what is read either (PR 1853 G2 L4).
-  const spaced = line.replace(/\s+/g, ' ');
-  let body = spaced;
-  for (let strip = 0; strip < 5 && LIST_MARKER.test(body); strip += 1) body = body.replace(LIST_MARKER, '');
-  body = body.trimStart();
-  const head = spaced.slice(0, spaced.length - body.length) + body.slice(0, MAX_APPROVAL_LINE + 64);
-  // The reader tests branch upkeep ("git merge") on the whole line as typed, not on what a cut leaves,
-  // so a prefix whose only merge wording is upkeep still counts there when the line has a bare merge
-  // word later (PR 1853 G2 L5). Read such a prefix both ways; the prefix alone still covers a cut the
-  // reader itself does not make.
-  const typed = [line];
-  const lineWording = mergeWording(line);
-  const approves = prefix => approvalsIn(prefix).length > 0 || (lineWording && !mergeWording(prefix) && approvalsIn(prefix, typed).length > 0);
-  const start = head.search(/merge/i) + 5;
-  // Backticks so far: a code span has at most three at each end and none inside.
-  let ticks = (head.slice(0, start).match(/`/g) || []).length;
-  for (let at = start; at > 4 && at < head.length; at += 1) {
-    if (at > start && head[at - 1] === '`') ticks += 1;
-    const prefix = head.slice(0, at);
-    const spanEnd = head[at - 1] === '`' && ticks <= MOST_SPAN_TICKS;
-    if ((spanEnd || CUT_END.test(prefix)) && approves(prefix)) return true;
-  }
-  return approves(head);
-}
-
-// PreToolUse: { deny } for a prompt-delivering call that would plant an approval, else null.
+// PreToolUse: { deny } for a prompt-delivering call that would plant an approval, else null. A line
+// is refused when it starts with the approval shape's opening and a target (shapeStart): the host
+// may deliver the text cut anywhere, and a cut only removes a line's end, so a line that does not
+// start that way can never arrive as an approval, and prose that mentions merging passes. A
+// Projects wake written into the text is read as the reader reads it (its decoded message) too.
 function plantedApproval(input) {
   const strings = inputStrings(input && input.tool_input);
   if (strings === null) return /merge/i.test(JSON.stringify(input && input.tool_input) || '') ? refuse(`this call's input is larger than Toolkit reads for a merge approval, and ${PLANTED}`) : null;
   const total = strings.reduce((sum, text) => sum + text.length, 0);
   if (total > MAX_COMMAND_CHARS) return strings.some(text => /merge/i.test(text)) ? refuse(`this call's input is larger than Toolkit reads for a merge approval, and ${PLANTED}`) : null;
-  const cut = total > CUT_RISK_CHARS;
   for (const text of strings) {
     if (!/merge/i.test(text)) continue;
     if (projectsCloud.mergeCardTap(text)) return refuse(PLANTED);
     const message = gate.ownerMessage(text);
-    if (message.wrapped && mergeWording(message.text)) return refuse(PLANTED);
-    if (normalise(text).split(PROMPT_LINES).some(line => lineApproves(line, cut))) return refuse(PLANTED);
+    const bodies = message.wrapped ? [text, message.text] : [text];
+    if (bodies.some(body => String(body).split(PROMPT_LINES).some(shapeStart))) return refuse(PLANTED);
   }
   return null;
 }
@@ -2852,7 +2793,7 @@ function main(argv = process.argv.slice(2)) {
 // Exports first: the refresh landing check loads this module for its merge card, inside a require cycle.
 module.exports = Object.freeze({
   APPROVALS_BASENAME, APPROVALS_SCHEMA, CHECK_FAILED, CONNECTOR_MERGE, MAX_AGE_MS, MAX_COMMAND_CHARS, MergeApprovals, MergeHoldError, PROMPT_TOOLS: Object.freeze([...PROMPT_TOOLS]),
-  approvalsIn, cardAnswered, cardAsked, cardOf, cardRedirect, check, connectorMergeArgs, decide, main, mergeCard, mayMerge, mergeWording, recordPrompt, recordPromptNote, refusedMergeAnswer, shellMerges, standingAnswer,
+  approvalsIn, cardAnswered, cardAsked, cardOf, cardRedirect, check, connectorMergeArgs, decide, main, mergeCard, mayMerge, recordPrompt, recordPromptNote, refusedMergeAnswer, shellMerges, standingAnswer,
 });
 
 if (require.main === module) process.exitCode = main();
