@@ -299,6 +299,41 @@ test('signal 4 follows extensionless shell scripts named by path and the scripts
   assert.deepEqual(check({ '.github/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: script/test\n', 'script/test': null }), ['script/test could not be read, so its tests cannot be checked']);
 });
 
+// PR 2063 G2d L4: a root-level file with no extension has its base name as its path, so any word
+// would follow it. It is followed only where a caller runs it: by a path (`./test`, `$DIR/test`) or
+// after a shell that runs a file (`bash test`, `sh -e test`, `source test`, `. test`).
+test('signal 4 follows a root-level extensionless script only where a caller runs it', () => {
+  const script = '#!/usr/bin/env bash\npytest -q\n';
+  const followed = (caller) => [`test line 2 runs pytest tests outside the shard engine, so they run twice or unchecked (called from ${caller}) (ignore key: pytest)`];
+  const ci = (run) => ({ '.github/workflows/ci.yml': `jobs:\n  a:\n    steps:\n      - run: ${run}\n`, test: script });
+  for (const run of ['echo test', 'cp test-data out', 'bash testing', 'sh ./test.old', 'git commit -m test', 'npx tsc --project test', 'if test -f x; then echo ok; fi']) {
+    assert.deepEqual(check(ci(run)), [], run);
+  }
+  // PR 2084 G2 M2: options before the file, long ones and those taking a value included, as base
+  // followed them.
+  for (const run of ['./test', '"$GITHUB_WORKSPACE/test"', 'bash test', 'sh -e test', 'bash -eu ./test', 'source test', '. test', 'set -e; bash test',
+    'bash --norc test', 'bash -o pipefail test', 'bash --noprofile --norc -eo pipefail test', 'bash +x test', 'bash -O extglob test', 'bash --rcfile ci/rc.sh test',
+    'pwsh -NoProfile -File test']) {
+    assert.deepEqual(check(ci(run)), followed('.github/workflows/ci.yml'), run);
+  }
+  // The same in a package.json script and in a script a step calls.
+  assert.deepEqual(check({ 'package.json': JSON.stringify({ scripts: { build: 'echo test', ci: 'bash test' } }), test: script }), followed('package.json'));
+  assert.deepEqual(check({ '.github/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: bash scripts/ci.sh\n', 'scripts/ci.sh': 'echo test\n./test\n', test: script }), followed('scripts/ci.sh'));
+  assert.deepEqual(check(ci('/bin/bash test')), followed('.github/workflows/ci.yml'), 'a shell by absolute path');
+  assert.deepEqual(check(ci('bash -o pipefail -c "echo test"')), [], 'a word inside a command string');
+  // Past MAX_SHELL_WORDS options the file counts as run (a follow is never missed), and a long line
+  // with many mentions is read about once.
+  assert.deepEqual(check(ci(`echo ${'-e '.repeat(70)}test`)), followed('.github/workflows/ci.yml'), 'past the word limit');
+  for (const unit of ['echo test ', '-e test ', 'a -o x --norc -e -o y test ']) {
+    const line = size => `echo ${unit.repeat(size)}x`;
+    assert.deepEqual(check(ci(line(3))), [], `${unit} is not run`);
+    const growth = hostile.timing(text => check(ci(text)), line);
+    assert.ok(growth.ok, `${JSON.stringify(unit)}: ${growth.message}`);
+  }
+  // A file in a folder is still followed by its repo-relative path alone.
+  assert.deepEqual(check({ '.github/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: script/test\n', 'script/test': script }), ['script/test line 2 runs pytest tests outside the shard engine, so they run twice or unchecked (called from .github/workflows/ci.yml) (ignore key: pytest)']);
+});
+
 test('an ignore with a reason answers a finding; an unused ignore, or one without a reason, is a finding', () => {
   const files = { 'repo/tests/fixtures/app/test_x.py': '', 'repo/tests/fixtures/app/conftest.py': '', 'tools/a/test_y.py': '' };
   const ignores = [{ glob: 'repo/tests/fixtures/**', reason: 'fixtures other tests read as data' }, { glob: 'tools/*/test_*.py', reason: 'a vendored tool whose tests run upstream' }];

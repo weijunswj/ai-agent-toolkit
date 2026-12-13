@@ -1,0 +1,157 @@
+'use strict';
+
+// #1030, 13 Dec 2026: with train PR 2078 stacked on open train PR 2077, find said "join #2076 to train
+// #2078", but join verified the stacked train against a fresh build on main, so 2077's member merge and
+// bump read as foreign commits and nothing joined. find and join now agree: join judges a stacked train
+// from the head of the train it stacks on (its manifest's onto, which build records), and once that train
+// lands and this one catches up, from main as before. Red on the parent: the stacked join refused.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const train = require('../scripts/toolkit-merge-train.cjs');
+const { fixture, built } = require('./support/merge-train-fixture.cjs');
+const checkFacts = require('./support/check-facts.cjs');
+
+// The route stamps' model, read from the stack registry's owner-claude stack rather than copied here.
+const REGISTRY = require('../contracts/controller-kernel/stack-registry-v3.json');
+const MODEL = (function find(node) {
+  if (!node || typeof node !== 'object') return null;
+  return node['owner-claude'] || Object.values(node).map(find).find(Boolean) || null;
+}(REGISTRY)).routes.BUILDER.model;
+const G2_STAMP = `Route: host-verified ${MODEL}/xhigh pin=owner-claude/opus`;
+const G1_STAMP = `Route: host-verified ${MODEL}/high pin=owner-claude/BUILDER`;
+const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
+const running = [{ id: 9, name: 'validate', status: 'in_progress', conclusion: null }];
+const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+
+// find's --live facts (also join's): ready pull requests with a G2 PASS at their heads, and the open trains.
+function facts(f, name, { ready = [], trains = [], main = green }) {
+  const pulls = ready.map(([number, head]) => ({ number, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: head, ref: `pr-${number}`, repo: { full_name: 'example/repo' } }, body: `Change ${number}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}` }));
+  for (const entry of trains) {
+    const table = entry.members.map(([pr, sha]) => `| #${pr} | \`${sha}\` | NORMAL | patch | x |`).join('\n');
+    pulls.push({ number: entry.pr, draft: false, user: { login: 'example-builder' }, base: { ref: entry.base || 'main' }, head: { ref: entry.branch, sha: entry.head, repo: { full_name: 'example/repo' } }, body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n${table}\n` });
+  }
+  const file = path.join(f.root, `${name}.json`);
+  fs.writeFileSync(file, JSON.stringify({
+    default_branch: 'main', viewer: 'example-builder', pulls, ...checkFacts.live(null, main),
+    comments: Object.fromEntries(ready.map(([number, head]) => [number, [{ body: `Toolkit-G2: PASS ${head} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0`, user: { login: 'example-builder' }, author_association: 'OWNER', created_at: '2026-12-13T00:01:00.000Z' }]])),
+    ...checkFacts.liveAll(ready.map(([, head]) => [head, green])),
+    files: Object.fromEntries(ready.map(([number]) => [number, [`f${number}.txt`]])),
+  }));
+  return file;
+}
+
+const find = (f, live, name) => {
+  const out = path.join(f.root, `${name}.json`);
+  const result = train.run(['find', '--out', out, '--live', live], f.repo, f.opts);
+  assert.equal(result.written, true, JSON.stringify(result));
+  return { result, out, manifest: read(out) };
+};
+
+// Train #50 on main holding #1, and train #51 stacked on it holding #2: the 2077 and 2078 shape.
+function stackedTrains(f) {
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const first = built(f, [f.member(1, one)]);
+  assert.equal(first.result.ok, true, JSON.stringify(first.result));
+  const out = path.join(f.root, 'two.json');
+  const onto = { pr: 50, branch: 'toolkit-train/one', head: first.result.head };
+  const second = train.run(['build', '--manifest', f.manifestFile({ onto, members: [f.member(2, two)] }, 'two-in.json'), '--branch', 'toolkit-train/two', '--main', 'main', '--live', first.open, '--out', out], f.repo, f.opts);
+  assert.equal(second.ok, true, JSON.stringify(second));
+  assert.equal(second.stacked, true);
+  const trains = [
+    { pr: 50, branch: 'toolkit-train/one', head: first.result.head, members: [[1, one]] },
+    { pr: 51, branch: 'toolkit-train/two', base: 'toolkit-train/one', head: second.head, members: [[2, two]] },
+  ];
+  return { one, two, first, second, out, onto, trains };
+}
+
+test('find offers a join to a train stacked on an open train, and join takes it; after catchup it joins on main', t => {
+  const f = fixture(t);
+  const { first, second, out, onto, trains } = stackedTrains(f);
+  const three = f.branch('pr-3', { 'd.txt': 'd\n' });
+
+  // Stacked shape: find writes the join to #51, which waits behind #50.
+  const live = facts(f, 'stacked', { ready: [[3, three]], trains });
+  const found = find(f, live, 'found-stacked');
+  assert.deepEqual(found.manifest.join, { pr: 51, branch: 'toolkit-train/two', head: second.head });
+  assert.match(found.result.next[0], /^join #3 to train #51 .*it waits behind another train/);
+  const joined = train.run(['join', '--manifest', out, '--add', found.out, '--main', 'main', '--live', live], f.repo, f.opts);
+  assert.equal(joined.ok, true, JSON.stringify(joined));
+  assert.deepEqual(joined.joined, [3]);
+  assert.equal(joined.bump, null, 'a stacked train takes no bump until catchup');
+  assert.equal(f.git('merge-base', '--is-ancestor', second.head, 'toolkit-train/two'), '', 'forward only');
+  const stacked = read(out);
+  assert.deepEqual([stacked.stacked, stacked.onto, stacked.members.map(member => member.pr)], [true, onto, [2, 3]]);
+
+  // #50 lands; #51 catches up on main, takes its bump and verifies with both members.
+  f.git('merge', '--quiet', '--no-ff', '--no-edit', first.result.head);
+  const caught = train.catchup(f.repo, stacked, { main: 'main', out, branch: 'toolkit-train/two' });
+  assert.equal(caught.ok, true, JSON.stringify(caught));
+  const verified = train.run(['verify', '--manifest', out, '--head', caught.head, '--main', 'main'], f.repo, f.opts);
+  assert.equal(verified.ok, true, verified.problems.join('\n'));
+  assert.deepEqual(verified.members, [2, 3]);
+
+  // Caught-up shape: no longer stacked, it is judged on main, as before (the 13 Dec join after 2077 landed).
+  const four = f.branch('pr-4', { 'e.txt': 'e\n' });
+  const front = [{ pr: 51, branch: 'toolkit-train/two', head: caught.head, members: [[2, trains[1].members[0][1]], [3, three]] }];
+  const liveFront = facts(f, 'front', { ready: [[4, four]], trains: front, main: running });
+  const foundFront = find(f, liveFront, 'found-front');
+  assert.deepEqual(foundFront.manifest.join, { pr: 51, branch: 'toolkit-train/two', head: caught.head });
+  const again = train.run(['join', '--manifest', out, '--add', foundFront.out, '--main', 'main', '--live', liveFront], f.repo, f.opts);
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.deepEqual(again.joined, [4]);
+  assert.notEqual(again.bump, null, 'on main the train re-bumps once');
+  const final = train.run(['verify', '--manifest', out, '--head', again.head, '--main', 'main'], f.repo, f.opts);
+  assert.equal(final.ok, true, final.problems.join('\n'));
+});
+
+test('a stacked join refuses an onto that is not the train below, and one with no onto; build --onto records it', t => {
+  const f = fixture(t);
+  const { two, first, second, out, trains } = stackedTrains(f);
+  const three = f.branch('pr-3', { 'd.txt': 'd\n' });
+  const live = facts(f, 'stacked', { ready: [[3, three]], trains });
+  const add = f.manifestFile({ join: { pr: 51, branch: 'toolkit-train/two', head: second.head }, members: [f.member(3, three)] }, 'add.json');
+  const manifest = read(out);
+
+  // A hand-written commit on #50's head under #2's boarding, with the manifest's onto moved up to it, would
+  // verify from there: only a head on main or inside #50's open head is the train below.
+  f.git('switch', '--quiet', '-c', 'toolkit-train/forged', first.result.head);
+  f.write('hand.txt', 'not reviewed\n');
+  f.git('add', 'hand.txt');
+  f.git('commit', '--quiet', '-m', 'hand-written');
+  const hand = f.git('rev-parse', 'HEAD');
+  f.git('merge', '--quiet', '--no-ff', '--no-edit', '-m', `Merge train: board #2 at ${two.slice(0, 12)}`, two);
+  const forgedHead = f.git('rev-parse', 'HEAD');
+  f.git('switch', '--quiet', 'main');
+  const forged = path.join(f.root, 'forged.json');
+  fs.writeFileSync(forged, JSON.stringify({ ...manifest, onto: { ...manifest.onto, head: hand } }));
+  const forgedAdd = f.manifestFile({ join: { pr: 51, branch: 'toolkit-train/forged', head: forgedHead }, members: [f.member(3, three)] }, 'forged-add.json');
+  const refused = train.run(['join', '--manifest', forged, '--add', forgedAdd, '--main', 'main', '--live', live], f.repo, f.opts);
+  assert.equal(refused.ok, false, JSON.stringify(refused));
+  assert.deepEqual(refused.problems, ['nothing joined', `this train stacks on train #50 at ${hand.slice(0, 12)}, which is not on main and not inside #50's open head ${first.result.head.slice(0, 12)}: git fetch origin toolkit-train/one and join again; if it still refuses, #50 was rebuilt under this train, so close this train and run find for its members, which boards them behind the open train`]);
+  assert.equal(f.git('rev-parse', 'toolkit-train/forged'), forgedHead, 'nothing moved');
+  // #50 closed (rebuilt elsewhere): its old head is no base any more.
+  const closed = facts(f, 'closed', { ready: [[3, three]], trains: [trains[1]] });
+  const gone = train.run(['join', '--manifest', out, '--add', add, '--main', 'main', '--live', closed], f.repo, f.opts);
+  assert.equal(gone.ok, false);
+  assert.match(gone.problems.join('\n'), /this train stacks on train #50 at [0-9a-f]{12}, which is not on main, and #50 is no open train of ours: the train under it was rebuilt or closed, so close this train and run find for its members/);
+  assert.equal(f.git('rev-parse', 'toolkit-train/two'), second.head, 'nothing moved');
+
+  // A stacked manifest with no onto (built before build recorded it) says how to join instead.
+  const bare = path.join(f.root, 'bare.json');
+  const noOnto = { ...manifest };
+  delete noOnto.onto;
+  fs.writeFileSync(bare, JSON.stringify(noOnto));
+  assert.throws(() => train.run(['join', '--manifest', bare, '--add', add, '--main', 'main', '--live', live], f.repo, f.opts),
+    /this train is stacked, but its manifest does not name the train it stacks on \("onto"\).*catch this one up \(catchup\), then run find and join again/);
+
+  // build --onto (no onto in the manifest) records the open train at that head, so its joins work too.
+  const five = f.branch('pr-5', { 'g.txt': 'g\n' });
+  const byFlag = path.join(f.root, 'by-flag.json');
+  const flagged = train.run(['build', '--manifest', f.manifestFile({ members: [f.member(5, five)] }, 'flag-in.json'), '--branch', 'toolkit-train/flag', '--main', 'main',
+    '--onto', trains[0].head, '--live', facts(f, 'front-only', { trains: [trains[0]] }), '--out', byFlag], f.repo, f.opts);
+  assert.equal(flagged.ok, true, JSON.stringify(flagged));
+  assert.deepEqual(read(byFlag).onto, { pr: 50, branch: 'toolkit-train/one', head: trains[0].head });
+});
