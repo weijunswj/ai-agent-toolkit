@@ -1066,7 +1066,7 @@ test('a backtick redirection target is one word in the bash reading (#1467 row 1
     [`${P} origin feat > ${B}echo a b${B} other`, ['feat', 'other']],
     [`${P} origin feat > ${B}echo a ${String.fromCharCode(92)}${B}b${B} other`, ['feat', 'other']],
     [`${P} origin feat > ${B}echo unclosed`, ['feat']],
-  ]) assert.deepEqual(read(command, 'posix'), [branches], command);
+  ]) assert.deepEqual(read(command, 'posix')[0], branches, command);
   // Where PowerShell may run it, both readings are taken: bash's as above, and PowerShell's, where the
   // backtick escapes and every word after the target goes to git.
   const both = read(`${P} origin feat > ${B}x other`, null);
@@ -1074,6 +1074,29 @@ test('a backtick redirection target is one word in the bash reading (#1467 row 1
   assert.ok(both.slice(1).some(branches => branches.includes('other')), 'PowerShell reading still reads other');
   // Controls: a backtick span that is not a target stays one word, read as written, and a plain target
   // drops only itself.
-  assert.deepEqual(read(`${P} origin feat ${B}echo a b${B}`, 'posix'), [['feat', `${B}echo a b${B}`]]);
+  assert.deepEqual(read(`${P} origin feat ${B}echo a b${B}`, 'posix')[0], ['feat', `${B}echo a b${B}`]);
   assert.deepEqual(read(`${P} origin feat > push.log other`, 'posix'), [['feat', 'other']]);
+});
+
+// PR 2089 G2 M1: the span reading alone hid a push bash runs. A push inside a backtick span runs as a
+// command substitution, and an ANSI-C quote holds a backtick as text where the span reading opened a span
+// that swallowed a top-level push. A line with a backtick is read with the backtick as an escape too, so
+// each push is still read on the bash-only Claude Code Bash tool.
+test('a push a backtick span would hide is still read on the bash-only reading (PR 2089 G2 M1)', () => {
+  const { outgoingTargets } = require('../scripts/toolkit-attribution-guard.cjs');
+  const folder = path.resolve(os.tmpdir(), 'row-112-m1');
+  const P = ['git', 'push'].join(' ');
+  const B = String.fromCharCode(96);
+  const Q = String.fromCharCode(39);
+  const BS = String.fromCharCode(92);
+  const pushes = (command) => outgoingTargets(command, folder, 'posix').filter((target) => target.destinations?.includes('feature'));
+  for (const command of [
+    `echo ${B}x; ${P} origin feature; y${B}`,
+    `echo ${B}x\n${P} origin feature\ny${B}`,
+    `echo ${B}x; ${P} --force origin feature; y${B}`,
+    `echo $${Q}${BS}${Q}${B}${Q} ; ${P} origin feature ; echo ${Q}${B}${Q}`,
+    `echo $${Q}${BS}${Q}${B}${Q} ; ${P} --force origin feature ; echo ${Q}${B}${Q}`,
+  ]) assert.ok(pushes(command).length, command);
+  // Control: a backtick span with no push in it adds no push.
+  assert.deepEqual(outgoingTargets(`echo ${B}date${B}`, folder, 'posix'), []);
 });

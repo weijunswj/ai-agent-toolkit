@@ -32,9 +32,11 @@
 // Folders are read as the shell reads them (toolkit-shell-call.cjs shellPath). For a Codex call that
 // names no folder, the push check finds the working tree itself or refuses. The same gaps apply.
 //
-// Where PowerShell may run the command (Claude Code's PowerShell tool, any Codex shell call), the
-// force-push, store-push and credential checks read a line with a backslash both as bash and as
-// PowerShell quotes it (quotings), and PowerShell's unquoted stop-parsing word `--%` is dropped first.
+// The force-push, store-push and credential checks read a line with a backtick two bash ways, the
+// span kept whole as bash runs it and the backtick as an escape (quotings). Where PowerShell may run
+// the command (Claude Code's PowerShell tool, any Codex shell call), they also read a line with a
+// backslash or a backtick as PowerShell quotes it, and PowerShell's unquoted stop-parsing word `--%`
+// is dropped first.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -86,7 +88,7 @@ function withoutStopParsing(current, text) {
 
 // A word as written at `start` in `text`: its raw text up to the first separator outside quotes, the
 // way shellCommands ends it, and where its first unquoted `<` or `>` is (-1 for none).
-function rawWord(text, start, powershell) {
+function rawWord(text, start, powershell, spans = !powershell) {
   let quote = '';
   let cut = -1;
   let index = start;
@@ -95,7 +97,7 @@ function rawWord(text, start, powershell) {
     const char = text[index];
     const next = text[index + 1];
     // The bash reading keeps a backtick span whole (shellCommands backtickSpans).
-    if (!powershell && quote !== "'" && char === '`') {
+    if (spans && quote !== "'" && char === '`') {
       for (index += 1; index < text.length && text[index] !== '`'; index += 1) if (text[index] === '\\') index += 1;
       continue;
     }
@@ -124,7 +126,7 @@ const REDIRECT = /^(?:>>?|<<<|<<-?|<>?|>\|)(?:&(?:\d+|-)?)?/;
 // the credential and store checks read nothing). shellCommands has already ended the command at a lone
 // `&` and split a glued `&>` into its own word. Only unquoted operators count: `'2>&1'` is the
 // program's own word. Returns the command, or none when only redirections were left, as a list.
-function withoutRedirections(current, text, powershell) {
+function withoutRedirections(current, text, powershell, spans = !powershell) {
   const words = []; const offsets = []; const expanding = [];
   let target = false;
   // A brace expansion gives several words one offset: a redirection, or its target, read there is
@@ -134,7 +136,7 @@ function withoutRedirections(current, text, powershell) {
   current.words.forEach((word, index) => {
     const at = current.offsets[index];
     if (at === readAt) return;
-    const { raw, cut } = rawWord(text, at, powershell);
+    const { raw, cut } = rawWord(text, at, powershell, spans);
     if (target) { target = false; readAt = at; return; }
     const operator = cut === -1 ? null : REDIRECT.exec(raw.slice(cut));
     if (!operator) { keep(word, at, index); return; }
@@ -144,23 +146,27 @@ function withoutRedirections(current, text, powershell) {
     const before = raw.slice(0, cut);
     if (!before || /^(?:\d+|&|\*)$/.test(before)) return;
     // The words written right before the redirection (`feat>out.log`), read as the shell reads them.
-    for (const own of shellCommands(before, { powershell, backtickSpans: !powershell })) for (const piece of own.words) keep(piece, at, index);
+    for (const own of shellCommands(before, { powershell, backtickSpans: spans })) for (const piece of own.words) keep(piece, at, index);
   });
   return words.length ? [{ ...current, words, offsets, expanding }] : [];
 }
 
-// The quotings a command line is read with: true for PowerShell's. Bash and PowerShell split words the
-// same way except at a backslash, which escapes the next character in bash and is plain text in
-// PowerShell, so `echo "a\" ; git push --force` hides the push from bash but runs it in PowerShell.
-// `quoting` 'posix' (Claude Code's Bash tool, or a script a POSIX shell runs) reads it as bash only;
-// 'powershell' as PowerShell only; null, where PowerShell may run it (Claude Code's PowerShell tool, a
-// Codex call), reads a line with a backslash both ways, and a check refuses when either reading does.
-// A line with a backtick is read both ways too: the bash reading keeps a backtick span whole as one word
-// (so `> \`echo push.log\`` is one redirection target, #1467 row 112), while PowerShell escapes with it.
+// The readings a command line is read with: 'bash', 'bash-plain' or 'powershell'. Bash and PowerShell
+// split words the same way except at a backslash, which escapes the next character in bash and is plain
+// text in PowerShell, so `echo "a\" ; git push --force` hides the push from bash but runs it in
+// PowerShell. The 'bash' reading keeps a backtick span whole as one word, as bash runs it (so
+// `> \`echo push.log\`` is one redirection target, #1467 row 112); a line with a backtick is also read
+// 'bash-plain', the backtick escaping the next character, because the span reading cannot see a command
+// inside the span or tell an ANSI-C `$'...'` quote apart, so a push it would hide is still read (PR 2089
+// G2 M1). `quoting` 'posix' (Claude Code's Bash tool, or a script a POSIX shell runs) reads it as bash
+// only; 'powershell' as PowerShell only; null, where PowerShell may run it (Claude Code's PowerShell
+// tool, a Codex call), reads a line with a backslash or a backtick as PowerShell too. A check refuses
+// when any reading does. A single reading's own name reads it that way alone.
 function quotings(text, quoting) {
-  if (quoting === 'posix') return [false];
-  if (quoting === 'powershell') return [true];
-  return /[\\`]/.test(text) ? [false, true] : [false];
+  if (['bash', 'bash-plain', 'powershell'].includes(quoting)) return [quoting];
+  const bash = text.includes('`') ? ['bash', 'bash-plain'] : ['bash'];
+  if (quoting === 'posix') return bash;
+  return /[\\`]/.test(text) ? [...bash, 'powershell'] : bash;
 }
 
 // The quoting of a script a shell word hands on (bash -c "..."): a POSIX shell reads it as bash, eval
@@ -503,16 +509,17 @@ function eachGitCommand(command, cwd, depth, shell, quoting, judge, braces) {
   if (text.length > MAX_COMMAND_CHARS || !mentions(/\bgit\b/i, text)) return '';
   const readings = quotings(text, quoting);
   if (readings.length > 1) {
-    for (const powershell of readings) {
-      const refused = eachGitCommand(text, cwd, depth, shell, powershell ? 'powershell' : 'posix', judge, braces);
+    for (const reading of readings) {
+      const refused = eachGitCommand(text, cwd, depth, shell, reading, judge, braces);
       if (refused) return refused;
     }
     return '';
   }
-  const [powershell] = readings;
+  const powershell = readings[0] === 'powershell';
+  const spans = readings[0] === 'bash';
   const budget = braces || braceBudget(text);
   let root = cwd || process.cwd();
-  const commands = shellCommands(text, { powershell, backtickSpans: !powershell, braces: budget }).flatMap((command) => withoutRedirections(command, text, powershell));
+  const commands = shellCommands(text, { powershell, backtickSpans: spans, braces: budget }).flatMap((command) => withoutRedirections(command, text, powershell, spans));
   for (const current of withVariables(commands, shell)) {
     if (LOCATION_COMMAND.test(current.words[0])) {
       const target = locationTarget(current.words);
@@ -728,9 +735,9 @@ function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = tr
   const readings = quotings(text, quoting);
   if (readings.length > 1) {
     const added = [];
-    for (const powershell of readings) {
+    for (const reading of readings) {
       const own = preceding.slice();
-      found.push(...outgoingChanges(text, cwd, depth, own, confirmed, shell, powershell ? 'powershell' : 'posix', detail, braces));
+      found.push(...outgoingChanges(text, cwd, depth, own, confirmed, shell, reading, detail, braces));
       for (const step of own.slice(preceding.length)) {
         if (!added.some((seen) => JSON.stringify(seen) === JSON.stringify(step))) added.push(step);
       }
@@ -738,13 +745,14 @@ function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = tr
     preceding.push(...added);
     return found;
   }
-  const [powershell] = readings;
+  const powershell = readings[0] === 'powershell';
+  const spans = readings[0] === 'bash';
   const plainGit = depth === 0 && plainGitLine(text);
   const budget = braces || braceBudget(text);
   let root = cwd || process.cwd();
   const withPreceding = (target) => (preceding.length ? { ...target, preceding: preceding.slice() } : target);
   const marked = (entry, known) => (known ? entry : { ...entry, folderConfirmed: false });
-  const commands = shellCommands(text, { powershell, backtickSpans: !powershell, braces: budget }).flatMap((command) => withoutRedirections(command, text, powershell));
+  const commands = shellCommands(text, { powershell, backtickSpans: spans, braces: budget }).flatMap((command) => withoutRedirections(command, text, powershell, spans));
   for (const read of withVariables(commands, shell)) {
     const current = withoutStopParsing(read, text);
     if (/^(?:cd|pushd|set-location|sl)$/i.test(current.words[0]) && current.words.length === 2) {
