@@ -83,7 +83,7 @@ function checkCase(item, where, reasons) {
     }
   }
   if (!opaque(item.id)) {
-    fail(reasons, REASONS.FIELD_NOT_OPAQUE, `${where}.id is not an opaque record id: text that is a number, UUID, lower-case hex, ULID, or a short prefix and a token that mixes letters and digits; never a name (with or without a number), email, address or free text`);
+    fail(reasons, REASONS.FIELD_NOT_OPAQUE, `${where}.id is not an opaque record id: text that is a number, UUID, lower-case hex, ULID, or a short prefix and a token with a digit in it that is not a word of 2 or more letters directly before or after a number (so a letter-code id such as INV2024001 fails, like smith1985); never a name (with or without a number), email, address or free text`);
   }
   if (!CASE_REASONS.includes(item.reason)) fail(reasons, REASONS.CASES_INVALID, `${where}.reason must be one of ${CASE_REASONS.join(', ')}`);
   if (typeof item.approval !== 'string' || !REFERENCE.test(item.approval)) {
