@@ -9041,7 +9041,13 @@ class Reconciler {
       && (pr.state==='OPEN' || watermark && Date.parse(pr.closed_at) > Date.parse(watermark))) : [];
     const holdWithoutTask = (parent.attention || []).filter(entry=>entry.code==='PR_WITHOUT_TASK' && !linked.has(entry.issue) && !theirsListed(entry.issue)
       && (!complete || !excludedGraphPr(listed.find(pr=>pr.number===entry.issue)) && !listedCarriers.has(entry.issue))).map(entry=>entry.id);
-    const advance = complete && (!watermark || listed.some(pr=>pr.closed_at && Date.parse(pr.closed_at)>Date.parse(watermark)));
+    // A person's pull request closed after the watermark that this pass could not judge (the login unread)
+    // keeps the watermark where it is: past it the closed list never shows that pull request again, so a
+    // later pass with the login read could never raise its PR_WITHOUT_TASK.
+    const closedUnjudged = Boolean(watermark) && Boolean(account) && listed.some(pr => pr.state !== 'OPEN' && pr.closed_at
+      && Date.parse(pr.closed_at) > Date.parse(watermark) && account.claims(pr) === 'recorded'
+      && !excludedGraphPr(pr) && !listedCarriers.has(pr.number) && !linked.has(pr.number));
+    const advance = complete && !closedUnjudged && (!watermark || listed.some(pr=>pr.closed_at && Date.parse(pr.closed_at)>Date.parse(watermark)));
     listed.forEach(noteTitle);
     return {discovery,histories,titles,openReferences,openListed,withoutTask,holdWithoutTask,complete,openComplete,advance,requests:requests+pages,pages,watermark,scanStarted,closedListed,closedComplete};
   }

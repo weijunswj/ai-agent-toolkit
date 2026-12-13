@@ -524,6 +524,33 @@ test('T17: another account\'s pull request claims no task and owes no finding; w
   assert.deepEqual([later.row(23).owner, later.row(20).held, later.row(22).held], ['#500', true, true]);
 });
 
+// PR 2073 G2 M1: a pass with the login unread judges no person's closed or merged pull request, so it
+// keeps the closed-list watermark before it; the next pass with the login read raises its
+// PR_WITHOUT_TASK. Red on the parent: the unread pass moved the watermark past it and no pass raised it.
+test('T18: a pull request closed while the login is unread keeps the watermark, and a later read pass raises its PR_WITHOUT_TASK', () => {
+  const fx = fixture([{ issue: 500, doc: active() }]);
+  fx.blind = false;
+  const request = fx.github.request.bind(fx.github);
+  fx.github.request = (method, endpoint, body) => (fx.blind && endpoint === 'user' ? { status: 502, json: null } : request(method, endpoint, body));
+  const watermark = () => fx.parent().private?.graph_pr_watermark ?? null;
+  const withoutTask = () => (fx.parent().attention || []).filter(entry => entry.code === 'PR_WITHOUT_TASK' && entry.state === 'new').map(entry => entry.issue);
+  fx.pass();
+  const seeded = watermark();
+  assert.equal(seeded, iso(START));
+  fx.github.clock = START + HOUR;
+  fx.pr(40, { author: PERSON, branch: 'task/40', body: 'Our change with no task line.', head: sha('9'), merged: true, mergedAt: iso(START + HOUR) });
+  fx.now = START + 2 * HOUR; fx.github.clock = fx.now;
+  fx.blind = true;
+  fx.pass();
+  assert.deepEqual(withoutTask(), [], 'the unread pass judges nothing');
+  assert.equal(watermark(), seeded, 'and keeps the watermark before the pull request it could not judge');
+  fx.now = START + 3 * HOUR; fx.github.clock = fx.now;
+  fx.blind = false;
+  fx.pass();
+  assert.deepEqual(withoutTask(), [40], 'the next pass with the login read raises it');
+  assert.equal(watermark(), iso(START + 3 * HOUR));
+});
+
 // Guard (the invariant): reads only. Runs last, over every request the tests above made.
 test('T15: no request writes a pull request or a run, and nothing is posted on an open unowned one', () => {
   assert.ok(worlds.length >= 10);

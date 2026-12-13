@@ -341,6 +341,32 @@ test('cloud sweep: acts for the repository owner when it is a user account; an o
   }
 });
 
+// PR 2073 G2 M1: the cloud sweep of an organisation's repository reads no login, so it judges none of a
+// person's closed pull requests and keeps the closed-list watermark before them; the next local pass
+// with the login read raises PR_WITHOUT_TASK for ours. Red on the parent: the sweep moved the watermark
+// past our merged pull request and no pass ever raised it.
+test('cloud sweep: an organisation\'s sweep keeps the watermark before our merged pull request with no task, so the next local pass raises it', () => {
+  const fx = sweep();
+  fx.github.repos.get('acme/app').owner.type = 'Organization';
+  fx.github.login = 'acme';
+  const read = () => {
+    const parent = new state.StateStore({ transport: fx.github, store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: 'state/acme/app/' },
+      now: () => new Date(fx.github.clock).toISOString(), toolkitVersion: '3.9.0' }).read('parent', 421).doc;
+    return { watermark: parent.private?.graph_pr_watermark ?? null, open: fx.open('PR_WITHOUT_TASK') };
+  };
+  fx.run();
+  const seeded = read().watermark;
+  assert.ok(seeded);
+  fx.github.clock += 60 * 60 * 1000;
+  fx.pr(40, { by: 'acme', toolkit: false, merged: true, mergedAt: new Date(fx.github.clock).toISOString() });
+  fx.github.clock += 60 * 60 * 1000;
+  fx.cloud('acme');
+  assert.deepEqual(read(), { watermark: seeded, open: [] }, 'the sweep judges nothing and keeps the watermark');
+  fx.github.clock += 60 * 60 * 1000;
+  fx.run();
+  assert.deepEqual(read().open, [40], 'the next local pass raises it');
+});
+
 // PR 2058 G2 L2: find, the sweep and build share one rule for another account's landing in flight
 // (landing-route.cjs theirLandings): its train that is not a draft, on any base. Red on the parent: their
 // non-draft train stacked on their own draft train, or on any branch that is neither main nor a train, was
