@@ -1,0 +1,101 @@
+'use strict';
+
+// The wind-down of a long controller chat (#1808 row 32, owner decision INT-TK421-1691), for the turn-end
+// owed check (toolkit-owed-check-hook.cjs). A chat whose transcript passes the check's read window is read
+// from its newest part only, so the check asks the owner once, through the controller, whether to wind
+// the chat down and hand over to a fresh one. It never asks again in that chat and never forces a rotate.
+// On yes the chat starts no new gate or session, lets the ones in flight finish and lands what is ready,
+// and at its first quiet point (no landing in flight, no session it started still working) the check asks
+// once for the owner to type `controller takeover` in a new chat. On no nothing more is asked.
+//
+// The failure it prevents: on 10 Dec 2026 the controller's 269 MB transcript passed the 256 MB cap, the check
+// gave up on it at every turn end with one note, and its session results and waiting starts went unchecked.
+//
+// This object owns the wind-down part of the check's per-chat memory ({ asked_at, answer, answered_at,
+// takeover_at }); the hook reads and writes the memory file and hands the part in. Pure: no file, git or
+// network access.
+
+const ANSWERS = Object.freeze(['yes', 'no']);
+// The starts the check names while a chat runs as normal, left out while it winds down by the owner's choice:
+// free build slots, free lanes and freed tasks, each a new gate to start.
+const START_SECTIONS = Object.freeze(new Set(['slots', 'freelane', 'unblocked']));
+const MIB = 1024 * 1024;
+
+const sizeText = bytes => (bytes >= MIB ? `${Math.round(bytes / MIB)} MB` : `${Math.round(bytes / 1024)} KB`);
+const minute = ms => `${new Date(ms).toISOString().slice(0, 16)}Z`;
+const when = value => (Number.isSafeInteger(value) && value > 0 ? value : null);
+
+class WindDown {
+  #state;
+
+  // `stored`: the wind-down part of the memory as read, or anything else for none. A value that does not
+  // read is dropped, so a damaged part asks again rather than staying silent.
+  constructor(stored) {
+    const value = stored && typeof stored === 'object' ? stored : {};
+    const answer = ANSWERS.includes(value.answer) ? value.answer : null;
+    this.#state = Object.freeze({ asked_at: when(value.asked_at), answer, answered_at: answer ? when(value.answered_at) : null, takeover_at: when(value.takeover_at) });
+  }
+
+  get state() { return this.#state; }
+
+  // True once the owner said yes.
+  get winding() { return this.#state.answer === 'yes'; }
+
+  // The state with the owner's answer recorded at `nowMs`.
+  record(answer, nowMs) {
+    if (!ANSWERS.includes(answer)) throw new TypeError(`the answer is ${ANSWERS.join(' or ')}`);
+    return new WindDown({ ...this.#state, answer, answered_at: nowMs });
+  }
+
+  // Whether an item of `section` is left out: a new start, while the chat winds down.
+  holds(section) { return this.winding && START_SECTIONS.has(section); }
+
+  // The window note for a transcript the scan read only in part (`transcript.window`), or null.
+  static windowNote(transcript) {
+    if (!transcript?.window) return null;
+    return `this session's transcript is past the owed check's read window, so only its newest ${sizeText(transcript.window.read)} was read; anything older comes from the gate-session records on this computer`;
+  }
+
+  // The owed items and notes for this turn end: the one ask once the transcript passed the window, then while
+  // winding down each session started after the owner's yes and, at the first quiet point, the handover ask.
+  // `side` is the desktop app's sessions this chat started (finishedSideSessions, or null without them),
+  // `landing` the live landing read (its `inflight` is null with nothing landing).
+  items({ transcript, side, landing }) {
+    const items = [];
+    const notes = [];
+    const state = this.#state;
+    if (transcript?.window && !state.asked_at && !state.answer) {
+      items.push({ key: 'winddown:ask', section: 'winddown', daily: false,
+        text: `this chat's transcript is ${sizeText(transcript.window.size)}; the owed check now reads only its newest ${sizeText(transcript.window.read)}, and the gate-session records on this computer for anything older` });
+    }
+    if (!this.winding) return { items, notes };
+    const since = state.answered_at ?? 0;
+    const started = new Map();
+    for (const entry of side && !side.note ? side.started : []) {
+      if (Number.isFinite(entry.at) && entry.at > since) started.set(entry.session, { title: entry.title, at: entry.at });
+    }
+    for (const launch of transcript?.launches || []) {
+      if (Number.isFinite(launch.at) && launch.at > since && !started.has(launch.session)) started.set(launch.session, { title: launch.title, at: launch.at });
+    }
+    for (const [session, entry] of started) {
+      items.push({ key: `windstart:${session}`, section: 'windstart', daily: false,
+        text: `"${entry.title || '(no title)'}" (session_id ${session}) started at ${minute(entry.at)}, after the owner chose to wind down` });
+    }
+    if (state.takeover_at) return { items, notes };
+    if (!side || side.note) {
+      notes.push('the sessions this chat started could not be read from the Claude desktop app, so the wind-down\'s quiet point was not checked; ask the owner to type `controller takeover` in a new chat once no landing is in flight and no session this chat started is working');
+    } else if (landing?.read && landing.inflight === null && !side.started.some(entry => !entry.archived && entry.running)) {
+      items.push({ key: 'winddown:takeover', section: 'takeover', daily: false,
+        text: `no landing is in flight and no session this chat started is working (the owner chose to wind down at ${state.answered_at ? minute(state.answered_at) : 'an unknown time'})` });
+    }
+    return { items, notes };
+  }
+
+  // The state after a stop that listed `items`: the ask and the handover ask are each made once.
+  after(items, nowMs) {
+    const listed = section => items.some(item => item.section === section);
+    return new WindDown({ ...this.#state, ...(listed('winddown') ? { asked_at: nowMs } : {}), ...(listed('takeover') ? { takeover_at: nowMs } : {}) });
+  }
+}
+
+module.exports = Object.freeze({ ANSWERS, START_SECTIONS, WindDown, sizeText });

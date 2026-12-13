@@ -2811,6 +2811,49 @@ test('M2 (PR 1974 G2): parallel builders on one task are matched to their own pu
   assert.equal(lines(fx => nextGate(fx, 51, 11, { pr: null, held: false, hoursAgo: 1 })), [NOT_STARTED, STARTED_22].join('\n'), 'a review naming no pull request');
 });
 
+// M3 (PR 1974 G2, #1808 row 35): a review whose brief names its pull request only in plain text matched no
+// builder, so the ready line said "its review has not started" while that review ran or sat parked. The
+// brief below is the real 8 Dec 2026 one (g2-1808-s6, the controller's start_session prompt for PR 1891).
+const S6_BRIEF = [
+  'Gate: G2',
+  'Route: owner-claude opus opus-5.5/xhigh',
+  'Assignment: g2-1808-s6 (issue weijunswj/ai-agent-toolkit#1808, PR 1891, round 1, full review)',
+  '',
+  'Wait for the controller\'s go-ahead message before starting (your effort is being raised to xhigh first).',
+  '',
+  'Full G2 review of PR 1891 at head f0906689268d60cf93039b26e126367685d07c6b ("Store and show why a frozen-page hold is held"). Read `AGENTS.md`, the gate rules (`repo/contracts/agent-rules/gate-rules.md`, G2), #1808\'s page, its trace (`programme.cjs trace 1808`), the slice\'s plan in the evidence store and the builder\'s report. Check the tier with `repo/scripts/toolkit-risk-tier.cjs`, CI green on the exact head, red-first tests that fail on main for the right reason, and the PR body against the full diff. Under owner decision INT-TK421-1643 on #421, Lows become rows on #1808 by default; fail only for real defects in new code, Mediums or Highs.',
+  '',
+  'Do not run the real Claude or Codex CLI. Do not merge or edit the PR. Post the verdict on the PR, store the report, write the #1808 handover, and end with a toolkit-return block (return_id g2-1808-s6, verdict_requested PASS|FAIL, at_head).',
+].join('\n');
+test('red-first M3 (PR 1974 G2): a review whose brief names its pull request only in plain text is matched to its builder', t => {
+  // The builder of PR 1891 on #1808, ready at its head 2 hours ago; the review launched with the real brief.
+  const s6 = (then, { doc = { pr: 1891 } } = {}) => readyOf(readyCase(t, { builders: [{ n: 1, issue: 1808, doc }], then })).split('\n').filter(line => line.startsWith('- ')).join('\n');
+  const review = (fx, { held = false, hoursAgo = 1, brief = S6_BRIEF } = {}) => fx.call({ name: 'mcp__ccd_session__start_session', hoursAgo,
+    input: { initiation: 'user_asked', title: 'G2 #1808 S6: review PR 1891 frozen-page hold reason', name: 'g2-1808-s6', prompt: held ? `${brief}\n${HOLD}` : brief },
+    result: `Started session "G2 #1808 S6: review PR 1891 frozen-page hold reason" (session_id: ${CHILD(51)}, name: g2-1808-s6). It runs on its own.` });
+  const NOT_STARTED_1891 = '- PR #1891 (#1808) is ready for review at ccccccc; its review has not started';
+  // Red before: the review started after the ready turn matched nothing, so the line said "has not started".
+  assert.equal(s6(fx => review(fx)), '', 'the review started after the ready turn');
+  assert.equal(s6(fx => review(fx, { held: true, hoursAgo: 5 })),
+    `- PR #1891 (#1808) is ready for review at ccccccc; its review G2 #1808 S6: review PR 1891 frozen-page hold reason (session_id ${CHILD(51)}) is parked with no go-ahead`, 'parked with no go-ahead');
+  // Controls: a review started before the ready turn covers an older head, and a review whose plain text names
+  // another pull request (in its Assignment line, or only in the brief when the line names none) is not this one's.
+  assert.equal(s6(fx => review(fx, { hoursAgo: 3 })), NOT_STARTED_1891, 'started before the ready turn');
+  assert.equal(s6(fx => review(fx, { brief: S6_BRIEF.replaceAll('PR 1891', 'PR 1892') })), NOT_STARTED_1891, 'another pull request in plain text');
+  const lineNamesNone = S6_BRIEF.replace('#1808, PR 1891, round 1', '#1808, round 1');
+  assert.equal(s6(fx => review(fx, { brief: lineNamesNone })), '', 'the brief\'s text when the Assignment line names none');
+  assert.equal(s6(fx => review(fx, { brief: lineNamesNone.replace('review of PR 1891', 'review of PR 1892') })), NOT_STARTED_1891, 'the brief\'s text naming another');
+  // The Assignment line wins over a passing mention elsewhere in the brief, and a pr<N> id over both.
+  assert.equal(s6(fx => review(fx, { brief: `${S6_BRIEF}\nAfter it, PR 1892 waits.` })), '', 'a passing mention of another pull request');
+  assert.equal(s6(fx => review(fx, { brief: S6_BRIEF.replace('g2-1808-s6 (', 'g2-1808-pr1892 (') })), NOT_STARTED_1891, 'the pr<N> id names another');
+  // The id is the line's first word: a pr<N> id with text after it names its pull request (red before: none).
+  assert.equal(s6(fx => review(fx, { brief: S6_BRIEF.replace('g2-1808-s6 (', 'g2-1808-pr1891 (').replace('#1808, PR 1891,', '#1808, after PR 1892,') })), '', 'a pr<N> id with text after it');
+  // Words that only look like a mention name nothing: an id part, a word ending in pr, a longer number.
+  for (const text of ['g2-1808-xpr 1891', 'npr 1891', 'PR 18910']) {
+    assert.equal(s6(fx => review(fx, { brief: lineNamesNone.replaceAll('PR 1891', text) })), NOT_STARTED_1891, text);
+  }
+});
+
 test('R7 (#1808 row 8): hidden and look-alike characters in the block never read as ready', t => {
   const zw = String.fromCodePoint(0x200b);
   const look = [

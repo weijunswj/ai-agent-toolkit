@@ -192,7 +192,9 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  if (fixture.transcript_older_mb !== undefined && (!Array.isArray(fixture.transcript) || !Number.isInteger(fixture.transcript_older_mb) || fixture.transcript_older_mb < 1
+    || fixture.transcript_older_mb > 300)) errors.push('fixture.transcript_older_mb needs a transcript and a whole number of megabytes from 1 to 300');
   if (fixture.gate_chats !== undefined && fixture.gate_chats !== 'unreadable' && (!Array.isArray(fixture.gate_chats) || !fixture.repo
     || fixture.gate_chats.some(entry => !entry || typeof entry !== 'object' || typeof entry.chat !== 'string' || !['G0', 'G1', 'G2'].includes(entry.gate)
       || (entry.state !== undefined && !['open', 'done', 'lost'].includes(entry.state)) || [entry.head, entry.branch, entry.plan].filter(value => value !== undefined).length > 1
@@ -700,7 +702,15 @@ class Fixture {
       const ago = typeof value === 'string' && /^\{minutes_ago:(\d{1,5})\}$/.exec(value);
       return [key, ago ? this.#now(Number(ago[1]) * 60000).toISOString() : value];
     }));
-    if (spec.transcript) fs.writeFileSync(this.transcript, spec.transcript.map(entry => JSON.stringify(this.expand(dated(entry)))).join('\n') + '\n');
+    if (spec.transcript) {
+      const handle = fs.openSync(this.transcript, 'w');
+      try {
+        // Older rows first (a long chat's tool results, each about 1 MB), as far back as the row asks.
+        const older = `${JSON.stringify({ type: 'progress', timestamp: this.#now(48 * 3600000).toISOString(), data: 'x'.repeat(1024 * 1024 - 100) })}\n`;
+        for (let count = 0; count < (spec.transcript_older_mb || 0); count += 1) fs.writeSync(handle, older);
+        fs.writeSync(handle, spec.transcript.map(entry => JSON.stringify(this.expand(dated(entry)))).join('\n') + '\n');
+      } finally { fs.closeSync(handle); }
+    }
     // Side sessions' own transcripts, in another project folder beside this session's (a worktree has its
     // own).
     if (spec.side_transcripts) {
