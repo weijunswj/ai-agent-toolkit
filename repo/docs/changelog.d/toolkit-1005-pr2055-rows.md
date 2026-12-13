@@ -9,3 +9,4 @@
 ### Changed
 
 - **Windows hook pack groups rebalanced:** `merge-auto` and `merge-launch` moved from the fault group to the attribution group, so the fault group's new stall rows stay inside its 420-second budget.
+- **Linux hook pack groups rebalanced:** `issue-closure` moved from the fault group to the other Linux group, so the fault group's new stall rows stay inside its 360-second budget.

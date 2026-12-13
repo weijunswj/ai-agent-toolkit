@@ -584,7 +584,7 @@ function assertValidateGuard(WORKFLOW) {
     ['a Windows group dropped', WORKFLOW.replace(', merge-sequence+push]', ']')],
     ['the Windows group left unquoted for PowerShell', WORKFLOW.replace('--family "${{ matrix.families }}" --budget-seconds 420', '--family ${{ matrix.families }} --budget-seconds 420')],
     ['the Windows pack budget raised', WORKFLOW.replace(' --family "${{ matrix.families }}" --budget-seconds 420', ' --family "${{ matrix.families }}" --budget-seconds 480')],
-    ['a Linux group dropped', WORKFLOW.replace('+merge-launch+push, closure-shell+fault+gate-chat+issue-closure+merge-sequence]', '+merge-launch+push]')],
+    ['a Linux group dropped', WORKFLOW.replace('+merge-launch+push, closure-shell+fault+gate-chat+merge-sequence]', '+merge-launch+push]')],
     ['the Linux pack budget raised', WORKFLOW.replace(' --budget-seconds 360', ' --budget-seconds 480')],
     ['the Windows pack made optional', WORKFLOW.replace('  hook-pack-windows:\n', '  hook-pack-windows:\n    continue-on-error: true\n')],
     ['the gate not waiting for Windows families', WORKFLOW.replace(gateNeeds, 'needs: [route, tests-clock-ahead, hook-pack]')],

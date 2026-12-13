@@ -115,7 +115,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        families: [attribution+closure-matrix+env-edit+governance+merge+merge-auto+merge-launch+push, closure-shell+fault+gate-chat+issue-closure+merge-sequence]
+        families: [attribution+closure-matrix+env-edit+governance+issue-closure+merge+merge-auto+merge-launch+push, closure-shell+fault+gate-chat+merge-sequence]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
