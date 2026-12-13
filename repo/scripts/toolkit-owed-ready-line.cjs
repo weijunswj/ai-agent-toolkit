@@ -1,0 +1,84 @@
+'use strict';
+
+// The ready line of the turn-end owed check (toolkit-owed-check-hook.cjs), and the brief reads it and the
+// lane-hop and moved-head checks share: the task and pull requests a gate launch is for. It reads only its
+// arguments and the return-block parser.
+
+const path = require('node:path');
+const { assignmentPrs } = require('./toolkit-owed-landing-items.cjs');
+
+const SCRIPTS = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
+
+// The task a brief's Assignment line names (`issue #<n>` or `#<n>`, else the number after the gate in an
+// id like `g1-<n>-...`), or null: lane-hops and the ready line never guess one.
+function taskOf(assignment) {
+  const text = String(assignment || '');
+  const match = /#(\d+)\b/.exec(text) || /^`?[a-z][a-z0-9]*-(\d+)\b/i.exec(text.trim());
+  return match ? Number(match[1]) : null;
+}
+
+// The pull requests a gate launch is for, from the first of these that names any: the `pr<N>` parts of its
+// Assignment id (assignmentPrs), the pull requests its Assignment line names in plain text ("PR 1891", "pull
+// request #1891"), every pull request link in its brief, then every plain-text mention in its brief; none when
+// it names none. PR 1974 G2 M3: the 8 Dec 2026 review g2-1808-s6 named PR 1891 only in plain text
+// ("Assignment: g2-1808-s6 (issue ...#1808, PR 1891, round 1, full review)"), so it matched no builder and the
+// ready line said its review had not started while it ran. A mention is the word PR (any case) or "pull
+// request" standing on its own, then the number, so an id part (`-pr5`) or a longer number is not one. The id
+// is the line's first word (backticks dropped), so `g2-7-pr5 (round 2)` names PR 5 as `g2-7-pr5` does.
+const PLAIN_PR = /(?<![\w-])(?:pr|pull request)[ \t]*#?(\d+)(?!\w)/gi;
+const plainPrs = text => [...new Set([...String(text || '').matchAll(PLAIN_PR)].map(match => Number(match[1])))];
+function launchPrs(brief) {
+  const assignment = require('./toolkit-gate-route.cjs').parseBrief(brief, { opening: false }).assignment;
+  const id = String(assignment || '').trim().split(/\s+/)[0].replaceAll('`', '');
+  const linked = () => [...new Set([...String(brief || '').matchAll(/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)\b/g)].map(match => Number(match[1])))];
+  for (const read of [() => assignmentPrs(id), () => plainPrs(assignment), linked, () => plainPrs(brief)]) {
+    const found = read();
+    if (found.length) return found;
+  }
+  return [];
+}
+
+// The ready line (#1808 row 8). On 7-8 Dec 2026 six builders returned READY_FOR_G2 while their six
+// reviews sat parked with no go-ahead, and each showed only as a session result not acted on. A G1 whose
+// newest turn that did work (or that carried a return block) requests READY_FOR_G2 or ACCEPT at a full
+// head SHA is ready for review; a G0 that requests PLAN_READY or ACCEPT is ready for its build. The block
+// is read default-deny (programme-checkpoint.cjs parseReturnBlock), and the task from the launch's
+// Assignment line (taskOf); else no ready turn, and the turn stays a generic result. The return counts
+// from the first turn that carried it (same return_id and at_head), so a repeated block is not ready again
+// (PR 1974 G2 M1); the next gate is matched to the builder's pull requests (launchPrs), to the task only
+// when it has none, so parallel builders on a task keep their own lines (G2 M2). Null for no ready turn;
+// else `item`, null once a matched next gate started or got its go-ahead after the return, or once a
+// programme record here consumed it.
+const NEXT_GATE = Object.freeze({ G1: { next: 'G2', asks: ['READY_FOR_G2', 'ACCEPT'] }, G0: { next: 'G1', asks: ['PLAN_READY', 'ACCEPT'] } });
+function readyLine({ entry, launch, turns, quiet, transcript, own }) {
+  const gate = NEXT_GATE[launch.gate];
+  const task = taskOf(launch.assignment);
+  const carries = item => item.text.includes('```toolkit-return');
+  const turn = turns.filter(item => !quiet(item) || carries(item)).at(-1);
+  if (!gate || !task || !turn) return null;
+  const { parseReturnBlock } = require(path.join(SCRIPTS, 'programme-checkpoint.cjs'));
+  const block = parseReturnBlock(turn.text).entry;
+  if (!block || !gate.asks.includes(block.verdict_requested) || (launch.gate === 'G1' && !/^[0-9a-f]{40}$/.test(block.at_head || ''))) return null;
+  const same = item => carries(item) && (found => found?.return_id === block.return_id && (found.at_head || '') === (block.at_head || ''))(parseReturnBlock(item.text).entry);
+  const since = turns.find(same).lastAt;
+  const prs = [...new Set(entry.prs.filter(pr => pr.repo === own).map(pr => pr.number))];
+  const next = transcript.launches.filter(item => item.gate === gate.next && taskOf(item.assignment) === task && (!prs.length || item.prs.some(number => prs.includes(number))));
+  // A `return --consume <id>` record naming exactly this return (never a longer id that starts with it).
+  const consumes = command => {
+    const words = command.split(/\s+/).map(word => word.replace(/^['"]|['"]$/g, ''));
+    return words.includes('return') && words.some((word, index) => word === `--consume=${block.return_id}` || (word === '--consume' && words[index + 1] === block.return_id));
+  };
+  const consumed = transcript.records.some(record => record.at > since && consumes(record.command));
+  if (consumed || next.some(item => !item.held && (item.goAheadAt ?? item.at) > since)) return { item: null };
+  // A launch still held waits for its go-ahead whenever it was made (a review parked beside its builder).
+  const parked = next.filter(item => item.held).at(-1);
+  const state = parked ? `its ${launch.gate === 'G1' ? 'review' : 'build'} ${parked.title || '(no title)'} (session_id ${parked.session}) is parked with no go-ahead`
+    : `its ${launch.gate === 'G1' ? 'review' : 'build'} has not started`;
+  const what = launch.gate === 'G1'
+    ? `${prs.length ? `PR ${prs.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}`} is ready for review at ${block.at_head.slice(0, 7)}`
+    : `#${task}'s plan is ready (${block.return_id})`;
+  return { item: { key: `ready:${entry.session}:${block.return_id}:${block.at_head || ''}:${parked ? parked.session : ''}`, section: 'ready', text: `${what}; ${state}`,
+    covers: launch.gate === 'G1' ? prs.map(number => `${number}:${block.at_head}`) : [] } };
+}
+
+module.exports = Object.freeze({ NEXT_GATE, launchPrs, readyLine, taskOf });

@@ -20,6 +20,7 @@ const ANSWERS = Object.freeze(['yes', 'no']);
 // free build slots, free lanes and freed tasks, each a new gate to start.
 const START_SECTIONS = Object.freeze(new Set(['slots', 'freelane', 'unblocked']));
 const MIB = 1024 * 1024;
+const USAGE = 'Usage: toolkit-owed-check-hook.cjs wind-down yes|no [--session <session id>]\n';
 
 const sizeText = bytes => (bytes >= MIB ? `${Math.round(bytes / MIB)} MB` : `${Math.round(bytes / 1024)} KB`);
 const minute = ms => `${new Date(ms).toISOString().slice(0, 16)}Z`;
@@ -83,12 +84,38 @@ class WindDown {
     }
     if (state.takeover_at) return { items, notes };
     if (!side || side.note) {
-      notes.push('the sessions this chat started could not be read from the Claude desktop app, so the wind-down\'s quiet point was not checked; ask the owner to type `controller takeover` in a new chat once no landing is in flight and no session this chat started is working');
+      notes.push('the sessions this chat started could not be read from the desktop app\'s session files, so the wind-down\'s quiet point was not checked; ask the owner to type `controller takeover` in a new chat once no landing is in flight and no session this chat started is working');
     } else if (landing?.read && landing.inflight === null && !side.started.some(entry => !entry.archived && entry.running)) {
       items.push({ key: 'winddown:takeover', section: 'takeover', daily: false,
         text: `no landing is in flight and no session this chat started is working (the owner chose to wind down at ${state.answered_at ? minute(state.answered_at) : 'an unknown time'})` });
     }
     return { items, notes };
+  }
+
+  // The `wind-down yes|no [--session <id>]` command once the host has its arguments: records the owner's
+  // answer in the chat's owed-check memory, keeping the rest of it. `memory(id)` is the host's { read, write }
+  // of that memory for an explicit `--session` id or, given null, the chat's own; null when it knows no such
+  // session (`refusal` then says why). Returns the exit code: 0 recorded, 1 refused (nothing written).
+  static command(args, { memory, refusal, nowMs, stdout, stderr }) {
+    const [answer, flag, value, ...rest] = args;
+    if (!ANSWERS.includes(answer) || rest.length || (flag !== undefined && (flag !== '--session' || value === undefined))) {
+      stderr.write(USAGE);
+      return 1;
+    }
+    const store = memory(flag ? value : null);
+    if (!store) {
+      stderr.write(refusal);
+      return 1;
+    }
+    const previous = store.read() || {};
+    if (!store.write({ ...previous, wind_down: new WindDown(previous.wind_down).record(answer, nowMs).state })) {
+      stderr.write('The owner\'s answer could not be saved in the owed check\'s memory, so nothing changed; run the command again.\n');
+      return 1;
+    }
+    stdout.write(answer === 'yes'
+      ? 'Recorded the owner\'s answer: yes. This chat now winds down: start no new gate or session, let the ones in flight finish their turns and land what is ready; the owed check asks for `controller takeover` at the first quiet point.\n'
+      : 'Recorded the owner\'s answer: no. This chat carries on as normal, and the owed check asks nothing more about winding down.\n');
+    return 0;
   }
 
   // The state after a stop that listed `items`: the ask and the handover ask are each made once.

@@ -2813,10 +2813,11 @@ test('M2 (PR 1974 G2): parallel builders on one task are matched to their own pu
 
 // M3 (PR 1974 G2, #1808 row 35): a review whose brief names its pull request only in plain text matched no
 // builder, so the ready line said "its review has not started" while that review ran or sat parked. The
-// brief below is the real 8 Dec 2026 one (g2-1808-s6, the controller's start_session prompt for PR 1891).
+// brief below is the real 8 Dec 2026 one (g2-1808-s6, the controller's start_session prompt for PR 1891);
+// its route's model comes from VERDICT_ROUTE, so the file copies no new model id.
 const S6_BRIEF = [
   'Gate: G2',
-  'Route: owner-claude opus opus-5.5/xhigh',
+  `Route: owner-claude opus ${VERDICT_ROUTE.split(' ')[2]}`,
   'Assignment: g2-1808-s6 (issue weijunswj/ai-agent-toolkit#1808, PR 1891, round 1, full review)',
   '',
   'Wait for the controller\'s go-ahead message before starting (your effort is being raised to xhigh first).',
