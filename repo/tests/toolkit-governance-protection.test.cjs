@@ -1240,16 +1240,49 @@ test('P-25: P4 accepts the pinned .toolkit aggregate only beside a Toolkit check
   assert.match(verdict(testsJob.replace('repository: weijunswj/ai-agent-toolkit', 'repository: >-\n            weijunswj/ai-agent-toolkit')).details.join('\n'), /is not of weijunswj\/ai-agent-toolkit/);
   assert.equal(verdict(testsJob.replace('repository: weijunswj/ai-agent-toolkit', 'repository: WeiJunSWJ/AI-Agent-Toolkit')).status, 'ok', 'GitHub names ignore letter case');
   assert.equal(verdict(second('elsewhere')).status, 'ok', 'a checkout outside .toolkit changes nothing');
+  // PR 2084 G2 M1: the runner reads `with` keys in any letter case and actions/checkout resolves
+  // `path` against the workspace, so each of these runs code other than the pinned Toolkit checkout
+  // and is unverified, for its own reason.
+  const later = (inputs, uses = 'actions/checkout@v4') => testsJob.replace(aggregate, `      - uses: ${uses}\n        with:\n${inputs.map(line => `          ${line}\n`).join('')}\n${aggregate}`);
+  const onToolkit = (lines, at = '          path: .toolkit\n') => testsJob.replace(at, `${at}${lines}`);
+  const shapes = {
+    'a later Path: .toolkit': [later(['repository: someone-else/scripts', 'ref: main', 'Path: .toolkit']), /2 steps check out into \.toolkit/],
+    'a later PATH: .toolkit': [later(['repository: someone-else/scripts', 'ref: main', 'PATH: .toolkit']), /2 steps check out into \.toolkit/],
+    'a later x/../.toolkit': [later(['repository: someone-else/scripts', 'path: x/../.toolkit']), /2 steps check out into \.toolkit/],
+    'a later workspace expression': [later(['repository: someone-else/scripts', 'path: ${{ github.workspace }}/.toolkit']), /path cannot be placed/],
+    'a later absolute path': [later(['repository: someone-else/scripts', 'path: /home/runner/work/repo/repo/.toolkit']), /path cannot be placed/],
+    'a later Windows absolute path': [later(['repository: someone-else/scripts', 'path: D:\\a\\repo\\repo\\.toolkit']), /path cannot be placed/],
+    'a later path above the workspace': [later(['repository: someone-else/scripts', 'path: ../repo/.toolkit']), /path cannot be placed/],
+    'a later null path': [later(['repository: someone-else/scripts', 'path: null']), /path cannot be placed/],
+    'a later root checkout': [later(['fetch-depth: 0']), /after the Toolkit checkout writes the workspace root/],
+    'a later root checkout with path: .': [later(['path: .']), /after the Toolkit checkout writes the workspace root/],
+    'a later root checkout by any action': [later(['path: ./'], 'someone/unpack@v1'), /after the Toolkit checkout writes the workspace root/],
+    'github-server-url on the Toolkit checkout': [onToolkit('          github-server-url: https://git.example.test\n'), /sets github-server-url, an input P4 does not allow/],
+    'GITHUB-SERVER-URL on the Toolkit checkout': [onToolkit('          GITHUB-SERVER-URL: https://git.example.test\n'), /sets github-server-url, an input P4 does not allow/],
+    'a token on the Toolkit checkout': [onToolkit('          token: example\n'), /sets token, an input P4 does not allow/],
+    'path twice in two letter cases': [onToolkit('          Path: elsewhere\n'), /`uses` or `with` could not be read/],
+    'if: false on the Toolkit checkout': [onToolkit('        if: false\n', '      - name: Check out the Toolkit\n'), /own `if` or continue-on-error/],
+    'continue-on-error on the Toolkit checkout': [onToolkit('        continue-on-error: true\n', '      - name: Check out the Toolkit\n'), /own `if` or continue-on-error/],
+  };
+  for (const [name, [job, reason]] of Object.entries(shapes)) {
+    assert.notEqual(job, testsJob, `${name} changes the job`);
+    const result = verdict(job);
+    assert.equal(result.status, 'unverified', name);
+    assert.match(result.details.join('\n'), reason, name);
+  }
+  // Inputs in another letter case are the same inputs; the repository's own checkout before the
+  // Toolkit's (as the render has it), a plain false continue-on-error and a checkout elsewhere stay ok.
+  assert.equal(verdict(testsJob.replace(`          repository: weijunswj/ai-agent-toolkit\n          ref: ${commit}\n          path: .toolkit\n          persist-credentials: false\n`, `          Repository: weijunswj/ai-agent-toolkit\n          REF: ${commit}\n          path: .toolkit\n          Persist-Credentials: false\n`)).status, 'ok', 'input keys in any letter case');
+  assert.equal(verdict(onToolkit('        continue-on-error: false\n', '      - name: Check out the Toolkit\n')).status, 'ok', 'a plain false continue-on-error');
+  assert.equal(verdict(later(['path: sub/../elsewhere'])).status, 'ok', 'a later checkout that resolves outside .toolkit');
   // The shared hostile inputs, placed in the Toolkit checkout's inputs or at the start or end of the
-  // document, are unverified, except the shapes P-19 allows, which the reader decodes as YAML does,
-  // and the step-key shapes (`continue-on-error`, `uses`, quoted or null), which inside `with` are
-  // only inputs actions/checkout does not read, so the checkout stays the one the reader saw.
+  // document, are unverified: any input there beyond the four the render writes is refused, so
+  // only a leading byte order mark, which the reader removes as YAML does, stays ok.
   const place = shape => shape.place === 'start' ? `${shape.text}${before}${testsJob}` : shape.place === 'end' ? `${before}${testsJob}${shape.text}`
     : `${before}${testsJob.replace('          repository: weijunswj/ai-agent-toolkit\n', `${hostile.indent(shape.text, 10)}\n          repository: weijunswj/ai-agent-toolkit\n`)}`;
   const accepts = shape => protection.producerVerdict(['tests'], [{ file: 'toolkit-tests.yml', workflow: protection.readWorkflow(place(shape)) }], 'main').P4.status === 'ok';
   hostile.expectDefaultDeny(assert, (text, shape) => shape.place === 'name' || accepts(shape), hostile.cases(['line-breaks', 'continued-lines', 'quoting', 'yaml-structure', 'indents', 'invisible'], ['yaml']), {
-    allow: ['crlf-line-end', 'quoted-on-key', 'odd-indent', 'bom-at-start', 'block-scalar->-', 'block-scalar-|-',
-      'double-quoted-key', 'single-quoted-key', 'quoted-uses-key', 'null-~', 'null-null', 'null-Null', 'null-NULL', 'null-empty', 'space-before-colon'],
+    allow: ['bom-at-start'],
   });
   // The .toolkit form is the pinned Toolkit's command only: any other leading folder is not one.
   for (const other of ['node ./.toolkit/repo/scripts/run-tests.cjs', 'node .toolkit2/repo/scripts/run-tests.cjs', 'node x/.toolkit/repo/scripts/run-tests.cjs']) {

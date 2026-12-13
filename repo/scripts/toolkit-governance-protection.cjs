@@ -24,7 +24,9 @@
 //      (see aggregateProblem). A governed copy of Toolkit's test workflow runs the same command from
 //      the Toolkit it checks out at a pinned commit (`node .toolkit/repo/scripts/run-tests.cjs`); that
 //      form counts only beside the job's own checkout of the Toolkit repository at a full commit SHA
-//      into .toolkit, before the step, with no other step checking out there. The repository's own
+//      into .toolkit, before the step, with no `if`, continue-on-error or other inputs, every step's
+//      path readable, and no other step writing into .toolkit or, after it, the workspace root
+//      (see toolkitCheckoutProblem). The repository's own
 //      `repo/scripts/run-tests.cjs` counts in any repository: P4 proves the wiring, and that script is
 //      the repository's own code under its own review, like the tests it checks. Without one, P4 is
 //      unverified, never conformant.
@@ -105,6 +107,10 @@ const PLAIN_LINE = new RegExp(`^node\\s+(?:\\.toolkit/)?[A-Za-z0-9_][A-Za-z0-9_.
 // checking out the Toolkit repository at a full commit SHA.
 const PINNED_CHECKOUT = /^actions\/checkout@[0-9a-f]{40}$/;
 const FULL_SHA = /^[0-9a-f]{40}$/;
+// Any version of actions/checkout (GitHub names ignore letter case): with no path it writes the
+// workspace root. The only inputs the Toolkit checkout may set.
+const CHECKOUT_ACTION = /^actions\/checkout@/i;
+const TOOLKIT_CHECKOUT_INPUTS = Object.freeze(['repository', 'ref', 'path', 'persist-credentials']);
 // Shells under which the script's last command decides the step's result.
 const PLAIN_SHELLS = Object.freeze(['bash', 'pwsh', 'sh']);
 // Environment that changes how node or the shell starts.
@@ -193,12 +199,19 @@ function mapping(lines, entry) {
   return Object.fromEntries(children(lines, entry.index + 1, entry.end).map(item => [item.key, scalarValue(lines, item)]));
 }
 
-// A step's `with` inputs as { key: value }, or null for a flow mapping. The strict subset skips a
-// block scalar there unread, so such an input's value is null: unreadable, never its text.
+// A step's `with` inputs as { key: value } with each key lowercased, as the runner reads them (it
+// sets INPUT_<KEY> case-insensitively), or null for a flow mapping or for two keys that differ only
+// in letter case (which one the action gets cannot be told). The strict subset skips a block scalar
+// there unread, so such an input's value is null: unreadable, never its text.
 function stepInputs(lines, entry) {
-  const values = mapping(lines, entry);
-  if (!entry || !values) return values;
-  for (const item of children(lines, entry.index + 1, entry.end)) if (/^[|>]/.test(item.value.trim())) values[item.key] = null;
+  if (!entry) return {};
+  if (entry.value.trim()) return null;
+  const values = {};
+  for (const item of children(lines, entry.index + 1, entry.end)) {
+    const key = item.key.toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(values, key)) return null;
+    values[key] = /^[|>]/.test(item.value.trim()) ? null : scalarValue(lines, item);
+  }
   return values;
 }
 
@@ -262,24 +275,47 @@ function continueOnError(entry) {
 // Absent is undefined; present but unreadable is null, and counts as set.
 const notFalse = value => value !== undefined && value !== 'false';
 
+// The folder a step input `path` puts files in, relative to the workspace and lowercased ('' for the
+// workspace root), or null when it cannot be told from the text: an expression, an absolute or home
+// path, a YAML null spelling, surrounding spaces, or a path that climbs out of the workspace.
+function workspaceFolder(value) {
+  const text = value.replace(/\\/g, '/');
+  if (text !== text.trim() || YAML_NULL.test(text) || text.includes('${{') || /^(?:\/|~|[A-Za-z]:)/.test(text)) return null;
+  const parts = [];
+  for (const part of text.split('/')) {
+    if (part === '..') { if (!parts.length) return null; parts.pop(); }
+    else if (part && part !== '.') parts.push(part);
+  }
+  return parts.join('/').toLowerCase();
+}
+
 // Why the step at `index` of `steps`, ending with the pinned Toolkit's aggregate command, may not run
-// the Toolkit's own code, or null when it does: exactly one step checks out into .toolkit or a
-// folder below it (a step input `path` naming it, in any letter case), before that step, and it is
-// actions/checkout pinned to a full commit SHA checking out the Toolkit repository at a full commit
-// SHA into exactly .toolkit.
+// the Toolkit's own code, or null when it does. Every action step's `path` must be readable, and
+// where it resolves to (see workspaceFolder) is where that step writes; actions/checkout with no
+// path writes the workspace root, which replaces .toolkit too. Exactly one step writes into
+// .toolkit or a folder below it, before the aggregate step, and it is actions/checkout pinned to a
+// full commit SHA, with no `if` or continue-on-error, checking out the Toolkit repository at a full
+// commit SHA into exactly .toolkit with no inputs but TOOLKIT_CHECKOUT_INPUTS (so no other server,
+// token or sparse checkout); no step after it writes the workspace root.
 function toolkitCheckoutProblem(steps, index) {
-  const folder = value => value.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '').toLowerCase();
-  if (steps.some(step => step.uses && (step.with === null || step.with.path === null))) return 'a step\'s `with` could not be read, so the Toolkit checkout cannot be confirmed';
-  const into = steps.map((step, at) => ({ step, at })).filter(({ step }) => step.uses && typeof step.with.path === 'string'
-    && (folder(step.with.path) === TOOLKIT_PATH || folder(step.with.path).startsWith(`${TOOLKIT_PATH}/`)));
+  const actions = steps.map((step, at) => ({ step, at })).filter(({ step }) => step.uses);
+  if (actions.some(({ step }) => step.with === null || step.with.path === null || typeof step.action !== 'string')) return 'a step\'s `uses` or `with` could not be read, so the Toolkit checkout cannot be confirmed';
+  const placed = actions.map(({ step, at }) => ({ step, at, folder: 'path' in step.with ? workspaceFolder(step.with.path)
+    : CHECKOUT_ACTION.test(step.action) ? '' : undefined }));
+  if (placed.some(({ folder }) => folder === null)) return 'a step\'s path cannot be placed (an expression, an absolute path, a null or a path outside the workspace), so the Toolkit checkout cannot be confirmed';
+  const into = placed.filter(({ folder }) => typeof folder === 'string' && (folder === TOOLKIT_PATH || folder.startsWith(`${TOOLKIT_PATH}/`)));
   if (!into.length) return `no step checks out the Toolkit (${TOOLKIT_REPOSITORY} at a full commit SHA into ${TOOLKIT_PATH}) for the aggregate step's ${TOOLKIT_PATH}/ command`;
   if (into.length > 1) return `${into.length} steps check out into ${TOOLKIT_PATH}, so the Toolkit checkout the aggregate step runs cannot be confirmed`;
   const [{ step, at }] = into;
   if (at > index) return `the Toolkit checkout into ${TOOLKIT_PATH} comes after the aggregate step`;
-  if (typeof step.action !== 'string' || !PINNED_CHECKOUT.test(step.action)) return `the step that checks out into ${TOOLKIT_PATH} is not actions/checkout pinned to a full commit SHA, so it is no Toolkit checkout`;
+  if (!PINNED_CHECKOUT.test(step.action)) return `the step that checks out into ${TOOLKIT_PATH} is not actions/checkout pinned to a full commit SHA, so it is no Toolkit checkout`;
+  if (step.if !== null || notFalse(step.continue_on_error)) return 'the Toolkit checkout has its own `if` or continue-on-error, so it may not run';
   if (typeof step.with.repository !== 'string' || step.with.repository.toLowerCase() !== TOOLKIT_REPOSITORY) return `the checkout into ${TOOLKIT_PATH} is not of ${TOOLKIT_REPOSITORY}, so it is no Toolkit checkout`;
   if (typeof step.with.ref !== 'string' || !FULL_SHA.test(step.with.ref)) return `the Toolkit checkout into ${TOOLKIT_PATH} is not at a full commit SHA`;
   if (step.with.path !== TOOLKIT_PATH) return `the Toolkit checkout's path is not exactly ${TOOLKIT_PATH}`;
+  const extra = Object.keys(step.with).find(key => !TOOLKIT_CHECKOUT_INPUTS.includes(key));
+  if (extra) return `the Toolkit checkout sets ${extra}, an input P4 does not allow there (only ${TOOLKIT_CHECKOUT_INPUTS.join(', ')})`;
+  if (placed.some(({ folder, at: after }) => after > at && folder === '')) return `a step after the Toolkit checkout writes the workspace root, which replaces ${TOOLKIT_PATH}`;
   return null;
 }
 

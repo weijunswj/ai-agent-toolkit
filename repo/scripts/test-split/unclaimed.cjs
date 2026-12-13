@@ -171,20 +171,55 @@ function mentions(scanned, base) {
   return false;
 }
 
-// What runs a file named on its own: a shell, `source` or `.`, then any short flags (`bash -eu`).
-const RUNS_FILE = /(?:^|[\s;&|(])(?:(?:a|ba|da|k|z)?sh|pwsh|source|\.)(?:\s+-[a-z]+)*\s+$/;
+// What runs a file named on its own: a shell (by name or absolute path), `source` or `.`, then any
+// options (read lowercased): short or long flags (`-eu`, `--norc`, `+x`), a set option with its name
+// (`-o pipefail`, `-eo pipefail`, `+o`, bash's `-O` and `+O`) or a startup file option with its file
+// (`--rcfile f`). runsFileBefore reads the words back from the file name, at most MAX_SHELL_WORDS
+// of them: past that many options it counts the file as run, so a missed follow cannot hide there.
+const RUNS_FILE = /^(?:\/(?:[a-z0-9_.-]+\/)*)?(?:(?:a|ba|da|k|z)?sh|pwsh|source|\.)$/;
+const SHELL_FLAG = /^(?:--?[a-z][a-z-]*|\+[a-z]+)$/;
+const SHELL_SET_OPTION = /^[-+][a-z]*o$/;
+const SHELL_SET_NAME = /^[a-z_]+$/;
+const SHELL_FILE_OPTION = /^--(?:rcfile|init-file)$/;
+const COMMAND_BREAK = /[;&|()]/;
+const MAX_SHELL_WORDS = 64;
+
+// Whether text[lineStart, at), a line's text before a file name, ends with what runs that file.
+function runsFileBefore(text, lineStart, at) {
+  let pos = at;
+  if (pos === lineStart || !/\s/.test(text[pos - 1])) return false;
+  const word = () => {
+    while (pos > lineStart && /\s/.test(text[pos - 1])) pos -= 1;
+    const stop = pos;
+    while (pos > lineStart && !/\s/.test(text[pos - 1])) pos -= 1;
+    return text.slice(pos, stop);
+  };
+  let current = word();
+  for (let read = 0; read < MAX_SHELL_WORDS; read += 1) {
+    if (!current) return false;
+    const before = word();
+    if ((SHELL_SET_OPTION.test(before) && SHELL_SET_NAME.test(current)) || (SHELL_FILE_OPTION.test(before) && !COMMAND_BREAK.test(current))) current = word();
+    else if (SHELL_FLAG.test(current)) current = before;
+    else return RUNS_FILE.test(current.split(COMMAND_BREAK).at(-1));
+  }
+  return true;
+}
 
 // Whether a text read by pathText runs a root-level file with no extension, whose path is its base
 // name and so any word (`echo test`, `if test -f`): named by a path (`./test`, `$DIR/test`), or after
-// what runs a file (RUNS_FILE) on its line. A shell finds no such file on PATH by the bare name.
+// what runs a file (runsFileBefore) on its line. A shell finds no such file on PATH by the bare name.
+// The line start moves forward with the matches, so a long line is read about once.
 function runsRootFile(scanned, name) {
   const text = scanned.toLowerCase();
   const base = name.toLowerCase();
+  let lineStart = 0;
+  let lineEnd = text.indexOf('\n');
   for (let at = text.indexOf(base); at !== -1; at = text.indexOf(base, at + 1)) {
+    while (lineEnd !== -1 && lineEnd < at) { lineStart = lineEnd + 1; lineEnd = text.indexOf('\n', lineStart); }
     const end = at + base.length;
     if (end !== text.length && NAME_CHAR.test(text[end])) continue;
     if (at > 0 && text[at - 1] === '/') return true;
-    if (RUNS_FILE.test(text.slice(text.lastIndexOf('\n', at - 1) + 1, at))) return true;
+    if (runsFileBefore(text, lineStart, at)) return true;
   }
   return false;
 }
