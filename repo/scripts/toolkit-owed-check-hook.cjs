@@ -38,7 +38,7 @@
 // - gate records owed: a gate this session launched with no `programme.cjs gate-session` record, and an
 //   archived gate session whose close is not recorded. A record is what programme.cjs accepted, read
 //   from this computer's own cache (programme-attention-cache.cjs), never the words of a command. A
-//   gate held at its first turn (HELD_LINE) owes its record only once it was sent its go-ahead. Also an
+//   gate held at its first turn (heldBrief) owes its record only once it was sent its go-ahead. Also an
 //   assignment with no launch recorded (#1467): `assign` and `reopen` keep the assignment on this computer
 //   with no host, and one still with no host and no session 30 minutes on, that no launch or waiting start of
 //   this chat names, is listed ("no launch recorded here: start, record or close it") until its launch, an
@@ -211,10 +211,9 @@ function wentOn(file, sessionId, sinceMs) {
   return (tail ? tail.entries : []).some(row => (row.type === 'user' || row.type === 'assistant') && !row.isSidechain && Date.parse(row.timestamp) > sinceMs);
 }
 
-// A brief line, labelled as the Gate and Route lines are, that holds the started session at its first turn:
-// `First turn: reply only READY, then stop.` Any other wording holds nothing, so its record is owed.
-const HELD_LINE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?first turn:.*$/im;
-const heldBrief = brief => /\bREADY\b/.test((HELD_LINE.exec(brief) || [''])[0]);
+// Whether a brief holds the started session at its first turn (its `First turn:` line names READY); any
+// other wording holds nothing, so its record is owed. One reader, shared with the route check.
+const { heldBrief } = require('./toolkit-gate-brief.cjs');
 
 // The session a message was sent to: its id, the name or title the app gave it, or that title with the
 // `[ref]` the agent listing adds. A message with no text (a bare idle subscription) sends nothing on.

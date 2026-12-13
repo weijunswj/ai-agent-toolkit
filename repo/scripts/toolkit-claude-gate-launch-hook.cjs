@@ -123,7 +123,7 @@ function launchCheck(toolInput, { registry, callerEffort = null } = {}) {
     assignment = id;
   }
   const caller = route.EFFORTS.includes(callerEffort) ? callerEffort : null;
-  const launch = { gate, pin, assignment, effort: null, model, cloud: call.target === 'cloud' };
+  const launch = { gate, pin, assignment, effort: null, model, cloud: call.target === 'cloud', held: brief.held };
   // A cloud start takes no model or effort (the app ignores them there).
   if (launch.cloud) return launch;
   // An offer card's brief goes with its proposal id, which may carry no model or effort: its lines
@@ -173,10 +173,13 @@ function postToolUse(input, { environment = process.env, registry } = {}) {
     const id = session ? session[1] : '<its session id>';
     const { gate, pin, assignment } = decision;
     const steps = [];
+    // The brief line that keeps a below-pin first turn quiet: with it the route check tells the session to
+    // reply READY and wait; without it, to ask for a fresh launch.
+    const firstTurn = decision.held ? 'its `First turn:` line holds it to READY' : `its brief has no \`${require('./toolkit-gate-brief.cjs').FIRST_TURN_LINE}\` line, so its route check tells it to ask for a fresh launch instead: put that line in every below-pin brief`;
     if (decision.effort && rank(decision.effort) < rank(pin.effort)) {
-      steps.push(`its first turn runs at ${decision.effort}, below its ${pin.model}/${pin.effort} pin (start_session cannot go above this session's own effort), so its route check refuses its tools until the raise: let that first turn end (it should only reply READY), then call mcp__ccd_session_mgmt__set_session_effort with session_id ${id} and effort ${pin.effort}, confirm it with get_session, and only then send it the go-ahead.`);
+      steps.push(`its first turn runs at ${decision.effort}, below its ${pin.model}/${pin.effort} pin (start_session cannot go above this session's own effort), so its route check refuses its tools until the raise: let that first turn end (${firstTurn}), then call mcp__ccd_session_mgmt__set_session_effort with session_id ${id} and effort ${pin.effort}, confirm it with get_session, and only then send it the go-ahead.`);
     } else if (!decision.effort && !decision.cloud) {
-      steps.push(`this session's effort is unknown here, so read its effort with get_session; if it is below its ${pin.model}/${pin.effort} pin, let its first turn end (it should only reply READY), call mcp__ccd_session_mgmt__set_session_effort with session_id ${id} and effort ${pin.effort}, and only then send it the go-ahead.`);
+      steps.push(`this session's effort is unknown here, so read its effort with get_session; if it is below its ${pin.model}/${pin.effort} pin, let its first turn end (${firstTurn}), call mcp__ccd_session_mgmt__set_session_effort with session_id ${id} and effort ${pin.effort}, and only then send it the go-ahead.`);
     }
     if (assignment && ['G0', 'G1', 'G2'].includes(gate)) {
       steps.push(`it binds to assignment ${assignment}, and bind refuses until that assignment is recorded: if \`${programmeCommand(`assign --issue <n> --role ${gate} --assignment ${assignment}`)}\` has not run yet, run it now.`);

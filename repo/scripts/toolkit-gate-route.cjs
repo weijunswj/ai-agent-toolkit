@@ -300,7 +300,7 @@ function beforeRelay(text, at) {
 // it, and the started session reads it after the host's own lines, so a session-context tag or a spawn relay at
 // its start is text.
 function parseBrief(text, { opening = true } = {}) {
-  const out = { gate: null, route: null, override: null, assignment: null, job: null, agentUat: null, wording: false, relay: false };
+  const out = { gate: null, route: null, override: null, assignment: null, job: null, agentUat: null, wording: false, held: false, relay: false };
   if (typeof text !== 'string') return out;
   // The host puts its own relay after the session context it opens the message with, so a spawn relay
   // written inside that context (project instructions, a shared file) is never the opening's relay.
@@ -355,6 +355,17 @@ function readTranscript(file, parts = { brief: true, served: true }) {
   if (!parts.served) return out;
   const tail = transcriptTail();
   return { ...out, ...tail.servedRoute(tail.readTail(file, TAIL_BYTES)?.entries) };
+}
+
+// Whether any prompt came after the brief: a later main-thread user entry with text (a message, another
+// session's go-ahead, a continued-conversation summary). Read only on a refusal. Anything it cannot tell
+// (a brief entry with no id, a transcript longer than the head read) counts as a later prompt.
+function promptAfterBrief(file) {
+  const prompt = entry => entryText(entry) !== null;
+  const brief = transcriptHead.firstUserEntry(file, prompt);
+  if (!brief || typeof brief.uuid !== 'string' || !brief.uuid) return true;
+  if (transcriptHead.firstUserEntry(file, entry => prompt(entry) && entry.uuid !== brief.uuid)) return true;
+  try { return fs.statSync(file).size > transcriptHead.HEAD_BYTES; } catch { return true; }
 }
 
 const refuse = (gate, reason) => ({ gate, deny: `Toolkit gate route check: ${reason}` });
@@ -414,6 +425,14 @@ function evaluate({ input = {}, environment = process.env, registry, transcript,
   const effort = [level, environment.CLAUDE_EFFORT, read.effort].find(value => EFFORTS.includes(value)) || null;
   const model = read.model ? registryModel(read.model) : (typeof input.model === 'string' ? registryModel(input.model) : null);
   const wrong = [effort && effort !== pin.effort ? `effort ${effort}` : null, model && model !== registryModel(pin.model) ? `model ${model}` : null].filter(Boolean);
+  // A parked gate (host contract, Parked reviewer) starts at its starter's effort, below its pin, with its
+  // first turn held to READY; until a second prompt (its go-ahead) arrives it is told to reply READY and
+  // wait, not to ask for a fresh launch (70 such refusals 9-13 Dec). Still a refusal; a wrong model, an
+  // effort above the pin or any later turn keeps the fresh-launch text.
+  const below = effort && EFFORTS.indexOf(effort) < EFFORTS.indexOf(pin.effort);
+  if (wrong.length === 1 && below && brief.held && file && !promptAfterBrief(file)) {
+    return refuse(gate, `this ${gate} is parked below its ${pin.model}/${pin.effort} pin (${profile}/${member}), at effort ${effort}: reply only READY and wait for the go-ahead; the controller raises your effort first.`);
+  }
   if (wrong.length) return refuse(gate, `this ${gate} runs on ${wrong.join(' and ')}, but its route is ${pin.model}/${pin.effort} (${profile}/${member}). Stop here and ask for a fresh launch with model and effort set explicitly; you may still report this.`);
   const proof = effort && model ? 'host-verified' : 'launcher-attested';
   const stamp = `Route: ${proof} ${pin.model}/${pin.effort} pin=${profile}/${member}${proof === 'launcher-attested' ? ', self-check unavailable' : ''}`;

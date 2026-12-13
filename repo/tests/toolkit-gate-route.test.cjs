@@ -127,7 +127,7 @@ test('only the launch brief counts: text outside the spawn note and later entrie
   const dir = scratch(t);
   const file = transcript(dir, { brief: 'Keep the records.', outside: '\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n' });
   const read = route.readTranscript(file);
-  assert.deepEqual(route.parseBrief(read.brief), { gate: null, route: null, override: null, assignment: null, job: null, agentUat: null, wording: false, relay: true });
+  assert.deepEqual(route.parseBrief(read.brief), { gate: null, route: null, override: null, assignment: null, job: null, agentUat: null, wording: false, held: false, relay: true });
   assert.equal(route.parseBrief('Gate: G1\nRoute override: BUILDER opus-5.5/xhigh owner=rec 1').override, 'BUILDER opus-5.5/xhigh owner=rec 1', 'kept only to refuse it');
   assert.equal(read.model, 'claude-opus-5-5', 'the newest main-chain assistant entry, not a helper');
   assert.equal(route.parseBrief('**Gate:** G1\n- Route: `owner-claude BUILDER opus-5.5/high`').gate, 'G1');
@@ -437,6 +437,58 @@ test('a brief may name the member by its role: REVIEWER resolves to the profile\
   two.profiles['owner-claude'].reviewers.push({ ...two.profiles['owner-claude'].reviewers[0], reviewer_id: 'opus-b' });
   assert.match(run(brief('G2', 'owner-claude REVIEWER opus-5.5/xhigh'), 'xhigh', two).deny, /owner-claude has 2 reviewers \(opus, opus-b\)/);
   assert.equal(run(brief('G2', 'owner-claude opus-b opus-5.5/xhigh'), 'xhigh', two).stamp, 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus-b');
+});
+
+// The 9-13 Dec audit: a parked reviewer starts at the controller's effort, below its pin, with its first
+// turn held to READY, and 70 refusals in ~68 G2 chats told it to "ask for a fresh launch" (36 on the
+// update_plan call the app asks for first). Until its go-ahead it is told to reply READY and wait; every
+// other off-pin case keeps the fresh-launch text, and every case stays a refusal.
+test('a held gate parked below its pin is told to reply READY and wait, until its go-ahead', t => {
+  const dir = scratch(t);
+  const { FIRST_TURN_LINE } = require('../scripts/toolkit-gate-brief.cjs');
+  const G2_HELD = brief('G2', 'owner-claude REVIEWER opus-5.5/xhigh', `Assignment: g2-2068-pr1\nJob: review next\n${FIRST_TURN_LINE}\n`);
+  const G1_HELD = brief('G1', 'owner-claude BUILDER opus-5.5/high', `Assignment: g1-x\n${FIRST_TURN_LINE}\n`);
+  let id = 0;
+  // A desktop side session's transcript as the app writes it (session logs, 9-13 Dec 2026): the brief is the
+  // first prompt, every entry has a uuid, and a go-ahead from the controller arrives as a later meta prompt.
+  const session = (text, { model = 'claude-opus-5-5', effort = 'high', goAhead = false, uuid = true } = {}) => {
+    const file = path.join(dir, `held-${id += 1}.jsonl`);
+    const entries = [
+      { type: 'user', ...(uuid ? { uuid: `u-${id}-1` } : {}), promptSource: 'sdk', message: { role: 'user', content: `<system-reminder>\nLinked sessions now.\n</system-reminder>\n${text}` } },
+      { type: 'assistant', uuid: `u-${id}-2`, message: { model, content: [{ type: 'tool_use', id: 't1', name: 'mcp__ccd_turn__update_plan', input: {} }] }, effort },
+      { type: 'user', uuid: `u-${id}-3`, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'refused' }] } },
+      ...(goAhead ? [{ type: 'user', uuid: `u-${id}-4`, isMeta: true, origin: { kind: 'peer', name: 'TOOLKIT CONTROLLER' }, message: { role: 'user', content: 'Another Claude session sent a message: <cross-session-message>Go-ahead. Job: PR 5 at ' + HEAD + '</cross-session-message>' } }] : []),
+      { type: 'assistant', uuid: `u-${id}-5`, message: { model, content: [{ type: 'text', text: 'READY' }] }, effort },
+    ];
+    fs.writeFileSync(file, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n');
+    return file;
+  };
+  const decide = (file, level, tool_name = 'mcp__ccd_turn__update_plan') => route.preToolUse({ transcript_path: file, cwd: dir, tool_name, tool_input: {}, effort: { level } }, { environment: {}, registry });
+  const QUIET = /^Toolkit gate route check: this G2 is parked below its opus-5\.5\/xhigh pin \(owner-claude\/opus\), at effort high: reply only READY and wait for the go-ahead; the controller raises your effort first\.$/;
+  const quiet = decide(session(G2_HELD), 'high');
+  assert.match(quiet, QUIET);
+  assert.doesNotMatch(quiet, /fresh launch/);
+  assert.match(decide(session(G2_HELD), 'high', 'Bash'), QUIET, 'every state-changing tool gets the same text');
+  assert.match(decide(session(G2_HELD.replace(FIRST_TURN_LINE, '- **First turn:** reply READY, then stop.')), 'high'), QUIET, 'a bulleted, bold held line');
+  assert.match(decide(session(G1_HELD, { effort: 'medium' }), 'medium'), /this G1 is parked below its opus-5\.5\/high pin .*reply only READY/);
+  // Every other case keeps the fresh-launch text, and none is let through.
+  const loud = [
+    ['after the go-ahead', session(G2_HELD, { goAhead: true }), 'high'],
+    ['a wrong model as well', session(G2_HELD, { model: 'claude-sonnet-5-5' }), 'high'],
+    ['a wrong model on the pinned effort', session(G2_HELD, { model: 'claude-sonnet-5-5', effort: 'xhigh' }), 'xhigh'],
+    ['no held line', session(G2_HELD.replace(FIRST_TURN_LINE, '')), 'high'],
+    ['a First turn line that names no READY', session(G2_HELD.replace(FIRST_TURN_LINE, 'First turn: read the plan and start.')), 'high'],
+    ['READY named only later in the brief', session(G2_HELD.replace(FIRST_TURN_LINE, 'Reply READY when done.')), 'high'],
+    ['effort above the pin', session(G1_HELD, { effort: 'xhigh' }), 'xhigh'],
+    ['a brief entry with no uuid', session(G2_HELD, { uuid: false }), 'high'],
+  ];
+  for (const [name, file, level] of loud) {
+    const text = decide(file, level);
+    assert.match(String(text), /Stop here and ask for a fresh launch/, name);
+    assert.doesNotMatch(String(text), /reply only READY/, name);
+  }
+  // On its pin a held gate runs as any other.
+  assert.equal(decide(session(G2_HELD, { effort: 'xhigh' }), 'xhigh'), null);
 });
 
 test('a helper inside a gate is never held to the gate\'s pin or a stack route', t => {

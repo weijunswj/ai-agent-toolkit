@@ -221,7 +221,12 @@ test('after a start it prints the effort raise and the record steps', () => {
   const started = 'Started session "G2 PR 1480" (session_id: local_1234abcd-0000-4000-8000-000000000001, name: g2-1480). It runs on its own.';
   const capped = context(post(start({ title: 'G2 PR 1480', prompt: G2_BRIEF, effort: 'high' }), started));
   assert.match(capped, /set_session_effort with session_id local_1234abcd-0000-4000-8000-000000000001 and effort xhigh/);
-  assert.match(capped, /READY/);
+  // A below-pin brief with no held line: the step names the line that keeps its first turn quiet (the
+  // route check otherwise tells it to ask for a fresh launch; 70 such refusals 9-13 Dec).
+  const { FIRST_TURN_LINE } = require('../scripts/toolkit-gate-brief.cjs');
+  assert.ok(capped.includes(`let that first turn end (its brief has no \`${FIRST_TURN_LINE}\` line, so its route check tells it to ask for a fresh launch instead: put that line in every below-pin brief)`), capped);
+  const held = context(post(start({ title: 'G2 PR 1480', prompt: `${G2_BRIEF}\n${FIRST_TURN_LINE}`, effort: 'high' }), started));
+  assert.ok(held.includes('let that first turn end (its `First turn:` line holds it to READY), then call mcp__ccd_session_mgmt__set_session_effort'), held);
   assert.match(capped, /programme\.cjs" assign --issue <n> --role G2 --assignment 1265-g2-pr1480/);
   assert.match(capped, WAKE);
   // On its pin already: only the record step.
