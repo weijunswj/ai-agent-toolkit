@@ -344,7 +344,7 @@ test('signal 4 follows a root-level script by a path that can be the root and by
   const followed = (caller) => [`test line 2 runs pytest tests outside the shard engine, so they run twice or unchecked (called from ${caller}) (ignore key: pytest)`];
   const ci = (run) => ({ '.github/workflows/ci.yml': `jobs:\n  a:\n    steps:\n      - run: ${run}\n`, test: script });
   for (const run of ['ls docs/test', 'cd app/test && make lint', 'curl -fsSLO https://example.com/test', 'npx eslint src/test', 'cat docs/test',
-    'bash -c ./run -- test', 'bash -- ./run test', 'cat test', 'cat test | grep x', 'cat test || bash', 'grep x < test', 'cat <<test', 'bash -s <<test', 'echo x > test']) {
+    'bash -c ./run -- test', 'bash -- ./run test', 'cat test', 'cat test | grep x', 'cat test || bash', 'echo test | bash','grep x < test', 'cat <<test', 'bash -s <<test', 'echo x > test']) {
     assert.deepEqual(check(ci(run)), [], run);
   }
   assert.deepEqual(check(ci('npx jest src/test')), ['.github/workflows/ci.yml line 4 runs jest tests outside the shard engine, so they run twice or unchecked (ignore key: jest)'], 'a folder path is another file');

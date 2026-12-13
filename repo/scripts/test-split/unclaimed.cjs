@@ -237,7 +237,8 @@ function catsIntoShell(text, lineStart, lineEnd, at, end) {
   const stop = lineEnd === -1 ? text.length : lineEnd;
   let pos = end;
   while (pos < stop && /\s/.test(text[pos])) pos += 1;
-  if (text[pos] !== '|' || text[pos + 1] === '|') return false;
+  if (text[pos] !== '|') return false;
+  // A second `|` (`||`) is a command break, so the read below stops there.
   pos += 1;
   for (let read = 0; read < MAX_SHELL_WORDS; read += 1) {
     while (pos < stop && /\s/.test(text[pos])) pos += 1;
