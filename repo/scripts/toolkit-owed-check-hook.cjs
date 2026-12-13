@@ -1596,15 +1596,11 @@ function owedCheck(input, deps = {}) {
     const cacheAge = ageMs > cacheModule.STALE_MS ? cacheModule.ageText(ageMs) : null;
     return { outcome: 'BLOCK', output: { decision: 'block', reason: [reasonText(owed.items, owed.notes, owed.command, cacheAge, owed.waiting || [], owed.landing), dot].filter(Boolean).join('\n\n') } };
   }
-  // A stop for the reply format alone carries the notes this turn end would have shown, since they are
+  // The notes this turn end shows; a stop for the reply format alone carries them, since they are
   // remembered as told.
-  if (dot) {
-    const told = notesChanged ? owed.notes.map(note => `Toolkit could not read everything for the owed check: ${note}.`) : [];
-    return { outcome: 'DOT_ADDED', output: { decision: 'block', reason: [dot, ...told].join('\n\n') } };
-  }
-  if (notesChanged) {
-    return { outcome: 'NOTE', output: { systemMessage: withOwner(owed.notes.map(note => `Toolkit could not read everything for the owed check: ${note}.`).join('\n')) } };
-  }
+  const noteLines = notesChanged ? owed.notes.map(note => `Toolkit could not read everything for the owed check: ${note}.`) : [];
+  if (dot) return { outcome: 'DOT_ADDED', output: { decision: 'block', reason: [dot, ...noteLines].join('\n\n') } };
+  if (notesChanged) return { outcome: 'NOTE', output: { systemMessage: withOwner(noteLines.join('\n')) } };
   if (ownerLines.length) return { outcome: 'REMINDED', output: { systemMessage: withOwner('') } };
   return { outcome: owed.items.length ? 'SHOWN' : 'NOTHING_OWED', output: null };
 }
