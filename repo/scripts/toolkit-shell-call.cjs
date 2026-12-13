@@ -756,7 +756,7 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
     }
     if (c === '}' && blocks.length) { blocks.pop(); emit(';'); boundary(); continue; }
     // A lone `&` ends the statement, unless an unescaped `<` or `>` right before it makes it a redirection
-    // (`2>&1`); an escaped `\>` is text, so `echo \>&gh pr merge 5` still runs the merge (#1467 row 115).
+    // (`2>&1`); an escaped `\>` is text, so the gh command after `echo \>&` still runs (#1467 row 115).
     if (c === '&' && source[i + 1] !== '&' && source[i - 1] !== '&' && (!/[<>]/.test(source[i - 1] || ' ') || escapedAt === i - 1) && source[i + 1] !== '>') { emit(';'); boundary(); continue; }
     emit(c);
     if (/[;|\n]/.test(c) || c === '&' && source[i - 1] === '&') boundary();

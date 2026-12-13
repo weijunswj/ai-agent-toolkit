@@ -886,7 +886,7 @@ test('the global rules check saved keys before any agent says access is missing 
   const section = text.slice(text.indexOf('## Tool Preference'), text.indexOf('## Model Safety Flags'));
   assert.match(section, /Before saying a key or token is missing, check the saved ones \(`toolkit env status`, names only\) and use a fitting one through `toolkit env run --names NAME -- <tool>`; say access is missing only when none fits, naming `toolkit env edit` to add one\./);
   const controller = fs.readFileSync(path.join(ROOT, 'repo', 'CONTROLLER.md'), 'utf8');
-  assert.match(controller, /a saved key first \(global Tool Preference\)/);
+  assert.match(controller, /owner relay, with a saved key first \(global Tool Preference\);/);
 });
 
 test('the real wiring takes the home folder from the environment it is given', (t) => {

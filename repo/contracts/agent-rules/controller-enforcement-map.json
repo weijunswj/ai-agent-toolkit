@@ -176,7 +176,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "Substantive returns include programme/release/child/role",
-      "rule_sha": "7ea0674a3888",
+      "rule_sha": "8bb3560ded45",
       "instruction_only": {
         "basis": "judgement",
         "why": "What a return says is free text read by the controller; no schema checks it. Whether a saved key was tried before an access gap is reported happens inside the turn; a turn-end check for no-access claims comes only if the written rule keeps slipping (#1467 row 111)."
