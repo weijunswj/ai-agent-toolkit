@@ -271,7 +271,7 @@ const HOLD_ROUTES = [
   // A Claude or Codex launch that mentions merging or runs env, which can empty its environment.
   (text) => /claude|codex/i.test(text) && /merge|\benv\b/i.test(text),
   // An encoded PowerShell command: pwsh or powershell, and an option PowerShell reads as -EncodedCommand.
-  (text) => /\b(?:pwsh|powershell)\b/i.test(text) && /(?:^|[\s'"])[-–—―/](?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)(?=$|[\s'":])/i.test(text),
+  (text) => /\b(?:pwsh|powershell)\b/i.test(text) && /(?:^|[\s'"])[\p{Pd}/](?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)(?=$|[\s'":])/iu.test(text),
   // More nested shells than the merge hold reads (a brace group may repeat one), and a merge or push it
   // cannot read: nested in another shell, behind brace groups that may spend its brace budget, or too long.
   (text) => {

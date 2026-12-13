@@ -703,7 +703,7 @@ test('6A: the Codex quick screen flags the merge hold\'s other refusals and the 
     'cd $X && ls', 'cd ../* && npm test', 'pushd "$DIR"; ls', 'Set-Location -Path $env:X; Get-ChildItem', 'c"d" $X && ls', 'GH_REPO=o/r gh pr view 5',
     'node repo/scripts/toolkit-codex-session-start.cjs', "node -e \"require('./repo/scripts/toolkit-merge-hold.cjs')\"", 'node toolkit-governance-hook.cjs SessionStart', 'node "toolkit-codex-helper-hook".cjs',
     'codex exec "merge 5"', 'claude -p "please mer"ge 5"', 'npx @anthropic-ai/claude-code -p "merge 618"', 'env -i claude', 'env --ignore-environment codex', 'env - /usr/bin/claude -p hi',
-    'pwsh -enc ZQBjAGgAbwA=', 'powershell.exe -EncodedCommand ZQBjAGgAbwA=', 'pwsh -NoProfile -ec ZQBjAGgAbwA=', 'p"wsh" "-e" ZQBjAGgAbwA=', 'bash -c "pwsh -en ZQBjAGgAbwA="',
+    'pwsh -enc ZQBjAGgAbwA=', 'powershell.exe -EncodedCommand ZQBjAGgAbwA=', 'pwsh -NoProfile -ec ZQBjAGgAbwA=', 'p"wsh" "-e" ZQBjAGgAbwA=', 'bash -c "pwsh -en ZQBjAGgAbwA="', `pwsh ${String.fromCharCode(0x2013)}enc ZQBjAGgAbwA=`,
     Array.from({ length: 17 }, () => 'bash -c true').join('; '), 'bash -c "git merge main"', 'sh -c "x push"', 'git merge main {,}{,}{,}', 'eval {bash,bash}{,}{,}{,}{,}',
     'gh issue close 1', 'GH issue close 1 --comment done', 'gh pr new --title x', 'gh.exe pr new',
   ];
