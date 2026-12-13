@@ -769,8 +769,9 @@ test('6A: the quick screens stay linear on long commands', () => {
   }
 });
 
-// Never narrower than the merge hold: each call on this list the merge hold refuses on Codex is flagged.
-test('6A: every call the merge hold refuses on Codex is flagged by the quick screen', t => {
+// Never narrower than its checks: each call on this list the merge hold refuses on Codex, or the issue
+// closure check reads as a GitHub write, is flagged.
+test('6A: every call the merge hold or the issue closure check refuses on Codex is flagged by the quick screen', t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-screen-hold-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
@@ -793,19 +794,31 @@ test('6A: every call the merge hold refuses on Codex is flagged by the quick scr
     'unset TOOLKIT_HOST_SESSION', 'export TOOLKIT_HOST_SESSION=x', 'cat merge-approvals.json', 'gh alias set m "pr merge"', 'gh repo sync o/r', 'gh api repos/o/r/merges', 'ls', 'npm test', 'git merge main', 'echo push',
     'bash -c "bash -c \'bash -c \\"bash -c \\\\\\"git merge 5\\\\\\"\\"\'"', 'git merge main ' + '{,}'.repeat(40),
   ];
+  // The issue closure check's routes, its unreadable gh commands among them.
+  commands.push('gh issue close 5', 'GH issue close 5', 'gh pr new', 'gh "$V" close 5', 'gh $N close 5', 'gh issue $V 5', 'gh pr $V --title x', 'gh @args', 'gh (Get-Args)',
+    'Start-Process gh -ArgumentList $A', 'iex ("gh issue " + "close 5")', "[scriptblock]::Create('gh issue close 5').Invoke()", 'bash -c \'set -- gh issue close 5; "$@"\'', 'gh $(echo issue) close 5', 'gh api graphql -f query=x');
   for (const shape of shapes) if (shape.syntax !== 'yaml') commands.push(shape.text);
+  const { closureWriteCandidate } = require('../scripts/toolkit-shell-call.cjs');
   let refused = 0;
+  let closures = 0;
   for (const command of commands) {
     for (const cwd of [work, toolkit]) {
       const call = { tool_name: 'exec_command', cwd, tool_input: { cmd: command } };
       let denial;
       try { denial = hold.decide(call, { host: 'codex', consume: false }); } catch { denial = { deny: 'threw' }; }
-      if (!denial) continue;
-      refused += 1;
-      assert.equal(hook.flagged(call), true, `the merge hold refuses ${JSON.stringify(command)} in ${cwd === work ? 'a work folder' : 'Toolkit\'s folder'}, so the quick screen must flag it`);
+      if (denial) {
+        refused += 1;
+        assert.equal(hook.flagged(call), true, `the merge hold refuses ${JSON.stringify(command)} in ${cwd === work ? 'a work folder' : 'Toolkit\'s folder'}, so the quick screen must flag it`);
+      }
+      let closure;
+      try { closure = closureWriteCandidate(call); } catch { closure = true; }
+      if (closure) {
+        closures += 1;
+        assert.equal(hook.flagged(call), true, `the issue closure check reads ${JSON.stringify(command)} as a GitHub write, so the quick screen must flag it`);
+      }
     }
   }
-  assert.ok(refused > 30, `the list exercises the merge hold (${refused} refusals)`);
+  assert.ok(refused > 30 && closures > 20, `the list exercises both checks (${refused} merge hold refusals, ${closures} closure writes)`);
 });
 
 // #1005 PR 2055 G2d L5: the screens matched `gh` only when a space followed it, so gh.exe forms of a

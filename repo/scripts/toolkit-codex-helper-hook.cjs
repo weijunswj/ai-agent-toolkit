@@ -279,8 +279,9 @@ const HOLD_ROUTES = [
     const braced = braceGroup(text);
     return runners > MOST_RUNNERS || (runners > 0 && braced) || (/merge|push/i.test(text) && (runners > 0 || braced || text.length > MAX_COMMAND_CHARS));
   },
-  // The issue closure check's shell routes beside FLAGGED's: gh issue close and gh pr new.
-  (text) => /\bgh\b/i.test(text) && ((/\bissue\b/i.test(text) && /\bclose\b/i.test(text)) || (/\bpr\b/i.test(text) && /\bnew\b/i.test(text))),
+  // The issue closure check's shell routes beside FLAGGED's: gh issue close, gh pr new, and a gh command
+  // whose words it cannot read (a variable, `@` splatting or a parenthesised expression), which it refuses.
+  (text) => /\bgh\b/i.test(text) && ((/\bissue\b/i.test(text) && /\bclose\b/i.test(text)) || (/\bpr\b/i.test(text) && /\bnew\b/i.test(text)) || /[$@(]/.test(text)),
 ];
 const RUNNER_WORDS = /\b(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|iex|invoke-expression)\b/gi;
 const MOST_RUNNERS = 16;
