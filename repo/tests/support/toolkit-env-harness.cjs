@@ -9,6 +9,10 @@ const os = require('node:os');
 const path = require('node:path');
 const { FakeEnvStore } = require('./fake-env-store.cjs');
 const { EnvEditSession, EnvManifest, EnvPaths, ToolkitEnv, ToolkitEnvCli } = require('../../scripts/toolkit-env.cjs');
+const { EnvKeyBackup } = require('../../scripts/toolkit-env-backup.cjs');
+
+// A test scrypt cost: the real one (2^17) takes about half a second per unlock; one test runs it.
+const TEST_KDF = Object.freeze({ N: 2 ** 10, r: 8, p: 1, keylen: 32 });
 const { helperCommand } = require('../../scripts/toolkit-env-feeders.cjs');
 
 function sentinel() { return `dummy-${crypto.randomBytes(9).toString('hex')}`; }
@@ -35,12 +39,16 @@ function commandFor(binding) {
 
 // environment holds the agent markers a test sets (none by default, whatever runs the tests);
 // tty, enters (true for a fresh Enter) and clipboard stand in for the terminal and the clipboard used by show.
-function harness(t, { values = {}, answers = [], hidden = [], enters = [], feeders = [], corruptReadBack = [], opener, environment = {}, tty = { stdin: true, stdout: true }, clipboard, scriptPath, clock, helpers = [], startHelper, findApp, cleanCopies } = {}) {
+// passphrases answer the backup passphrase prompts in order (each prompt is recorded in asked); the key
+// backup lives in the temp home at the test scrypt cost, and privateFiles lists each file it made private.
+function harness(t, { values = {}, answers = [], hidden = [], enters = [], passphrases = [], feeders = [], corruptReadBack = [], opener, environment = {}, tty = { stdin: true, stdout: true }, clipboard, scriptPath, clock, helpers = [], startHelper, findApp, cleanCopies, privateFile } = {}) {
   const home = tempHome(t);
   const paths = new EnvPaths({ homeDir: home, environment: {} });
   const store = new FakeEnvStore({ values, corruptReadBack });
   const asked = [];
   const now = clock ? () => new Date(clock.ms) : () => new Date();
+  const privateFiles = [];
+  const backup = new EnvKeyBackup({ file: paths.keyBackup, now, kdf: TEST_KDF, environment: {}, privateFile: privateFile || ((file) => { privateFiles.push(file); return true; }) });
   const env = new ToolkitEnv({
     environment,
     now,
@@ -60,6 +68,8 @@ function harness(t, { values = {}, answers = [], hidden = [], enters = [], feede
     paths,
     ask: async (question, effect) => { asked.push(effect ? `${question} [${effect}]` : question); return answers.shift() ?? ''; },
     askHidden: async (question) => { asked.push(question); return hidden.shift() ?? ''; },
+    askPassphrase: async (prompt) => { asked.push(prompt); return passphrases.shift() ?? ''; },
+    backup,
     commandFor,
   });
   const run = async (...argv) => {
@@ -68,7 +78,7 @@ function harness(t, { values = {}, answers = [], hidden = [], enters = [], feede
     const code = await new ToolkitEnvCli({ env, stdout, stderr }).main(argv);
     return { code, stdout: stdout.text, stderr: stderr.text };
   };
-  return { home, paths, store, env, run, asked, helpers };
+  return { home, paths, store, env, run, asked, helpers, backup, privateFiles };
 }
 
 function editFile(paths) {
@@ -96,5 +106,5 @@ function storeImage(h) { return JSON.stringify(h.store.list().map((name) => [nam
 function editState(paths) { return JSON.parse(fs.readFileSync(path.join(paths.editDir, 'session.json'), 'utf8')); }
 
 module.exports = {
-  Capture, bodyOf, clockAt, commandFor, editFile, editFiles, editState, harness, noPrivateDirectory, save, sentinel, storeImage, tempHome,
+  TEST_KDF, Capture, bodyOf, clockAt, commandFor, editFile, editFiles, editState, harness, noPrivateDirectory, save, sentinel, storeImage, tempHome,
 };
