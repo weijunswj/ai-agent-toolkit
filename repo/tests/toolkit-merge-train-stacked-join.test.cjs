@@ -13,8 +13,14 @@ const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture, built } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
 
-const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
-const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
+// The route stamps' model, read from the stack registry's owner-claude stack rather than copied here.
+const REGISTRY = require('../contracts/controller-kernel/stack-registry-v3.json');
+const MODEL = (function find(node) {
+  if (!node || typeof node !== 'object') return null;
+  return node['owner-claude'] || Object.values(node).map(find).find(Boolean) || null;
+}(REGISTRY)).routes.BUILDER.model;
+const G2_STAMP = `Route: host-verified ${MODEL}/xhigh pin=owner-claude/opus`;
+const G1_STAMP = `Route: host-verified ${MODEL}/high pin=owner-claude/BUILDER`;
 const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
 const running = [{ id: 9, name: 'validate', status: 'in_progress', conclusion: null }];
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));

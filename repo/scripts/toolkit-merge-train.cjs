@@ -219,7 +219,7 @@ const EJECT_PR_TRAILER = 'Train-Eject-PR';
 const { LandingCommands } = require('./toolkit-landing-commands.cjs'); // its steps' commands, by installed path
 const commands = new LandingCommands();
 // The steps the train prints, and why build or join leaves a pull request off.
-const { CONFLICT_PATH, INSIDE, JOIN_CONFLICT, ON_MAIN, ON_STACKED, UNLISTED_BELOW, ejectedNext, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackSteps } = require('./toolkit-merge-train-steps.cjs');
+const { CONFLICT_PATH, INSIDE, JOIN_CONFLICT, ON_MAIN, ON_STACKED, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackGone, stackSteps } = require('./toolkit-merge-train-steps.cjs');
 const MAX_MEMBERS = require('../../skills/github-program-reconciler/scripts/landing-route.cjs').TRAIN_CAP;
 const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject', 'load']);
 // The commands that start, grow or land a train; the others only check or unwind one.
@@ -637,8 +637,7 @@ function build(cwd, manifest, options) {
   manifest = { ...manifest, members: candidates };
   delete manifest.carried;
   if (!stacked) delete manifest.onto;
-  // Stacked by --onto, the train records the open train of ours at that head (openPulls checked there is
-  // one), as find's onto does: join judges a stacked train from it.
+  // Stacked by --onto, it records the open train of ours at that head as its onto, as find does, for join.
   const at = stacked && !manifest.onto ? trains.find(entry => entry.head === onto && plainRef(entry.branch)) : null;
   if (at) manifest.onto = { pr: at.pr, branch: at.branch, head: onto };
   if (separate) manifest.separate = separate;
@@ -769,8 +768,7 @@ function join(cwd, manifest, options) {
   const local = git(cwd, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], { allowFail: true });
   if (local.status === 0 && local.stdout !== start) throw new TrainError(`${branch} here is at ${local.stdout.slice(0, 12)}, not the head find saw (${start.slice(0, 12)}): fetch it and run find again`, 1);
   const main = resolve(cwd, options.main, '--main');
-  // A stacked train is judged from the head of the train it stacks on, as build made it: from main, that
-  // train's member merges and bump would read as foreign commits. Its landing is judged on main after catchup.
+  // A stacked train is judged from the train under it, as build made it (from main its commits read as foreign).
   const base = stackBase(cwd, manifest, main);
   const checked = verify(cwd, manifest, { main: base, head: start, stackedNoBump: true });
   if (!checked.ok) return { ok: false, branch, head: start, main, problems: ['the train does not verify at the head find saw, so nothing joined', ...checked.problems] };
@@ -897,25 +895,18 @@ function join(cwd, manifest, options) {
 function stackBase(cwd, manifest, main) {
   if (!manifest.stacked) return main;
   const onto = manifest.onto;
-  if (!onto) {
-    throw new TrainError('this train is stacked, but its manifest does not name the train it stacks on ("onto"), so join cannot tell that train\'s commits from its own: once the train under it lands, catch this one up (catchup), then run find and join again', 1);
-  }
-  if (git(cwd, ['rev-parse', '--verify', '--quiet', `${onto.head}^{commit}`], { allowFail: true }).status !== 0) {
-    throw new TrainError(`train #${onto.pr}'s head ${onto.head.slice(0, 12)}, which this train stacks on, is not here: git fetch origin ${onto.branch}, then join again`, 1);
-  }
+  if (!onto) throw new TrainError(STACK_NO_ONTO, 1);
+  if (git(cwd, ['rev-parse', '--verify', '--quiet', `${onto.head}^{commit}`], { allowFail: true }).status !== 0) throw new TrainError(stackAbsent(onto), 1);
   return onto.head;
 }
 
 // Why a stacked train's "onto" is no base to judge it from, or null: that head must be on main (the train
 // under it landed) or inside the head of that open train of ours (it may have taken joiners since), else
 // the manifest could pass off a commit of the train's own as the train below.
-function stackedBelowProblem(cwd, manifest, open, main) {
-  const onto = manifest.onto;
+function stackedBelowProblem(cwd, { onto }, open, main) {
   if (isAncestor(cwd, onto.head, main)) return null;
   const under = finder.openTrains(open.pulls, open.repository, null, open.viewer()).find(entry => entry.pr === onto.pr);
-  if (under && SHA.test(under.head || '') && isAncestor(cwd, onto.head, under.head)) return null;
-  if (under) return `this train stacks on train #${onto.pr} at ${onto.head.slice(0, 12)}, which is not on main and not inside #${onto.pr}'s open head ${String(under.head).slice(0, 12)}: git fetch origin ${under.branch} and join again; if it still refuses, #${onto.pr} was rebuilt under this train, so close this train and run find for its members, which boards them behind the open train`;
-  return `this train stacks on train #${onto.pr} at ${onto.head.slice(0, 12)}, which is not on main, and #${onto.pr} is no open train of ours: the train under it was rebuilt or closed, so close this train and run find for its members, which boards them behind the open train`;
+  return under && SHA.test(under.head || '') && isAncestor(cwd, onto.head, under.head) ? null : stackGone(onto, under);
 }
 
 // The train branch catchup and eject work on: --branch, checked out in no worktree, at its head here.
