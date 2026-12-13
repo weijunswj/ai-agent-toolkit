@@ -9031,11 +9031,11 @@ class Reconciler {
     }
     const complete = listsComplete && [...discovery.values()].every(entry=>entry.complete);
     for(const [number,pr] of selectedPrs) if(discovery.get(number)?.complete) prs.set(number,pr);
-    // Another account's pull request owes no PR_WITHOUT_TASK: it is never ours to link. One whose opener could not be judged (the login unread) raises none, and an open finding on it is held below.
+    // Another account's pull request owes no PR_WITHOUT_TASK: it is never ours to link. One whose opener could not be judged (the login unread) raises none, and an open finding on it is held below, as is PR_SCAN_HELD on an incomplete read.
     const theirsListed = number => { const pr = listed.find(entry => entry.number === number); return Boolean(pr) && theirs(pr); };
     const withoutTask = complete ? listed.filter(pr=> !excludedGraphPr(pr) && !listedCarriers.has(pr.number) && !linked.has(pr.number) && ours(pr)
       && (pr.state==='OPEN' || watermark && Date.parse(pr.closed_at) > Date.parse(watermark))) : [];
-    const holdWithoutTask = (parent.attention || []).filter(entry=>entry.code==='PR_WITHOUT_TASK' && !linked.has(entry.issue) && !theirsListed(entry.issue)
+    const holdWithoutTask = (parent.attention || []).filter(entry=>entry.code==='PR_SCAN_HELD' && !complete || entry.code==='PR_WITHOUT_TASK' && !linked.has(entry.issue) && !theirsListed(entry.issue)
       && (!complete || !excludedGraphPr(listed.find(pr=>pr.number===entry.issue)) && !listedCarriers.has(entry.issue))).map(entry=>entry.id);
     // A person's close this pass could not judge (the login unread) keeps the watermark, and a complete pass says so (PR_SCAN_HELD; own-account.cjs unjudgedCloses).
     const unjudged = require('./own-account.cjs').unjudgedCloses(account, listed, watermark, pr => excludedGraphPr(pr) || listedCarriers.has(pr.number) || linked.has(pr.number));
@@ -10948,7 +10948,7 @@ class Reconciler {
       .map(([issue]) => findingId(FINDING_CODES.COMPLETED_PR_MISSING.source, 'COMPLETED_PR_MISSING', issue));
     const seen = () => findings.filter(finding => ATTENTION.has(finding.code) && (!only || PAGE_CODES.includes(finding.code)) && !finishedWork(finding.code, finding.issue));
     const refreshHolds = !this.refreshFacts ? (parent.attention || []).filter(entry => {
-      if (['CLOSED_WITHOUT_ACCEPTANCE','PR_WITHOUT_TASK','CLOSING_COMMENT_MISSING'].includes(entry.code)) return true;
+      if (['CLOSED_WITHOUT_ACCEPTANCE','PR_WITHOUT_TASK','PR_SCAN_HELD','CLOSING_COMMENT_MISSING'].includes(entry.code)) return true;
       if (entry.code !== 'CHILD_STATE_CONFLICT') return false;
       const doc=projected.get(entry.issue); const issue=observed.issues.get(entry.issue);
       return doc?.lifecycle === 'RETIRED' && issue?.state === 'open'

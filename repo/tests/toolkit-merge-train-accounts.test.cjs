@@ -210,8 +210,9 @@ function sweep(bindingExtra = {}) {
     body: toolkit ? `Change.\n\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 800}` : 'A plain change.', createdAt: '2026-12-11T08:00:00Z', ...options });
   fx.pass = (number, by = 'owner') => github.addComment(number, { body: `Toolkit-G2: PASS ${sha(number)} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0`, login: by, association: by === 'owner' ? 'OWNER' : 'COLLABORATOR' });
   // A refresh pass; with `cloudOwner`, read as the cloud sweep reads it (no signed-in user, that owner named).
-  fx.run = ({ cloudOwner = null } = {}) => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository, cloudOwner }), mutator: new state.GitHubMutator({ transport: github, repository }),
-    binding, writer: state.refreshWriter(store.read('parent', 421).doc), toolkitVersion: '3.9.0', refreshFacts: true, now: () => new Date(github.clock).toISOString() }).run({ apply: true });
+  // `refreshFacts` false: a reconcile pass, which reads no pull request list.
+  fx.run = ({ cloudOwner = null, refreshFacts = true } = {}) => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository, cloudOwner }), mutator: new state.GitHubMutator({ transport: github, repository }),
+    binding, writer: state.refreshWriter(store.read('parent', 421).doc), toolkitVersion: '3.9.0', refreshFacts, now: () => new Date(github.clock).toISOString() }).run({ apply: true });
   fx.parent = () => store.read('parent', 421).doc;
   fx.open = code => (store.read('parent', 421).doc.attention || []).filter(entry => entry.code === code && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue).sort((a, b) => a - b);
   // The cloud sweep's scheduled pass, as the workflow runs it: no signed-in user, the repository owner
@@ -401,6 +402,15 @@ test('cloud sweep: an organisation\'s sweep that holds the watermark raises one 
   fx.github.clock += 60 * 60 * 1000;
   fx.cloud('acme');
   assert.deepEqual([fx.open('PR_SCAN_HELD'), watermark(fx)], [[421], fx.seeded], 'the next sweep keeps the one finding, not a second');
+  // A pass that judged nothing keeps it as it stands: one whose closed list failed, and one that reads no list.
+  const request = fx.github.request;
+  fx.github.request = (method, endpoint, body) => (/\/pulls\?state=closed/.test(endpoint) ? { status: 502, json: null } : request(method, endpoint, body));
+  fx.github.clock += 60 * 60 * 1000;
+  fx.run();
+  fx.github.request = request;
+  assert.deepEqual(fx.open('PR_SCAN_HELD'), [421], 'an incomplete closed-list read holds it');
+  fx.run({ refreshFacts: false });
+  assert.deepEqual(fx.open('PR_SCAN_HELD'), [421], 'a reconcile pass holds it');
   fx.github.clock += 60 * 60 * 1000;
   fx.run();
   assert.deepEqual(fx.open('PR_SCAN_HELD'), [], 'a pass with the login read resolves it');
