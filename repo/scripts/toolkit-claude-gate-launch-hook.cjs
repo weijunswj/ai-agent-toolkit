@@ -188,11 +188,14 @@ function postToolUse(input, { environment = process.env, registry } = {}) {
   } catch { return {}; }
 }
 
-// The controller's context after a refused start, or {}.
+// The controller's context after a refused start, or {}. Like postToolUse it never fails: a module an
+// update left half-written gives no context rather than a hook error line (#1467 row 74).
 function postToolUseFailure(input, { environment = process.env } = {}) {
   if (!TOOL.test(String(input && input.tool_name || ''))) return {};
-  const text = require('./toolkit-claude-waiting-launches.cjs').refusalContext(input, { environment });
-  return text ? { hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: text } } : {};
+  try {
+    const text = require('./toolkit-claude-waiting-launches.cjs').refusalContext(input, { environment });
+    return text ? { hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: text } } : {};
+  } catch { return {}; }
 }
 
 function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'utf8'), write = text => process.stdout.write(text)) {

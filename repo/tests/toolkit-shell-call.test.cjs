@@ -279,6 +279,16 @@ test('scan timing inputs stay within the read bound, and the bound still refuses
   assert.deepEqual(closureReader.scriptCommands('x'.repeat(SCAN_BOUND + 1)), [], 'text past the bound with no gh is not a closure command');
 });
 
+test('a lone & ends a command, glued or not; redirection & and the call operator stay words (#1467 row 68)', () => {
+  const read = (source, options) => closureReader.shellCommands(source, options).map(({ words, offsets }) => ({ words, offsets }));
+  assert.deepEqual(read('git push origin f&echo sent'), [{ words: ['git','push','origin','f'], offsets: [0,4,9,16] }, { words: ['echo','sent'], offsets: [18,23] }]);
+  assert.deepEqual(read('echo a&git push'), [{ words: ['echo','a'], offsets: [0,5] }, { words: ['git','push'], offsets: [7,11] }]);
+  assert.deepEqual(read('git push f&>out.log 2>&1 <&3'), [{ words: ['git','push','f','&>out.log','2>&1','<&3'], offsets: [0,4,9,10,20,25] }]);
+  assert.deepEqual(read('& git push', { powershell: true }), [{ words: ['&','git','push'], offsets: [0,2,6] }]);
+  for (const source of ['echo "a&b"', "echo 'a&b'", 'echo a\\&b']) assert.deepEqual(read(source).map(({ words }) => words), [['echo','a&b']], source);
+  assert.deepEqual(read('echo a`&b', { powershell: true }).map(({ words }) => words), [['echo','a&b']]);
+});
+
 test('generic token values and offsets stay pinned while expansion follows quoting', () => {
   const source = "echo '$body' \"$body\" '\u0060literal\u0060' \\$body \"$ \"; gh pr edit 7";
   const commands = closureReader.shellCommands(source);

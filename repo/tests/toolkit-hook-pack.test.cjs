@@ -251,6 +251,8 @@ test('a row with a wrong shape is refused with the reason', () => {
     [row({ expect_by_host: { codex: { decision: 'deny' } } }), /does not run on/],
     [row({ extra: true }), /unknown key extra/],
     [row({ host_session: 'arbitrary' }), /host_session must be one of/],
+    // #1467 row 74: no_failure is only a flag on an allow.
+    ...[{ decision: 'allow', no_failure: false }, { decision: 'deny', no_failure: true }].map(expect => [row({ expect }), /no_failure is true, with decision allow/]),
     [row({ fixture: { gate_role: 'G3' } }), /gate_role is one of G0, G1, G2/],
     [row({ postcondition: 'handoff-maybe' }), /unknown postcondition/],
     // A row may name only Toolkit's own files in the clone's git folder as meant to be written there.
@@ -270,6 +272,15 @@ test('a row with a wrong shape is refused with the reason', () => {
   for (const [bad, reason] of cases) assert.match(pack.rowErrors(bad).join('\n'), reason, JSON.stringify(bad));
   const parsed = pack.parseCorpusFile(JSON.stringify({ schema: pack.SCHEMA, family: 'other', rows: [] }), 'push.json');
   assert.match(parsed.errors.join('\n'), /family must be "push"/);
+});
+
+// #1467 row 109 (PR 2027 G2 L2): `lanes.live` takes the settings writer's own range, so a value the
+// writer refuses never passes validate and then fails at fixture build.
+test('lanes.live takes the controller settings range: its top passes, one more is refused', () => {
+  const { MAX_LANES } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-controller-settings.cjs'));
+  const lanes = live => row({ fixture: { repo: { governance: 'enabled' }, attention_net: [], lanes: { in_use: 0, picks: [], builds: [], live } } });
+  for (const live of [1, MAX_LANES, 'uncapped']) assert.deepEqual(pack.rowErrors(lanes(live)), [], String(live));
+  for (const live of [0, MAX_LANES + 1, 20, 'many']) assert.match(pack.rowErrors(lanes(live)).join('\n'), new RegExp(`live, in an enabled repository, is this computer's live lanes, 1 to ${MAX_LANES} or uncapped`), String(live));
 });
 
 test('matchers read as the hosts read them: none matches all, a plain list exactly, anything else as a pattern', () => {
