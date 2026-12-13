@@ -701,7 +701,7 @@ class Fixture {
       const ago = typeof value === 'string' && /^\{minutes_ago:(\d{1,5})\}$/.exec(value);
       return [key, ago ? this.#now(Number(ago[1]) * 60000).toISOString() : value];
     }));
-    if (spec.transcript || spec.transcript_older_mb !== undefined) require(path.join(ROOT, 'repo', 'tests', 'support', 'long-transcript.cjs')).writeTranscript(this.transcript, spec.transcript?.map(entry => JSON.stringify(this.expand(dated(entry)))), { olderMb: spec.transcript_older_mb, olderAt: this.#now(48 * 3600000) });
+    if (spec.transcript || spec.transcript_older_mb !== undefined) require(path.join(ROOT, 'repo', 'tests', 'hook-pack', 'long-transcript.cjs')).writeTranscript(this.transcript, spec.transcript?.map(entry => JSON.stringify(this.expand(dated(entry)))), { olderMb: spec.transcript_older_mb, olderAt: this.#now(48 * 3600000) });
     // Side sessions' own transcripts, in another project folder beside this session's (a worktree has its
     // own).
     if (spec.side_transcripts) {
