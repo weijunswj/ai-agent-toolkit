@@ -674,10 +674,12 @@ test('6A: the quick screens flag the merge hold\'s merge routes', () => {
   // Named failure (found beside PR 2055 G2 L2): the merge hold's own failure screen, mayMerge, read the
   // input's JSON text, where a tab or line break between words is written `\t` or `\n`, so these were
   // no merge or push to it when the merge check loaded but failed. They read as the spaces they are.
-  for (const command of ['git\tpush origin main', 'gh\tapi repos/o/r/merges -f base=main', 'echo hi\ngit push origin main', 'gh\talias set m x', 'git -C .\r\npush origin main']) {
+  // PR 2072 G2 L1: a form feed (PowerShell splits words on it) was still read as `\f`.
+  for (const command of ['git\tpush origin main', 'gh\tapi repos/o/r/merges -f base=main', 'echo hi\ngit push origin main', 'gh\talias set m x', 'git -C .\r\npush origin main', 'git\fpush origin main', "gh\fapi graphql -f query='mutation { mergePullRequest }'", 'gh\falias set m x', 'git\vpush origin main']) {
     assert.equal(hold.mayMerge(shell(command)), true, `mayMerge ${JSON.stringify(command)}`);
   }
   assert.equal(hold.mayMerge(shell('git\tstatus')), false);
+  assert.equal(hold.mayMerge(shell('git\fstatus')), false);
   // The written-out merge routes are the merge hold's own.
   assert.equal(hook.CONNECTOR_MERGE.source, hold.CONNECTOR_MERGE.source);
   assert.equal(hook.CONNECTOR_MERGE.flags, hold.CONNECTOR_MERGE.flags);

@@ -2810,6 +2810,19 @@ function cloudCard(refusal, merge, environment) {
   return { deny: `${refusal.deny} In a Claude Projects thread, post the merge card yourself with exactly the question "${projectsCloud.mergeCardQuestion(merge.repository, merge.pr, merge.sha)}", first option Merge and second Not now; the owner's tap on Merge counts for that head, once.` };
 }
 
+// A tool input's string values as written, joined by spaces (the hooks' inputText reading).
+function stringValues(value) {
+  const parts = [];
+  const pending = [value];
+  const seen = new Set();
+  while (pending.length) {
+    const item = pending.pop();
+    if (typeof item === 'string') parts.push(item);
+    else if (item && typeof item === 'object' && !seen.has(item)) { seen.add(item); pending.push(...Object.values(item).reverse()); }
+  }
+  return parts.join(' ');
+}
+
 // Whether a tool call may be a merge or a push, for the hooks' failure path.
 function mayMerge(input) {
   const tool = String(input && (input.tool_name || input.toolName) || '');
@@ -2823,9 +2836,9 @@ function mayMerge(input) {
   const args = input.tool_input || input.toolInput || {};
   let json;
   try { json = JSON.stringify(args); } catch { json = String(args); }
-  // JSON writes a tab or line break between two words as `\t` or `\n`, which no word screen reads as a
-  // space (`gh\tapi`), so the text is also read with those escapes as the spaces they are.
-  for (const text of [json, json.replace(/\\[tnr]/g, ' ')]) {
+  // JSON writes a control character between two words as an escape (`gh\tapi`, `git\fpush`), which no
+  // word screen reads as a space, so the input's string values are also read as written.
+  for (const text of [json, stringValues(args)]) {
     if (mentions(/\bgh\b[\s\S]*\b(?:merge|sync|alias|api)\b/i, text) || mentions(/\bgit\b[\s\S]*\bpush\b/i, text) || stateWords(text) || stateWords(unescaped(text)) || mentions(HOOK_FEED, text) || mentions(/\b(?:claude|codex)\b/i, text)) return true;
   }
   // A command in Toolkit's own folder is guarded too (ToolkitFolders); a folder that cannot be read
