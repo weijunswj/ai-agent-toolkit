@@ -1,5 +1,22 @@
 # Toolkit Changelog
 
+## 3.308.2
+
+### Fixed
+
+- **Parked reviewers get a quiet first turn:** a gate session started below its pinned effort, whose brief holds its first turn to READY, is now told to reply only READY and wait for the go-ahead, instead of being told to ask for a fresh launch. It is still refused until the controller raises its effort. A wrong model, an effort above the pin, a brief with no held line, or any turn after the go-ahead keeps the fresh-launch text.
+- **The gate launch steps name the held line:** after a below-pin start the controller's next steps say whether the brief holds the first turn, and give the exact line to add when it does not: `First turn: reply only READY, then stop. The controller sends the go-ahead.` The host contract and the roles page name the same line.
+
+## 3.308.1
+
+### Fixed
+
+- **Memory tidy checks every note it removed, newest first:** past 200 removals on a computer, the line after each Toolkit update said it had checked only the first 200, every time, with nothing to clear it and no word of which repositories held the rest, and a repository with more than 200 removals of its own could not check them all. The check after an update and the one in each repository now cover every removed note, newest first, so that sentence is gone. Each backup's file list is read, and each quoted Toolkit text looked up, once per check, so 200 removals check faster than before.
+
+### Changed
+
+- **The release real-host smoke checks the bridge's `Memory tidy:` line:** the release batch's smoke list now has a row that checks the line the installed bridge prints after an update, with its current wording.
+
 ## 3.308.0
 
 ### Added
