@@ -80,7 +80,7 @@
 // nothing (#1934, the owner's D2 and D3: main is shared, a train never carries another account's work).
 //
 // --live reads every GitHub fact from a JSON file instead of `gh api` (REST); "viewer" is the signed-in
-// login `gh api user` gives (none: unread, so nothing boards):
+// login `gh api user` gives (none: unread, so nothing boards) and "default_branch" is required (none refuses):
 //   { "default_branch": "main", "viewer": "<login>",
 //     "pulls": [ { "number": 12, "draft": false, "user": { "login": "<login>" }, "base": { "ref": "main" }, "head": { "sha": "<sha>" }, "body": "..." } ],
 //     "comments": { "12": [ { "body": "...", "user": { "login": "<login>" }, "author_association": "OWNER", "created_at": "<ISO>", "html_url": "..." } ] },
@@ -197,7 +197,11 @@ class GitHubFacts {
 
 class LiveFacts {
   constructor(file, repository = null) { this.facts = JSON.parse(fs.readFileSync(file, 'utf8')); this.repository = repository; }
-  defaultBranch() { return this.facts.default_branch || 'main'; }
+  // As GitHub's answer has one, the file names it: a file with none is unread, never taken as main.
+  defaultBranch() {
+    if (this.facts.default_branch === undefined) throw new Error('the --live file names no default_branch');
+    return this.facts.default_branch;
+  }
   pulls() { return this.facts.pulls || []; }
   comments(number) { return (this.facts.comments || {})[String(number)] || []; }
   viewer() { return typeof this.facts.viewer === 'string' ? OwnAccount.of(this.facts.viewer, 'the --live file\'s viewer') : OwnAccount.unread('the --live file names no viewer'); }
@@ -478,7 +482,7 @@ class BoardingFailures {
   #read() {
     try {
       const value = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      return (Array.isArray(value?.entries) ? value.entries : []).filter(entry => entry && typeof entry.repository === 'string' && PLAIN_REF.test(String(entry.branch || ''))
+      return (Array.isArray(value?.entries) ? value.entries : []).filter(entry => entry && typeof entry.repository === 'string' && plainRef(entry.branch)
         && Number.isInteger(entry.pr) && entry.pr > 0);
     } catch { return []; }
   }
@@ -492,7 +496,7 @@ class BoardingFailures {
   record(repository, branch, pr, reason, now = new Date()) {
     try {
       const repo = String(repository || '').toLowerCase();
-      if (!repo || !PLAIN_REF.test(String(branch || ''))) return false;
+      if (!repo || !plainRef(branch)) return false;
       this.#write([...this.#read().filter(entry => !(entry.repository === repo && entry.branch === branch && entry.pr === pr)), { repository: repo, branch, pr, reason: String(reason).slice(0, 200), at: now.toISOString() }].slice(-200));
       return true;
     } catch { return false; }
@@ -553,7 +557,7 @@ function readOpenPulls(cwd, repository, liveFile) {
   const slug = repository || governance.remoteSlug(governance.readIdentity(cwd).remote);
   const facts = liveFile ? new LiveFacts(liveFile, slug) : new GitHubFacts(slug);
   const defaultBranch = facts.defaultBranch();
-  if (!PLAIN_REF.test(String(defaultBranch || ''))) throw new Error(`the default branch of ${slug} read as ${JSON.stringify(defaultBranch)}, which is no branch name`);
+  if (!plainRef(defaultBranch)) throw new Error(`the default branch of ${slug} read as ${JSON.stringify(defaultBranch)}, which is no branch name`);
   return { repository: slug, defaultBranch, pulls: facts.pulls(), viewer: () => facts.viewer() };
 }
 
@@ -598,7 +602,8 @@ function trainsBeside({ repository, pulls, viewer }, branch, replaced = null) {
   return [`train ${named} ${beside.length > 1 ? 'are' : 'is'} open, so this train would run beside it and take a bump, a CI run and an owner ask of its own: stack onto #${tip.pr} instead (run find again, which writes onto, or git fetch origin ${tip.branch} and build with --onto ${tip.head}), ${separate}`];
 }
 
-const PLAIN_REF = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+// A branch or ref name with no option, path or range trick in it (build, join and land check theirs with it too).
+const plainRef = ref => typeof ref === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(ref) && !ref.includes('..');
 const SHA40 = /^[0-9a-f]{40}$/;
 
 // `maxMembers` is the train's own cap (toolkit-merge-train.cjs).
@@ -623,7 +628,7 @@ function find(cwd, options, maxMembers) {
   const trains = open.map(entry => (failed.has(entry.branch) ? { ...entry, closed: true } : entry));
   const held = new Set(pulls.filter(pull => trains.some(entry => entry.pr === pull.number)).flatMap(pull => mergeTrainMembers(pull.body)));
   const { tip, others } = stackTip(trains);
-  if (tip && (!PLAIN_REF.test(tip.branch || '') || tip.branch.includes('..') || !SHA40.test(tip.head || ''))) {
+  if (tip && (!plainRef(tip.branch) || !SHA40.test(tip.head || ''))) {
     throw new Error(`open train #${tip.pr} has no readable head branch and SHA, so nothing can stack onto it; read it again`);
   }
   const tiers = riskTier.loadConfig(governance.findGitRoot(cwd)).config;
@@ -687,4 +692,4 @@ function find(cwd, options, maxMembers) {
     ...(onto ? { onto } : {}), next };
 }
 
-module.exports = { VERDICT, BoardingFailures, GitHubFacts, LiveFacts, find, liveChecks, mainRunning, missingChecks, openForBoarding, openTrains, packChanges, readCommitChecks, readOpenPulls, trainsBeside, reviewFor, stackTip, stackedOn, verdictFor };
+module.exports = { VERDICT, BoardingFailures, GitHubFacts, LiveFacts, find, liveChecks, mainRunning, missingChecks, openForBoarding, openTrains, packChanges, plainRef, readCommitChecks, readOpenPulls, trainsBeside, reviewFor, stackTip, stackedOn, verdictFor };
