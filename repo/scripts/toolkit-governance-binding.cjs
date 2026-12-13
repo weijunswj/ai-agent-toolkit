@@ -474,8 +474,10 @@ function transientRefreshError(error) {
 // One refresh per repository at a time on this computer: worktrees of one repository share its git
 // folder, so fetches that run together fail on each other's tracking-ref lock. Each repository has
 // its own lock folder beside the cache (toolkit-update-lock.cjs; a lock whose session has ended is
-// taken over at once). A refresh that finds the lock held waits for it, never past its own deadline
-// (with none, one git call's time limit), then uses the read the other session finished meanwhile.
+// taken over at once, and so is one older than a refresh can run, whatever process now has its id).
+// A refresh that finds the lock held waits for it, never past its own deadline (with none, one git
+// call's time limit), then uses the read the other session finished meanwhile, or reads itself in
+// what is left of that time.
 const REFRESH_LOCKS_DIR = 'refresh-locks';
 const REFRESH_WAIT_POLL_MS = 50;
 
@@ -490,7 +492,7 @@ function refreshLockFolder(stateDirectory, repositoryId) {
 // The lock for one folder: { acquired, release }. Throws when the folder cannot be written.
 function defaultRefreshLock(folder) {
   const updateLock = require('./toolkit-update-lock.cjs');
-  const lock = updateLock.acquireLock(folder, { hook: true, syncSource: 'governance-refresh' });
+  const lock = updateLock.acquireLock(folder, { hook: true, syncSource: 'governance-refresh', overdueAfterMs: updateLock.LOCK_STALE_MS });
   return { acquired: lock.acquired === true, release: () => updateLock.releaseLock(lock) };
 }
 
@@ -548,8 +550,10 @@ function refreshBindingCache(identity, stateDirectory, { runGit, timeout, deadli
     if (held.waited) {
       const shared = readBindingCache(identity, stateDirectory);
       if (shared && !shared.refresh_error && Date.parse(shared.fetched_at) >= began.getTime()) return { refreshed: true, shared: true, entry: shared, error: null };
+      if (!(waitUntil - Date.now() > 0)) return { refreshed: false, entry: seen, error: 'refresh-busy' };
     }
-    return readAndRecord(identity, stateDirectory, seen, { runGit, timeout, deadline, now, environment });
+    // The wait counts against the read: after one, it reads only in what is left of the time it waited for.
+    return readAndRecord(identity, stateDirectory, seen, { runGit, timeout, deadline: held.waited ? waitUntil : deadline, now, environment });
   } finally {
     try { held.release(); } catch { /* a lock this session cannot remove is taken over once its session ends */ }
   }

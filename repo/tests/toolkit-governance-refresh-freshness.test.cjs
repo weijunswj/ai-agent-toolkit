@@ -24,6 +24,9 @@ const programme = require(path.join(repoRoot, 'skills', 'github-program-reconcil
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 const SHA = 'c'.repeat(40);
+// The codes a read under 24 hours old stands through, written out so a copy without the list fails on
+// what it does, not on the missing list.
+const TRANSIENT = ['cache-unwritable', 'fetch-failed', 'git-not-started', 'hooks-unguarded', 'read-timed-out', 'refresh-busy', 'refresh-failed', 'remote-unreachable'];
 // Every code the reader treats as untrusted, and one no copy writes yet.
 const UNTRUSTED = ['remote-redirected', 'shell-setting-refused', 'ref-moved', 'default-branch-unknown', 'commit-unreadable', 'tree-unreadable', 'blob-unreadable', 'config-unreadable', 'repository-unreadable', 'zz-new-code'];
 
@@ -86,7 +89,7 @@ const refresh = (repo, options) => bindingCache.refreshBindingCache(governance.r
 test('a transient failure after a good read under 24 hours old keeps it fresh, and a programme write still opens', (t) => {
   const repo = governed(t, 'transient');
   const good = entryOf(repo);
-  for (const code of bindingCache.TRANSIENT_REFRESH_ERRORS) {
+  for (const code of TRANSIENT) {
     markFailed(repo, code, { good });
     const state = governance.governanceState(repo);
     assert.deepEqual([state.state, state.rule, state.merged.fresh, state.programme_records_bind, state.governed_effects_hold], ['ENABLED', 'M1', true, true, false], code);
@@ -137,7 +140,7 @@ test('a failure that means the read may not be the merged binding holds governed
 });
 
 test('only the listed transient codes leave a read standing', () => {
-  assert.deepEqual([...bindingCache.TRANSIENT_REFRESH_ERRORS].sort(), ['cache-unwritable', 'fetch-failed', 'git-not-started', 'hooks-unguarded', 'read-timed-out', 'refresh-busy', 'refresh-failed', 'remote-unreachable']);
+  assert.deepEqual([...bindingCache.TRANSIENT_REFRESH_ERRORS].sort(), TRANSIENT);
   for (const code of UNTRUSTED) assert.equal(bindingCache.transientRefreshError(code), false, code);
   for (const value of [null, undefined, '', 'FETCH-FAILED', ' fetch-failed', 7]) assert.equal(bindingCache.transientRefreshError(value), false, String(value));
   for (const code of bindingCache.TRANSIENT_REFRESH_ERRORS) assert.notEqual(bindingCache.refreshCause(code), 'an unrecognised read failure', code);
@@ -252,6 +255,56 @@ test('a refresh lock whose session ended is taken over; a live one past the dead
   assert.deepEqual(fs.readFileSync(bindingCache.cacheFileFor(stateFolder(), governance.readIdentity(repo).repository_id)), cached, 'the cache is unchanged');
   assert.ok(fs.existsSync(path.join(folder, 'update.lock')), 'the live session\'s lock stays');
   assert.ok(fs.existsSync(fetchLock), 'the live session\'s fetch lock on the tracking ref stays');
+});
+
+// A session that ended abnormally (a power cut, a killed hook) can leave its lock, recovery record or
+// displaced lock behind, and the system can give its process id to another live process. A refresh
+// never runs for ten minutes, so anything older than that is taken over whatever process has the id.
+test('a refresh lock older than any refresh can run is taken over, even when its process id is now a live process', async (t) => {
+  const repo = governed(t, 'lock-overdue');
+  const folder = bindingCache.refreshLockFolder(stateFolder(), governance.readIdentity(repo).repository_id);
+  const other = childProcess.spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', windowsHide: true });
+  t.after(() => other.kill());
+  await new Promise(resolve => other.once('spawn', resolve));
+  const leftBehind = { created_at: new Date(Date.now() - 48 * HOUR).toISOString(), pid: other.pid, token: 'left-behind', sync_source: 'governance-refresh' };
+  for (const name of ['update.lock', 'update.lock.recovery', `update.lock.displaced.${'0'.repeat(8)}-0000-0000-0000-${'0'.repeat(12)}`]) {
+    fs.rmSync(folder, { recursive: true, force: true });
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, name), JSON.stringify(leftBehind));
+    markFailed(repo, 'refresh-busy');
+    let gitCalls = 0;
+    const result = refresh(repo, { deadline: Date.now() + 1000, runGit: (...args) => { gitCalls += 1; return standIn(repo)(...args); } });
+    assert.deepEqual([result.refreshed, result.error], [true, null], name);
+    assert.ok(gitCalls > 0, `${name}: the read ran`);
+    assert.equal(entryOf(repo).refresh_error, undefined, `${name}: the new read clears the mark`);
+    assert.ok(!fs.existsSync(path.join(folder, name)), `${name} is gone`);
+  }
+  // Under ten minutes old, a live owner's lock is still respected.
+  fs.writeFileSync(path.join(folder, 'update.lock'), JSON.stringify({ ...leftBehind, created_at: new Date(Date.now() - 9 * MINUTE).toISOString() }));
+  assert.equal(refresh(repo, { deadline: Date.now() + 200, runGit: standIn(repo) }).error, 'refresh-busy');
+  // The bridge's own update lock is unchanged: with no limit given, a live owner is respected however old.
+  const updateLock = require(path.join(scripts, 'toolkit-update-lock.cjs'));
+  const hub = path.join(scratch(t), 'hub');
+  fs.mkdirSync(hub, { recursive: true });
+  fs.writeFileSync(path.join(hub, 'update.lock'), JSON.stringify(leftBehind));
+  assert.equal(updateLock.acquireLock(hub, { hook: true, syncSource: 'test' }).acquired, false);
+});
+
+// The wait for another session counts against the read: a session-start refresh (no deadline of its
+// own) that waited reads only in what is left of that time, and one whose time is gone runs no git.
+test('a refresh that waited for another session reads only in the time left, and none left is refresh-busy', (t) => {
+  const repo = governed(t, 'lock-budget');
+  const busyFor = ms => { const free = Date.now() + ms; return () => ({ acquired: Date.now() >= free, release: () => {} }); };
+  const timeouts = [];
+  const result = refresh(repo, { deadline: undefined, timeout: 600, refreshLock: busyFor(450), runGit: (args, options) => { timeouts.push(options.timeout); return standIn(repo)(args, options); } });
+  assert.deepEqual([result.refreshed, result.error], [true, null]);
+  assert.ok(timeouts.length > 0 && Math.max(...timeouts) <= 150, `each git call gets only what is left of the wait: ${timeouts}`);
+  // The lock comes free only after the wait's time is up (the sleep overran): no read, no mark.
+  const cached = fs.readFileSync(bindingCache.cacheFileFor(stateFolder(), governance.readIdentity(repo).repository_id));
+  let gitCalls = 0;
+  const late = refresh(repo, { deadline: undefined, timeout: 100, refreshLock: busyFor(150), sleep: ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms + 200), runGit: (...args) => { gitCalls += 1; return standIn(repo)(...args); } });
+  assert.deepEqual([late.refreshed, late.error, gitCalls], [false, 'refresh-busy', 0]);
+  assert.deepEqual(fs.readFileSync(bindingCache.cacheFileFor(stateFolder(), governance.readIdentity(repo).repository_id)), cached, 'the cache is unchanged');
 });
 
 test('a lock folder that cannot be written is a transient cache-unwritable, with no read', (t) => {
