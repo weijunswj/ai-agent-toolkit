@@ -613,7 +613,7 @@ test('6A: the quick screens flag commit, push and pull request shell calls from 
     assert.equal(hook.flagged(shell(command)), true, command);
     assert.equal(hook.flagged(shell(command, 'exec_command')), true, `exec_command ${command}`);
   }
-  for (const command of ['git status', 'gh pr view 5', 'npm test', 'gh issue close 1']) assert.equal(hook.flagged(shell(command)), false, command);
+  for (const command of ['git status', 'gh pr view 5', 'npm test']) assert.equal(hook.flagged(shell(command)), false, command);
   // Named failure (#1005, PR 2055 G2 L1): the screen read the input's JSON text, where a tab or a line
   // break between words is written `\t` or `\n`, so these were not flagged and, with a check stalled,
   // ran at Codex's timeout. The words as the shell gets them are flagged.
@@ -684,6 +684,128 @@ test('6A: the quick screens flag the merge hold\'s merge routes', () => {
   assert.equal(hook.CONNECTOR_MERGE.source, hold.CONNECTOR_MERGE.source);
   assert.equal(hook.CONNECTOR_MERGE.flags, hold.CONNECTOR_MERGE.flags);
   assert.deepEqual([...hook.PROMPT_TOOLS].sort(), [...hold.PROMPT_TOOLS].sort());
+});
+
+// #1005 (found by PR 2072's builder, PR 2072 G2d L6 and L7): the screen flagged only the merge hold's
+// merge routes, so with the merge hold or the issue closure check stalled, the hold's other refusals
+// (Toolkit's folder and user-state files, its session variable, a folder move, a command that feeds the
+// hook scripts, a Claude or Codex launch that mentions merging or empties its environment, an encoded
+// PowerShell command, more nested shells than the hold reads, a merge or push it cannot read) and the
+// closure check's routes (gh issue close, gh pr new, a connector's pull request, close-issue or GraphQL
+// tool) were decided in this process and ran at Codex's 120 s timeout. Each is flagged now.
+test('6A: the Codex quick screen flags the merge hold\'s other refusals and the issue closure check\'s routes', () => {
+  const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
+  const shell = (command, tool_name = 'Bash') => ({ tool_name, tool_input: tool_name === 'exec_command' ? { cmd: command } : { command } });
+  const state = ['.ai-agent-toolkit', 'user-state'].join('/');
+  const flaggedCommands = [
+    `cat ~/${state}/merge-approvals.json`, 'cat ~/.ai-agent-toolkit/current/state.json', `ls "~/${state}"`, `type %USERPROFILE%\\.ai^-agent-toolkit\\user^-state\\x`,
+    'unset TOOLKIT_HOST_SESSION', 'Remove-Item Env:\\TOOLKIT_HOST_SESSION', 'env -u TOOLKIT_HOST_SESSION codex', 'cat merge-approvals.json',
+    'cd $X && ls', 'cd ../* && npm test', 'pushd "$DIR"; ls', 'Set-Location -Path $env:X; Get-ChildItem', 'c"d" $X && ls', 'GH_REPO=o/r gh pr view 5',
+    'node repo/scripts/toolkit-codex-session-start.cjs', "node -e \"require('./repo/scripts/toolkit-merge-hold.cjs')\"", 'node toolkit-governance-hook.cjs SessionStart', 'node "toolkit-codex-helper-hook".cjs',
+    'codex exec "merge 5"', 'claude -p "please mer"ge 5"', 'npx @anthropic-ai/claude-code -p "merge 618"', 'env -i claude', 'env --ignore-environment codex', 'env - /usr/bin/claude -p hi',
+    'pwsh -enc ZQBjAGgAbwA=', 'powershell.exe -EncodedCommand ZQBjAGgAbwA=', 'pwsh -NoProfile -ec ZQBjAGgAbwA=', 'p"wsh" "-e" ZQBjAGgAbwA=', 'bash -c "pwsh -en ZQBjAGgAbwA="',
+    Array.from({ length: 17 }, () => 'bash -c true').join('; '), 'bash -c "git merge main"', 'sh -c "x push"', 'git merge main {,}{,}{,}', 'eval {bash,bash}{,}{,}{,}{,}',
+    'gh issue close 1', 'GH issue close 1 --comment done', 'gh pr new --title x', 'gh.exe pr new',
+  ];
+  for (const command of flaggedCommands) {
+    assert.equal(hook.flagged(shell(command)), true, command);
+    assert.equal(hook.flagged(shell(command, 'exec_command')), true, `exec_command ${command}`);
+  }
+  // A merge or push the merge hold cannot read for its length is flagged too.
+  assert.equal(hook.flagged(shell(`git merge main # ${'x'.repeat(1024 * 1024)}`)), true);
+  for (const tool of ['mcp__github__create_pull_request', 'mcp__github__update_pull_request', 'mcp__gh__close_issue', 'mcp__github__issue_write', 'mcp__github__update_issue', 'mcp__github__graphql', 'mcp__gh__execute_graphql']) {
+    assert.equal(hook.flagged({ tool_name: tool, tool_input: { owner: 'o', repo: 'r', number: 5 } }), true, tool);
+  }
+  // Ordinary calls near these patterns stay in this process.
+  for (const command of ['git status', 'npm test', 'ls -la', 'git merge main', 'npm run merge-reports', 'gh pr view 5', 'gh issue view 1', 'node --test repo/tests/x.test.cjs', 'echo "{a,b}"x', 'grep -rn TODO src', 'pwsh -NoProfile -File build.ps1', 'bash -lc "npm test"', 'awk "{print 1}" f']) {
+    assert.equal(hook.flagged(shell(command)), false, command);
+  }
+  for (const tool of ['mcp__github__get_pull_request', 'mcp__github__list_issues']) assert.equal(hook.flagged({ tool_name: tool, tool_input: { number: 5 } }), false, tool);
+});
+
+// The same named failure, by folder: a call whose folder (Codex's chat folder, workdir or the tool's own
+// cwd) is Toolkit's own folder or inside it, through a link too, is flagged whatever it runs, since the
+// merge hold allows only a closed set of plain commands there and nothing in user-state.
+test('6A: the Codex quick screen flags any shell call that runs in Toolkit\'s own folder', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-screen-home-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  t.after(() => { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+  process.env.HOME = home; process.env.USERPROFILE = home;
+  const toolkit = path.join(home, '.ai-agent-toolkit');
+  const work = path.join(home, 'work');
+  fs.mkdirSync(path.join(toolkit, 'deep'), { recursive: true });
+  fs.mkdirSync(work, { recursive: true });
+  const link = path.join(home, 'plain-name');
+  fs.symlinkSync(toolkit, link, process.platform === 'win32' ? 'junction' : 'dir');
+  const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
+  for (const call of [
+    { tool_name: 'Bash', cwd: toolkit, tool_input: { command: 'ls' } },
+    { tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'ls', workdir: path.join(toolkit, 'deep') } },
+    { tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'ls', workdir: '../.ai-agent-toolkit' } },
+    { tool_name: 'mcp__terminal__run_in_terminal', cwd: work, tool_input: { command: 'ls', cwd: link } },
+    { tool_name: 'Bash', cwd: link, tool_input: { command: 'ls' } },
+    { tool_name: 'Bash', cwd: path.join(link, 'not-made-yet'), tool_input: { command: 'ls' } },
+  ]) assert.equal(hook.flagged(call), true, JSON.stringify(call));
+  assert.equal(hook.flagged({ tool_name: 'Bash', cwd: work, tool_input: { command: 'ls' } }), false);
+  assert.equal(hook.flagged({ tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'ls', workdir: home } }), false);
+});
+
+// The quick screen runs in the hook's own process before any time limit, so its cost must stay linear:
+// it looked for `git ... commit|push` and `gh ... merge` with the words in order, which took about 45 s
+// on a 200,000-character run of `git` words on Windows. Each screen now reads one fact at a time.
+// The Claude Code attribution hook's screen, which runs on every shell call there, had the same order.
+test('6A: the quick screens stay linear on long commands', () => {
+  const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
+  const claude = require('../scripts/toolkit-claude-attribution-hook.cjs');
+  for (const unit of ['git ', 'gh ', 'claude ', '{,', '{', 'cd', '.ai-agent', 'issue close ', 'merge ', 'pwsh -x ']) {
+    const command = unit.repeat(Math.ceil(200000 / unit.length));
+    for (const [name, screen] of [['codex', hook.flagged], ['claude', claude.flagged]]) {
+      const started = process.hrtime.bigint();
+      screen({ tool_name: 'Bash', tool_input: { command } });
+      const ms = Number(process.hrtime.bigint() - started) / 1e6;
+      assert.ok(ms < 3000, `${name}: ${JSON.stringify(unit)} x ${command.length / unit.length} took ${Math.round(ms)} ms`);
+    }
+  }
+});
+
+// Never narrower than the merge hold: each call on this list the merge hold refuses on Codex is flagged.
+test('6A: every call the merge hold refuses on Codex is flagged by the quick screen', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-screen-hold-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  t.after(() => { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+  process.env.HOME = home; process.env.USERPROFILE = home;
+  const toolkit = path.join(home, '.ai-agent-toolkit');
+  const stateDirectory = path.join(toolkit, ['user', 'state'].join('-'));
+  const work = path.join(home, 'work');
+  fs.mkdirSync(stateDirectory, { recursive: true });
+  fs.mkdirSync(work, { recursive: true });
+  const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
+  const hold = require('../scripts/toolkit-merge-hold.cjs');
+  const { shapes } = require('./support/hostile-inputs.cjs');
+  const commands = [
+    'cd $X && ls', 'cd - && ls', 'cd ../* && ls', 'cd ~ && cd .ai-agent-toolkit && ls', 'pushd .. && pushd .. && ls', 'cd ~/.ai* && ls', 'cd .. && cd .. && cat x',
+    'pushd; npm test', 'pushd && npm test', 'pushd|npm test', 'cd -; npm test', 'cd ~-; npm test', '(cd $X); npm test', 'cd;npm test', 'Push-Location; npm test', 'sl $X; npm test',
+    'claude -p "merge 5"', 'codex exec "merge 5"', 'env -i claude', 'env -i ls', 'X=1 claude -p hi', 'claude -p "mer\\ge 5"', "codex exec $'merge 5'", 'claude -p "merge`t618"',
+    'node repo/scripts/toolkit-codex-session-start.cjs', 'node toolkit-governance-hook.cjs SessionStart', 'env -i node toolkit-merge-hold.cjs', 'node -e "require(\'./toolkit-merge-hold.cjs\').recordPrompt()"',
+    'pwsh -enc ZQBjAGgAbwA=', 'powershell -EncodedCommand ZQBjAGgAbwA=', 'pwsh -NoProfile -e ZQBjAGgAbwA=', Array.from({ length: 17 }, () => 'bash -c true').join('; '),
+    'unset TOOLKIT_HOST_SESSION', 'export TOOLKIT_HOST_SESSION=x', 'cat merge-approvals.json', 'gh alias set m "pr merge"', 'gh repo sync o/r', 'gh api repos/o/r/merges', 'ls', 'npm test', 'git merge main', 'echo push',
+    'bash -c "bash -c \'bash -c \\"bash -c \\\\\\"git merge 5\\\\\\"\\"\'"', 'git merge main ' + '{,}'.repeat(40),
+  ];
+  for (const shape of shapes) if (shape.syntax !== 'yaml') commands.push(shape.text);
+  let refused = 0;
+  for (const command of commands) {
+    for (const cwd of [work, toolkit]) {
+      const call = { tool_name: 'exec_command', cwd, tool_input: { cmd: command } };
+      let denial;
+      try { denial = hold.decide(call, { host: 'codex', consume: false }); } catch { denial = { deny: 'threw' }; }
+      if (!denial) continue;
+      refused += 1;
+      assert.equal(hook.flagged(call), true, `the merge hold refuses ${JSON.stringify(command)} in ${cwd === work ? 'a work folder' : 'Toolkit\'s folder'}, so the quick screen must flag it`);
+    }
+  }
+  assert.ok(refused > 30, `the list exercises the merge hold (${refused} refusals)`);
 });
 
 // #1005 PR 2055 G2d L5: the screens matched `gh` only when a space followed it, so gh.exe forms of a

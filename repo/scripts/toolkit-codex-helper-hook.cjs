@@ -241,11 +241,13 @@ const SHELL_TOOL_NAMES = new Set(['Bash', 'PowerShell', 'mcp__terminal__run_in_t
 // `git ... commit`, `git ... push`, `gh pr create|edit|merge` (also behind `--%`; the gh word with or
 // without `.exe`, after a path, quoted) and any gh call the merge hold reads for a merge (`gh ... merge`,
 // `gh api`, `gh repo sync`, `gh alias`: its own failure screen, mayMerge), in any letter case, as written
-// or as the shell may spell them (spellingReadings below).
+// or as the shell may spell them (spellingReadings below). A program word and its subcommand are looked
+// for apart, in any order, so a screen stays linear in the command's length (a long run of `git` words
+// cost one pass from each when they had to come in order).
 const FLAGGED = [
-  /\bgit\b[\s\S]*\b(?:commit|push)\b/i,
-  /\bgh(?:\.exe)?["']?\s+(?:--%\s+)*pr\s+(?:create|edit|merge)\b/i,
-  /\bgh\b[\s\S]*\b(?:merge|sync|alias|api)\b/i,
+  (text) => /\bgit\b/i.test(text) && /\b(?:commit|push)\b/i.test(text),
+  (text) => /\bgh(?:\.exe)?["']?\s+(?:--%\s+)*pr\s+(?:create|edit|merge)\b/i.test(text),
+  (text) => /\bgh\b/i.test(text) && /\b(?:merge|sync|alias|api)\b/i.test(text),
 ];
 // The merge hold's other merge routes, written out as in toolkit-merge-hold.cjs because that module may
 // be what stalls: a connector's merge or auto-merge tool (CONNECTOR_MERGE), and a tool that delivers
@@ -255,6 +257,73 @@ const PROMPT_TOOLS = new Set([
   'mcp__ccd_session__start_session', 'mcp__ccd_session__hand_off_to_session', 'mcp__ccd_session__move_to_cloud', 'mcp__ccd_session_mgmt__send_message', 'SendMessage',
   'ScheduleWakeup', 'CronCreate', 'RemoteTrigger', 'mcp__scheduled-tasks__create_scheduled_task', 'mcp__scheduled-tasks__update_scheduled_task',
 ]);
+// The merge hold's other refusals and the issue closure check's routes, written out as in their
+// modules because those may be what stalls (Claude Code's governance hook refuses them when it fails).
+// Each test reads one fact on its own, so a screen stays linear in the command's length. Never
+// narrower than the merge hold: tests compare the screen with it on a list of calls it refuses.
+const HOLD_ROUTES = [
+  // Toolkit's own folder, its user-state files and the session variable (STATE_WORDS, ToolkitFolders).
+  (text) => /\.ai-agent-toolkit|user-state|merge-approvals|TOOLKIT_HOST_SESSION/i.test(text),
+  // A folder move or GH_REPO: the merge hold follows each move to see where the command runs.
+  (text) => /(?:^|[\s;&|(){}<>!])(?:cd|pushd|chdir|set-location|sl|push-location)(?=$|[\s;&|(){}<>])|\bGH_REPO\s*=/i.test(text),
+  // A command that names Toolkit's hook scripts, which could feed them an event (HOOK_FEED).
+  (text) => /toolkit-(?:merge-hold|governance-hook|codex-helper-hook|codex-session-start)/i.test(text),
+  // A Claude or Codex launch that mentions merging or runs env, which can empty its environment.
+  (text) => /claude|codex/i.test(text) && /merge|\benv\b/i.test(text),
+  // An encoded PowerShell command: pwsh or powershell, and an option PowerShell reads as -EncodedCommand.
+  (text) => /\b(?:pwsh|powershell)\b/i.test(text) && /(?:^|[\s'"])[-–—―/](?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)(?=$|[\s'":])/i.test(text),
+  // More nested shells than the merge hold reads (a brace group may repeat one), and a merge or push it
+  // cannot read: nested in another shell, behind brace groups that may spend its brace budget, or too long.
+  (text) => {
+    const runners = (text.match(RUNNER_WORDS) || []).length;
+    const braced = braceGroup(text);
+    return runners > MOST_RUNNERS || (runners > 0 && braced) || (/merge|push/i.test(text) && (runners > 0 || braced || text.length > MAX_COMMAND_CHARS));
+  },
+  // The issue closure check's shell routes beside FLAGGED's: gh issue close and gh pr new.
+  (text) => /\bgh\b/i.test(text) && ((/\bissue\b/i.test(text) && /\bclose\b/i.test(text)) || (/\bpr\b/i.test(text) && /\bnew\b/i.test(text))),
+];
+const RUNNER_WORDS = /\b(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|iex|invoke-expression)\b/gi;
+const MOST_RUNNERS = 16;
+const MAX_COMMAND_CHARS = 1024 * 1024;
+// Whether the text holds a brace group with a comma or `..` in it, read in one pass.
+function braceGroup(text) {
+  const open = [];
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at];
+    if (char === '{') open.push(false);
+    else if (open.length && (char === ',' || (char === '.' && text[at + 1] === '.'))) open[open.length - 1] = true;
+    else if (char === '}' && open.length && open.pop()) return true;
+  }
+  return false;
+}
+// The issue closure check's connector routes: a pull request create or edit, an issue close and GraphQL.
+const CLOSURE_TOOL = /(?:create|update|edit)_pull_request$|close_issue$|issue_write$|update_issue$|(?:^|__)(?:graphql|graphql_query|execute_graphql)$/i;
+// Whether a shell call runs in Toolkit's own folder or inside it (the folder that holds user-state),
+// through its links too: the chat's folder, a workdir or the tool's own cwd. The merge hold allows only
+// a closed set of plain commands there.
+function inToolkitFolder(input) {
+  const path = require('node:path');
+  const real = (folder) => {
+    let current = path.resolve(folder);
+    const rest = [];
+    for (;;) {
+      try { return path.join(fs.realpathSync.native(current), ...rest); } catch { /* not there yet: try its parent */ }
+      const parent = path.dirname(current);
+      if (parent === current) return path.resolve(folder);
+      rest.unshift(path.basename(current));
+      current = parent;
+    }
+  };
+  const within = (folder, base) => { const relative = path.relative(base, folder); return relative === '' || !(relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)); };
+  try {
+    const home = path.join(require('node:os').homedir(), '.ai-agent-toolkit');
+    const homes = [home, real(home)];
+    const base = typeof input?.cwd === 'string' && input.cwd ? path.resolve(input.cwd) : process.cwd();
+    const args = input?.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+    const folders = [base, ...['workdir', 'cwd'].filter(field => typeof args[field] === 'string' && args[field]).map(field => path.resolve(base, args[field]))];
+    return folders.some(folder => [folder, real(folder)].some(item => homes.some(toolkit => within(item, toolkit))));
+  } catch { return true; }
+}
 // The string values of a tool input, joined by spaces: the words as the shell gets them, so a tab or a
 // line break between two words reads as the space it is (the input's JSON text writes it as `\t` or
 // `\n`, which no word screen reads as a space: `git<TAB>push`).
@@ -271,15 +340,19 @@ function inputText(toolInput) {
 function flagged(input) {
   if (promptEvent(input)) return false;
   const tool = String(input?.tool_name ?? '');
-  if (CONNECTOR_MERGE.test(tool)) return true;
+  if (CONNECTOR_MERGE.test(tool) || CLOSURE_TOOL.test(tool)) return true;
   const prompt = PROMPT_TOOLS.has(tool);
   if (!prompt && !SHELL_TOOL_NAMES.has(tool)) return false;
   let text;
   try { text = inputText(input.tool_input); } catch { return true; }
   if (prompt) return /merge/i.test(text) || spellingReadings(text).some((reading) => /merge/i.test(reading));
-  return FLAGGED.some((pattern) => pattern.test(text) || spellingReadings(text).some((reading) => pattern.test(reading)));
+  if (inToolkitFolder(input)) return true;
+  // As written, as the shell may spell its words, and with cmd.exe's carets dropped (`.ai^-agent-toolkit`).
+  const readings = [text, ...spellingReadings(text)];
+  if (text.includes('^')) readings.push(text.replace(/\^/g, ''));
+  return readings.some((reading) => FLAGGED.some((screen) => screen(reading)) || HOLD_ROUTES.some((route) => route(reading)));
 }
-const stalledReason = (cause) => `Toolkit could not check this commit, push, pull request or merge call (${cause}), so it refused it. Retry it; if this repeats, open Codex in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;
+const stalledReason = (cause) => `Toolkit could not check this call (${cause}), so it refused it: its checks guard commits, pushes, pull requests, merges, issue closes, Toolkit's own folder and new coding-agent sessions. Retry it; if this repeats, open Codex in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;
 
 // Runs decide in this script's own node process: { output } from its answer, or { stalled: cause }
 // when it did not load its checks within `loadMs`, did not answer within `answerMs`, or gave no answer

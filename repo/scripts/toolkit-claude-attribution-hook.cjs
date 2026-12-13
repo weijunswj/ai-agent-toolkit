@@ -85,13 +85,18 @@ const screen = (pattern, command) => pattern.test(command) || spellingReadings(c
 // also behind PowerShell's stop-parsing word (`gh --% pr create`), in any letter case (Git and GIT run git on Windows).
 // The gh word is read as the git word is: with or without `.exe`, after a path, and quoted (`"C:\tools\gh.exe" pr create`).
 const GH_PR_COMMAND = /\bgh(?:\.exe)?["']?\s+(?:--%\s+)*pr\s+(?:create|edit|merge)\b/i;
+// The git word and its subcommand are looked for apart, in any order, so the screen stays linear in the
+// command's length (a long run of `git` words cost one pass from each when they had to come in order).
+const both = (first, second) => ({ test: (text) => first.test(text) && second.test(text) });
+const GIT_COMMIT = both(/\bgit\b/i, /\bcommit\b/i);
+const GIT_PUSH = both(/\bgit\b/i, /\bpush\b/i);
 function mayCarryAttribution(command) {
-  return screen(/\bgit\b[\s\S]*\bcommit\b/i, command) || screen(GH_PR_COMMAND, command);
+  return screen(GIT_COMMIT, command) || screen(GH_PR_COMMAND, command);
 }
 
 // The same broad screen for a push (`git ... push`), so a guard that cannot load refuses it as on Codex.
 function mayPush(command) {
-  return screen(/\bgit\b[\s\S]*\bpush\b/i, command);
+  return screen(GIT_PUSH, command);
 }
 
 // The string values of a tool input, joined by spaces: the words as the shell gets them, so a tab or a
