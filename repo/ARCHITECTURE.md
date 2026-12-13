@@ -28,7 +28,7 @@ Last reviewed against `main` `51c6bbe`.
 |---|---|
 | Setup (`setup toolkit`) | `repo/scripts/setup-toolkit.cjs`, `repo/scripts/setup-toolkit-core.cjs` (shared core), `repo/scripts/setup-core-claude.cjs`, `repo/scripts/setup-core-codex.cjs` |
 | Native plugin install | `repo/scripts/setup-claude-toolkit-plugin.cjs`, `repo/scripts/setup-codex-toolkit-plugin.cjs` |
-| Session-start hooks and bridge | `repo/scripts/toolkit-local-bridge.cjs`, `repo/scripts/toolkit-codex-session-start.cjs` |
+| Session-start hooks and bridge | `repo/scripts/toolkit-local-bridge.cjs`, `repo/scripts/toolkit-codex-session-start.cjs`; the identity-safe update lock both the bridge and the governance read use: `repo/scripts/toolkit-update-lock.cjs` |
 | Install check | `repo/scripts/toolkit-install-health.cjs`, `repo/scripts/toolkit-release-identity.cjs` (is a merged fix in each Toolkit copy on this host), `repo/scripts/toolkit-claude-account-copy.cjs` (the Claude app copy steps, shared with the session-start reminder and the daily check-in); Codex's Toolkit state and bundle fingerprint, read from the Codex files only, in `repo/scripts/toolkit-codex-install-state.cjs` (`--check` also asks the Codex the gate will run, named with `--codex`, once through its app-server, and holds gate launches until the files and that Codex agree every hook is on) |
 | Typed commands (`toolkit cmd` and the other phrases both prompt hooks and the toolkit-setup skill read, by intent) and the command list | `repo/scripts/toolkit-commands.cjs` |
 | Report-only scan for Toolkit files left in repositories with governance off | `repo/scripts/toolkit-leftover-files.cjs` |

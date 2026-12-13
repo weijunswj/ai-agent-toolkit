@@ -192,7 +192,12 @@ test('A4: the cache never upgrades OFF to ON; offline keeps the last read', (t) 
   assert.deepEqual(governance.refreshMergedBinding(repo, {}, { environment: { TOOLKIT_GOVERNANCE_OFFLINE: '1' } }), { refreshed: false, error: 'offline' });
   assert.deepEqual(governance.refreshMergedBinding(repo, ctx.opts, { environment: {} }), { refreshed: false, error: 'offline' });
   cache(ctx, repo, { status: 'absent' });
-  assert.equal(bindingCache.refreshBindingCache(identity, path.dirname(ctx.registryPath), { runGit: offline, environment: {} }).entry.status, 'absent', 'offline keeps the last read');
+  const kept = bindingCache.refreshBindingCache(identity, path.dirname(ctx.registryPath), { runGit: offline, environment: {} }).entry;
+  assert.deepEqual([kept.status, kept.refresh_error], ['absent', 'remote-unreachable'], 'offline keeps the last read');
+  // An unreachable GitHub is a passing failure: the absent read under 24 hours old stands (no decision yet), never ON.
+  assert.equal(stateAt(ctx, repo).rule, 'R7');
+  // A failure that means the read may not be the merged binding holds it.
+  bindingCache.writeCache(path.dirname(ctx.registryPath), { ...kept, refresh_error: 'remote-redirected' });
   assert.equal(stateAt(ctx, repo).rule, 'U1');
 });
 

@@ -14,9 +14,12 @@ const mapCheckerPath = path.join(skillRoot, 'scripts', 'rehearsal-map-check.cjs'
 const settingsCheckerPath = path.join(skillRoot, 'scripts', 'settings-names-check.cjs');
 const mapExamplePath = path.join(skillRoot, 'templates', 'rehearsal-resources.example.json');
 const settingsExamplePath = path.join(skillRoot, 'templates', 'release-settings.example.json');
+const casesCheckerPath = path.join(skillRoot, 'scripts', 'live-cases-check.cjs');
+const casesExamplePath = path.join(skillRoot, 'templates', 'live-cases.example.json');
 
 const MAP = require(mapCheckerPath);
 const SETTINGS = require(settingsCheckerPath);
+const CASES = require(casesCheckerPath);
 
 const cp = (...points) => String.fromCodePoint(...points);
 // Secret-shaped values are built at runtime so this source holds none.
@@ -444,7 +447,7 @@ test('settings: CLI exit codes', (t) => {
 
 test('rehearsal guidance covers the steps, traps, defaults, profiles and approvals, and every reason', () => {
   const guide = fs.readFileSync(path.join(skillRoot, 'references', 'rehearsal.md'), 'utf8');
-  for (const code of [...Object.values(MAP.REASONS), ...Object.values(SETTINGS.REASONS)]) {
+  for (const code of [...Object.values(MAP.REASONS), ...Object.values(SETTINGS.REASONS), ...Object.values(CASES.REASONS)]) {
     assert.ok(guide.includes('`' + code + '`'), `rehearsal.md should explain ${code}`);
   }
   for (const profile of ['seed', 'verify', 'reopen', 'live-readonly']) {
@@ -459,14 +462,15 @@ test('rehearsal guidance covers the steps, traps, defaults, profiles and approva
   assert.ok(release.includes('(rehearsal.md)'), 'release-uat.md should link the rehearsal guidance');
   const readme = fs.readFileSync(path.join(skillRoot, 'README.md'), 'utf8');
   for (const file of ['references/rehearsal.md', 'scripts/rehearsal-map-check.cjs', 'scripts/settings-names-check.cjs',
-    'templates/rehearsal-resources.example.json', 'templates/release-settings.example.json']) {
+    'templates/rehearsal-resources.example.json', 'templates/release-settings.example.json', 'scripts/live-cases-check.cjs',
+    'templates/live-cases.example.json']) {
     assert.ok(readme.includes('`' + file + '`'), `README.md should list ${file}`);
   }
 });
 
 test('rehearsal change names no real project, host or provider resource', () => {
   const files = ['references/rehearsal.md', 'templates/rehearsal-resources.example.json', 'templates/release-settings.example.json',
-    'scripts/rehearsal-map-check.cjs', 'scripts/settings-names-check.cjs'];
+    'scripts/rehearsal-map-check.cjs', 'scripts/settings-names-check.cjs', 'scripts/live-cases-check.cjs', 'templates/live-cases.example.json'];
   for (const file of files) {
     const text = fs.readFileSync(path.join(skillRoot, file), 'utf8');
     assert.doesNotMatch(text, /https?:\/\//, `${file} should carry no address`);
@@ -945,4 +949,320 @@ test('map: cleanup naming a bucket rule that can fill to a live name gets CLEANU
       assert.equal(result.standing_ok_covers, null);
     });
   }
+});
+
+// PR 2053 G2 L1: two mutants passed every test. One counted at most one name not compared (the
+// 200-rule test took any count from 1 to 200); one kept a cleanup bucket's name in its own case, so
+// a mixed-case rehearsal bucket named in cleanup falsely failed.
+test('map: the not-compared count is exact, and a mixed-case rehearsal bucket named in cleanup passes', async (t) => {
+  await t.test('N one-step pairs leave N - floor(COMPARE_STEPS / N) names not compared', () => {
+    // a<i> never meets b<j>: each pair takes one step, so each name takes N steps and the limit
+    // covers exactly floor(COMPARE_STEPS / N) names.
+    const count = 20000;
+    const resources = [];
+    for (let i = 0; i < count; i += 1) {
+      resources.push({ id: `r${i}`, kind: 'database', name: `a${i}`, live_name: `b${i}`, creator: 'rehearsal', per_run: true, delete_step: 'delete it', secret_source: 'none', env_names: [] });
+    }
+    const map = { schema: MAP.MAP_SCHEMA, app_env_names: [], settings_env_names: [], resources, cleanup: { buckets: [] } };
+    const expected = count - Math.floor(MAP.COMPARE_STEPS / count);
+    assert.equal(expected, 19750);
+    const result = MAP.checkMap(map);
+    assert.deepEqual(codes(result), [MAP.REASONS.MAP_INVALID]);
+    assert.equal(result.reasons.length, 1, JSON.stringify(result.reasons.slice(0, 3)));
+    assert.match(result.reasons[0].detail, new RegExp(`^resource names not compared with the live names: ${expected}\\. `));
+  });
+  await t.test('the rehearsal bucket name in mixed case, named the same in cleanup, passes', () => {
+    const map = mapExample();
+    resource(map, 'rehearsal-bucket').name = 'App-Files-Rehearsal';
+    map.cleanup.buckets = ['App-Files-Rehearsal'];
+    const result = MAP.checkMap(map);
+    assert.equal(result.verdict, 'PASS', JSON.stringify(result.reasons));
+    assert.deepEqual(result.standing_ok_covers.empty, ['rehearsal-bucket']);
+  });
+});
+
+// ---- live-data case manifest checker ----
+
+function casesExample() {
+  return example(casesExamplePath);
+}
+
+test('cases: the example passes and gives its hash and case count', () => {
+  const result = CASES.checkCases(casesExample());
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result.reasons));
+  assert.match(result.cases_sha256, /^[0-9a-f]{64}$/);
+  assert.equal(result.case_count, casesExample().cases.length);
+});
+
+test('cases: a non-opaque field fails and is never echoed', async (t) => {
+  // Record contents written next to the id: each is a field other than id, reason and approval.
+  const extra = [
+    ['an email', 'email', 'jane.doe@example.com'],
+    ['a name', 'customer_name', 'Jane Doe'],
+    ['free text', 'notes', 'the order disputed last week'],
+    ['an innocent-looking field', 'label', 'x']
+  ];
+  for (const [name, field, value] of extra) {
+    await t.test(`extra field: ${name}`, () => {
+      const manifest = casesExample();
+      manifest.cases[1][field] = value;
+      const result = CASES.checkCases(manifest);
+      assert.deepEqual(codes(result), [CASES.REASONS.FIELD_NOT_OPAQUE]);
+      assert.ok(result.reasons[0].detail.startsWith('cases[1] '), result.reasons[0].detail);
+      assertNoEcho(result, value, field);
+    });
+  }
+  const ids = [
+    ['email-shaped', 'jane.doe@example.com'],
+    ['name-shaped', 'Jane Doe'],
+    ['name in one word', 'JaneDoe'],
+    ['name with a dot', 'jane.doe'],
+    ['free text', 'customer who reported the export bug'],
+    ['an address', 'example.com/orders/48213'],
+    ['a short word', 'order'],
+    ['a prefixed word with no digit', 'cus_janedoeee'],
+    ['upper-case hex', 'DEADBEEF01'],
+    ['a 26-letter word with no digit', 'ABCDEFGHJKMNPQRSTVWXYZABCD'],
+    ['empty', ''],
+    ['a JSON number', 48213],
+    ['missing', undefined]
+  ];
+  for (const [name, id] of ids) {
+    await t.test(`id: ${name}`, () => {
+      const manifest = casesExample();
+      if (id === undefined) delete manifest.cases[0].id;
+      else manifest.cases[0].id = id;
+      const result = CASES.checkCases(manifest);
+      assert.deepEqual(codes(result), [CASES.REASONS.FIELD_NOT_OPAQUE]);
+      if (typeof id === 'string' && id) assertNoEcho(result, id);
+    });
+  }
+  for (const [name, id] of HOSTILE('doc_7k2m9q4x')) {
+    await t.test(`id doc_7k2m9q4x ${name} is not opaque`, () => {
+      const manifest = casesExample();
+      manifest.cases[0].id = id;
+      assert.deepEqual(codes(CASES.checkCases(manifest)), [CASES.REASONS.FIELD_NOT_OPAQUE]);
+    });
+  }
+  const opaqueIds = [
+    ['a number as text', '9007199254740993'],
+    ['a UUID', '3F2C9A1E-7B4D-4C2A-9E8F-1A2B3C4D5E6F'],
+    ['lower-case hex', '0123456789abcdef'],
+    ['a ULID', '01ARZ3NDEKTSV4RRFFQ69G5FAV'],
+    ['a prefix and a token', 'cus_8f3K2m9Q']
+  ];
+  for (const [name, id] of opaqueIds) {
+    await t.test(`opaque id passes: ${name}`, () => {
+      const manifest = casesExample();
+      manifest.cases[0].id = id;
+      assert.equal(CASES.checkCases(manifest).verdict, 'PASS');
+    });
+  }
+});
+
+test('cases: a record without the owner\'s approval fails and is never echoed', async (t) => {
+  const approvals = [
+    ['missing', undefined],
+    ['empty', ''],
+    ['null', null],
+    ['a quote, not a reference', 'owner said yes in chat'],
+    ['an email address', 'owner@example.com'],
+    ['not text', true],
+    ['too long', 'x'.repeat(201)]
+  ];
+  for (const [name, approval] of approvals) {
+    await t.test(name, () => {
+      const manifest = casesExample();
+      if (approval === undefined) delete manifest.cases[2].approval;
+      else manifest.cases[2].approval = approval;
+      const result = CASES.checkCases(manifest);
+      assert.deepEqual(codes(result), [CASES.REASONS.CASE_UNAPPROVED]);
+      assert.ok(result.reasons[0].detail.startsWith('cases[2].approval '), result.reasons[0].detail);
+      if (typeof approval === 'string' && approval) assertNoEcho(result, approval);
+    });
+  }
+  await t.test('one approved case does not cover another', () => {
+    const manifest = casesExample();
+    delete manifest.cases[3].approval;
+    const result = CASES.checkCases(manifest);
+    assert.deepEqual(result.reasons.map((reason) => reason.code), [CASES.REASONS.CASE_UNAPPROVED]);
+    assert.equal(result.case_count, null);
+  });
+});
+
+test('cases: a missing clean-up step fails', async (t) => {
+  const cases = [
+    ['no cleanup', (manifest) => { delete manifest.cleanup; }],
+    ['cleanup is not an object', (manifest) => { manifest.cleanup = 'delete it'; }],
+    ['no step', (manifest) => { delete manifest.cleanup.step; }],
+    ['blank step', (manifest) => { manifest.cleanup.step = '   '; }],
+    ['no read-back', (manifest) => { delete manifest.cleanup.read_back; }],
+    ['empty read-back', (manifest) => { manifest.cleanup.read_back = ''; }]
+  ];
+  for (const [name, change] of cases) {
+    await t.test(name, () => {
+      const manifest = casesExample();
+      change(manifest);
+      assert.deepEqual(codes(CASES.checkCases(manifest)), [CASES.REASONS.CLEANUP_MISSING]);
+    });
+  }
+});
+
+test('cases: a secret anywhere stops the check and is never echoed', async (t) => {
+  const places = [
+    ['in an approval', (manifest, value) => { manifest.cases[0].approval = value; }],
+    ['in an id', (manifest, value) => { manifest.cases[0].id = value; }],
+    ['in the clean-up step', (manifest, value) => { manifest.cleanup.step = `delete it with ${value}`; }]
+  ];
+  for (const [name, put] of places) {
+    for (const value of [AWS_KEY, OPENAI_KEY]) {
+      await t.test(`${name}: ${value.slice(0, 2)}`, () => {
+        const manifest = casesExample();
+        put(manifest, value);
+        const result = CASES.checkCases(manifest);
+        assert.deepEqual(codes(result), [CASES.REASONS.SECRET_IN_CASES]);
+        assertNoEcho(result, value);
+      });
+    }
+  }
+  await t.test('a field named like a secret holding a value', () => {
+    const manifest = casesExample();
+    manifest.cases[0].password = PLAIN_SECRET;
+    const result = CASES.checkCases(manifest);
+    assert.deepEqual(codes(result), [CASES.REASONS.SECRET_IN_CASES]);
+    assertNoEcho(result, PLAIN_SECRET);
+  });
+});
+
+// PR 2060 G2 L1: a secret's place printed its whole key path, so key names from a pasted record
+// (an email or a person's name used as a key) reached the output.
+test('cases: a secret is placed only by the manifest\'s own fields, never by a pasted key', async (t) => {
+  const BEARER = ['Bear', 'er ', 'a1b2c3d4e5f6g7h8i9j0k1l2'].join('');
+  const EMAIL_KEY = 'jane.doe@example.com';
+  const places = [
+    ['an email key over a field named like a secret', 'cases[0]', (manifest) => {
+      manifest.cases[0].contacts = { [EMAIL_KEY]: { password: PLAIN_SECRET } };
+    }, [EMAIL_KEY, PLAIN_SECRET]],
+    ['an email key holding a bearer-shaped value', 'cases[1]', (manifest) => {
+      manifest.cases[1].notes = { [EMAIL_KEY]: BEARER };
+    }, [EMAIL_KEY, BEARER]],
+    ['a person\'s name in a key named like a secret', 'cases[0]', (manifest) => {
+      manifest.cases[0].extra = { 'Jane Doe api_key': PLAIN_SECRET };
+    }, ['Jane Doe api_key', PLAIN_SECRET]],
+    ['a secret-shaped key under an email key', 'cases[0]', (manifest) => {
+      manifest.cases[0].extra = { [EMAIL_KEY]: { [OPENAI_KEY]: 1 } };
+    }, [EMAIL_KEY, OPENAI_KEY]],
+    ['an email key in the clean-up', 'cleanup', (manifest) => {
+      manifest.cleanup.owner = { [EMAIL_KEY]: AWS_KEY };
+    }, [EMAIL_KEY, AWS_KEY]],
+    ['a top-level personal key', 'a top-level field', (manifest) => {
+      manifest['Jane Doe'] = OPENAI_KEY;
+    }, ['Jane Doe', OPENAI_KEY]],
+    ['a top-level personal key named like a secret', 'a top-level field', (manifest) => {
+      manifest['Jane Doe token'] = PLAIN_SECRET;
+    }, ['Jane Doe token', PLAIN_SECRET]]
+  ];
+  for (const [name, place, put, values] of places) {
+    await t.test(name, () => {
+      const manifest = casesExample();
+      put(manifest);
+      const result = CASES.checkCases(manifest);
+      assert.deepEqual(codes(result), [CASES.REASONS.SECRET_IN_CASES]);
+      assertNoEcho(result, ...values, 'Jane', 'jane', 'example.com');
+      assert.deepEqual(result.reasons.map((reason) => reason.detail.split(' holds ')[0]), [place]);
+    });
+  }
+  await t.test('several secrets: one reason per manifest field, in order', () => {
+    const manifest = casesExample();
+    manifest['Jane Doe'] = OPENAI_KEY;
+    manifest.cases[1].notes = { [EMAIL_KEY]: BEARER, other: AWS_KEY };
+    manifest.cases[0].approval = AWS_KEY;
+    manifest.cleanup.step = `delete it with ${OPENAI_KEY}`;
+    const result = CASES.checkCases(manifest);
+    assertNoEcho(result, EMAIL_KEY, 'Jane', BEARER, AWS_KEY, OPENAI_KEY);
+    assert.deepEqual(result.reasons.map((reason) => reason.detail.split(' holds ')[0]),
+      ['cases[0]', 'cases[1]', 'cleanup', 'a top-level field']);
+  });
+  await t.test('the CLI output carries no pasted key either', (tt) => {
+    const manifest = casesExample();
+    manifest.cases[0].contacts = { [EMAIL_KEY]: { password: PLAIN_SECRET } };
+    const run = cli(casesCheckerPath, [scratch(tt, 'live-cases.json', manifest)]);
+    assert.equal(run.status, 2);
+    assert.ok(!run.stdout.includes(EMAIL_KEY) && !run.stderr.includes(EMAIL_KEY), 'the CLI must not print the key');
+    assert.ok(!run.stdout.includes(PLAIN_SECRET), 'the CLI must not print the value');
+  });
+});
+
+test('cases: the shape is closed and fails closed', async (t) => {
+  const cases = [
+    ['unknown top field', (manifest) => { manifest.copy_of = 'live'; }],
+    ['no cases', (manifest) => { manifest.cases = []; }],
+    ['cases not a list', (manifest) => { manifest.cases = {}; }],
+    ['a case that is not an object', (manifest) => { manifest.cases.push('48213'); }],
+    ['the same record twice', (manifest) => { manifest.cases.push({ ...manifest.cases[0] }); }],
+    ['an unknown cleanup field', (manifest) => { manifest.cleanup.when = 'later'; }],
+    ['a reason off the list', (manifest) => { manifest.cases[0].reason = 'misc'; }],
+    ['no reason', (manifest) => { delete manifest.cases[0].reason; }]
+  ];
+  for (const [name, change] of cases) {
+    await t.test(name, () => {
+      const manifest = casesExample();
+      change(manifest);
+      assert.deepEqual(codes(CASES.checkCases(manifest)), [CASES.REASONS.CASES_INVALID]);
+    });
+  }
+  for (const [name, reason] of HOSTILE('bug_repro')) {
+    await t.test(`reason bug_repro ${name} fails`, () => {
+      const manifest = casesExample();
+      manifest.cases[0].reason = reason;
+      assert.deepEqual(codes(CASES.checkCases(manifest)), [CASES.REASONS.CASES_INVALID]);
+    });
+  }
+  for (const [name, schema] of HOSTILE(CASES.CASES_SCHEMA)) {
+    await t.test(`schema ${name} fails`, () => {
+      const manifest = casesExample();
+      manifest.schema = schema;
+      assert.deepEqual(codes(CASES.checkCases(manifest)), [CASES.REASONS.CASES_INVALID]);
+    });
+  }
+  for (const reason of CASES.CASE_REASONS) {
+    await t.test(`reason ${reason} passes`, () => {
+      const manifest = casesExample();
+      manifest.cases[0].reason = reason;
+      assert.equal(CASES.checkCases(manifest).verdict, 'PASS');
+    });
+  }
+  await t.test('not an object', () => {
+    for (const value of [null, [], 'cases', 3]) assert.deepEqual(codes(CASES.checkCases(value)), [CASES.REASONS.CASES_INVALID]);
+  });
+});
+
+test('cases: CLI exit codes and no echo of unreadable input', (t) => {
+  assert.equal(cli(casesCheckerPath, [casesExamplePath]).status, 0);
+  const bad = casesExample();
+  bad.cases[0].email = 'jane.doe@example.com';
+  const failed = cli(casesCheckerPath, [scratch(t, 'cases.json', bad)]);
+  assert.equal(failed.status, 2);
+  assert.equal(JSON.parse(failed.stdout).verdict, 'FAIL');
+  assert.ok(!failed.stdout.includes('jane.doe'));
+  assert.equal(cli(casesCheckerPath, []).status, 1);
+  assert.equal(cli(casesCheckerPath, ['--names']).status, 1);
+  const broken = cli(casesCheckerPath, [scratch(t, 'broken.json', `{"id": "jane.doe@example.com" ${PLAIN_SECRET}`)]);
+  assert.equal(broken.status, 1);
+  assert.ok(!broken.stderr.includes(PLAIN_SECRET));
+  assert.ok(!broken.stderr.includes('jane.doe'));
+});
+
+test('copied live data guidance covers every privacy guard and links the live-read approval', () => {
+  const guide = fs.readFileSync(path.join(skillRoot, 'references', 'rehearsal.md'), 'utf8');
+  const section = guide.slice(guide.indexOf('## Copied live data'), guide.indexOf('## Approvals'));
+  assert.ok(section.length > 100, 'rehearsal.md should have a Copied live data section before Approvals');
+  for (const guard of ["The owner's OK per run", 'A copy only', 'Outbound off', 'No other access', 'Metadata-only results', 'Removal by the next day']) {
+    assert.ok(section.includes(`**${guard}:**`), `the section should cover: ${guard}`);
+  }
+  assert.ok(section.includes('(../SKILL.md)'), 'the section should link this skill for the live-read approval');
+  assert.ok(section.includes('(release-uat.md)'), 'the section should link the release UAT live_copy rules');
+  assert.ok(section.includes('(../templates/live-cases.example.json)'), 'the section should link the example manifest');
+  for (const reason of CASES.CASE_REASONS) assert.ok(section.includes('`' + reason + '`'), `the section should name reason ${reason}`);
+  assert.ok(section.includes('**Pass A') && section.includes('**Pass B'), 'the section should describe both passes');
 });

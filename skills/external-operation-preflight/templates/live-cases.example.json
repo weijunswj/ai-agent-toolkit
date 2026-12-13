@@ -1,0 +1,29 @@
+{
+  "schema": "toolkit.live-cases.v1",
+  "cases": [
+    {
+      "id": "48213",
+      "reason": "bug_repro",
+      "approval": "owner-ok-run-2026-10-24"
+    },
+    {
+      "id": "3f2c9a1e-7b4d-4c2a-9e8f-1a2b3c4d5e6f",
+      "reason": "old_format",
+      "approval": "owner-ok-run-2026-10-24"
+    },
+    {
+      "id": "doc_7k2m9q4x",
+      "reason": "large_record",
+      "approval": "owner-ok-run-2026-10-24"
+    },
+    {
+      "id": "a91f03c7d2",
+      "reason": "ai_output",
+      "approval": "owner-ok-run-2026-10-24"
+    }
+  ],
+  "cleanup": {
+    "step": "delete the data copy and its database branch after the run, by the next day at the latest",
+    "read_back": "list the provider's branches and copies and confirm this run's copy is gone"
+  }
+}
