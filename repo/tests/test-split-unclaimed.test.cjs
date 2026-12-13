@@ -334,6 +334,34 @@ test('signal 4 follows a root-level extensionless script only where a caller run
   assert.deepEqual(check({ '.github/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: script/test\n', 'script/test': script }), ['script/test line 2 runs pytest tests outside the shard engine, so they run twice or unchecked (called from .github/workflows/ci.yml) (ignore key: pytest)']);
 });
 
+// PR 2084 G2 L1: a `/` before the name follows a root-level script only when the path can resolve to
+// the repository root. A folder or host name before the `/` (`src/test`, a URL ending `/test`) names
+// another file; a dot path, a variable or an expression may be the root.
+// PR 2084 G2 L2: what runs the file includes the end-of-options marker, an option's value word, the
+// file read into a shell's standard input and `cat test | bash`.
+test('signal 4 follows a root-level script by a path that can be the root and by the shapes that run it', () => {
+  const script = '#!/usr/bin/env bash\npytest -q\n';
+  const followed = (caller) => [`test line 2 runs pytest tests outside the shard engine, so they run twice or unchecked (called from ${caller}) (ignore key: pytest)`];
+  const ci = (run) => ({ '.github/workflows/ci.yml': `jobs:\n  a:\n    steps:\n      - run: ${run}\n`, test: script });
+  for (const run of ['ls docs/test', 'cd app/test && make lint', 'curl -fsSLO https://example.com/test', 'npx eslint src/test', 'cat docs/test',
+    'bash -c ./run -- test', 'cat test', 'cat test | grep x', 'grep x < test', 'cat <<test', 'echo x > test']) {
+    assert.deepEqual(check(ci(run)), [], run);
+  }
+  assert.deepEqual(check(ci('npx jest src/test')), ['.github/workflows/ci.yml line 4 runs jest tests outside the shard engine, so they run twice or unchecked (ignore key: jest)'], 'a folder path is another file');
+  for (const run of ['../test', '${GITHUB_WORKSPACE}/test', '${{ github.workspace }}/test', '$env:GITHUB_WORKSPACE/test', '& "$env:GITHUB_WORKSPACE\\test"', '$(pwd)/test', '%GITHUB_WORKSPACE%\\test',
+    'bash -- test', 'bash -e -- test', 'bash -o pipefail -- test', 'pwsh -ExecutionPolicy Bypass -File test', 'pwsh -NoProfile -ExecutionPolicy Bypass -File test',
+    'bash < test', 'bash -s < test', 'bash -s <test', 'bash<test', 'cat test | bash', 'cat test | sudo bash -s', 'cat -- test|sh']) {
+    assert.deepEqual(check(ci(run)), followed('.github/workflows/ci.yml'), run);
+  }
+  assert.deepEqual(check({ 'package.json': JSON.stringify({ scripts: { ci: 'bash -o pipefail -- test' } }), test: script }), followed('package.json'));
+  // Each new shape is read about once on a long line.
+  for (const unit of ['src/test ', 'bash -c x -- test ', 'cat test | x ', 'x < test ']) {
+    const line = size => `echo ${unit.repeat(size)}x`;
+    const growth = hostile.timing(text => check(ci(text)), line);
+    assert.ok(growth.ok, `${JSON.stringify(unit)}: ${growth.message}`);
+  }
+});
+
 test('an ignore with a reason answers a finding; an unused ignore, or one without a reason, is a finding', () => {
   const files = { 'repo/tests/fixtures/app/test_x.py': '', 'repo/tests/fixtures/app/conftest.py': '', 'tools/a/test_y.py': '' };
   const ignores = [{ glob: 'repo/tests/fixtures/**', reason: 'fixtures other tests read as data' }, { glob: 'tools/*/test_*.py', reason: 'a vendored tool whose tests run upstream' }];

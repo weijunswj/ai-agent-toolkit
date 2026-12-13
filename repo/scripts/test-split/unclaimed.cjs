@@ -18,8 +18,9 @@
 //      file, a package.json script, or a script they call holds, with `/` or `\` before it; each
 //      tracked file with no extension one of them names by its repo-relative path, when its first line
 //      is a #! naming a shell (a root-level one, whose path is a bare word, only where a caller runs
-//      it: by a path such as `./test`, or after a shell, `source` or `.`); and every tracked Makefile
-//      once one of them runs make. A script in
+//      it: by a path that can be the root such as `./test` or `$DIR/test`, never `src/test`; after a
+//      shell, `source` or `.` and its options; into a shell's input, `bash < test` or
+//      `cat test | bash`); and every tracked Makefile once one of them runs make. A script in
 //      another language (a Python or JavaScript file a step runs), and a file with no extension named
 //      only by its base name (a step that changes folder and runs `./test`), are not read.
 //
@@ -172,43 +173,101 @@ function mentions(scanned, base) {
 }
 
 // What runs a file named on its own: a shell (by name or absolute path), `source` or `.`, then any
-// options (read lowercased): short or long flags (`-eu`, `--norc`, `+x`), a set option with its name
-// (`-o pipefail`, `-eo pipefail`, `+o`, bash's `-O` and `+O`) or a startup file option with its file
-// (`--rcfile f`). runsFileBefore reads the words back from the file name, at most MAX_SHELL_WORDS
-// of them: past that many options it counts the file as run, so a missed follow cannot hide there.
+// options (read lowercased): short or long flags (`-eu`, `--norc`, `+x`), the end-of-options marker
+// `--`, or an option and its value word (`-o pipefail`, `-O extglob`, `--rcfile f`, pwsh's
+// `-ExecutionPolicy Bypass`), except the word after a command option (`-c`, `-ec`, pwsh's `-Command`),
+// which is code. A file read into a shell's standard input (`bash < test`, `bash -s <test`) is run
+// too, with the same options before the `<`; a here-document (`<<`) is not. runsFileBefore reads the
+// words back from the file name, at most MAX_SHELL_WORDS of them: past that many options it counts
+// the file as run, so a missed follow cannot hide there.
 const RUNS_FILE = /^(?:\/(?:[a-z0-9_.-]+\/)*)?(?:(?:a|ba|da|k|z)?sh|pwsh|source|\.)$/;
-const SHELL_FLAG = /^(?:--?[a-z][a-z-]*|\+[a-z]+)$/;
-const SHELL_SET_OPTION = /^[-+][a-z]*o$/;
-const SHELL_SET_NAME = /^[a-z_]+$/;
-const SHELL_FILE_OPTION = /^--(?:rcfile|init-file)$/;
+const SHELL = /^(?:\/(?:[a-z0-9_.-]+\/)*)?(?:(?:a|ba|da|k|z)?sh|pwsh)$/;
+const CAT = /^(?:\/(?:[a-z0-9_.-]+\/)*)?cat$/;
+const SHELL_FLAG = /^(?:--?[a-z][a-z-]*|\+[a-z]+|--)$/;
+const COMMAND_OPTION = /^(?:-[a-z]{0,3}c[a-z]{0,3}|--?command(?:withargs)?|-encodedcommand)$/;
 const COMMAND_BREAK = /[;&|()]/;
 const MAX_SHELL_WORDS = 64;
 
-// Whether text[lineStart, at), a line's text before a file name, ends with what runs that file.
-function runsFileBefore(text, lineStart, at) {
+// The words of a line read back from a position: word() returns the word before the last one read,
+// or '' at the line start.
+function wordsBack(text, lineStart, at) {
   let pos = at;
-  if (pos === lineStart || !/\s/.test(text[pos - 1])) return false;
-  const word = () => {
+  return () => {
     while (pos > lineStart && /\s/.test(text[pos - 1])) pos -= 1;
     const stop = pos;
     while (pos > lineStart && !/\s/.test(text[pos - 1])) pos -= 1;
     return text.slice(pos, stop);
   };
+}
+
+// Whether text[lineStart, at), a line's text before a file name, ends with what runs that file.
+function runsFileBefore(text, lineStart, at) {
+  if (at === lineStart || !/[\s<]/.test(text[at - 1])) return false;
+  const word = wordsBack(text, lineStart, at);
   let current = word();
+  if (current.endsWith('<')) {
+    if (current.endsWith('<<')) return false;
+    current = current.slice(0, -1) || word();
+  }
   for (let read = 0; read < MAX_SHELL_WORDS; read += 1) {
     if (!current) return false;
+    if (SHELL_FLAG.test(current)) {
+      current = word();
+      continue;
+    }
+    if (RUNS_FILE.test(current.split(COMMAND_BREAK).at(-1))) return true;
+    if (COMMAND_BREAK.test(current)) return false;
+    // Not a flag and not what runs the file: the value of the option before it, or the end.
     const before = word();
-    if ((SHELL_SET_OPTION.test(before) && SHELL_SET_NAME.test(current)) || (SHELL_FILE_OPTION.test(before) && !COMMAND_BREAK.test(current))) current = word();
-    else if (SHELL_FLAG.test(current)) current = before;
-    else return RUNS_FILE.test(current.split(COMMAND_BREAK).at(-1));
+    if (!SHELL_FLAG.test(before) || before === '--' || COMMAND_OPTION.test(before)) return false;
+    current = word();
   }
   return true;
 }
 
+// Whether the file named at text[at, end) is read by cat (and its flags) and piped into a shell on
+// its line: `cat test | bash`, `cat test | sudo bash -s`. Any shell word in the piped command counts,
+// read up to the next command break, at most MAX_SHELL_WORDS words.
+function catsIntoShell(text, lineStart, lineEnd, at, end) {
+  if (at === lineStart || !/\s/.test(text[at - 1])) return false;
+  const word = wordsBack(text, lineStart, at);
+  let current = word();
+  for (let read = 0; SHELL_FLAG.test(current) && read < MAX_SHELL_WORDS; read += 1) current = word();
+  if (!CAT.test(current.split(COMMAND_BREAK).at(-1))) return false;
+  const stop = lineEnd === -1 ? text.length : lineEnd;
+  let pos = end;
+  while (pos < stop && /\s/.test(text[pos])) pos += 1;
+  if (text[pos] !== '|' || text[pos + 1] === '|') return false;
+  pos += 1;
+  for (let read = 0; read < MAX_SHELL_WORDS; read += 1) {
+    while (pos < stop && /\s/.test(text[pos])) pos += 1;
+    const start = pos;
+    while (pos < stop && !/\s/.test(text[pos]) && !COMMAND_BREAK.test(text[pos])) pos += 1;
+    if (pos === start) return false;
+    if (SHELL.test(text.slice(start, pos))) return true;
+  }
+  return false;
+}
+
+// Whether text[lineStart, at), a line's text before a root-level file's name, ends with a path that
+// can resolve to the repository root: a `/` after nothing a name holds (`./test`, `../test`,
+// `${{ github.workspace }}/test`, `${DIR}/test`, `$(pwd)/test`, `%DIR%/test`, `~/test`, `/test`) or
+// after a variable (`$DIR/test`, pwsh's `$env:DIR/test`). A folder or host name before the `/`
+// (`src/test`, `https://example.com/test`) names another file. The name read back stops at the `/`,
+// so a long line is read about once.
+function rootPathBefore(text, lineStart, at) {
+  if (at === lineStart || text[at - 1] !== '/') return false;
+  let pos = at - 1;
+  while (pos > lineStart && NAME_CHAR.test(text[pos - 1])) pos -= 1;
+  if (!/[^.]/.test(text.slice(pos, at - 1))) return true;
+  return text[pos - 1] === '$' || (text[pos - 1] === ':' && pos - 5 >= lineStart && text.slice(pos - 5, pos - 1) === '$env');
+}
+
 // Whether a text read by pathText runs a root-level file with no extension, whose path is its base
-// name and so any word (`echo test`, `if test -f`): named by a path (`./test`, `$DIR/test`), or after
-// what runs a file (runsFileBefore) on its line. A shell finds no such file on PATH by the bare name.
-// The line start moves forward with the matches, so a long line is read about once.
+// name and so any word (`echo test`, `if test -f`): named by a path that can be the root
+// (rootPathBefore), after what runs a file (runsFileBefore), or read by cat into a shell
+// (catsIntoShell), on its line. A shell finds no such file on PATH by the bare name. The line start
+// moves forward with the matches, so a long line is read about once.
 function runsRootFile(scanned, name) {
   const text = scanned.toLowerCase();
   const base = name.toLowerCase();
@@ -218,8 +277,7 @@ function runsRootFile(scanned, name) {
     while (lineEnd !== -1 && lineEnd < at) { lineStart = lineEnd + 1; lineEnd = text.indexOf('\n', lineStart); }
     const end = at + base.length;
     if (end !== text.length && NAME_CHAR.test(text[end])) continue;
-    if (at > 0 && text[at - 1] === '/') return true;
-    if (runsFileBefore(text, lineStart, at)) return true;
+    if (rootPathBefore(text, lineStart, at) || runsFileBefore(text, lineStart, at) || catsIntoShell(text, lineStart, lineEnd, at, end)) return true;
   }
   return false;
 }
