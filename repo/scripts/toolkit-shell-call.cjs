@@ -171,6 +171,17 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
       while (index + 1 < text.length && text[index + 1] !== '\n') index += 1;
       continue;
     }
+    // A lone unquoted `&` ends a command as `;` does, glued or not (`git push origin feat&`,
+    // `echo a&git push`). It stays in its word after `<` or `>` (`2>&1`, `<&3`); before `>` it opens a
+    // redirection word of its own (`feat&>out.log` is `feat`, then `&>out.log`); first in a command it is
+    // PowerShell's call operator (`& git push`), read as a word.
+    if (char === '&' && next !== '&') {
+      if (started && /[<>]/.test(text[index - 1])) word += char;
+      else if (next === '>') { finishWord(); offset = index; word = char; started = true; }
+      else if (!words.length && !started) { word = char; started = true; }
+      else finishCommand();
+      continue;
+    }
     if (char === ';' || char === '|' || char === '\n' || char === '(' || char === ')' || (char === '&' && next === '&')) {
       finishCommand(char === '(');
       if ((char === '|' || char === '&') && next === char) index += 1;
@@ -949,6 +960,8 @@ function scriptWords(words, expanding) {
 }
 function executableCommands(text, depth = 0, context = {}) {
   if (typeof text !== 'string' || text.length > 1024 * 1024 || depth > 4) {
+    // A caller that passes an `unread` object learns that part of its text was left unread.
+    if (context.unread) context.unread.cut = true;
     if (typeof text === 'string' && !/\bgh\b/i.test(text)) return [];
     throw new Error('Executable command read bound exceeded.');
   }

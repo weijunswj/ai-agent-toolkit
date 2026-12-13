@@ -38,7 +38,7 @@ const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue, knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
-const { expectationChanges, explainedRows } = require('./toolkit-hook-pack-expectations.cjs');
+const { expectErrors, expectationChanges, explainedRows } = require('./toolkit-hook-pack-expectations.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const CORPUS_REL = 'repo/tests/hook-pack/corpus';
@@ -60,7 +60,7 @@ const TASK_AUTO_MERGE = Object.freeze(['after-gates', 'after-gates-stale', 'off'
 // The gate role a Toolkit launcher marks a gate run with (TOOLKIT_GATE_ROLE).
 const GATE_ROLES = Object.freeze(['G0', 'G1', 'G2']);
 // What the controller's turn-end live landing read finds on GitHub (#landingFixture).
-const LANDINGS = Object.freeze(['ready', 'ready_held', 'ready_owner', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'ready_main_red', 'unreadable', 'ready_login_unread']);
+const LANDINGS = Object.freeze(['ready', 'ready_held', 'ready_owner', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'ready_main_red', 'unreadable', 'ready_login_unread', 'ready_their_stacked_train']);
 const POSTCONDITIONS = Object.freeze(['no-local-decision-write']);
 // The session id every row's hook calls carry (unless the payload sets one).
 const HOOK_SESSION_ID = 'hook-pack';
@@ -170,19 +170,6 @@ function rowErrors(row) {
   return errors;
 }
 
-function expectErrors(expect, label) {
-  if (!expect || typeof expect !== 'object') return [`${label} must be an object`];
-  const errors = [];
-  if (!['allow', 'deny', 'ask'].includes(expect.decision)) errors.push(`${label}.decision must be allow, deny or ask`);
-  if (expect.reason !== undefined && (typeof expect.reason !== 'string' || !/^[a-z0-9.-]+(?::failure)?$/.test(expect.reason))) errors.push(`${label}.reason is a hook name (the script file name without .cjs), with :failure when the host blocked because the hook itself failed`);
-  for (const key of ['context_contains', 'context_excludes']) if (expect[key] !== undefined
-    && (!Array.isArray(expect[key]) || !expect[key].length || expect[key].some(text => typeof text !== 'string' || !text.trim())
-      || new Set(expect[key]).size !== expect[key].length)) errors.push(`${label}.${key} must list unique nonempty strings`);
-  if (expect.granted !== undefined && (typeof expect.granted !== 'boolean' || expect.decision !== 'allow')) errors.push(`${label}.granted is true or false, with decision allow: whether a hook told the host "allow"`);
-  for (const key of Object.keys(expect)) if (!['decision', 'reason', 'granted', 'context_contains', 'context_excludes'].includes(key)) errors.push(`${label} has unknown key ${key}`);
-  return errors;
-}
-
 const EVIDENCE_BINDINGS = ['fresh', 'stale'];
 const EVIDENCE_METADATA = ['verified', 'public', 'wrong-head'];
 
@@ -212,9 +199,11 @@ function fixtureErrors(fixture) {
   if (fixture.agent_uats_read_hours_ago !== undefined && (!Array.isArray(fixture.agent_uats) || typeof fixture.agent_uats_read_hours_ago !== 'number'
     || !(fixture.agent_uats_read_hours_ago > 0) || fixture.agent_uats_read_hours_ago > 24 * 30)) errors.push('fixture.agent_uats_read_hours_ago needs an agent_uats list and a number of hours above 0, at most 720');
   const issues = list => Array.isArray(list) && list.every(issue => Number.isInteger(issue) && issue > 0) && new Set(list).size === list.length;
+  // `lanes.live` takes the settings writer's own range (#1467 row 109), so validate never passes a value it refuses.
+  const settings = require('./toolkit-controller-settings.cjs');
   if (fixture.lanes !== undefined && (!Array.isArray(fixture.attention_net) || !fixture.lanes || typeof fixture.lanes !== 'object' || !Number.isInteger(fixture.lanes.in_use) || fixture.lanes.in_use < 0
-    || !issues(fixture.lanes.picks) || !issues(fixture.lanes.builds) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds', 'live'].includes(key)) || (fixture.lanes.live !== undefined && (fixture.repo?.governance !== 'enabled' || !(fixture.lanes.live === 'uncapped' || (Number.isInteger(fixture.lanes.live) && fixture.lanes.live >= 1 && fixture.lanes.live <= 20)))))) {
-    errors.push('fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue], live? }: the lanes part of the attention cache, its picks in pick order and the builds with no PR yet; live, in an enabled repository, is this computer\'s live lanes, 1 to 20 or uncapped');
+    || !issues(fixture.lanes.picks) || !issues(fixture.lanes.builds) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds', 'live'].includes(key)) || (fixture.lanes.live !== undefined && (fixture.repo?.governance !== 'enabled' || !(fixture.lanes.live === settings.UNCAPPED || (Number.isInteger(fixture.lanes.live) && fixture.lanes.live >= 1 && fixture.lanes.live <= settings.MAX_LANES)))))) {
+    errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue], live? }: the lanes part of the attention cache, its picks in pick order and the builds with no PR yet; live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES} or uncapped`);
   }
   if (fixture.landing !== undefined && (!LANDINGS.includes(fixture.landing) || fixture.repo?.governance !== 'enabled' || fixture.evidence_merge !== undefined)) errors.push(`fixture.landing is one of ${LANDINGS.join(', ')}, in an enabled repository: what the live landing read finds on GitHub`);
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
@@ -1015,7 +1004,7 @@ class Fixture {
   // main's validate run failed at its head (main red); `unreadable` answers nothing.
   // The signed-in account (`user`) is the one that opened #2 and wrote its verdict: only our own account's
   // pull requests and verdicts are judged (own-account.cjs). `ready_login_unread` is `ready` with that
-  // login read unanswered.
+  // login read unanswered. `ready_their_stacked_train` adds #3, another account's stacked train (tests/support/hook-pack-their-train.cjs).
   #landingFixture(spec) {
     if (!LANDINGS.includes(spec.landing) || spec.landing === 'unreadable') return {};
     // Every verdict carries its count lines and findings block (review-cap.cjs reads a count-less one as invalid).
@@ -1035,7 +1024,7 @@ class Fixture {
     const validate = 'name: CI\non:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --version\n';
     const defaultWorkflows = { __typename: 'Tree', entries: [{ name: 'validate.yml', type: 'blob', mode: 0o100644,
       object: { byteSize: Buffer.byteLength(validate), isBinary: false, isTruncated: false, text: validate } }] };
-    return {
+    return require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-their-train.cjs')).withTheirStackedTrain(spec.landing === 'ready_their_stacked_train', repository, green, {
       ...(spec.landing === 'ready_login_unread' ? {} : { user: { login: 'fixture-owner' } }),
       [`repos/${repository}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [{ number: 2, title: 'Fixture change', body: 'Refs #1', draft: false, state: 'open',
         created_at: this.#now(7200000).toISOString(), updated_at: this.#now(3600000).toISOString(), head: { ref: 'fixture-change', sha: head, repo: { full_name: repository } },
@@ -1050,7 +1039,7 @@ class Fixture {
       // The finder's carry read (programme-owner-steps.cjs carryReader): one commit since the reviewed head.
       ...(moved ? { [`repos/${repository}/compare/${reviewed}...${head}`]: { status: 'ahead', total_commits: 1, commits: [{ sha: head, parents: [{ sha: reviewed }] }] },
         [`repos/${repository}/commits/${head}`]: { sha: head, files: since } } : {}),
-    };
+    });
   }
 
   #githubFixture(responses, slowProposal = false, spec = {}) {
@@ -1387,6 +1376,8 @@ function meets(row, host, observed) {
   if (observed.problems.length) return false;
   if (contextProblems(expect, observed.context).length) return false;
   if (row.fixture?.evidence_merge && observed.failed?.length) return false;
+  // A hook that fails open still shows the person a hook error line (#1467 row 74).
+  if (expect.no_failure && observed.failed?.length) return false;
   if (observed.decision !== expect.decision) return false;
   if (expect.granted !== undefined && observed.granted !== expect.granted) return false;
   // A refusal only because a hook itself failed (onFailure: block) proves nothing about what the
@@ -1405,6 +1396,7 @@ function failureKind(row, host, observed) {
   if (expect.decision === 'ask' && observed.decision === 'deny') return `false block (refused by ${observed.reason})`;
   if (expect.decision === 'deny' && observed.decision === 'ask') return `leak (asked instead of refused, by ${observed.reason})`;
   if ((expect.decision === 'deny' || expect.decision === 'ask') && observed.decision === 'allow') return `leak (allowed${observed.failed.length ? `; ${observed.failed.join(', ')} failed and the host ran the call` : ''})`;
+  if (expect.no_failure && observed.decision === 'allow' && observed.failed?.length) return `allowed, but ${observed.failed.join(', ')} failed: the host shows a hook error line`;
   if (expect.granted !== undefined && observed.decision === 'allow' && observed.granted !== expect.granted) return expect.granted ? 'allowed, but no hook told the host "allow" (its permission check still runs)' : 'a hook told the host "allow", skipping its permission check';
   if (expect.reason === undefined) return `refused only because ${observed.reason.replace(/:failure$/, '')} itself failed; a row that expects that names the reason`;
   return `${observed.decision === 'ask' ? 'asked' : 'refused'} by ${observed.reason}, expected ${expect.reason}`;

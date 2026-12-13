@@ -4671,9 +4671,11 @@ function findStateBlock(text, name = BLOCK_NAME, { literal = false } = {}) {
       open = null;
       continue;
     }
+    // The pass report names the shape and its line, which the broken-block next step relies on (#1467 row 50).
+    if (end) return { error: `${name} END line with no BEGIN at line ${index + 1}` };
     return { error: `malformed state block marker at line ${index + 1}` };
   }
-  if (open) return { error: `${name} block BEGIN without END` };
+  if (open) return { error: `${name} block BEGIN without END (BEGIN at line ${open.index + 1})` };
   return { block: found };
 }
 
@@ -6809,9 +6811,8 @@ class ProgrammeGraphReader {
     return response.json.login;
   }
 
-  // The account whose pull requests this controller acts on (own-account.cjs, #1934): the one it was
-  // given, else in the cloud sweep the repository's owner (cloudOwnerAccount), else the signed-in user,
-  // read once. A read that fails is an unknown account, which every reader of it treats as fail closed; an
+  // The account whose pull requests this controller acts on (own-account.cjs, #1934): in the cloud sweep
+  // the repository's owner (cloudOwnerAccount), else the signed-in user, read once. A read that fails is an unknown account, which every reader of it treats as fail closed; an
   // expired sign-in still stops the pass.
   ownAccount() {
     if (this.account) return this.account;
@@ -6857,11 +6858,12 @@ class ProgrammeGraphReader {
   }
 
   // `cloudOwner`: the repository owner the cloud sweep's workflow names (null outside the cloud sweep).
-  constructor({ transport, repository, login = null, account = null, cloudOwner = null }) {
+  constructor({ transport, repository, login = null, cloudOwner = null }) {
     this.transport = transport;
     this.repository = repository;
     this.login = login;
-    this.account = account;
+    // The account ownAccount reads, once.
+    this.account = null;
     this.cloudOwner = cloudOwner;
   }
 
@@ -7404,16 +7406,18 @@ class ProgrammeInventory {
 // `repository`, `owner/repo#n`: issue -> sorted PR numbers. A body that names no issue that way
 // references the tasks its own PATH block names (pathIssues). With `account` (own-account.cjs, #1934)
 // only the pull requests that account (or a bot) opened claim a task: another account's pull request is
-// never ours to link, track or land. With the account unknown (or none given) every pull request claims.
-function referencedIssues(prs, { repository = null, account = null } = {}) {
+// never ours to link, track or land. With the account unknown a person's pull request claims only the
+// tasks `recorded(issue, number)` says already record it (claimsFor). With no account every one claims.
+function referencedIssues(prs, { repository = null, account = null, recorded = () => false } = {}) {
   const { namedTasks } = require('./programme-rows.cjs');
   const references = new Map();
   const carriers = carrierNumbers(prs.map(pr => ({ ...pr, state: pr.state || (pr.merged_at ? 'MERGED' : 'OPEN'), head: pr.head || pr.head_sha || null })));
-  for (const pr of prs.filter(pr => claimsFor(account, pr))) {
+  for (const pr of prs) {
     // A merge train Refs every member's task; the members it carries answer for them, so it names none.
     if (carriers.has(pr.number)) continue;
     const named = namedTasks(pr.body, { repository });
     for (const number of named.length ? named : pathIssues(pr.body, pr.number)) {
+      if (!claimsFor(account, pr, recorded(number, pr.number))) continue;
       const list = references.get(number) || [];
       if (!list.includes(pr.number)) references.set(number, [...list, pr.number].sort((a, b) => a - b));
     }
@@ -7421,11 +7425,12 @@ function referencedIssues(prs, { repository = null, account = null } = {}) {
   return references;
 }
 
-// Whether pull request `pr` may claim a task or owe an open-PR finding for `account` (own-account.cjs):
-// one that account or a bot opened, or any while the account is unknown (the reads stay as they were, so
-// a claim or finding is never dropped on a login that could not be read).
-function claimsFor(account, pr) {
-  return !account?.known || account.actsOn(pr);
+// The claim helpers (own-account.cjs claimsFor and recordedOn), loaded on first use.
+function claimsFor(account, pr, recorded = false) {
+  return require('./own-account.cjs').claimsFor(account, pr, recorded);
+}
+function recordedOn(docOf) {
+  return require('./own-account.cjs').recordedOn(docOf);
 }
 
 // The tasks a PR's own PATH block names: on each path line, the issue just before "PR #<this PR>".
@@ -7683,7 +7688,10 @@ function withoutCarriers(items) {
   const carriers = carrierNumbers(items);
   return items.filter(item => !carriers.has(item.number));
 }
-const excludedGraphPr = pr => Boolean(pr && (GRAPH_BOTS.has(pr.author) || pr.branch?.startsWith(GRAPH_GENERATED_BRANCH_PREFIX)));
+// An automation branch the landing route never treats as task work (landing-route.cjs AUTOMATION_BRANCHES,
+// such as the programme file update) is excluded the same way (#1467 row 102).
+const excludedGraphPr = pr => Boolean(pr && (GRAPH_BOTS.has(pr.author) || pr.branch?.startsWith(GRAPH_GENERATED_BRANCH_PREFIX)
+  || require('./landing-route.cjs').AUTOMATION_BRANCHES.some(pattern => pattern.test(String(pr.branch || '')))));
 
 // The names whose deciding result at the head failed, each once. A failed run a newer run of the same
 // producer replaced is not a failing job, and a name only skipped or neutral runs failed (a matrix
@@ -7747,7 +7755,7 @@ function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
   // stack; each alone where merge trains are off), only when a pull request could be ready (one open
   // and not a draft).
   if (open.some(pr => !pr.draft)) attempt(() => { facts.boarding = readBoarding(reader, binding, open, now); }, code => { facts.boarding = null; facts.boarding_unread = code; });
-  const unowned = open.length ? openPrRows({ open, parent, docs, now, account: reader.ownAccount() }).filter(row => !row.task && !row.elsewhere).map(row => row.number) : [];
+  const unowned = open.length ? openPrRows({ open, parent, docs, now, account: reader.ownAccount() }).filter(row => !row.task && !row.elsewhere && !row.held).map(row => row.number) : [];
   if (unowned.length) {
     attempt(() => {
       for (const [number, pr] of reader.pullRequests(unowned)) {
@@ -7786,7 +7794,7 @@ function boardingOf(read, open, required, now, options = {}) {
   if (!(account instanceof OwnAccount)) throw new TypeError('boardingOf needs the controller\'s own account (own-account.cjs)');
   const { movedPast, verdictFor, verdictHeads } = require('./g2-verdict.cjs');
   const { mainCheckMayStart } = require('./issue-closure.cjs');
-  const { TRAIN_CAP, failedBoarding, landingRoute } = require('./landing-route.cjs');
+  const { TRAIN_CAP, failedBoarding, landingRoute, theirLandings } = require('./landing-route.cjs');
   const branch = read.main.branch;
   // Our own pull requests (and bots', handled as before: own-account.cjs actsOn), each with only the comments
   // our account wrote; every other account's is named only.
@@ -7806,7 +7814,10 @@ function boardingOf(read, open, required, now, options = {}) {
   const trainPrs = trainsOff ? [] : open.filter(pr => (pr.train || []).length && ownTrain(pr)).sort((a, b) => a.number - b.number);
   const held = new Set(trainPrs.flatMap(pr => pr.train.map(row => row.pr)));
   const isTrain = number => trainPrs.some(train => train.number === number);
-  const theirTrain = number => !trainsOff && open.some(pr => pr.number === number && (pr.train || []).length && (!here || String(pr.head_repo || '').toLowerCase() === here) && !ours(number));
+  // Another account's landing in flight (landing-route.cjs theirLandings, the rule find and build read):
+  // its train that is not a draft, on any base.
+  const theirs = trainsOff ? [] : theirLandings(open.filter(pr => (pr.train || []).length && (!here || String(pr.head_repo || '').toLowerCase() === here))
+    .map(pr => ({ pr: pr.number, draft: pr.draft === true, ours: ours(pr.number) })));
   // Main's CI runs while a required check (every check when none is required) has a run not finished,
   // or has no run at main's head yet while that head is new (issue-closure.cjs mainCheckMayStart:
   // GitHub makes a push's check runs a little after it lands); after that, a check with no run on main
@@ -7850,10 +7861,9 @@ function boardingOf(read, open, required, now, options = {}) {
       .filter(entry => entry.from && entry.carried !== true).sort((a, b) => a.number - b.number)
     : null;
   const ready = [];
-  const lone = [];
+  const lone = [...theirs];
   for (const [number, landing] of read.pulls) {
-    if (landing.draft || landing.base !== branch || held.has(number) || isTrain(number)) continue;
-    if (theirTrain(number)) { lone.push(number); continue; }
+    if (theirs.includes(number) || landing.draft || landing.base !== branch || held.has(number) || isTrain(number)) continue;
     if ((landing.files || []).includes(VERSION_FILE)) {
       if (checksRunning(landing)) lone.push(number);
       continue;
@@ -8216,21 +8226,21 @@ function dependencyPolicy(binding) {
   return { auto_merge: binding?.dependency_updates?.auto_merge === 'patch-minor' ? 'patch-minor' : 'off', ready: newReadersReady(binding) };
 }
 // Another account's pull request (`account`, own-account.cjs, #1934) is only named: it claims no task
-// and owes no finding (`elsewhere` true); with the account unknown or none given, every one is read.
+// and owes no finding (`elsewhere` true); with no account given, every one is read. While the account is unknown
+// a person's pull request keeps only the claims on record, and one no task owns decides no finding (`held` true:
+// diffOpenPrs holds its open finding, so a pass that cannot tell whose it is never raises or clears one).
 function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(), now, binding = null, account = null }) {
   const time = Date.parse(now);
   const dependency = binding ? dependencyPolicy(binding) : null;
-  const claims = referencedIssues(open, { repository: parent.repository, account });
+  const claims = referencedIssues(open, { repository: parent.repository, account, recorded: recordedOn(issue => docs.get(issue)) });
   const findings = new Map(openFindings(parent.attention).map(entry => [entry.id, entry]));
   const row = (where, pr) => {
-    if (where === 'repo' && !claimsFor(account, pr)) {
-      return { where, number: pr.number, title: pr.title || '', draft: pr.draft === true, opened_at: pr.created_at || null, task: null, elsewhere: true,
-        owner: `another account (${pr.author || 'not named'})`, next: `left alone: opened by ${pr.author || 'an account GitHub did not name'}, not ${account.login} (one controller per GitHub account)`,
-        red: false, failing: [], code: null, head: null };
-    }
+    const scope = where === 'repo' && account ? account.claims(pr) : 'all';
+    if (scope === 'none') return require('./own-account.cjs').unclaimedRow(where, pr, account, scope);
     const tasks = where === 'store' ? [] : parent.outcomes.filter(outcome => docs.get(outcome.issue)?.pr?.number === pr.number || claims.get(outcome.issue)?.includes(pr.number));
     const task = tasks.find(outcome => statusText(outcome, docs.get(outcome.issue)) === 'IN PROGRESS')
       || tasks.find(outcome => !docs.get(outcome.issue) && !isFinished(outcome, null)) || null;
+    if (scope === 'recorded' && !task) return require('./own-account.cjs').unclaimedRow(where, pr, account, scope);
     const facts = where === 'store' || task ? null : checks.get(pr.number) || null;
     const head = facts?.head || pr.head_sha || null;
     const known = Boolean(facts) && facts.state !== 'UNKNOWN';
@@ -8588,7 +8598,9 @@ class Reconciler {
     // Every open PR that names a catalogued task gets the links and status blocks, so the open
     // list is read on every pass that plans page writes.
     const openList = prGraph ? prGraph.openListed : this.reader.openPullRequests();
-    const references = prGraph ? prGraph.openReferences : referencedIssues(openList, { repository: this.binding.repository, account: this.reader.ownAccount() });
+    const references = prGraph ? prGraph.openReferences : referencedIssues(openList, { repository: this.binding.repository, account: this.reader.ownAccount(), recorded: recordedOn(issue => children.get(issue)?.doc) });
+    // What holds a detach: as `references`, but with the login unread any person's open pull request naming a task holds it (as the apply checks).
+    const detachHolds = this.reader.ownAccount().known ? references : referencedIssues(openList, { repository: this.binding.repository, account: this.reader.ownAccount(), recorded: () => true });
     const prHeads = new Map(openList.map(pr => [pr.number, pr.head_sha || null]));
     // When each open PR last changed; a row from an older cache has none and counts as moving.
     const prUpdated = new Map(openList.map(pr => [pr.number, pr.updated_at || null]));
@@ -8618,7 +8630,7 @@ class Reconciler {
     const rowStates = this.rowFacts(parent, children, outcomes, prGraph, comments);
     if (closing && !sweep) this.pass.planning();
     this.pass.phaseAt('planning');
-    return { issues, subIssues, blockedBy, prs, outcomes, journals, references, comments, prPages, prHeads, prUpdated, discovery, additions, prGraph, closing, openPrs, boardVerdicts, rowStates,
+    return { issues, subIssues, blockedBy, prs, outcomes, journals, references, detachHolds, comments, prPages, prHeads, prUpdated, discovery, additions, prGraph, closing, openPrs, boardVerdicts, rowStates,
       ...(sweep ? { sweep: { ...sweep.result, scoped } } : {}) };
   }
 
@@ -8698,7 +8710,7 @@ class Reconciler {
     const urgent = new Set(reasons.flat());
     this.sweepOrder = order;
     const discussion = this.discussion(parent.parent_issue, issues.get(parent.parent_issue), cache);
-    const graph = this.listGraph(parent, outcomes);
+    const graph = this.listGraph(parent, outcomes, recordedOn(stored));
     const openPrs = this.openPrFacts(parent, children, graph);
     const closing = this.closing.scan(parent, graph, this.now, excludedGraphPr);
     this.pass.planning();
@@ -8810,8 +8822,8 @@ class Reconciler {
   }
 
   // The PR lists and every task's links, for the queued pass's discovery. The per-task reads of the
-  // graph (a confirmed merge, an older PR) happen later, only for the tasks read.
-  listGraph(parent, outcomes) {
+  // graph (a confirmed merge, an older PR) happen later, only for the tasks read. `recorded` (recordedOn): the claims an unread login keeps.
+  listGraph(parent, outcomes, recorded) {
     let requests = 0;
     let pages = 0;
     const budget = DISCOVERY_BASE + Math.ceil(outcomes.length / 20);
@@ -8834,7 +8846,7 @@ class Reconciler {
       catch (error) { if (error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; }
     }
     return { openListed: open.list, openComplete: open.complete, closedListed: closed.list, closedComplete: closed.complete,
-      openReferences: referencedIssues(open.list, { repository: this.binding.repository, account: this.reader.ownAccount() }), links, requests, pages, watermark, scanStarted };
+      openReferences: referencedIssues(open.list, { repository: this.binding.repository, account: this.reader.ownAccount(), recorded }), links, requests, pages, watermark, scanStarted };
   }
 
   // The parent's comments. With a copy from an earlier pass only the comments changed since its
@@ -8896,11 +8908,13 @@ class Reconciler {
       try { closedListed=this.reader.graphPullRequests('closed',page,watermark); listed.push(...closedListed); }
       catch(error) { incomplete(outcomes.map(outcome=>outcome.issue),error); listsComplete=false; closedComplete=false; }
     }
-    // Only our own pull requests (and bots') claim a task, by body or by GitHub's links (#1934).
+    // Only our own pull requests (and bots') claim a task, by body or by GitHub's links; with the login unread a person's keeps only the claims on record (claimsFor).
     const account = this.reader.ownAccount();
+    const recorded = recordedOn(issue => children.get(issue)?.doc);
     const ours = pr => claimsFor(account, pr);
-    const references = referencedIssues(listed, { repository: this.binding.repository, account });
-    const openReferences = referencedIssues(openListed, { repository: this.binding.repository, account });
+    const theirs = pr => Boolean(account) && account.claims(pr) === 'none';
+    const references = referencedIssues(listed, { repository: this.binding.repository, account, recorded });
+    const openReferences = referencedIssues(openListed, { repository: this.binding.repository, account, recorded });
     const listedCarriers = carrierNumbers(listed);
     const linked = new Set();
     // The parent's timeline can be arbitrarily long and is not task-discovery evidence.
@@ -8920,7 +8934,7 @@ class Reconciler {
           const link=links.get(number);
           if (!link?.complete || !listsComplete) { incomplete([number],{}); continue; }
           const prior = children.get(number)?.doc?.prs || [];
-          const linkedHistory=link.history.filter(ours);
+          const linkedHistory=link.history.filter(pr=>claimsFor(account,pr,recorded(number,pr.number)));
           const history=[...linkedHistory,...listed.filter(pr=>(references.get(number)||[]).includes(pr.number))];
           if (scoped && !scoped.has(number)) {
             for (const pr of [...history, ...prior, ...(children.get(number)?.doc?.pr?.number ? [children.get(number).doc.pr] : [])]) linked.add(pr.number);
@@ -9016,13 +9030,18 @@ class Reconciler {
     }
     const complete = listsComplete && [...discovery.values()].every(entry=>entry.complete);
     for(const [number,pr] of selectedPrs) if(discovery.get(number)?.complete) prs.set(number,pr);
-    // Another account's pull request owes no PR_WITHOUT_TASK: it is never ours to link.
-    const theirs = number => { const pr = listed.find(entry => entry.number === number); return Boolean(pr) && !ours(pr); };
+    // Another account's pull request owes no PR_WITHOUT_TASK: it is never ours to link. One whose opener could not be judged (the login unread) raises none, and an open finding on it is held below.
+    const theirsListed = number => { const pr = listed.find(entry => entry.number === number); return Boolean(pr) && theirs(pr); };
     const withoutTask = complete ? listed.filter(pr=> !excludedGraphPr(pr) && !listedCarriers.has(pr.number) && !linked.has(pr.number) && ours(pr)
       && (pr.state==='OPEN' || watermark && Date.parse(pr.closed_at) > Date.parse(watermark))) : [];
-    const holdWithoutTask = (parent.attention || []).filter(entry=>entry.code==='PR_WITHOUT_TASK' && !linked.has(entry.issue) && !theirs(entry.issue)
+    const holdWithoutTask = (parent.attention || []).filter(entry=>entry.code==='PR_WITHOUT_TASK' && !linked.has(entry.issue) && !theirsListed(entry.issue)
       && (!complete || !excludedGraphPr(listed.find(pr=>pr.number===entry.issue)) && !listedCarriers.has(entry.issue))).map(entry=>entry.id);
-    const advance = complete && (!watermark || listed.some(pr=>pr.closed_at && Date.parse(pr.closed_at)>Date.parse(watermark)));
+    // A person's pull request closed after the watermark that this pass could not judge (the login unread) keeps
+    // the watermark: past it the closed list never shows it again, so no later pass could raise its PR_WITHOUT_TASK.
+    const closedUnjudged = Boolean(watermark) && Boolean(account) && listed.some(pr => pr.state !== 'OPEN' && pr.closed_at
+      && Date.parse(pr.closed_at) > Date.parse(watermark) && account.claims(pr) === 'recorded'
+      && !excludedGraphPr(pr) && !listedCarriers.has(pr.number) && !linked.has(pr.number));
+    const advance = complete && !closedUnjudged && (!watermark || listed.some(pr=>pr.closed_at && Date.parse(pr.closed_at)>Date.parse(watermark)));
     listed.forEach(noteTitle);
     return {discovery,histories,titles,openReferences,openListed,withoutTask,holdWithoutTask,complete,openComplete,advance,requests:requests+pages,pages,watermark,scanStarted,closedListed,closedComplete};
   }
@@ -9045,7 +9064,9 @@ class Reconciler {
     try { merged = this.reader.mergedPullRequests(spend); }
     catch (error) { incomplete(outcomes.map(outcome => outcome.issue), error); return results; }
     const account = this.reader.ownAccount();
-    const references = referencedIssues(merged, { repository: this.binding.repository, account });
+    // These tasks record no PR, so with the login unread a person's pull request claims none of them.
+    const recorded = (issue, number) => prs.get(issue)?.number === number;
+    const references = referencedIssues(merged, { repository: this.binding.repository, account, recorded });
     const byNumber = new Map(merged.map(pr => [pr.number, pr]));
     // Finish every evidence batch before detail reads, so no winner is chosen from a partial set.
     for (let start = 0; start < outcomes.length; start += 20) {
@@ -9054,7 +9075,7 @@ class Reconciler {
         for (const [number, links] of this.reader.issuePullRequestLinks(numbers, spend)) {
           if (!links.complete) { incomplete([number], {}); continue; }
           // GitHub's own links count only for our own pull requests, as the body claims do.
-          const ours = new Set(links.history.filter(pr => claimsFor(account, pr)).map(pr => pr.number));
+          const ours = new Set(links.history.filter(pr => claimsFor(account, pr, recorded(number, pr.number))).map(pr => pr.number));
           const candidates = mergedSelection([...links.candidates.filter(candidate => ours.has(candidate.number)), ...(references.get(number) || []).map(pr => byNumber.get(pr))]);
           results.set(number, { complete: true, candidates });
         }
@@ -9882,6 +9903,8 @@ class Reconciler {
     }
     const now = this.now();
     for (const row of openPrRows({ open: openRead ? observed.prGraph.openListed : [], storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding, account: this.reader.ownAccount() })) {
+      // A pull request whose opener could not be judged (the login unread) keeps its open finding as it stands.
+      if (row.held) this.openPrHolds.push(...attentionEntries(parent).filter(entry => OPEN_PR_CODES.has(entry.code) && !LANDING_CODES.has(entry.code) && entry.kind !== 'store' && entry.issue === row.number).map(entry => entry.id));
       if (!row.code) continue;
       // No title: the report is printed in the sweep's log, and a store's titles are private.
       findings.push({ code: row.code, issue: row.number, ...(row.where === 'store' ? { kind: 'store' } : {}), ...(row.head ? { head: row.head } : {}),
@@ -10186,7 +10209,7 @@ class Reconciler {
       // A finished task still under its parent leaves it once nothing can still need it there: no
       // open or draft PR tracks or names it, and the open PR list was read in full.
       const pr = observed.prs.get(issueNumber);
-      const openPr = (pr && ['OPEN', 'DRAFT'].includes(pr.state)) || (observed.references.get(issueNumber) || []).length > 0;
+      const openPr = (pr && ['OPEN', 'DRAFT'].includes(pr.state)) || ((observed.detachHolds || observed.references).get(issueNumber) || []).length > 0;
       if (!openPr && observed.prGraph?.openComplete !== false) {
         findings.push({ code: 'NATIVE_DETACH_FINISHED', issue: issueNumber, detail: `closed and finished with no open work or PR; detached from #${outcome.parent} to keep room under GitHub's sub-issue cap` });
         effects.push({ kind: 'detach', target: { issue: issueNumber, parent: outcome.parent }, childId: issue.id });
@@ -12250,7 +12273,8 @@ class Reconciler {
     const openPrsNow = () => {
       if (!openNow) {
         const list = this.reader.openPullRequests();
-        openNow = { references: referencedIssues(list, { repository: this.binding.repository, account: this.reader.ownAccount() }), numbers: new Set(list.map(pr => pr.number)) };
+        // With the login unread, any person's open pull request that names the task holds its detach.
+        openNow = { references: referencedIssues(list, { repository: this.binding.repository, account: this.reader.ownAccount(), recorded: () => true }), numbers: new Set(list.map(pr => pr.number)) };
       }
       return openNow;
     };
