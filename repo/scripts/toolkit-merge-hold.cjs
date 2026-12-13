@@ -176,10 +176,10 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 //     run through another shell or expression runner (bash -c, pwsh -Command, cmd /c, eval) is
 //     refused whatever branch it names; encoded PowerShell commands are refused unread;
 //   - refused, as a tripwire against an agent approving for itself: a command that starts a Claude
-//     or Codex session and mentions merge (branch upkeep wording aside: `git merge`, merge commits,
-//     merge conflicts and merge-base; the approval reader skips, by the same definition, a line
-//     whose only merge wording is upkeep, such as "git merge 5" or "update #5 with a merge commit";
-//     that only ever removes a line), or that sets or clears TOOLKIT_HOST_SESSION (assignment,
+//     or Codex session and holds the letters "merge" anywhere, branch upkeep such as `git merge`
+//     included (the approval reader still skips a line whose only merge wording is upkeep, such as
+//     "git merge 5" or "update #5 with a merge commit"; that only ever removes a line), or that
+//     sets or clears TOOLKIT_HOST_SESSION (assignment,
 //     unset, env -u, Remove-Item Env:\, export -n, declare +x, SetEnvironmentVariable, or an empty
 //     environment on a host launch through env -i, --ignore-environment or a bare -), names
 //     Toolkit's user-state folder or runs where it could reach it (ToolkitFolders: anything inside
@@ -885,11 +885,13 @@ const TOOL_FEED_WORDS = /\bPreToolUse\b|\bPostToolUse\b|\bcardAsked\b|\bcardAnsw
 // with an optional @<version> and .exe, .cmd or .ps1 (C:/tools/codex.cmd, @openai/codex,
 // @anthropic-ai/claude-code@latest). A word that only holds one of these names inside it, such as a
 // session name (claude-code-desktop-controller-8), is not one.
-const HOST_PROGRAMS = new Set(['claude', 'claude-code', 'codex']);
+const HOST_PROGRAM = /^(?:claude(?:-code)?|codex)$/i;
 function hostProgram(word) {
   const name = String(word || '').split(/[\\/]/).pop().replace(/@[^@]*$/, '').replace(/\.(?:exe|cmd|ps1)$/i, '');
-  return HOST_PROGRAMS.has(name.toLowerCase());
+  return HOST_PROGRAM.test(name);
 }
+// Claude or Codex named as a word anywhere: what a text the readers cannot read in full is held for.
+const HOST_NAMED = /\b(?:claude|codex)\b/i;
 // The launch wrappers the launch rule reads past to the program a command runs, with their dash options.
 const LAUNCH_WRAPPER = /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start)$/i;
 // Whether a command's words start a host: the first word after NAME=value assignments and the
@@ -1936,7 +1938,7 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   // read a heredoc body as data, so a host name in a value, a path argument, a heredoc or a session
   // name starts nothing. A command it cannot read in full (nested too deeply) counts as a launch when
   // it names claude or codex as a word.
-  if (mergeLetters(text) && (shared === null || unread.cut ? /\b(?:claude|codex)\b/i.test(text) : shared.some(command => startsHost(sharedSegment(command)) || startsHost(command.words)))) return refuse(LAUNCH_REFUSAL);
+  if (mergeLetters(text) && (shared === null || unread.cut ? HOST_NAMED.test(text) : shared.some(command => startsHost(sharedSegment(command)) || startsHost(command.words)))) return refuse(LAUNCH_REFUSAL);
   const sharedParts = (shared || []).filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
   if (GH_ALIAS_MERGE.test(text)) return refuse('a gh alias would hide a merge from Toolkit\'s check, so it is refused.');
   if (GH_REPO_SYNC.test(text)) return refuse('`gh repo sync` writes to a default branch without a pull request, so it is refused. Ask the user to run it themselves.');
@@ -2818,7 +2820,7 @@ function mayMerge(input) {
   const args = input.tool_input || input.toolInput || {};
   let text;
   try { text = JSON.stringify(args); } catch { text = String(args); }
-  if (mentions(/\bgh\b[\s\S]*\b(?:merge|sync|alias|api)\b/i, text) || mentions(/\bgit\b[\s\S]*\bpush\b/i, text) || stateWords(text) || stateWords(unescaped(text)) || mentions(HOOK_FEED, text) || mentions(/\b(?:claude|codex)\b/i, text)) return true;
+  if (mentions(/\bgh\b[\s\S]*\b(?:merge|sync|alias|api)\b/i, text) || mentions(/\bgit\b[\s\S]*\bpush\b/i, text) || stateWords(text) || stateWords(unescaped(text)) || mentions(HOOK_FEED, text) || mentions(HOST_NAMED, text)) return true;
   // A command in Toolkit's own folder is guarded too (ToolkitFolders); a folder that cannot be read
   // here is not, as before.
   try { return new ToolkitFolders().holds(ShellCall.from(input).folder); } catch { return false; }
