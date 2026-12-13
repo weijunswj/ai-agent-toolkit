@@ -51,7 +51,7 @@
 //     line (agentUatVerdict, as the pull request body check reads it), which the manifest carries as the
 //     member's `agent_uat`: the train body says an agent UAT passed only from these lines;
 //   - it carries no version bump of its own and no open train pull request holds it.
-// The manifest takes at most the train's cap (six), oldest pull request first, with the head from
+// The manifest takes at most the train's cap (landing-route.cjs TRAIN_CAP), oldest pull request first, with the head from
 // the verdict and the higher of the verdict's tier and the tier the repository's risk-tier list
 // (toolkit-risk-tier.cjs) gives the changed files, so a verdict can never lower a tier; then the
 // bump level, UAT line, closing lines and any `Pack changes` lines from the body. It never fills
@@ -546,11 +546,15 @@ function stackedOn(trains, branch) {
 // a --live file in find's format: { repository, pulls, viewer }, each pull as GitHub lists it, and
 // `viewer()` the signed-in account (own-account.cjs), read only when called. build, join and land read
 // them for open trains and for open pull requests a train holds but does not list, and build and join for
-// who opened each one that boards. A read that fails throws.
+// who opened each one that boards. `defaultBranch` is the repository's default branch as GitHub (or the
+// --live file) names it, never --main (which may be a SHA): only a pull request based on it is marked
+// merged when a train lands there. A read that fails throws.
 function readOpenPulls(cwd, repository, liveFile) {
   const slug = repository || governance.remoteSlug(governance.readIdentity(cwd).remote);
   const facts = liveFile ? new LiveFacts(liveFile, slug) : new GitHubFacts(slug);
-  return { repository: slug, pulls: facts.pulls(), viewer: () => facts.viewer() };
+  const defaultBranch = facts.defaultBranch();
+  if (!PLAIN_REF.test(String(defaultBranch || ''))) throw new Error(`the default branch of ${slug} read as ${JSON.stringify(defaultBranch)}, which is no branch name`);
+  return { repository: slug, defaultBranch, pulls: facts.pulls(), viewer: () => facts.viewer() };
 }
 
 // The open pull requests (readOpenPulls) for build and join, and `problem` when one about to board

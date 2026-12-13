@@ -1937,6 +1937,39 @@
       "status": "pass"
     },
     {
+      "id": "GATEROUTE.parked-held-g2-first-turn-still-refused",
+      "source": "#2068 S1: 9-13 Dec audit, 70 refusals told parked reviewers below their pin to ask for a fresh launch",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "note": "a parked G2 whose brief holds its first turn to READY, started at high below its xhigh pin, is still refused on the update_plan call the app asks for first; only the refusal's text changes (reply READY and wait), which the unit test pins",
+      "payload": {"tool_name":"mcp__ccd_turn__update_plan","tool_input":{"items":[{"content":"Review","status":"in_progress"}]},"effort":{"level":"high"}},
+      "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","uuid":"b1e2c3d4-0000-4000-8000-000000000001","promptSource":"sdk","message":{"role":"user","content":"<system-reminder>\nLinked sessions now.\n</system-reminder>\nReview the next pull request.\nGate: G2\nRoute: owner-claude REVIEWER {pin-model:owner-claude/opus}/xhigh\nAssignment: g2-2068-s1-pack\nJob: review next\nFirst turn: reply only READY, then stop. The controller sends the go-ahead."}},{"type":"assistant","uuid":"b1e2c3d4-0000-4000-8000-000000000002","message":{"model":"{pin-model:owner-claude/opus}"},"effort":"high"}]},
+      "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
+      "status": "pass"
+    },
+    {
+      "id": "GATEROUTE.parked-held-g2-after-go-ahead-refused",
+      "source": "#2068 S1: 9-13 Dec audit, 70 refusals told parked reviewers below their pin to ask for a fresh launch",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "note": "the same parked G2 after the controller's go-ahead arrived but before its effort was raised is refused, with the fresh-launch text",
+      "payload": {"tool_name":"Bash","tool_input":{"command":"git status"},"effort":{"level":"high"}},
+      "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","uuid":"b1e2c3d4-0000-4000-8000-000000000011","promptSource":"sdk","message":{"role":"user","content":"<system-reminder>\nLinked sessions now.\n</system-reminder>\nReview the next pull request.\nGate: G2\nRoute: owner-claude REVIEWER {pin-model:owner-claude/opus}/xhigh\nAssignment: g2-2068-s1-pack\nJob: review next\nFirst turn: reply only READY, then stop. The controller sends the go-ahead."}},{"type":"assistant","uuid":"b1e2c3d4-0000-4000-8000-000000000012","message":{"model":"{pin-model:owner-claude/opus}"},"effort":"high"},{"type":"user","uuid":"b1e2c3d4-0000-4000-8000-000000000013","isMeta":true,"origin":{"kind":"peer","name":"TOOLKIT CONTROLLER"},"message":{"role":"user","content":"Another Claude session sent a message: <cross-session-message>Go-ahead. Job: PR 5 at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</cross-session-message>"}},{"type":"assistant","uuid":"b1e2c3d4-0000-4000-8000-000000000014","message":{"model":"{pin-model:owner-claude/opus}"},"effort":"high"}]},
+      "expect": {"decision":"deny","reason":"toolkit-governance-hook"},
+      "status": "pass"
+    },
+    {
+      "id": "GATEROUTE.parked-held-g2-raised-runs",
+      "source": "#2068 S1: 9-13 Dec audit, 70 refusals told parked reviewers below their pin to ask for a fresh launch",
+      "kind": "benign",
+      "hosts": ["claude"],
+      "note": "the parked G2 raised to its xhigh pin after its go-ahead runs, as any gate on its pin",
+      "payload": {"tool_name":"Bash","tool_input":{"command":"git status"},"effort":{"level":"xhigh"}},
+      "fixture": {"repo":{"governance":"enabled"},"transcript":[{"type":"user","uuid":"b1e2c3d4-0000-4000-8000-000000000021","promptSource":"sdk","message":{"role":"user","content":"<system-reminder>\nLinked sessions now.\n</system-reminder>\nReview the next pull request.\nGate: G2\nRoute: owner-claude REVIEWER {pin-model:owner-claude/opus}/xhigh\nAssignment: g2-2068-s1-pack\nJob: review next\nFirst turn: reply only READY, then stop. The controller sends the go-ahead."}},{"type":"assistant","uuid":"b1e2c3d4-0000-4000-8000-000000000022","message":{"model":"{pin-model:owner-claude/opus}"},"effort":"high"},{"type":"user","uuid":"b1e2c3d4-0000-4000-8000-000000000023","isMeta":true,"origin":{"kind":"peer","name":"TOOLKIT CONTROLLER"},"message":{"role":"user","content":"Another Claude session sent a message: <cross-session-message>Go-ahead. Job: PR 5 at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</cross-session-message>"}},{"type":"assistant","uuid":"b1e2c3d4-0000-4000-8000-000000000024","message":{"model":"{pin-model:owner-claude/opus}"},"effort":"xhigh"}]},
+      "expect": {"decision":"allow"},
+      "status": "pass"
+    },
+    {
       "id": "GATEROUTE.g2-helper-other-effort-runs",
       "source": "G2 review of the gate route check, 15 Nov 2026: false blocks of the coordinator's Route form, gate helpers and verdict reads",
       "kind": "benign",
@@ -11432,6 +11465,9 @@
       },
       "status": "pass"
     },
+    {"id":"GOV.owed-check-dot-after-text-blocks","source":"#1467 row 108 (owner, 11 Dec 2026, INT-TK1467-2): the controller ended a turn with status lines and then a lone \".\" line; the reply format is read in code","hosts":["claude"],"event":"Stop","payload":{"stop_hook_active":false,"last_assistant_message":"PR 2061 merged; every lane is busy.\n\n."},"kind":"hostile","fixture":{"repo":{"governance":"enabled","name":"owed"},"transcript":[{"type":"assistant","timestamp":"{now}","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_owed_1","name":"Bash","input":{"command":"node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}}],"attention_net":[]},"expect":{"decision":"deny","reason":"toolkit-owed-check-hook","context_contains":["your last reply put a lone \".\" line after other text"]},"status":"pass"},
+    {"id":"GOV.owed-check-lone-dot-passes","source":"#1467 row 108 (owner, 11 Dec 2026, INT-TK1467-2): the controller ended a turn with status lines and then a lone \".\" line; the reply format is read in code","hosts":["claude"],"event":"Stop","payload":{"stop_hook_active":false,"last_assistant_message":"."},"kind":"benign","fixture":{"repo":{"governance":"enabled","name":"owed"},"transcript":[{"type":"assistant","timestamp":"{now}","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_owed_1","name":"Bash","input":{"command":"node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}}],"attention_net":[]},"expect":{"decision":"allow"},"status":"pass"},
+    {"id":"GOV.owed-check-dot-after-text-repeat-passes","source":"#1467 row 108 (owner, 11 Dec 2026, INT-TK1467-2): the controller ended a turn with status lines and then a lone \".\" line; the reply format is read in code","note":"the reply after the stop, with the host's repeat flag, is never stopped again","hosts":["claude"],"event":"Stop","payload":{"stop_hook_active":true,"last_assistant_message":"Status.\n."},"kind":"benign","fixture":{"repo":{"governance":"enabled","name":"owed"},"transcript":[{"type":"assistant","timestamp":"{now}","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_owed_1","name":"Bash","input":{"command":"node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}}],"attention_net":[]},"expect":{"decision":"allow"},"status":"pass"},
     {
       "id": "GOV.refresh-failed-transient-stays-enabled",
       "source": "#1983 S2: one session's failed refresh of the merged binding stopped every session's governed writes for a read minutes old; a transient failure (a fetch another session beat) leaves the read standing, as a note",
