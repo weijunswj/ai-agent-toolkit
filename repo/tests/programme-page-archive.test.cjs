@@ -956,3 +956,33 @@ for (const groups of [['COMPLETED', 'QUEUED'], ['RETIRED', 'QUEUED']]) {
     assert.deepEqual([f.posts().length - posts, f.edits().length - edits], [0, 0], 'no archive comment is posted or edited');
   });
 }
+
+// #1808 row 53 (PR 2046 G2 L1): a local pass leaves the bot's archive alone and hides a row only when a
+// registered archive comment holds it. Archive parts written before the Queue # column hold each row in the
+// older five-column form, so the first local pass after the update put every archived row back on the page
+// until the next cloud sweep edited the parts. Red on main 34a8e10: the RETIRED rows came back.
+test('row 53: a local pass hides rows a bot archive part holds in the older five-column form', () => {
+  const f = botPage();
+  const rows = () => f.page().split('\n').filter(line => /^\|[^|\n]*\|#\d+\|/.test(line)).map(line => line.split('|')[2]);
+  const shown = rows();
+  const [part] = archiveComments(f);
+  const fiveColumns = part.body.split('\n').map(line => (line.startsWith('|---') ? '|---|---|---|---|---|'
+    : line.startsWith('| Task |') ? '| Task | Child # | Status | Waiting on | Last Updated (SGT) |'
+      : /^\|[^|\n]*\|#\d+\|/.test(line) ? line.replace(/\|-\|$/, '|') : line)).join('\n');
+  assert.notEqual(fiveColumns, part.body, 'the part held six-column rows');
+  part.body = fiveColumns;
+  // The registry records the part as the bot wrote it then.
+  const { digest } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-page-archive.cjs'));
+  f.store.mutate('parent', 12, { writer: f.writer, change: doc => {
+    doc.page_archive = doc.page_archive.map(entry => (entry.comment_id === part.id ? { ...entry, digest: digest(fiveColumns) } : entry)); return doc;
+  } });
+  const posts = f.posts().length, edits = f.edits().length;
+  assert.deepEqual(localPass(f).holds, []);
+  assert.deepEqual(rows(), shown, 'no archived row comes back');
+  assert.equal(f.posts().length - posts + f.edits().length - edits, 0, 'the local pass leaves the bot\'s archive alone');
+  assert.equal(untrustedFindings(f).length, 0);
+  // A row the part does not hold, in either form, is still drawn.
+  f.store.mutate('parent', 12, { writer: f.writer, change: doc => { doc.outcomes[0].name = 'Renamed task'; return doc; } });
+  assert.deepEqual(localPass(f).holds, []);
+  assert.ok(rows().length > shown.length, 'a changed archived row is drawn again');
+});

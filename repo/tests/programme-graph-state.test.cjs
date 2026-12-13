@@ -814,7 +814,7 @@ test('agent UAT first: a task owing the agent\'s UAT sorts after work in progres
   f.run();
   const rows=f.github.issues.get(1).body.split('\n').filter(line=>/^\|[^|]*\|#\d+\|/.test(line)).map(line=>line.split('|').slice(2,4).join(' '));
   assert.deepEqual(rows,['#3 WORKING · IN PROGRESS','#4 WORKING · AWAITING SIGN-OFF','#2 WORKING · PAUSED'],'#3 was just assigned, so its G1 is starting');
-  assert.match(f.github.issues.get(1).body,/Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED \(each most recently updated first\), then QUEUED \(tasks not started\) in work order/);
+  assert.match(f.github.issues.get(1).body,/Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED \(each in queue order: by Queue #, else in work order\), then QUEUED \(tasks not started\) in work order/);
 });
 
 const OWNER_PASS = {uat:{state:'PASSED',at_head:UAT_HEAD}};
