@@ -1,15 +1,17 @@
 # Toolkit Changelog
 
-## 3.305.0
+## 3.304.4
 
-### Added
+### Changed
 
-- **External operation preflight checks a live-data case manifest:** `scripts/live-cases-check.cjs` checks the list of live records a release test run uses on an owner-approved copy. It fails on a field other than the record's opaque id, reason and approval, an id that is not opaque (a name, email, address or free text), a case without the owner's approval, and a missing clean-up step or read-back. It prints no value from the manifest, and names where a secret sits only by case number, `schema`, `cleanup` or "a top-level field", never by a key a pasted record brought in. An example manifest ships with it.
-- **Copied live data guidance:** `references/rehearsal.md` covers the privacy guards for a run on a copy of live data (the owner's OK per run, a copy only, outbound off, no other access, metadata-only results, removal by the next day) and links the skill's live-read approval and the release UAT data rules. It also describes the two passes: cases on the copy against the live build, then a read-only check on live.
+- **The programme graph follows the queue inside every band:** the bands stay (being worked on at the top), but rows inside each band now sort by the queue's own order, the order `programme.cjs show --queue` prints, never by last updated, so rows no longer reshuffle on every comment or push. Bands with a Queue # sort by it; awaiting sign-off and blocked rows sort in work order (priority, then quick wins, then other work). The page's order line says so.
+- **Tasks being worked on get a Queue # too:** `show --queue` now lists every `WORKING · IN PROGRESS` task first, in work order, marked "at work now, skipped by the pick", and the graph's Queue # column numbers them first. The pick still skips them, so the next pick is unchanged; the other tasks' numbers move down by the number at work.
 
 ### Fixed
 
-- **Rehearsal map check tests:** the count of names not compared with the live names is pinned where it is exact, and a rehearsal bucket named in mixed case, named the same in cleanup, passes.
+- **A local pass no longer brings archived rows back:** archive parts written before the Queue # column hold each row without that cell, so a local pass that ran before the next cloud sweep put every archived row back on the programme page. It now hides a row an archive part holds in either form.
+- **A borrower whose home has every row done says so:** a home task with every DONE WHEN row ticked holds no lane even while its prerequisite still blocks it, but its borrower read "Lane went back to #<home>". It now reads `Home task #<home> has every row done; first pick for a free lane`, and `show --queue` says the same.
+- **The row painter clears a Queue # that no longer applies:** a row the draw-on-write painter moves to awaiting sign-off, blocked or finished now shows `-` at once instead of its old place, and a row that changes band goes where the queue order puts it, not to the top of its band.
 
 ## 3.304.3
 
