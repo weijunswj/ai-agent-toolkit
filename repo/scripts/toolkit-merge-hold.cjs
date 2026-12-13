@@ -2811,17 +2811,7 @@ function cloudCard(refusal, merge, environment) {
 }
 
 // A tool input's string values as written, joined by spaces (the hooks' inputText reading).
-function stringValues(value) {
-  const parts = [];
-  const pending = [value];
-  const seen = new Set();
-  while (pending.length) {
-    const item = pending.pop();
-    if (typeof item === 'string') parts.push(item);
-    else if (item && typeof item === 'object' && !seen.has(item)) { seen.add(item); pending.push(...Object.values(item).reverse()); }
-  }
-  return parts.join(' ');
-}
+const stringValues = (value) => (typeof value === 'string' ? value : value && typeof value === 'object' ? Object.values(value).map(stringValues).join(' ') : '');
 
 // Whether a tool call may be a merge or a push, for the hooks' failure path.
 function mayMerge(input) {
@@ -2834,11 +2824,11 @@ function mayMerge(input) {
   // is also looked for without what a shell removes from inside a word (mentions), so `g"it" push`
   // and `gh pr me\rge` count as the merge check would read them.
   const args = input.tool_input || input.toolInput || {};
-  let json;
-  try { json = JSON.stringify(args); } catch { json = String(args); }
   // JSON writes a control character between two words as an escape (`gh\tapi`, `git\fpush`), which no
   // word screen reads as a space, so the input's string values are also read as written.
-  for (const text of [json, stringValues(args)]) {
+  let json, raw;
+  try { json = JSON.stringify(args); raw = stringValues(args); } catch { json = raw = String(args); }
+  for (const text of [json, raw]) {
     if (mentions(/\bgh\b[\s\S]*\b(?:merge|sync|alias|api)\b/i, text) || mentions(/\bgit\b[\s\S]*\bpush\b/i, text) || stateWords(text) || stateWords(unescaped(text)) || mentions(HOOK_FEED, text) || mentions(/\b(?:claude|codex)\b/i, text)) return true;
   }
   // A command in Toolkit's own folder is guarded too (ToolkitFolders); a folder that cannot be read
