@@ -38,7 +38,7 @@
 // - gate records owed: a gate this session launched with no `programme.cjs gate-session` record, and an
 //   archived gate session whose close is not recorded. A record is what programme.cjs accepted, read
 //   from this computer's own cache (programme-attention-cache.cjs), never the words of a command. A
-//   gate held at its first turn (HELD_LINE) owes its record only once it was sent its go-ahead. Also an
+//   gate held at its first turn (heldBrief) owes its record only once it was sent its go-ahead. Also an
 //   assignment with no launch recorded (#1467): `assign` and `reopen` keep the assignment on this computer
 //   with no host, and one still with no host and no session 30 minutes on, that no launch or waiting start of
 //   this chat names, is listed ("no launch recorded here: start, record or close it") until its launch, an
@@ -211,10 +211,9 @@ function wentOn(file, sessionId, sinceMs) {
   return (tail ? tail.entries : []).some(row => (row.type === 'user' || row.type === 'assistant') && !row.isSidechain && Date.parse(row.timestamp) > sinceMs);
 }
 
-// A brief line, labelled as the Gate and Route lines are, that holds the started session at its first turn:
-// `First turn: reply only READY, then stop.` Any other wording holds nothing, so its record is owed.
-const HELD_LINE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?first turn:.*$/im;
-const heldBrief = brief => /\bREADY\b/.test((HELD_LINE.exec(brief) || [''])[0]);
+// Whether a brief holds the started session at its first turn (its `First turn:` line names READY); any
+// other wording holds nothing, so its record is owed. One reader, shared with the route check.
+const { heldBrief } = require('./toolkit-gate-brief.cjs');
 
 // The session a message was sent to: its id, the name or title the app gave it, or that title with the
 // `[ref]` the agent listing adds. A message with no text (a bare idle subscription) sends nothing on.
@@ -1505,6 +1504,9 @@ function waitingOnly(chat, env, deps) {
   } catch { return null; }
 }
 
+// The reply format, read in code (#1467 row 108, INT-TK1467-2; toolkit-owner-format.cjs dotAfterText).
+const DOT_NOTE = 'Toolkit owed check: your last reply put a lone "." line after other text. The "." stands alone: a turn-end reply is only "." when no step is the owner\'s, only the **Needs you:** list when one is, or a direct answer to the owner\'s question. Now reply with only "." (or only the **Needs you:** list), without restating the rest.';
+
 // Returns { output } (the JSON the host reads, or null to stay silent) and an outcome for tests.
 function owedCheck(input, deps = {}) {
   const env = deps.env || process.env;
@@ -1514,6 +1516,8 @@ function owedCheck(input, deps = {}) {
   if (input.stop_hook_active === true) return { outcome: 'ALREADY_BLOCKED', output: chat.done ? null : waitingOnly(chat, env, deps) };
   if (chat.done) return chat.done;
   const { root, repository, sessionId, transcript, notes } = chat;
+  // Only in a chat its transcript shows acting as the controller.
+  const dot = transcript && require('./toolkit-owner-format.cjs').ownerFormat.dotAfterText(input.last_assistant_message) ? DOT_NOTE : null;
   const hostSession = String(env.CLAUDE_CODE_HOST_SESSION_ID || '');
   const self = CLAUDE_SESSION.test(hostSession) ? hostSession : null;
   const cacheModule = require(path.join(SCRIPTS, 'programme-attention-cache.cjs'));
@@ -1589,11 +1593,13 @@ function owedCheck(input, deps = {}) {
     // Findings read live just now carry no cache age.
     const ageMs = cache && !rechecked ? nowMs - Date.parse(cache.as_of) : 0;
     const cacheAge = ageMs > cacheModule.STALE_MS ? cacheModule.ageText(ageMs) : null;
-    return { outcome: 'BLOCK', output: { decision: 'block', reason: reasonText(owed.items, owed.notes, owed.command, cacheAge, owed.waiting || [], owed.landing) } };
+    return { outcome: 'BLOCK', output: { decision: 'block', reason: [reasonText(owed.items, owed.notes, owed.command, cacheAge, owed.waiting || [], owed.landing), dot].filter(Boolean).join('\n\n') } };
   }
-  if (notesChanged) {
-    return { outcome: 'NOTE', output: { systemMessage: withOwner(owed.notes.map(note => `Toolkit could not read everything for the owed check: ${note}.`).join('\n')) } };
-  }
+  // The notes this turn end shows; a stop for the reply format alone carries them, since they are
+  // remembered as told.
+  const noteLines = notesChanged ? owed.notes.map(note => `Toolkit could not read everything for the owed check: ${note}.`) : [];
+  if (dot) return { outcome: 'DOT_ADDED', output: { decision: 'block', reason: [dot, ...noteLines].join('\n\n') } };
+  if (notesChanged) return { outcome: 'NOTE', output: { systemMessage: withOwner(noteLines.join('\n')) } };
   if (ownerLines.length) return { outcome: 'REMINDED', output: { systemMessage: withOwner('') } };
   return { outcome: owed.items.length ? 'SHOWN' : 'NOTHING_OWED', output: null };
 }
