@@ -443,6 +443,25 @@ test('build --replaces: a stale onto names the routes that work for a rebuild, a
   assert.equal(onMain.ok, true, JSON.stringify(onMain));
   assert.equal(onMain.stacked, false);
 
+  // PR 2073 G2 L2: no manifest onto (a stale --onto), or a manifest onto naming another account's train,
+  // gets no step about the manifest's onto: only the routes that work there, and each of them does.
+  const closeOrBeside = /cannot stack on it: close #51 and run find again \(find writes nothing for #51's members while it is open\); or pass --separate/;
+  const byFlag = train.run(['build', '--manifest', f.manifestFile({ members }, 'by-flag.json'), '--branch', 'toolkit-train/51-r6', '--replaces', '51', '--onto', earlier, '--main', 'main',
+    '--live', live(f, { ready, others: [below, ours51], checks: { [now]: green, [sha(51)]: green } })], f.repo, f.opts);
+  assert.equal(byFlag.ok, false, JSON.stringify(byFlag));
+  assert.match(byFlag.problems.join('\n'), closeOrBeside);
+  assert.doesNotMatch(byFlag.problems.join('\n'), /manifest's onto|train #\?/);
+  const theirBelow = { ...below, user: { login: MATE } };
+  const theirs = rebuild({ pr: 50, branch: 'toolkit-train/50', head: earlier }, [theirBelow, ours51], 'toolkit-train/51-r7');
+  assert.equal(theirs.ok, false, JSON.stringify(theirs));
+  assert.match(theirs.problems.join('\n'), /train #50 was opened by teammate-2, not example-builder/);
+  assert.match(theirs.problems.join('\n'), closeOrBeside);
+  assert.doesNotMatch(theirs.problems.join('\n'), /manifest's onto/);
+  const beside = train.run(['build', '--manifest', f.manifestFile({ members }, 'beside.json'), '--branch', 'toolkit-train/51-r8', '--replaces', '51', '--separate', 'their train below is not ours to stack on',
+    '--main', 'main', '--live', live(f, { ready, others: [theirBelow, ours51], checks: { [now]: green, [sha(51)]: green } })], f.repo, f.opts);
+  assert.equal(beside.ok, true, JSON.stringify(beside));
+  assert.equal(beside.stacked, false);
+
   // A fresh build (no --replaces) keeps its own step: run find again.
   const fresh = train.run(['build', '--manifest', f.manifestFile({ onto: { pr: 50, branch: 'toolkit-train/50', head: earlier }, members }, 'fresh.json'), '--branch', 'toolkit-train/fresh', '--main', 'main',
     '--live', live(f, { ready, others: [below] })], f.repo, f.opts);

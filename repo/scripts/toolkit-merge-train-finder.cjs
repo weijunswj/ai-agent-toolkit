@@ -576,23 +576,28 @@ function openForBoarding(cwd, repository, liveFile, boarding = [], onto = null, 
   const at = trains.filter(entry => entry.head === onto).map(entry => entry.pr);
   const below = [...new Set([...at, ...(onto && ontoPr ? [ontoPr] : [])])];
   const theirs = [...boarding, [below, 'train']].flatMap(([prs, what]) => aboardProblems(open.pulls, prs, open.viewer, what));
-  if (onto && !at.length) theirs.push(staleOnto(onto, replaces, trains.find(entry => entry.pr === ontoPr) || null, ontoPr));
+  if (onto && !at.length) {
+    const named = ontoPr ? trains.find(entry => entry.pr === ontoPr) || null : null;
+    const ours = Boolean(named) && !aboardProblems(open.pulls, [named.pr], open.viewer, 'train').length;
+    theirs.push(staleOnto(onto, replaces, { below: ours ? named : null, gone: ontoPr && !named ? ontoPr : null }));
+  }
   return theirs.length ? { open, problem: theirs.join('; ') } : { open };
 }
 
 // Why a stacked build's `onto` is refused when it is no open train's current head, and the step that works.
 // A fresh build is told to run find again (it writes the onto to stack on). A rebuild of an open train
 // (`replaces`) is not: find writes nothing for that train's members while it is open, and a build on main
-// is refused while a train is open, so it is told to point the manifest's onto at the train below's head
-// now (`below`, the open train the manifest's onto names, `ontoPr`), or to drop the onto when that train is
-// no longer open, or to close the train it replaces and run find again, or to build beside on purpose.
-function staleOnto(onto, replaces, below, ontoPr) {
+// is refused while a train is open. It is told to point the manifest's onto at the train below's head now
+// only when the manifest's onto names that train and it is ours (`below`), or to drop the onto when the
+// train the manifest names is no longer open (`gone`); an onto from --onto, or one naming another
+// account's train, gets neither. Every rebuild is told it can close the train it replaces and run find
+// again, or build beside on purpose.
+function staleOnto(onto, replaces, { below = null, gone = null } = {}) {
   const stale = `${onto.slice(0, 12)} is not the current head of an open train of ours: the train it was taken from moved, landed or closed, or another account opened it`;
   if (!replaces) return `${stale}, so run find again (it writes the onto to stack on), or build on main`;
-  const fix = below
-    ? `set the manifest's onto head to train #${below.pr}'s head now, ${below.head} (git fetch origin ${below.branch} first), and build again`
-    : `train #${ontoPr || '?'} is no longer open, so remove the manifest's onto and build again (it then builds on main)`;
-  return `${stale}, so this rebuild of #${replaces} cannot stack on it: ${fix}; or close #${replaces} and run find again (find writes nothing for #${replaces}'s members while it is open); or pass --separate "<reason>" to build on main beside the open trains on purpose`;
+  const fix = below ? `set the manifest's onto head to train #${below.pr}'s head now, ${below.head} (git fetch origin ${below.branch} first), and build again; or `
+    : gone ? `train #${gone} is no longer open, so remove the manifest's onto and build again (it then builds on main); or ` : '';
+  return `${stale}, so this rebuild of #${replaces} cannot stack on it: ${fix}close #${replaces} and run find again (find writes nothing for #${replaces}'s members while it is open); or pass --separate "<reason>" to build on main beside the open trains on purpose`;
 }
 
 // Why a build on main would run beside an open train, or none, from the open pull requests (openPulls).
