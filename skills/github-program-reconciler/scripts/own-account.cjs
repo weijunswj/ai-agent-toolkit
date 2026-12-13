@@ -111,4 +111,23 @@ function readSignedIn({ run, ghPath = 'gh' } = {}) {
   return OwnAccount.of(String(result.stdout || '').trim());
 }
 
-module.exports = { OwnAccount, aboardProblems, commentAuthor, openerOf, readSignedIn };
+// Whether pull request `pr` may claim a task for `account` (OwnAccount claims): one that account or
+// a bot opened, never another account's. While the login is unread (the cloud sweep of an organisation's
+// repository, or a local read that failed) a person's pull request keeps only a claim already on record
+// (`recorded`: the task tracks it or lists it in its PR history), so an unread login adds no claim and
+// drops none (PR 2058 G2 L1). No account given: every pull request claims.
+function claimsFor(account, pr, recorded = false) {
+  const scope = account ? account.claims(pr) : 'all';
+  return scope === 'all' || (scope === 'recorded' && recorded === true);
+}
+
+// Whether task `issue`'s stored document (`docOf(issue)`) already records pull request `number`, as
+// its tracked PR or in its PR history: the claims an unread login keeps (claimsFor).
+function recordedOn(docOf) {
+  return (issue, number) => {
+    const doc = docOf(issue);
+    return Boolean(doc) && (doc.pr?.number === number || (doc.prs || []).some(pr => pr.number === number));
+  };
+}
+
+module.exports = { OwnAccount, aboardProblems, claimsFor, commentAuthor, openerOf, readSignedIn, recordedOn };

@@ -25,6 +25,7 @@ const { spawnSync } = require('node:child_process');
 const { DEFAULT_THRESHOLD, INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER, MAX_INDEX_COMMENTS, auditDecisionTraces, traceEntries, indexErrorText, indexRecoveryText, commentLink, issueUrl } = require('./decision-trace-audit.cjs');
 const { OTHER_COMMENTS } = require('./decision-tags.cjs');
 const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs');
+const { claimsFor, recordedOn } = require('./own-account.cjs');
 const SAFE_LIMIT = 55000;
 // The hold on a programme page that only the cloud sweep may archive (Reconciler.archiveReadOnly), when
 // the rows waiting for it would take the page to the size limit.
@@ -7421,25 +7422,6 @@ function referencedIssues(prs, { repository = null, account = null, recorded = (
     }
   }
   return references;
-}
-
-// Whether pull request `pr` may claim a task for `account` (own-account.cjs claims): one that account or
-// a bot opened, never another account's. While the login is unread (the cloud sweep of an organisation's
-// repository, or a local read that failed) a person's pull request keeps only a claim already on record
-// (`recorded`: the task tracks it or lists it in its PR history), so an unread login adds no claim and
-// drops none (PR 2058 G2 L1). No account given: every pull request claims.
-function claimsFor(account, pr, recorded = false) {
-  const scope = account ? account.claims(pr) : 'all';
-  return scope === 'all' || (scope === 'recorded' && recorded === true);
-}
-
-// Whether task `issue`'s stored document (`docOf(issue)`) already records pull request `number`, as
-// its tracked PR or in its PR history: the claims an unread login keeps (claimsFor).
-function recordedOn(docOf) {
-  return (issue, number) => {
-    const doc = docOf(issue);
-    return Boolean(doc) && (doc.pr?.number === number || (doc.prs || []).some(pr => pr.number === number));
-  };
 }
 
 // The tasks a PR's own PATH block names: on each path line, the issue just before "PR #<this PR>".
