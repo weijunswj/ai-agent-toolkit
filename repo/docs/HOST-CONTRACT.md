@@ -215,7 +215,7 @@ Gate sessions are recorded for the programme sweep with `programme.cjs gate-sess
 
 | Host | `--host` | `--host-session` | Close action |
 |---|---|---|---|
-| Claude Code in the desktop app | `claude-code` | the `local_` ID that `start_session` returns | `archive_session`; when the app refuses it and quotes an input (it adds its own `session` label), call it once more with exactly that input, never a label built by hand; after a second refusal give the owner the chat's name and link (`get_session` gives `link`) and ask them to archive it |
+| Claude Code in the desktop app | `claude-code` | the `local_` ID that `start_session` returns | `archive_session`, alone in its message (likewise `stop_session`, retried once if it fails); when the app refuses it and quotes an input (it adds its own `session` label), call it once more with exactly that input, never a label built by hand; when it refuses for live work, first ask that session to stop its background tasks and reply, then call it once more; after a second refusal give the owner the chat's name and link (`get_session` gives `link`) and ask them to archive it |
 | Claude Code in the cloud | `claude-code-cloud` | the ID that `start_session` returns | `archive_session` |
 | Claude Projects | `claude-projects` | none readable | resolve the thread |
 | Codex app | `codex-app` | none readable | archive the thread |

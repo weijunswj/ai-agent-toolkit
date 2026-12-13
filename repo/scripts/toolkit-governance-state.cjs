@@ -769,10 +769,16 @@ function result(fields) {
 
 // What the cached default-branch binding says: { status: 'none' | 'unknown' | 'invalid' | 'foreign'
 // | 'enabled' | 'disabled', version, problems, foreign_repository, commit, default_branch, fetched_at,
-// fresh }. commit and default_branch are origin's default branch head that read fetched.
+// fresh }. commit and default_branch are origin's default branch head that read fetched. A later
+// refresh's failure (`refresh_error`) leaves a read under 24 hours old fresh when it is transient
+// (toolkit-governance-binding.cjs transientRefreshError): `refresh_failed` names it as a note. Any
+// other failure, one this copy does not know included, makes the read `unavailable`, never fresh.
 function judgeMerged(entry, identity, now) {
   if (!entry) return { status: 'unknown', fresh: false };
-  const base = { commit: entry.commit, default_branch: entry.default_branch || null, fetched_at: entry.fetched_at, fresh: !entry.refresh_error && bindingCache.isFresh(entry, now), unavailable: Boolean(entry.refresh_error), refresh_error: typeof entry.refresh_error === 'string' && entry.refresh_error ? entry.refresh_error : null };
+  const refreshError = typeof entry.refresh_error === 'string' && entry.refresh_error ? entry.refresh_error : null;
+  const transient = refreshError !== null && bindingCache.transientRefreshError(refreshError);
+  const unavailable = Boolean(entry.refresh_error) && !transient;
+  const base = { commit: entry.commit, default_branch: entry.default_branch || null, fetched_at: entry.fetched_at, fresh: !unavailable && bindingCache.isFresh(entry, now), unavailable, refresh_error: refreshError, refresh_failed: transient };
   if (entry.status === 'absent') return { ...base, status: 'none' };
   if (typeof entry.text !== 'string') return { ...base, status: 'invalid', problems: [entry.problem || 'unreadable'] };
   let parsed;
@@ -794,6 +800,26 @@ function judgeMerged(entry, identity, now) {
     }
   }
   return { ...base, status: programmeState.bindingEnabled(valid) ? 'enabled' : 'disabled', version: valid.schema === BINDING_SCHEMA ? 1 : 2, binding: valid };
+}
+
+// Why programme records, gate admission and finality hold in an ENABLED repository, as words for a
+// refusal: the last read failed in a way that leaves it untrusted (naming the cause), or it is over
+// 24 hours old or missing. Never "over 24 hours ago" for a read minutes old.
+function recordsHeldText(state) {
+  if (state && Array.isArray(state.notes) && state.notes.includes('could-not-check-governance')) {
+    return `the last read of the binding merged on the default branch failed (${bindingCache.refreshCause(state.merged?.refresh_error || null)}), so it is not trusted until a later read succeeds`;
+  }
+  return 'the binding merged on the default branch was last read over 24 hours ago or not at all';
+}
+
+// The note for a read that still stands after a later refresh failed in a transient way
+// ('last-refresh-failed'): the cause (`code` when the caller's own read failed, else the recorded one),
+// and the age of the read that stands. One sentence, for the session-start line and status alike.
+function lastRefreshFailedText(state, now = new Date(), code = null) {
+  const age = Math.max(0, now.getTime() - Date.parse(state?.merged?.fetched_at || ''));
+  const minutes = Math.floor(age / 60000);
+  const ageText = !Number.isFinite(age) ? 'its age not recorded' : minutes < 1 ? 'under a minute old' : minutes < 120 ? `${minutes} minute${minutes === 1 ? '' : 's'} old` : `${Math.floor(minutes / 60)} hours old`;
+  return `A later read of GitHub failed (${bindingCache.refreshCause(code || state?.merged?.refresh_error || null)}); the last good read of the merged binding (${ageText}) stands, so governance applies as read, and it is read again next time.`;
 }
 
 class GovernanceState {
@@ -824,17 +850,18 @@ class GovernanceState {
       const fields = { ...base, host: notGitHub.host, reason: notGitHub.reason };
       return result({ ...fields, state: 'DISABLED', rule: 'R8' });
     }
-    const view = { status: merged.status, min_toolkit: merged.min_toolkit || null, version: merged.version || null, commit: merged.commit || null, default_branch: merged.default_branch || null, fetched_at: merged.fetched_at || null, fresh: merged.fresh === true, foreign_repository: merged.foreign_repository || null, problems: merged.problems || [], refresh_error: merged.refresh_error || null };
+    const view = { status: merged.status, min_toolkit: merged.min_toolkit || null, version: merged.version || null, commit: merged.commit || null, default_branch: merged.default_branch || null, fetched_at: merged.fetched_at || null, fresh: merged.fresh === true, foreign_repository: merged.foreign_repository || null, problems: merged.problems || [], refresh_error: merged.refresh_error || null, refresh_failed: merged.refresh_failed === true };
     const withMerged = { ...base, merged: view, merged_fresh: view.fresh };
     // The repository's merged binding decides, on every computer (A1, A3).
     if (merged.status === 'invalid') return result({ ...withMerged, state: 'ERROR', rule: 'M0', reason: merged.min_toolkit ? 'toolkit-too-old' : 'merged-binding-invalid' });
     if (merged.status === 'disabled') return result({ ...withMerged, state: 'DISABLED', rule: 'M2', reason: 'repository-disabled',
-      notes: merged.unavailable ? ['could-not-check-governance'] : !view.fresh ? ['merged-binding-stale'] : [] });
+      notes: merged.unavailable ? ['could-not-check-governance'] : !view.fresh ? ['merged-binding-stale'] : view.refresh_failed ? ['last-refresh-failed'] : [] });
     if (merged.status === 'enabled') {
       const notes = [];
       if (merged.version === 1) notes.push('binding-v2-migration-offered');
       if (merged.unavailable) notes.push('could-not-check-governance');
       else if (!view.fresh) notes.push('merged-binding-stale');
+      else if (view.refresh_failed) notes.push('last-refresh-failed');
       return result({ ...withMerged, state: 'ENABLED', rule: 'M1', reason: 'repository-enabled', materials_complete: true, merged_binding_valid: true, notes });
     }
     // Exact evidence relationships and scratch clones need no governance question.
@@ -968,6 +995,8 @@ module.exports = Object.freeze({
   governanceState,
   refreshMergedBinding,
   judgeMerged,
+  recordsHeldText,
+  lastRefreshFailedText,
   mergedBinding,
   mergedBindingRead,
   governanceCommand,
