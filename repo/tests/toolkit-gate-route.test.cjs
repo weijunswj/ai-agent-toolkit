@@ -446,12 +446,18 @@ test('a brief may name the member by its role: REVIEWER resolves to the profile\
 test('a held gate parked below its pin is told to reply READY and wait, until its go-ahead', t => {
   const dir = scratch(t);
   const { FIRST_TURN_LINE } = require('../scripts/toolkit-gate-brief.cjs');
-  const G2_HELD = brief('G2', 'owner-claude REVIEWER opus-5.5/xhigh', `Assignment: g2-2068-pr1\nJob: review next\n${FIRST_TURN_LINE}\n`);
-  const G1_HELD = brief('G1', 'owner-claude BUILDER opus-5.5/high', `Assignment: g1-x\n${FIRST_TURN_LINE}\n`);
+  // The models come from the registry, so a rename never leaves this test stale; a served model the
+  // registry does not know is a wrong model.
+  const reviewer = route.pinFor(registry, 'owner-claude', 'opus');
+  const builder = route.pinFor(registry, 'owner-claude', 'BUILDER');
+  const OTHER = 'other-model-1';
+  const escape = text => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+  const G2_HELD = brief('G2', `owner-claude REVIEWER ${reviewer.model}/${reviewer.effort}`, `Assignment: g2-2068-pr1\nJob: review next\n${FIRST_TURN_LINE}\n`);
+  const G1_HELD = brief('G1', `owner-claude BUILDER ${builder.model}/${builder.effort}`, `Assignment: g1-x\n${FIRST_TURN_LINE}\n`);
   let id = 0;
   // A desktop side session's transcript as the app writes it (session logs, 9-13 Dec 2026): the brief is the
   // first prompt, every entry has a uuid, and a go-ahead from the controller arrives as a later meta prompt.
-  const session = (text, { model = 'claude-opus-5-5', effort = 'high', goAhead = false, uuid = true } = {}) => {
+  const session = (text, { model = reviewer.model, effort = 'high', goAhead = false, uuid = true } = {}) => {
     const file = path.join(dir, `held-${id += 1}.jsonl`);
     const entries = [
       { type: 'user', ...(uuid ? { uuid: `u-${id}-1` } : {}), promptSource: 'sdk', message: { role: 'user', content: `<system-reminder>\nLinked sessions now.\n</system-reminder>\n${text}` } },
@@ -464,18 +470,18 @@ test('a held gate parked below its pin is told to reply READY and wait, until it
     return file;
   };
   const decide = (file, level, tool_name = 'mcp__ccd_turn__update_plan') => route.preToolUse({ transcript_path: file, cwd: dir, tool_name, tool_input: {}, effort: { level } }, { environment: {}, registry });
-  const QUIET = /^Toolkit gate route check: this G2 is parked below its opus-5\.5\/xhigh pin \(owner-claude\/opus\), at effort high: reply only READY and wait for the go-ahead; the controller raises your effort first\.$/;
+  const QUIET = new RegExp(`^${escape(`Toolkit gate route check: this G2 is parked below its ${reviewer.model}/${reviewer.effort} pin (owner-claude/opus), at effort high: reply only READY and wait for the go-ahead; the controller raises your effort first.`)}$`);
   const quiet = decide(session(G2_HELD), 'high');
   assert.match(quiet, QUIET);
   assert.doesNotMatch(quiet, /fresh launch/);
   assert.match(decide(session(G2_HELD), 'high', 'Bash'), QUIET, 'every state-changing tool gets the same text');
   assert.match(decide(session(G2_HELD.replace(FIRST_TURN_LINE, '- **First turn:** reply READY, then stop.')), 'high'), QUIET, 'a bulleted, bold held line');
-  assert.match(decide(session(G1_HELD, { effort: 'medium' }), 'medium'), /this G1 is parked below its opus-5\.5\/high pin .*reply only READY/);
+  assert.ok(decide(session(G1_HELD, { model: builder.model, effort: 'medium' }), 'medium').includes(`this G1 is parked below its ${builder.model}/${builder.effort} pin (owner-claude/BUILDER), at effort medium: reply only READY`));
   // Every other case keeps the fresh-launch text, and none is let through.
   const loud = [
     ['after the go-ahead', session(G2_HELD, { goAhead: true }), 'high'],
-    ['a wrong model as well', session(G2_HELD, { model: 'claude-sonnet-5-5' }), 'high'],
-    ['a wrong model on the pinned effort', session(G2_HELD, { model: 'claude-sonnet-5-5', effort: 'xhigh' }), 'xhigh'],
+    ['a wrong model as well', session(G2_HELD, { model: OTHER }), 'high'],
+    ['a wrong model on the pinned effort', session(G2_HELD, { model: OTHER, effort: reviewer.effort }), reviewer.effort],
     ['no held line', session(G2_HELD.replace(FIRST_TURN_LINE, '')), 'high'],
     ['a First turn line that names no READY', session(G2_HELD.replace(FIRST_TURN_LINE, 'First turn: read the plan and start.')), 'high'],
     ['READY named only later in the brief', session(G2_HELD.replace(FIRST_TURN_LINE, 'Reply READY when done.')), 'high'],
