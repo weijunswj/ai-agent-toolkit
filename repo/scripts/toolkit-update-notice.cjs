@@ -57,9 +57,10 @@ function homeRelative(file, environment) {
 // `git(args)` returns { ok, stdout } for a git command in the checkout. `hooksRunCheckout` is true
 // when this session's hooks run from the checkout itself (Claude Code running Toolkit in place), so
 // the next hook call already runs the new scripts. `unrecordedSettings` is true while the bridge owes
-// UNRECORDED_SETTINGS (no setup rows recorded on this computer, and no notice has printed it yet).
-// Returns '' when the run moved nothing.
-function updateNotice({ git, fromCommit, toCommit, changedFiles = [], syncSource = 'claude-plugin', hooksRunCheckout = false, environment = process.env, unsetSettings = {}, unrecordedSettings = false }) {
+// UNRECORDED_SETTINGS (no setup rows recorded on this computer, and no notice has printed it yet), and
+// `unrecordedApps` lists each app owed its own line (unrecordedAppsPhrase). Returns '' when the run
+// moved nothing.
+function updateNotice({ git, fromCommit, toCommit, changedFiles = [], syncSource = 'claude-plugin', hooksRunCheckout = false, environment = process.env, unsetSettings = {}, unrecordedSettings = false, unrecordedApps = [] }) {
   if (!fromCommit || !toCommit || fromCommit === toCommit) return '';
   const show = (commit, file) => { const result = git(['show', `${commit}:${file}`]); return result.ok ? result.stdout : ''; };
   const versionAt = (commit) => { try { return JSON.parse(show(commit, VERSION_FILE)).version || ''; } catch { return ''; } };
@@ -73,6 +74,8 @@ function updateNotice({ git, fromCommit, toCommit, changedFiles = [], syncSource
   const unset = unsetSettingsPhrase(unsetSettings);
   if (unset) lines.push(unset);
   if (unrecordedSettings === true) lines.push(UNRECORDED_SETTINGS);
+  const unrecorded = unrecordedAppsPhrase(unrecordedApps);
+  if (unrecorded) lines.push(unrecorded);
   const titles = changesBetween(show(toCommit, CHANGELOG), from, to);
   if (titles.length) {
     lines.push(`What changed (${CHANGELOG}):`);
@@ -102,12 +105,28 @@ function unsetSettingsPhrase(unset) {
   const counts = unset && typeof unset === 'object' && !Array.isArray(unset)
     ? Object.entries(unset).filter(([, count]) => Number.isInteger(count) && count > 0) : [];
   if (!counts.length) return '';
-  let names = {};
-  try { names = JSON.parse(require('node:fs').readFileSync(path.join(__dirname, '..', 'contracts', 'toolkit-switches.json'), 'utf8')).setup_app_names || {}; } catch { /* the app's own id */ }
   return counts.map(([app, count]) => {
-    const name = typeof names[app] === 'string' ? names[app] : app;
+    const name = appName(app);
     return `${count} new ${name} Toolkit setting${count === 1 ? ' has' : 's have'} no value yet: tell the user once to say refresh toolkit in ${name}.`;
   }).join(' ');
 }
 
-module.exports = Object.freeze({ MAX_CHANGES, UNRECORDED_SETTINGS, changesBetween, unsetSettingsPhrase, updateNotice });
+// One sentence for each app whose plugin ran on this computer but whose setup recorded no rows, while
+// another app's setup did (that app's setup ran before Toolkit recorded them), so its newer settings
+// cannot be counted. The bridge marks each app said once the notice that says it is decided.
+function unrecordedAppsPhrase(apps) {
+  const list = Array.isArray(apps) ? apps.filter((app) => typeof app === 'string' && app) : [];
+  return list.map((app) => {
+    const name = appName(app);
+    return `Toolkit settings may have been added since ${name}'s last setup on this computer: tell the user once to say setup toolkit in ${name} to see them.`;
+  }).join(' ');
+}
+
+// An app's name from the switch registry beside this script, else its own id.
+function appName(app) {
+  let names = {};
+  try { names = JSON.parse(require('node:fs').readFileSync(path.join(__dirname, '..', 'contracts', 'toolkit-switches.json'), 'utf8')).setup_app_names || {}; } catch { /* the app's own id */ }
+  return typeof names[app] === 'string' ? names[app] : app;
+}
+
+module.exports = Object.freeze({ MAX_CHANGES, UNRECORDED_SETTINGS, changesBetween, unrecordedAppsPhrase, unsetSettingsPhrase, updateNotice });

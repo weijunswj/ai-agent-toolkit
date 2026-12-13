@@ -118,3 +118,14 @@ for (const [label, change] of [
   change(source);
   assert.throws(() => jobs().validateCloudJobsContract(source), jobs().CloudJobsContractError);
 });
+
+// The contract is Toolkit's own file: with no root given it is read from the module's own Toolkit
+// folder, whatever the working folder, so the hook scope check sees the read like any other.
+test('contract: with no root it reads Toolkit\'s own contract from any working folder', t => {
+  const away = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'cloud-jobs-cwd-'));
+  const before = process.cwd();
+  t.after(() => { process.chdir(before); fs.rmSync(away, { recursive: true, force: true }); });
+  process.chdir(away);
+  assert.deepEqual(jobs().readCloudJobsContract(), contract());
+  assert.deepEqual(jobs().buildCloudJobsGuide().jobs.map(job => job.id), contract().jobs.map(job => job.id));
+});

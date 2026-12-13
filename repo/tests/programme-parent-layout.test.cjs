@@ -308,7 +308,7 @@ test('bands sort IN PROGRESS, AWAITING SIGN-OFF, PAUSED, BLOCKED, then QUEUED, a
   const ranks = order.map(issue => bands.indexOf(statusOf(issue)));
   assert.ok(ranks.every(rank => rank >= 0) && ranks.every((rank, i) => i === 0 || rank >= ranks[i - 1]), `bands in order: ${order.map(statusOf).join(', ')}`);
   assert.equal(statusOf(503), 'BLOCKED');
-  assert.match(t.graph(), /Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED \(each most recently updated first\), then QUEUED \(tasks not started\) in work order/);
+  assert.match(t.graph(), /Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED \(each in queue order: by Queue #, else in work order\), then QUEUED \(tasks not started\) in work order/);
 });
 
 test('CURRENT agrees with the graph: a merged task waiting for its sign-off is a hold, not work in progress', () => {

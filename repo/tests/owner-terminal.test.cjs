@@ -163,6 +163,7 @@ test('an agent shell or a missing terminal is refused before the prompt', async 
 // not confirmations, plus the two question banks moving in the next slice.
 const PROMPT_SITES = Object.freeze({
   'repo/scripts/toolkit-env.cjs': 1, // the hidden secret value
+  'repo/scripts/toolkit-env-backup.cjs': 1, // the key backup passphrase (a secret the owner types, wiped at Enter)
   'repo/scripts/toolkit-governance.cjs': 1, // the governance bank answer (moves to chat next)
   // three setup bank answers (Codex's command and one-at-a-time answers, Claude Code's yes, no or changes;
   // moving to chat next), a path, a helper count, retention days

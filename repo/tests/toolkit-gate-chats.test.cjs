@@ -394,6 +394,29 @@ test('a G0 or G1 call whose brace expansions cannot be read is refused where it 
   }
 });
 
+// PR 2017 G2 L1 (#1005): the check read a call only when its raw text named the script, so a script
+// name the shell joins from quotes or escapes (programme."cjs", program'me'.cjs, toolkit-store.c\js)
+// skipped it and a planning chat bound or saved under another plan. Red before: each passed.
+test('a G0 call that spells its script name is still read for a plan bind or evidence save', t => {
+  const dir = scratch(t);
+  const work = checkout(dir);
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(home);
+  const g0 = session(t, { gate: 'G0', folder: work, home });
+  const bind = 'node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assignment g0-1790-plan --session s';
+  assert.equal(g0.call(bash(bind)).deny, null, 'own plan');
+  for (const command of [
+    'node skills/github-program-reconciler/scripts/programme."cjs" bind --issue 1790 --assignment other-id --session s',
+    "node skills/github-program-reconciler/scripts/program'me'.cjs bind --issue 1790 --assignment other-id --session s",
+    'node repo/scripts/toolkit-store."cjs" save --store ../t --path evidence/other/PLAN.md --message plan',
+    'node repo/scripts/toolkit-store.c\\js save --store ../t --path evidence/other/PLAN.md --message plan',
+  ]) assert.match(String(g0.call(bash(command)).deny), /plans g0-1790-plan/, command);
+  // Spelled, padded past the brace limit: the brace refusal reads the same spellings.
+  assert.match(String(g0.call(bash(`node repo/scripts/toolkit-store."cjs" save --store ../t --path evidence/other/PLAN.md --message plan ${'{,}'.repeat(40)}`)).deny), /brace expansions/);
+  // Its own plan spelled the same way still passes.
+  assert.equal(g0.call(bash('node repo/scripts/toolkit-store."cjs" save --store ../t --path evidence/g0-1790-plan/PLAN.md --message plan')).deny, null);
+});
+
 test('a chat at work keeps its record past 30 days; an idle one goes', t => {
   const dir = scratch(t);
   const repo = checkout(dir);

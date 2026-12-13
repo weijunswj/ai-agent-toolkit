@@ -862,7 +862,8 @@ test('work queue: a disposed stalled-task finding that is still seen stays dispo
 test('work queue: an older acknowledged stalled-task finding still counts on CURRENT', () => {
   const now = '2026-11-13T10:00:00.000Z';
   const entry = { id: state.findingId('reconcile', 'TASK_IDLE', 835, ''), source: 'reconcile', code: 'TASK_IDLE', issue: 835, head: null, state: 'acknowledged', first_seen: now, changed_at: now };
-  const body = state.renderCurrentBlockBody({ revision: 1, outcomes: [], attention: [entry] }, new Map(), new Map(), now);
+  const parent = { revision: 1, outcomes: [], attention: [entry] };
+  const body = state.renderCurrentBlockBody(parent, new Map(), new Map(), now, null, state.boardFacts(parent, new Map(), { now }));
   assert.match(body, /\*\*Attention: 0 new, 1 acknowledged, 1 in the work queue\*\* · Holds: 0 · /);
 });
 
