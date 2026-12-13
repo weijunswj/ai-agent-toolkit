@@ -12,8 +12,8 @@ const LINE = name => new RegExp(`^[ \\t]*(?:[-*][ \\t]+)?(?:\\*\\*)?${name}:(?:\
 // that names a gate (or none) wins over an earlier one that names nothing, so a note above the brief
 // such as "Gate: please check" never hides the brief's own Gate line.
 function briefFields(lines) {
-  const out = { gate: null, route: null, override: null, assignment: null, job: null, agentUat: null, wording: false };
-  const all = name => lines.map(line => LINE(name).exec(line)).filter(Boolean).map(match => match[1]);
+  const out = { gate: null, route: null, override: null, assignment: null, job: null, agentUat: null, wording: false, held: false };
+  const all =name => lines.map(line => LINE(name).exec(line)).filter(Boolean).map(match => match[1]);
   const first = name => all(name)[0] ?? null;
   const gates = all('Gate').map(gate => {
     const match = /^(g0|g1|g2 recheck|g2|delta review|delta g2|recheck|design challenge|none)\b/.exec(gate.toLowerCase().replace(/[`*]/g, '').trim());
@@ -35,6 +35,7 @@ function briefFields(lines) {
   // `#<n>` with an optional ` at <full head SHA>`; anything else is no task.
   const agentUat = /^#([1-9]\d{0,8})(?: at ([0-9a-f]{40}))?$/.exec(String(first('Agent UAT') ?? '').replace(/`/g, ''));
   out.agentUat = agentUat ? { issue: Number(agentUat[1]), head: agentUat[2] || null } : null;
+  out.held = heldBrief(lines.join('\n'));
   return out;
 }
 
@@ -48,4 +49,13 @@ function declaredGate(brief) {
   return brief.relay || brief.route ? brief.gate : null;
 }
 
-module.exports = Object.freeze({ briefFields, declaredGate });
+// A brief line, labelled as the Gate and Route lines are, that holds the started session at its first turn:
+// `First turn: reply only READY, then stop. The controller sends the go-ahead.` Any other wording holds
+// nothing. The owed check (toolkit-owed-check-hook.cjs) owes a held gate's record only after its go-ahead;
+// the route check (toolkit-gate-route.cjs) tells a held gate started below its pin to reply READY and wait.
+const HELD_LINE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?first turn:.*$/im;
+const heldBrief = brief => /\bREADY\b/.test((HELD_LINE.exec(String(brief ?? '')) || [''])[0]);
+// The line a controller writes in a brief that starts below its pin (host contract, Parked reviewer).
+const FIRST_TURN_LINE = 'First turn: reply only READY, then stop. The controller sends the go-ahead.';
+
+module.exports = Object.freeze({ FIRST_TURN_LINE, briefFields, declaredGate, heldBrief });
