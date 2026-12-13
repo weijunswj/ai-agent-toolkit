@@ -72,8 +72,14 @@ test('T2: every cause is a fixed phrase; an unknown or missing code gets a gener
   failedBefore(ctx, repo, 'remote-unreachable');
   assert.match(computerStart(ctx, repo, { refreshed: false, error: 'not-applicable' }), /A later read of GitHub failed \(GitHub could not be reached\)/, 'the recorded cause');
   // I5: a hook whose refresh throws still gives one line and never fails the start.
-  assert.match(claudeHook.respond('SessionStart', { cwd: repo, session_id: 's2', source: 'startup' }, { registryOptions: ctx.options, environment: {}, refreshBinding: () => { throw new Error(SENTINEL); } }).hookSpecificOutput.additionalContext,
-    /A later read of GitHub failed \(GitHub could not be reached\)/);
+  const throwing = () => claudeHook.respond('SessionStart', { cwd: repo, session_id: 's2', source: 'startup' }, { registryOptions: ctx.options, environment: {}, refreshBinding: () => { throw new Error(SENTINEL); } }).hookSpecificOutput.additionalContext;
+  assert.match(throwing(), /A later read of GitHub failed \(GitHub could not be reached\)/);
+  // A recorded failure that holds still holds, and is named, with no read of this start's own.
+  failedBefore(ctx, repo, 'remote-redirected');
+  const heldRecorded = /^Toolkit: couldn't check governance \(git settings here would send the read somewhere other than origin\)\. The last repository decision was enabled\./m;
+  assert.match(computerStart(ctx, repo, { refreshed: false, error: 'not-applicable' }), heldRecorded, 'the recorded cause holds');
+  assert.match(throwing(), heldRecorded, 'I5: the recorded cause holds');
+  assert.equal(stateOf(ctx, repo).governed_effects_hold, true);
 });
 
 test('T3: the hook and status give the same state word, and for a held read the same cause', async (t) => {
@@ -159,6 +165,14 @@ test('T6: a read whose time ran out says so at session start; a later status tha
   assert.match(text, /ENABLED/);
   assert.doesNotMatch(text, /Couldn't check governance|Refresh held/);
   assert.equal(stateOf(ctx, repo).merged.refresh_error, null, 'the successful read clears the recorded failure');
+  // The same timed-out read on a read over 24 hours old still holds, naming the age.
+  const dir = path.dirname(ctx.registryPath);
+  cache.writeCache(dir, { ...cache.readBindingCache(governance.readIdentity(repo), dir), fetched_at: new Date(Date.now() - 25 * 3600 * 1000).toISOString() });
+  const stale = claudeHook.respond('SessionStart', { cwd: repo, session_id: 's2', source: 'resume' },
+    { registryOptions: ctx.options, environment: {}, refreshBinding: () => read({ runGit: runGitFor(repo, { slowFetch: true }), deadline: Date.now() + 150 }) }).hookSpecificOutput.additionalContext;
+  assert.match(stale, /^Toolkit governance: ENABLED for this repository\..* The binding merged on the default branch was last read over 24 hours ago, so programme records, gate admission and finality hold until it is read again online\./m);
+  const held = stateOf(ctx, repo);
+  assert.deepEqual([held.merged.refresh_error, held.governed_effects_hold], ['read-timed-out', true]);
 });
 
 test('T6: the binding read tells a timed-out call from a refused one', () => {
@@ -188,11 +202,12 @@ test('T6: the binding read tells a timed-out call from a refused one', () => {
 
 test('T6: a cloud session start reads its repositories side by side, so a slow first one never starves the rest', (t) => {
   const ctx = scratch(t);
-  const names = ['a-slow', 'b-next', 'c-last'];
+  const names = ['a-slow', 'b-next', 'c-last', 'd-redirect'];
   for (const name of names) {
     const repo = gitRepo(ctx, name, { remote: `https://github.com/example-owner/${name}.git` });
     seedMerged(repo, 'enable', { registryOptions: ctx.options });
-    failedBefore(ctx, repo);
+    // Each cache is marked as the real refresh marks it: the redirected read with its holding cause.
+    failedBefore(ctx, repo, name === 'd-redirect' ? 'remote-redirected' : undefined);
   }
   const began = Date.now();
   const text = gate.cloudSessionText(ctx.root, { registryOptions: ctx.options, deadline: Date.now() + TIME_MS, refreshWorker: STAND_IN });
@@ -200,6 +215,8 @@ test('T6: a cloud session start reads its repositories side by side, so a slow f
   // Each start's own passing failure is named, and the reads under 24 hours old stand.
   assert.match(text, /- example-owner\/a-slow: Toolkit governance: ENABLED for this repository\..* A later read of GitHub failed \(a read of GitHub ran out of time\)/);
   for (const name of ['b-next', 'c-last']) assert.match(text, new RegExp(`- example-owner/${name}: Toolkit governance: ENABLED for this repository\\..* A later read of GitHub failed \\(the default branch could not be fetched\\)`), `${name} had its own time`);
+  // A start whose own read failed for a cause that holds still holds, naming that cause.
+  assert.match(text, /- example-owner\/d-redirect: Toolkit: couldn't check governance \(git settings here would send the read somewhere other than origin\)\./);
   assert.ok(took < TIME_MS + refresher().REPORT_GRACE_MS + 1500, `one deadline for all, not one each (${took} ms)`);
 });
 

@@ -1,7 +1,7 @@
 'use strict';
 
 // One session's refresh of the merged binding, run as its own process by
-// toolkit-governance-refresh-lock.test.cjs: argv is the repository folder, the state folder, the
+// toolkit-governance-refresh-freshness.test.cjs: argv is the repository folder, the state folder, the
 // fetch log file and the time (ms since the epoch) to start at. Its git is a stand-in whose fetch
 // takes a while and records when it ran in the log, so the test can see whether two fetches overlapped.
 // Prints the refresh result as JSON.
