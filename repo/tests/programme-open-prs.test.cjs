@@ -255,7 +255,7 @@ test('T6 M10 to M14: a task in progress owns what it tracks or what names it; qu
   assert.deepEqual(read.map(row => [row.owner, row.code]), [['#600', null], ['none', 'PR_UNOWNED']]);
 });
 
-test('T7 M15 to M21: trains, drafts, stacked, dependency and outside pull requests all go by the same rule', () => {
+test('T7 M15 to M21: trains, drafts, stacked and dependency pull requests go by the same rule; an outside one is only named', () => {
   const fx = fixture([{ issue: 500, doc: active() }]);
   const member = { body: 'Refs #500', head: sha('d') };
   fx.pr(70, { hours: 1, ...member });
@@ -458,22 +458,31 @@ test('T16: a dependency update left for the owner is called out at once, says wh
 
 // PR 2040 G2 L1 (#1934, one controller per GitHub account): only pull requests the signed-in account
 // (or a bot) opened claim a task or owe an open-PR finding; another account's is named and left alone,
-// whether it names the task in its body or in GitHub's links. An unread login reads every pull request,
-// as before. Red on the parent: the teammate's PR was recorded as the task's PR and flagged PR_UNOWNED.
-test('T16: another account\'s pull request claims no task and owes no finding; with the login unread every one is read as before', () => {
+// whether it names the task in its body or in GitHub's links. Red on the parent: the teammate's PR was
+// recorded as the task's PR and flagged PR_UNOWNED.
+// PR 2058 G2 L1: with the login unread (a failed local read, or the cloud sweep of an organisation's
+// repository) a person's pull request keeps only the claims already on record and decides no open-PR
+// finding: no claim or finding is added and none is dropped. Red on the parent: the teammate's #20 was
+// recorded as the task's PR and #20 and #21 were flagged PR_UNOWNED.
+test('T17: another account\'s pull request claims no task and owes no finding; with the login unread a person\'s keeps only the claims on record and decides no finding', () => {
   const MATE = 'teammate-2';
-  const world = (refuseUser = false) => {
+  const world = () => {
     const fx = fixture([{ issue: 500, doc: active() }]);
-    if (refuseUser) { const request = fx.github.request.bind(fx.github); fx.github.request = (method, endpoint, body) => (endpoint === 'user' ? { status: 502, json: null } : request(method, endpoint, body)); }
-    fx.pr(20, { hours: 30, author: MATE, branch: 'their/20', body: 'Their change.\n\nRefs #500', head: sha('b') });
-    fx.pr(21, { hours: 30, author: MATE, branch: 'their/21', body: 'Their other change.', head: sha('c') });
-    fx.pr(22, { hours: 30, author: fx.github.login, branch: 'task/22', body: 'Our change with no task line.', head: sha('d') });
-    fx.github.issuePrLinks.set(500, { timeline: [20] });
-    fx.pass();
+    fx.blind = false;
+    const request = fx.github.request.bind(fx.github);
+    fx.github.request = (method, endpoint, body) => (fx.blind && endpoint === 'user' ? { status: 502, json: null } : request(method, endpoint, body));
+    fx.pr(22, { hours: 30, author: PERSON, branch: 'task/22', body: 'Our change with no task line.', head: sha('d') });
     fx.withoutTask = () => (fx.parent().attention || []).filter(entry => entry.code === 'PR_WITHOUT_TASK' && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue).sort((a, b) => a - b);
+    fx.theirs = () => {
+      fx.pr(20, { hours: 30, author: MATE, branch: 'their/20', body: 'Their change.\n\nRefs #500', head: sha('b') });
+      fx.pr(21, { hours: 30, author: MATE, branch: 'their/21', body: 'Their other change.', head: sha('c') });
+      fx.github.issuePrLinks.set(500, { timeline: [20, ...(fx.github.prs.has(23) ? [23] : [])] });
+    };
     return fx;
   };
   const fx = world();
+  fx.theirs();
+  fx.pass();
   assert.deepEqual(fx.flagged(), ['PR_UNOWNED 22']);
   assert.deepEqual(fx.withoutTask(), [22]);
   const doc = fx.store.read('child', 500).doc;
@@ -483,10 +492,67 @@ test('T16: another account\'s pull request claims no task and owes no finding; w
   assert.deepEqual([theirs.task, theirs.code], [null, null]);
   assert.match(theirs.owner, /^another account \(teammate-2\)$/);
   assert.equal(fx.row(22).code, 'PR_UNOWNED');
-  // The login unread: every pull request is read as before (claims and findings), never dropped.
-  const blind = world(true);
-  assert.deepEqual(blind.flagged(), ['PR_UNOWNED 21', 'PR_UNOWNED 22']);
-  assert.equal(blind.store.read('child', 500).doc.pr?.number, 20);
+
+  // The login unread from the start: no pull request a person opened claims the task or owes a finding.
+  // A bot's pull request is no other controller's work, so it claims and is flagged as before.
+  const blind = world();
+  blind.blind = true;
+  blind.theirs();
+  blind.pr(30, { hours: 30, author: 'helper-app[bot]', branch: 'bot/30', body: 'Bot change.\n\nRefs #500', head: sha('f') });
+  blind.pr(31, { hours: 30, author: 'helper-app[bot]', branch: 'bot/31', body: 'Bot change, no task.', head: sha('9') });
+  blind.pass();
+  assert.deepEqual(blind.flagged(), ['BOT_PR_OPEN 31'], 'no open-PR finding is raised for a pull request whose opener was not judged; an unowned bot one still is');
+  assert.deepEqual(blind.withoutTask(), [31], 'only the bot\'s pull request with no task owes PR_WITHOUT_TASK');
+  assert.deepEqual([blind.row(30).owner, blind.row(30).held || false], ['#500', false], 'a bot\'s pull request still claims its task');
+  const unclaimed = blind.store.read('child', 500).doc;
+  assert.notEqual(unclaimed.pr?.number, 20, 'an unread login records no new claim');
+  assert.ok(!(unclaimed.prs || []).some(pr => pr.number === 20));
+  const held = blind.row(20);
+  assert.deepEqual([held.task, held.code, held.held], [null, null, true]);
+  assert.match(held.owner, /^not known \(opened by teammate-2\)$/);
+  assert.match(held.next, /^held: your GitHub login could not be read/);
+
+  // Read first, then unread: our recorded claim and the findings already raised stay; their new ones add none.
+  const later = world();
+  later.pr(23, { hours: 30, author: PERSON, branch: 'task/500', body: 'Our slice.\n\nRefs #500', head: sha('e') });
+  later.pass();
+  assert.equal(later.store.read('child', 500).doc.pr?.number, 23, 'our pull request is recorded while the login is read');
+  assert.deepEqual([later.flagged(), later.withoutTask()], [['PR_UNOWNED 22'], [22]]);
+  later.blind = true;
+  later.theirs();
+  later.pass();
+  const kept = later.store.read('child', 500).doc;
+  assert.equal(kept.pr?.number, 23, 'the recorded claim is not dropped');
+  assert.ok(kept.prs.some(pr => pr.number === 23) && !kept.prs.some(pr => pr.number === 20), 'its history keeps ours and gains none of theirs');
+  assert.deepEqual([later.flagged(), later.withoutTask()], [['PR_UNOWNED 22'], [22]], 'findings already raised are held, none added');
+  assert.deepEqual([later.row(23).owner, later.row(20).held, later.row(22).held], ['#500', true, true]);
+});
+
+// PR 2073 G2 M1: a pass with the login unread judges no person's closed or merged pull request, so it
+// keeps the closed-list watermark before it; the next pass with the login read raises its
+// PR_WITHOUT_TASK. Red on the parent: the unread pass moved the watermark past it and no pass raised it.
+test('T18: a pull request closed while the login is unread keeps the watermark, and a later read pass raises its PR_WITHOUT_TASK', () => {
+  const fx = fixture([{ issue: 500, doc: active() }]);
+  fx.blind = false;
+  const request = fx.github.request.bind(fx.github);
+  fx.github.request = (method, endpoint, body) => (fx.blind && endpoint === 'user' ? { status: 502, json: null } : request(method, endpoint, body));
+  const watermark = () => fx.parent().private?.graph_pr_watermark ?? null;
+  const withoutTask = () => (fx.parent().attention || []).filter(entry => entry.code === 'PR_WITHOUT_TASK' && entry.state === 'new').map(entry => entry.issue);
+  fx.pass();
+  const seeded = watermark();
+  assert.equal(seeded, iso(START));
+  fx.github.clock = START + HOUR;
+  fx.pr(40, { author: PERSON, branch: 'task/40', body: 'Our change with no task line.', head: sha('9'), merged: true, mergedAt: iso(START + HOUR) });
+  fx.now = START + 2 * HOUR; fx.github.clock = fx.now;
+  fx.blind = true;
+  fx.pass();
+  assert.deepEqual(withoutTask(), [], 'the unread pass judges nothing');
+  assert.equal(watermark(), seeded, 'and keeps the watermark before the pull request it could not judge');
+  fx.now = START + 3 * HOUR; fx.github.clock = fx.now;
+  fx.blind = false;
+  fx.pass();
+  assert.deepEqual(withoutTask(), [40], 'the next pass with the login read raises it');
+  assert.equal(watermark(), iso(START + 3 * HOUR));
 });
 
 // Guard (the invariant): reads only. Runs last, over every request the tests above made.
