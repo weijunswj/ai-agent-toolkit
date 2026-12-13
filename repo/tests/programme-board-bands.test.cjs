@@ -453,8 +453,8 @@ test('the sweep reads the journals: a bound G0 is IN PROGRESS, one parked a day 
   f.at(T0);
   f.run();
   assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`), [
-    '#3 WORKING · IN PROGRESS G0',
     '#2 WORKING · IN PROGRESS G0 quiet since 2026-12-01 21:00 SGT, controller to confirm',
+    '#3 WORKING · IN PROGRESS G0',
     '#6 WORKING · AWAITING SIGN-OFF Controller: close it',
     '#4 BLOCKED Blocked: task #5: the schema lands first',
     '#5 QUEUED -',
@@ -464,20 +464,45 @@ test('the sweep reads the journals: a bound G0 is IN PROGRESS, one parked a day 
   const current = body.split('**In progress**')[1].split('\n\n')[0].trim().split('\n');
   assert.deepEqual(current, ['- #2 Issue 2 · G0 quiet since 2026-12-01 21:00 SGT, controller to confirm', '- #3 Issue 3 · G0'], 'CURRENT lists the IN PROGRESS rows, the quiet one with its marker');
   assert.match(body, /Holds: 2 /, 'the sign-off and blocked rows are holds');
-  assert.match(body, /Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED \(each most recently updated first\), then QUEUED/);
+  assert.match(body, /Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED \(each in queue order: by Queue #, else in work order\), then QUEUED/);
 });
 
-test('inside a band the most recently updated row leads; QUEUED keeps its work order', () => {
-  const f = fixture([{ issue: 2, lifecycle: 'ACTIVE' }, { issue: 3, lifecycle: 'ACTIVE' }, { issue: 4 }, { issue: 5 }]);
+// #1808 row 56 (INT-TK421-1715): inside every band rows follow the queue's priority order, never the last update,
+// and tasks at work get their Queue # too. Red on main 34a8e10: the band led with the most recently updated row and
+// the rows at work showed `-`.
+test('row 56: inside every band rows follow the queue order, not the last update; rows at work rank first in Queue #', () => {
+  const f = fixture([{ issue: 2, lifecycle: 'ACTIVE' }, { issue: 3, lifecycle: 'ACTIVE', priority: 'P1' }, { issue: 4, lifecycle: 'ACTIVE' },
+    { issue: 5, lifecycle: 'ACTIVE', priority: 'P0' }, { issue: 6 }, { issue: 7 }]);
   f.at(T0 - 5 * HOUR);
   f.run();
+  // Each band's lower-priority row is updated last, so the last update would put it first.
+  f.at(T0 - 4 * HOUR);
+  f.mutate(3, () => ({ blockers: ['after Beta'] }));
   f.at(T0 - 3 * HOUR);
   f.mutate(2, () => ({ blockers: ['after Alpha2'] }));
-  f.at(T0 - HOUR);
-  f.mutate(3, () => ({ blockers: ['after Beta'] }));
+  f.launch(5, { assignment: 'g1-5-build', role: 'G1', when: T0 - 2 * HOUR });
+  f.journal(5, { assignment: 'g1-5-build', when: T0 - 2 * HOUR });
+  f.launch(4, { assignment: 'g1-4-build', role: 'G1', when: T0 - HOUR });
+  f.journal(4, { assignment: 'g1-4-build', when: T0 - HOUR });
   f.at(T0);
   f.run();
-  assert.deepEqual(f.rows().map(([issue, status]) => `${issue} ${status}`), ['#3 WORKING · LANE HELD', '#2 WORKING · LANE HELD', '#4 QUEUED', '#5 QUEUED']);
+  const table = () => f.body().split('\n').filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.split('|'));
+  assert.deepEqual(table().map(cells => `${cells[2]} ${cells[3]} ${cells[6]}`), [
+    '#5 WORKING · IN PROGRESS 1',
+    '#4 WORKING · IN PROGRESS 2',
+    '#3 WORKING · LANE HELD 3',
+    '#2 WORKING · LANE HELD 4',
+    '#6 QUEUED 5',
+    '#7 QUEUED 6',
+  ]);
+  const current = f.body().split('**In progress**')[1].split('\n\n')[0].trim().split('\n');
+  assert.deepEqual(current.map(line => line.split(' ')[1]), ['#5', '#4'], 'CURRENT lists the rows at work in the same order');
+  assert.match(f.body(), /Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED \(each in queue order: by Queue #, else in work order\), then QUEUED/);
+  // A later update never moves a row inside its band.
+  f.at(T0 + 10 * MIN);
+  f.mutate(2, () => ({ blockers: ['after Alpha3'] }));
+  f.run();
+  assert.deepEqual(table().map(cells => cells[2]), ['#5', '#4', '#3', '#2', '#6', '#7']);
 });
 
 test('a single-task controller pass reads the other live gates\' journals, so their rows keep their band', () => {
