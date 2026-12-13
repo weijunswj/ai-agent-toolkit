@@ -1023,6 +1023,13 @@ test('cases: a non-opaque field fails and is never echoed', async (t) => {
     ['a prefixed word with no digit', 'cus_janedoeee'],
     ['upper-case hex', 'DEADBEEF01'],
     ['a 26-letter word with no digit', 'ABCDEFGHJKMNPQRSTVWXYZABCD'],
+    // PR 2060 G2 L2: a prefix and a name with a number (a birth year, a date) fit the token shape.
+    ['a prefixed name and a year', 'jane-smith1985'],
+    ['a prefixed name and a date', 'john_doe19900101'],
+    ['a prefixed joined name and digits', 'user-JaneDoe42'],
+    ['a prefixed given name and digits', 'tan_WeiMing88'],
+    ['a prefixed number and a name', 'user_1985JaneDoe'],
+    ['a 65-digit number', '1'.repeat(65)],
     ['empty', ''],
     ['a JSON number', 48213],
     ['missing', undefined]
@@ -1046,10 +1053,18 @@ test('cases: a non-opaque field fails and is never echoed', async (t) => {
   }
   const opaqueIds = [
     ['a number as text', '9007199254740993'],
+    ['a 21-digit number', '123456789012345678901'],
+    ['a 64-digit number', '9'.repeat(64)],
     ['a UUID', '3F2C9A1E-7B4D-4C2A-9E8F-1A2B3C4D5E6F'],
     ['lower-case hex', '0123456789abcdef'],
+    ['64 lower-case hex characters', '0123456789abcdef'.repeat(4)],
     ['a ULID', '01ARZ3NDEKTSV4RRFFQ69G5FAV'],
-    ['a prefix and a token', 'cus_8f3K2m9Q']
+    ['a prefix and a token', 'cus_8f3K2m9Q'],
+    ['a prefix and a token with one digit inside', 'cus_NffrFeUfNV2Hib'],
+    ['a prefix and a long token', 'ch_3MmlLrLkdIwHu7ix0snN0B15'],
+    ['a prefix and a number', 'inv_00012345'],
+    ['a prefix, one letter and a number', 'ord-A0001234'],
+    ['a prefix, a number and one letter', 'ord-0001234b']
   ];
   for (const [name, id] of opaqueIds) {
     await t.test(`opaque id passes: ${name}`, () => {
@@ -1183,6 +1198,25 @@ test('cases: a secret is placed only by the manifest\'s own fields, never by a p
     assert.deepEqual(result.reasons.map((reason) => reason.detail.split(' holds ')[0]),
       ['cases[0]', 'cases[1]', 'cleanup', 'a top-level field']);
   });
+  // PR 2060 G2d L3: a `cases` that is not a list is placed as `cases`, and fails (exit 2) rather
+  // than crashing (exit 1) on a list-only walk.
+  const nonLists = [
+    ['an object', () => ({ [EMAIL_KEY]: { password: PLAIN_SECRET } }), [EMAIL_KEY, PLAIN_SECRET]],
+    ['a string', () => `copy with ${OPENAI_KEY}`, [OPENAI_KEY]]
+  ];
+  for (const [name, make, values] of nonLists) {
+    await t.test(`cases as ${name} holding a secret is placed as cases`, (tt) => {
+      const manifest = casesExample();
+      manifest.cases = make();
+      const result = CASES.checkCases(manifest);
+      assert.deepEqual(result.reasons.map((reason) => reason.code), [CASES.REASONS.SECRET_IN_CASES]);
+      assert.deepEqual(result.reasons.map((reason) => reason.detail.split(' holds ')[0]), ['cases']);
+      assertNoEcho(result, ...values, 'jane', 'example.com');
+      const run = cli(casesCheckerPath, [scratch(tt, 'live-cases.json', manifest)]);
+      assert.equal(run.status, 2, run.stderr);
+      for (const value of values) assert.ok(!run.stdout.includes(value) && !run.stderr.includes(value), 'the CLI must not print it');
+    });
+  }
   await t.test('the CLI output carries no pasted key either', (tt) => {
     const manifest = casesExample();
     manifest.cases[0].contacts = { [EMAIL_KEY]: { password: PLAIN_SECRET } };

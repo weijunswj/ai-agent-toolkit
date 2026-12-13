@@ -1,5 +1,27 @@
 # Toolkit Changelog
 
+## 3.308.5
+
+### Fixed
+
+- **An unread GitHub login adds no task claim and drops none:** while the controller's own login cannot be read (a failed local read, or the cloud sweep of an organisation's repository), a pull request a person opened keeps only the task links already on record. It records no new task PR, joins no PR history and backfills nothing, and it raises no open-PR finding (`PR_UNOWNED`, `PR_RED_UNOWNED`, `PR_WITHOUT_TASK`); one already raised is held, never cleared, and `attention` lists the pull request as held. Such a pass keeps the closed-PR watermark before a person's pull request it saw closed or merged with no task, so the next pass with the login read still raises its `PR_WITHOUT_TASK`. A bot's pull request is judged as before, and any open pull request a person opened that names a finished task still holds its detach.
+- **Another account's train on any base is a landing in flight for find, build and the sweep alike:** one rule (`theirLandings` in `landing-route.cjs`) now says another account's open train that is not a draft is waited for, whatever its base: main, a draft train of theirs, or any other branch. Before, find and the sweep waited only for a train based on main, so find wrote a train beside their stacked train that build then refused.
+- **A rebuild's stale onto names a route that works:** when `toolkit-merge-train.cjs build --replaces <train>` is refused because the manifest's onto is no longer the head of our train below, the refusal now names that train's head now to put in the manifest (or says to remove the onto once that train is gone) when the manifest named our own train below, and always closing the replaced train and running find, or `--separate`. It no longer points at find, which writes nothing for an open train's members, or at a build on main, which is refused while a train is open.
+- **Tidy-ups:** the programme reader no longer takes an unused `account` setting, and the open pull request tests carry distinct labels and accurate titles.
+
+## 3.308.4
+
+### Fixed
+
+- **The live-data case checker refuses a word next to a number as a record id:** `live-cases-check.cjs` no longer takes a prefixed token that is a word next to a number, such as `jane-smith1985`, `john_doe19900101` or `user_1985JaneDoe`, as an opaque id. That includes letter-code ids such as `inv-INV2024001` and `sku_ABCD1234`, which passed before. Ids such as `cus_8f3K2m9Q` and `inv_00012345` still pass, as does a single letter before a number, while some short random tokens now fail (about 1 in 9 of 8 characters, under 1 in 100 of 24 or more). A number id is text of up to 64 digits, as before. A secret under a `cases` that is not a list is named as `cases` and fails with exit 2, now pinned by a test. The changelog entry for 3.305.0 now matches this: the id shapes cannot prove an id holds no personal data, and `cases` is one of the places a secret is named by.
+
+## 3.308.3
+
+### Fixed
+
+- **A train waiting behind another takes joiners again:** `find` offered a join to a train stacked on an open train, but `join` checked that train against main and read the train below as foreign commits, so nothing joined. `join` now checks a stacked train from the head of the train it stacks on (its manifest's `onto`), which must still be inside that open train or on main, and `build --onto` records that train as the `onto`. A stacked manifest with no `onto` refuses, naming `catchup`.
+- **Only pull requests based on the default branch hold a train back:** `build`, `join` and `land` counted any open pull request inside the train as one GitHub would mark merged, even one based on another branch, which stays open. They now count only those based on the default branch GitHub names, never one taken from `--main`.
+
 ## 3.308.2
 
 ### Fixed
@@ -83,7 +105,7 @@
 
 ### Added
 
-- **External operation preflight checks a live-data case manifest:** `scripts/live-cases-check.cjs` checks the list of live records a release test run uses on an owner-approved copy. It fails on a field other than the record's opaque id, reason and approval, an id that is not opaque (a name, email, address or free text), a case without the owner's approval, and a missing clean-up step or read-back. It prints no value from the manifest, and names where a secret sits only by case number, `schema`, `cleanup` or "a top-level field", never by a key a pasted record brought in. An example manifest ships with it.
+- **External operation preflight checks a live-data case manifest:** `scripts/live-cases-check.cjs` checks the list of live records a release test run uses on an owner-approved copy. It fails on a field other than the record's opaque id, reason and approval, an id that fits none of the opaque id shapes (such as an email, a name with a space or free text; the shape cannot prove an id holds no personal data), a case without the owner's approval, and a missing clean-up step or read-back. It prints no value from the manifest, and names where a secret sits only by case number, `cases`, `schema`, `cleanup` or "a top-level field", never by a key a pasted record brought in. An example manifest ships with it.
 - **Copied live data guidance:** `references/rehearsal.md` covers the privacy guards for a run on a copy of live data (the owner's OK per run, a copy only, outbound off, no other access, metadata-only results, removal by the next day) and links the skill's live-read approval and the release UAT data rules. It also describes the two passes: cases on the copy against the live build, then a read-only check on live.
 
 ### Fixed

@@ -44,7 +44,7 @@
 //                    "owner_ok": "<link to the owner's merge OK, typed or a merge card tap; RISKY members only>",
 //                    "pack_changes": ["<row id>: <why>", ...]   (optional: the member's own "Pack changes" lines),
 //                    "regenerated": ["README.md", ...]   (written by build: generated files its boarding rebuilt) } ],
-//     "onto": { "pr": 40, "branch": "<train branch>", "head": "<40-hex train head>" },   (optional: written by find)
+//     "onto": { "pr": 40, "branch": "<train branch>", "head": "<40-hex train head>" },   (optional: written by find, or by build for a train stacked by --onto)
 //     "carried": [ { <a member entry>, "by": <the member whose head holds it> } ] }   (written by build and join)
 // A carried pull request boards inside another member's head instead of by a merge of its own; GitHub
 // marks it merged with the train, so it counts like a member in the bump level, tier, body lines and
@@ -64,7 +64,7 @@
 // request whose head a boarded member's head holds (one that boarded earlier, or a later one that
 // carries a member ejected for a conflict) boards as carried by the first such member. Before it
 // builds, build reads the open pull requests (gh api, or --live in find's format); after boarding it refuses,
-// leaving --branch as it was, while one it does not list has its head inside a boarded or carried head and
+// leaving --branch as it was, while one it does not list, based on the default branch GitHub names, has its head inside a boarded or carried head and
 // not on the train base (a stowaway GitHub would mark merged; an ejected candidate's is not), naming it and the find line with it added, or, for a rebuild of an open train (and at
 // land), the step that boards it: find for it alone, add the entry it writes to the train's manifest,
 // rebuild; an unreadable list refuses too. A pushed train branch only moves forward (a rebuild is no
@@ -76,7 +76,7 @@
 // members while that train waits on CI: such a stacked train takes no bump and cannot land until
 // the earlier train has merged. Trains stack by default: build takes the manifest's "onto" (find
 // writes it while a train pull request is open) as --onto, at the exact head find saw, and prints the
-// pull request base and the retarget line. A build on main reads the open train pull requests first
+// pull request base and the retarget line; a train stacked by --onto records the open train at that head as its "onto". A build on main reads the open train pull requests first
 // (gh api, or --live in find's format) and refuses while any is open, other than the train it replaces
 // and trains stacked on it, naming the train to stack onto; --separate "<reason>" builds on main
 // beside it on purpose and records the reason in the manifest. Then catchup --branch <the stacked train's branch>, in a temporary
@@ -102,7 +102,9 @@
 // member), and, as build does, an open pull request a joiner holds that neither manifest lists (a row
 // ejected before boarding is judged by its live head, as at land);
 // a train that does not verify; a branch checked out in any worktree; a branch here that is not at the
-// head find saw; and a result that would not equal a fresh build of every member on main.
+// head find saw; and a result that would not equal a fresh build of every member on main. A stacked train
+// (not caught up yet) is verified and compared from its onto head instead, as build made it, which must be
+// on main or inside that open train's head; a stacked manifest with no onto refuses, naming catchup.
 // eject takes a boarded member off a train that is already pushed, without rewriting its history,
 // so the train keeps its branch and pull request. In a temporary worktree of its own at --branch's head
 // (refused while that branch is checked out anywhere), it adds revert commits on top: when the train ends in its bump, first a revert of that bump, then a revert
@@ -217,7 +219,7 @@ const EJECT_PR_TRAILER = 'Train-Eject-PR';
 const { LandingCommands } = require('./toolkit-landing-commands.cjs'); // its steps' commands, by installed path
 const commands = new LandingCommands();
 // The steps the train prints, and why build or join leaves a pull request off.
-const { CONFLICT_PATH, INSIDE, JOIN_CONFLICT, ON_MAIN, ON_STACKED, UNLISTED_BELOW, ejectedNext, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackSteps } = require('./toolkit-merge-train-steps.cjs');
+const { CONFLICT_PATH, INSIDE, JOIN_CONFLICT, ON_MAIN, ON_STACKED, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackGone, stackSteps } = require('./toolkit-merge-train-steps.cjs');
 const MAX_MEMBERS = require('../../skills/github-program-reconciler/scripts/landing-route.cjs').TRAIN_CAP;
 const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject', 'load']);
 // The commands that start, grow or land a train; the others only check or unwind one.
@@ -234,8 +236,11 @@ function git(cwd, args, { allowFail = false } = {}) {
   return { status: result.status, stdout: (result.stdout || '').trim(), stderr: (result.stderr || '').trim() };
 }
 
+// A branch or ref name with no option, path or range trick in it.
+const plainRef = ref => typeof ref === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(ref) && !ref.includes('..');
+
 function safeRef(ref, name) {
-  if (typeof ref !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(ref) || ref.includes('..')) {
+  if (!plainRef(ref)) {
     throw new TrainError(`${name} is not a plain ref: ${JSON.stringify(ref)}`);
   }
   return ref;
@@ -333,7 +338,7 @@ function checkManifest(value) {
   if (value.stacked !== undefined && typeof value.stacked !== 'boolean') throw new TrainError('"stacked" must be true or false');
   if (value.onto !== undefined) {
     const onto = value.onto;
-    if (!onto || !Number.isInteger(onto.pr) || onto.pr <= 0 || !SHA.test(onto.head || '') || typeof onto.branch !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(onto.branch) || onto.branch.includes('..')) {
+    if (!onto || !Number.isInteger(onto.pr) || onto.pr <= 0 || !SHA.test(onto.head || '') || !plainRef(onto.branch)) {
       throw new TrainError('"onto" must name the open train to stack onto: { "pr": <number>, "branch": "<plain ref>", "head": "<full SHA>" }');
     }
   }
@@ -342,7 +347,7 @@ function checkManifest(value) {
   }
   if (value.join !== undefined) {
     const join = value.join;
-    if (!join || !Number.isInteger(join.pr) || join.pr <= 0 || !SHA.test(join.head || '') || typeof join.branch !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(join.branch) || join.branch.includes('..')) {
+    if (!join || !Number.isInteger(join.pr) || join.pr <= 0 || !SHA.test(join.head || '') || !plainRef(join.branch)) {
       throw new TrainError('"join" must name the open train to join: { "pr": <number>, "branch": "<plain ref>", "head": "<full SHA>" }');
     }
     if (value.onto !== undefined) throw new TrainError('a manifest either joins a train ("join") or starts one behind it ("onto"), not both');
@@ -524,10 +529,11 @@ function notRebuilt(merged) {
 
 // The open pull requests (finder.openForBoarding), or the problem that refuses when they cannot be read (a
 // train never guesses that none is inside it), another account opened one of `boarding`, or `onto` is
-// no open train of ours at its current head (`ontoPr`: the train a manifest's onto names).
+// no open train of ours at its current head (`ontoPr`: the train a manifest's onto names; a build's
+// --replaces changes the step that refusal names).
 function openPulls(cwd, manifest, options, command, boarding = [], onto = null, ontoPr = null) {
   try {
-    return finder.openForBoarding(cwd, manifest.repository, options.live, boarding, onto, ontoPr);
+    return finder.openForBoarding(cwd, manifest.repository, options.live, boarding, onto, ontoPr, command === 'build' ? options.replaces ?? null : null);
   } catch (error) {
     return { problem: `could not read the open pull requests to check for unlisted ones inside the train (${error.message}): ${command} again online` };
   }
@@ -536,7 +542,9 @@ function openPulls(cwd, manifest, options, command, boarding = [], onto = null, 
 // Open pull requests the train would hold but does not list (stowaways): one whose head is inside one
 // of `holders` (the members and carried pull requests whose heads the train merges, in order; at land
 // also members ejected after boarding, marked `ejected`, whose commits stay in the train) and not
-// inside `base` (main, or the train it stacks on, which answers for its own), other than a pull request
+// inside `base` (main, or the train it stacks on, which answers for its own), based on the default branch
+// GitHub names (`defaultBranch`, never --main, which may be a SHA: a pull request based on another branch
+// stays open when the train lands), other than a pull request
 // `listed` (on the train, or ejected from it) and an open train. GitHub marks such a pull request merged
 // when the train lands, though the body never counts it, so build, join and land refuse, naming it and
 // the step that boards it: for a train not open yet, the find line with `aboard` (the train's pull
@@ -546,7 +554,8 @@ function openPulls(cwd, manifest, options, command, boarding = [], onto = null, 
 // members of an open train. One in `ejected` (land: a row the train ejected before it boarded, whose live head has moved
 // inside a member) is named as listed as ejected. A head this repository does not hold is not inside
 // any commit here.
-function stowaways(cwd, { repository, pulls }, base, holders, { listed, aboard, ejected = new Set(), rebuild = null, again = 'build' }) {
+function stowaways(cwd, { repository, defaultBranch, pulls }, base, holders, { listed, aboard, ejected = new Set(), rebuild = null, again = 'build' }) {
+  if (typeof defaultBranch !== 'string' || !defaultBranch) throw new TrainError('the default branch was not read with the open pull requests, so the train cannot tell which ones it would land');
   const trains = new Set(finder.openTrains(pulls, repository).map(entry => entry.pr));
   // Every commit the holders bring that `base` lacks, in one read (a head not fetched here brings none).
   const inside = new Set(git(cwd, ['rev-list', '--ignore-missing', ...holders.map(entry => entry.head), `^${base}`]).stdout.split('\n').filter(Boolean));
@@ -554,6 +563,8 @@ function stowaways(cwd, { repository, pulls }, base, holders, { listed, aboard, 
   for (const pull of pulls) {
     const head = pull && pull.head && pull.head.sha;
     if (!Number.isInteger(pull && pull.number) || listed.has(pull.number) || trains.has(pull.number) || !inside.has(head)) continue;
+    // Based on another branch, it stays open when the train lands; one whose base is unreadable is kept.
+    if (pull.base && typeof pull.base.ref === 'string' && pull.base.ref !== defaultBranch) continue;
     const holder = holders.find(entry => isAncestor(cwd, head, entry.head));
     if (holder.ejected) {
       found.push(`#${pull.number} is open and not on this train's manifest, but its head ${head.slice(0, 12)} is inside the train (ejected #${holder.pr}'s commits stay in it under the eject revert and hold it): GitHub would mark it merged when the train lands though its change is reverted. Close #${pull.number} or push its next commit first, or rebuild the train without #${holder.pr}`);
@@ -627,6 +638,9 @@ function build(cwd, manifest, options) {
   manifest = { ...manifest, members: candidates };
   delete manifest.carried;
   if (!stacked) delete manifest.onto;
+  // Stacked by --onto, it records the open train of ours at that head as its onto, as find does, for join.
+  const at = stacked && !manifest.onto ? trains.find(entry => entry.head === onto && plainRef(entry.branch)) : null;
+  if (at) manifest.onto = { pr: at.pr, branch: at.branch, head: onto };
   if (separate) manifest.separate = separate;
   return inScratchTree(cwd, onto, tree => makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, separate, under, below, replace, unlisted: { open, listed, rebuild: replace && replace.rebuild } }));
 }
@@ -755,11 +769,15 @@ function join(cwd, manifest, options) {
   const local = git(cwd, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], { allowFail: true });
   if (local.status === 0 && local.stdout !== start) throw new TrainError(`${branch} here is at ${local.stdout.slice(0, 12)}, not the head find saw (${start.slice(0, 12)}): fetch it and run find again`, 1);
   const main = resolve(cwd, options.main, '--main');
-  const checked = verify(cwd, manifest, { main: options.main, head: start, stackedNoBump: true });
+  // A stacked train is judged from the train under it, as build made it (from main its commits read as foreign).
+  const base = stackBase(cwd, manifest, main);
+  const checked = verify(cwd, manifest, { main: base, head: start, stackedNoBump: true });
   if (!checked.ok) return { ok: false, branch, head: start, main, problems: ['the train does not verify at the head find saw, so nothing joined', ...checked.problems] };
   // An open pull request a joiner holds but neither manifest lists would land unseen with the train.
   const { open, problem } = openPulls(cwd, manifest, options, 'join', [[[add.join.pr], 'train'], [joiners.map(member => member.pr), '']]);
   if (problem) return { ok: false, branch, head: start, main, problems: [problem] };
+  const below = base === main ? null : stackedBelowProblem(cwd, manifest, open, main);
+  if (below) return { ok: false, branch, head: start, main, problems: ['nothing joined', below] };
   // Listed, as at land: the train's rows, the joiners and members ejected after boarding. A row the train
   // ejected before it boarded is judged by its live head, so one moved inside a joiner is refused here.
   const before = new Set((manifest.ejected || []).filter(entry => !entry.merge).map(entry => entry.pr));
@@ -862,7 +880,7 @@ function join(cwd, manifest, options) {
     const head = git(tree, ['rev-parse', 'HEAD']).stdout;
     const out = { ...manifest, members, ...(allCarried.length ? { carried: allCarried } : {}), rebumps: [...(manifest.rebumps || []), ...made], ...(dropped.length ? { ejected: [...(manifest.ejected || []), ...dropped.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason }))] } : {}) };
     if (!out.rebumps.length) delete out.rebumps;
-    const unequal = isAncestor(cwd, main, head) ? landingEquivalence(cwd, out, main, head) : [];
+    const unequal = isAncestor(cwd, base, head) ? landingEquivalence(cwd, out, base, head) : [];
     if (unequal.length) return { ok: false, branch, head: start, main, problems: ['nothing joined', ...unequal] };
     git(cwd, ['branch', '--force', branch, head]);
     fs.writeFileSync(options.out || options.manifest, `${JSON.stringify(out, null, 2)}\n`);
@@ -871,6 +889,25 @@ function join(cwd, manifest, options) {
       next: [`push ${branch} (no force: it only moved forward), run verify, then wait for CI; update the train pull request body from body`, ...nextFor(dropped), ...closedStep],
     };
   });
+}
+
+// The commit join judges a train from: main, or for a stacked train (built with --onto, not caught up
+// yet) the head of the train it stacks on, which its manifest's "onto" records (build writes it).
+function stackBase(cwd, manifest, main) {
+  if (!manifest.stacked) return main;
+  const onto = manifest.onto;
+  if (!onto) throw new TrainError(STACK_NO_ONTO, 1);
+  if (git(cwd, ['rev-parse', '--verify', '--quiet', `${onto.head}^{commit}`], { allowFail: true }).status !== 0) throw new TrainError(stackAbsent(onto), 1);
+  return onto.head;
+}
+
+// Why a stacked train's "onto" is no base to judge it from, or null: that head must be on main (the train
+// under it landed) or inside the head of that open train of ours (it may have taken joiners since), else
+// the manifest could pass off a commit of the train's own as the train below.
+function stackedBelowProblem(cwd, { onto }, open, main) {
+  if (isAncestor(cwd, onto.head, main)) return null;
+  const under = finder.openTrains(open.pulls, open.repository, null, open.viewer()).find(entry => entry.pr === onto.pr);
+  return under && SHA.test(under.head || '') && isAncestor(cwd, onto.head, under.head) ? null : stackGone(onto, under);
 }
 
 // The train branch catchup and eject work on: --branch, checked out in no worktree, at its head here.

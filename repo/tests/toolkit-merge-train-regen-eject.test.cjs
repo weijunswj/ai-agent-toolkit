@@ -75,6 +75,10 @@ test('a rebuild whose generator fails, is missing or writes another file ejects,
     [22, `${not}${SYNC} is not in the combined tree`],
     [23, `${not}the rebuild changed a.txt, which the train may not touch`],
   ]);
+  // Each eject's next step carries the resolver's reason, so a broken generator does not read as a hand-written conflict.
+  assert.equal(result.next.length, 3, result.next.join('\n'));
+  result.next.forEach((step, index) => assert.ok(step.endsWith(`(${result.ejected[index].reason})`), step));
+  assert.match(result.next[0], /--write failed: generator broke\)$/);
   assert.equal(f.git('worktree', 'list', '--porcelain').split('\n\n').filter(Boolean).length, 1, 'no scratch tree left');
   assert.equal(f.git('status', '--porcelain'), '', 'the caller checkout is untouched');
 });
