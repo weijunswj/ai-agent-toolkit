@@ -1,5 +1,12 @@
 # Toolkit Changelog
 
+## 3.308.3
+
+### Fixed
+
+- **A train waiting behind another takes joiners again:** `find` offered a join to a train stacked on an open train, but `join` checked that train against main and read the train below as foreign commits, so nothing joined. `join` now checks a stacked train from the head of the train it stacks on (its manifest's `onto`), which must still be inside that open train or on main, and `build --onto` records that train as the `onto`. A stacked manifest with no `onto` refuses, naming `catchup`.
+- **Only pull requests based on the default branch hold a train back:** `build`, `join` and `land` counted any open pull request inside the train as one GitHub would mark merged, even one based on another branch, which stays open. They now count only those based on the default branch GitHub names, never one taken from `--main`.
+
 ## 3.308.2
 
 ### Fixed
