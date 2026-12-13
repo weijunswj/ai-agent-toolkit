@@ -8236,19 +8236,11 @@ function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(
   const findings = new Map(openFindings(parent.attention).map(entry => [entry.id, entry]));
   const row = (where, pr) => {
     const scope = where === 'repo' && account ? account.claims(pr) : 'all';
-    if (scope === 'none') {
-      return { where, number: pr.number, title: pr.title || '', draft: pr.draft === true, opened_at: pr.created_at || null, task: null, elsewhere: true,
-        owner: `another account (${pr.author || 'not named'})`, next: `left alone: opened by ${pr.author || 'an account GitHub did not name'}, not ${account.login} (one controller per GitHub account)`,
-        red: false, failing: [], code: null, head: null };
-    }
+    if (scope === 'none') return require('./own-account.cjs').unclaimedRow(where, pr, account, scope);
     const tasks = where === 'store' ? [] : parent.outcomes.filter(outcome => docs.get(outcome.issue)?.pr?.number === pr.number || claims.get(outcome.issue)?.includes(pr.number));
     const task = tasks.find(outcome => statusText(outcome, docs.get(outcome.issue)) === 'IN PROGRESS')
       || tasks.find(outcome => !docs.get(outcome.issue) && !isFinished(outcome, null)) || null;
-    if (scope === 'recorded' && !task) {
-      return { where, number: pr.number, title: pr.title || '', draft: pr.draft === true, opened_at: pr.created_at || null, task: null, held: true,
-        owner: `not known (opened by ${pr.author || 'an account GitHub did not name'})`, next: `held: your GitHub login could not be read (${account.reason}), so whose pull request this is was not judged`,
-        red: false, failing: [], code: null, head: null };
-    }
+    if (scope === 'recorded' && !task) return require('./own-account.cjs').unclaimedRow(where, pr, account, scope);
     const facts = where === 'store' || task ? null : checks.get(pr.number) || null;
     const head = facts?.head || pr.head_sha || null;
     const known = Boolean(facts) && facts.state !== 'UNKNOWN';

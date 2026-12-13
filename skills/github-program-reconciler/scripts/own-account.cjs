@@ -130,4 +130,19 @@ function recordedOn(docOf) {
   };
 }
 
-module.exports = { OwnAccount, aboardProblems, claimsFor, commentAuthor, openerOf, readSignedIn, recordedOn };
+// The open-PR row (programme-state.cjs openPrRows) of a pull request `account` claims nothing of: another
+// account's (`scope` 'none': `elsewhere`, only named), or a person's that no task owns while the login is
+// unread (`scope` 'recorded': `held`, its open finding kept as it stands).
+function unclaimedRow(where, pr, account, scope) {
+  const opener = pr.author || 'an account GitHub did not name';
+  const row = { where, number: pr.number, title: pr.title || '', draft: pr.draft === true, opened_at: pr.created_at || null, task: null };
+  const facts = { red: false, failing: [], code: null, head: null };
+  if (scope === 'none') {
+    return { ...row, elsewhere: true, owner: `another account (${pr.author || 'not named'})`,
+      next: `left alone: opened by ${opener}, not ${account.login} (one controller per GitHub account)`, ...facts };
+  }
+  return { ...row, held: true, owner: `not known (opened by ${opener})`,
+    next: `held: your GitHub login could not be read (${account.reason}), so whose pull request this is was not judged`, ...facts };
+}
+
+module.exports = { OwnAccount, aboardProblems, claimsFor, commentAuthor, openerOf, readSignedIn, recordedOn, unclaimedRow };
