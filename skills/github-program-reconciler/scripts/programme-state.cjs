@@ -462,6 +462,7 @@ const FINDING_CODES = Object.freeze({
   // that waits on it: then findingText puts it first in the queue.
   SETUP_TASK_FILED: { source: 'reconcile', net: true, callout_now: true, next_action: 'Controller: governance setup filed this task and the sweep added it to the catalogue; confirm its place in the queue, or move it' },
   PR_WITHOUT_TASK: { source: 'reconcile', catch_all: true, next_action: 'Controller: link the PR to a task or dispose with a reason' },
+  PR_SCAN_HELD: { source: 'reconcile', catch_all: true, next_action: 'Controller: the sweep could not read whose pull requests are the programme\'s (an organisation\'s repository, or a failed read of the signed-in user), so it keeps the closed-PR watermark before the closes it could not judge. Run refresh from your own computer, signed in with gh: it judges them, moves the watermark and resolves this' },
   CLOSING_COMMENT_MISSING: { source: 'reconcile', catch_all: true, next_action: 'The closing agent posts the story with closing-comment; facts alone leave it waiting' },
   MANAGED_BLOCK_BROKEN: { source: 'reconcile', catch_all: true, next_action: 'Controller: repair the page\'s Toolkit markers so each block has one BEGIN line and one END line, in order (the pass report names the line): put back a missing BEGIN or END line, and remove a stray or malformed marker line, a marker inside another block or a second copy of a block; the page is not redrawn until then' },
   BODY_TOO_LARGE: { source: 'reconcile', catch_all: true, next_action: 'Controller: arrange an approved reduction of the largest page sections, then refresh' },
@@ -9036,14 +9037,12 @@ class Reconciler {
       && (pr.state==='OPEN' || watermark && Date.parse(pr.closed_at) > Date.parse(watermark))) : [];
     const holdWithoutTask = (parent.attention || []).filter(entry=>entry.code==='PR_WITHOUT_TASK' && !linked.has(entry.issue) && !theirsListed(entry.issue)
       && (!complete || !excludedGraphPr(listed.find(pr=>pr.number===entry.issue)) && !listedCarriers.has(entry.issue))).map(entry=>entry.id);
-    // A person's pull request closed after the watermark that this pass could not judge (the login unread) keeps
-    // the watermark: past it the closed list never shows it again, so no later pass could raise its PR_WITHOUT_TASK.
-    const closedUnjudged = Boolean(watermark) && Boolean(account) && listed.some(pr => pr.state !== 'OPEN' && pr.closed_at
-      && Date.parse(pr.closed_at) > Date.parse(watermark) && account.claims(pr) === 'recorded'
-      && !excludedGraphPr(pr) && !listedCarriers.has(pr.number) && !linked.has(pr.number));
-    const advance = complete && !closedUnjudged && (!watermark || listed.some(pr=>pr.closed_at && Date.parse(pr.closed_at)>Date.parse(watermark)));
+    // A person's close this pass could not judge (the login unread) keeps the watermark, and a complete pass says so (PR_SCAN_HELD; own-account.cjs unjudgedCloses).
+    const unjudged = require('./own-account.cjs').unjudgedCloses(account, listed, watermark, pr => excludedGraphPr(pr) || listedCarriers.has(pr.number) || linked.has(pr.number));
+    const advance = complete && !unjudged.length && (!watermark || listed.some(pr=>pr.closed_at && Date.parse(pr.closed_at)>Date.parse(watermark)));
+    const scanHeld = complete && unjudged.length ? { watermark, prs: unjudged.map(pr => pr.number).sort((a, b) => a - b), reason: account.reason } : null;
     listed.forEach(noteTitle);
-    return {discovery,histories,titles,openReferences,openListed,withoutTask,holdWithoutTask,complete,openComplete,advance,requests:requests+pages,pages,watermark,scanStarted,closedListed,closedComplete};
+    return {discovery,histories,titles,openReferences,openListed,withoutTask,holdWithoutTask,complete,openComplete,advance,scanHeld,requests:requests+pages,pages,watermark,scanStarted,closedListed,closedComplete};
   }
 
   // Additional discovery reads share one hard budget. Ordinary tracking is outside this budget.
@@ -11131,6 +11130,7 @@ class Reconciler {
       }
     }
     findings.push(...(observed.prGraph?.withoutTask || []).map(pr=>({code:'PR_WITHOUT_TASK',issue:pr.number})));
+    const held = observed.prGraph?.scanHeld; if (held && newReadersReady(this.binding)) findings.push({ code: 'PR_SCAN_HELD', issue: parent.parent_issue, detail: `The closed-PR watermark stays at ${held.watermark}: the GitHub login was not read (${held.reason}), so whose pull requests ${held.prs.map(n => `#${n}`).join(', ')} are was not judged, and each pass reads every close since. ${FINDING_CODES.PR_SCAN_HELD.next_action}` });
     this.planContext = { parent, children };
     this.diffParentLifecycle(parent, observed, effects, findings, holds);
     const desiredDocs = new Map();
