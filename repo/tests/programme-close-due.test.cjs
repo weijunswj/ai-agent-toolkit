@@ -332,6 +332,31 @@ test('C-2: an accepted gate-session is kept in this computer\'s cache; a refused
   assert.deepEqual(owed({ launches: [], archived: [localId(3)] }), []);
 });
 
+// #1467 row 73 (PR 1877 G2 L5): a close the task's state can no longer take (it keeps the newest gate
+// sessions only, and older assignments have none) answers STALE_ASSIGNMENT. Before, nothing closed this
+// computer's own record, so the owed check listed it daily for 30 days.
+test('row 73: a close answered STALE_ASSIGNMENT closes this computer\'s own record; a refused writer closes nothing', () => {
+  const fx = fixture([{ issue: 30 }]);
+  fx.attentionDir = tmp();
+  const options = { attentionDir: fx.attentionDir };
+  const kept = assignment => attentionCache.readGateSessions('acme/app', options).find(entry => entry.assignment === assignment);
+  assert.equal(attentionCache.writeGateSession('acme/app', { issue: 30, assignment: 'dropped', host: 'claude-code', session: localId(5) }, options), true);
+  assert.equal(kept('dropped').closed, false);
+  // Not the writer: refused before the state is read, so nothing here is closed.
+  assert.equal(fx.run(['gate-session', '--issue', '30', '--assignment', 'dropped', '--closed'], { session: 'someone-else' }).error?.code, 'STALE_WRITER');
+  assert.equal(kept('dropped').closed, false);
+  const stale = fx.run(['gate-session', '--issue', '30', '--assignment', 'dropped', '--closed']);
+  assert.equal(stale.error?.code, 'STALE_ASSIGNMENT');
+  assert.match(stale.error.message, / This computer's record of it is closed, so it needs nothing more\.$/);
+  assert.deepEqual(kept('dropped'), { ...kept('dropped'), closed: true, sessions: [attentionCache.gateSessionHash(localId(5))], host: 'claude-code' });
+  // A record this computer never had stays unrecorded; only --closed closes one.
+  assert.equal(fx.run(['gate-session', '--issue', '30', '--assignment', 'never', '--closed']).error?.code, 'STALE_ASSIGNMENT');
+  assert.equal(kept('never'), undefined);
+  assert.equal(attentionCache.writeGateSession('acme/app', { issue: 30, assignment: 'open', host: null }, options), true);
+  assert.equal(fx.run(['gate-session', '--issue', '30', '--assignment', 'open', '--host', 'claude-code', '--host-session', localId(6)]).error?.code, 'STALE_ASSIGNMENT');
+  assert.equal(kept('open').closed, false);
+});
+
 // #1467 R2 (rows 4 and 15): assign and reopen keep the assignment on this computer with no host, so the
 // turn-end owed check lists one never launched after 30 minutes; a launch named in the chat owes its record
 // instead, and an assignment that ends before any launch (interrupt, a successor over it) is closed here.
