@@ -51,7 +51,7 @@
 //     line (agentUatVerdict, as the pull request body check reads it), which the manifest carries as the
 //     member's `agent_uat`: the train body says an agent UAT passed only from these lines;
 //   - it carries no version bump of its own and no open train pull request holds it.
-// The manifest takes at most the train's cap (six), oldest pull request first, with the head from
+// The manifest takes at most the train's cap (landing-route.cjs TRAIN_CAP), oldest pull request first, with the head from
 // the verdict and the higher of the verdict's tier and the tier the repository's risk-tier list
 // (toolkit-risk-tier.cjs) gives the changed files, so a verdict can never lower a tier; then the
 // bump level, UAT line, closing lines and any `Pack changes` lines from the body. It never fills

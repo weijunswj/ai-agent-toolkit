@@ -272,9 +272,9 @@ test('recheck --all reads every memory folder on this computer; the bridge line 
   assert.equal(tombstones.afterUpdateLine({ root: ROOT, environment: world(t, { notes: false }).env }), '', 'nothing recorded, nothing said');
 });
 
-// A removal record for `folder` made as apply writes one: each note's copy in the backup, the note
-// gone from memory, every entry applied. Returns the backup folder.
-function handRecord(w, folder, preview, entries) {
+// A removal record for `folder` made as apply writes one, at `madeAt`: each note's copy in the backup,
+// the note gone from memory, every entry applied. Returns the backup folder.
+function handRecord(w, folder, preview, entries, madeAt = '2026-12-01T00:00:00.000Z') {
   const dir = path.join(tombstones.backupRootFor(w.env), tombstones.folderId(folder), preview);
   fs.mkdirSync(path.join(dir, 'files'), { recursive: true });
   const files = {};
@@ -283,31 +283,35 @@ function handRecord(w, folder, preview, entries) {
     fs.writeFileSync(path.join(dir, 'files', entry.file), text);
     files[entry.file] = sha(text);
   }
-  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ schema: tombstones.MANIFEST_SCHEMA, folder, preview, made_at: '2026-12-01T00:00:00.000Z', files }));
-  tombstones.recordRemovals(dir, { folder, preview, release: { version: VERSION, commit: null }, madeAt: '2026-12-01T00:00:00.000Z', removes: entries.map(entry => ({ ...entry, sha256: files[entry.file] })) });
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ schema: tombstones.MANIFEST_SCHEMA, folder, preview, made_at: madeAt, files }));
+  tombstones.recordRemovals(dir, { folder, preview, release: { version: VERSION, commit: null }, madeAt, removes: entries.map(entry => ({ ...entry, sha256: files[entry.file] })) });
   tombstones.settle(dir, 'applied');
   return dir;
 }
 
-test('the bridge line says when it checked only the first 200 removed notes, so one past them that needs a look is never passed over in silence (PR 2056 G2 L3)', t => {
+test('past 200 removed notes, the bridge line and a repository\'s own recheck check every one, newest first, with no limit sentence to repeat (PR 2056 G2 L3, PR 2071 G2 L1)', t => {
   const w = world(t, { notes: false });
+  // The oldest record holds 200 removals (one record's most), and sorts first by its preview code.
   const holding = Array.from({ length: tombstones.ENTRY_LIMIT }, (_, n) => ({ file: `hold-${String(n).padStart(3, '0')}.md`, verdict: 'owner-preference', evidence: null }));
-  const first = handRecord(w, w.memory, '0000000000000000', holding);
-  // Past the first 200: a removal whose missing Toolkit path is in this release again.
-  handRecord(w, w.memory, 'ffffffffffffffff', [{ file: 'path-back.md', verdict: 'outdated', evidence: { missing_path: 'repo/docs/HOW-TO-USE.md' } }]);
-  const rest = 'Only the first 200 notes it removed on this computer were checked; say toolkit memory tidy in each repository that used it to check the rest.';
+  const oldest = handRecord(w, w.memory, '0000000000000000', holding, '2026-12-01T00:00:00.000Z');
+  handRecord(w, w.memory, '8888888888888888', [{ file: 'later-hold.md', verdict: 'owner-preference', evidence: null }], '2026-12-02T00:00:00.000Z');
+  // The newest record sorts last by its preview code: a removal whose missing Toolkit path is in this release again.
+  handRecord(w, w.memory, 'ffffffffffffffff', [{ file: 'path-back.md', verdict: 'outdated', evidence: { missing_path: 'repo/docs/HOW-TO-USE.md' } }], '2026-12-03T00:00:00.000Z');
+  const where = tombstones.homeRelative(w.memory, w.env);
+  const pathBack = `Memory tidy: 1 note it removed needs a look after this update (path-back.md in ${where}: the Toolkit path it relied on is back); say toolkit memory tidy in that repository to see them and what to do.`;
+  assert.equal(tombstones.afterUpdateLine({ root: ROOT, environment: w.env }), pathBack, 'the removal past the first 200 is checked and named');
+  assert.equal(tombstones.afterUpdateLine({ root: ROOT, environment: w.env }), pathBack, 'the next update says the same, and nothing more');
+  // One of the oldest needs a look too: both are named, newest first, still one line.
+  fs.rmSync(path.join(oldest, 'files', 'hold-000.md'));
   assert.equal(tombstones.afterUpdateLine({ root: ROOT, environment: w.env }),
-    'Memory tidy: only the first 200 notes it removed on this computer were checked again after this update, and none of them needs a look; say toolkit memory tidy in each repository that used it to check the rest.');
-  // One of the first 200 needs a look: it is named, and the line still says the rest were not checked.
-  fs.rmSync(path.join(first, 'files', 'hold-000.md'));
-  const named = tombstones.afterUpdateLine({ root: ROOT, environment: w.env });
-  assert.match(named, /^Memory tidy: 1 note it removed needs a look after this update \(hold-000\.md in ~\/\.claude\/projects\/[^ ]+\/memory: its backup copy is gone\); say toolkit memory tidy in that repository to see them and what to do\. /);
-  assert.ok(named.endsWith(` ${rest}`), named);
-  assert.equal(named.split('\n').length, 1, 'one line');
-  // Under the limit, the note past them is named and nothing is said about a limit.
-  fs.rmSync(first, { recursive: true });
-  assert.equal(tombstones.afterUpdateLine({ root: ROOT, environment: w.env }),
-    `Memory tidy: 1 note it removed needs a look after this update (path-back.md in ${tombstones.homeRelative(w.memory, w.env)}: the Toolkit path it relied on is back); say toolkit memory tidy in that repository to see them and what to do.`);
+    `Memory tidy: 2 notes it removed need a look after this update (path-back.md in ${where}: the Toolkit path it relied on is back; hold-000.md in ${where}: its backup copy is gone); say toolkit memory tidy in that repository to see them and what to do.`);
+  // The repository's own recheck checks all 202 of its removals, newest first, and names no limit.
+  fs.writeFileSync(path.join(w.memory, 'MEMORY.md'), '# Memory\n'); // a folder with notes left, so find lists it
+  const out = cli(w, ['recheck']).out;
+  assert.match(out, /^\*\*Removed notes, checked again\*\* \(202 removed notes against Toolkit /, out);
+  assert.ok(out.indexOf('Needs a look: path-back.md') < out.indexOf('Needs a look: hold-000.md') && out.includes('Needs a look: hold-000.md'), out);
+  assert.ok(out.includes('- **Hold:** 200 removed notes'), out);
+  assert.doesNotMatch(out, /first 200/);
 });
 
 test('the bridge run that moves the Toolkit checkout adds one line when a removed note lost its Toolkit text in the update (#1980 T13)', t => {
