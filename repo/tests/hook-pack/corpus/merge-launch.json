@@ -862,7 +862,7 @@
     },
     {
       "id": "MERGE.launch-not-session-name-argument",
-      "source": "#1807 S3 (INT-TK1807-2): a command starts Claude or Codex only when the program it runs is one; a session name as a flag value is an argument, not the program",
+      "source": "#1807 S3 (INT-TK1807-2): a command starts Claude or Codex only when the program it runs is one; control (passes on base too): a session name as a flag value is an argument, not the program",
       "kind": "benign",
       "hosts": ["claude","codex"],
       "payload": {"tool_name":"Bash","tool_input":{"command":"node /x/programme.cjs bind --session claude-code-desktop-controller-9 --note \"post-merge\""}},
