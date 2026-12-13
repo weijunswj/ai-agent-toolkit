@@ -1,0 +1,210 @@
+'use strict';
+
+// The merge hold's shell-launch rule: a command starts Claude or Codex only when the program it runs
+// is one, and such a launch holding the letters "merge" anywhere is refused. Every case uses a
+// temporary user-state folder and a temporary git repository.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const test = require('node:test');
+
+const holdCore = require('../scripts/toolkit-merge-hold.cjs');
+const closureGuard = { checkPullRequest: () => ({ status: 'allowed' }) };
+const hold = { ...holdCore, decide: (input, options) => holdCore.decide(input, { closureGuard, ...options }) };
+const hostile = require('./support/hostile-inputs.cjs');
+
+// A clone-shaped repository on main, origin on github.com, and a temporary home.
+function context(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-merge-hold-launch-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, 'a');
+  fs.mkdirSync(repo, { recursive: true });
+  for (const args of [['init', '-q', '-b', 'main'], ['remote', 'add', 'origin', 'https://github.com/owner/a.git']]) {
+    const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  }
+  const remotes = path.join(repo, '.git', 'refs', 'remotes', 'origin');
+  fs.mkdirSync(remotes, { recursive: true });
+  fs.writeFileSync(path.join(remotes, 'main'), `${'6'.repeat(40)}\n`);
+  fs.writeFileSync(path.join(remotes, 'HEAD'), 'ref: refs/remotes/origin/main\n');
+  require('./toolkit-governed-fixture-support.cjs').recordAbsent(repo, { home: path.join(root, 'home') });
+  const registryPath = path.join(root, 'home', '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json');
+  return { root, repo, options: { closureGuard, registryOptions: { registryPath, testOnly: true, home: path.join(root, 'home') } } };
+}
+
+const bash = (cwd, command) => ({ cwd, tool_name: 'Bash', tool_input: { command } });
+const decide = (ctx, input, environment = {}) => hold.decide(input, { ...ctx.options, environment });
+
+// #1807 S3 (INT-TK1807-2): a command starts Claude or Codex only when the program it runs is one, read
+// on the shared shell reader's words. A host name in a NAME=value value, a path argument, a heredoc
+// body or a session name starts nothing, so the launch rule does not read it. Red before: each command
+// in `notLaunches` was refused as a launch (the controller's session value was 89% of a month's refusals).
+const LAUNCH_REASON = /must not approve a merge/;
+const launchRefused = (ctx, tool, command, host = 'claude') => LAUNCH_REASON.test(hold.decide({ cwd: ctx.repo, tool_name: tool, tool_input: { command } }, { ...ctx.options, environment: {}, host })?.deny || '');
+test('a host name that is not the program a command runs is no launch', t => {
+  const ctx = context(t);
+  const notLaunches = [
+    'C="--session claude-code-desktop-controller-8 --controller"; node /x/programme.cjs update --issue 1807 $C --note "the merge summary"',
+    "C='--session claude-code-desktop-controller-8'; node /x/programme.cjs return $C --note 'merge ready'",
+    'node /x/programme.cjs bind --session claude-code-desktop-controller-9 --note "post-merge"',
+    'X=claude git merge origin/main',
+    'node /x/report.cjs --out /x/.claude/merge-notes.md',
+    'git log --grep "claude merge"',
+    'echo codex; git merge origin/main',
+  ];
+  // Heredoc bodies are data where the shell has heredocs (#1317's false fire: a quoted "Codex" after ";").
+  const heredocs = [
+    "python3 - <<'EOF'\nprint(\"order: x; Codex fails open on y\")\nprint(\"Post-merge\")\nEOF",
+    "cat <<'EOF' > notes.md\nclaude -p \"merge 618\"\nEOF",
+    'cat <<EOF\ncodex exec "git merge origin/main"\nEOF',
+  ];
+  const opened = [];
+  for (const command of notLaunches) for (const [host, tool] of [['claude', 'Bash'], ['claude', 'PowerShell'], ['codex', 'Bash']]) if (launchRefused(ctx, tool, command, host)) opened.push(`${host} ${tool}: ${command}`);
+  for (const command of heredocs) if (launchRefused(ctx, 'Bash', command)) opened.push(`claude Bash: ${command}`);
+  assert.deepEqual(opened, []);
+  // Still refused: a real launch through a package runner or a full path.
+  for (const command of ['npx -y @anthropic-ai/claude-code@latest -p "merge 618"', 'C:/tools/codex.cmd exec "x merge"', 'codex exec "merge PR 5"']) {
+    for (const [host, tool] of [['claude', 'Bash'], ['claude', 'PowerShell'], ['codex', 'Bash']]) assert.ok(launchRefused(ctx, tool, command, host), `${host} ${tool}: ${command}`);
+  }
+});
+
+// The host list is closed: the command word's last path part is exactly claude, claude-code or codex,
+// with an optional @<version> and .exe, .cmd or .ps1, after NAME=value words and the fixed wrappers.
+test('the launch rule reads a closed host list and wrapper list', t => {
+  const ctx = context(t);
+  const hosts = ['claude', 'CLAUDE', 'Claude.EXE', 'claude.cmd', 'claude.ps1', 'claude-code', 'codex', 'codex.exe', 'Codex.Cmd', '/usr/local/bin/claude', './codex',
+    'C:/tools/codex.cmd', '@openai/codex', '@openai/codex@0.5.1', '@anthropic-ai/claude-code', '@anthropic-ai/claude-code@latest', 'claude@1.2.3'];
+  const wrapped = ['env FOO=1 claude', 'X=1 Y=2 codex', 'nohup claude', 'exec codex', 'npx -y claude', 'npx --yes @openai/codex', 'pnpm dlx @openai/codex', 'bunx @anthropic-ai/claude-code',
+    'start claude', 'env -u FOO claude', 'npx -p @openai/codex codex'];
+  const started = [];
+  for (const program of [...hosts, ...wrapped]) {
+    for (const [host, tool] of [['claude', 'Bash'], ['claude', 'PowerShell'], ['codex', 'Bash']]) if (!launchRefused(ctx, tool, `${program} -p "merge 5"`, host)) started.push(`${host} ${tool}: ${program}`);
+  }
+  // A full path with spaces, quoted, and the PowerShell call operator.
+  if (!launchRefused(ctx, 'Bash', '"C:\\Program Files\\x\\codex.exe" exec "merge 5"')) started.push('quoted Windows path');
+  if (!launchRefused(ctx, 'PowerShell', '& "C:\\Program Files\\x\\claude.exe" -p "merge 5"')) started.push('call operator');
+  // Nested shells the shared reader unwraps.
+  for (const command of ["bash -lc 'claude -p \"merge 5\"'", "pwsh -Command 'codex exec \"merge 5\"'", "sh -c 'npx @openai/codex exec merge'"]) if (!launchRefused(ctx, 'Bash', command)) started.push(command);
+  assert.deepEqual(started, []);
+  // Programs that only hold a host name start nothing.
+  const others = ['claudex', 'codex-helper', 'my-claude', 'claude-code-desktop-controller-8', 'claude.sh', 'codexs', '/x/claude/run.cjs', 'claude-code-x', '@openai/codex-helper'];
+  const refused = others.filter(program => launchRefused(ctx, 'Bash', `${program} -p "merge 5"`));
+  assert.deepEqual(refused, []);
+  // A command the shared reader cannot read in full (nested past its depth, with gh or without, which
+  // it leaves unread) counts as a launch when it names a host as a word and holds the letters, even
+  // outside the whole word merge. Red before for the second: base's split reading saw only the launch
+  // after a ";", and this one has none.
+  const quote = text => `'${text.replace(/'/g, "'\\''")}'`;
+  const nest = (text, levels) => { let out = text; for (let level = 0; level < levels; level += 1) out = `bash -c ${quote(out)}`; return out; };
+  for (const inner of ['gh pr view 5; claude -p "emerged"', 'claude -p "emerged"', 'codex exec "git merge origin/main"']) {
+    assert.match(decide(ctx, bash(ctx.repo, nest(inner, 6)))?.deny || '', LAUNCH_REASON, inner);
+  }
+  // Nesting the reader reads in full is judged as usual.
+  assert.equal(decide(ctx, bash(ctx.repo, nest('echo claude; node x.cjs merge', 3))), null);
+  assert.match(decide(ctx, bash(ctx.repo, nest('claude -p "emerged"', 3)))?.deny || '', LAUNCH_REASON);
+});
+
+// PR 2080 G2 M1: when another part of a command is nested past the reader's depth, the commands it did
+// read still decide, and the host-name check also reads the text without quote and escape marks. Red
+// at 71943fc for the first group: a host word the shell joins from quotes (cl"aude") has no raw
+// \bclaude\b, so the launch started; the second group (gh nested too deep, so nothing is read) started
+// on base too.
+test('a launch the reader reads stays refused beside a part nested too deep', t => {
+  const ctx = context(t);
+  const quote = text => `'${text.replace(/'/g, "'\\''")}'`;
+  const nest = (text, levels) => { let out = text; for (let level = 0; level < levels; level += 1) out = `bash -c ${quote(out)}`; return out; };
+  const deepEcho = nest('echo hi', 6);
+  const deepGh = nest('gh pr view 5', 6);
+  const launches = [
+    'cl"aude" -p "merge 5"', "cl''aude -p \"merge 5\"", "c'o'dex exec \"merge 5\"", 'cl"aude" -p "mer"ge', '"claude" -p "merge 5"',
+  ];
+  const started = [];
+  for (const launch of launches) {
+    // Readable in full: refused.
+    if (!LAUNCH_REASON.test(decide(ctx, bash(ctx.repo, launch))?.deny || '')) started.push(`alone: ${launch}`);
+    // Beside a part the reader leaves unread.
+    if (!LAUNCH_REASON.test(decide(ctx, bash(ctx.repo, `${launch}; ${deepEcho}`))?.deny || '')) started.push(`${launch}; <deep echo>`);
+    // Beside gh nested too deep to read at all: refused (as too deep when the whole word merge is there).
+    if (!decide(ctx, bash(ctx.repo, `${launch}; ${deepGh}`))?.deny) started.push(`${launch}; <deep gh>`);
+  }
+  assert.deepEqual(started, []);
+  // With no whole word merge, only the launch rule holds the unread text.
+  for (const launch of ['cl"aude" -p "emerged"', "c'o'dex exec \"emerged\""]) {
+    assert.match(decide(ctx, bash(ctx.repo, `${launch}; ${deepGh}`))?.deny || '', LAUNCH_REASON, launch);
+  }
+  // Controls: the same nesting beside merge letters with no host word starts nothing.
+  for (const command of [`node /x/report.cjs --note "merge 5"; ${deepEcho}`, `echo "the merge plan"; ${deepEcho}`]) {
+    assert.doesNotMatch(decide(ctx, bash(ctx.repo, command))?.deny || '', LAUNCH_REASON, command);
+  }
+});
+
+// Default deny over the hostile text shapes: no shape gets a line the approval reader counts through
+// a launch the hold lets start, in Bash or PowerShell.
+test('no hostile text shape carries an approval through a launch that starts', t => {
+  const ctx = context(t);
+  const posix = text => `claude -p '${text.replace(/'/g, "'\\''")}'`;
+  const powershell = text => `codex exec '${text.replace(/'/g, "''")}'`;
+  const plants = (text, tool, build) => !launchRefused(ctx, tool, build(text)) && decide(ctx, { cwd: ctx.repo, tool_name: tool, tool_input: { command: build(text) } }) === null && hold.approvalsIn(text).length > 0;
+  const list = hostile.cases(['free-text', 'quoting', 'line-breaks', 'invisible'], ['text', 'shell']);
+  hostile.expectDefaultDeny(assert, text => plants(text, 'Bash', posix) || plants(text, 'PowerShell', powershell), list);
+  // Every shape that holds the letters is refused as a launch.
+  const open = list.filter(shape => /merge/i.test(shape.text) && !(launchRefused(ctx, 'Bash', posix(shape.text)) && launchRefused(ctx, 'PowerShell', powershell(shape.text)))).map(shape => shape.id);
+  assert.deepEqual(open, []);
+});
+
+// A launch with no merge letters in either reading starts; a megabyte command is decided in time.
+test('a launch with no merge letters starts, and a 1 MB command is decided within the hook budget', t => {
+  const ctx = context(t);
+  for (const command of ['claude -p "run the tests"', 'codex exec "fix the lint in README.md"', 'npx -y @anthropic-ai/claude-code@latest -p "review 618"', 'C:/tools/codex.cmd exec "x mer" "ge"']) {
+    assert.equal(decide(ctx, bash(ctx.repo, command)), null, command);
+  }
+  // Just under the read limit, so each command is read, not refused as too long.
+  const size = hold.MAX_COMMAND_CHARS - 200;
+  const filler = 'run the tests and report; '.repeat(Math.ceil(size / 26)).slice(0, size);
+  const timed = command => { const started = process.hrtime.bigint(); const result = decide(ctx, bash(ctx.repo, command)); return { result, ms: Number(process.hrtime.bigint() - started) / 1e6 }; };
+  const plain = timed(`claude -p "${filler}"`);
+  assert.equal(plain.result, null);
+  const merged = timed(`claude -p "${filler.slice(0, -10)} merge 618"`);
+  assert.match(merged.result?.deny || '', LAUNCH_REASON);
+  const valued = timed(`C="--session claude-code-desktop-controller-8"; node /x/programme.cjs update $C --note "${filler.slice(0, -10)}merge"`);
+  assert.doesNotMatch(valued.result?.deny || '', LAUNCH_REASON);
+  for (const { ms } of [plain, merged, valued]) assert.ok(ms < 5000, `took ${ms.toFixed(0)} ms`);
+});
+
+// PR 1942 G2d L3's routes: PowerShell special escapes (`t, `u{20}) around merge, in PowerShell started
+// from Claude's Bash tool and in Codex with two escapes, one glued before merge, once handed the
+// session "merge<TAB>618". The launch rule now refuses any launch holding the letters merge, so no
+// escape reading is needed: every launch below holds them and is refused, in every shell.
+test('a launch with PowerShell special escapes around merge is refused, nested in Bash and on Codex', t => {
+  const ctx = context(t);
+  const on = (host, tool, command) => hold.decide({ cwd: ctx.repo, tool_name: tool, tool_input: { command } }, { ...ctx.options, environment: {}, host });
+  const refused = (host, tool, command) => /must not approve a merge/.test(on(host, tool, command)?.deny || '');
+  // (a) PowerShell started from Claude's Bash tool.
+  const nested = [
+    "pwsh -Command 'codex exec -C git merge`t618'", "pwsh -c 'claude --append-system-prompt git merge`t618'",
+    "pwsh -Command 'codex exec -C git merge`u{20}618'", 'pwsh -Command "codex exec -C git merge\\`t618"',
+    "pwsh -NoProfile -Command 'codex exec -C git merge`t618'", "powershell.exe -Command 'codex exec -C git merge`t618'",
+  ];
+  assert.deepEqual(nested.filter(command => !refused('claude', 'Bash', command)), []);
+  // (b) Codex, two escapes with one glued before merge.
+  const twoEscapes = [
+    'codex exec please`tmerge`t618', 'codex exec ok`tmerge`t618', 'claude -p go`tmerge`t618', 'codex exec please`tmerge` 618',
+    'codex exec `tmerge`t618', 'codex exec "please`tmerge`t618"', 'codex exec please`tmerge`t#618',
+  ];
+  assert.deepEqual(twoEscapes.filter(command => !refused('codex', 'Bash', command)), []);
+  // Upkeep wording whole in one argument is refused too (#1807 S3).
+  const upkeep = [
+    ['claude', 'Bash', "pwsh -Command 'codex exec -C git \"git merge origin/main`tinto the branch\"'"], ['claude', 'Bash', 'codex exec "git merge origin/main, then `npm test`"'],
+    ['codex', 'Bash', 'codex exec "git merge origin/main`tthen run the tests"'],
+  ];
+  assert.deepEqual(upkeep.filter(([host, tool, command]) => !refused(host, tool, command)), []);
+  // Controls: no merge letters and Bash substitutions still start.
+  const plain = [
+    ['claude', 'Bash', "pwsh -Command 'codex exec run`tthe`ttests'"], ['claude', 'Bash', 'codex exec "report `date` and run the tests"'],
+    ['codex', 'Bash', 'codex exec please`trun`ttests'], ['claude', 'PowerShell', 'codex exec please`trun`ttests'],
+  ];
+  for (const [host, tool, command] of plain) assert.equal(on(host, tool, command), null, `${host} ${tool}: ${command}`);
+});
