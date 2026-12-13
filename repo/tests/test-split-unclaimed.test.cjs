@@ -288,6 +288,11 @@ test('signal 4 follows extensionless shell scripts named by path and the scripts
     called('scripts/ci.sh', 2, 'node-test', 'web/package.json'),
     called('tools/env-check', 2, 'go-test', '.github/workflows/ci.yml'),
   ]);
+  // A file with no extension is followed by its path, never by its base name alone, which is any word
+  // (`npm test`); a step that changes folder and runs `./test` is the stated limit.
+  assert.deepEqual(check({ '.github/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: npm test && ./test\n        working-directory: script\n', 'script/test': files['script/test'] }), [
+    '.github/workflows/ci.yml line 4 runs npm-test tests outside the shard engine, so they run twice or unchecked (ignore key: npm-test)',
+  ]);
   // A name inside a longer path is another file, and an extensionless file that cannot be read is a
   // finding like any called script.
   assert.deepEqual(check({ '.github/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: script/tests && script/test.old\n', 'script/test': files['script/test'] }), []);
