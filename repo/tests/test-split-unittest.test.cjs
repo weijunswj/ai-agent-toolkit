@@ -532,6 +532,11 @@ test('the unittest reader reads FunctionTestCase subclass headers and names resu
   // The reader's own guard: a header-only line with a result after it is not a description when the
   // header line already held a result.
   assert.deepEqual(otherModules('test_a (test_m.T.test_a) ... ok\nshared check ... ok', 'test_m'), ['unread result header shared check']);
+  // PR 2063 G2 L2: a header in no known shape whose result lands on a later line, after output the
+  // test wrote, is named too: any ` ... ` line whose text before it is in no known shape.
+  assert.deepEqual(otherModules('weird loud check ... WARNING: loud\nok', 'test_m'), ['unread result header weird loud check']);
+  assert.deepEqual(otherModules('weird loud check ... \nok', 'test_m'), ['unread result header weird loud check']);
+  assert.deepEqual(otherModules('custom header\nits docstring ... WARNING: loud\nok', 'test_m'), ['unread result header its docstring']);
 });
 
 const otherModuleMessage = (unit, others, module) => `${unit}: its run also ran tests outside module ${module}, or tests that name no module (${others}), so it has no result. Tests of another module would be counted again in every unit that reaches them: a package load_tests that ignores its pattern argument, a TestCase class imported from another module, or a load_tests that adds another module's doctests. A FunctionTestCase whose class is not this module's, a DocFileSuite file, or a result header in no shape the reader knows (a TestCase with its own __str__) names no module, so its owner is unknown. Make load_tests use its pattern and add only this module's doctests, import no TestCase class, write FunctionTestCase and DocFileSuite tests as this module's TestCase methods or doctests, and keep unittest's own __str__.\n`;
@@ -582,10 +587,13 @@ test('a unittest unit refuses another module\'s FunctionTestCase subclass and a 
     'shared.py': 'import unittest\n\n\nclass Shared(unittest.TestCase):\n    def __str__(self):\n        return "shared check"\n\n    def test_shared(self):\n        pass\n',
     'test_fsub.py': 'import unittest\nimport helpers\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTest(helpers.MyCase(helpers.check))\n    return tests\n',
     'test_str.py': 'import unittest\nfrom shared import Shared\n',
+    // PR 2063 G2 L2: the test writes to stderr after its header, so its result lands on a later line.
+    'loud.py': 'import sys\nimport unittest\n\n\nclass Loud(unittest.TestCase):\n    def __str__(self):\n        return "weird loud check"\n\n    def test_loud(self):\n        sys.stderr.write("WARNING: loud\\n")\n',
+    'test_loud.py': 'import unittest\nfrom loud import Loud\n',
   });
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-unittest-unread-'));
   t.after(() => fs.rmSync(work, { recursive: true, force: true }));
-  for (const [name, others] of [['test_fsub.py', 'function test helpers.MyCase (check)'], ['test_str.py', 'unread result header shared check']]) {
+  for (const [name, others] of [['test_fsub.py', 'function test helpers.MyCase (check)'], ['test_str.py', 'unread result header shared check'], ['test_loud.py', 'unread result header weird loud check']]) {
     const results = path.join(work, `${name}.jsonl`);
     const run = spawnSync(process.execPath, [RUNNER, '--results', results, '--jobs', '1', '--python', defaultPython(), unitPath(name)], { cwd: root, encoding: 'utf8' });
     assert.equal(run.status, 1, `${name}: ${run.stderr}`);

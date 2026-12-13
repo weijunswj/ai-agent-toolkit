@@ -152,8 +152,6 @@ const FUNCTION_CASE_HEAD = /^unittest\.case\.FunctionTestCase \(([^)]*)\)(?: \.\
 // A FunctionTestCase subclass's result header: the subclass's dotted name (its module, then its class
 // name), then the function's name.
 const FUNCTION_SUBCLASS_HEAD = new RegExp(String.raw`^(${IDENTIFIER}(?:\.${IDENTIFIER})+) \((${IDENTIFIER})\)(?: \.\.\. |$)`, 'u');
-// A result at the end of a line: ` ... ` and one of the results unittest's verbose run writes.
-const RESULT_TAIL = / \.\.\. (?:ok|FAIL|ERROR|expected failure|unexpected success|skipped (['"]).*\1)$/;
 // The line that ends the results: the failure report and the summary each start after one.
 const SEPARATOR = /^(?:={70}|-{70})$/;
 
@@ -164,17 +162,19 @@ function knownHead(line, next) {
 }
 
 // The results before the first separator line whose header is in no shape the reader knows (a
-// TestCase with its own __str__), as `unread result header <text>`: a line ending in a result that
-// neither starts with a known header, nor is a doctest's description, nor follows a known header line
-// that has no result yet (a test's docstring line). Such a test names no module, so it is named, never
-// counted unseen in every unit that adds it. A line a test itself writes that ends like a result reads
-// the same way, so that rare run is refused too: it fails loudly, never passes unseen.
+// TestCase with its own __str__), as `unread result header <text>`: a line holding ` ... ` (unittest
+// writes it after every header, and the result follows on that line or, after output the test wrote,
+// on a later one) that neither starts with a known header, nor is a doctest's description, nor follows
+// a known header line that has no result yet (a test's docstring line). Such a test names no module,
+// so it is named, never counted unseen in every unit that adds it. A line a test itself writes that
+// holds ` ... ` reads the same way, so that rare run is refused too: it fails loudly, never passes
+// unseen.
 function unreadHeads(lines) {
   const found = [];
   const end = lines.findIndex((line) => SEPARATOR.test(line));
   const results = end === -1 ? lines : lines.slice(0, end);
   results.forEach((line, index) => {
-    if (!RESULT_TAIL.test(line) || knownHead(line, results[index + 1]) || line.startsWith('Doctest: ')) return;
+    if (!line.includes(' ... ') || knownHead(line, results[index + 1]) || line.startsWith('Doctest: ')) return;
     const before = results[index - 1];
     if (typeof before === 'string' && !before.includes(' ... ') && knownHead(before, line)) return;
     found.push(`unread result header ${line.slice(0, line.indexOf(' ... '))}`);
