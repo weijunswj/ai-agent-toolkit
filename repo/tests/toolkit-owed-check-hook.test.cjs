@@ -1967,6 +1967,22 @@ const REFUSAL_MATRIX = [
 
 for (const [name, build, expect] of REFUSAL_MATRIX) test(`archive refusals ${name}`, t => expect(build(t)));
 
+// Archive and stop calls one per message, a failed stop retried once, and an archive refused for live work
+// first asks the session to stop its background tasks (the close and the side steps both say so).
+test('archive refusals: the close and side steps send archive and stop calls alone and clear live work before the retry', t => {
+  const ONE_CALL = /Send each archive_session or stop_session call alone in its own message, never batched with other calls; if a stop_session call fails, retry it once before reporting it\./;
+  const LIVE_WORK = /If it refuses because the session still has live work, first message that session to stop its background tasks \(CI or test watchers left after its pull request landed\) and reply, then call it once more\. If the app refuses and quotes an input/;
+  const close = fixture(t).controller().writeTranscript().desktop().net([{ id: 'dddddddddddd', code: 'CLOSE_DUE', state: 'new', kind: 'g1-1225-a1', changed_at: iso(NOW - HOUR) }]).run().output.reason;
+  const closeStep = close.split('Gate sessions due to close')[1];
+  assert.match(closeStep, ONE_CALL);
+  assert.match(closeStep, LIVE_WORK);
+  assert.match(closeStep, /If it refuses again, leave it: give the owner that chat's name and its link/, 'only the second refusal goes to the owner');
+  const side = sideList(refusedFx(t, 0).run().output.reason);
+  assert.match(side, ONE_CALL);
+  assert.match(side, LIVE_WORK);
+  assert.match(side, /If it refuses again, leave it: this check lists it once for the owner\./);
+});
+
 test('archive refusals: the close step asks for one retry, then the owner, then an acknowledgement', t => {
   const fx = fixture(t).controller().writeTranscript().desktop().net([{ id: 'dddddddddddd', code: 'CLOSE_DUE', state: 'new', kind: 'g1-1225-a1', changed_at: iso(NOW - HOUR) }]);
   const { reason } = fx.run().output;

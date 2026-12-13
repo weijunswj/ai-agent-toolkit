@@ -5,6 +5,7 @@
 //   *slow*    holds its thread until the deadline, then reports the timed-out read
 //   *hang*    never reports before the caller stops waiting
 //   *throw*   throws
+//   *redirect* reports a read held because git would send it somewhere other than origin
 //   other     reports how much of the deadline was left when it started: a read that started with
 //             under half of TIME_MS left was starved by an earlier one
 const path = require('node:path');
@@ -17,6 +18,7 @@ function refreshMergedBinding(root, _options, { deadline } = {}) {
   if (name.includes('slow')) { sleep(deadline - Date.now()); return { refreshed: false, error: 'read-timed-out' }; }
   if (name.includes('hang')) { sleep(deadline - Date.now() + 1500); return { refreshed: true, error: null }; }
   if (name.includes('throw')) throw new Error('stand-in failure');
+  if (name.includes('redirect')) return { refreshed: false, error: 'remote-redirected' };
   return { refreshed: false, error: deadline - Date.now() >= TIME_MS / 2 ? 'fetch-failed' : 'read-timed-out' };
 }
 

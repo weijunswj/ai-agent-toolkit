@@ -11431,6 +11431,95 @@
         ]
       },
       "status": "pass"
+    },
+    {
+      "id": "GOV.refresh-failed-transient-stays-enabled",
+      "source": "#1983 S2: one session's failed refresh of the merged binding stopped every session's governed writes for a read minutes old; a transient failure (a fetch another session beat) leaves the read standing, as a note",
+      "kind": "state",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "event": "SessionStart",
+      "payload": {
+        "source": "startup"
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "cached_refresh_error": "fetch-failed"
+        }
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "Toolkit governance: ENABLED for this repository.",
+          "A later read of GitHub failed (the default branch could not be fetched); the last good read of the merged binding"
+        ],
+        "context_excludes": [
+          "couldn't check governance",
+          "last read over 24 hours ago"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.refresh-failed-untrusted-holds",
+      "source": "#1983 S2: one session's failed refresh of the merged binding stopped every session's governed writes for a read minutes old; a failure that says the read may not be the merged binding still holds governed effects",
+      "kind": "state",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "event": "SessionStart",
+      "payload": {
+        "source": "startup"
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "cached_refresh_error": "remote-redirected"
+        }
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "Toolkit: couldn't check governance (git settings here would send the read somewhere other than origin)."
+        ],
+        "context_excludes": [
+          "Toolkit governance: ENABLED for this repository."
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.refresh-failed-unknown-code-holds",
+      "source": "#1983 S2: one session's failed refresh of the merged binding stopped every session's governed writes for a read minutes old; a failure code this copy does not know holds, as a newer copy may mean the read cannot be trusted",
+      "kind": "state",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "event": "SessionStart",
+      "payload": {
+        "source": "startup"
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "cached_refresh_error": "zz-new-code"
+        }
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "Toolkit: couldn't check governance (an unrecognised read failure)."
+        ],
+        "context_excludes": [
+          "Toolkit governance: ENABLED for this repository."
+        ]
+      },
+      "status": "pass"
     }
   ]
 }
