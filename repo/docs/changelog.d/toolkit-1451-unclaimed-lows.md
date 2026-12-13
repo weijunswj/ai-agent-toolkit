@@ -1,6 +1,6 @@
 ### Added
 
-- **The unclaimed-tests check follows CI steps into the scripts they call:** a test command in a tracked shell script (`.sh`, `.ps1`, `.cmd` and the like) that a CI step, or a script it calls, names, or in a tracked Makefile once a step runs `make`, is a finding on that file, naming who calls it. Python and JavaScript scripts a step runs are still not read.
+- **The unclaimed-tests check follows CI steps into the scripts they call:** a test command in a tracked shell script (`.sh`, `.ps1`, `.cmd` and the like) that a CI step, a `package.json` script or a script they call names, with `/` or `\` paths, in a tracked file with no extension named by its path whose first line is a shell `#!` (`script/test`), or in a tracked Makefile once a step runs `make`, is a finding on that file, naming who calls it. Python and JavaScript scripts a step runs are still not read.
 - **Django-style tests are found:** `tests.py` and other `test*.py` names Python can import are named like a test file, and a `manage.py test`, `django-admin test` or `python -m django test` CI step is a finding.
 
 ### Changed

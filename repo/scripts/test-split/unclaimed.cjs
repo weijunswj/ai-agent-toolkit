@@ -15,8 +15,11 @@
 //      unittest, manage.py test, go test, npm test, node --test and the like): tests run there run
 //      outside the engine's legs, so they would run twice or unchecked. The check follows a step into
 //      the files it calls: each tracked shell script (.sh, .ps1, .cmd and the like) whose name a CI
-//      file, or a script it calls, holds, and every tracked Makefile once one of them runs make. A
-//      script in another language (a Python or JavaScript file a step runs) is not read.
+//      file, a package.json script, or a script they call holds, with `/` or `\` before it; each
+//      tracked file with no extension one of them names by its repo-relative path, when its first line
+//      is a #! naming a shell; and every tracked Makefile once one of them runs make. A script in
+//      another language (a Python or JavaScript file a step runs), and a file with no extension named
+//      only by its base name (a step that changes folder and runs `./test`), are not read.
 //
 // A piece runs a tool when its id is the tool's name (node-test, unittest, pytest, go-test, vitest,
 // jest): a repository whose generic piece runs a tool gives it that tool's name, or answers the
@@ -30,7 +33,8 @@
 // finding is a finding too, so none outlives what it covered.
 //
 // The reads are default-deny: a package.json that is not plain JSON is a finding, and every other
-// file is scanned whole as text (any line break, quotes and backslashes removed first), so a comment
+// file is scanned whole as text (any line break, quotes and backslashes removed first; for the file
+// names Signal 4 follows, each backslash read as a folder separator instead), so a comment
 // or an odd line end cannot hide a word, and a word in a comment is a finding like any other. It
 // catches tests a repository adds and forgets to claim, not deliberate hiding; review still asks
 // whether new tests run in CI. Pure: the caller lists the tracked paths and reads the files.
@@ -141,16 +145,20 @@ const TEST_COMMANDS = Object.freeze([
 
 // A CI file Signal 4 reads: any YAML file under .github (workflows and composite actions).
 const CI_FILE = /^\.github\/.+\.ya?ml$/;
-// Files a CI step calls that Signal 4 reads too: shell scripts by extension, and Makefiles.
+// Files a CI step calls that Signal 4 reads too: shell scripts by extension, Makefiles, and files with
+// no extension whose first line is a #! naming a shell, directly or through env.
 const SCRIPT_FILE = /\.(?:sh|bash|zsh|ksh|ps1|psm1|cmd|bat)$/i;
 const MAKE_FILE = /^(?:(?:GNU)?[Mm]akefile|[^/]*\.mk)$/;
 const MAKE_COMMAND = /\bmake\b/;
+const NO_EXTENSION = /^[^.]+$/;
+const SHELL_SHEBANG = /^#!\s*(?:\S*\/)?(?:env\s+(?:-\S+\s+)*)?(?:\S*\/)?(?:(?:a|ba|da|k|z)?sh|pwsh)(?:\s|$)/;
 // A character that may sit next to a file name inside a longer name.
 const NAME_CHAR = /[A-Za-z0-9_.-]/;
 
-// Whether a scanned text names a file: its base name in any case (Windows finds `Build.cmd` as
-// `build.cmd`), not inside a longer name. A path or a folder before it does not matter, so a step's
-// working directory cannot hide the script it runs.
+// Whether a text read by pathText names a file: its base name (or, for a file with no extension, its
+// path) in any case (Windows finds `Build.cmd` as `build.cmd`), not inside a longer name. A path or a
+// folder before it, joined by `/` or `\`, does not matter, so a step's working directory cannot hide
+// the script it runs.
 function mentions(scanned, base) {
   const text = scanned.toLowerCase();
   const name = base.toLowerCase();
@@ -237,10 +245,20 @@ function joinContinued(text) {
   return out.join('\n');
 }
 
-// The text as the scan reads it: every line break a plain LF, continued lines joined, then quotes and
-// backslashes gone.
+// The text with every line break a plain LF and continued lines joined.
+function joinedText(text) {
+  return joinContinued(String(text).replace(/\r\n|[\r\u0085\u2028\u2029]/g, '\n').replace(/^\ufeff/, ''));
+}
+
+// The text as the scan reads it: joined, then quotes and backslashes gone.
 function scanText(text) {
-  return joinContinued(String(text).replace(/\r\n|[\r\u0085\u2028\u2029]/g, '\n').replace(/^\ufeff/, '')).replace(/["'`\\]/g, '');
+  return joinedText(text).replace(/["'`\\]/g, '');
+}
+
+// The text as Signal 4 reads the file names in it: joined, every backslash a `/` (a Windows path's
+// folder separator), then quotes gone.
+function pathText(text) {
+  return joinedText(text).replace(/\\/g, '/').replace(/["'`]/g, '');
 }
 
 // The 1-based line of a position in a scanned text.
@@ -308,6 +326,16 @@ function packageFindings(file, text, runs, engineCommand) {
   return findings;
 }
 
+// The commands of a package.json's scripts, each a string; none when the file or its scripts cannot be
+// read (packageFindings names that).
+function packageCommands(text) {
+  let json;
+  try { json = JSON.parse(text); } catch { return []; }
+  const scripts = json && typeof json === 'object' && !Array.isArray(json) ? json.scripts : null;
+  if (!scripts || typeof scripts !== 'object' || Array.isArray(scripts)) return [];
+  return Object.values(scripts).filter((command) => typeof command === 'string');
+}
+
 // Every unclaimed test in a repository, as sorted lines naming the file, and every problem with the
 // ignores. paths: the tracked repo-relative paths; readText(path): a tracked file's text, or null when
 // it cannot be read (a finding); claimed: the units the bound pieces claim; pieceIds: the bound
@@ -327,17 +355,22 @@ function unclaimedTests({ paths, readText, claimed, pieceIds, ignores = [], engi
   };
   const toolFiles = new Map(toolTests.map(({ file, text }) => [file, text]));
   const findings = [];
-  // Signal 4 follows CI steps into the files they call: each tracked shell script whose name a CI file
-  // (or a script it calls) holds, and every tracked Makefile once one of them runs make. called maps
-  // each such file to the first file that calls it; each is read once.
-  const scripts = [...paths].filter((file) => SCRIPT_FILE.test(file) || MAKE_FILE.test(path.posix.basename(file))).sort();
+  // Signal 4 follows CI steps into the files they call: each tracked shell script whose name a CI file,
+  // a package.json script or a script they call holds, each tracked file with no extension that one of
+  // them names by its path (read only when it is a shell script), and every tracked Makefile once one
+  // of them runs make. called maps each such file to the first file that calls it; each is read once.
+  const scripts = [...paths].filter((file) => {
+    const base = path.posix.basename(file);
+    return SCRIPT_FILE.test(file) || MAKE_FILE.test(base) || NO_EXTENSION.test(base);
+  }).sort();
   const called = new Map();
   const follow = (caller, text) => {
-    const scanned = scanText(text);
+    const scanned = pathText(text);
     const make = MAKE_COMMAND.test(scanned);
     for (const file of scripts) {
       const base = path.posix.basename(file);
-      if (!called.has(file) && (MAKE_FILE.test(base) ? make : mentions(scanned, base))) called.set(file, caller);
+      if (called.has(file)) continue;
+      if (MAKE_FILE.test(base) ? make : SCRIPT_FILE.test(file) ? mentions(scanned, base) : mentions(scanned, file)) called.set(file, caller);
     }
   };
   for (const file of [...paths].sort()) {
@@ -358,7 +391,10 @@ function unclaimedTests({ paths, readText, claimed, pieceIds, ignores = [], engi
       findings.push({ file, text: 'could not be read, so its tests cannot be checked' });
       continue;
     }
-    if (isPackage) findings.push(...packageFindings(file, text, runs, engineCommand));
+    if (isPackage) {
+      findings.push(...packageFindings(file, text, runs, engineCommand));
+      follow(file, packageCommands(text).join('\n'));
+    }
     if (project) {
       for (const { tool, line } of toolsIn(text, project[1])) {
         if (!runs(tool)) findings.push({ file, tool, line, text: `line ${line} names test tool ${tool}, and no ${tool} runner piece is bound` });
@@ -376,6 +412,10 @@ function unclaimedTests({ paths, readText, claimed, pieceIds, ignores = [], engi
       findings.push({ file, text: 'could not be read, so its tests cannot be checked' });
       continue;
     }
+    // A file with no extension is a script only when its first line is a shell #! (not a Python or
+    // JavaScript file, nor a file that only shares a path with a word).
+    const base = path.posix.basename(file);
+    if (!SCRIPT_FILE.test(file) && !MAKE_FILE.test(base) && !SHELL_SHEBANG.test(text.replace(/^\ufeff/, ''))) continue;
     for (const { tool, line } of toolsIn(text, TEST_COMMANDS)) findings.push({ file, tool, line, text: `line ${line} runs ${tool} tests outside the shard engine, so they run twice or unchecked (called from ${caller})` });
     follow(file, text);
   }

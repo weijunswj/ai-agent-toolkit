@@ -250,6 +250,50 @@ test('signal 4 follows a CI step into the shell scripts and Makefiles it calls',
   assert.deepEqual(check({ '.github/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: bash a.sh\n', 'a.sh': 'bash b.sh\n', 'b.sh': 'bash a.sh\nnpm test\n' }), ['b.sh line 2 runs npm-test tests outside the shard engine, so they run twice or unchecked (called from a.sh) (ignore key: npm-test)']);
 });
 
+// PR 2063 G2 M1: a Windows path names a script with backslashes between its folders and its name, so
+// the folder before the name hides nothing there either: a step's `.\scripts\test.ps1`, a cmd file's
+// `call ci\b.cmd` and a quoted YAML path with doubled backslashes are followed like their `/` forms.
+test('signal 4 follows a CI step into scripts named by Windows paths', () => {
+  const ci = (run) => ({ '.github/workflows/ci.yml': `jobs:\n  a:\n    steps:\n      - run: ${run}\n` });
+  const called = (file, line, tool, caller) => `${file} line ${line} runs ${tool} tests outside the shard engine, so they run twice or unchecked (called from ${caller}) (ignore key: ${tool})`;
+  const ps = { 'scripts/test.ps1': "Write-Host 'unit'\npython -m pytest -q\n" };
+  for (const run of ['.\\scripts\\test.ps1', 'pwsh -File "scripts\\\\test.ps1"', 'pwsh -File C:\\work\\scripts\\test.ps1 -Fast', './scripts/test.ps1']) {
+    assert.deepEqual(check({ ...ci(run), ...ps }), [called('scripts/test.ps1', 2, 'pytest', '.github/workflows/ci.yml')], run);
+  }
+  const cmd = { 'ci/run-tests.cmd': '@echo off\r\ncall ci\\b.cmd\r\n', 'ci/b.cmd': '@echo off\r\ndotnet test App.sln\r\n' };
+  assert.deepEqual(check({ ...ci('call ci\\run-tests.cmd'), ...cmd }), [called('ci/b.cmd', 2, 'dotnet-test', 'ci/run-tests.cmd')]);
+  // A backslash that ends a line still joins it to the next, and a name inside a longer name is still
+  // another file.
+  assert.deepEqual(check({ '.github/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: |\n          pwsh -File \\\n            scripts\\test.ps1\n', ...ps }), [called('scripts/test.ps1', 2, 'pytest', '.github/workflows/ci.yml')]);
+  assert.deepEqual(check({ ...ci('.\\scripts\\xtest.ps1'), ...ps }), []);
+});
+
+// PR 2063 G2 L1: a CI step that runs a shell script with no extension by its path (`script/test`, its
+// first line a shell #!), or an npm script that calls a shell script, runs what that script runs.
+// Signal 4 reads both: a tracked file a CI file or a followed script names by its path when its first
+// line is a #! naming a shell, and every package.json script's command as a caller.
+test('signal 4 follows extensionless shell scripts named by path and the scripts package.json runs', () => {
+  const called = (file, line, tool, caller) => `${file} line ${line} runs ${tool} tests outside the shard engine, so they run twice or unchecked (called from ${caller}) (ignore key: ${tool})`;
+  const files = {
+    '.github/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: script/test\n      - run: npm run ci\n      - run: ./tools/env-check && tools/py-check\n',
+    'script/test': '#!/usr/bin/env bash\nset -e\npytest -q\n',
+    'tools/env-check': '\ufeff#!/usr/bin/env -S sh -e\r\ngo test ./...\r\n',
+    'tools/py-check': '#!/usr/bin/env python3\nimport pytest\npytest.main()\n',
+    'script/unnamed': '#!/bin/bash\npytest\n',
+    'web/package.json': JSON.stringify({ scripts: { ci: 'bash scripts/ci.sh', build: 'tsc' } }),
+    'scripts/ci.sh': 'echo start\nnode --test tests\n',
+  };
+  assert.deepEqual(check(files), [
+    called('script/test', 3, 'pytest', '.github/workflows/ci.yml'),
+    called('scripts/ci.sh', 2, 'node-test', 'web/package.json'),
+    called('tools/env-check', 2, 'go-test', '.github/workflows/ci.yml'),
+  ]);
+  // A name inside a longer path is another file, and an extensionless file that cannot be read is a
+  // finding like any called script.
+  assert.deepEqual(check({ '.github/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: script/tests && script/test.old\n', 'script/test': files['script/test'] }), []);
+  assert.deepEqual(check({ '.github/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: script/test\n', 'script/test': null }), ['script/test could not be read, so its tests cannot be checked']);
+});
+
 test('an ignore with a reason answers a finding; an unused ignore, or one without a reason, is a finding', () => {
   const files = { 'repo/tests/fixtures/app/test_x.py': '', 'repo/tests/fixtures/app/conftest.py': '', 'tools/a/test_y.py': '' };
   const ignores = [{ glob: 'repo/tests/fixtures/**', reason: 'fixtures other tests read as data' }, { glob: 'tools/*/test_*.py', reason: 'a vendored tool whose tests run upstream' }];
