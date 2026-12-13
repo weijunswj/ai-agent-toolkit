@@ -111,9 +111,9 @@ const FULL_SHA = /^[0-9a-f]{40}$/;
 // no path each writes the workspace root. Another action with no path is outside the wiring model,
 // like a `run` step. The only inputs the Toolkit checkout may set.
 const ROOT_DEFAULT_ACTION = /^actions\/(?:checkout|download-artifact)@/i;
-// A path pattern (actions/cache and others take globs): `*`, `?`, `[` or a leading `!` can match
-// .toolkit whatever the folder its text names.
-const PATH_PATTERN = /[*?[]|^!/;
+// A path pattern (actions/cache and others take globs): `*`, `?` or `[` can match .toolkit whatever
+// the folder its text names. A leading `!` only leaves files out, so it writes nothing.
+const PATH_PATTERN = /[*?[]/;
 const TOOLKIT_CHECKOUT_INPUTS = Object.freeze(['repository', 'ref', 'path', 'persist-credentials']);
 // Shells under which the script's last command decides the step's result.
 const PLAIN_SHELLS = Object.freeze(['bash', 'pwsh', 'sh']);
@@ -321,7 +321,7 @@ function toolkitCheckoutProblem(steps, index) {
   const extra = Object.keys(step.with).find(key => !TOOLKIT_CHECKOUT_INPUTS.includes(key));
   if (extra) return `the Toolkit checkout sets ${extra}, an input P4 does not allow there (only ${TOOLKIT_CHECKOUT_INPUTS.join(', ')})`;
   if (placed.some(({ folder, at: after }) => after > at && folder === '')) return `a step after the Toolkit checkout writes the workspace root, which can replace or write into ${TOOLKIT_PATH}`;
-  if (placed.some(({ pattern, at: after }) => after > at && pattern)) return `a step after the Toolkit checkout has a path pattern (*, ?, [ or a leading !), which can match ${TOOLKIT_PATH}, so the Toolkit checkout cannot be confirmed`;
+  if (placed.some(({ pattern, at: after }) => after > at && pattern)) return `a step after the Toolkit checkout has a path pattern (*, ? or [), which can match ${TOOLKIT_PATH}, so the Toolkit checkout cannot be confirmed`;
   return null;
 }
 

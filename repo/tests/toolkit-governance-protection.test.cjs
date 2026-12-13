@@ -1287,6 +1287,7 @@ test('P-25: P4 accepts the pinned .toolkit aggregate only beside a Toolkit check
   // there (PR 2084 G2 L3's controls).
   assert.equal(verdict(testsJob.replace('      - name: Check out the Toolkit\n', '      - uses: actions/cache@v4\n        with:\n          path: \'**/.toolkit\'\n          key: x\n\n      - name: Check out the Toolkit\n')).status, 'ok', 'a pattern before the Toolkit checkout');
   assert.equal(verdict(later(['name: tools', 'path: downloads'], 'actions/download-artifact@v4')).status, 'ok', 'a later download into a named folder');
+  assert.equal(verdict(later(['path: \'!.toolkit\'', 'key: x'], 'actions/cache@v4')).status, 'ok', 'a later exclusion alone writes nothing');
   // The shared hostile inputs, placed in the Toolkit checkout's inputs or at the start or end of the
   // document, are unverified: any input there beyond the four the render writes is refused, so
   // only a leading byte order mark, which the reader removes as YAML does, stays ok.
