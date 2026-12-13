@@ -1202,7 +1202,7 @@ class MemoryTidy {
     try { release = this.#release().version; } catch { /* named as unknown */ }
     try {
       const result = new tombstones.Tombstones({ backupRoot: this.#backupRoot(), root: this.#root, compare }).recheck({ ids });
-      return tombstones.recheckText(result, { script: __filename, environment: this.#environment, quiet, version: release });
+      return tombstones.recheckText(result, { script: __filename, environment: this.#environment, quiet, version: release, all: ids === null });
     } catch (error) {
       return `**Removed notes were not checked again:** the backups folder could not be read (${error.code || error.name}).`;
     }
