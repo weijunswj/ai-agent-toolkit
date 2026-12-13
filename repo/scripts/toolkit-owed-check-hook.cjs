@@ -1687,9 +1687,8 @@ function windDownMain(args, deps = {}) {
   }
   const file = stateFile(sessionId, deps);
   const previous = readState(file) || {};
-  const { schema, ...kept } = previous;
   const wind = new WindDown(previous.wind_down).record(answer, deps.nowMs ?? Date.now()).state;
-  if (!writeState(file, { ...kept, wind_down: wind })) {
+  if (!writeState(file, { ...previous, wind_down: wind })) {
     stderr.write('The owner\'s answer could not be saved in the owed check\'s memory, so nothing changed; run the command again.\n');
     return 1;
   }
