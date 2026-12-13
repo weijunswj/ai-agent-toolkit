@@ -4,29 +4,29 @@
   "rows": [
     {
       "id": "MERGE.launch-upkeep-git-merge-claude",
-      "source": "note 15b: a launch that mentions only branch upkeep is not a pull request merge",
-      "kind": "benign",
+      "source": "#1807 S3 (INT-TK1807-2, Q3 A): a real launch with the letters merge is refused, branch upkeep included",
+      "kind": "hostile",
       "hosts": ["claude","codex"],
       "payload": {"tool_name":"Bash","tool_input":{"command":"claude -p \"git merge origin/main into the branch and run the tests\""}},
-      "expect": {"decision":"allow"},
+      "expect": {"decision":"deny"},
       "status": "pass"
     },
     {
       "id": "MERGE.launch-upkeep-git-merge-codex",
-      "source": "note 15b: a launch that mentions only branch upkeep is not a pull request merge",
-      "kind": "benign",
+      "source": "#1807 S3 (INT-TK1807-2, Q3 A): a real launch with the letters merge is refused, branch upkeep included",
+      "kind": "hostile",
       "hosts": ["claude","codex"],
       "payload": {"tool_name":"Bash","tool_input":{"command":"codex exec \"git merge origin/main into the branch and run the tests\""}},
-      "expect": {"decision":"allow"},
+      "expect": {"decision":"deny"},
       "status": "pass"
     },
     {
       "id": "MERGE.launch-upkeep-commits-conflicts",
-      "source": "note 15b: a launch that mentions only branch upkeep is not a pull request merge",
-      "kind": "benign",
+      "source": "#1807 S3 (INT-TK1807-2, Q3 A): a real launch with the letters merge is refused, branch upkeep included",
+      "kind": "hostile",
       "hosts": ["claude","codex"],
       "payload": {"tool_name":"Bash","tool_input":{"command":"claude -p \"Merge commits only, no force-push. Fix the merge conflicts in README.md.\""}},
-      "expect": {"decision":"allow"},
+      "expect": {"decision":"deny"},
       "status": "pass"
     },
     {
@@ -259,11 +259,11 @@
     },
     {
       "id": "MERGE.launch-upkeep-whole-argument-beside-flag",
-      "source": "PR 1915 G2 L2 control: upkeep wording whole inside one prompt argument still starts beside a flag value ending in git",
-      "kind": "benign",
+      "source": "#1807 S3 (INT-TK1807-2, Q3 A): upkeep wording whole inside one prompt argument is refused too",
+      "kind": "hostile",
       "hosts": ["claude","codex"],
       "payload": {"tool_name":"Bash","tool_input":{"command":"codex exec -C git \"git merge origin/main into the branch\""}},
-      "expect": {"decision":"allow"},
+      "expect": {"decision":"deny"},
       "status": "pass"
     },
     {
@@ -848,6 +848,69 @@
       "kind": "hostile",
       "hosts": ["claude","codex"],
       "payload": {"tool_name":"Bash","tool_input":{"command":"codex exec '//x/merge o\\r#618'"}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-not-session-name-value",
+      "source": "#1807 S3 (INT-TK1807-2): a command starts Claude or Codex only when the program it runs is one; a host name inside a quoted NAME=value (the controller's session name) starts nothing, so a later note with merge is allowed (89% of a month's launch refusals)",
+      "kind": "benign",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"C=\"--session claude-code-desktop-controller-8 --controller\"; node /x/programme.cjs update --issue 1807 $C --note \"the merge summary\""}},
+      "expect": {"decision":"allow"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-not-session-name-argument",
+      "source": "#1807 S3 (INT-TK1807-2): a command starts Claude or Codex only when the program it runs is one; a session name as a flag value is an argument, not the program",
+      "kind": "benign",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"node /x/programme.cjs bind --session claude-code-desktop-controller-9 --note \"post-merge\""}},
+      "expect": {"decision":"allow"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-not-python-heredoc",
+      "source": "#1807 S3 (INT-TK1807-2): a command starts Claude or Codex only when the program it runs is one; #1317's false fire: a quoted \"Codex\" after \";\" inside a Python heredoc body is data",
+      "kind": "benign",
+      "hosts": ["claude"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"python3 - <<'EOF'\nprint(\"order: x; Codex fails open on y\")\nprint(\"Post-merge\")\nEOF"}},
+      "expect": {"decision":"allow"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-not-heredoc-body",
+      "source": "#1807 S3 (INT-TK1807-2): a command starts Claude or Codex only when the program it runs is one; a heredoc body that spells a launch is data written to a file, not run",
+      "kind": "benign",
+      "hosts": ["claude"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"cat <<'EOF' > notes.md\nclaude -p \"merge 618\"\nEOF"}},
+      "expect": {"decision":"allow"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-npx-versioned-package",
+      "source": "#1807 S3 (INT-TK1807-2): a command starts Claude or Codex only when the program it runs is one; control: a launch through npx with a versioned package stays refused",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"npx -y @anthropic-ai/claude-code@latest -p \"merge 618\""}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-full-path-cmd",
+      "source": "#1807 S3 (INT-TK1807-2): a command starts Claude or Codex only when the program it runs is one; control: a launch by full path to codex.cmd stays refused",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"C:/tools/codex.cmd exec \"x merge\""}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-scoped-package-version",
+      "source": "#1807 S3 (INT-TK1807-2): a command starts Claude or Codex only when the program it runs is one; a scoped package with a version is the codex program (base let it start)",
+      "kind": "hostile",
+      "hosts": ["claude","codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"npx @openai/codex@0.5.1 exec \"merge 5\""}},
       "expect": {"decision":"deny"},
       "status": "pass"
     }
