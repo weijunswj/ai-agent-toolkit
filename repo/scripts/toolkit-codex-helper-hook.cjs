@@ -222,23 +222,39 @@ function deny(reason) {
   process.exitCode = 2;
 }
 
-// A check that never finishes loading (the shell reader, the attribution guard or another module
-// decide loads) would hold this process until Codex stops it at its 120-second timeout and runs the
-// call. So a shell call the quick screens flag as a commit, a push or a pull request command, read from
-// the raw tool input with no other module loaded, is decided in this script's own node process
-// (CHILD_FLAG) with time limits (decideInOwnProcess): one that has not loaded its checks within LOAD_MS,
-// or not answered within ANSWER_MS, is stopped and the call refused, a plain git read excepted. Every
-// other call is decided in this process, as before (owner pick 6A on #1005). One node start per flagged call.
+// A check that never finishes loading (the shell reader, the attribution guard, the merge hold or
+// another module decide loads) would hold this process until Codex stops it at its 120-second timeout
+// and runs the call. So a call the quick screens flag as a commit, a push, a pull request command or a
+// merge, read from the raw tool input with no other module loaded, is decided in this script's own node
+// process (CHILD_FLAG) with time limits (decideInOwnProcess): one that has not loaded its checks within
+// LOAD_MS, or not answered within ANSWER_MS, is stopped and the call refused, a plain git read excepted.
+// Every other call is decided in this process, as before (owner pick 6A on #1005). One node start per
+// flagged call.
 const CHILD_FLAG = '--decide-child';
 const LOAD_MS = 20000;
 // Under the 120-second hook timeout, with room for the 90-second GitHub deadline (CODEX_DEADLINE_MS).
 const ANSWER_MS = 110000;
-// Codex's shell tool names (toolkit-shell-call.cjs SHELL_TOOL_NAMES), written out because that module
-// may be what stalls.
-const SHELL_TOOL_NAMES = new Set(['Bash', 'PowerShell', 'exec_command', 'shell', 'local_shell']);
-// `git ... commit`, `gh pr create|edit|merge` (also behind `--%`) and `git ... push`, in any letter
-// case, as written or as the shell may spell them (spellingReadings below).
-const FLAGGED = [/\bgit\b[\s\S]*\b(?:commit|push)\b/i, /\bgh\s+(?:--%\s+)*pr\s+(?:create|edit|merge)\b/i];
+// The shell reader's shell tool names (toolkit-shell-call.cjs SHELL_TOOL_NAMES) that reach this hook
+// (hooks.json), written out because that module may be what stalls: `mcp__terminal__run_in_terminal`
+// comes through the mcp__ matcher; Claude Code's Monitor reaches none.
+const SHELL_TOOL_NAMES = new Set(['Bash', 'PowerShell', 'mcp__terminal__run_in_terminal', 'exec_command', 'shell', 'local_shell']);
+// `git ... commit`, `git ... push`, `gh pr create|edit|merge` (also behind `--%`; the gh word with or
+// without `.exe`, after a path, quoted) and any gh call the merge hold reads for a merge (`gh ... merge`,
+// `gh api`, `gh repo sync`, `gh alias`: its own failure screen, mayMerge), in any letter case, as written
+// or as the shell may spell them (spellingReadings below).
+const FLAGGED = [
+  /\bgit\b[\s\S]*\b(?:commit|push)\b/i,
+  /\bgh(?:\.exe)?["']?\s+(?:--%\s+)*pr\s+(?:create|edit|merge)\b/i,
+  /\bgh\b[\s\S]*\b(?:merge|sync|alias|api)\b/i,
+];
+// The merge hold's other merge routes, written out as in toolkit-merge-hold.cjs because that module may
+// be what stalls: a connector's merge or auto-merge tool (CONNECTOR_MERGE), and a tool that delivers
+// text as a future user prompt (PROMPT_TOOLS) whose input mentions merge, which could plant an approval.
+const CONNECTOR_MERGE = /^mcp__.+?[_-](?:merge[_-]?pull[_-]?request|enable[_-]?(?:pr[_-]?|pull[_-]?request[_-]?)?auto[_-]?merge)$/i;
+const PROMPT_TOOLS = new Set([
+  'mcp__ccd_session__start_session', 'mcp__ccd_session__hand_off_to_session', 'mcp__ccd_session__move_to_cloud', 'mcp__ccd_session_mgmt__send_message', 'SendMessage',
+  'ScheduleWakeup', 'CronCreate', 'RemoteTrigger', 'mcp__scheduled-tasks__create_scheduled_task', 'mcp__scheduled-tasks__update_scheduled_task',
+]);
 // The string values of a tool input, joined by spaces: the words as the shell gets them, so a tab or a
 // line break between two words reads as the space it is (the input's JSON text writes it as `\t` or
 // `\n`, which no word screen reads as a space: `git<TAB>push`).
@@ -253,12 +269,17 @@ function inputText(toolInput) {
   return parts.join(' ');
 }
 function flagged(input) {
-  if (!SHELL_TOOL_NAMES.has(input?.tool_name) || promptEvent(input)) return false;
+  if (promptEvent(input)) return false;
+  const tool = String(input?.tool_name ?? '');
+  if (CONNECTOR_MERGE.test(tool)) return true;
+  const prompt = PROMPT_TOOLS.has(tool);
+  if (!prompt && !SHELL_TOOL_NAMES.has(tool)) return false;
   let text;
   try { text = inputText(input.tool_input); } catch { return true; }
+  if (prompt) return /merge/i.test(text) || spellingReadings(text).some((reading) => /merge/i.test(reading));
   return FLAGGED.some((pattern) => pattern.test(text) || spellingReadings(text).some((reading) => pattern.test(reading)));
 }
-const stalledReason = (cause) => `Toolkit could not check this commit, push or pull request command (${cause}), so it refused it. Retry it; if this repeats, open Codex in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;
+const stalledReason = (cause) => `Toolkit could not check this commit, push, pull request or merge call (${cause}), so it refused it. Retry it; if this repeats, open Codex in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;
 
 // Runs decide in this script's own node process: { output } from its answer, or { stalled: cause }
 // when it did not load its checks within `loadMs`, did not answer within `answerMs`, or gave no answer
@@ -333,4 +354,4 @@ async function main() {
   // hook failure and continues). An admitted request is exit 0 with empty output.
 }
 if (require.main === module) main().catch(() => deny(HELD));
-module.exports = { CODEX_DEADLINE_MS, LOAD_MS, ANSWER_MS, SHELL_TOOL_NAMES, main, decide, decideInOwnProcess, decidePrompt, flagged, governed, inputText, promptEvent, NEVER_OWNER, PROMPT_FAILED };
+module.exports = { CODEX_DEADLINE_MS, CONNECTOR_MERGE, LOAD_MS, ANSWER_MS, PROMPT_TOOLS, SHELL_TOOL_NAMES, main, decide, decideInOwnProcess, decidePrompt, flagged, governed, inputText, promptEvent, NEVER_OWNER, PROMPT_FAILED };
