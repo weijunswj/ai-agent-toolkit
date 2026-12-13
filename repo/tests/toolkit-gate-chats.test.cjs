@@ -417,6 +417,27 @@ test('a G0 call that spells its script name is still read for a plan bind or evi
   assert.equal(g0.call(bash('node repo/scripts/toolkit-store."cjs" save --store ../t --path evidence/g0-1790-plan/PLAN.md --message plan')).deny, null);
 });
 
+// PR 2055 G2 L3 (#1005): the script names were matched in lower case only, so an upper-case name,
+// which Windows opens as the same file, skipped the check and a planning chat bound or saved under
+// another plan. Red before: each passed.
+test('a G0 call that names its script in another letter case is still read for a plan bind or evidence save', t => {
+  const dir = scratch(t);
+  const work = checkout(dir);
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(home);
+  const g0 = session(t, { gate: 'G0', folder: work, home });
+  // Its own plan in upper case passes.
+  assert.equal(g0.call(bash('node skills/github-program-reconciler/scripts/PROGRAMME.CJS bind --issue 1790 --assignment g0-1790-plan --session s')).deny, null, 'own plan');
+  for (const command of [
+    'node skills/github-program-reconciler/scripts/PROGRAMME.CJS bind --issue 1790 --assignment other-id --session s',
+    'node skills/github-program-reconciler/scripts/Programme.cjs bind --issue 1790 --assignment other-id --session s',
+    'node repo/scripts/Toolkit-Store.cjs save --store ../t --path evidence/other/PLAN.md --message plan',
+    'node repo/scripts/TOOLKIT-STORE."CJS" save --store ../t --path evidence/other/PLAN.md --message plan',
+  ]) assert.match(String(g0.call(bash(command)).deny), /plans g0-1790-plan/, command);
+  // Padded past the brace limit, an upper-case name is still read as a chat effect.
+  assert.match(String(g0.call(bash(`node repo/scripts/TOOLKIT-STORE.CJS save --store ../t --path evidence/other/PLAN.md --message plan ${'{,}'.repeat(40)}`)).deny), /brace expansions/);
+});
+
 test('a chat at work keeps its record past 30 days; an idle one goes', t => {
   const dir = scratch(t);
   const repo = checkout(dir);

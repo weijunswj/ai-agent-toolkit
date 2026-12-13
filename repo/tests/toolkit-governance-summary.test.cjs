@@ -800,7 +800,9 @@ test('a repository whose governance cannot be read gets one more read, then the 
   for (const [error, lasting] of [['remote-redirected', true], ['shell-setting-refused', true], ['config-unreadable', true], ['git-not-started', true], ['read-timed-out', false]]) {
     const ctx = fixture(t);
     const stateDir = path.dirname(ctx.registryOptions.registryPath);
-    const good = cache.readBindingCache(governance.readIdentity(ctx.repo), stateDir);
+    // A passing failure leaves a read under 24 hours old standing (below), so here the last good read is older.
+    const read = cache.readBindingCache(governance.readIdentity(ctx.repo), stateDir);
+    const good = cache.transientRefreshError(error) ? { ...read, fetched_at: new Date(Date.now() - 25 * 3600 * 1000).toISOString() } : read;
     let reads = 0;
     ctx.cli = { refresh: (cwd, budget) => { reads += 1; cache.writeCache(stateDir, { ...good, refresh_error: error }); return { refreshed: false, error, budget, ...(error === 'shell-setting-refused' ? { refused_key: 'http.<url>.proxy', refused_more: 2 } : {}) }; } };
     const shown = await run(ctx, ['setup']);
@@ -815,6 +817,18 @@ test('a repository whose governance cannot be read gets one more read, then the 
     const answered = await run(ctx, ['setup', '--answers', 'ABCD-EFGH-JKMN-PQRS: turn off governance', '--ticket', 'a'.repeat(32)]);
     assert.equal(answered.code, 1);
     assert.match(answered.out, /^Nothing changed, and this answer was not used: GitHub could not be read just now/m);
+  }
+  // A passing failure after a good read under 24 hours old: that read stands, so the summary shows after one read.
+  for (const error of ['read-timed-out', 'git-not-started']) {
+    const ctx = fixture(t);
+    const stateDir = path.dirname(ctx.registryOptions.registryPath);
+    const good = cache.readBindingCache(governance.readIdentity(ctx.repo), stateDir);
+    let reads = 0;
+    ctx.cli = { refresh: (cwd, budget) => { reads += 1; cache.writeCache(stateDir, { ...good, refresh_error: error }); return { refreshed: false, error, budget }; } };
+    const shown = await run(ctx, ['setup']);
+    assert.equal(reads, 1, `${error}: no second read`);
+    assert.doesNotMatch(shown.out, /could not be shown because/, error);
+    assert.match(shown.out, /^\| |Governance: on/m, `${error}: the summary shows`);
   }
 });
 
