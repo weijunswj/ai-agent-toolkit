@@ -1,5 +1,16 @@
 # Toolkit Changelog
 
+## 3.307.0
+
+### Changed
+
+- **Archive and stop calls one at a time, and live work cleared before the archive retry:** the controller rules, the Claude desktop row of the host contract and the turn-end owed check's steps for gate sessions due to close and finished side sessions now say to send each archive_session or stop_session call alone in its own message, never batched with other calls, and to retry a failed stop_session once before reporting it. When archive_session refuses because the session still has live work, the controller first messages that session to stop its background tasks (CI or test watchers left after its pull request landed) and reply, then retries the archive once; only a second refusal goes to the owner, with the chat's name and link. The gate rules add that a builder or reviewer stops its own background tasks before its final report.
+
+### Fixed
+
+- **A failed governance read no longer turns governance off for a day:** when a later read of the merged binding fails for a passing reason (GitHub out of time or unreachable, a fetch that did not finish, another session still reading), a good read under 24 hours old still stands, so task auto-merge, merge trains and programme writes keep working; the session start line and status say the last read failed. A failure that means the read may not be the merged binding, or one Toolkit does not recognise, still holds governance and names its cause.
+- **Sessions starting together read GitHub once:** sessions on one computer read a repository's merged binding one at a time, and a session that waited takes the read the other just made, or reads in what is left of its time; a reading lock left over ten minutes by a session that ended abnormally is taken over. A cloud start reads folders that clone one repository once. A failure is recorded only on the read it began from, so it never marks a newer good read another session wrote.
+
 ## 3.306.0
 
 ### Added
