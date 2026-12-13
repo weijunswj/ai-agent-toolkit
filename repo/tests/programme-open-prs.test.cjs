@@ -494,12 +494,16 @@ test('T17: another account\'s pull request claims no task and owes no finding; w
   assert.equal(fx.row(22).code, 'PR_UNOWNED');
 
   // The login unread from the start: no pull request a person opened claims the task or owes a finding.
+  // A bot's pull request is no other controller's work, so it claims and is flagged as before.
   const blind = world();
   blind.blind = true;
   blind.theirs();
+  blind.pr(30, { hours: 30, author: 'helper-app[bot]', branch: 'bot/30', body: 'Bot change.\n\nRefs #500', head: sha('f') });
+  blind.pr(31, { hours: 30, author: 'helper-app[bot]', branch: 'bot/31', body: 'Bot change, no task.', head: sha('9') });
   blind.pass();
-  assert.deepEqual(blind.flagged(), [], 'no open-PR finding is raised for a pull request whose opener was not judged');
-  assert.deepEqual(blind.withoutTask(), []);
+  assert.deepEqual(blind.flagged(), ['BOT_PR_OPEN 31'], 'no open-PR finding is raised for a pull request whose opener was not judged; an unowned bot one still is');
+  assert.deepEqual(blind.withoutTask(), [31], 'only the bot\'s pull request with no task owes PR_WITHOUT_TASK');
+  assert.deepEqual([blind.row(30).owner, blind.row(30).held || false], ['#500', false], 'a bot\'s pull request still claims its task');
   const unclaimed = blind.store.read('child', 500).doc;
   assert.notEqual(unclaimed.pr?.number, 20, 'an unread login records no new claim');
   assert.ok(!(unclaimed.prs || []).some(pr => pr.number === 20));
