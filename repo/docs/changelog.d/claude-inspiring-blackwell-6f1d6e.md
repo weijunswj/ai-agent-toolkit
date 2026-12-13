@@ -5,7 +5,9 @@
 
 ### Fixed
 
-- **Shell redirections and a background `&` are no longer read as branch names in a push:** `git push origin feat 2>&1` (or `> push.log`, `feat>push.log`, `& echo done`) pushes feat. Before, the gate chat check refused a builder's own push, and the credential check, unable to read the extra "branch", checked nothing, so a committed credential could go out. A quoted `'2>&1'` is still the program's own word.
+- **Shell redirections and a background `&` are no longer read as branch names in a push:** `git push origin feat 2>&1` (or `> push.log`, `feat>push.log`, `feat&>push.log`, `& echo done`, `feat&echo done`) pushes feat. Before, the gate chat check refused a builder's own push, and the credential check, unable to read the extra "branch", checked nothing, so a committed credential could go out. A quoted `'2>&1'` is still the program's own word.
+- **A push after a glued `&` is read as a push:** the shell reader ends a command at any unquoted lone `&`, so `echo start&git push --force origin feat` is refused by the force-push check and a raw push to an evidence store after one by the store check. A `&` after `<` or `>` (`2>&1`) stays in its redirection, and a `&` first in a command stays PowerShell's call operator.
+- **The evidence-store push check drops redirections too:** `git push >push.log origin feat` in an evidence store is read as a push to origin and refused, not as a push to a remote named `>push.log`.
 - **The gate launch hook no longer shows a hook error after a refused start** when its waiting-launches module is half-written by an update; it gives no context instead.
 - **`gate-session --closed` answered STALE_ASSIGNMENT now closes this computer's own record** of that assignment and says it needs nothing more, so the owed check stops listing it.
 - **The programme sweep raises no PR_WITHOUT_TASK for automation pull requests** on the landing route's automation branches (the programme file update), using the same list.
