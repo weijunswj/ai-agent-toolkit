@@ -539,7 +539,10 @@ test('the unittest reader reads FunctionTestCase subclass headers and names resu
   assert.deepEqual(otherModules('custom header\nits docstring ... WARNING: loud\nok', 'test_m'), ['unread result header its docstring']);
 });
 
-const otherModuleMessage = (unit, others, module) => `${unit}: its run also ran tests outside module ${module}, or tests that name no module (${others}), so it has no result. Tests of another module would be counted again in every unit that reaches them: a package load_tests that ignores its pattern argument, a TestCase class imported from another module, or a load_tests that adds another module's doctests. A FunctionTestCase whose class is not this module's, a DocFileSuite file, or a result header in no shape the reader knows (a TestCase with its own __str__) names no module, so its owner is unknown. Make load_tests use its pattern and add only this module's doctests, import no TestCase class, write FunctionTestCase and DocFileSuite tests as this module's TestCase methods or doctests, and keep unittest's own __str__.\n`;
+// PR 2063 G2d L3: an unread result header is either a TestCase's own __str__ or a ` ... ` line a test
+// wrote to stderr; the message names both only when the run has one.
+const UNREAD_CAUSES = ' An unread result header is a line holding ` ... ` in no shape the reader knows: the header of a TestCase with its own __str__, or a line a test wrote to stderr (a log message such as `Parsing ... done`). Keep unittest\'s own __str__, and keep ` ... ` out of what tests write to stderr, for example by capturing their logs with assertLogs.';
+const otherModuleMessage = (unit, others, module) => `${unit}: its run also ran tests outside module ${module}, or tests that name no module (${others}), so it has no result. Tests of another module would be counted again in every unit that reaches them: a package load_tests that ignores its pattern argument, a TestCase class imported from another module, or a load_tests that adds another module's doctests. A FunctionTestCase whose class is not this module's, a DocFileSuite file, or an unread result header names no module, so its owner is unknown. Make load_tests use its pattern and add only this module's doctests, import no TestCase class, and write FunctionTestCase and DocFileSuite tests as this module's TestCase methods or doctests.${others.includes('unread result header ') ? UNREAD_CAUSES : ''}\n`;
 
 // Real Python: two units adding one DocFileSuite file, FunctionTestCases of another module's and the
 // unit's own function, and a TestCase imported from a module named `modé` give no result; a unit
@@ -590,10 +593,14 @@ test('a unittest unit refuses another module\'s FunctionTestCase subclass and a 
     // PR 2063 G2 L2: the test writes to stderr after its header, so its result lands on a later line.
     'loud.py': 'import sys\nimport unittest\n\n\nclass Loud(unittest.TestCase):\n    def __str__(self):\n        return "weird loud check"\n\n    def test_loud(self):\n        sys.stderr.write("WARNING: loud\\n")\n',
     'test_loud.py': 'import unittest\nfrom loud import Loud\n',
+    // PR 2063 G2d L3: an ordinary test of the unit's own module logs two ` ... ` lines to stderr; the
+    // second reads as a header in no known shape, so the unit is refused, and the message names a
+    // test's stderr line as a cause, not only a TestCase's own __str__.
+    'test_logs.py': 'import logging\nimport unittest\n\n\nclass T(unittest.TestCase):\n    def test_fetch(self):\n        logging.warning("Fetching ... ")\n        logging.warning("Parsing ... done")\n',
   });
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-unittest-unread-'));
   t.after(() => fs.rmSync(work, { recursive: true, force: true }));
-  for (const [name, others] of [['test_fsub.py', 'function test helpers.MyCase (check)'], ['test_str.py', 'unread result header shared check'], ['test_loud.py', 'unread result header weird loud check']]) {
+  for (const [name, others] of [['test_fsub.py', 'function test helpers.MyCase (check)'], ['test_str.py', 'unread result header shared check'], ['test_loud.py', 'unread result header weird loud check'], ['test_logs.py', 'unread result header WARNING:root:Parsing']]) {
     const results = path.join(work, `${name}.jsonl`);
     const run = spawnSync(process.execPath, [RUNNER, '--results', results, '--jobs', '1', '--python', defaultPython(), unitPath(name)], { cwd: root, encoding: 'utf8' });
     assert.equal(run.status, 1, `${name}: ${run.stderr}`);

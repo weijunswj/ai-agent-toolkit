@@ -21,7 +21,13 @@
 //      `if`, `continue-on-error`, custom shell or working directory, `TEST_LEGS: ${{ toJSON(needs) }}`,
 //      and a script of plain `node <file>.cjs` lines ending with `node repo/scripts/run-tests.cjs
 //      --verify-ci` or `--verify-jobs <set>`, each of which fails unless every needed job succeeded
-//      (see aggregateProblem). Without one, P4 is unverified, never conformant.
+//      (see aggregateProblem). A governed copy of Toolkit's test workflow runs the same command from
+//      the Toolkit it checks out at a pinned commit (`node .toolkit/repo/scripts/run-tests.cjs`); that
+//      form counts only beside the job's own checkout of the Toolkit repository at a full commit SHA
+//      into .toolkit, before the step, with no other step checking out there. The repository's own
+//      `repo/scripts/run-tests.cjs` counts in any repository: P4 proves the wiring, and that script is
+//      the repository's own code under its own review, like the tests it checks. Without one, P4 is
+//      unverified, never conformant.
 //   P7 one run per commit: that job's workflow runs only on pull requests (`pull_request` or
 //      `pull_request_target`, not both), the merge queue (`merge_group`) and pushes to exactly one
 //      branch, the default branch or `main` (the form Toolkit's templates ship, accepted where the
@@ -67,6 +73,7 @@
 const childProcess = require('node:child_process');
 
 const { resolvePathExecutable } = require('./claude-process-launch.cjs');
+const { TOOLKIT_REPOSITORY, TOOLKIT_PATH } = require('./toolkit-cloud-workflows-render.cjs');
 const governance = require('./toolkit-governance-state.cjs');
 
 const GH_TIMEOUT_MS = 15000;
@@ -85,15 +92,19 @@ const TEMPLATE_BRANCH = 'main';
 // The declared aggregate commands: this repository's own checks that fail unless every needed job
 // succeeded, reading the needs results from TEST_LEGS: `--verify-ci` (the leg summaries too) and
 // `--verify-jobs <set>` (every job in needs succeeded and the set's jobs are there; a set the runner
-// does not know exits 2, so the step still fails). Other repositories have none yet, so a job with
-// `needs` there is unverified.
-const AGGREGATE_LINE = /^node\s+repo\/scripts\/run-tests\.cjs\s+(?:--verify-ci(?:\s+(?:[A-Za-z0-9_./:@%+,=-]+|"[A-Za-z0-9_./:@%+,=$ -]*"))?|--verify-jobs\s+[a-z][a-z0-9-]*)$/;
+// does not know exits 2, so the step still fails). The script is the repository's own, or the pinned
+// Toolkit's under .toolkit/ (group 1), which needs the job's Toolkit checkout (toolkitCheckoutProblem).
+const AGGREGATE_LINE = /^node\s+(\.toolkit\/)?repo\/scripts\/run-tests\.cjs\s+(?:--verify-ci(?:\s+(?:[A-Za-z0-9_./:@%+,=-]+|"[A-Za-z0-9_./:@%+,=$ -]*"))?|--verify-jobs\s+[a-z][a-z0-9-]*)$/;
 const AGGREGATE_ENV = 'TEST_LEGS';
 const PASSES_NEEDS = /^\$\{\{\s*toJSON\(\s*needs\s*\)\s*\}\}$/;
 // A plain command line: `node <file>.cjs` and literal arguments, nothing a shell would treat
 // specially (no operators, redirections, substitutions, expressions or unquoted variables).
 const ARGUMENT = '(?:--?[A-Za-z0-9][A-Za-z0-9-]*(?:=[A-Za-z0-9_./:@%+,-]*)?|[A-Za-z0-9_./:@%+,=][A-Za-z0-9_./:@%+,=-]*|"[A-Za-z0-9_./:@%+,=$ -]*")';
-const PLAIN_LINE = new RegExp(`^node\\s+[A-Za-z0-9_][A-Za-z0-9_./-]*\\.c?js(?:\\s+${ARGUMENT})*$`);
+const PLAIN_LINE = new RegExp(`^node\\s+(?:\\.toolkit/)?[A-Za-z0-9_][A-Za-z0-9_./-]*\\.c?js(?:\\s+${ARGUMENT})*$`);
+// The Toolkit checkout the .toolkit/ aggregate needs: actions/checkout pinned to a full commit SHA,
+// checking out the Toolkit repository at a full commit SHA.
+const PINNED_CHECKOUT = /^actions\/checkout@[0-9a-f]{40}$/;
+const FULL_SHA = /^[0-9a-f]{40}$/;
 // Shells under which the script's last command decides the step's result.
 const PLAIN_SHELLS = Object.freeze(['bash', 'pwsh', 'sh']);
 // Environment that changes how node or the shell starts.
@@ -182,8 +193,18 @@ function mapping(lines, entry) {
   return Object.fromEntries(children(lines, entry.index + 1, entry.end).map(item => [item.key, scalarValue(lines, item)]));
 }
 
-// The steps of a job as [{ run, run_style, env, if, continue_on_error, shell, working_directory, uses }]
-// (comments stripped), or [] when it has none.
+// A step's `with` inputs as { key: value }, or null for a flow mapping. The strict subset skips a
+// block scalar there unread, so such an input's value is null: unreadable, never its text.
+function stepInputs(lines, entry) {
+  const values = mapping(lines, entry);
+  if (!entry || !values) return values;
+  for (const item of children(lines, entry.index + 1, entry.end)) if (/^[|>]/.test(item.value.trim())) values[item.key] = null;
+  return values;
+}
+
+// The steps of a job as [{ run, run_style, env, if, continue_on_error, shell, working_directory, uses,
+// action, with }] (comments stripped; action is the uses value, with its inputs as { key: value }, or
+// null when unreadable), or [] when it has none.
 function readSteps(lines, stepsEntry) {
   if (!stepsEntry) return [];
   if (stepsEntry.value.trim()) return null;
@@ -210,6 +231,8 @@ function readSteps(lines, stepsEntry) {
       shell: field('shell') ? scalarValue(item, field('shell')) : undefined,
       working_directory: Boolean(field('working-directory')),
       uses: Boolean(field('uses')),
+      action: field('uses') ? scalarValue(item, field('uses')) : null,
+      with: stepInputs(item, field('with')),
     });
     index = stop - 1;
   }
@@ -239,6 +262,27 @@ function continueOnError(entry) {
 // Absent is undefined; present but unreadable is null, and counts as set.
 const notFalse = value => value !== undefined && value !== 'false';
 
+// Why the step at `index` of `steps`, ending with the pinned Toolkit's aggregate command, may not run
+// the Toolkit's own code, or null when it does: exactly one step checks out into .toolkit or a
+// folder below it (a step input `path` naming it, in any letter case), before that step, and it is
+// actions/checkout pinned to a full commit SHA checking out the Toolkit repository at a full commit
+// SHA into exactly .toolkit.
+function toolkitCheckoutProblem(steps, index) {
+  const folder = value => value.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '').toLowerCase();
+  if (steps.some(step => step.uses && (step.with === null || step.with.path === null))) return 'a step\'s `with` could not be read, so the Toolkit checkout cannot be confirmed';
+  const into = steps.map((step, at) => ({ step, at })).filter(({ step }) => step.uses && typeof step.with.path === 'string'
+    && (folder(step.with.path) === TOOLKIT_PATH || folder(step.with.path).startsWith(`${TOOLKIT_PATH}/`)));
+  if (!into.length) return `no step checks out the Toolkit (${TOOLKIT_REPOSITORY} at a full commit SHA into ${TOOLKIT_PATH}) for the aggregate step's ${TOOLKIT_PATH}/ command`;
+  if (into.length > 1) return `${into.length} steps check out into ${TOOLKIT_PATH}, so the Toolkit checkout the aggregate step runs cannot be confirmed`;
+  const [{ step, at }] = into;
+  if (at > index) return `the Toolkit checkout into ${TOOLKIT_PATH} comes after the aggregate step`;
+  if (typeof step.action !== 'string' || !PINNED_CHECKOUT.test(step.action)) return `the step that checks out into ${TOOLKIT_PATH} is not actions/checkout pinned to a full commit SHA, so it is no Toolkit checkout`;
+  if (typeof step.with.repository !== 'string' || step.with.repository.toLowerCase() !== TOOLKIT_REPOSITORY) return `the checkout into ${TOOLKIT_PATH} is not of ${TOOLKIT_REPOSITORY}, so it is no Toolkit checkout`;
+  if (typeof step.with.ref !== 'string' || !FULL_SHA.test(step.with.ref)) return `the Toolkit checkout into ${TOOLKIT_PATH} is not at a full commit SHA`;
+  if (step.with.path !== TOOLKIT_PATH) return `the Toolkit checkout's path is not exactly ${TOOLKIT_PATH}`;
+  return null;
+}
+
 // Why `job` does not prove that it fails when a needed job did not succeed, or null when a step
 // does: that step has no `if`, `continue-on-error`, `uses` or `working-directory`, runs under a
 // plain shell, gets TEST_LEGS exactly `${{ toJSON(needs) }}`, and its script is plain command
@@ -253,9 +297,11 @@ function aggregateProblem(job, workflowContext) {
   if (startup) return `${startup} is set, which changes how node or the shell starts`;
   if (job.steps.some(step => step.run === null ? false : /GITHUB_(?:ENV|PATH)/.test(step.run))) return 'a step writes GITHUB_ENV or GITHUB_PATH';
   const reasons = [];
-  for (const step of job.steps) {
+  for (const [index, step] of job.steps.entries()) {
     if (step.run === null || step.uses) continue;
-    if (!AGGREGATE_LINE.test(step.run.split('\n').filter(Boolean).at(-1) || '')) continue;
+    const aggregate = AGGREGATE_LINE.exec(step.run.split('\n').filter(Boolean).at(-1) || '');
+    if (!aggregate) continue;
+    const checkout = aggregate[1] ? toolkitCheckoutProblem(job.steps, index) : null;
     const shell = step.shell !== undefined ? step.shell : job.defaults.shell !== undefined ? job.defaults.shell : workflowContext.defaults.shell;
     const legs = step.env && Object.prototype.hasOwnProperty.call(step.env, AGGREGATE_ENV) ? step.env[AGGREGATE_ENV] : job.env[AGGREGATE_ENV];
     if (step.if !== null) reasons.push('the aggregate step has its own `if`');
@@ -266,9 +312,10 @@ function aggregateProblem(job, workflowContext) {
     else if (step.run_style === 'other') reasons.push('the aggregate step\'s script is a folded block');
     else if (!step.run.split('\n').filter(Boolean).every(line => PLAIN_LINE.test(line))) reasons.push('the aggregate step\'s script has a line that is not a plain node command');
     else if (typeof legs !== 'string' || !PASSES_NEEDS.test(legs.trim())) reasons.push(`the aggregate step does not get ${AGGREGATE_ENV}: \${{ toJSON(needs) }}`);
+    else if (checkout) reasons.push(checkout);
     else return null;
   }
-  return reasons[0] || `no step ends with a declared aggregate command (node repo/scripts/run-tests.cjs --verify-ci or --verify-jobs <set>, with ${AGGREGATE_ENV}: \${{ toJSON(needs) }})`;
+  return reasons[0] || `no step ends with a declared aggregate command (node repo/scripts/run-tests.cjs, or node ${TOOLKIT_PATH}/repo/scripts/run-tests.cjs beside a Toolkit checkout, with --verify-ci or --verify-jobs <set>, and ${AGGREGATE_ENV}: \${{ toJSON(needs) }})`;
 }
 
 // ---- the strict subset (default deny) ------------------------------------------------------------

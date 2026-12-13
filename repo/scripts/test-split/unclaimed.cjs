@@ -17,7 +17,9 @@
 //      the files it calls: each tracked shell script (.sh, .ps1, .cmd and the like) whose name a CI
 //      file, a package.json script, or a script they call holds, with `/` or `\` before it; each
 //      tracked file with no extension one of them names by its repo-relative path, when its first line
-//      is a #! naming a shell; and every tracked Makefile once one of them runs make. A script in
+//      is a #! naming a shell (a root-level one, whose path is a bare word, only where a caller runs
+//      it: by a path such as `./test`, or after a shell, `source` or `.`); and every tracked Makefile
+//      once one of them runs make. A script in
 //      another language (a Python or JavaScript file a step runs), and a file with no extension named
 //      only by its base name (a step that changes folder and runs `./test`), are not read.
 //
@@ -165,6 +167,24 @@ function mentions(scanned, base) {
   for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) {
     const end = at + name.length;
     if ((at === 0 || !NAME_CHAR.test(text[at - 1])) && (end === text.length || !NAME_CHAR.test(text[end]))) return true;
+  }
+  return false;
+}
+
+// What runs a file named on its own: a shell, `source` or `.`, then any short flags (`bash -eu`).
+const RUNS_FILE = /(?:^|[\s;&|(])(?:(?:a|ba|da|k|z)?sh|pwsh|source|\.)(?:\s+-[a-z]+)*\s+$/;
+
+// Whether a text read by pathText runs a root-level file with no extension, whose path is its base
+// name and so any word (`echo test`, `if test -f`): named by a path (`./test`, `$DIR/test`), or after
+// what runs a file (RUNS_FILE) on its line. A shell finds no such file on PATH by the bare name.
+function runsRootFile(scanned, name) {
+  const text = scanned.toLowerCase();
+  const base = name.toLowerCase();
+  for (let at = text.indexOf(base); at !== -1; at = text.indexOf(base, at + 1)) {
+    const end = at + base.length;
+    if (end !== text.length && NAME_CHAR.test(text[end])) continue;
+    if (at > 0 && text[at - 1] === '/') return true;
+    if (RUNS_FILE.test(text.slice(text.lastIndexOf('\n', at - 1) + 1, at))) return true;
   }
   return false;
 }
@@ -370,7 +390,7 @@ function unclaimedTests({ paths, readText, claimed, pieceIds, ignores = [], engi
     for (const file of scripts) {
       const base = path.posix.basename(file);
       if (called.has(file)) continue;
-      if (MAKE_FILE.test(base) ? make : SCRIPT_FILE.test(file) ? mentions(scanned, base) : mentions(scanned, file)) called.set(file, caller);
+      if (MAKE_FILE.test(base) ? make : SCRIPT_FILE.test(file) ? mentions(scanned, base) : file.includes('/') ? mentions(scanned, file) : runsRootFile(scanned, file)) called.set(file, caller);
     }
   };
   for (const file of [...paths].sort()) {
