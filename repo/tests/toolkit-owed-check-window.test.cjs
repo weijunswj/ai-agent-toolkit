@@ -11,10 +11,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
-const { SESSION, CHILD, NOW, HOUR, iso, fixture, GREEN_RUN, sectionOf } = require('./support/owed-check-fixture.cjs');
+const { SESSION, CHILD, NOW, HOUR, iso, fixture, GREEN_RUN, sectionOf, writeSide, returnText, readyTurn, builderCli, builderDoc } = require('./support/owed-check-fixture.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const hook = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-check-hook.cjs'));
+const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
 
 // A small read window, so a test transcript crosses it without writing hundreds of megabytes.
 const WINDOW = 64 * 1024;
@@ -185,4 +186,79 @@ test('WD-5 (INT-TK421-1691): winding down, a session started after the owner\'s 
   assert.deepEqual(lines(result, STARTED), [`- "Gate 2" (session_id ${CHILD(2)}) started at ${iso(NOW - HOUR).slice(0, 16)}Z, after the owner chose to wind down`]);
   assert.match(sectionOf(result, STARTED), /The owner chose to wind this chat down: start no new gate or session here\./);
   assert.equal(sectionOf(result, SLOTS), '', 'no new work is named while winding down');
+});
+
+// PR 2079 G2 M1 (INT-TK421-1691: on yes "it starts no new gates or sessions"): the reviewer's probe. Red before:
+// with the yes recorded, one stop still asked to start the agent UAT session and the unlaunched gate, beside the
+// `controller takeover` ask. On no both are still asked for.
+const AGENT_UAT = 'Landed tasks whose agent UAT has not started';
+const UNLAUNCHED = 'Gate assignments with no launch recorded';
+for (const word of ['no', 'yes']) {
+  test(`red-first WD-6 (PR 2079 G2 M1): answer ${word}: an agent UAT start and an unlaunched assignment are ${word === 'yes' ? 'left out' : 'still asked for'}`, t => {
+    const fx = fixture(t).controller().desktop();
+    fx.agentUats = [{ issue: 34, at_head: 'c'.repeat(40), pr: 22 }];
+    fx.net([{ id: 'aaaaaaaaaaaa', code: 'AGENT_UAT_UNSTARTED', issue: 34, state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
+    fx.github.mainContexts = GREEN_RUN;
+    assert.equal(cache.writeGateSession(fx.repository, { issue: 9, assignment: 'g1-9-a1', host: null }, { home: fx.home, now: () => iso(NOW - 31 * 60000) }), true);
+    overWindow(fx);
+    answer(fx, word);
+    const result = fx.run();
+    if (word === 'yes') {
+      assert.equal(sectionOf(result, AGENT_UAT), '', result.output?.reason);
+      assert.equal(sectionOf(result, UNLAUNCHED), '', result.output?.reason);
+      // The handover ask comes alone, with no start beside it.
+      assert.notEqual(sectionOf(result, QUIET), '', result.output?.reason);
+      assert.doesNotMatch(result.output.reason, /Start each|start it|start the next gate|start one gate/);
+    } else {
+      assert.notEqual(sectionOf(result, AGENT_UAT), '', result.output?.reason);
+      assert.notEqual(sectionOf(result, UNLAUNCHED), '', result.output?.reason);
+    }
+  });
+}
+
+// PR 2079 G2 M1: winding down, a ready line whose next gate has not started and a moved head's delta review are
+// new starts, so they are left out; a ready line whose review is parked stays, since its go-ahead starts nothing
+// new, and its step asks only for that go-ahead.
+const READY = 'Ready for the next gate';
+const HOLD = 'FIRST TURN: reply only READY, then stop. The controller sends the go-ahead.';
+test('WD-7 (PR 2079 G2 M1): winding down, a ready line not started and a moved head are left out; a parked go-ahead stays', t => {
+  const ready = (word, parked) => {
+    const fx = fixture(t).controller();
+    fx.launch(1, { gate: 'G1', hoursAgo: 5, brief: 'Assignment: g1-11-a1' });
+    if (parked) fx.launch(51, { gate: 'G2', hoursAgo: 5, brief: `${HOLD}\nAssignment: g2-11-pr21` });
+    fx.net([]);
+    fx.desktop({}, [builderDoc(1)]);
+    writeSide(fx, readyTurn({ n: 1, text: returnText() }), { cli: builderCli(1) });
+    overWindow(fx);
+    answer(fx, word);
+    return sectionOf(fx.run(), READY);
+  };
+  assert.match(ready('no', false), /- PR #21 \(#11\) is ready for review at ccccccc; its review has not started\nSend the parked session its go-ahead, or start the next gate, this turn\.$/);
+  assert.equal(ready('yes', false), '', 'its review has not started: a new start');
+  assert.match(ready('yes', true), new RegExp(`- PR #21 \\(#11\\) is ready for review at ccccccc; its review Gate 51 \\(session_id ${CHILD(51)}\\) is parked with no go-ahead\\nSend each parked session its go-ahead this turn\\.$`));
+  // A moved head (PR #21 passed at d..., now at e... by a fix commit) with no review running.
+  const REGISTRY = require(path.join(ROOT, 'repo', 'contracts', 'controller-kernel', 'stack-registry-v3.json'));
+  const stack = (function find(node) {
+    if (!node || typeof node !== 'object') return null;
+    return node['owner-claude'] || Object.values(node).map(find).find(Boolean) || null;
+  }(REGISTRY));
+  const moved = word => {
+    const fx = fixture(t).controller();
+    fx.writeTranscript().desktop();
+    fx.net([]);
+    fx.github.mainContexts = GREEN_RUN;
+    fx.github.addPr(21, { head: 'e'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 8 * HOUR), body: 'Refs #11' });
+    fx.github.addComment(21, { body: `Toolkit-G2: PASS ${'d'.repeat(40)} tier=RISKY\nRoute: host-verified ${stack.routes.BUILDER.model}/xhigh pin=owner-claude/opus\nLows: 3\nMediums: 0`, association: 'OWNER', createdAt: iso(NOW - 6 * HOUR) });
+    fx.github.intercept(call => {
+      if (call.method !== 'GET') return undefined;
+      if (call.path.endsWith(`/compare/${'d'.repeat(40)}...${'e'.repeat(40)}`)) return { status: 200, json: { status: 'ahead', total_commits: 1, commits: [{ sha: 'e'.repeat(40), parents: [{ sha: 'd'.repeat(40) }] }] } };
+      if (call.path.endsWith(`/commits/${'e'.repeat(40)}`)) return { status: 200, json: { sha: 'e'.repeat(40), files: [{ filename: 'repo/scripts/toolkit-owed-check-hook.cjs', status: 'modified', patch: '@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;' }] } };
+      return undefined;
+    });
+    overWindow(fx);
+    answer(fx, word);
+    return sectionOf(fx.run(), 'Pull requests whose head moved past their G2 PASS, with no review running (read live from GitHub)');
+  };
+  assert.match(moved('no'), /- PR #21 moved from its G2 PASS at ddddddd to eeeeeee/);
+  assert.equal(moved('yes'), '', 'a delta review is a new session');
 });

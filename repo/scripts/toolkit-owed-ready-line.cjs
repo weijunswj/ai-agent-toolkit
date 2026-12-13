@@ -19,10 +19,11 @@ function taskOf(assignment) {
 
 // The pull requests a gate launch is for, from the first of these that names any: the `pr<N>` parts of its
 // Assignment id (assignmentPrs), the pull requests its Assignment line names in plain text ("PR 1891", "pull
-// request #1891"), every pull request link in its brief, then every plain-text mention in its brief; none when
-// it names none. PR 1974 G2 M3: the 8 Dec 2026 review g2-1808-s6 named PR 1891 only in plain text
-// ("Assignment: g2-1808-s6 (issue ...#1808, PR 1891, round 1, full review)"), so it matched no builder and the
-// ready line said its review had not started while it ran. A mention is the word PR (any case) or "pull
+// request #1891"), then every pull request link in its brief; none when it names none. PR 1974 G2 M3: the 8 Dec
+// 2026 review g2-1808-s6 named PR 1891 only in plain text ("Assignment: g2-1808-s6 (issue ...#1808, PR 1891,
+// round 1, full review)"), so it matched no builder and the ready line said its review had not started while it
+// ran. A plain mention elsewhere in the brief is not read (PR 2079 G2 M2): a brief that cites a sibling ("builds
+// on the rows PR 1891 left open") would clear that sibling's ready line. A mention is the word PR (any case) or "pull
 // request" standing on its own, then the number, so an id part (`-pr5`) or a longer number is not one. The id
 // is the line's first word (backticks dropped), so `g2-7-pr5 (round 2)` names PR 5 as `g2-7-pr5` does.
 const PLAIN_PR = /(?<![\w-])(?:pr|pull request)[ \t]*#?(\d+)(?!\w)/gi;
@@ -31,7 +32,7 @@ function launchPrs(brief) {
   const assignment = require('./toolkit-gate-route.cjs').parseBrief(brief, { opening: false }).assignment;
   const id = String(assignment || '').trim().split(/\s+/)[0].replaceAll('`', '');
   const linked = () => [...new Set([...String(brief || '').matchAll(/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)\b/g)].map(match => Number(match[1])))];
-  for (const read of [() => assignmentPrs(id), () => plainPrs(assignment), linked, () => plainPrs(brief)]) {
+  for (const read of [() => assignmentPrs(id), () => plainPrs(assignment), linked]) {
     const found = read();
     if (found.length) return found;
   }
@@ -77,7 +78,7 @@ function readyLine({ entry, launch, turns, quiet, transcript, own }) {
   const what = launch.gate === 'G1'
     ? `${prs.length ? `PR ${prs.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}`} is ready for review at ${block.at_head.slice(0, 7)}`
     : `#${task}'s plan is ready (${block.return_id})`;
-  return { item: { key: `ready:${entry.session}:${block.return_id}:${block.at_head || ''}:${parked ? parked.session : ''}`, section: 'ready', text: `${what}; ${state}`,
+  return { item: { key: `ready:${entry.session}:${block.return_id}:${block.at_head || ''}:${parked ? parked.session : ''}`, section: 'ready', parked: Boolean(parked), text: `${what}; ${state}`,
     covers: launch.gate === 'G1' ? prs.map(number => `${number}:${block.at_head}`) : [] } };
 }
 

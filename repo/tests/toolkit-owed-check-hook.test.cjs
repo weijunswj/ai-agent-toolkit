@@ -540,8 +540,9 @@ test('O-27 the stop text asks for the owed work only, and a message to the owner
   // INT-TK421-1525: 106 of 116 stop replies on 2-3 Dec reached the owner as status paragraphs. A reply
   // is only a Needs-you list or a single "."; an empty reply is refused by the app, so it is never asked for.
   // 13 Dec 2026 (owner, #1808): the controller printed the Needs-you heading over a "." on nearly every
-  // automated turn, so the text says the "." stands alone, with no heading.
-  assert.match(reason, /^Toolkit owed check: this turn leaves work owed\. Do each owed item now, or record the reason it waits\. Then reply with only a \*\*Needs you:\*\* numbered list of the owner's own steps, each item "\*\*Title:\*\* what they do", when a step is theirs \(steps below that go to the owner included\), or a single "\." when none is\. With no owner step the whole reply is that bare "\.": no \*\*Needs you:\*\* heading, nothing else\. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task \(a readable one where it fits: `pr #<n>: \.\.\.`, `task #<n>: \.\.\.` or `toolkit <x\.y\.z>: \.\.\.`\), until that is done\. An owner step's needed text stays in its item as given: the merge summary before Toolkit's merge card, and any exact line a step below gives\. A pull request landed this turn under task auto-merge adds its one-line notice \(what landed, its effect, how to undo it\) after the list or the "\."\. No other status, summary or list of what you did, and never repeat your last message or ask its question again\.\n/);
+  // automated turn, so the text says the "." stands alone, with no heading; only a task auto-merge landing
+  // notice may follow it (PR 2079 G2 L1).
+  assert.match(reason, /^Toolkit owed check: this turn leaves work owed\. Do each owed item now, or record the reason it waits\. Then reply with only a \*\*Needs you:\*\* numbered list of the owner's own steps, each item "\*\*Title:\*\* what they do", when a step is theirs \(steps below that go to the owner included\), or a single "\." when none is\. With no owner step the reply is that bare "\.": no \*\*Needs you:\*\* heading, and nothing else but the landing notice below\. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task \(a readable one where it fits: `pr #<n>: \.\.\.`, `task #<n>: \.\.\.` or `toolkit <x\.y\.z>: \.\.\.`\), until that is done\. An owner step's needed text stays in its item as given: the merge summary before Toolkit's merge card, and any exact line a step below gives\. A pull request landed this turn under task auto-merge adds its one-line notice \(what landed, its effect, how to undo it\) after the list or the "\."\. No other status, summary or list of what you did, and never repeat your last message or ask its question again\.\n/);
   assert.doesNotMatch(reason, /no message to them|end the turn with no message/);
   // No step sends the agent to write the owner a reason.
   assert.doesNotMatch(reason, /in your reply|say so|say in/i);
@@ -2701,7 +2702,8 @@ test('red-first R1 (#1808 row 8): six READY_FOR_G2 builders beside six parked re
   for (const b of builders) {
     assert.ok(ready.includes(`- PR #${20 + b.n} (#${b.issue}) is ready for review at ccccccc; its review Gate ${50 + b.n} (session_id ${CHILD(50 + b.n)}) is parked with no go-ahead\n`), ready);
   }
-  assert.ok(ready.endsWith('Send the parked session its go-ahead, or start the next gate, this turn.'), ready);
+  // With every line parked the step is the go-ahead alone (PR 2079 G2 M1); a line not started adds the start.
+  assert.ok(ready.endsWith('Send each parked session its go-ahead this turn.'), ready);
   assert.equal(resultsOf(result), '', 'a ready turn is never also a generic result');
 });
 
@@ -2855,21 +2857,23 @@ test('red-first M3 (PR 1974 G2): a review whose brief names its pull request onl
   assert.equal(s6(fx => review(fx)), '', 'the review started after the ready turn');
   assert.equal(s6(fx => review(fx, { held: true, hoursAgo: 5 })),
     `- PR #1891 (#1808) is ready for review at ccccccc; its review G2 #1808 S6: review PR 1891 frozen-page hold reason (session_id ${CHILD(51)}) is parked with no go-ahead`, 'parked with no go-ahead');
-  // Controls: a review started before the ready turn covers an older head, and a review whose plain text names
-  // another pull request (in its Assignment line, or only in the brief when the line names none) is not this one's.
+  // Controls: a review started before the ready turn covers an older head, and a review whose Assignment line
+  // names another pull request in plain text is not this one's.
   assert.equal(s6(fx => review(fx, { hoursAgo: 3 })), NOT_STARTED_1891, 'started before the ready turn');
   assert.equal(s6(fx => review(fx, { brief: S6_BRIEF.replaceAll('PR 1891', 'PR 1892') })), NOT_STARTED_1891, 'another pull request in plain text');
   const lineNamesNone = S6_BRIEF.replace('#1808, PR 1891, round 1', '#1808, round 1');
-  assert.equal(s6(fx => review(fx, { brief: lineNamesNone })), '', 'the brief\'s text when the Assignment line names none');
-  assert.equal(s6(fx => review(fx, { brief: lineNamesNone.replace('review of PR 1891', 'review of PR 1892') })), NOT_STARTED_1891, 'the brief\'s text naming another');
+  // PR 2079 G2 M2: a mention only in the brief's text is not read, so a review whose Assignment line names none
+  // matches no builder that has a pull request.
+  assert.equal(s6(fx => review(fx, { brief: lineNamesNone })), NOT_STARTED_1891, 'the brief\'s text when the Assignment line names none');
   // The Assignment line wins over a passing mention elsewhere in the brief, and a pr<N> id over both.
   assert.equal(s6(fx => review(fx, { brief: `${S6_BRIEF}\nAfter it, PR 1892 waits.` })), '', 'a passing mention of another pull request');
   assert.equal(s6(fx => review(fx, { brief: S6_BRIEF.replace('g2-1808-s6 (', 'g2-1808-pr1892 (') })), NOT_STARTED_1891, 'the pr<N> id names another');
   // The id is the line's first word: a pr<N> id with text after it names its pull request (red before: none).
   assert.equal(s6(fx => review(fx, { brief: S6_BRIEF.replace('g2-1808-s6 (', 'g2-1808-pr1891 (').replace('#1808, PR 1891,', '#1808, after PR 1892,') })), '', 'a pr<N> id with text after it');
-  // Words that only look like a mention name nothing: an id part, a word ending in pr, a longer number.
+  // Words in the Assignment line that only look like a mention name nothing: an id part, a word ending in pr,
+  // a longer number.
   for (const text of ['g2-1808-xpr 1891', 'npr 1891', 'PR 18910']) {
-    assert.equal(s6(fx => review(fx, { brief: lineNamesNone.replaceAll('PR 1891', text) })), NOT_STARTED_1891, text);
+    assert.equal(s6(fx => review(fx, { brief: S6_BRIEF.replace('#1808, PR 1891,', `#1808, ${text},`) })), NOT_STARTED_1891, text);
   }
 });
 
