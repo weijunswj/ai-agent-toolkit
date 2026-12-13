@@ -686,6 +686,19 @@ test('6A: the quick screens flag the merge hold\'s merge routes', () => {
   assert.deepEqual([...hook.PROMPT_TOOLS].sort(), [...hold.PROMPT_TOOLS].sort());
 });
 
+// #1005 PR 2090 G2 M1, L1 and L2: calls the issue closure check or the merge hold refuses that the screen
+// did not flag: pull request routes with words between `pr` and its verb (real gh takes `-R` there) or gh
+// words read through a backtick, eval scripts the hold's nested-shell count reads again, and an encoded
+// option the shell ends with `;`, `|` or `(`.
+const REVIEW_SHAPES = [
+  'gh pr -R o/r edit 5', 'gh pr -R o/r create --title t', 'gh pr --repo o/r edit 5 --body "Closes #3"', 'gh pr --repo=o/r create --fill', 'gh --repo o/r pr create --fill',
+  'gh.exe pr -R o/r edit 5', '"C:\\Program Files\\GitHub CLI\\gh.exe" pr -R o/r edit 5', 'echo 5 | xargs gh pr -R o/r edit', 'cmd /c "gh pr -R o/r edit 5"',
+  'gh `echo pr` edit 5 --body x', 'gh `printf pr` `printf edit` 5', 'gh pr `echo edit` 5 --body x', "Start-Process gh -ArgumentList 'pr','edit','5'", 'Start-Process -FilePath gh -ArgumentList "pr edit 5"',
+  'eval eval eval eval eval true', 'eval bash bash bash bash bash bash bash bash bash', 'eval sh sh sh sh sh sh sh sh', 'iex iex iex iex iex iex 1',
+  "bash -c 'eval eval eval eval eval eval true'", 'eval \'eval "eval eval eval eval true"\'', 'bash -c "eval eval bash -c eval eval bash -c"',
+  'pwsh -e;', 'pwsh -e|x', 'pwsh -e(x)', 'pwsh -e&x', 'pwsh -e<x', 'pwsh -e)',
+];
+
 // #1005 (found by PR 2072's builder, PR 2072 G2d L6 and L7): the screen flagged only the merge hold's
 // merge routes, so with the merge hold or the issue closure check stalled, the hold's other refusals
 // (Toolkit's folder and user-state files, its session variable, a folder move, a command that feeds the
@@ -707,7 +720,7 @@ test('6A: the Codex quick screen flags the merge hold\'s other refusals and the 
     Array.from({ length: 17 }, () => 'bash -c true').join('; '), 'bash -c "git merge main"', 'sh -c "x push"', 'git merge main {,}{,}{,}', 'eval {bash,bash}{,}{,}{,}{,}',
     'gh issue close 1', 'GH issue close 1 --comment done', 'gh pr new --title x', 'gh.exe pr new',
   ];
-  for (const command of flaggedCommands) {
+  for (const command of [...flaggedCommands, ...REVIEW_SHAPES]) {
     assert.equal(hook.flagged(shell(command)), true, command);
     assert.equal(hook.flagged(shell(command, 'exec_command')), true, `exec_command ${command}`);
   }
@@ -717,7 +730,7 @@ test('6A: the Codex quick screen flags the merge hold\'s other refusals and the 
     assert.equal(hook.flagged({ tool_name: tool, tool_input: { owner: 'o', repo: 'r', number: 5 } }), true, tool);
   }
   // Ordinary calls near these patterns stay in this process.
-  for (const command of ['git status', 'npm test', 'ls -la', 'git merge main', 'npm run merge-reports', 'gh pr view 5', 'gh issue view 1', 'node --test repo/tests/x.test.cjs', 'echo "{a,b}"x', 'grep -rn TODO src', 'pwsh -NoProfile -File build.ps1', 'bash -lc "npm test"', 'awk "{print 1}" f']) {
+  for (const command of ['git status', 'npm test', 'ls -la', 'git merge main', 'npm run merge-reports', 'gh pr view 5', 'gh pr list --repo o/r', 'gh pr checks 5 --watch', 'gh issue view 1', 'node --test repo/tests/x.test.cjs', 'echo "{a,b}"x', 'grep -rn TODO src', 'pwsh -NoProfile -File build.ps1', 'bash -lc "npm test"', 'awk "{print 1}" f']) {
     assert.equal(hook.flagged(shell(command)), false, command);
   }
   for (const tool of ['mcp__github__get_pull_request', 'mcp__github__list_issues']) assert.equal(hook.flagged({ tool_name: tool, tool_input: { number: 5 } }), false, tool);
@@ -798,7 +811,19 @@ test('6A: every call the merge hold or the issue closure check refuses on Codex 
   commands.push('gh issue close 5', 'GH issue close 5', 'gh pr new', 'gh "$V" close 5', 'gh $N close 5', 'gh issue $V 5', 'gh pr $V --title x', 'gh @args', 'gh (Get-Args)',
     'Start-Process gh -ArgumentList $A', 'iex ("gh issue " + "close 5")', "[scriptblock]::Create('gh issue close 5').Invoke()", 'bash -c \'set -- gh issue close 5; "$@"\'', 'gh $(echo issue) close 5', 'gh api graphql -f query=x');
   for (const shape of shapes) if (shape.syntax !== 'yaml') commands.push(shape.text);
+  commands.push(...REVIEW_SHAPES);
+  // Nested shells in many arrangements (seeded, so a failure repeats): the merge hold reads some scripts
+  // more than once, so its nested-shell count is not the number of runner words.
+  let seed = 7;
+  const pick = (count) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % count; };
+  const runnerWords = ['eval', 'iex', 'bash', 'sh', 'bash -c', 'sh -c', 'pwsh -Command', 'cmd /c', 'true', 'x', 'invoke-expression', 'bash -ce'];
+  const nested = (depth) => Array.from({ length: 1 + pick(7) }, () => (depth < 3 && pick(5) === 0
+    ? (depth % 2 ? `'${nested(depth + 1)}'` : `"${nested(depth + 1)}"`) : runnerWords[pick(runnerWords.length)])).join(' ');
+  for (let count = 0; count < 300; count += 1) commands.push(nested(0));
   const { closureWriteCandidate } = require('../scripts/toolkit-shell-call.cjs');
+  const { issueClosureDecision } = require('../scripts/toolkit-issue-closure.cjs');
+  // The closure check with a guard that refuses every write: whatever it reads as a write it refuses.
+  const refusing = new Proxy({}, { get: () => () => ({ status: 'refused', reason: 'test guard refuses' }) });
   let refused = 0;
   let closures = 0;
   for (const command of commands) {
@@ -811,7 +836,7 @@ test('6A: every call the merge hold or the issue closure check refuses on Codex 
         assert.equal(hook.flagged(call), true, `the merge hold refuses ${JSON.stringify(command)} in ${cwd === work ? 'a work folder' : 'Toolkit\'s folder'}, so the quick screen must flag it`);
       }
       let closure;
-      try { closure = closureWriteCandidate(call); } catch { closure = true; }
+      try { closure = closureWriteCandidate(call) || Boolean(issueClosureDecision(call, { host: 'codex', guard: refusing, deadline: Infinity })); } catch { closure = true; }
       if (closure) {
         closures += 1;
         assert.equal(hook.flagged(call), true, `the issue closure check reads ${JSON.stringify(command)} as a GitHub write, so the quick screen must flag it`);

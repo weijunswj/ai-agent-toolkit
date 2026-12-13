@@ -238,15 +238,15 @@ const ANSWER_MS = 110000;
 // (hooks.json), written out because that module may be what stalls: `mcp__terminal__run_in_terminal`
 // comes through the mcp__ matcher; Claude Code's Monitor reaches none.
 const SHELL_TOOL_NAMES = new Set(['Bash', 'PowerShell', 'mcp__terminal__run_in_terminal', 'exec_command', 'shell', 'local_shell']);
-// `git ... commit`, `git ... push`, `gh pr create|edit|merge` (also behind `--%`; the gh word with or
-// without `.exe`, after a path, quoted) and any gh call the merge hold reads for a merge (`gh ... merge`,
-// `gh api`, `gh repo sync`, `gh alias`: its own failure screen, mayMerge), in any letter case, as written
-// or as the shell may spell them (spellingReadings below). A program word and its subcommand are looked
-// for apart, in any order, so a screen stays linear in the command's length (a long run of `git` words
-// cost one pass from each when they had to come in order).
+// `git ... commit`, `git ... push`, `gh ... pr ... create|new|edit|merge` (with options such as `-R` or
+// `--%` between the words; the gh word with or without `.exe`, after a path, quoted) and any gh call the
+// merge hold reads for a merge (`gh ... merge`, `gh api`, `gh repo sync`, `gh alias`: its own failure
+// screen, mayMerge), in any letter case, as written or as the shell may spell them (spellingReadings
+// below). A program word and its subcommand are looked for apart, in any order, so a screen stays linear
+// in the command's length (a long run of `git` words cost one pass from each when they had to come in order).
 const FLAGGED = [
   (text) => /\bgit\b/i.test(text) && /\b(?:commit|push)\b/i.test(text),
-  (text) => /\bgh(?:\.exe)?["']?\s+(?:--%\s+)*pr\s+(?:create|edit|merge)\b/i.test(text),
+  (text) => /\bgh\b/i.test(text) && /\bpr\b/i.test(text) && /\b(?:create|new|edit|merge)\b/i.test(text),
   (text) => /\bgh\b/i.test(text) && /\b(?:merge|sync|alias|api)\b/i.test(text),
 ];
 // The merge hold's other merge routes, written out as in toolkit-merge-hold.cjs because that module may
@@ -270,20 +270,25 @@ const HOLD_ROUTES = [
   (text) => /toolkit-(?:merge-hold|governance-hook|codex-helper-hook|codex-session-start)/i.test(text),
   // A Claude or Codex launch that mentions merging or runs env, which can empty its environment.
   (text) => /claude|codex/i.test(text) && /merge|\benv\b/i.test(text),
-  // An encoded PowerShell command: pwsh or powershell, and an option PowerShell reads as -EncodedCommand.
-  (text) => /\b(?:pwsh|powershell)\b/i.test(text) && /(?:^|[\s'"])[\p{Pd}/](?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)(?=$|[\s'":])/iu.test(text),
+  // An encoded PowerShell command: pwsh or powershell, and an option PowerShell reads as -EncodedCommand,
+  // ended as the shell ends a word (a space, a quote, `:` or one of `; | & ( ) < >`).
+  (text) => /\b(?:pwsh|powershell)\b/i.test(text) && /(?:^|[\s'"])[\p{Pd}/](?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)(?=$|[\s'":;|&()<>])/iu.test(text),
   // More nested shells than the merge hold reads (a brace group may repeat one), and a merge or push it
   // cannot read: nested in another shell, behind brace groups that may spend its brace budget, or too long.
+  // The merge hold counts a runner's script again where the outer command also holds it (twice at most),
+  // and reads all the words after an eval-family word again, so it counts at most 2 * runners * 2^evals.
   (text) => {
     const runners = (text.match(RUNNER_WORDS) || []).length;
+    const evals = (text.match(EVAL_WORDS) || []).length;
     const braced = braceGroup(text);
-    return runners > MOST_RUNNERS || (runners > 0 && braced) || (/merge|push/i.test(text) && (runners > 0 || braced || text.length > MAX_COMMAND_CHARS));
+    return 2 * runners * 2 ** Math.min(evals, 5) > MOST_RUNNERS || (runners > 0 && braced) || (/merge|push/i.test(text) && (runners > 0 || braced || text.length > MAX_COMMAND_CHARS));
   },
-  // The issue closure check's shell routes beside FLAGGED's: gh issue close, gh pr new, and a gh command
-  // whose words it cannot read (a variable, `@` splatting or a parenthesised expression), which it refuses.
-  (text) => /\bgh\b/i.test(text) && ((/\bissue\b/i.test(text) && /\bclose\b/i.test(text)) || (/\bpr\b/i.test(text) && /\bnew\b/i.test(text)) || /[$@(]/.test(text)),
+  // The issue closure check's shell routes beside FLAGGED's: gh issue close, and a gh command whose words
+  // it cannot read (a variable, `@` splatting, a parenthesised expression or a backtick), which it refuses.
+  (text) => /\bgh\b/i.test(text) && ((/\bissue\b/i.test(text) && /\bclose\b/i.test(text)) || /[$@(`]/.test(text)),
 ];
 const RUNNER_WORDS = /\b(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|iex|invoke-expression)\b/gi;
+const EVAL_WORDS = /\b(?:eval|iex|invoke-expression)\b/gi;
 const MOST_RUNNERS = 16;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 // Whether the text holds a brace group with a comma or `..` in it, read in one pass.

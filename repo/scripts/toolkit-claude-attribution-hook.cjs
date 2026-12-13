@@ -81,15 +81,16 @@ function spellingReadings(text) {
 }
 const screen = (pattern, command) => pattern.test(command) || spellingReadings(command).some((reading) => pattern.test(reading));
 
-// A deliberately broad screen, independent of the guard module: `git ... commit` or `gh pr create|edit|merge`,
-// also behind PowerShell's stop-parsing word (`gh --% pr create`), in any letter case (Git and GIT run git on Windows).
-// The gh word is read as the git word is: with or without `.exe`, after a path, and quoted (`"C:\tools\gh.exe" pr create`).
-const GH_PR_COMMAND = /\bgh(?:\.exe)?["']?\s+(?:--%\s+)*pr\s+(?:create|edit|merge)\b/i;
-// The git word and its subcommand are looked for apart, in any order, so the screen stays linear in the
-// command's length (a long run of `git` words cost one pass from each when they had to come in order).
-const both = (first, second) => ({ test: (text) => first.test(text) && second.test(text) });
-const GIT_COMMIT = both(/\bgit\b/i, /\bcommit\b/i);
-const GIT_PUSH = both(/\bgit\b/i, /\bpush\b/i);
+// A deliberately broad screen, independent of the guard module: `git ... commit` or `gh ... pr ... create|new|edit|merge`,
+// with options such as `-R` or PowerShell's stop-parsing word (`gh --% pr create`) between the words, in any
+// letter case (Git and GIT run git on Windows). The gh word is read as the git word is: with or without `.exe`,
+// after a path, and quoted (`"C:\tools\gh.exe" pr create`). A program word and its subcommand are looked for
+// apart, in any order, so the screen stays linear in the command's length (a long run of `git` words cost
+// one pass from each when they had to come in order).
+const all = (...patterns) => ({ test: (text) => patterns.every((pattern) => pattern.test(text)) });
+const GH_PR_COMMAND = all(/\bgh\b/i, /\bpr\b/i, /\b(?:create|new|edit|merge)\b/i);
+const GIT_COMMIT = all(/\bgit\b/i, /\bcommit\b/i);
+const GIT_PUSH = all(/\bgit\b/i, /\bpush\b/i);
 function mayCarryAttribution(command) {
   return screen(GIT_COMMIT, command) || screen(GH_PR_COMMAND, command);
 }
