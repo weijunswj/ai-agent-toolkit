@@ -246,6 +246,12 @@ test('the controller core, every page and the gate rules name no harness; the ho
   assert.doesNotMatch(section, /parks a spare in an owner turn while a pull request of that lane is in review/);
   assert.ok(section.includes('The go-ahead carries `Job: PR <n> at <full head SHA>`, which ties the spare to that round; after its verdict it is done and takes no more work, so a recheck or the next pull request gets a fresh spare.'));
   assert.ok(section.includes("the spare starts at the controller's effort with its first turn held to `READY`"));
+  // The exact held line, the one the route check and the owed check read (9-13 Dec: 70 refusals told parked
+  // reviewers to ask for a fresh launch instead of replying READY).
+  const { FIRST_TURN_LINE, heldBrief } = require('../scripts/toolkit-gate-brief.cjs');
+  assert.ok(heldBrief(FIRST_TURN_LINE));
+  assert.ok(section.includes(`(the brief line \`${FIRST_TURN_LINE}\`, which also makes its route check tell it to reply READY and wait, not to ask for a fresh launch, until its go-ahead)`));
+  assert.ok(roles.includes('Its brief holds its first turn to READY (host contract).'));
   assert.doesNotMatch(section, /a builder's reviewer starts/);
   assert.ok(section.includes("right after that first reply the controller raises it to its pinned effort (`set_session_effort`, read back with `get_session`)"));
   // r3 L5: the gate launch hook's printed steps still say to assign the G2 at once, so the contract names the
