@@ -271,7 +271,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Roles and routes](controller/roles-and-routes.md)",
-      "rule_sha": "cca02b417675",
+      "rule_sha": "6d7a6b174ff6",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -611,13 +611,18 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "G2 begins after builder readiness",
-      "rule_sha": "ad8e19c0a8bd",
-      "covers": "Stack selection resolves the full reviewer set from the same selection. The free-lane count (the turn-end check, from the attention cache) counts a G1 builder and its G2 reviewer on one task as one lane and every other live gate session as its own. After a gate start below its pin, the gate launch hook prints the parked reviewer's steps: a READY-only first turn, the raise to its pinned effort, then the go-ahead (host contract). Parking each round's spare ahead of time (the first in the turn that starts its builder) for that round only, and fresh contexts and independence when G2 starts, are instruction-only.",
+      "rule_sha": "b6749396ba8b",
+      "covers": "Stack selection resolves the full reviewer set from the same selection. The free-lane count (the turn-end check, from the attention cache) counts a G1 builder and its G2 reviewer on one task as one lane and every other live gate session as its own. After a gate start below its pin, the gate launch hook prints the parked reviewer's steps: a READY-only first turn (saying whether the brief holds it, with the exact held line when it does not), the raise to its pinned effort, then the go-ahead (host contract). Until that go-ahead, the gate route check tells a held gate below its pin to reply only READY and wait, still refusing its tools. Parking each round's spare ahead of time (the first in the turn that starts its builder) for that round only, and fresh contexts and independence when G2 starts, are instruction-only.",
       "enforced_by": [
         {
           "kind": "hook",
           "path": "repo/scripts/toolkit-claude-gate-launch-hook.cjs",
           "test": "repo/tests/toolkit-claude-gate-launch-hook.test.cjs"
+        },
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-gate-route.cjs",
+          "test": "repo/tests/toolkit-gate-route.test.cjs"
         },
         {
           "kind": "script",
