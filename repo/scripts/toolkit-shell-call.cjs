@@ -960,6 +960,8 @@ function scriptWords(words, expanding) {
 }
 function executableCommands(text, depth = 0, context = {}) {
   if (typeof text !== 'string' || text.length > 1024 * 1024 || depth > 4) {
+    // A caller that passes an `unread` object learns that part of its text was left unread.
+    if (context.unread) context.unread.cut = true;
     if (typeof text === 'string' && !/\bgh\b/i.test(text)) return [];
     throw new Error('Executable command read bound exceeded.');
   }
