@@ -26,8 +26,9 @@ const path = require('node:path');
 // skill script, and a narrower rule for who writes programme state).
 const LAUNCHER_MARKERS = Object.freeze(['TOOLKIT_GATE_ROLE', 'TOOLKIT_NATIVE_HELPER_BINDING', 'TOOLKIT_CLAUDE_TASK_PROFILE_SHA256']);
 // The variable Toolkit's Claude Code session start exports to the session's shell (its own session
-// id): the shared name. The governance gate keeps its own copy for the same reason as above (a test
-// checks it matches).
+// id): the shared name. The governance gate keeps its own copy for the same reason as above, and the
+// session shell check (toolkit-session-shell-check.cjs) keeps its own copy because it runs with zero
+// imports (a test checks each matches).
 const HOST_SESSION_VARIABLE = 'TOOLKIT_HOST_SESSION';
 const GATE_ROLES = Object.freeze(['G0', 'G1', 'G2']);
 

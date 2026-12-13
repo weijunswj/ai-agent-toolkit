@@ -22,8 +22,9 @@
 // release drops or rewords the text, and nobody notices that a rule the owner relied on is gone.
 //
 // The bridge calls `afterUpdateLine` once after a session start moved the managed checkout: local
-// reads only, at most 200 entries, and one line only when something needs a look (or when the
-// recheck could not run, with its reason).
+// reads only, at most 200 entries, and one line only when something needs a look, when it checked
+// only the first 200 (so a note past them that needs a look is never passed over in silence), or when
+// the recheck could not run, with its reason.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -333,15 +334,21 @@ function recheckText(result, { script, environment = process.env, quiet = false,
 }
 
 // The one line the bridge adds to its update notice, or '' when every removed note on this computer
-// still holds (or there are none). Never throws: a recheck that cannot run is one line with its reason.
+// still holds (or there are none). It ends "what to do", not a put-back offer: a removed note whose
+// name a different note now has gets a compare-by-hand step instead. When the recheck stopped at the
+// first 200 entries it says so, since a note past them is not checked. Never throws: a recheck that
+// cannot run is one line with its reason.
 function afterUpdateLine({ root, environment = process.env } = {}) {
   try {
-    const look = new Tombstones({ backupRoot: backupRootFor(environment), root }).recheck().results.filter(item => NEEDS_LOOK.includes(item.status));
-    if (!look.length) return '';
+    const { results, limited } = new Tombstones({ backupRoot: backupRootFor(environment), root }).recheck();
+    const look = results.filter(item => NEEDS_LOOK.includes(item.status));
+    const rest = 'say toolkit memory tidy in each repository that used it to check the rest';
+    if (!look.length) return limited ? `Memory tidy: only the first ${ENTRY_LIMIT} notes it removed on this computer were checked again after this update, and none of them needs a look; ${rest}.` : '';
     const words = { lost: 'the Toolkit text that covered it is gone', 'path-back': 'the Toolkit path it relied on is back', 'no-backup': 'its backup copy is gone', pending: 'the run that removed it stopped part-way', unread: 'its backup record cannot be read' };
     const named = look.slice(0, 3).map(item => `${item.file || 'a backup'} in ${homeRelative(item.folder || item.dir, environment)}: ${words[item.status]}`);
     const more = look.length > 3 ? `; and ${look.length - 3} more` : '';
-    return `Memory tidy: ${plural(look.length, 'note')} it removed ${look.length === 1 ? 'needs' : 'need'} a look after this update (${named.join('; ')}${more}); say toolkit memory tidy in that repository to see them and the offer to put them back.`;
+    const partial = limited ? ` Only the first ${ENTRY_LIMIT} notes it removed on this computer were checked; ${rest}.` : '';
+    return `Memory tidy: ${plural(look.length, 'note')} it removed ${look.length === 1 ? 'needs' : 'need'} a look after this update (${named.join('; ')}${more}); say toolkit memory tidy in that repository to see them and what to do.${partial}`;
   } catch (error) {
     return `Memory tidy: the notes it removed were not checked again after this update (${error.code || error.name}); say toolkit memory tidy in a repository to check them.`;
   }

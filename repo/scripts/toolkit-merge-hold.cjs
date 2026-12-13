@@ -331,8 +331,12 @@ const GH_ALIAS_MERGE = /\bgh(?:\.exe)?\s+alias\s+(?:set|import)\b[^\n;&|]*merge/
 // environment-provider references are refused too, including reads.
 const STATE_WORDS = /merge-approvals|[\\/]\.ai-agent-toolkit[\\/]user-state\b|\bTOOLKIT_HOST_SESSION\s*=|(?:\bunset|-u|--unset(?:=|\s+)|\benv:\\?|\$env:|\bexport\s+-n\s+|\bdeclare\s+\+x\s+)\s*TOOLKIT_HOST_SESSION\b|\bSetEnvironmentVariable\s*\(\s*['"]TOOLKIT_HOST_SESSION['"]/i;
 // The user-state folder named by path (STATE_WORDS) or reached through a folder change: the
-// Toolkit folder and `user-state` anywhere in one command, read as two linear checks.
-function stateWords(text) { return STATE_WORDS.test(text) || (/\.ai-agent-toolkit\b/i.test(text) && /\buser-state\b/i.test(text)); }
+// Toolkit folder and `user-state` anywhere in one command, read as two linear checks. cmd.exe drops a
+// caret inside a word (`.ai^-agent-toolkit`, `user^-state`), and any shell can start cmd, so the text
+// is also read with its carets dropped (withoutCarets).
+function stateWords(text) { return namesState(text) || (String(text).includes('^') && namesState(withoutCarets(text))); }
+function namesState(text) { return STATE_WORDS.test(text) || (/\.ai-agent-toolkit\b/i.test(text) && /\buser-state\b/i.test(text)); }
+const withoutCarets = text => String(text).replace(/\^/g, '');
 
 const STATE_FOLDER_MESSAGE = 'this command runs in Toolkit\'s own folder or its user-state folder (or may end up there) and could reach Toolkit\'s user-state files (merge approvals, GitHub observations and pending proposals), which only Toolkit itself reads and changes. Every folder the command may be in is judged, its starting folder included, and a folder it does not spell out (`cd -`, `~-`, a variable or a wildcard) counts as Toolkit\'s own, and so does a move it does not follow (a move word behind a prefix such as `X=1`, `!` or `if`, a CDPATH, HOME or OLDPWD setting, an alias set in the command, a shell such as `bash -ce` or `| bash` whose script it cannot find) where the command starts in or names Toolkit\'s folder. In Toolkit\'s own folder only listing, reading, changing folder, read-only git (no `git diff` with paths) and running a script file with node are allowed, with no wildcards, variables, substitutions, quotes, escapes, redirections or `..`; deeper in it, no wildcards, variables or substitutions, no path back up to it and no code the shell runs in itself from a file (`source`, `.`, a PowerShell script); from a start in it, a folder the command reaches outside it is judged the same way, every path word read, and one that holds Toolkit\'s folder as Toolkit\'s own; nothing runs in the user-state folder. Run the command from another folder, and never act as the user.';
 // What may run with Toolkit's own folder (the one that holds user-state) as its working folder.
@@ -1952,7 +1956,9 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   }
   const reasons = [...new Set([...pushReasons(segments(text), cwd, { registryOptions, shell }), ...pushReasons(sharedParts, cwd, { registryOptions, shell })])];
   if (reasons.length) return refuse(reasons.join(' Also: '));
-  return new ToolkitFolders(registryOptions).reaches(text, cwd, shell) ? refuse(STATE_FOLDER_MESSAGE) : '';
+  // The folders are read with carets dropped too, as cmd.exe reads them (stateWords).
+  const folders = new ToolkitFolders(registryOptions);
+  return folders.reaches(text, cwd, shell) || (text.includes('^') && folders.reaches(withoutCarets(text), cwd, shell)) ? refuse(STATE_FOLDER_MESSAGE) : '';
 }
 
 // The text with quotes, backticks and backslash escapes dropped, so the user-state words cannot hide
@@ -2101,15 +2107,16 @@ function runsScript(text) {
   }));
 }
 
-function hookStartFeed(text, depth = 0) {
+// Its nested `bash -c` scripts spend the whole command's one brace budget (braceBudget).
+function hookStartFeed(text, depth = 0, braces = braceBudget(text)) {
   if (depth > 3) return false;
-  return shellCommands(text).some(({ words }) => {
+  return shellCommands(text, { braces }).some(({ words }) => {
     let index = words[0] === '&' ? 1 : 0;
     while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index] || '')) index += 1;
     if (words[index] === 'env') index += 1;
     if (words[index] === 'timeout' && /^\d+$/.test(words[index + 1] || '')) index += 2;
     const command = path.basename(words[index] || '').toLowerCase();
-    if (['bash', 'sh'].includes(command) && /^-[lc]+$/.test(words[index + 1] || '')) return hookStartFeed(words[index + 2] || '', depth + 1);
+    if (['bash', 'sh'].includes(command) && /^-[lc]+$/.test(words[index + 1] || '')) return hookStartFeed(words[index + 2] || '', depth + 1, braces);
     if (!/^(?:node|node\.exe)$/.test(command)) return false;
     index += 1;
     while (words[index] === '--no-warnings') index += 1;
@@ -2191,28 +2198,30 @@ function mentionsRunner(text) {
   return /\b(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|iex|invoke-expression)(?:\.exe)?\b/i.test(runnerText(text));
 }
 
-// Past MOST_RUNNERS runner words read for one command (nested scripts included), the rest counts as
-// encoded, so reading stays in step with the command's length.
-function encodedPowerShell(text, budget = { runners: MOST_RUNNERS }) {
+// 'encoded' for a PowerShell encoded command, 'runners' once more than MOST_RUNNERS runner words are
+// read for one command (nested scripts included: the rest cannot be read, so reading stays in step
+// with the command's length), else ''. Every read, nested scripts included, spends the command's one
+// brace budget (braceBudget).
+function encodedPowerShell(text, budget = { runners: MOST_RUNNERS, braces: braceBudget(text) }) {
   // Keep each quoted argument as one shell word: prose is not a runner word, while a
   // quoted encoded option after a real runner is still an option PowerShell reads.
-  for (const { words } of shellCommands(runnerText(text, true))) {
+  for (const { words } of shellCommands(runnerText(text, true), { braces: budget.braces })) {
     const start = words.findIndex(word => /(?:^|[\\/])(?:pwsh|powershell)(?:\.exe)?$/i.test(word));
     if (start < 0) continue;
     for (const word of words.slice(start + 1)) {
       // After -Command or -File, options belong to the script, not to PowerShell itself.
       if (/^-(?:c|co|com|comm|comma|comman|command|f|fi|fil|file)$/i.test(word)) break;
       // PowerShell accepts every prefix of -EncodedCommand from -e onward, plus -ec.
-      if (/^-[a-z]+$/i.test(word) && ('encodedcommand'.startsWith(word.slice(1).toLowerCase()) || /^-ec$/i.test(word))) return true;
+      if (/^-[a-z]+$/i.test(word) && ('encodedcommand'.startsWith(word.slice(1).toLowerCase()) || /^-ec$/i.test(word))) return 'encoded';
     }
   }
   // A runner's quoted script is executable text. Read it with the same quoting rule,
   // rather than treating every quoted argument or commit message as another script.
-  for (const { words } of shellCommands(text)) {
+  for (const { words } of shellCommands(text, { braces: budget.braces })) {
     for (let index = 0; index < words.length; index += 1) {
       if (!SHELLS.test(words[index])) continue;
       budget.runners -= 1;
-      if (budget.runners < 0) return true;
+      if (budget.runners < 0) return 'runners';
       const program = words[index].split(/[\\/]/).pop().replace(/\.exe$/i, '').toLowerCase();
       const args = words.slice(index);
       const expression = /^(?:eval|iex|invoke-expression)$/.test(program);
@@ -2222,22 +2231,27 @@ function encodedPowerShell(text, budget = { runners: MOST_RUNNERS }) {
         ? args.map(word => /^-[a-z]*c[a-z]*$/i.test(word) ? '-c' : word) : args;
       const script = expression ? args.slice(1).join(' ') : argvText(normalized);
       if (!expression && script === normalized.join(' ')) continue;
-      if (script.length < text.length && encodedPowerShell(script, budget)) return true;
+      const nested = script.length < text.length ? encodedPowerShell(script, budget) : '';
+      if (nested) return nested;
     }
   }
-  return false;
+  return '';
 }
 
 // A non-plain line mentioning a runner outside quoted prose and a git push is refused as a family.
-// Plain git commands keep the default-branch check; encoded PowerShell stays unread.
+// Plain git commands keep the default-branch check; encoded PowerShell stays unread. A command with
+// more nested shells than Toolkit reads is refused too; with no push in it, the reason says so.
 function nestedRefusal(text) {
   if (plainGitLine(text)) return '';
   const message = 'this command could run a git push through another shell (bash, pwsh, cmd or eval), so Toolkit cannot read where it pushes and refused it. Run the push as its own plain git command.';
-  if (encodedPowerShell(text)) return refuse(message);
   // cmd also spells its script's first word /cgit or /kgit, without a separating space.
   const mentionsPush = /(?:\b|\/[ck])git\b/i.test(text) && /\bpush\b/i.test(text);
+  const unread = encodedPowerShell(text);
+  if (unread === 'runners' && !mentionsPush) return refuse(TOO_MANY_RUNNERS);
+  if (unread) return refuse(message);
   return mentionsPush && mentionsRunner(text) ? refuse(message) : '';
 }
+const TOO_MANY_RUNNERS = `this command starts more than ${MOST_RUNNERS} nested shells (bash, pwsh, cmd or eval), more than Toolkit reads in one command, so it cannot check what the rest runs and refused it. Split it into smaller commands.`;
 
 // The owner's standing answer for the repository of folder `cwd`: { repository, scope } when the
 // repository's merged binding switches task auto-merge on, the app is a known one and the user

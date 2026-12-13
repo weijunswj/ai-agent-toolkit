@@ -30,6 +30,10 @@ If `repo/scripts/toolkit-env.cjs` is missing from the managed checkout, ask the 
 | undo connected entries | `revoke --feeders`, after their yes |
 | run a command-line tool that needs a key | `run --names NAME -- <tool> <args>` |
 | move from `~/.codex/.env` | `import-codex-env`; the user types `retire-codex-env` themselves when they are ready |
+| back up their keys, or a question about the backup | `backup status` (names only); to make one, give them the full PowerShell line for `backup setup` to run in a PowerShell window they open themselves |
+| keys gone after Windows cleared Credential Manager | `backup status`, then give them the full PowerShell line for `restore` to run in their own PowerShell window |
+| the backup lacks some keys | `backup sync` |
+| a forgotten backup passphrase | give them the full PowerShell line for `backup reset` |
 
 Work out from what the user says whether they want their keys in front of them. When they want to see, change, add or remove keys in any words, run `edit`; there is no fixed phrase. Use `status` only for a names-only question you can answer from names. When you only need a key for your own task, use `run` or a connected entry as below, never `edit`. When you are unsure, run `edit`, because it shows the user everything.
 
@@ -42,6 +46,7 @@ Comments over 200 characters are refused before screening. The screen checks `NA
 - Never ask for a value in chat, never type one into a command, and never pipe one into `set`.
 - Never open, read, write, search or list the edit file or its folder (`~/.ai-agent-toolkit/env/edit/`): it holds the real values. You only start `edit` and pass on "done" by running `apply`. Changing the file yourself would be acting as the user. In Claude Code a Toolkit hook refuses such calls; never work around a refusal.
 - Never print, echo, read back or summarise a value. `status` shows names only; do not try to show more.
+- Never run `backup setup`, `restore` or `backup reset`: they ask for the backup passphrase and refuse in agent shells. Never ask for the passphrase in chat; if the user pastes it, tell them to make a new backup with `backup reset`.
 - Never run `show`, and never ask the user to paste what it printed. It refuses in agent shells, a Terminal panel tab Claude opened included, and needs a real terminal; a panel tab the user opened is not refused, and an agent can read what it shows, so send them to their own PowerShell window. This stops a value reaching you by accident or on a casual request, not a determined program running as the user.
 - Do not run `header`; the apps run it. Do not use `run` to start a shell or anything that prints the environment.
 - If the user pastes a secret into the chat anyway, do not repeat it. Tell them it is now exposed, recommend rotating it at the provider, and offer `edit` to save the new one. Until the user says it is rotated, keep it as an owed step and remind them once per session.

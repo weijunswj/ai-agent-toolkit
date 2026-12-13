@@ -31,7 +31,8 @@ const { TOOLKIT_VERSION, compareVersions, isToolkitSourceCheckout } = require('.
 const ARCHITECTURE_VERSION = 2;
 const BRIDGE_VERSION = TOOLKIT_VERSION;
 const STATE_SCHEMA_VERSION = 1;
-const SYNC_SOURCES = ['repo', 'codex-plugin', 'claude-plugin'];const LOCK_STALE_MS = 10 * 60 * 1000;
+const SYNC_SOURCES = ['repo', 'codex-plugin', 'claude-plugin'];
+const LOCK_STALE_MS = 10 * 60 * 1000;
 const DEFAULT_REPO_BRANCH = 'main';
 const DEFAULT_REPO_REMOTE = 'https://github.com/weijunswj/ai-agent-toolkit';
 const SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
