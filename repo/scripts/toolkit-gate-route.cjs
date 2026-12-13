@@ -361,11 +361,15 @@ function readTranscript(file, parts = { brief: true, served: true }) {
 // session's go-ahead, a continued-conversation summary). Read only on a refusal. Anything it cannot tell
 // (a brief entry with no id, a transcript longer than the head read) counts as a later prompt.
 function promptAfterBrief(file) {
-  const prompt = entry => entryText(entry) !== null;
-  const brief = transcriptHead.firstUserEntry(file, prompt);
-  if (!brief || typeof brief.uuid !== 'string' || !brief.uuid) return true;
-  if (transcriptHead.firstUserEntry(file, entry => prompt(entry) && entry.uuid !== brief.uuid)) return true;
-  try { return fs.statSync(file).size > transcriptHead.HEAD_BYTES; } catch { return true; }
+  // A failed read (a file the host holds open) must never escape: the caller is about to refuse, and an
+  // error thrown here would turn that refusal into an allow.
+  try {
+    const prompt = entry => entryText(entry) !== null;
+    const brief = transcriptHead.firstUserEntry(file, prompt);
+    if (!brief || typeof brief.uuid !== 'string' || !brief.uuid) return true;
+    if (transcriptHead.firstUserEntry(file, entry => prompt(entry) && entry.uuid !== brief.uuid)) return true;
+    return fs.statSync(file).size > transcriptHead.HEAD_BYTES;
+  } catch { return true; }
 }
 
 const refuse = (gate, reason) => ({ gate, deny: `Toolkit gate route check: ${reason}` });

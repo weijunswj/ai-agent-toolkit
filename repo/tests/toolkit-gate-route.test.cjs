@@ -495,6 +495,19 @@ test('a held gate parked below its pin is told to reply READY and wait, until it
   }
   // On its pin a held gate runs as any other.
   assert.equal(decide(session(G2_HELD, { effort: 'xhigh' }), 'xhigh'), null);
+  // PR 2087 G2 L1: the transcript re-read that looks for a later prompt runs after the gate is known to be off
+  // its pin; when that read fails (a file the host holds open, EBUSY), the call stays refused with the
+  // fresh-launch text, never let through. Only opens made from that re-read fail here.
+  const held = session(G2_HELD);
+  const openSync = fs.openSync;
+  fs.openSync = function failingReRead(file, ...rest) {
+    if (path.resolve(String(file)) === held && /\bpromptAfterBrief\b/.test(new Error().stack)) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    return openSync.call(this, file, ...rest);
+  };
+  let failed;
+  try { failed = decide(held, 'high'); } finally { fs.openSync = openSync; }
+  assert.match(String(failed), /^Toolkit gate route check: this G2 runs on effort high, .*Stop here and ask for a fresh launch/);
+  assert.match(decide(held, 'high'), QUIET, 'control: the same session reads as parked once the read works');
 });
 
 test('a helper inside a gate is never held to the gate\'s pin or a stack route', t => {
