@@ -56,8 +56,8 @@ const LEG_SETS = Object.freeze({ legs: LEG_JOBS, gate: TEST_JOBS, validate: REQU
 const VERIFY_JOB_SETS = Object.freeze(['gate', 'validate', 'tests']);
 const JOB_ORDER = Object.freeze(['route', ...TEST_JOBS, 'issue-closure', 'gate', 'validate']);
 // The hook-pack groups: each matrix member runs the families joined by +.
-const HOOK_PACK_LINUX_GROUPS = Object.freeze(['attribution+closure-matrix+env-edit+governance+merge+merge-auto+merge-launch+push', 'closure-shell+fault+gate-chat+issue-closure+merge-sequence']);
-const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+issue-closure', 'closure-matrix', 'closure-shell', 'env-edit+fault+gate-chat+merge-auto+merge-launch', 'governance', 'merge', 'merge-sequence+push']);
+const HOOK_PACK_LINUX_GROUPS = Object.freeze(['attribution+closure-matrix+env-edit+governance+issue-closure+merge+merge-auto+merge-launch+push', 'closure-shell+fault+gate-chat+merge-sequence']);
+const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+issue-closure+merge-auto+merge-launch', 'closure-matrix', 'closure-shell', 'env-edit+fault+gate-chat', 'governance', 'merge', 'merge-sequence+push']);
 // The prefix of the clock-ahead job's summary artifact, which names the commit a validate run tested.
 const CLOCK_AHEAD_SUMMARY = 'clock-ahead-summary';
 
@@ -378,9 +378,10 @@ const WORKFLOW_HEADER = [
   '# light run when an earlier run of this workflow ran its test and hook-pack jobs on the same head:',
   '# the same tested merge commit (named in its clock-ahead summary artifact), or an older merge of that',
   '# head into a base commit today\'s base contains when the base moved nothing that decides what the',
-  '# tests run (the required check is not strict, so the pull request already stood on those results);',
-  '# every such job passed in its newest attempt, and its summary still kept. A light run skips them and',
-  '# the gate job reuses that run\'s results. Every other event, and any doubt or error, is a full run.',
+  '# tests run (both rulesets on main require the checks strictly, so a head behind the base merges only',
+  '# after an update, which is a new head and a full run); every such job passed in its newest attempt,',
+  '# and its summary still kept. A light run skips them and the gate job reuses that run\'s results.',
+  '# Every other event, and any doubt or error, is a full run.',
   '# The tests-clock-ahead job runs the test files that pin a calendar date with Node\'s clock 400 days',
   '# ahead, so a test that only passes near the date it pins fails now rather than months later. The',
   '# hook-pack job runs the pack on Linux and hook-pack-windows on Windows, each in groups of families.',

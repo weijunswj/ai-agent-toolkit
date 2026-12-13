@@ -26,7 +26,8 @@
 // - finished side sessions: sessions this one started in the Claude desktop app that are not archived,
 //   not running, have every pull request merged or closed and no step waiting on the owner;
 // - archives the app refused: a finished side session whose archive_session call this chat's own rows
-//   show refused twice (the call, then the one retry with the input the refusal quotes). It leaves the
+//   show refused twice (the call, then the one retry: with the input the refusal quotes, or, for live
+//   work, after the session was asked to stop its background tasks). It leaves the
 //   side list, is listed once so the owner gets the chat's name and link to archive it by hand, and is
 //   never asked for again in this chat. The failure it prevents: a session the app will not archive is
 //   asked for again at every later stop, so the controller keeps calling a refused tool. Read from each
@@ -1184,6 +1185,12 @@ const CLOSED = '--issue <n> --assignment <id> --closed';
 // When the app refuses an archive_session call and quotes the input it wanted, one retry with exactly
 // that input archives it; a second refusal makes it the owner's to archive by hand.
 const RETRY = 'If the app refuses and quotes an input, call it once more with exactly that input (its `session` label included; never build the label yourself). If it refuses again, leave it:';
+// Batched with other calls, each archive or stop call is refused and asked for again on its own, and a stop
+// that failed once leaves a session running (weekly audit, 2 Dec 2026).
+const ONE_CALL = 'Send each archive_session or stop_session call alone in its own message, never batched with other calls; if a stop_session call fails, retry it once before reporting it.';
+// An archive refused for live work is often a leftover background task (a test-result wait kept a builder
+// live after its merge, 5 Dec 2026): the session is asked to stop it before the one retry.
+const LIVE_WORK = 'If it refuses because the session still has live work, first message that session to stop its background tasks (CI or test watchers left after its pull request landed) and reply, then call it once more.';
 // An owner test nobody needed to ask for (#1390): evidence the controller can read may already settle it.
 const UAT_EVIDENCE = 'Before naming an owner test (UAT), check whether evidence you can read settles it (an agent UAT that passed, the merged pull request\'s UAT: line, the checks at its head); if it does, record that instead of asking.';
 const SECTIONS = Object.freeze({
@@ -1208,8 +1215,8 @@ const SECTIONS = Object.freeze({
   findings: { title: 'Findings due', step: command => `Answer each as the parent's holder: fix it, or run ${command('ack --finding <id> --next "<step>"')} or ${command('dispose --finding <id> --reason "<why>"')} (${command('attention')} lists them).` },
   behind: { title: 'Programme file behind this Toolkit', step: () => `For what Toolkit sets, open the update pull request now, unasked: ${require('./toolkit-governance-state.cjs').governanceCommand('programme-update')} prepares it (an update already open is named instead, or brought up to date first when an older Toolkit made it with less); with task auto-merge on, one that only raises min_toolkit lands once its checks pass (programme-update brings one behind main up to date first and says so; it is not ready until its checks pass at the new head), only after the eligibility check it names, run alone for that exact head, exits 0, with one notice to the owner after, and any other goes to the owner's merge card. For an answer never given, ask the owner once, in plain words, and pass their answer to ${require('./toolkit-governance-state.cjs').governanceCommand('setup')}.` },
   unread: { title: 'Governance rows Toolkit could not read', step: () => `Their table rows show what Toolkit's own records hold, not a live read. Find out why and fix it yourself (the GitHub sign-in with gh auth status, the network, the app's settings file), then run ${require('./toolkit-governance-state.cjs').governanceCommand('setup')} to read them again; ask the owner only for a step that is truly theirs, as a plain ask.` },
-  close: { title: 'Gate sessions due to close', step: command => `Run ${command('attention')} for each session, archive it with the app's archive_session tool (never this session), then run ${command(`gate-session ${CLOSED}`)}. ${RETRY} give the owner that chat's name and its link (the app's get_session tool gives its \`link\`) with a plain ask to archive it themselves, run ${command('ack --finding <id> --next "owner archives it by hand: the app refused archive_session"')}, and once it is archived run the gate-session line above.` },
-  side: { title: 'Finished side sessions, not archived', step: () => `Archive each with the app's archive_session tool once its report is stored; one whose work goes on stays open, with no message about it. ${RETRY} this check lists it once for the owner.` },
+  close: { title: 'Gate sessions due to close', step: command => `Run ${command('attention')} for each session, archive it with the app's archive_session tool (never this session), then run ${command(`gate-session ${CLOSED}`)}. ${ONE_CALL} ${LIVE_WORK} ${RETRY} give the owner that chat's name and its link (the app's get_session tool gives its \`link\`) with a plain ask to archive it themselves, run ${command('ack --finding <id> --next "owner archives it by hand: the app refused archive_session"')}, and once it is archived run the gate-session line above.` },
+  side: { title: 'Finished side sessions, not archived', step: () => `Archive each with the app's archive_session tool once its report is stored; one whose work goes on stays open, with no message about it. ${ONE_CALL} ${LIVE_WORK} ${RETRY} this check lists it once for the owner.` },
   refused: { title: 'Archive refused by the app', step: () => 'Give the owner, in one plain message, each chat\'s name and its link (the app\'s get_session tool gives its `link`) and ask them to archive it themselves in the app. Never call archive_session for these again: this check lists each one once and never asks for it again.' },
   record: { title: 'Gate launches with no gate-session record', step: command => `Record each: ${command('gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>')}. If it answers STALE_ASSIGNMENT, the assignment predates session records and needs nothing more.` },
   closed: { title: 'Archived gate sessions with no close record', step: command => `Record each: ${command(`gate-session ${CLOSED}`)}.` },

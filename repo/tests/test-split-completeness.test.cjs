@@ -46,6 +46,7 @@ const engine = require('../scripts/test-split/engine.cjs');
 const nodeTest = require('../scripts/test-split/pieces/node-test.cjs');
 const shards = require('../scripts/ci-test-shards.cjs');
 const runTests = require('../scripts/run-tests.cjs');
+const { writeTestConfig } = require('./support/test-config-fixture.cjs');
 
 const A = 'repo/tests/a.test.cjs';
 const B = 'repo/tests/b.test.cjs';
@@ -402,10 +403,56 @@ test('completeness model: a piece id that is not plain, or bound twice, stops ev
   }
 });
 
-test('completeness model: the CI check reads the units of the pieces it is given', () => {
+// The CI check over root, given the root's configured pieces plus one more whose unit no shard ran,
+// with a passing leg summary for every shard of the configured units. The manifest may name any
+// configured piece's units (a shard timings refresh names the unittest piece's), so only the extra
+// unit is reported as not run.
+const EXTRA_UNIT = 'x/extra_test.py';
+function verifyWithExtraUnit(t, root) {
+  const pieces = [...shards.loadPieces(root), fakePiece('extra', [EXTRA_UNIT])];
+  const configured = shards.discoverTestFiles(root, pieces.slice(0, -1));
+  const manifest = shards.loadManifest(root);
+  const summaries = tempFolder(t, 'toolkit-verify-extra-');
+  const commit = runTests.verifyCommit();
+  for (const system of engine.SYSTEMS) {
+    for (const shard of shards.systemShards(manifest, system, configured)) {
+      const files = shard.files.map((file) => ({ file, tests: 1, passed: 1, failed: 0, skipped: 0, todo: 0, cancelled: 0 }));
+      const summary = { schema: engine.SUMMARY_SCHEMA, system, shard: shard.id, exit_code: 0, files, missing: [], ...(commit ? { commit } : {}) };
+      fs.writeFileSync(path.join(summaries, `${shard.id}.json`), JSON.stringify(summary));
+    }
+  }
   const err = sink();
-  assert.equal(runTests.main(['--verify-ci', 'no-such-summary-folder'], { root: engine.ROOT, out: sink(), err, pieces: [nodeTest, fakePiece('extra', ['x/extra_test.py'])] }), 1);
-  for (const system of engine.SYSTEMS) assert.match(err.text(), new RegExp(`${system}: x/extra_test\\.py was not run by any shard`));
+  const exitCode = runTests.main(['--verify-ci', summaries], { root, out: sink(), err, pieces });
+  return { exitCode, text: err.text(), notRun: err.text().split('\n').filter((line) => / was not run by any shard$/.test(line)) };
+}
+
+test('completeness model: the CI check reads the units of the pieces it is given', (t) => {
+  const result = verifyWithExtraUnit(t, engine.ROOT);
+  assert.equal(result.exitCode, 1);
+  assert.doesNotMatch(result.text, /is not usable/);
+  assert.deepEqual(result.notRun, engine.SYSTEMS.map((system) => `- ${system}: ${EXTRA_UNIT} was not run by any shard`));
+});
+
+test('completeness model: the CI check reads a manifest that names another configured piece\'s units', (t) => {
+  // The shape a shard timings refresh writes: a unittest file in a named shard and in durations_seconds.
+  const root = tempFolder(t, 'toolkit-verify-pieces-');
+  const PY = 'design/tests/test_design.py';
+  const JS = 'repo/tests/a.test.cjs';
+  for (const file of [PY, JS]) {
+    fs.mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), '');
+  }
+  const systems = {};
+  const durations = {};
+  for (const system of engine.SYSTEMS) {
+    systems[system] = { shards: [{ id: `${system}-1`, files: [PY] }, { id: `${system}-2`, rest: true }] };
+    durations[system] = { [PY]: 2.5, [JS]: 1 };
+  }
+  writeTestConfig(root, { pieces: [{ runner: 'node-test' }, { runner: 'unittest', dirs: ['design/tests'] }], systems, durations_seconds: durations });
+  const result = verifyWithExtraUnit(t, root);
+  assert.equal(result.exitCode, 1);
+  assert.doesNotMatch(result.text, /is not usable/, 'the manifest naming the unittest unit is usable');
+  assert.deepEqual(result.notRun, engine.SYSTEMS.map((system) => `- ${system}: ${EXTRA_UNIT} was not run by any shard`), 'only the extra unit is reported as not run');
 });
 
 test('completeness model: a clock-ahead run hands each piece only its own units', () => {

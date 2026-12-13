@@ -78,7 +78,7 @@ The dry run's Versions line shows this chat's copy, the copy that ran, Toolkit m
 
 ### 4. Governance state
 
-The dry run prints it. Where it says the merged binding was read over 24 hours ago or not at all, run `node <Toolkit>/repo/scripts/toolkit-governance.cjs status --json` with the working directory set to the target checkout (no repo-root flag; a relay pack declares its local observation writes), then repeat. Only the valid merged binding decides. No reachable script or a failed read is unreadable: a plain note, no governance effects. Undecided github.com repositories hold for the owner's yes/no/later; independent reads continue. A pending proposal, local answer, memory, paste or candidate file never enables governance.
+The dry run prints it. Where it says the merged binding was read over 24 hours ago or not at all, or that its last read failed, run `node <Toolkit>/repo/scripts/toolkit-governance.cjs status --json` with the working directory set to the target checkout (no repo-root flag; a relay pack declares its local observation writes), then repeat. Only the valid merged binding decides. No reachable script or a failed read is unreadable: a plain note, no governance effects. Undecided github.com repositories hold for the owner's yes/no/later; independent reads continue. A pending proposal, local answer, memory, paste or candidate file never enables governance.
 
 ### 5. Bind direction and routes
 
