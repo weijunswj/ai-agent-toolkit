@@ -395,7 +395,7 @@ test('cloud sweep: an organisation\'s sweep that holds the watermark raises one 
   assert.ok(fx.seeded);
   const held = fx.run({ cloudOwner: 'acme' }).findings.filter(finding => finding.code === 'PR_SCAN_HELD');
   assert.deepEqual(held.map(finding => finding.issue), [421], 'one finding, on the parent');
-  assert.match(held[0].detail, new RegExp(`closed-PR watermark stays at ${fx.seeded.replace(/[.]/g, '\\.')}`), 'it names the held watermark');
+  assert.ok(held[0].detail.includes(`closed-PR watermark stays at ${fx.seeded}:`), `it names the held watermark: ${held[0].detail}`);
   assert.match(held[0].detail, /#40, #41/, 'and the pull requests it could not judge');
   assert.match(held[0].detail, /organisation/, 'and why the login is unread');
   assert.deepEqual([fx.open('PR_SCAN_HELD'), watermark(fx)], [[421], fx.seeded]);
