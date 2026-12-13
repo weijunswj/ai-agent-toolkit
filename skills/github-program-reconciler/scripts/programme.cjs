@@ -985,6 +985,17 @@ function cacheGateSession(context, args, doc, deps = {}) {
   if (entry) attentionCache.writeGateSession(context.repository, { issue: args.issue, assignment: entry.assignment, host: entry.host, session: entry.session, closed: Boolean(entry.closed_at) }, deps);
 }
 
+// This computer's open record of an assignment the task's state no longer holds, closed as it is (its host
+// and sessions kept): true when one was closed. Never throws.
+function closeOwnGateRecord(context, args, deps = {}) {
+  if (deps.rehearsal || (deps.originUrl && !deps.attentionDir)) return false;
+  try {
+    const record = (attentionCache.readGateSessions(context.repository, deps) || []).find(item => item.issue === Number(args.issue) && item.assignment === args.assignment);
+    if (!record || record.closed) return false;
+    return attentionCache.writeGateSession(context.repository, { issue: record.issue, assignment: record.assignment, ...(record.host !== undefined ? { host: record.host } : {}), closed: true }, deps);
+  } catch { return false; }
+}
+
 // After an accepted controller write on one task: each assignment of that task this computer keeps with no
 // launch recorded that is no longer the task's live gate (interrupted, a successor assigned over it,
 // accepted or reopened) is closed here, so the owed check stops listing it as having no launch (#1467). A
@@ -1818,9 +1829,18 @@ const commands = {
     // runs this command, and a gate is never the session that records it.
     const ownHostSession = (deps.environment || process.env).CLAUDE_CODE_HOST_SESSION_ID;
     const controllerSessions = [parentDoc.fence?.holder_session, writer.session, ownHostSession, ...(Array.isArray(parentDoc.private?.retired_holders) ? parentDoc.private.retired_holders : [])];
-    const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => state.recordGateSession(doc, {
-      assignment: args.assignment, host: args.host || null, session: args['host-session'] || null, closed: Boolean(args.closed), seen: Boolean(args.seen),
-      readersReady: require('./programme-readers.cjs').readersReady(context.binding), replace: Boolean(args.replace), reason: args.reason || null, now: nowText(deps), controllerSessions }) });
+    let result;
+    try {
+      result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => state.recordGateSession(doc, {
+        assignment: args.assignment, host: args.host || null, session: args['host-session'] || null, closed: Boolean(args.closed), seen: Boolean(args.seen),
+        readersReady: require('./programme-readers.cjs').readersReady(context.binding), replace: Boolean(args.replace), reason: args.reason || null, now: nowText(deps), controllerSessions }) });
+    } catch (error) {
+      // A close the task's state can no longer take (#1467 row 73): this computer's own open record of it
+      // is closed, so the owed check stops listing it, and the answer says nothing more is needed.
+      const own = error?.code === 'STALE_ASSIGNMENT' && args.closed ? closeOwnGateRecord(context, args, deps) : false;
+      if (own) throw new ProgrammeError('STALE_ASSIGNMENT', `${error.message} This computer's record of it is closed, so it needs nothing more.`);
+      throw error;
+    }
     cacheGateSession(context, args, result.doc, deps);
     return { ...writeResult('child', args.issue, result, writer), ...painted(paintTask(context, deps, args.issue, result, parentDoc)),
       next_action: args.closed ? 'Controller: the next pass resolves its CLOSE_DUE finding'

@@ -2918,7 +2918,7 @@ class RepositoryAutoUpdateOperation {
   // The same-session notice when this run moved the checkout (toolkit-update-notice.cjs). A
   // notice that cannot be built is left out; the update and its report stand. After it, one line when
   // a memory note memory tidy removed lost the Toolkit text that covered it in the moved checkout
-  // (toolkit-memory-tidy-tombstones.cjs: local reads only, at most 200 records, never throws). It is
+  // (toolkit-memory-tidy-tombstones.cjs: local reads only, every record, never throws). It is
   // checked against the moved checkout itself, the release this update installs.
   #printNotice() {
     const update = this.#updateResult;
