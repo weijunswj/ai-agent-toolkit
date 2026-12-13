@@ -15,7 +15,7 @@ One gate chat per job: G0 plans one new task or new-design row (fixes need none)
 
 ## Recoverable work
 
-There are no handover packets. Keep work recoverable: push progress to the branch, update the PR (or brief before a PR exists) at milestones, and post progress and decisions in the PR and, when GitHub governance is ENABLED, programme issue comments; otherwise the evidence store, if any. All harnesses must be able to read them. Never rely on chat or host memory: a host may mirror them in its own memory, never only there (host contract). New controllers and executors load them and changed instructions, never full history.
+There are no handover packets. Keep work recoverable: push progress to the branch, update the PR (or brief before a PR exists) at milestones, and post progress and decisions in the PR and, when GitHub governance is ENABLED, programme issue comments; otherwise the evidence store, if any. All harnesses must be able to read them. Never rely on chat or host memory: a host may mirror them in its own memory, never only there (host contract). New controllers and executors load them and changed instructions, never full history. Before its final report, a builder or reviewer stops its own background tasks (CI or test watchers), so its session can be archived.
 
 A gate works in the primary checkout unless it needs its own worktree, then uses `.tmp/worktrees/<lane>-<gate>-<sha>` at the admitted commit and records HEAD; the controller removes it after merge. A writing gate's session opens in the folder it writes, never told to escalate into another (each host's way: host contract).
 

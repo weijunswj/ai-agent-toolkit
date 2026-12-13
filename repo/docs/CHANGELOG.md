@@ -1,5 +1,31 @@
 # Toolkit Changelog
 
+## 3.307.1
+
+### Fixed
+
+- **A merge no longer runs on Codex when the merge hold stalls:** a `gh api` merge, `gh repo sync`, a gh alias, a connector's merge or auto-merge tool, or a session brief or scheduled prompt that mentions merge was checked in the hook's own process, so a merge hold that never finished loading let it run at Codex's 120-second timeout. Each merge route the merge hold reads is now checked in the hook's own timed node process and refused if that does not answer in time. The Terminal panel tool (`mcp__terminal__run_in_terminal`) is screened as a shell too.
+- **`gh.exe` pull request commands are screened on both hosts:** the quick screens matched `gh` only when a space followed it, so `gh.exe pr create`, a full path to `gh.exe` or a quoted one ran when the attribution guard stalled. The gh word is now read as the git word is.
+- **An upper-case script name no longer skips the gate chat check:** a planning or build chat's `PROGRAMME.CJS bind` or `Toolkit-Store.cjs save` for another job, which Windows runs as the same script, is read and refused like the lower-case name.
+- **The merge hold's failure screen reads a tab, line break or form feed as a space:** when the merge check loads but fails, `git<TAB>push` or `gh<FF>api` is read as the push or merge it is (PowerShell splits words on a form feed).
+- **Hook design text matches the brace budget:** each reading pass over a command has one brace budget, shared by its nested reads, rather than one for the whole command.
+
+### Changed
+
+- **Windows hook pack groups rebalanced:** `merge-auto` and `merge-launch` moved from the fault group to the attribution group, so the fault group's new stall rows stay inside its 420-second budget.
+- **Linux hook pack groups rebalanced:** `issue-closure` moved from the fault group to the other Linux group, so the fault group's new stall rows stay inside its 360-second budget.
+
+## 3.307.0
+
+### Changed
+
+- **Archive and stop calls one at a time, and live work cleared before the archive retry:** the controller rules, the Claude desktop row of the host contract and the turn-end owed check's steps for gate sessions due to close and finished side sessions now say to send each archive_session or stop_session call alone in its own message, never batched with other calls, and to retry a failed stop_session once before reporting it. When archive_session refuses because the session still has live work, the controller first messages that session to stop its background tasks (CI or test watchers left after its pull request landed) and reply, then retries the archive once; only a second refusal goes to the owner, with the chat's name and link. The gate rules add that a builder or reviewer stops its own background tasks before its final report.
+
+### Fixed
+
+- **A failed governance read no longer turns governance off for a day:** when a later read of the merged binding fails for a passing reason (GitHub out of time or unreachable, a fetch that did not finish, another session still reading), a good read under 24 hours old still stands, so task auto-merge, merge trains and programme writes keep working; the session start line and status say the last read failed. A failure that means the read may not be the merged binding, or one Toolkit does not recognise, still holds governance and names its cause.
+- **Sessions starting together read GitHub once:** sessions on one computer read a repository's merged binding one at a time, and a session that waited takes the read the other just made, or reads in what is left of its time; a reading lock left over ten minutes by a session that ended abnormally is taken over. A cloud start reads folders that clone one repository once. A failure is recorded only on the read it began from, so it never marks a newer good read another session wrote.
+
 ## 3.306.0
 
 ### Added

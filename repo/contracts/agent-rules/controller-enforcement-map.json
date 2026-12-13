@@ -275,7 +275,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Gates](controller/gates.md)",
-      "rule_sha": "5f3f8356fa31",
+      "rule_sha": "e5835b8d8f48",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -646,6 +646,19 @@
     },
     {
       "file": "repo/controller/gates.md",
+      "rule": "**Archive and stop calls:**",
+      "rule_sha": "053c93695609",
+      "covers": "In Claude Code the turn-end owed check's gate-close and finished-side-session steps say to send each archive_session or stop_session call alone in its message, retry a failed stop once, and, for an archive refused for live work, message the session to stop its background tasks and reply before the one retry; it counts two refused archives per session and then lists the session once for the owner (toolkit-owed-check-hook.test.cjs, archive refusals). Sending the calls one at a time, retrying a stop and messaging the session stay instruction-only: the check reads the transcript after the turn and cannot hold a call back.",
+      "enforced_by": [
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-owed-check-hook.cjs",
+          "test": "repo/tests/toolkit-owed-check-hook.test.cjs"
+        }
+      ]
+    },
+    {
+      "file": "repo/controller/gates.md",
       "rule": "At admission split acceptance",
       "rule_sha": "cf1bdb632e1b",
       "covers": "The auto-merge check needs a UAT line on the pull request, and the reconciler records UAT retained, partial or full. Deciding which steps need owner UAT is instruction-only.",
@@ -963,7 +976,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "There are no handover packets.",
-      "rule_sha": "b2acb4e90ff8",
+      "rule_sha": "3e74e1e20dd0",
       "instruction_only": {
         "basis": "judgement",
         "why": "Keeping work recoverable (pushed branches, current pull requests, posted decisions) is a habit checked by reading; the programme handover command records it but cannot judge it."
