@@ -142,10 +142,8 @@ const STATE_SCHEMA = 'toolkit.owed-check.v1';
 const BINDING_FILE = path.join('.github', 'toolkit-programme.json');
 const CLAUDE_SESSION = /^local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PR_STATES = new Set(['OPEN', 'MERGED', 'CLOSED']);
-// How much of the end of this session's transcript is read, at most, so the hook stays inside its timeout. A
-// longer transcript is read from its newest part (#1808 row 32, INT-TK421-1691): what is older comes from the
-// gate-session records on this computer, and the chat asks the owner once whether to wind down
-// (toolkit-owed-check-wind-down.cjs).
+// The most of the end of this session's transcript read, so the hook stays inside its timeout; a longer one is read
+// from its newest part, and the chat asks the owner once whether to wind down (scanTranscript, WindDown).
 const TRANSCRIPT_WINDOW_BYTES = 256 * 1024 * 1024;
 // How much of the end of another chat's transcript is read to see when it last went on.
 const TAIL_BYTES = 1024 * 1024;
@@ -256,11 +254,10 @@ function messageTarget(name, input) {
 // turn is a queued_command attachment instead and opens nothing, F5 of the G0 plan); `blocks`, the times a
 // Stop hook blocked a turn end (its hook_blocking_error attachment).
 //
-// A transcript longer than the window (`windowBytes`) is read from its newest part only; `window` then says how
-// large it is and how much was read. Rows before that part do not count: a launch there is not seen, so its
-// record is read from the gate-session records alone. Accepted gaps, each until the owner's wind-down: a refused
-// archive older than the window may be asked for again, and a chat whose controller acts all predate the window
-// reads as no controller.
+// A transcript longer than the window (`windowBytes`, #1808 row 32, INT-TK421-1691) is read from its newest part
+// only, and `window` says its size and how much was read. Older rows do not count: a launch there is read from the
+// gate-session records alone. Accepted gaps until the owner's wind-down: a refused archive older than the window
+// may be asked for again; a chat whose controller acts all predate it reads as no controller.
 function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRANSCRIPT_WINDOW_BYTES } = {}) {
   const out = { file, controller: false, launches: [], archived: [], messages: [], records: [], peers: [], refused: new Map(), starts: { calls: [], results: new Map(), errors: new Set() }, turns: [], blocks: [], window: null };
   let turnIndex = null;
@@ -1481,6 +1478,9 @@ function waitingOnly(chat, env, deps) {
   } catch { return null; }
 }
 
+// The reply format, read in code (#1467 row 108, INT-TK1467-2; toolkit-owner-format.cjs dotAfterText).
+const DOT_NOTE = 'Toolkit owed check: your last reply put a lone "." line after other text. The "." stands alone: a turn-end reply is only "." when no step is the owner\'s, only the **Needs you:** list when one is, or a direct answer to the owner\'s question. Now reply with only "." (or only the **Needs you:** list), without restating the rest.';
+
 // Returns { output } (the JSON the host reads, or null to stay silent) and an outcome for tests.
 function owedCheck(input, deps = {}) {
   const env = deps.env || process.env;
@@ -1490,6 +1490,8 @@ function owedCheck(input, deps = {}) {
   if (input.stop_hook_active === true) return { outcome: 'ALREADY_BLOCKED', output: chat.done ? null : waitingOnly(chat, env, deps) };
   if (chat.done) return chat.done;
   const { root, repository, sessionId, transcript, notes } = chat;
+  // Only in a chat its transcript shows acting as the controller.
+  const dot = transcript && require('./toolkit-owner-format.cjs').ownerFormat.dotAfterText(input.last_assistant_message) ? DOT_NOTE : null;
   const hostSession = String(env.CLAUDE_CODE_HOST_SESSION_ID || '');
   const self = CLAUDE_SESSION.test(hostSession) ? hostSession : null;
   const cacheModule = require(path.join(SCRIPTS, 'programme-attention-cache.cjs'));
@@ -1577,11 +1579,13 @@ function owedCheck(input, deps = {}) {
     // Findings read live just now carry no cache age.
     const ageMs = cache && !rechecked ? nowMs - Date.parse(cache.as_of) : 0;
     const cacheAge = ageMs > cacheModule.STALE_MS ? cacheModule.ageText(ageMs) : null;
-    return { outcome: 'BLOCK', output: { decision: 'block', reason: reasonText(owed.items, owed.notes, owed.command, cacheAge, owed.waiting || [], owed.landing) } };
+    return { outcome: 'BLOCK', output: { decision: 'block', reason: [reasonText(owed.items, owed.notes, owed.command, cacheAge, owed.waiting || [], owed.landing), dot].filter(Boolean).join('\n\n') } };
   }
-  if (notesChanged) {
-    return { outcome: 'NOTE', output: { systemMessage: withOwner(owed.notes.map(note => `Toolkit could not read everything for the owed check: ${note}.`).join('\n')) } };
-  }
+  // The notes this turn end shows; a stop for the reply format alone carries them, since they are
+  // remembered as told.
+  const noteLines = notesChanged ? owed.notes.map(note => `Toolkit could not read everything for the owed check: ${note}.`) : [];
+  if (dot) return { outcome: 'DOT_ADDED', output: { decision: 'block', reason: [dot, ...noteLines].join('\n\n') } };
+  if (notesChanged) return { outcome: 'NOTE', output: { systemMessage: withOwner(noteLines.join('\n')) } };
   if (ownerLines.length) return { outcome: 'REMINDED', output: { systemMessage: withOwner('') } };
   return { outcome: owed.items.length ? 'SHOWN' : 'NOTHING_OWED', output: null };
 }
@@ -1596,8 +1600,6 @@ function main(deps = {}) {
   }
   return 0;
 }
-
-// ---- the owner's wind-down answer ------------------------------------------------------------------
 
 // The command the controller runs to record the owner's answer to the wind-down ask, in this chat's own shell.
 const windDownCommand = answer => `node "${__filename}" wind-down ${answer}`;

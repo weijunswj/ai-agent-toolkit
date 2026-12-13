@@ -30,7 +30,7 @@ const ownerText = number => [
 // edit left on two live pages: the BEGIN STATE line and the hidden lines under it gone, the PR GRAPH
 // table and END STATE kept. The last is a hand copy of the whole block pasted lower on the page.
 const BREAKS = {
-  'END without BEGIN': { detail: /^malformed state block marker at line \d+$/,
+  'END without BEGIN': { detail: /^STATE END line with no BEGIN at line \d+$/,
     change: body => body.split('\n').filter(line => !/:BEGIN STATE /.test(line) && !/^<!-- (?:programme-state child=|State revision |Task status: )/.test(line)).join('\n') },
   // With END STATE gone, the next block's BEGIN line falls inside the open STATE block.
   'BEGIN without END': { detail: /^a block marker inside the STATE block at line \d+$/, change: body => body.split('\n').filter(line => !/:END STATE -->/.test(line)).join('\n') },
@@ -205,4 +205,13 @@ test('a closed broken page with an open size finding completes every pass', t =>
   }
   assert.ok(f.parent().private.graph_pr_watermark > watermarkBefore, 'the watermark moves');
   assert.deepEqual(f.broken().map(entry => [entry.issue, entry.state]), [[BROKEN, 'new']], 'the broken page is still listed');
+});
+
+// #1467 row 50 (PR 1831 G2 L6): the report names the broken shape and the line its next step needs:
+// an END line with no BEGIN names that END line, and a BEGIN with no END names its BEGIN line.
+test('row 50: a lone END and an unclosed BEGIN each name their own line', () => {
+  const [begin, body, end] = state.renderBlock('Body.', '1.0.0').split('\n');
+  assert.deepEqual(state.findStateBlock(['Intro.', '', body, end, 'After.'].join('\n')), { error: 'STATE END line with no BEGIN at line 4' });
+  assert.deepEqual(state.findStateBlock(['Intro.', begin, body, 'After.'].join('\n')), { error: 'STATE block BEGIN without END (BEGIN at line 2)' });
+  assert.equal(state.findStateBlock(['Intro.', begin, body, end].join('\n')).block.body, 'Body.', 'a whole block still reads');
 });
