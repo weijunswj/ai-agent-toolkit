@@ -1021,9 +1021,13 @@ function mergeWording(text) { return /\bmerge\b/i.test(withoutUpkeep(text)); }
 // too. Invariant: a launch the hold lets through carries no text the approval reader counts, because
 // that reader counts only lines with "merge" in them. Variables, substitutions and other shell
 // rewrites that build the letters from other text stay unread (the Not covered list).
-function mergeLetters(text) {
+// A text as written (normalised) and with the marks a shell removes from inside a word dropped.
+function launchReadings(text) {
   const written = normalise(text);
-  return /merge/i.test(written) || /merge/i.test(written.replace(/[\\'"`^]/g, ''));
+  return [written, written.replace(/[\\'"`^]/g, '')];
+}
+function mergeLetters(text) {
+  return launchReadings(text).some(reading => /merge/i.test(reading));
 }
 const PROMPT_LINES = /\r\n|[\n\r\v\f\x1c-\x1e\u0085\u2028\u2029]/;
 
@@ -1936,9 +1940,10 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   if (shared === null && /\b(?:push|merge)\b/i.test(text)) return refuse('Toolkit\'s shell reader cannot read this command (shells nested too deeply), and it may push or merge, so it is refused. Split it into plain commands.');
   // A launch is read on the shared reader's commands only, which keep a quoted NAME=value whole and
   // read a heredoc body as data, so a host name in a value, a path argument, a heredoc or a session
-  // name starts nothing. A command it cannot read in full (nested too deeply) counts as a launch when
-  // it names claude or codex as a word.
-  if (mergeLetters(text) && (shared === null || unread.cut ? HOST_NAMED.test(text) : shared.some(command => startsHost(sharedSegment(command)) || startsHost(command.words)))) return refuse(LAUNCH_REFUSAL);
+  // name starts nothing. The commands it did read always decide; when it could not read the whole
+  // text (nested too deeply, or not at all), the text also counts as a launch when it names claude or
+  // codex as a word, as written or with the shell's quote and escape marks dropped (cl"aude").
+  if (mergeLetters(text) && ((shared || []).some(command => startsHost(sharedSegment(command)) || startsHost(command.words)) || ((shared === null || unread.cut) && launchReadings(text).some(reading => HOST_NAMED.test(reading))))) return refuse(LAUNCH_REFUSAL);
   const sharedParts = (shared || []).filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
   if (GH_ALIAS_MERGE.test(text)) return refuse('a gh alias would hide a merge from Toolkit\'s check, so it is refused.');
   if (GH_REPO_SYNC.test(text)) return refuse('`gh repo sync` writes to a default branch without a pull request, so it is refused. Ask the user to run it themselves.');

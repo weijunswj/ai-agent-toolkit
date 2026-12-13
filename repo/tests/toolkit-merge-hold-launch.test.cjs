@@ -107,6 +107,40 @@ test('the launch rule reads a closed host list and wrapper list', t => {
   assert.match(decide(ctx, bash(ctx.repo, nest('claude -p "emerged"', 3)))?.deny || '', LAUNCH_REASON);
 });
 
+// PR 2080 G2 M1: when another part of a command is nested past the reader's depth, the commands it did
+// read still decide, and the host-name check also reads the text without quote and escape marks. Red
+// at 71943fc for the first group: a host word the shell joins from quotes (cl"aude") has no raw
+// \bclaude\b, so the launch started; the second group (gh nested too deep, so nothing is read) started
+// on base too.
+test('a launch the reader reads stays refused beside a part nested too deep', t => {
+  const ctx = context(t);
+  const quote = text => `'${text.replace(/'/g, "'\\''")}'`;
+  const nest = (text, levels) => { let out = text; for (let level = 0; level < levels; level += 1) out = `bash -c ${quote(out)}`; return out; };
+  const deepEcho = nest('echo hi', 6);
+  const deepGh = nest('gh pr view 5', 6);
+  const launches = [
+    'cl"aude" -p "merge 5"', "cl''aude -p \"merge 5\"", "c'o'dex exec \"merge 5\"", 'cl"aude" -p "mer"ge', '"claude" -p "merge 5"',
+  ];
+  const started = [];
+  for (const launch of launches) {
+    // Readable in full: refused.
+    if (!LAUNCH_REASON.test(decide(ctx, bash(ctx.repo, launch))?.deny || '')) started.push(`alone: ${launch}`);
+    // Beside a part the reader leaves unread.
+    if (!LAUNCH_REASON.test(decide(ctx, bash(ctx.repo, `${launch}; ${deepEcho}`))?.deny || '')) started.push(`${launch}; <deep echo>`);
+    // Beside gh nested too deep to read at all: refused (as too deep when the whole word merge is there).
+    if (!decide(ctx, bash(ctx.repo, `${launch}; ${deepGh}`))?.deny) started.push(`${launch}; <deep gh>`);
+  }
+  assert.deepEqual(started, []);
+  // With no whole word merge, only the launch rule holds the unread text.
+  for (const launch of ['cl"aude" -p "emerged"', "c'o'dex exec \"emerged\""]) {
+    assert.match(decide(ctx, bash(ctx.repo, `${launch}; ${deepGh}`))?.deny || '', LAUNCH_REASON, launch);
+  }
+  // Controls: the same nesting beside merge letters with no host word starts nothing.
+  for (const command of [`node /x/report.cjs --note "merge 5"; ${deepEcho}`, `echo "the merge plan"; ${deepEcho}`]) {
+    assert.doesNotMatch(decide(ctx, bash(ctx.repo, command))?.deny || '', LAUNCH_REASON, command);
+  }
+});
+
 // Default deny over the hostile text shapes: no shape gets a line the approval reader counts through
 // a launch the hold lets start, in Bash or PowerShell.
 test('no hostile text shape carries an approval through a launch that starts', t => {
@@ -140,13 +174,11 @@ test('a launch with no merge letters starts, and a 1 MB command is decided withi
   for (const { ms } of [plain, merged, valued]) assert.ok(ms < 5000, `took ${ms.toFixed(0)} ms`);
 });
 
-// PR 1942 G2d L3: the special-escape pass ran only outside a POSIX shell and read the escaped text
-// with the outer shell's reading, so two routes still handed the session "merge<TAB>618": PowerShell
-// started from Claude's Bash tool (read as POSIX, so the pass was skipped), and Codex, which names no
-// shell, with two escapes, one glued before merge (its unknown-shell reading pairs the two backticks
-// as a Bash substitution). The pass now runs in every shell and reads the escaped text as PowerShell,
-// where special escapes exist. Red before: every launch below started.
-test('PowerShell special escapes are read as PowerShell in every shell, nested in Bash and on Codex', t => {
+// PR 1942 G2d L3's routes: PowerShell special escapes (`t, `u{20}) around merge, in PowerShell started
+// from Claude's Bash tool and in Codex with two escapes, one glued before merge, once handed the
+// session "merge<TAB>618". The launch rule now refuses any launch holding the letters merge, so no
+// escape reading is needed: every launch below holds them and is refused, in every shell.
+test('a launch with PowerShell special escapes around merge is refused, nested in Bash and on Codex', t => {
   const ctx = context(t);
   const on = (host, tool, command) => hold.decide({ cwd: ctx.repo, tool_name: tool, tool_input: { command } }, { ...ctx.options, environment: {}, host });
   const refused = (host, tool, command) => /must not approve a merge/.test(on(host, tool, command)?.deny || '');
