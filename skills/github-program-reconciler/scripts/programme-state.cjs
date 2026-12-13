@@ -25,7 +25,6 @@ const { spawnSync } = require('node:child_process');
 const { DEFAULT_THRESHOLD, INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER, MAX_INDEX_COMMENTS, auditDecisionTraces, traceEntries, indexErrorText, indexRecoveryText, commentLink, issueUrl } = require('./decision-trace-audit.cjs');
 const { OTHER_COMMENTS } = require('./decision-tags.cjs');
 const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs');
-const { claimsFor, recordedOn } = require('./own-account.cjs');
 const SAFE_LIMIT = 55000;
 // The hold on a programme page that only the cloud sweep may archive (Reconciler.archiveReadOnly), when
 // the rows waiting for it would take the page to the size limit.
@@ -7424,6 +7423,14 @@ function referencedIssues(prs, { repository = null, account = null, recorded = (
   return references;
 }
 
+// The claim helpers (own-account.cjs claimsFor and recordedOn), loaded on first use.
+function claimsFor(account, pr, recorded = false) {
+  return require('./own-account.cjs').claimsFor(account, pr, recorded);
+}
+function recordedOn(docOf) {
+  return require('./own-account.cjs').recordedOn(docOf);
+}
+
 // The tasks a PR's own PATH block names: on each path line, the issue just before "PR #<this PR>".
 // The sweep draws that block on a PR it links to a task, so the PR keeps claiming the task after a
 // hand-recorded link, even with no keyword line. A block that names another PR claims nothing.
@@ -8214,10 +8221,9 @@ function dependencyPolicy(binding) {
   return { auto_merge: binding?.dependency_updates?.auto_merge === 'patch-minor' ? 'patch-minor' : 'off', ready: newReadersReady(binding) };
 }
 // Another account's pull request (`account`, own-account.cjs, #1934) is only named: it claims no task
-// and owes no finding (`elsewhere` true); with no account given, every one is read. While the account is
-// unknown a person's pull request keeps only the claims on record, and one no task owns decides no
-// finding (`held` true: diffOpenPrs holds its open finding, so a pass that cannot tell whose it is never
-// raises or clears one).
+// and owes no finding (`elsewhere` true); with no account given, every one is read. While the account is unknown
+// a person's pull request keeps only the claims on record, and one no task owns decides no finding (`held` true:
+// diffOpenPrs holds its open finding, so a pass that cannot tell whose it is never raises or clears one).
 function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(), now, binding = null, account = null }) {
   const time = Date.parse(now);
   const dependency = binding ? dependencyPolicy(binding) : null;
@@ -8596,8 +8602,7 @@ class Reconciler {
     // list is read on every pass that plans page writes.
     const openList = prGraph ? prGraph.openListed : this.reader.openPullRequests();
     const references = prGraph ? prGraph.openReferences : referencedIssues(openList, { repository: this.binding.repository, account: this.reader.ownAccount(), recorded: recordedOn(issue => children.get(issue)?.doc) });
-    // What holds a detach: as `references`, but with the login unread every person's open pull request
-    // that names a task holds it (the apply's own check reads the same way).
+    // What holds a detach: as `references`, but with the login unread any person's open pull request naming a task holds it (as the apply checks).
     const detachHolds = this.reader.ownAccount().known ? references : referencedIssues(openList, { repository: this.binding.repository, account: this.reader.ownAccount(), recorded: () => true });
     const prHeads = new Map(openList.map(pr => [pr.number, pr.head_sha || null]));
     // When each open PR last changed; a row from an older cache has none and counts as moving.
@@ -8820,8 +8825,7 @@ class Reconciler {
   }
 
   // The PR lists and every task's links, for the queued pass's discovery. The per-task reads of the
-  // graph (a confirmed merge, an older PR) happen later, only for the tasks read.
-  // `recorded` (recordedOn): the claims an unread login keeps.
+  // graph (a confirmed merge, an older PR) happen later, only for the tasks read. `recorded` (recordedOn): the claims an unread login keeps.
   listGraph(parent, outcomes, recorded) {
     let requests = 0;
     let pages = 0;
@@ -8907,8 +8911,7 @@ class Reconciler {
       try { closedListed=this.reader.graphPullRequests('closed',page,watermark); listed.push(...closedListed); }
       catch(error) { incomplete(outcomes.map(outcome=>outcome.issue),error); listsComplete=false; closedComplete=false; }
     }
-    // Only our own pull requests (and bots') claim a task, by body or by GitHub's links (#1934); with the
-    // login unread a person's keeps only the claims on record (claimsFor).
+    // Only our own pull requests (and bots') claim a task, by body or by GitHub's links; with the login unread a person's keeps only the claims on record (claimsFor).
     const account = this.reader.ownAccount();
     const recorded = recordedOn(issue => children.get(issue)?.doc);
     const ours = pr => claimsFor(account, pr);
@@ -9030,16 +9033,14 @@ class Reconciler {
     }
     const complete = listsComplete && [...discovery.values()].every(entry=>entry.complete);
     for(const [number,pr] of selectedPrs) if(discovery.get(number)?.complete) prs.set(number,pr);
-    // Another account's pull request owes no PR_WITHOUT_TASK: it is never ours to link. One whose opener
-    // could not be judged (the login unread) raises none, and an open finding on it is held below.
+    // Another account's pull request owes no PR_WITHOUT_TASK: it is never ours to link. One whose opener could not be judged (the login unread) raises none, and an open finding on it is held below.
     const theirsListed = number => { const pr = listed.find(entry => entry.number === number); return Boolean(pr) && theirs(pr); };
     const withoutTask = complete ? listed.filter(pr=> !excludedGraphPr(pr) && !listedCarriers.has(pr.number) && !linked.has(pr.number) && ours(pr)
       && (pr.state==='OPEN' || watermark && Date.parse(pr.closed_at) > Date.parse(watermark))) : [];
     const holdWithoutTask = (parent.attention || []).filter(entry=>entry.code==='PR_WITHOUT_TASK' && !linked.has(entry.issue) && !theirsListed(entry.issue)
       && (!complete || !excludedGraphPr(listed.find(pr=>pr.number===entry.issue)) && !listedCarriers.has(entry.issue))).map(entry=>entry.id);
-    // A person's pull request closed after the watermark that this pass could not judge (the login unread)
-    // keeps the watermark where it is: past it the closed list never shows that pull request again, so a
-    // later pass with the login read could never raise its PR_WITHOUT_TASK.
+    // A person's pull request closed after the watermark that this pass could not judge (the login unread) keeps
+    // the watermark: past it the closed list never shows it again, so no later pass could raise its PR_WITHOUT_TASK.
     const closedUnjudged = Boolean(watermark) && Boolean(account) && listed.some(pr => pr.state !== 'OPEN' && pr.closed_at
       && Date.parse(pr.closed_at) > Date.parse(watermark) && account.claims(pr) === 'recorded'
       && !excludedGraphPr(pr) && !listedCarriers.has(pr.number) && !linked.has(pr.number));
