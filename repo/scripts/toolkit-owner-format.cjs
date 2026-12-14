@@ -19,6 +19,19 @@ const LETTERS = 'ABCDEFGH';
 // owner text through it (the failure it prevents: a required check named "Build. Test" made the
 // formatter throw, and toolkit governance showed no summary).
 const MAX_SENTENCES = 2;
+// The notes the turn-end owed check (toolkit-owed-check-hook.cjs) stops a controller's turn with once, when
+// its reply breaks the reply format (replyNote below).
+const REPLY_NOTES = Object.freeze({
+  DOT_ADDED: 'Toolkit owed check: your last reply put a lone "." line after other text. The "." stands alone: a turn-end reply is only "." when no step is the owner\'s, only the **Needs you:** list when one is, or a direct answer to the owner\'s question. Now reply with only "." (or only the **Needs you:** list), without restating the rest.',
+  EMPTY_NEEDS_YOU: 'Toolkit owed check: your last reply printed a **Needs you:** heading with no numbered item under it. With no owner step the reply is a bare ".", with no heading; with one, each step is a numbered item under the heading. Now reply with only "." (or only the **Needs you:** numbered list), without restating the rest.',
+});
+// A Needs-you heading line (emptyNeedsYou): "Needs you" at the start of a line, bold or not, as a Markdown
+// heading or not, then a colon inside or after the bold; a Markdown heading may leave the colon out. The
+// groups are the heading mark, the bold mark, the colon inside the bold, and the rest of the line.
+const NEEDS_YOU = /^ {0,3}(#{1,6}[ \t]+)?(\*\*|__)?needs you(:?)([\s\S]*)$/i;
+// A numbered list item with some text (the Needs you list's items are "1. **Title:** what they do").
+const NUMBERED = /^ {0,3}\d{1,9}[.)][ \t]+\S/;
+const ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 
 class OwnerFormatError extends Error {
   constructor(message) {
@@ -112,18 +125,74 @@ class OwnerFormat {
     if (typeof message !== 'string') return false;
     let fence = null;
     let text = false;
-    for (const line of message.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/)) {
-      const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-      if (fence) {
-        if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^ {0,3}[`~]+[ \t]*$/.test(line)) fence = null;
-      } else if (marker) fence = marker[1];
-      else if (/^[ \t]*\.[ \t]*$/.test(line)) return text;
+    for (const line of replyLines(message)) {
+      const step = fenceStep(fence, line);
+      fence = step.fence;
+      if (!step.code && /^[ \t]*\.[ \t]*$/.test(line)) return text;
       if (line.trim()) text = true;
     }
     return false;
   }
+
+  // Whether a controller's turn-end reply prints a **Needs you:** heading with no numbered item under it
+  // (#1808 row 59, owner, 13 Dec 2026): with no owner step the reply is a bare "." with no heading, yet on
+  // 13 Dec the heading came over a "." on nearly every automated turn. A heading's items are the numbered
+  // list items after it (its own line included) up to the next Markdown heading; lines end as Markdown ends
+  // them and fenced code is skipped, as in dotAfterText.
+  emptyNeedsYou(message) {
+    if (typeof message !== 'string') return false;
+    let fence = null;
+    let open = false;
+    for (const line of replyLines(message)) {
+      const step = fenceStep(fence, line);
+      fence = step.fence;
+      if (step.code) continue;
+      const rest = needsYouRest(line);
+      if (rest !== null || ATX_HEADING.test(line)) {
+        if (open) return true;
+        // An item on the heading's own line counts, after any space or a break Markdown does not end a line on.
+        open = rest !== null && !NUMBERED.test(rest.replace(/^[\s\u0085]+/, ''));
+      } else if (open && NUMBERED.test(line)) open = false;
+    }
+    return open;
+  }
+
+  // The reply-format note the owed check stops a controller's turn with, or null: { outcome, note }. An empty
+  // Needs-you heading comes first, since a heading over a lone "." breaks both rules.
+  replyNote(message) {
+    const outcome = this.emptyNeedsYou(message) ? 'EMPTY_NEEDS_YOU' : this.dotAfterText(message) ? 'DOT_ADDED' : null;
+    return outcome ? { outcome, note: REPLY_NOTES[outcome] } : null;
+  }
+}
+
+// A reply's lines as Markdown ends them (LF, CR, CRLF), after any byte order mark.
+const replyLines = message => message.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
+
+// One line's effect on fenced code: given the fence open before it (null for none), the fence open after it,
+// and whether the line is a fence line or inside one.
+function fenceStep(fence, line) {
+  const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+  if (fence) return { fence: marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^ {0,3}[`~]+[ \t]*$/.test(line) ? null : fence, code: true };
+  return { fence: marker ? marker[1] : null, code: Boolean(marker) };
+}
+
+// The text after a Needs-you heading on its line, or null when the line is no such heading (NEEDS_YOU): a
+// bold heading closes its bold, and the colon is needed except after a Markdown heading mark. "Needs you to
+// merge" and "Needs youth:" are no headings.
+function needsYouRest(line) {
+  const match = NEEDS_YOU.exec(line);
+  if (!match) return null;
+  const [, heading, bold, inside] = match;
+  let rest = match[4];
+  if (bold) {
+    if (!rest.startsWith(bold)) return null;
+    rest = rest.slice(bold.length);
+  }
+  if (inside) return rest;
+  if (rest.startsWith(':')) return rest.slice(1);
+  return heading && /^[ \t#]*$/.test(rest) ? '' : null;
 }
 
 const ownerFormat = Object.freeze(new OwnerFormat());
 
-module.exports = Object.freeze({ LETTERS, MAX_SENTENCES, OwnerFormat, OwnerFormatError, ownerFormat });
+module.exports = Object.freeze({ LETTERS, MAX_SENTENCES, REPLY_NOTES, OwnerFormat, OwnerFormatError, ownerFormat });

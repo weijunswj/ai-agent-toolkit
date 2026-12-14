@@ -3092,6 +3092,56 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-empty-needs-you-reply-stops",
+      "source": "owner, 13 Dec 2026 (#1808 row 59): the controller printed a Needs-you heading over a \".\" on nearly every automated turn, so the owner kept seeing a Needs you block with nothing in it; a controller reply with a Needs-you heading and no numbered item stops the turn once with its own note",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false,
+        "last_assistant_message": "**Needs you:**\n\n."
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "your last reply printed a **Needs you:** heading with no numbered item under it"
+        ],
+        "context_excludes": [
+          "lone \".\" line after other text"
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-pr-unowned-blocks",
       "source": "turn-end owed check: an open pull request no task owns (PR_UNOWNED), new for 4 hours or more, stops the controller once",
       "hosts": [
