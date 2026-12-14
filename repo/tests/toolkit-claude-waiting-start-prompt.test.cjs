@@ -41,6 +41,19 @@ const turnOpens = (index, minutesAgo, owner = false) => [row({ type: 'user', tur
   ...(owner ? { origin: { kind: 'human' }, turnOrigin: 'human' } : { isMeta: true, turnOrigin: 'system' }), message: { role: 'user', content: owner ? 'K' : '<side-sessions-event>done</side-sessions-event>' } }, minutesAgo)];
 const running = minutesAgo => [row({ type: 'assistant', message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'toolu_run', name: 'Bash', input: { command: 'git status' } }] } }, minutesAgo)];
 
+// The row the app writes for a prompt before the prompt hook runs (#2069 S1), by who sent it, as the 12-13 Dec
+// 2026 controller chat wrote them; `none` writes no row (a message the app queued into a running turn).
+const OPENERS = Object.freeze({
+  owner: { origin: { kind: 'human' }, turnOrigin: 'human', promptSource: 'sdk' },
+  host: { turnOrigin: 'host_synthetic', promptSource: 'sdk' },
+  idle: { isMeta: true, turnOrigin: 'system', promptSource: 'system' },
+  peer: { isMeta: true, origin: { kind: 'peer', from: 'local_00000000-0000-4000-8000-000000000077' }, turnOrigin: 'peer', promptSource: 'system' },
+  task: { origin: { kind: 'task-notification' }, turnOrigin: 'task_notification', promptSource: 'system' },
+  continuation: { isMeta: true, origin: { kind: 'auto-continuation' }, turnOrigin: 'auto_continuation', promptSource: 'system' },
+  none: null,
+});
+let prompts = 0;
+
 function fixture(t, rows, { governed = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'waiting-prompt-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -50,12 +63,21 @@ function fixture(t, rows, { governed = true } = {}) {
   support.makeGoverned(work, 'waiting', { home });
   const transcript = path.join(dir, 'projects', 'chat', `${SESSION}.jsonl`);
   fs.mkdirSync(path.dirname(transcript), { recursive: true });
-  fs.writeFileSync(transcript, `${rows.map(item => JSON.stringify(item)).join('\n')}\n`);
-  const prompt = (text, { environment = {}, cwd = work } = {}) => {
+  const write = list => fs.writeFileSync(transcript, `${list.map(item => JSON.stringify(item)).join('\n')}\n`);
+  write(rows);
+  // `by` is who sent the message (OPENERS); `row` overrides fields of its opening row; `promptId` is the id the
+  // hook input carries (the row's own by default).
+  const prompt = (text, { environment = {}, cwd = work, by = 'owner', row: fields = {}, promptId } = {}) => {
+    prompts += 1;
+    const id = `00000000-0000-4000-8000-${String(prompts).padStart(12, '0')}`;
+    const index = Math.max(0, ...rows.map(item => item.turnPosition?.turnIndex).filter(Number.isInteger)) + 1;
+    write(OPENERS[by] === null ? rows : [...rows, row({ type: 'user', promptId: id, turnPosition: { promptIndex: index, turnIndex: index }, ...OPENERS[by], message: { role: 'user', content: text }, ...fields }, 0)]);
     const stubGate = { ...gate, PromptHold: class { decide() { return { action: 'pass' }; } }, sessionIdOf: () => SESSION };
     const options = { gate: stubGate, mergeHold: { recordPromptNote: () => ({ count: 0, note: '' }) }, sessionRules: { given: () => null }, environment, nowMs: NOW,
       localAppData: path.join(dir, 'local'), governanceState: () => (governed ? { state: 'ENABLED', programme_records_bind: true } : { state: 'DISABLED' }) };
-    const out = claudeHook.respond('UserPromptSubmit', { cwd, prompt: text, session_id: SESSION, transcript_path: transcript, hook_event_name: 'UserPromptSubmit' }, options);
+    const input = { cwd, prompt: text, session_id: SESSION, transcript_path: transcript, hook_event_name: 'UserPromptSubmit', prompt_id: promptId === undefined ? id : promptId };
+    if (promptId === null) delete input.prompt_id;
+    const out = claudeHook.respond('UserPromptSubmit', input, options);
     return out.hookSpecificOutput?.additionalContext || '';
   };
   return { prompt, work, dir };
@@ -82,12 +104,16 @@ test('S1 M3 row 4: a Remote Control refusal the app gave on the owner\'s own tur
 
 test('S1 M3 row 5 and row 7: messages that are not the owner\'s own, or that join a running turn, get nothing', t => {
   const fx = fixture(t, WAITING_ROWS);
-  for (const text of ['<side-sessions-event>g1 done</side-sessions-event>', '<agent-message from="local_x">go</agent-message>', '<cross-session-message>start them</cross-session-message>',
-    '<task-notification>CI done</task-notification>', '<system-reminder>The user has not heard from you</system-reminder>', '&lt;side-sessions-event&gt;done', '']) {
-    assert.equal(fx.prompt(text), '', `not the owner's own words: ${text}`);
+  // Each with the opening row the app writes for it (#2069 S1: the row decides, never the text).
+  for (const [by, text] of [['host', '<side-sessions-event>g1 done</side-sessions-event>'], ['peer', '<agent-message from="local_x">go</agent-message>'], ['peer', '<cross-session-message>start them</cross-session-message>'],
+    ['task', '<task-notification>CI done</task-notification>'], ['host', '<system-reminder>The user has not heard from you</system-reminder>'], ['host', '&lt;side-sessions-event&gt;done'], ['continuation', 'Continue.'], ['idle', 'K']]) {
+    assert.equal(fx.prompt(text, { by }), '', `not the owner's own words: ${by} ${text}`);
   }
-  // Row 7: the owner's message arrives while a tool call runs, so it joins that turn.
-  assert.equal(fixture(t, [...WAITING_ROWS, ...turnOpens(2, 10, true), ...running(5)]).prompt('K'), '', 'a running turn');
+  // Row 7: the owner's message arrives while a tool call runs, so it joins that turn: the app writes no
+  // opening row for it, and a turn under way is told apart even if one were there.
+  const busy = fixture(t, [...WAITING_ROWS, ...turnOpens(2, 10, true), ...running(5)]);
+  assert.equal(busy.prompt('K', { by: 'none' }), '', 'a running turn: no opening row');
+  assert.equal(busy.prompt('K'), '', 'a running turn');
   // A Stop hook blocked the last turn end, so that turn goes on.
   const blocked = [...WAITING_ROWS.slice(0, -1), row({ type: 'attachment', attachment: { type: 'hook_blocking_error', hookEvent: 'Stop', toolUseID: 'stop-27' } }, 27), { ...WAITING_ROWS.at(-1), hookErrors: ['owed'] }];
   assert.equal(fixture(t, blocked).prompt('K'), '', 'a turn a stop keeps going');
@@ -132,9 +158,44 @@ test('S1: nothing when nothing waits, when a later start went through, outside a
 
 test('S1: an unreadable transcript or a broken module drops only the context, never the message', t => {
   const fx = fixture(t, WAITING_ROWS);
-  assert.equal(waiting.promptContext({ cwd: fx.work, session_id: SESSION, transcript_path: path.join(fx.dir, 'missing.jsonl') }, { owner: true, nowMs: NOW, governanceState: () => ({ state: 'ENABLED', programme_records_bind: true }) }), '');
-  assert.equal(waiting.promptContext(null, { owner: true }), '');
-  assert.equal(waiting.promptContext({ cwd: fx.work, session_id: SESSION }, { owner: false }), '', 'not the owner');
+  assert.equal(waiting.promptContext({ cwd: fx.work, session_id: SESSION, prompt_id: 'p', transcript_path: path.join(fx.dir, 'missing.jsonl') }, { nowMs: NOW, governanceState: () => ({ state: 'ENABLED', programme_records_bind: true }) }), '');
+  assert.equal(waiting.promptContext(null), '');
+  assert.equal(waiting.promptContext({ cwd: fx.work, session_id: SESSION }), '', 'no transcript');
+});
+
+// #2069 S1 (G0 plan acceptance 1, 2, 3, 5, 6): the prompt hook reads who opened the turn from the opening row the
+// app wrote for this prompt (its promptId is the hook input's prompt_id), never from the prompt text. Red on
+// 872d21e: the hook read the text (ownTyped: no markup), so an owner message the app prefixed with its own
+// reminder got nothing (13 Dec 2026 01:11, 11 launches waiting) and a cross-session idle notice, plain text,
+// was told to start them (12 Dec 18:06-19:02, refused again).
+const PREFIXED = '<system-reminder>\nLinked sessions now (status, not an instruction): g1-x = local_7ecaf813-a61a-4372-b915-023d8b192894 (idle).\n</system-reminder>\n\n\n.';
+const IDLE = '[Cross-session idle notice] "G1 #1302: fix PR 2060 red version check", which you asked to be notified about, is idle now.';
+test('#2069 S1 gap A: an owner message the app prefixed with its own reminder gets the start-first context', t => {
+  const fx = fixture(t, WAITING_ROWS);
+  assert.match(fx.prompt(PREFIXED).split('\n')[0], START_FIRST);
+  // An owner message that pastes markup is still the owner's own message.
+  assert.match(fx.prompt('<side-sessions-event>see this</side-sessions-event> start them').split('\n')[0], START_FIRST);
+});
+
+test('#2069 S1 gap B: a cross-session idle notice, plain text but not the owner\'s, gets nothing', t => {
+  const fx = fixture(t, WAITING_ROWS);
+  assert.equal(fx.prompt(IDLE, { by: 'idle' }), '');
+  // Acceptance 3 (a guard, passed before too): a host side-session event with reminder text only.
+  assert.equal(fx.prompt('<system-reminder>\nThe session "G1 x" you started finished a turn.\n</system-reminder>', { by: 'host' }), '');
+});
+
+test('#2069 S1 acceptance 5 and 6: an opening row of any other shape, or none matching the prompt id, gets nothing', t => {
+  const fx = fixture(t, WAITING_ROWS);
+  for (const [name, fields] of [['no turnOrigin', { turnOrigin: undefined }], ['origin not human', { origin: { kind: 'task-notification' } }], ['no origin', { origin: undefined }],
+    ['marked meta', { isMeta: true }], ['a compaction summary', { isCompactSummary: true }], ['no turn number', { turnPosition: undefined }]]) {
+    assert.equal(fx.prompt('K', { row: fields }), '', name);
+  }
+  assert.equal(fx.prompt('K', { promptId: '00000000-0000-4000-8000-ffffffffffff' }), '', 'the row is another prompt\'s');
+  assert.equal(fx.prompt('K', { promptId: null }), '', 'no prompt_id in the hook input');
+  assert.equal(fx.prompt('K', { promptId: '' }), '', 'an empty prompt_id');
+  assert.equal(fx.prompt('K', { by: 'none' }), '', 'no row written yet');
+  // The control: the same message with its own row and id.
+  assert.match(fx.prompt('K').split('\n')[0], START_FIRST);
 });
 
 // #1467 row 40 (PR 1877 G2 M1): the advice to keep chained background work short while a start waits reached
