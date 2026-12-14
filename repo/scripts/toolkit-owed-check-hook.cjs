@@ -1240,7 +1240,7 @@ function reasonText(items, notes, command, cacheAge = null, waiting = [], landin
   // the safety floor relies on, an exact line a step gives) stays in its item, and a task auto-merge landing
   // keeps its one-line notice (INT-TK421-1528). Only this stop's text says so; every other turn end is as the
   // host does it.
-  const lines = ['Toolkit owed check: this turn leaves work owed. Do each owed item now, or record the reason it waits. Then reply with only a **Needs you:** numbered list of the owner\'s own steps, each item "**Title:** what they do", when a step is theirs (steps below that go to the owner included), or a single "." when none is. With no owner step the reply is that bare ".": no **Needs you:** heading, and nothing else but the landing notice below. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task (a readable one where it fits: `pr #<n>: ...`, `task #<n>: ...` or `toolkit <x.y.z>: ...`), until that is done. An owner step\'s needed text stays in its item as given: the merge summary before Toolkit\'s merge card, and any exact line a step below gives. A pull request landed this turn under task auto-merge adds its one-line notice (what landed, its effect, how to undo it) after the list or the ".". No other status, summary or list of what you did, and never repeat your last message or ask its question again.'];
+  const lines = ['Toolkit owed check: this turn leaves work owed. Do each owed item now, or record the reason it waits. Then reply with only a **Needs you:** numbered list of the owner\'s own steps, each item "**Title:** what they do", when a step is theirs (steps below that go to the owner included), or a single "." when none is. With no owner step the reply is that bare ".": no **Needs you:** heading, and nothing else but the landing notice below. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task (a readable one where it fits: `pr #<n>: ...`, `task #<n>: ...` or `toolkit <x.y.z>: ...`), until that is done; a wait for a build slot, a free lane or the pick order goes in its next_action, never a blocker. An owner step\'s needed text stays in its item as given: the merge summary before Toolkit\'s merge card, and any exact line a step below gives. A pull request landed this turn under task auto-merge adds its one-line notice (what landed, its effect, how to undo it) after the list or the ".". No other status, summary or list of what you did, and never repeat your last message or ask its question again.'];
   for (const [section, spec] of Object.entries(SECTIONS)) {
     const rows = items.filter(item => item.section === section);
     if (!rows.length) continue;
@@ -1477,9 +1477,6 @@ function waitingOnly(chat, env, deps) {
   } catch { return null; }
 }
 
-// The reply format, read in code (#1467 row 108, INT-TK1467-2; toolkit-owner-format.cjs dotAfterText).
-const DOT_NOTE = 'Toolkit owed check: your last reply put a lone "." line after other text. The "." stands alone: a turn-end reply is only "." when no step is the owner\'s, only the **Needs you:** list when one is, or a direct answer to the owner\'s question. Now reply with only "." (or only the **Needs you:** list), without restating the rest.';
-
 // Returns { output } (the JSON the host reads, or null to stay silent) and an outcome for tests.
 function owedCheck(input, deps = {}) {
   const env = deps.env || process.env;
@@ -1489,8 +1486,9 @@ function owedCheck(input, deps = {}) {
   if (input.stop_hook_active === true) return { outcome: 'ALREADY_BLOCKED', output: chat.done ? null : waitingOnly(chat, env, deps) };
   if (chat.done) return chat.done;
   const { root, repository, sessionId, transcript, notes } = chat;
-  // Only in a chat its transcript shows acting as the controller.
-  const dot = transcript && require('./toolkit-owner-format.cjs').ownerFormat.dotAfterText(input.last_assistant_message) ? DOT_NOTE : null;
+  // The reply format, read in code (#1467 row 108, #1808 row 59; toolkit-owner-format.cjs replyNote), only in a
+  // chat its transcript shows acting as the controller.
+  const reply = transcript ? require('./toolkit-owner-format.cjs').ownerFormat.replyNote(input.last_assistant_message) : null;
   const hostSession = String(env.CLAUDE_CODE_HOST_SESSION_ID || '');
   const self = CLAUDE_SESSION.test(hostSession) ? hostSession : null;
   const cacheModule = require(path.join(SCRIPTS, 'programme-attention-cache.cjs'));
@@ -1578,12 +1576,12 @@ function owedCheck(input, deps = {}) {
     // Findings read live just now carry no cache age.
     const ageMs = cache && !rechecked ? nowMs - Date.parse(cache.as_of) : 0;
     const cacheAge = ageMs > cacheModule.STALE_MS ? cacheModule.ageText(ageMs) : null;
-    return { outcome: 'BLOCK', output: { decision: 'block', reason: [reasonText(owed.items, owed.notes, owed.command, cacheAge, owed.waiting || [], owed.landing), dot].filter(Boolean).join('\n\n') } };
+    return { outcome: 'BLOCK', output: { decision: 'block', reason: [reasonText(owed.items, owed.notes, owed.command, cacheAge, owed.waiting || [], owed.landing), reply?.note].filter(Boolean).join('\n\n') } };
   }
   // The notes this turn end shows; a stop for the reply format alone carries them, since they are
   // remembered as told.
   const noteLines = notesChanged ? owed.notes.map(note => `Toolkit could not read everything for the owed check: ${note}.`) : [];
-  if (dot) return { outcome: 'DOT_ADDED', output: { decision: 'block', reason: [dot, ...noteLines].join('\n\n') } };
+  if (reply) return { outcome: reply.outcome, output: { decision: 'block', reason: [reply.note, ...noteLines].join('\n\n') } };
   if (notesChanged) return { outcome: 'NOTE', output: { systemMessage: withOwner(noteLines.join('\n')) } };
   if (ownerLines.length) return { outcome: 'REMINDED', output: { systemMessage: withOwner('') } };
   return { outcome: owed.items.length ? 'SHOWN' : 'NOTHING_OWED', output: null };
