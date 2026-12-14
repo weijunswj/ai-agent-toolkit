@@ -57,6 +57,7 @@ const FAMILIES = Object.freeze([
   'line-breaks',
   'continued-lines',
   'quoting',
+  'substitution',
   'yaml-structure',
   'indents',
   'invisible',
@@ -66,6 +67,9 @@ const FAMILIES = Object.freeze([
 ]);
 
 const HIDDEN = 'continue-on-error: true';
+// The command the shell cases of the quoting and substitution families run where a reader may not see
+// it: bash runs it in every one of them, as a command or as a push whose branch it computes.
+const HIDDEN_COMMAND = 'git push origin feature';
 
 function pointsOf(text) {
   const found = new Set();
@@ -116,6 +120,28 @@ const quoting = [
   yaml('quoting', 'single-quote-in-plain-before-comment', `id: x' #'`),
   yaml('quoting', 'double-quote-in-plain-before-comment', 'id: a "b #c"'),
   prose('quoting', 'git-quoted-path', `"docs/${BS}303${BS}251.md"`),
+  // Bash's ANSI-C quote: `$'\''` is one quote mark, so a reader that ends the quote at the escaped
+  // mark, or opens a backtick span on a quoted backtick, hides what runs after it.
+  shell('quoting', 'ansi-c-escaped-quote', `echo $'${BS}'' ; ${HIDDEN_COMMAND} ; echo ''`),
+  shell('quoting', 'ansi-c-quoted-backtick', `echo $'${BS}'${BACKTICK}' ; ${HIDDEN_COMMAND} ; echo '${BACKTICK}'`),
+  shell('quoting', 'ansi-c-then-backtick-span', `echo $'${BS}'' ; echo ${BACKTICK}${HIDDEN_COMMAND}${BACKTICK} ; echo ''`),
+];
+
+// Command substitution and here-documents: text the shell runs inside a word, a quote or a document.
+const substitution = [
+  shell('substitution', 'backtick-span', `echo ${BACKTICK}${HIDDEN_COMMAND}${BACKTICK}`),
+  shell('substitution', 'backtick-span-double-quoted', `echo "${BACKTICK}x; ${HIDDEN_COMMAND}; y${BACKTICK}"`),
+  shell('substitution', 'backtick-span-command-last', `echo ${BACKTICK}x; ${HIDDEN_COMMAND}${BACKTICK}`),
+  shell('substitution', 'backtick-span-command-last-line', `echo ${BACKTICK}x\n${HIDDEN_COMMAND}${BACKTICK}`),
+  shell('substitution', 'backtick-span-command-last-space', `echo ${BACKTICK}x; ${HIDDEN_COMMAND} ${BACKTICK}`),
+  shell('substitution', 'backtick-span-nested', `echo ${BACKTICK}echo ${BS}${BACKTICK}${HIDDEN_COMMAND}${BS}${BACKTICK}${BACKTICK}`),
+  shell('substitution', 'dollar-paren-double-quoted', `echo "$(echo "x"; ${HIDDEN_COMMAND})"`),
+  shell('substitution', 'backtick-word', `git push origin ${BACKTICK}echo feature${BACKTICK}`),
+  shell('substitution', 'dollar-paren-word', 'git push origin $(echo feature)'),
+  shell('substitution', 'document-to-shell', `bash <<'EOF'\n${HIDDEN_COMMAND}\nEOF`),
+  shell('substitution', 'expanding-document', `cat <<EOF\n$(${HIDDEN_COMMAND})\nEOF`),
+  shell('substitution', 'arithmetic-shift-not-document', `echo $((1<<EOF))\n${HIDDEN_COMMAND}\nEOF`),
+  shell('substitution', 'parameter-default-not-document', `echo \${x:-<<'EOF'}\n${HIDDEN_COMMAND}\nEOF`),
 ];
 
 const structure = [
@@ -213,7 +239,7 @@ const checkNames = [
   ['name-letter-case', 'CI', 'ci'],
 ].map(([id, text, github]) => yaml('check-names', id, text, { place: 'name', github }));
 
-const shapes = Object.freeze([...lineBreaks, ...continuedLines, ...quoting, ...structure, ...indents, ...invisible, ...freeText, ...checkNames, ...largeInput]);
+const shapes = Object.freeze([...lineBreaks, ...continuedLines, ...quoting, ...substitution, ...structure, ...indents, ...invisible, ...freeText, ...checkNames, ...largeInput]);
 
 const SYNTAXES = Object.freeze(['yaml', 'shell', 'text']);
 
@@ -312,6 +338,7 @@ module.exports = Object.freeze({
   SYNTAXES,
   BREAKS,
   POWERSHELL_QUOTES,
+  HIDDEN_COMMAND,
   shapes,
   cases,
   variants,

@@ -886,3 +886,45 @@ test('the Terminal panel tool is read as an unknown shell, so both the bash and 
   // A Terminal call with no command at all cannot be read; one that could merge is refused.
   assert.equal(ShellCall.from({ tool_name: 'mcp__terminal__run_in_terminal', tool_input: { cwd: os.tmpdir(), title: 'gh pr merge 5' } }).refusal(), UNREADABLE);
 });
+
+// PR 2089 G2 L1 and L4: `substitutions` keeps each command substitution whole in its word, marked
+// expanding, and lists the text it runs; the bash reading also reads a backtick span's text (its
+// escapes undone as bash undoes them) and an ANSI-C quote. Without the option the words are as before.
+test('shellCommands lists the text each command substitution runs, and reads an ANSI-C quote in bash', () => {
+  const { shellCommands } = require('../scripts/toolkit-shell-call.cjs');
+  const B = String.fromCharCode(96); const BS = String.fromCharCode(92); const Q = String.fromCharCode(39);
+  const read = (text, options) => shellCommands(text, { substitutions: true, ...options }).map(({ words, expanding, substitutions }) => ({ words, expanding, substitutions }));
+  assert.deepEqual(read('echo "$(echo "x"; git status)" done'), [{ words: ['echo', '$(echo "x"; git status)', 'done'], expanding: [false, true, false], substitutions: ['echo "x"; git status'] }]);
+  assert.deepEqual(read('git push origin $(git branch --show-current)'), [{ words: ['git', 'push', 'origin', '$(git branch --show-current)'], expanding: [false, false, false, true], substitutions: ['git branch --show-current'] }]);
+  assert.deepEqual(read(`echo ${B}x; git status ${B}`, { bash: true })[0].substitutions, ['x; git status ']);
+  assert.deepEqual(read(`echo ${B}echo ${BS}${B}git status${BS}${B}${B}`, { bash: true })[0].substitutions, [`echo ${B}git status${B}`]);
+  assert.deepEqual(read(`echo "${B}echo ${BS}"a${BS}"${B}"`, { bash: true })[0].substitutions, ['echo "a"']);
+  assert.deepEqual(read(`echo ${B}unclosed git status`, { bash: true })[0].substitutions, ['unclosed git status']);
+  assert.deepEqual(read('echo $(unclosed git status')[0].substitutions, ['unclosed git status']);
+  assert.deepEqual(read(`echo '$(git status)'`), [{ words: ['echo', '$(git status)'], expanding: [false, false], substitutions: undefined }]);
+  // PowerShell's backtick escapes inside a subexpression; it never opens a span.
+  assert.deepEqual(read(`echo "$(echo ${B}) ; git status)"`, { powershell: true })[0].substitutions, [`echo ${B}) ; git status`]);
+  // ANSI-C: the escaped quote mark does not end the quote, and a `$$` before a quote is no ANSI-C quote.
+  assert.deepEqual(read(`echo $${Q}${BS}${Q}${Q} ; git status ; echo ${Q}${Q}`, { bash: true }).map(({ words }) => words), [['echo', `$${BS}${Q}`], ['git', 'status'], ['echo', '']]);
+  assert.deepEqual(read(`echo $$${Q}a ; b${Q}`, { bash: true }).map(({ words }) => words), [['echo', '$$a ; b']]);
+  // Without the option, nothing changes: an unquoted $( still splits the command.
+  assert.deepEqual(shellCommands('git push origin $(git branch --show-current)').map(({ words }) => words), [['git', 'push', 'origin', '$'], ['git', 'branch', '--show-current']]);
+});
+
+// A `<<` inside a parameter expansion or an arithmetic expression is no here-document, as bash reads
+// it: the lines after it run, so the closure reader and the push reader read them as commands.
+test('readDocuments takes no here-document from a << inside ${...} or arithmetic', () => {
+  const { readDocuments, executableCommands } = require('../scripts/toolkit-shell-call.cjs');
+  for (const opener of ["echo ${x:-<<'EOF'}", 'echo $((1<<EOF))', '(( x = 1<<EOF ))', 'echo $[1<<EOF]']) {
+    const text = `${opener}\ngh issue close 1\nEOF`;
+    assert.equal(readDocuments(text).docs.size, 0, opener);
+    assert.ok(executableCommands(text).some(({ words }) => words.join(' ') === 'gh issue close 1'), opener);
+  }
+  // Controls: a here-document after a closed expansion, or inside $(...), is still one.
+  assert.equal(readDocuments("echo ${x} && cat <<'EOF'\ngh issue close 1\nEOF").docs.size, 1);
+  assert.equal(readDocuments("echo \"$(cat <<'EOF'\ngh issue close 1\nEOF\n)\"").docs.size, 1);
+  // keepOpeners keeps a here-document's opener and takes out its body; a shell on the header runs it.
+  const kept = readDocuments("cat <<'EOF' | bash\ngit status\nEOF\necho done", { keepOpeners: true });
+  assert.equal(kept.source, "cat <<'EOF' | bash\necho done");
+  assert.deepEqual(kept.nested, ['git status']);
+});

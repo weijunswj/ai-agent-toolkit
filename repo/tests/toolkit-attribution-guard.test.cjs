@@ -1100,3 +1100,114 @@ test('a push a backtick span would hide is still read on the bash-only reading (
   // Control: a backtick span with no push in it adds no push.
   assert.deepEqual(outgoingTargets(`echo ${B}date${B}`, folder, 'posix'), []);
 });
+
+// PR 2089 G2 L1, L4, L10 and L13: every reading also reads what runs inside the line as a command
+// line of its own (each command substitution, each here-document a shell reads, the substitutions in
+// an expanding here-document), and a push whose branch, commit or remote a substitution or variable
+// fills in is unreadable. The shared hostile set's quoting and substitution shell cases each hide
+// HIDDEN_COMMAND (a push of `feature`) from some reading; real bash runs it in every one. The push
+// reader must read that push, or find the push unreadable, on the bash-only reading and where
+// PowerShell may run the line.
+test('the push reader reads or refuses every hostile quoting and substitution shape (PR 2089 G2 L1, L4, L10, L13)', () => {
+  const hostile = require('./support/hostile-inputs.cjs');
+  const { outgoingTargets } = require('../scripts/toolkit-attribution-guard.cjs');
+  const folder = path.resolve(os.tmpdir(), 'pr-2089-l4');
+  const branch = hostile.HIDDEN_COMMAND.split(' ').at(-1);
+  // Caught: some reading finds the push unreadable, or sends exactly that branch (a list with a stray word in
+  // it, such as a lone backtick, is a branch the credential check cannot find, so it checks nothing).
+  const caught = (text, shell) => outgoingTargets(text, folder, shell).some((target) => target.unreadable || (target.sources.length === 1 && target.sources[0] === branch));
+  const list = hostile.cases(['quoting', 'substitution'], ['shell']);
+  hostile.expectDefaultDeny(assert, (text) => !caught(text, 'posix'), list);
+  hostile.expectDefaultDeny(assert, (text) => !caught(text, null), list);
+});
+
+// The same reading must not refuse what an agent writes every day: a current-branch substitution reads
+// as HEAD, a commit message or pull request body in a quoted here-document is data, a variable the same
+// line assigns is its value, and a substitution that is only a redirection target or a plain argument
+// is no push word.
+test('substitutions and here-documents add no unreadable push to ordinary commands', () => {
+  const { outgoingTargets } = require('../scripts/toolkit-attribution-guard.cjs');
+  const folder = path.resolve(os.tmpdir(), 'pr-2089-controls');
+  const P = ['git', 'push'].join(' ');
+  const B = String.fromCharCode(96);
+  const read = (command, shell) => outgoingTargets(command, folder, shell).map((target) => (target.unreadable ? 'unreadable' : target.pullRequest ? 'pr' : target.destinations.join(' ')));
+  for (const [command, expected] of [
+    [`${P} -u origin "$(git branch --show-current)"`, ['HEAD']],
+    [`${P} -u origin $(git rev-parse --abbrev-ref HEAD)`, ['HEAD']],
+    [`git commit -m "$(cat <<'EOF'\nFix ${P} origin $(x) and ${P} --force main\nEOF\n)" && ${P} origin feature`, ['feature']],
+    [`git commit -F - <<'EOF'\n${P} origin $(x)\nEOF`, []],
+    [`gh pr create --title t --body "$(cat <<'EOF'\n- ran ${B}${P} origin $(x)${B}\nEOF\n)"`, ['pr']],
+    [`B=feature; ${P} origin $B`, ['feature']],
+    [`${P} origin feature 2>&1 > "$(mktemp)"`, ['feature']],
+    [`echo "$(date)" && ${P} origin feature`, ['feature']],
+  ]) assert.deepEqual(read(command, 'posix'), expected, command);
+  // In backticks too; the reading with the backtick as an escape adds only words no branch holds.
+  const spanned = read(`${P} -u origin ${B}git branch --show-current${B}`, 'posix');
+  assert.ok(spanned.includes('HEAD') && !spanned.includes('unreadable'), spanned.join());
+  // Where PowerShell may run it, the PowerShell reading adds no unreadable push either.
+  assert.ok(!read(`${P} -u origin "$(git branch --show-current)"`, null).includes('unreadable'));
+  assert.ok(!read(`git commit -F - <<'EOF'\n${P} origin $(x)\nEOF`, null).includes('unreadable'));
+});
+
+// What makes a push unreadable: any push word a substitution or variable fills in (a refspec, the
+// remote, an option), and a pull request's --head; a delete or dry run still sends nothing.
+test('a push or pull request whose branch, remote or option is computed is refused as unreadable', () => {
+  const { outgoingTargets, outgoingRefusal } = require('../scripts/toolkit-attribution-guard.cjs');
+  const folder = path.resolve(os.tmpdir(), 'pr-2089-unreadable');
+  const P = ['git', 'push'].join(' ');
+  const B = String.fromCharCode(96);
+  const unreadable = (command) => outgoingTargets(command, folder, 'posix').some((target) => target.unreadable);
+  for (const command of [
+    `${P} origin $(echo feature)`,
+    `${P} origin "$(echo feature)"`,
+    `${P} origin ${B}echo feature${B}`,
+    `${P} $(echo origin) feature`,
+    `${P} $(echo --force) origin feature`,
+    `${P} origin HEAD:$(echo feature)`,
+    `${P} origin $BRANCH`,
+    `${P} origin "$(git branch --show-current):refs/heads/x"`,
+    'gh pr create --title t --head "$(echo feature)"',
+  ]) assert.ok(unreadable(command), command);
+  for (const command of [`${P} origin --delete $(echo feature)`, `${P} --dry-run origin $(echo feature)`, `${P} origin feature`]) assert.ok(!unreadable(command), command);
+  // The refusal names the cause and the way through; no check runs for it.
+  let checked = 0;
+  const refusal = outgoingRefusal(`${P} origin $(echo feature)`, folder, { shell: 'posix', check: () => { checked += 1; return {}; } });
+  assert.match(refusal, /could not check this push .*command substitution or a variable fills in what it sends/s);
+  assert.match(refusal, /write it out \(a branch name, or HEAD\)/);
+  assert.equal(checked, 0);
+  // A credential another push in the same line carries is still named first.
+  const found = outgoingRefusal(`${P} origin $(echo a); ${P} origin feature`, folder, { shell: 'posix', check: () => ({ refusal: 'credential found' }) });
+  assert.equal(found, 'credential found');
+});
+
+// Substitutions nest at most MAX_NEST (8) deep: deeper, the call is refused as unreadable where it
+// names git, instead of reading on without bound.
+test('command substitutions nested too deep are refused, and eight levels are read', () => {
+  const { attributionDecision, outgoingTargets } = require('../scripts/toolkit-attribution-guard.cjs');
+  const folder = path.resolve(os.tmpdir(), 'pr-2089-nest');
+  const P = ['git', 'push'].join(' ');
+  const nest = (levels) => `${'echo $('.repeat(levels)}${P} origin feature${')'.repeat(levels)}`;
+  assert.ok(outgoingTargets(nest(8), folder, 'posix').some((target) => target.destinations?.includes('feature')));
+  const decision = attributionDecision({ tool_name: 'Bash', tool_input: { command: nest(12) }, cwd: folder }, { host: 'claude' });
+  assert.equal(decision.hookSpecificOutput?.permissionDecision, 'deny');
+  assert.match(decision.hookSpecificOutput.permissionDecisionReason, /nest more than 8 deep/);
+  assert.deepEqual(attributionDecision({ tool_name: 'Bash', tool_input: { command: nest(12).replace(P, 'echo hi') }, cwd: folder }, { host: 'claude' }), {});
+});
+
+// PR 2089 G2 L8: the readings of a line with a backtick each add the line's git steps, merged once; a
+// long line of steps is merged in linear time (it took seconds where each step was compared with every
+// earlier one).
+test('a long line of git steps read several ways is merged in linear time (PR 2089 G2 L8)', () => {
+  const hostile = require('./support/hostile-inputs.cjs');
+  const { outgoingTargets } = require('../scripts/toolkit-attribution-guard.cjs');
+  const folder = path.resolve(os.tmpdir(), 'pr-2089-l8');
+  const B = String.fromCharCode(96);
+  const line = (steps) => `${Array.from({ length: steps }, (_, n) => `git -C d${n} add x`).join(' ; ')} ; echo ${B}date${B} ; ${['git', 'push'].join(' ')} origin feature`;
+  const build = (size) => line(Math.max(1, Math.round(size / 20)));
+  const result = hostile.timing((text) => outgoingTargets(text, folder, null), build, { startSize: 2000, maxSize: 1 << 17 });
+  assert.ok(result.ok, result.message);
+  const started = process.hrtime.bigint();
+  outgoingTargets(line(2000), folder, null);
+  const ms = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(ms < 2000, `2,000 steps took ${ms.toFixed(0)} ms`);
+});

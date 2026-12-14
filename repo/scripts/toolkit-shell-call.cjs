@@ -126,6 +126,33 @@ const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
 // pwsh -Command "...", eval "..."), which the checks read up to two levels deep.
 const SHELLS = /(?:^|[\\/])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|invoke-expression|iex)(?:\.exe)?$/i;
 
+// How many `$` stand in a row at the end of text[0..index].
+function dollarRun(text, index) {
+  let start = index;
+  while (start > 0 && text[start - 1] === '$') start -= 1;
+  return index - start + 1;
+}
+
+// Where the command substitution whose `$(` starts at `start` ends: the index of its own `)`, read as
+// the shell reads the text inside (a quoting of its own: quotes, escapes, nested groups and, outside
+// PowerShell, backtick spans), or -1 when it never closes.
+function substitutionEnd(text, start, powershell) {
+  let depth = 0; let quote = '';
+  for (let index = start + 1; index < text.length; index += 1) {
+    const char = text[index];
+    if (quote !== "'" && !powershell && char === '`') {
+      for (index += 1; index < text.length && text[index] !== '`'; index += 1) if (text[index] === '\\') index += 1;
+      continue;
+    }
+    if (quote !== "'" && (powershell ? char === '`' : char === '\\')) { index += 1; continue; }
+    if (quote) { if (char === quote) quote = ''; continue; }
+    if (char === '"' || char === "'") quote = char;
+    else if (char === '(') depth += 1;
+    else if (char === ')' && --depth === 0) return index;
+  }
+  return -1;
+}
+
 // Read shell words in one pass: [{ words, offsets }] per command. Quotes protect separators; shell
 // escapes and both Bash and PowerShell line continuations stay inside the same command. Backslashes
 // in Windows paths stay.
@@ -133,12 +160,20 @@ const SHELLS = /(?:^|[\\/])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|invo
 // A command cut by an opening parenthesis is marked `opensGroup`: in PowerShell its next argument
 // is the group's value, which this reader does not see.
 // By default a backtick escapes the next character, as PowerShell reads it, so one reading stands for
-// both shells. `backtickSpans` (a bash-only reading, never with `powershell`) reads a backtick span as
-// bash does: one command substitution kept whole in its word, spaces included, its value unknown
-// (expanding), so `> \`echo push.log\`` is one redirection target (#1467 row 112).
-function shellCommands(text, { powershell = false, uncertainShell = false, cmd = false, backtickSpans = false, braces = braceBudget(text) } = {}) {
+// both shells. `bash` (a bash-only reading, never with `powershell`) reads two things as bash does: a
+// backtick span is one command substitution kept whole in its word, spaces included, its value unknown
+// (expanding), so `> \`echo push.log\`` is one redirection target (#1467 row 112); and `$'...'` is an
+// ANSI-C quote, where a backslash escapes the next character, so `$'\''` is one quote mark and the
+// quote goes on to the next unescaped one.
+// `substitutions` (never with `cmd`) keeps each command substitution whole in its word, marked
+// expanding, and lists the text it runs on the command as `substitutions`, for a caller that reads it
+// as a command line of its own: `$(...)` anywhere but inside single quotes (the shell runs it in double
+// quotes too, and PowerShell runs a `$(...)` subexpression the same way), and with `bash` each
+// backtick span, its escaped `\``, `\$` and `\\` read as the shell reads them.
+function shellCommands(text, { powershell = false, uncertainShell = false, cmd = false, bash = false, substitutions = false, braces = braceBudget(text) } = {}) {
   const commands = [];
   let words = []; let offsets = []; let expanding = []; let expands = false; let word = ''; let started = false; let quote = ''; let offset = 0; let braced = false;
+  let inner = [];
   // Where the last unquoted, unescaped `<` or `>` was: only that one makes a following `&` part of a
   // redirection (`2>&1`). An escaped `\>` is text, so `echo \>&git push` still runs the push (#1467 row 115).
   let redirectAt = -1;
@@ -148,16 +183,33 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
     if (started) for (const piece of braced ? braceWords(word, braces) : [word]) { words.push(piece); offsets.push(offset); expanding.push(expands); }
     word = ''; started = false; expands = false; braced = false;
   };
-  const finishCommand = (opensGroup = false) => { finishWord(); if (words.length) commands.push(opensGroup ? { words, offsets, expanding, opensGroup } : { words, offsets, expanding }); words = []; offsets = []; expanding = []; };
+  const finishCommand = (opensGroup = false) => {
+    finishWord();
+    if (words.length || inner.length) {
+      const command = opensGroup ? { words, offsets, expanding, opensGroup } : { words, offsets, expanding };
+      if (inner.length) command.substitutions = inner;
+      commands.push(command);
+    }
+    words = []; offsets = []; expanding = []; inner = [];
+  };
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
     const next = text[index + 1];
     if (!started) offset = index;
-    if (backtickSpans && quote !== "'" && char === '`') {
+    if (bash && quote !== "'" && char === '`') {
       let end = index + 1;
       while (end < text.length && text[end] !== '`') end += text[end] === '\\' ? 2 : 1;
+      const closed = end < text.length;
+      // Inside the span bash removes a backslash before $, ` and \ (and before " in a double-quoted word).
+      if (substitutions) inner.push(text.slice(index + 1, closed ? end : text.length).replace(quote === '"' ? /\\([$`\\"])/g : /\\([$`\\])/g, '$1'));
       end = Math.min(end, text.length - 1);
       word += text.slice(index, end + 1); started = true; expands = true; index = end; continue;
+    }
+    if (substitutions && !cmd && quote !== "'" && char === '$' && next === '(') {
+      const end = substitutionEnd(text, index, powershell);
+      inner.push(text.slice(index + 2, end < 0 ? text.length : end));
+      const last = end < 0 ? text.length - 1 : end;
+      word += text.slice(index, last + 1); started = true; expands = true; index = last; continue;
     }
     if (!cmd && quote !== "'" && (char === '\\' && !powershell || char === '`')) {
       // Preserve the generic reader's unquoted backslash while recording a literal dollar.
@@ -166,12 +218,20 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
         index += next === '\r' ? 2 : 1;
         continue;
       }
-      if (next && (char === '`' || (quote === '"' ? '"\\$`'.includes(next) : /[\s"'\\;&|()<>]/.test(next) || backtickSpans && next === '`'))) {
+      if (next && (char === '`' || (quote === '"' ? '"\\$`'.includes(next) : /[\s"'\\;&|()<>]/.test(next) || bash && next === '`'))) {
         if (char === '\\' && next === '$' && (powershell || uncertainShell)) expands = true;
         word += next; started = true; index += 1; continue;
       }
     }
     if (quote !== "'" && char === '$' && next && (/[A-Za-z0-9_{(?!@#$*:-]/.test(next) || !quote && !/[\s;&|()]/.test(next) || (powershell || uncertainShell) && !/[\s'";&|()]/.test(next))) expands = true;
+    // An unquoted `$'` opens an ANSI-C quote unless the `$` closes a `$$` (the shell's process id). The
+    // word keeps the `$` and the quoted text with its escapes, as the generic reading does
+    // (commandWord decodes them).
+    if (bash && !quote && char === '$' && next === "'" && dollarRun(text, index) % 2 === 1) {
+      let end = index + 2;
+      while (end < text.length && text[end] !== "'") end += text[end] === '\\' ? 2 : 1;
+      word += char + text.slice(index + 2, Math.min(end, text.length)); started = true; index = end; continue;
+    }
     if (quote) {
       if (char === quote) {
         if (quote === "'" && next === "'") { word += char; index += 1; }
@@ -554,28 +614,44 @@ function connectorTarget(args, numberFields = NUMBER_FIELDS) {
 }
 
 // An opener must occupy shell syntax, not a quoted example. A substitution has
-// its own quoting context even inside an outer double-quoted word.
+// its own quoting context even inside an outer double-quoted word. Inside a parameter expansion
+// (`${...}`) or an arithmetic expression (`$((...))`, `((...))`, `$[...]`) a `<<` is text or a shift,
+// never a here-document, as bash reads it: `echo ${x:-<<'EOF'}` and `echo $((1<<EOF))` run the lines
+// after them. Each such frame is inert until its own closing mark.
+const FRAME_CLOSE = Object.freeze({ '(': ')', '{': '}', '[': ']' });
 function documentOpening(line, state) {
   const pattern = /<<(-?)\s*(?:(['"])([^'"\n]+)\2|(\\?)([A-Za-z_][\w.-]*))/y;
+  const open = (mark, inert) => { state.frames.push({ quote: state.quote, depth: 1, mark, inert }); state.quote = ''; };
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
     if (state.quote !== "'" && (c === '\\' && !state.powershell || c === '`')) { i++; continue; }
-    if (state.quote !== "'" && c === '$' && line[i + 1] === '(') { state.frames.push({ quote: state.quote, depth: 1 }); state.quote = ''; i++; continue; }
+    if (state.quote !== "'" && c === '$' && line[i + 1] === '(') { open('(', line[i + 2] === '('); i++; continue; }
+    if (state.quote !== "'" && c === '$' && (line[i + 1] === '{' || line[i + 1] === '[')) { open(line[i + 1], true); i++; continue; }
     if (state.quote) { if (c === state.quote) state.quote = ''; continue; }
+    if (c === '(' && line[i + 1] === '(') { open('(', true); continue; }
     if (c === '#' && (i === 0 || /[\s;&|{}()]/.test(line[i - 1]))) break;
     if (c === '@' && /['"]/.test(line[i + 1] || '') && /^\s*$/.test(line.slice(i + 2))) return { here: { 1: line[i + 1], index: i } };
-    if (c === '<' && line[i + 1] === '<' && line[i - 1] !== '<' && line[i + 2] !== '<') {
+    if (c === '<' && line[i + 1] === '<' && line[i - 1] !== '<' && line[i + 2] !== '<' && !state.frames.some(frame => frame.inert)) {
       pattern.lastIndex = i; const doc = pattern.exec(line); if (doc) return { doc };
     }
     if (c === "'" || c === '"') { state.quote = c; continue; }
-    if (state.frames.length && c === '(') state.frames.at(-1).depth++;
-    if (state.frames.length && c === ')' && --state.frames.at(-1).depth === 0) state.quote = state.frames.pop().quote;
+    const frame = state.frames.at(-1);
+    if (frame && c === frame.mark) frame.depth++;
+    if (frame && c === FRAME_CLOSE[frame.mark] && --frame.depth === 0) state.quote = state.frames.pop().quote;
   }
   return {};
 }
 
-// Read documents once by lines, preserving the command on both sides of the opener.
-function readScript(text, { powershell = false, interpolation = false, cmd = false, uncertainShell = false, codexBash = false, pipedOut = false, braces = braceBudget(text) } = {}) {
+// Here-documents and here-strings, read once by lines: { source, docs, nested }. `source` is the text
+// with each document's body and closing line taken out; `docs` maps each document's placeholder to
+// { value, literal } (literal: a quoted delimiter, a single-quoted here-string, or a body with no $
+// or backtick); `nested` holds what runs from a document: a body a shell on its header reads as its
+// script, and the substitutions in a body that expands. By default the opener becomes its placeholder
+// word (`__heredoc_0__`, `'__herestr_0__'`), as readScript reads it; `keepOpeners` keeps a
+// here-document's opener as written (a redirection word, `<<'EOF'`) and makes a here-string an empty
+// quoted word, for a reader that reads only the commands. A document whose closing line never comes
+// is left as it is, so its lines are read as commands.
+function readDocuments(text, { powershell = false, interpolation = false, cmd = false, braces = braceBudget(text), keepOpeners = false } = {}) {
   const docs = new Map(); const nested = [];
   const lines = text.split(/\r?\n/); const lastExact = new Map(); const lastTabbed = new Map();
   lines.forEach((line, i) => { lastExact.set(line, i); lastTabbed.set(line.replace(/^\t+/, ''), i); });
@@ -594,12 +670,12 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
           const literal = here ? here[1] === "'" || !/[$`]/.test(body) : Boolean(doc[2] || doc[4]) || !/[$`]/.test(body);
           docs.set(key, { value: body, literal });
           if (!literal) nested.push(...readScript(body, { powershell, interpolation: true, braces }).nested);
-          if (here) line = line.slice(0, here.index) + `'${key}'`;
+          if (here) line = line.slice(0, here.index) + (keepOpeners ? "''" : `'${key}'`);
           else {
             const header = line.slice(0, doc.index) + ' ' + line.slice(doc.index + doc[0].length);
             // Any shell on the header can consume this document, including pipelines and chains.
             if (shellCommands(header, { braces }).some(command => SHELLS.test(unwrap(command).words[0] || ''))) nested.push(body);
-            line = line.slice(0, doc.index) + ` ${key} ` + line.slice(doc.index + doc[0].length);
+            if (!keepOpeners) line = line.slice(0, doc.index) + ` ${key} ` + line.slice(doc.index + doc[0].length);
           }
           n = end;
         }
@@ -607,7 +683,12 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
     }
     parts.push(line);
   }
-  const source = parts.join('\n');
+  return { source: parts.join('\n'), docs, nested };
+}
+
+// Read documents once by lines (readDocuments), preserving the command on both sides of the opener.
+function readScript(text, { powershell = false, interpolation = false, cmd = false, uncertainShell = false, codexBash = false, pipedOut = false, braces = braceBudget(text) } = {}) {
+  const { source, docs, nested } = readDocuments(text, { powershell, interpolation, cmd, braces });
   const chunks = []; let prefixText = ''; let quote = ''; let unbalancedBlock = false; const blocks = []; let escapedAt = -1;
   let noBlockComment = cmd; let bodyReadTo = -1; let noBody = false; const blanks = new Set();
   // A data command's block stays data, unless the block sits in a parenthesised group or is a
@@ -1229,4 +1310,4 @@ function githubSlug(url) {
   return match ? match[1].toLowerCase() : null;
 }
 
-module.exports = Object.freeze({ GUARDED_SCREEN: GUARDED, braceBudget, commandWord, mentions, runsProgram, spellingReadings, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, shellCommands, shellOf, shellPath, shellReadings });
+module.exports = Object.freeze({ GUARDED_SCREEN: GUARDED, braceBudget, commandWord, mentions, runsProgram, spellingReadings, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, readDocuments, shellCommands, shellOf, shellPath, shellReadings, substitutionEnd });
