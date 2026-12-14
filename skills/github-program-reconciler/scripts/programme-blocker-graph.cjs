@@ -15,8 +15,17 @@
 //           first that could move, and the tasks waiting behind it
 // The edges are each task's holding `task #<n>` blockers (not its lane's own waits) and, for a task never
 // started, the unfinished tasks its `after` names, as the pick order reads them. Only a loop holding at least
-// one blocker is this check's: a loop of `after` alone is DEPENDENCY_CYCLE's. Pure: the caller reads the
-// facts and passes them in.
+// one blocker is this check's: a loop of `after` alone is DEPENDENCY_CYCLE's. blockerGraph is pure: the
+// caller reads the facts and passes them in. blockerGraphFindings is the sweep's step (Reconciler, after the
+// per-task blocker recheck): it builds those facts from the pass and words the findings.
+
+// The four finding codes, folded into programme-state.cjs FINDING_CODES.
+const FINDING_CODES = Object.freeze({
+  BLOCKER_LOOP: { source: 'reconcile', queue: true, next_action: 'Controller: these tasks wait on each other in a loop, so none of them, nor any task behind them, can start: remove or narrow one blocker in the loop (update --patch), keeping the real order' },
+  BLOCKER_CLOSED: { source: 'reconcile', queue: true, next_action: 'Controller: this task still lists a blocker on a closed task, which holds nothing now: remove it (update --patch), or rewrite it for what the task waits on now' },
+  BLOCKER_WHOLE_TASK: { source: 'reconcile', net: true, next_action: 'Controller: this task waits on the whole of a task that keeps gaining rows, so the wait may never clear: narrow it to what it needs (a pr #<n> blocker on the pull request that delivers it, or the rows it names), or dispose with why the whole task must close first' },
+  BLOCKER_CHAIN_STUCK: { source: 'reconcile', queue: true, next_action: 'Controller: tasks wait on this one through their blockers, but no lane holds it and no build can start on it: start it (take it off hold, plan or assign it), or rewrite the blockers behind it' },
+});
 
 // An open review row's label, as gate rules write them: `**PR <n> G2 <id>` (a delta review `G2d` too).
 const REVIEW_ROW = /^\*\*PR [1-9][0-9]{0,8} G2d? [A-Z][0-9]{1,3}\b/;
@@ -92,4 +101,75 @@ function blockerGraph({ tasks, state, gaining, moves }) {
   return { loops, closed, whole, stuck, undecided: { graph, whole: wholeUndecided } };
 }
 
-module.exports = Object.freeze({ REVIEW_ROW, gainsRows, loopsOf, behind, blockerGraph });
+// The sweep step: the findings to add for this pass, given the parent, its task docs, what the pass observed,
+// the findings raised so far, the board facts (Reconciler boardFactsFor), the pass's blocker facts
+// (programme-blockers.cjs BlockerFacts) and `helpers`, programme-state.cjs's exports (passed in, not required
+// back). Each unfinished task's holding `task #<n>` blockers (and, while never
+// started, its unfinished `after` tasks) are followed through the graph, raising BLOCKER_LOOP (on the loop's
+// lowest task), BLOCKER_CLOSED (a blocker naming a closed task, unless this pass raised UNBLOCKED for it),
+// BLOCKER_WHOLE_TASK (a wait on the whole of a task whose page lists an open review row) and
+// BLOCKER_CHAIN_STUCK (on a chain's end that no lane holds and no build can start: parked on hold or set back
+// to planned, or out of the pick order with nothing outside the task graph to wait for). A task with an
+// UNBLOCKED standing waits on nothing here. A task state this pass could not read decides no loop, closed or
+// stuck finding, and a page it did not read no whole-task one: those open findings are carried as they stand.
+// The caller writes them only once the binding's readers know the codes (newReadersReady).
+function blockerGraphFindings({ parent, docs, observed, findings, board, facts, helpers }) {
+  const { openFindings, isFinished, holdingWaits, taskStarted, pickOrder, workLive, laneParked, laneHeld, controllerChore, nextPick, ownerAsk, taskBand, cutText, publicText, closureRows } = helpers;
+  const added = [];
+  const open = openFindings(parent.attention || []);
+  const carry = (codes, issue = null) => added.push(...open.filter(entry => codes.includes(entry.code) && (issue === null || entry.issue === issue)).map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
+  const byIssue = new Map(parent.outcomes.map(outcome => [outcome.issue, outcome]));
+  const unblockedNow = new Set(findings.filter(entry => entry.code === 'UNBLOCKED').map(entry => entry.issue));
+  const tasks = new Map();
+  for (const outcome of parent.outcomes) {
+    const doc = docs.get(outcome.issue);
+    if (!doc || isFinished(outcome, doc) || observed.issues.get(outcome.issue)?.state === 'closed' || board.unblocked.has(outcome.issue) || unblockedNow.has(outcome.issue)) continue;
+    const blockers = holdingWaits(doc, parent.parent_issue).filter(entry => entry.wait?.kind === 'task').map(entry => ({ target: entry.wait.target, text: entry.text }));
+    const after = taskStarted(doc) ? [] : (outcome.after || []).filter(number => number !== outcome.issue && byIssue.has(number) && !board.finished.has(number));
+    if (blockers.length || after.length) tasks.set(outcome.issue, { blockers, after });
+  }
+  if (!tasks.size) return added;
+  const issueState = number => { const fact = facts.issue(number); return fact === undefined ? undefined : fact === null ? 'missing' : fact.state === 'closed' ? 'closed' : 'open'; };
+  const gaining = number => {
+    const issue = observed.issues.get(number);
+    if (typeof issue?.body !== 'string') return undefined;
+    const page = closureRows.open(issue.body);
+    return page.unreadable ? undefined : gainsRows(page.rows);
+  };
+  const picks = new Map(pickOrder(parent, docs, board).rows.map(row => [row.outcome.issue, row]));
+  const moves = number => {
+    const outcome = byIssue.get(number);
+    const doc = docs.get(number);
+    if (!outcome || !doc) return undefined;
+    if (isFinished(outcome, doc)) return { moves: true };
+    const live = workLive(outcome, doc, board);
+    const parked = taskStarted(doc) ? laneParked(doc) : null;
+    if (parked && !live) return { moves: false, why: parked };
+    const row = picks.get(number);
+    if (live || laneHeld(outcome, doc, board) || controllerChore(outcome, doc, board) || (row && nextPick(row)) || ownerAsk(doc) === 'decision') return { moves: true };
+    // A wait outside the task graph (a pull request, a release, the owner, a note) moves on its own; its own findings cover it.
+    if (holdingWaits(doc, parent.parent_issue).some(entry => entry.wait?.kind !== 'task')) return { moves: true };
+    return { moves: false, why: cutText(publicText(taskBand(outcome, doc, board).reason), 120) };
+  };
+  const result = blockerGraph({ tasks, state: issueState, gaining, moves });
+  const label = number => `#${number}${byIssue.get(number)?.priority ? ` (${byIssue.get(number).priority})` : ''}`;
+  const quote = text => `"${cutText(publicText(text), 120)}"`;
+  const names = list => list.map(label).join(', ');
+  if (result.undecided.graph) carry(['BLOCKER_LOOP', 'BLOCKER_CLOSED', 'BLOCKER_CHAIN_STUCK']);
+  for (const loop of result.loops) {
+    added.push({ code: 'BLOCKER_LOOP', issue: loop.tasks[0], detail: `${names(loop.tasks)} wait on each other in a loop, so none of them can start: ${loop.links.map(link => `${label(link.from)} ${quote(link.text)}`).join('; ')}${loop.behind.length ? `; waiting behind it: ${names(loop.behind)}` : ''}. Any one of these blockers removed or narrowed clears it` });
+  }
+  for (const entry of result.closed) {
+    added.push({ code: 'BLOCKER_CLOSED', issue: entry.issue, detail: `it names closed ${entry.blockers.map(blocker => `#${blocker.target}: ${quote(blocker.text)}`).join('; ')}, which holds nothing now: remove it with update --patch` });
+  }
+  for (const entry of result.whole) {
+    added.push({ code: 'BLOCKER_WHOLE_TASK', issue: entry.issue, detail: `it waits on the whole of ${entry.blockers.map(blocker => `#${blocker.target}`).join(', ')}, which keeps gaining rows (its page lists open review rows), so the wait may never clear: ${entry.blockers.map(blocker => quote(blocker.text)).join('; ')}. Controller: narrow it to what it needs` });
+  }
+  for (const issue of result.undecided.whole) carry(['BLOCKER_WHOLE_TASK'], issue);
+  for (const entry of result.stuck) {
+    added.push({ code: 'BLOCKER_CHAIN_STUCK', issue: entry.issue, detail: `${names(entry.behind)} wait on it through their blockers, but no lane holds it and no build can start (${entry.why}): it is the first task that could move. Controller: start it, or rewrite the blockers behind it` });
+  }
+  return added;
+}
+
+module.exports = Object.freeze({ FINDING_CODES, REVIEW_ROW, gainsRows, loopsOf, behind, blockerGraph, blockerGraphFindings });

@@ -487,11 +487,7 @@ const FINDING_CODES = Object.freeze({
   UNBLOCKED: { source: 'reconcile', queue: true, next_action: 'Controller: every blocker this task lists is met now (it reads WORKING · LANE HELD, Ready): remove them with update --patch and resume the task in its own lane when it waited only on its own pull request, else in the next free lane' },
   HANDOVER_STALE: { source: 'reconcile', net: true, ack_max_hours: 24, next_action: 'Controller: rewrite the file with the handover command (handover --issue <n> --apply; any session may), or acknowledge with the next step and a due time while the store cannot be written' },
   BLOCKER_DEAD: { source: 'reconcile', queue: true, next_action: 'Controller: a pull request this task waits on was closed unmerged, so that blocker can never be met: rewrite it for what the task waits on now (update --patch), or remove it' },
-  // Blocker graph checks (#1808, INT-TK421-1721; programme-blocker-graph.cjs): waits that can never clear.
-  BLOCKER_LOOP: { source: 'reconcile', queue: true, next_action: 'Controller: these tasks wait on each other in a loop, so none of them, nor any task behind them, can start: remove or narrow one blocker in the loop (update --patch), keeping the real order' },
-  BLOCKER_CLOSED: { source: 'reconcile', queue: true, next_action: 'Controller: this task still lists a blocker on a closed task, which holds nothing now: remove it (update --patch), or rewrite it for what the task waits on now' },
-  BLOCKER_WHOLE_TASK: { source: 'reconcile', net: true, next_action: 'Controller: this task waits on the whole of a task that keeps gaining rows, so the wait may never clear: narrow it to what it needs (a pr #<n> blocker on the pull request that delivers it, or the rows it names), or dispose with why the whole task must close first' },
-  BLOCKER_CHAIN_STUCK: { source: 'reconcile', queue: true, next_action: 'Controller: tasks wait on this one through their blockers, but no lane holds it and no build can start on it: start it (take it off hold, plan or assign it), or rewrite the blockers behind it' },
+  ...require('./programme-blocker-graph.cjs').FINDING_CODES, // blocker graph checks: waits that can never clear
   BOARD_ROW_STALE: { source: 'reconcile', queue: true, next_action: 'Controller: this task\'s board row contradicts what the sweep read (the detail names each fact): fix the state it is drawn from (remove a met blocker, record the owed UAT or its result, or refresh the task), so the row shows who acts next' },
   WAIT_AGED: { source: 'reconcile', queue: true, next_action: 'Controller: this task has waited a day or more with nothing changing: act on what its Waiting on names (close it, chase the owner\'s step, start it in a free lane, or record a readable blocker); it comes back each day the wait stands' },
   BLOCKED_RECHECK: { source: 'reconcile', net: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: this started task lists a blocker no check can read, so nothing proves it still holds. Check by hand that it still holds, then rewrite it as task #n:, pr #n:, toolkit x.y.z: or owner #n after YYYY-MM-DD: with its text, or remove it; an ack lasts a day' },
@@ -9727,8 +9723,7 @@ class Reconciler {
     const { recheck } = require('./programme-blockers.cjs');
     const { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
     const open = openFindings(parent.attention || []).filter(entry => ['UNBLOCKED', 'BLOCKER_DEAD', 'BLOCKED_RECHECK'].includes(entry.code));
-    const facts = this.blockerFacts(observed);
-    this.passBlockerFacts = facts;
+    const facts = this.passBlockerFacts = this.blockerFacts(observed);
     for (const outcome of parent.outcomes) {
       if (this.scope && !this.scope.has(outcome.issue)) continue;
       const doc = docs.get(outcome.issue);
@@ -9747,75 +9742,6 @@ class Reconciler {
       if (checked.unblocked) findings.push({ code: 'UNBLOCKED', issue: outcome.issue, detail, ...(doc.private?.blockers_at ? { since: doc.private.blockers_at } : {}) });
       if (checked.dead && newReadersReady(this.binding)) findings.push({ code: 'BLOCKER_DEAD', issue: outcome.issue, detail: `a pull request it waits on was closed unmerged, so this can never be met: ${list(['dead'])}` });
       if (checked.unreadable) findings.push({ code: 'BLOCKED_RECHECK', issue: outcome.issue, detail: `no check can read ${list(['unreadable'])}${checked.entries.some(entry => entry.result !== 'unreadable') ? `; the rest: ${checked.entries.filter(entry => entry.result !== 'unreadable').map(entry => `${entry.kind} ${entry.target} ${entry.result}`).join(', ')}` : ''}` });
-    }
-  }
-
-  // Blocker graph checks (#1808, INT-TK421-1721; programme-blocker-graph.cjs): each unfinished task's holding
-  // `task #<n>` blockers (and, while never started, its unfinished `after` tasks) are followed through the graph,
-  // raising BLOCKER_LOOP (on the loop's lowest task), BLOCKER_CLOSED (a blocker naming a closed task, unless this
-  // pass raised UNBLOCKED for it), BLOCKER_WHOLE_TASK (a wait on the whole of a task whose page lists an open
-  // review row) and BLOCKER_CHAIN_STUCK (on a chain's end that no lane holds and no build can start: parked on
-  // hold or set back to planned, or out of the pick order with nothing outside the task graph to wait for). A
-  // task with an UNBLOCKED standing waits on nothing here. A task state this pass could not read decides no
-  // loop, closed or stuck finding, and a page it did not read no whole-task one: those open findings are carried
-  // as they stand. Written once the binding's readers know the codes (newReadersReady).
-  diffBlockerGraph(parent, docs, observed, findings) {
-    if (!newReadersReady(this.binding)) return;
-    const { blockerGraph, gainsRows } = require('./programme-blocker-graph.cjs');
-    const open = openFindings(parent.attention || []);
-    const carry = (codes, issue = null) => findings.push(...open.filter(entry => codes.includes(entry.code) && (issue === null || entry.issue === issue)).map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
-    const facts = this.passBlockerFacts || this.blockerFacts(observed);
-    const board = this.boardFactsFor(parent, docs, observed);
-    const byIssue = new Map(parent.outcomes.map(outcome => [outcome.issue, outcome]));
-    const unblockedNow = new Set(findings.filter(entry => entry.code === 'UNBLOCKED').map(entry => entry.issue));
-    const tasks = new Map();
-    for (const outcome of parent.outcomes) {
-      const doc = docs.get(outcome.issue);
-      if (!doc || isFinished(outcome, doc) || observed.issues.get(outcome.issue)?.state === 'closed' || board.unblocked.has(outcome.issue) || unblockedNow.has(outcome.issue)) continue;
-      const blockers = holdingWaits(doc, parent.parent_issue).filter(entry => entry.wait?.kind === 'task').map(entry => ({ target: entry.wait.target, text: entry.text }));
-      const after = taskStarted(doc) ? [] : (outcome.after || []).filter(number => number !== outcome.issue && byIssue.has(number) && !board.finished.has(number));
-      if (blockers.length || after.length) tasks.set(outcome.issue, { blockers, after });
-    }
-    if (!tasks.size) return;
-    const issueState = number => { const fact = facts.issue(number); return fact === undefined ? undefined : fact === null ? 'missing' : fact.state === 'closed' ? 'closed' : 'open'; };
-    const gaining = number => {
-      const issue = observed.issues.get(number);
-      if (typeof issue?.body !== 'string') return undefined;
-      const page = rowsReader().closureRows.open(issue.body);
-      return page.unreadable ? undefined : gainsRows(page.rows);
-    };
-    const picks = new Map(pickOrder(parent, docs, board).rows.map(row => [row.outcome.issue, row]));
-    const moves = number => {
-      const outcome = byIssue.get(number);
-      const doc = docs.get(number);
-      if (!outcome || !doc) return undefined;
-      if (isFinished(outcome, doc)) return { moves: true };
-      const live = workLive(outcome, doc, board);
-      const parked = taskStarted(doc) ? laneParked(doc) : null;
-      if (parked && !live) return { moves: false, why: parked };
-      const row = picks.get(number);
-      if (live || laneHeld(outcome, doc, board) || controllerChore(outcome, doc, board) || (row && nextPick(row)) || ownerAsk(doc) === 'decision') return { moves: true };
-      // A wait outside the task graph (a pull request, a release, the owner, a note) moves on its own; its own findings cover it.
-      if (holdingWaits(doc, parent.parent_issue).some(entry => entry.wait?.kind !== 'task')) return { moves: true };
-      return { moves: false, why: cutText(publicText(taskBand(outcome, doc, board).reason), 120) };
-    };
-    const result = blockerGraph({ tasks, state: issueState, gaining, moves });
-    const label = number => `#${number}${byIssue.get(number)?.priority ? ` (${byIssue.get(number).priority})` : ''}`;
-    const quote = text => `"${cutText(publicText(text), 120)}"`;
-    const names = list => list.map(label).join(', ');
-    if (result.undecided.graph) carry(['BLOCKER_LOOP', 'BLOCKER_CLOSED', 'BLOCKER_CHAIN_STUCK']);
-    for (const loop of result.loops) {
-      findings.push({ code: 'BLOCKER_LOOP', issue: loop.tasks[0], detail: `${names(loop.tasks)} wait on each other in a loop, so none of them can start: ${loop.links.map(link => `${label(link.from)} ${quote(link.text)}`).join('; ')}${loop.behind.length ? `; waiting behind it: ${names(loop.behind)}` : ''}. Any one of these blockers removed or narrowed clears it` });
-    }
-    for (const entry of result.closed) {
-      findings.push({ code: 'BLOCKER_CLOSED', issue: entry.issue, detail: `it names closed ${entry.blockers.map(blocker => `#${blocker.target}: ${quote(blocker.text)}`).join('; ')}, which holds nothing now: remove it with update --patch` });
-    }
-    for (const entry of result.whole) {
-      findings.push({ code: 'BLOCKER_WHOLE_TASK', issue: entry.issue, detail: `it waits on the whole of ${entry.blockers.map(blocker => `#${blocker.target}`).join(', ')}, which keeps gaining rows (its page lists open review rows), so the wait may never clear: ${entry.blockers.map(blocker => quote(blocker.text)).join('; ')}. Controller: narrow it to what it needs` });
-    }
-    for (const issue of result.undecided.whole) carry(['BLOCKER_WHOLE_TASK'], issue);
-    for (const entry of result.stuck) {
-      findings.push({ code: 'BLOCKER_CHAIN_STUCK', issue: entry.issue, detail: `${names(entry.behind)} wait on it through their blockers, but no lane holds it and no build can start (${entry.why}): it is the first task that could move. Controller: start it, or rewrite the blockers behind it` });
     }
   }
 
@@ -11262,7 +11188,7 @@ class Reconciler {
     this.diffHandover(parent, desiredDocs, observed, only, findings, children);
     this.diffAgentUat(parent, desiredDocs, observed, only, findings);
     if (!only) this.diffBlockers(parent, desiredDocs, observed, findings);
-    if (!only) this.diffBlockerGraph(parent, desiredDocs, observed, findings);
+    if (!only && newReadersReady(this.binding)) findings.push(...require('./programme-blocker-graph.cjs').blockerGraphFindings({ parent, docs: desiredDocs, observed, findings, board: this.boardFactsFor(parent, desiredDocs, observed), facts: this.passBlockerFacts, helpers: module.exports }));
     this.diffAged(parent, desiredDocs, observed, only, findings);
     this.diffBoard(parent, desiredDocs, observed, only, findings);
     this.diffStaleNet(parent, desiredDocs, observed, only, findings, effects);
@@ -12851,5 +12777,5 @@ module.exports = Object.freeze({
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
   SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, findingNextAction, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, buildTasks, buildLoad, BuildCapReader, reviewDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
-  DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText,
+  DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText, publicText, holdingWaits, laneParked, nextPick, ownerAsk,
 });

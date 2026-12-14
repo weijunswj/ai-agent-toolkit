@@ -368,6 +368,16 @@ class GateChats {
   }
 }
 
+// The controller's close of a builder's gate record, on this computer: each of `hashes` is released (release)
+// in the records under `directory` (default: the user-state folder). Returns `released <n>` (the records it
+// closed now) or `not released (<why>)`; never throws, since the close itself is already recorded.
+function releaseClosed({ directory, hashes, reason, now }) {
+  try {
+    const chats = new GateChats({ directory: directory || require('./toolkit-user-state.cjs').userStateDirectory(), ...(now ? { now } : {}) });
+    return `released ${hashes.map(hash => chats.release(hash, reason)).filter(result => result && !result.unchanged).length}`;
+  } catch (error) { return `not released (${error.code || error.message})`; }
+}
+
 // The ties a call wants for this chat's gate, from its effects: { ties } or { error }.
 function tiesFor(chat, effects, notes) {
   const ties = [];
@@ -488,5 +498,5 @@ function main(argv = process.argv.slice(2), { directory, now, write = text => pr
   } catch (problem) { error(`Toolkit gate chats: ${problem.message}\n`); return 1; }
 }
 
-module.exports = Object.freeze({ SCHEMA, GATES, STATES, GateChats, branchTarget, chatHash, main, parseJob, planOf, repoKey });
+module.exports = Object.freeze({ SCHEMA, GATES, STATES, GateChats, branchTarget, chatHash, main, parseJob, planOf, releaseClosed, repoKey });
 if (require.main === module) process.exitCode = main();
