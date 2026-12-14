@@ -111,6 +111,20 @@ function readSignedIn({ run, ghPath = 'gh' } = {}) {
   return OwnAccount.of(String(result.stdout || '').trim());
 }
 
+// The account a GitHub transport's `GET user` answer names (programme-state.cjs GitHubTransport request):
+// unknown when it is not a 200 naming a user login.
+function accountOfUser(response) {
+  return response?.status === 200 ? OwnAccount.of(response.json?.login) : OwnAccount.unread(`reading the signed-in user failed (${response?.status || 'no answer'})`);
+}
+
+// The signed-in account through `transport` (the merge hold's task auto-merge): a read that throws, gh
+// signed out included, is unknown, and the reason names it.
+function signedInThrough(transport) {
+  let response;
+  try { response = transport.request('GET', 'user'); } catch (error) { return OwnAccount.unread(`reading the signed-in user failed: ${error?.message || 'gh did not answer'}`); }
+  return accountOfUser(response);
+}
+
 // Whether pull request `pr` may claim a task for `account` (OwnAccount claims): one that account or
 // a bot opened, never another account's. While the login is unread (the cloud sweep of an organisation's
 // repository, or a local read that failed) a person's pull request keeps only a claim already on record
@@ -156,4 +170,4 @@ function unclaimedRow(where, pr, account, scope) {
     next: `held: your GitHub login could not be read (${account.reason}), so whose pull request this is was not judged`, ...facts };
 }
 
-module.exports = { OwnAccount, aboardProblems, claimsFor, commentAuthor, openerOf, readSignedIn, recordedOn, unclaimedRow, unjudgedCloses };
+module.exports = { OwnAccount, aboardProblems, accountOfUser, claimsFor, commentAuthor, openerOf, readSignedIn, recordedOn, signedInThrough, unclaimedRow, unjudgedCloses };
