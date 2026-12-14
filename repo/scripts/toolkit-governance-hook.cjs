@@ -8,8 +8,9 @@
 //                     typed Toolkit command, read by intent (toolkit-commands.cjs), and gives the
 //                     new governed rules and stale-copy notes once when Toolkit moved since the
 //                     session start gave them (rulesRefresh below). When the owner's own message
-//                     opens a turn in a governed repository, it first lists the session starts the
-//                     app refused earlier, to start before any other tool call
+//                     opens a turn in a governed repository (read from the transcript row the app
+//                     wrote for it, #2069 S1), it first lists the session starts the app refused
+//                     earlier, to start before any other tool call
 //                     (toolkit-claude-waiting-launches.cjs promptContext, #1467 S1).
 //   PreToolUse        refuses an agent's own answer to that question, everywhere; and in every
 //                     folder refuses a merge the user has not typed "merge N" for (toolkit-merge-hold.cjs),
@@ -196,12 +197,11 @@ function commandLine(prompt) {
 }
 
 // The session starts the app refused earlier, for the top of a turn the owner's own message opens: advice
-// only, so the message passes without it if it cannot be read. The owner's own words are the gate's own
-// reader (ownTyped: no markup), the one merge approvals and governance answers use.
-function waitingStarts(input, gate, options) {
+// only, so the message passes without it if it cannot be read. Whether the owner opened the turn is read from
+// the transcript row the app wrote for this prompt (#2069 S1), never from the prompt text.
+function waitingStarts(input, options) {
   try {
-    const owner = typeof gate.ownTyped === 'function' && typeof gate.ownerMessage === 'function' && gate.ownTyped(gate.ownerMessage(input.prompt));
-    return require('./toolkit-claude-waiting-launches.cjs').promptContext(input, { owner, environment: options.environment || process.env,
+    return require('./toolkit-claude-waiting-launches.cjs').promptContext(input, { environment: options.environment || process.env,
       ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}), localAppData: options.localAppData, governanceState: options.governanceState });
   } catch { return ''; }
 }
@@ -228,7 +228,7 @@ function respondSteady(event, input, options) {
       // A typed Toolkit command, read by intent, gets its one line (toolkit-commands.cjs), unless the
       // gate read this message itself (the governance question, a reply to it): the gate comes first.
       // Session starts the app refused lead, since they go before any other tool call (#1467 S1).
-      const said = [cloud ? '' : waitingStarts(input, gate, options), decision.context, approvalNote, decision.context ? '' : commandLine(input.prompt)].filter(Boolean).join('\n');
+      const said = [cloud ? '' : waitingStarts(input, options), decision.context, approvalNote, decision.context ? '' : commandLine(input.prompt)].filter(Boolean).join('\n');
       // Toolkit moved since this chat's session start gave its governed rules: the new ones, once.
       const refresh = cloud ? null : rulesRefresh(input, gate, options, HOST_TEXT_LIMIT - (said ? Buffer.byteLength(`${said}\n\n`, 'utf8') : 0));
       const text = [said, refresh].filter(Boolean).join('\n\n');

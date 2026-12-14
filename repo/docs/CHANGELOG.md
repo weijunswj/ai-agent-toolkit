@@ -1,5 +1,25 @@
 # Toolkit Changelog
 
+## 3.311.4
+
+### Fixed
+
+- **The live-data case checker says only upper-case ULIDs pass:** when `live-cases-check.cjs` refuses a record id as not opaque, its message and the rehearsal guide now say "an upper-case ULID", matching the checker. Before, they said "a ULID", so a lower-case ULID such as `01arz3ndektsv4rrffq69g5fav` was refused while told its shape was allowed. The id rule itself is unchanged.
+- **Tests pin the id rule's lowest limits and the guide's examples:** new cases refuse an id with no prefix before the separator and one with a 7-character token, and pass one with a 1-letter prefix. The guide test now checks each example id against the sentence it sits in, so a rewrite that moves an id from "fails" to "still passes", or adds an example to those sentences that the checker disagrees with, fails.
+
+## 3.311.3
+
+### Fixed
+
+- **An empty "Needs you" heading stops the controller's turn once:** the turn-end owed check now reads the controller's reply, and one that prints a **Needs you:** heading with no numbered item under it (over a ".", alone, or with a word such as "none") stops the turn once with a note: with no owner step the reply is a bare ".", with no heading. A real Needs-you list, a bare "." and an answer to the owner pass, and a chat that is not the controller is never stopped for it. Before, only a "." after other text was caught, and the heading alone or with "none" passed silently.
+- **A wait for a build slot never shows a task Blocked:** a blocker whose first reason is a wait for a build slot, a free lane or the pick order ("build slots are full; a new G1 build starts in the next free slot by the pick order", "its G1 starts when a build slot frees", "all 6 non-v4 build slots are in use") is the lane's own wait whatever task or pull request it names: writing one is refused with a pointer to next_action, one already stored reads as lane-held (the board shows LANE HELD, naming it once, and the sweep raises UNBLOCKED), and the owed-check and controller texts now say such a wait goes in next_action, never a blocker. A real prerequisite that only mentions a slot ("lands first; that frees a build slot") still holds the task, as does one where the slot, lane or pick-order word does not end its phrase ("waits for the pick order redesign", "no lane for OpenCode until that task ships its launcher").
+
+## 3.311.2
+
+### Fixed
+
+- **Waiting session starts are offered on every owner message, and only then:** who opened a turn is now read from the turn's own transcript row, never from the message text. An owner message the Claude desktop app prefixed with its own reminder now gets the "start them first" line at the top of the turn, a cross-session idle notice no longer does, and a compaction inside an owner turn no longer hides that turn from the turn-end check, so an owner turn that ends without the waiting starts still stops once. The prompt hook, the turn-end check and the Remote Control fallback share one reader.
+
 ## 3.311.1
 
 ### Fixed
