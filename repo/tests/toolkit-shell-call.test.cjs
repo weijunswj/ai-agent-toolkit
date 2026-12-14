@@ -941,6 +941,16 @@ test('readDocuments commandsOnly lists a body unless git or gh reads it as a mes
     "cat > x.sh <<'EOF'", "eval \"$(cat <<'EOF'", "git commit -m x; \"$(cat <<'EOF'", "git commit -m \"$(cat x <<'EOF'"]) {
     assert.equal(listed(header, '\n)'), true, header);
   }
+  // PR 2104 G2 round 2 (M3, L9, L10): a substitution after a finished commit, a header bash quotes
+  // differently, anything after the opener, or an editor that may run the message.
+  for (const header of ["git commit -m x && $(cat <<'EOF'", "git commit -m x; $(cat <<'EOF'", "git commit -m x | $(cat <<'EOF'",
+    "git commit -m x & $(cat <<'EOF'", 'git commit -m x`"<<EOF"`', "git commit -m $'\\'<<EOF'", "git commit -m \"$(cat <<'EOF' | . /dev/stdin",
+    "git commit -F - <<'EOF' | sh", "(sh; git commit -F -) <<'EOF'", "git commit -e -F - <<'EOF'", "git commit --edit -F - <<'EOF'",
+    "gh pr create --editor --body-file - <<'EOF'"]) {
+    assert.equal(listed(header, '\n)"'), true, header);
+  }
+  // A PowerShell here-string opens one only in the PowerShell reading: in bash `x@'` is a word and a quote.
+  assert.equal(readDocuments(`git commit -m x@'\n${body}\n'@`, { commandsOnly: true }).docs.size, 0);
   // A header carried on from the line before (a continued command) is not read as data.
   assert.equal(readDocuments(`git commit \\\n-F - <<'EOF'\n${body}\nEOF`, { commandsOnly: true }).nested.includes(body), true);
   // Controls: a commit, tag or pull request message, as git or gh reads it, is data.
@@ -948,6 +958,6 @@ test('readDocuments commandsOnly lists a body unless git or gh reads it as a mes
     "git commit -m \"$(cat <<'EOF'", "gh pr create --title t --body \"$(cat <<'EOF'", "git tag -a v1 -F - <<'EOF'"]) {
     assert.equal(listed(header, '\n)"'), false, header);
   }
-  assert.deepEqual(readDocuments(`git commit -m @'\n${body}\n'@`, { commandsOnly: true }).nested, []);
-  assert.deepEqual(readDocuments(`$m = @'\n${body}\n'@`, { commandsOnly: true }).nested, [body]);
+  assert.deepEqual(readDocuments(`git commit -m @'\n${body}\n'@`, { commandsOnly: true, powershell: true }).nested, []);
+  assert.deepEqual(readDocuments(`$m = @'\n${body}\n'@`, { commandsOnly: true, powershell: true }).nested, [body]);
 });

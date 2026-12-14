@@ -1108,7 +1108,7 @@ test('a push a backtick span would hide is still read on the bash-only reading (
 // HIDDEN_COMMAND (a push of `feature`) from some reading; real bash runs it in every one. The push
 // reader must read that push, or find the push unreadable, on the bash-only reading and where
 // PowerShell may run the line.
-test('the push reader reads or refuses every hostile quoting and substitution shape (PR 2089 G2 L1, L4, L10, L13; PR 2104 G2 M1, M2)', () => {
+test('the push reader reads or refuses every hostile quoting and substitution shape (PR 2089 G2 L1, L4, L10, L13; PR 2104 G2 M1, M2, M3, L9, L10)', () => {
   const hostile = require('./support/hostile-inputs.cjs');
   const { outgoingTargets } = require('../scripts/toolkit-attribution-guard.cjs');
   const folder = path.resolve(os.tmpdir(), 'pr-2089-l4');

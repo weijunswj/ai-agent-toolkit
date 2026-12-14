@@ -634,7 +634,7 @@ function documentOpening(line, state) {
     if (state.quote) { if (c === state.quote) state.quote = ''; continue; }
     if (c === '(' && line[i + 1] === '(') { open('(', true); continue; }
     if (c === '#' && (i === 0 || /[\s;&|{}()]/.test(line[i - 1]))) break;
-    if (c === '@' && /['"]/.test(line[i + 1] || '') && /^\s*$/.test(line.slice(i + 2))) return { here: { 1: line[i + 1], index: i } };
+    if (state.hereStrings && c === '@' && /['"]/.test(line[i + 1] || '') && /^\s*$/.test(line.slice(i + 2))) return { here: { 1: line[i + 1], index: i } };
     if (c === '<' && line[i + 1] === '<' && line[i - 1] !== '<' && line[i + 2] !== '<' && !state.frames.some(frame => frame.inert)) {
       pattern.lastIndex = i; const doc = pattern.exec(line); if (doc) return { doc };
     }
@@ -648,8 +648,11 @@ function documentOpening(line, state) {
 
 // Whether a command's words run git or gh to write a message: git commit, tag or notes (after only
 // -C, -P, --no-pager, --git-dir= or --work-tree=; never -c, which can set an alias or a program), or
-// gh pr, issue or release. Its standard input and its arguments are message text, never commands.
+// gh pr, issue or release. Its standard input and its arguments are message text, never commands,
+// unless it opens an editor (-e, --edit, --editor), which a setting earlier in the line (core.editor or
+// GIT_EDITOR set to `. `) can make run the message.
 function writesMessage(words) {
+  if (words.some((word) => /^(?:--edit|--editor|-[A-Za-z]*e[A-Za-z]*)$/.test(word))) return false;
   if (runsProgram(words[0], 'gh')) return /^(?:pr|issue|release)$/.test(commandWord(words[1] ?? ''));
   if (!runsProgram(words[0], 'git')) return false;
   for (let index = 1; index < words.length; index += 1) {
@@ -662,20 +665,29 @@ function writesMessage(words) {
 
 // Whether a document opened at `index` of line `n` is shown to be data, for the push reader: its
 // header is read whole on its own line (no quote, group or continued command carried in from an
-// earlier line), and either the command it feeds writes a message (writesMessage: `git commit -F -
-// <<'EOF'`, `gh pr create --body-file - <<'EOF'`, PowerShell's `git commit -m @'`), or it is a lone
-// `cat` in the one substitution open on the line, which is an argument of such a command (`git commit
-// -m "$(cat <<'EOF'`). Anything else may run the body (a shell named by a variable or a path, `source
+// earlier line), nothing follows its opener on that line (`cat <<'EOF' | . /dev/stdin`), and, outside
+// the PowerShell reading, the header holds no backtick or `$'` quote, which bash reads differently from
+// documentOpening (`` x`"<<EOF"` ``, `$'\'<<EOF'`). The opener, or the substitution it sits in, must
+// stand in an argument place of the message command: a probe word put there stays in that command
+// (`git commit -m "`), not in a new one (`git commit -m x && `). And either the command it feeds
+// writes a message (writesMessage: `git commit -F - <<'EOF'`, `gh pr create --body-file - <<'EOF'`,
+// PowerShell's `git commit -m @'`), or it is a lone `cat` in the one substitution open on the line,
+// which is an argument of such a command (`git commit -m "$(cat <<'EOF'`). Anything else may run the body (a shell named by a variable or a path, `source
 // /dev/stdin`, a git alias, `$(cat <<'EOF')` as a command or a variable's value), so it is not data.
-function documentIsData(line, index, frames, clean, n, braces) {
-  if (!clean) return false;
-  const lastWords = (text) => shellCommands(text, { braces }).at(-1)?.words ?? [];
-  if (!frames.length) { const words = lastWords(line.slice(0, index)); return words.length > 1 && writesMessage(words); }
+function documentIsData(line, index, frames, clean, n, braces, { powershell = false, rest = '' } = {}) {
+  if (!clean || !/^\s*$/.test(rest)) return false;
+  if (!powershell && /`|\$'/.test(line.slice(0, index))) return false;
+  const PROBE = '__toolkit_argument__';
+  const holder = (text) => {
+    const words = shellCommands(`${text}${PROBE}`, { braces }).at(-1)?.words ?? [];
+    return words.length > 1 && words.at(-1).endsWith(PROBE) ? words.slice(0, -1) : [];
+  };
+  if (!frames.length) { const words = holder(line.slice(0, index)); return words.length > 1 && writesMessage(words); }
   const [frame] = frames;
   if (frames.length !== 1 || frame.inert || frame.line !== n) return false;
   const inner = shellCommands(line.slice(frame.at + 2, index), { braces });
   if (inner.length !== 1 || inner[0].words.length !== 1 || inner[0].words[0] !== 'cat') return false;
-  const words = lastWords(line.slice(0, frame.at));
+  const words = holder(line.slice(0, frame.at));
   return words.length > 1 && writesMessage(words);
 }
 
@@ -693,7 +705,9 @@ function readDocuments(text, { powershell = false, interpolation = false, cmd = 
   const docs = new Map(); const nested = [];
   const lines = text.split(/\r?\n/); const lastExact = new Map(); const lastTabbed = new Map();
   lines.forEach((line, i) => { lastExact.set(line, i); lastTabbed.set(line.replace(/^\t+/, ''), i); });
-  const parts = []; const documentState = { quote: '', frames: [], powershell, line: 0 };
+  // A PowerShell here-string (`@'`) opens one only where PowerShell reads the line; the push reader's
+  // bash reading reads `x@'` as bash does, a word and a quote.
+  const parts = []; const documentState = { quote: '', frames: [], powershell, line: 0, hereStrings: powershell || !commandsOnly };
   for (let n = 0; n < lines.length; n++) {
     let line = lines[n];
     const clean = !documentState.quote && !documentState.frames.length && !(n > 0 && /[\\`]$/.test(lines[n - 1]));
@@ -710,7 +724,7 @@ function readDocuments(text, { powershell = false, interpolation = false, cmd = 
           const literal = here ? here[1] === "'" || !/[$`]/.test(body) : Boolean(doc[2] || doc[4]) || !/[$`]/.test(body);
           docs.set(key, { value: body, literal });
           if (!literal) nested.push(...readScript(body, { powershell, interpolation: true, braces }).nested);
-          if (commandsOnly && !documentIsData(line, here ? here.index : doc.index, documentState.frames, clean, n, braces)) nested.push(body);
+          if (commandsOnly && !documentIsData(line, here ? here.index : doc.index, documentState.frames, clean, n, braces, { powershell, rest: here ? '' : line.slice(doc.index + doc[0].length) })) nested.push(body);
           if (here) line = line.slice(0, here.index) + (commandsOnly ? "''" : `'${key}'`);
           else {
             const header = line.slice(0, doc.index) + ' ' + line.slice(doc.index + doc[0].length);
