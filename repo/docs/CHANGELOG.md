@@ -1,5 +1,25 @@
 # Toolkit Changelog
 
+## 3.311.0
+
+### Fixed
+
+- **Push checks read an escaped `>` or `<` before `&` as text:** `echo \>&git push origin feature` ran the push in bash while the credential, force-push and evidence-store checks read it as words of `echo`, so a committed credential went out unchecked. Both shell readers, and the gh command reader the merge hold and issue-closure checks use, now treat only an unescaped `<` or `>` as the start of a redirection like `2>&1`.
+- **Push checks read a backtick redirection target as one word:** `` git push origin feature > `echo push.log` `` read the words inside the backticks as branches, so the credential check could not resolve them and checked nothing. The push checks now read a line with a backtick two bash ways: with each backtick span kept whole, as bash runs it, and with the backtick escaping the next character, so a push after `;` or a line break with more of an unquoted span after it, or after an ANSI-C `$'...'` quote that holds a backtick, is still read. Where PowerShell may run the line (Claude Code's PowerShell tool, Codex), it is read the PowerShell way too.
+
+### Added
+
+- **Saved keys before "no access":** the global rules' Tool Preference section tells every agent to check the saved keys (`toolkit env status`, names only) and use a fitting one through `toolkit env run` before saying a key or token is missing, and to name `toolkit env edit` when none fits. The controller rules point capability checks at it.
+- **Split big tasks to fill idle lanes:** the controller rules say that when free lanes outnumber tasks ready to start, the controller splits the biggest remaining tasks along file lines into new tasks with `programme.cjs file`, moving the split rows and recording one decision on the source task; the open-PR cap and one gate per task still hold.
+
+## 3.310.5
+
+### Fixed
+
+- **The unclaimed-tests check follows a root-level script by a path only when the path can be the root:** a `/` before the name followed a root `test` script whatever came before it, so `npx jest src/test`, `ls docs/test` or a URL ending `/test` were read as running it. Now the part before the `/` must hold no name (`./test`, `../test`, `${{ github.workspace }}/test`, `$(pwd)/test`, `` `pwd`/test ``, `%DIR%\test`) or end a variable (`$DIR/test`, a PowerShell scoped variable such as `$env:GITHUB_WORKSPACE/test` or `$script:Root/test`, cmd's `%~dp0..\test`); a folder or host name there, a written-out absolute path such as `D:\a\app\app\test` included, names another file.
+- **The unclaimed-tests check follows more shapes that run a root-level script:** the end-of-options marker (`bash -- test`, `bash -o pipefail -- test`), an option's value word (`pwsh -ExecutionPolicy Bypass -File test`), the file read into a shell's input (`bash < test`, `bash -s <test`) and `cat test | bash` are now followed, in CI steps, package.json scripts and the scripts they call. The word after a command option (`bash -c`, pwsh's `-Command`) is code, so it is never read as the option's value, and a here-document (`<<`) runs no file.
+- **Default-branch protection's no-masking check (P4) sees more later writes into `.toolkit`:** a step after the Toolkit checkout whose `path` is a pattern (`*`, `?` or `[`, as `actions/cache` takes) leaves it unverified, since the pattern can match `.toolkit`, and `actions/download-artifact` with no path now counts as writing the workspace root, as `actions/checkout` does. Another action with no `path` stays outside the wiring model, like a `run` step.
+
 ## 3.310.4
 
 ### Fixed
