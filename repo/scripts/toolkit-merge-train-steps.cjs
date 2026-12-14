@@ -86,6 +86,10 @@ function stackGone(onto, under) {
 // when it is based there): the stowaway check counts only pull requests based on the default branch.
 const offBase = (pr, base, defaultBranch) => (base === defaultBranch ? [] : [`the train pull request #${pr} is based on ${typeof base === 'string' && base ? base : 'a branch that could not be read'}, not the default branch ${defaultBranch}: retarget it to ${defaultBranch} (gh pr edit ${pr} --base ${defaultBranch}), wait for its CI, then land`]);
 
+// The refusal for an owner-test member whose manifest has no Agent UAT: PASSED line: find writes the
+// line from the member's own body, so a manifest without it was made before that or by hand.
+const NO_AGENT_UAT = pr => `#${pr} owes an owner test, but the manifest records no Agent UAT: PASSED line for it, so the train cannot say its agent UAT passed: rebuild the manifest from find once the pull request body has its own Agent UAT: PASSED (<evidence>) line`;
+
 // What the merging agent does about each ejected member: it never just drops off the train.
 // `under` is the train a stacked build stacks on ({ pr, branch }), for the step that rebuilds it.
 function ejectedNext(ejected = [], under = null) {
@@ -98,4 +102,4 @@ function ejectedNext(ejected = [], under = null) {
         : 'land it on its own, or rejoin the next train once its review passes the head it boards at'} (${row.reason})`);
 }
 
-module.exports = Object.freeze({ CONFLICT_PATH, INSIDE, JOIN_CONFLICT, ON_MAIN, ON_STACKED, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, nextBranch, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackGone, stackSelf, stackSteps, offBase });
+module.exports = Object.freeze({ CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, nextBranch, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackGone, stackSelf, stackSteps, offBase });
