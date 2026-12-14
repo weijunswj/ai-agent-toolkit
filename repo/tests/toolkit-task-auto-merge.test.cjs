@@ -128,7 +128,7 @@ const decide = (ctx, input, environment = {}) => {
   });
   return hold.decide(input, {
     registryOptions: ctx.registryOptions, environment, host: ctx.host,
-    transport: { request: (method, endpoint, body) => { (ctx.reads ||= []).push(endpoint); return github.request(method, endpoint, body); } },
+    transport: { request: (method, endpoint, body, options) => { (ctx.reads ||= []).push(endpoint); if (endpoint === 'user') (ctx.userTimeouts ||= []).push(options?.timeoutMs); return github.request(method, endpoint, body); } },
   });
 };
 
@@ -668,10 +668,12 @@ test('hold: with yes, task auto-merge lands only the signed-in account\'s own pu
   const session = userSession(ctx);
   const pinned = pr => bash(ctx, `gh pr merge ${pr} --merge --match-head-commit ${HEAD}`, session);
   const connector = { cwd: ctx.repo, session_id: session, tool_name: 'mcp__github__merge_pull_request', tool_input: { owner: 'owner', repo: 'a', pullNumber: 7, expectedHeadSha: HEAD, merge_method: 'merge' } };
-  const as = (fields, input) => { Object.assign(ctx, { opener: undefined, openerType: undefined, login: undefined, reads: [] }, fields); return decide(ctx, input); };
+  const as = (fields, input) => { Object.assign(ctx, { opener: undefined, openerType: undefined, login: undefined, reads: [], userTimeouts: [] }, fields); return decide(ctx, input); };
   // Ours (GitHub logins are case-insensitive), and a bot's as before: one login read each.
   assert.equal(as({}, pinned(7)), null, 'ours');
   assert.deepEqual(ctx.reads.filter(endpoint => endpoint === 'user'), ['user'], 'one login read for the call');
+  // The login read is bounded by the hold's time left, as its closure reads are: never gh's own longer timeout.
+  assert.ok(ctx.userTimeouts.length === 1 && ctx.userTimeouts[0] > 0 && ctx.userTimeouts[0] <= 120000, `login read bounded by the deadline: ${JSON.stringify(ctx.userTimeouts)}`);
   assert.equal(as({ opener: LOGIN.toUpperCase() }, pinned(7)), null, 'ours, in another case');
   assert.equal(as({ opener: 'helper-app[bot]', openerType: 'Bot' }, pinned(7)), null, 'a bot\'s');
   assert.equal(as({}, connector), null, 'ours, by the connector');

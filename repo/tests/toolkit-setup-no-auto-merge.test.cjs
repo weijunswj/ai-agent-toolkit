@@ -58,7 +58,7 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         // The signed-in account reader it loads for task auto-merge only reads: one GET of the signed-in
         // user through the transport, and its own gh call (not used by the hold) only `gh api user`.
         const own = fs.readFileSync(path.join(root, 'skills', 'github-program-reconciler', 'scripts', 'own-account.cjs'), 'utf8');
-        assert.deepEqual([...own.matchAll(/\.request\(([^)]*)\)/g)].map(match => match[1]), ["'GET', 'user'"]);
+        assert.deepEqual([...own.matchAll(/\.request\(([^)]*)\)/g)].map(match => match[1]), ["'GET', 'user', undefined, timeoutMs ? { timeoutMs } : undefined"]);
         assert.deepEqual([...own.matchAll(/\bspawn\(([^,]+),\s*(\[[^\]]*\])/g)].map(match => match[2]), ["['api', 'user', '--jq', '.login']"]);
         assert.doesNotMatch(own, /\bimport\s*\(|\bfetch\s*\(|node:https?\b|node:net\b|--method|'-X'|'pr'|\bexecSync\b|\bexecFileSync\b|\bwriteFileSync\b/);
         // The Projects cloud reader it loads only parses host text and the head of the session

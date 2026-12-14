@@ -118,10 +118,11 @@ function accountOfUser(response) {
 }
 
 // The signed-in account through `transport` (the merge hold's task auto-merge): a read that throws, gh
-// signed out included, is unknown, and the reason names it.
-function signedInThrough(transport) {
+// signed out included, is unknown, and the reason names it. `timeoutMs` bounds the read to the caller's
+// time left, as every other read in the hold is.
+function signedInThrough(transport, { timeoutMs } = {}) {
   let response;
-  try { response = transport.request('GET', 'user'); } catch (error) { return OwnAccount.unread(`reading the signed-in user failed: ${error?.message || 'gh did not answer'}`); }
+  try { response = transport.request('GET', 'user', undefined, timeoutMs ? { timeoutMs } : undefined); } catch (error) { return OwnAccount.unread(`reading the signed-in user failed: ${error?.message || 'gh did not answer'}`); }
   return accountOfUser(response);
 }
 

@@ -2658,7 +2658,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     if (deadline - globalThis.performance.now() < READ_FLOOR_MS) return (account = OwnAccount.unread('Toolkit ran out of its own time before reading it'));
     let reader;
     try { reader = github(); } catch { return (account = OwnAccount.unread('gh is unavailable on this computer')); }
-    return (account = signedInThrough(reader));
+    return (account = signedInThrough(reader, { timeoutMs: Math.max(1, Math.ceil(deadline - globalThis.performance.now())) }));
   };
   for (const merge of merges) {
     // Preserve specific authority refusals; closure safety still precedes approval consumption.
@@ -2735,8 +2735,9 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     } catch { return refuse('gh is unavailable for issue closure safety. Run setup toolkit and gh auth login, then retry.'); }
     // Task auto-merge lands only this account's own pull requests (one controller per GitHub
     // account): another account's, or any while the signed-in login is unread, waits for the user's own
-    // approval, which names that account. The pull request is the one the closure check just read.
-    if (byStanding) {
+    // approval, which names that account. The pull request is the one the closure check just read. A
+    // proved Toolkit refresh is exempt: its content is Toolkit's own render, whoever opened it.
+    if (byStanding && !standing.scope(merge.sha)?.proved_refresh) {
       const other = otherAccountMerge(merge, read.pr, ownAccount(), standing.repository);
       if (other) {
         const cloud = cloudCard(other, merge, environment);
