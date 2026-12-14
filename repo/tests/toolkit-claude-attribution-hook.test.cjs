@@ -126,6 +126,10 @@ test('6A: the quick screens flag commit, push and pull request calls from the ra
   const call = command => ({ tool_name: 'Bash', tool_input: { command } });
   for (const command of [...GUARDED, ...SPELLED_GUARDED, ...PUSHES, ...SPELLED_PUSHES, 'g\\h pr create --title x', "$'\\x67it' push"]) assert.equal(flagged(call(command)), true, command);
   for (const command of OTHER) assert.equal(flagged(call(command)), false, command);
+  // Named failure (#1005, PR 2090 G2 M1): the gh screen needed `gh pr create|edit|merge` with nothing between
+  // the words, so a repository option there (real gh syntax) or another spelling of the call was not flagged.
+  for (const command of ['gh pr -R o/r create --title t --body y', 'gh pr --repo o/r edit 5 --body y', 'gh --repo o/r pr create --fill', 'gh.exe pr -R o/r edit 5', 'gh pr new --title x',
+    'echo 5 | xargs gh pr -R o/r edit', 'cmd /c "gh pr -R o/r edit 5"', 'gh `echo pr` edit 5 --body x', "Start-Process gh -ArgumentList 'pr','create','--fill'"]) assert.equal(flagged(call(command)), true, command);
   assert.equal(flagged({ tool_name: 'PowerShell', tool_input: { command: 'Git push origin feature' } }), true);
   // Named failure (#1005, PR 2055 G2 L1): the screens read the input's JSON text, where a tab or a line
   // break between words is written `\t` or `\n`, so these were not flagged and, with the guard stalled,

@@ -81,17 +81,23 @@ function spellingReadings(text) {
 }
 const screen = (pattern, command) => pattern.test(command) || spellingReadings(command).some((reading) => pattern.test(reading));
 
-// A deliberately broad screen, independent of the guard module: `git ... commit` or `gh pr create|edit|merge`,
-// also behind PowerShell's stop-parsing word (`gh --% pr create`), in any letter case (Git and GIT run git on Windows).
-// The gh word is read as the git word is: with or without `.exe`, after a path, and quoted (`"C:\tools\gh.exe" pr create`).
-const GH_PR_COMMAND = /\bgh(?:\.exe)?["']?\s+(?:--%\s+)*pr\s+(?:create|edit|merge)\b/i;
+// A deliberately broad screen, independent of the guard module: `git ... commit` or `gh ... pr ... create|new|edit|merge`,
+// with options such as `-R` or PowerShell's stop-parsing word (`gh --% pr create`) between the words, in any
+// letter case (Git and GIT run git on Windows). The gh word is read as the git word is: with or without `.exe`,
+// after a path, and quoted (`"C:\tools\gh.exe" pr create`). A program word and its subcommand are looked for
+// apart, in any order, so the screen stays linear in the command's length (a long run of `git` words cost
+// one pass from each when they had to come in order).
+const all = (...patterns) => ({ test: (text) => patterns.every((pattern) => pattern.test(text)) });
+const GH_PR_COMMAND = all(/\bgh\b/i, /\bpr\b/i, /\b(?:create|new|edit|merge)\b/i);
+const GIT_COMMIT = all(/\bgit\b/i, /\bcommit\b/i);
+const GIT_PUSH = all(/\bgit\b/i, /\bpush\b/i);
 function mayCarryAttribution(command) {
-  return screen(/\bgit\b[\s\S]*\bcommit\b/i, command) || screen(GH_PR_COMMAND, command);
+  return screen(GIT_COMMIT, command) || screen(GH_PR_COMMAND, command);
 }
 
 // The same broad screen for a push (`git ... push`), so a guard that cannot load refuses it as on Codex.
 function mayPush(command) {
-  return screen(/\bgit\b[\s\S]*\bpush\b/i, command);
+  return screen(GIT_PUSH, command);
 }
 
 // The string values of a tool input, joined by spaces: the words as the shell gets them, so a tab or a
