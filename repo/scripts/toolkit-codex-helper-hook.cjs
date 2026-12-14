@@ -375,7 +375,9 @@ function inToolkitFolder(input) {
     const homes = [home, real(home)];
     const base = typeof input?.cwd === 'string' && input.cwd ? path.resolve(input.cwd) : process.cwd();
     const args = input?.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
-    const folders = [base, ...['workdir', 'cwd'].filter(field => typeof args[field] === 'string' && args[field]).map(field => shellFolder(base, args[field]))];
+    // Each named folder as the merge hold resolves it, and as a plain path too, so no folder the screen
+    // read before goes unread.
+    const folders = [base, ...['workdir', 'cwd'].filter(field => typeof args[field] === 'string' && args[field]).flatMap(field => [shellFolder(base, args[field]), path.resolve(base, args[field])])];
     return folders.some(folder => [folder, real(folder)].some(item => homes.some(toolkit => within(item, toolkit))));
   } catch { return true; }
 }
