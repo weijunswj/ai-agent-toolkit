@@ -733,7 +733,7 @@ test('a G2 return made on a merge train PR is consumed on the task whose PR the 
 
   await t.test('T4 the task\'s PR is in the open train\'s "### Ejected" table (never boarded, still open at that head): not counted', () => {
     const w = world({ prs: [[MEMBER, 'OPEN']] });
-    const body = realBody({ members: [[OTHER_TASK, OTHER_HEAD]], ejected: [{ pr: MEMBER, head: MEMBER_HEAD, reason: 'conflicts with the train; land it on its own or rejoin after a delta review of the resolution' }] });
+    const body = realBody({ members: [[OTHER_TASK, OTHER_HEAD]], ejected: [{ pr: MEMBER, head: MEMBER_HEAD, reason: 'conflicts with the train; land it on its own, or rejoin once find --pr says its resolution carries or is reviewed' }] });
     assert.match(body, new RegExp(`^### Ejected$[\\s\\S]*^\\| #${MEMBER} \\| \`${MEMBER_HEAD}\` \\|`, 'm'), 'the tool lists the PR under its Ejected table');
     openTrain(w, body);
     w.record('G2', TRAIN_HEAD);

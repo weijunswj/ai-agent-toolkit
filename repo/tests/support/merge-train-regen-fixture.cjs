@@ -39,7 +39,7 @@ const BUMP = [
   'process.exit(synced.status);',
   '',
 ].join('\n');
-const REASON = 'conflicts with the train; land it on its own or rejoin after a delta review of the resolution';
+const REASON = 'conflicts with the train; land it on its own, or rejoin once find --pr says its resolution carries or is reviewed';
 
 // Text files are copied with LF line endings, as Git stores them (a Windows checkout may hold CRLF).
 function copyReal(f, rels) {
