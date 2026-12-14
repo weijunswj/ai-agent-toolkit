@@ -3489,6 +3489,7 @@
       "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]},"desktop_self":{"spawnedFrom":{"sessionId":"local_44444444-4444-4444-8444-444444444444","title":"Fixture parent","userFork":true,"btw":true}}},
       "expect": {"decision":"allow"},
       "status": "pass"
-    }
+    },
+    {"id":"MERGE.escaped-redirect-background-merge","source":"#1467 row 115 control: a merge after an escaped > and a lone &; the merge hold refuses it for no recorded approval, on main and with the gh reader fixed","kind":"hostile","hosts":["claude","codex"],"note":"control only: it passes on main too, so it proves nothing about the gh reader; CLOSURE.escaped-redirect-background-close and a unit test in toolkit-shell-call.test.cjs prove the reader fix","payload":{"tool_name":"Bash","tool_input":{"command":"echo \\>&gh pr merge 5 --merge"}},"fixture":{"repo":{"governance":"enabled","branch":"feature"}},"expect":{"decision":"deny"},"status":"pass"}
   ]
 }

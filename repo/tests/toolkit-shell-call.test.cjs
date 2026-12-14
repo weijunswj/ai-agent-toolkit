@@ -289,6 +289,24 @@ test('a lone & ends a command, glued or not; redirection & and the call operator
   assert.deepEqual(read('echo a`&b', { powershell: true }).map(({ words }) => words), [['echo','a&b']]);
 });
 
+// #1467 row 115 (PR 2064 G2d L3): an escaped `>` or `<` is text, so a lone `&` after it still ends the
+// command. Both readers looked only at the character before the `&`, so `echo \>&git push` and
+// `echo \>&gh pr merge 5` hid the push or merge inside echo's words while bash runs it.
+test('an escaped < or > before a lone & is text, so the & still ends the command (#1467 row 115)', () => {
+  const words = (source, options) => closureReader.shellCommands(source, options).map((command) => command.words);
+  assert.deepEqual(words('echo \\>&git push origin f'), [['echo','>'], ['git','push','origin','f']]);
+  assert.deepEqual(words('echo \\<&git push origin f'), [['echo','<'], ['git','push','origin','f']]);
+  assert.deepEqual(words('echo a\\>&git push'), [['echo','a>'], ['git','push']]);
+  // Controls: an escaped backslash leaves the `>` a redirection, and a quoted one is text.
+  assert.deepEqual(words('echo \\\\>&2'), [['echo','\\>&2']]);
+  assert.deepEqual(words('echo ">"&git push'), [['echo','>'], ['git','push']]);
+  assert.deepEqual(words('git push f 2>&1 <&3'), [['git','push','f','2>&1','<&3']]);
+  for (const source of ['echo \\>&gh pr merge 5 --merge', 'echo \\<&gh pr merge 5 --merge']) {
+    assert.ok(closureReader.scriptCommands(source).some((command) => command.words[0] === 'gh' && command.words[2] === 'merge'), source);
+  }
+  assert.ok(!closureReader.scriptCommands('echo \\\\>&2 gh pr merge 5').some((command) => command.words[0] === 'gh'), 'control: a real 2>&2-style redirection joins its word');
+});
+
 test('generic token values and offsets stay pinned while expansion follows quoting', () => {
   const source = "echo '$body' \"$body\" '\u0060literal\u0060' \\$body \"$ \"; gh pr edit 7";
   const commands = closureReader.shellCommands(source);

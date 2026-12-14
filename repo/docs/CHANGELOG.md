@@ -1,5 +1,57 @@
 # Toolkit Changelog
 
+## 3.311.1
+
+### Fixed
+
+- **A held closed-PR watermark is now reported:** in an organisation's repository run only by the cloud sweep, the GitHub login is never read, so the sweep kept the closed-PR watermark before every person's close it could not judge, read more closed pull requests each pass, and said nothing. A complete pass that keeps the watermark for that reason now raises one `PR_SCAN_HELD` finding on the parent; its report names the held watermark, the pull requests it could not judge and why the login is unread. Running refresh from the controller's own computer, signed in with gh, judges them, moves the watermark and resolves it.
+- **A test now proves the watermark still moves while the login is unread:** a pass that cannot read the login still moves the watermark past closes it can judge (a bot's, or one its task already records); no test checked that before, so code that held it for every close passed.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** it adds the finding code `PR_SCAN_HELD`, which older copies refuse.
+
+## 3.311.0
+
+### Fixed
+
+- **Push checks read an escaped `>` or `<` before `&` as text:** `echo \>&git push origin feature` ran the push in bash while the credential, force-push and evidence-store checks read it as words of `echo`, so a committed credential went out unchecked. Both shell readers, and the gh command reader the merge hold and issue-closure checks use, now treat only an unescaped `<` or `>` as the start of a redirection like `2>&1`.
+- **Push checks read a backtick redirection target as one word:** `` git push origin feature > `echo push.log` `` read the words inside the backticks as branches, so the credential check could not resolve them and checked nothing. The push checks now read a line with a backtick two bash ways: with each backtick span kept whole, as bash runs it, and with the backtick escaping the next character, so a push after `;` or a line break with more of an unquoted span after it, or after an ANSI-C `$'...'` quote that holds a backtick, is still read. Where PowerShell may run the line (Claude Code's PowerShell tool, Codex), it is read the PowerShell way too.
+
+### Added
+
+- **Saved keys before "no access":** the global rules' Tool Preference section tells every agent to check the saved keys (`toolkit env status`, names only) and use a fitting one through `toolkit env run` before saying a key or token is missing, and to name `toolkit env edit` when none fits. The controller rules point capability checks at it.
+- **Split big tasks to fill idle lanes:** the controller rules say that when free lanes outnumber tasks ready to start, the controller splits the biggest remaining tasks along file lines into new tasks with `programme.cjs file`, moving the split rows and recording one decision on the source task; the open-PR cap and one gate per task still hold.
+
+## 3.310.5
+
+### Fixed
+
+- **The unclaimed-tests check follows a root-level script by a path only when the path can be the root:** a `/` before the name followed a root `test` script whatever came before it, so `npx jest src/test`, `ls docs/test` or a URL ending `/test` were read as running it. Now the part before the `/` must hold no name (`./test`, `../test`, `${{ github.workspace }}/test`, `$(pwd)/test`, `` `pwd`/test ``, `%DIR%\test`) or end a variable (`$DIR/test`, a PowerShell scoped variable such as `$env:GITHUB_WORKSPACE/test` or `$script:Root/test`, cmd's `%~dp0..\test`); a folder or host name there, a written-out absolute path such as `D:\a\app\app\test` included, names another file.
+- **The unclaimed-tests check follows more shapes that run a root-level script:** the end-of-options marker (`bash -- test`, `bash -o pipefail -- test`), an option's value word (`pwsh -ExecutionPolicy Bypass -File test`), the file read into a shell's input (`bash < test`, `bash -s <test`) and `cat test | bash` are now followed, in CI steps, package.json scripts and the scripts they call. The word after a command option (`bash -c`, pwsh's `-Command`) is code, so it is never read as the option's value, and a here-document (`<<`) runs no file.
+- **Default-branch protection's no-masking check (P4) sees more later writes into `.toolkit`:** a step after the Toolkit checkout whose `path` is a pattern (`*`, `?` or `[`, as `actions/cache` takes) leaves it unverified, since the pattern can match `.toolkit`, and `actions/download-artifact` with no path now counts as writing the workspace root, as `actions/checkout` does. Another action with no `path` stays outside the wiring model, like a `run` step.
+
+## 3.310.4
+
+### Fixed
+
+- **A stacked join cannot name its own train as the one below:** `join` took a stacked train's `onto` that named the train being joined, so a hand-written commit already pushed into that train passed as the train below. It now refuses an `onto` with the joined train's number or branch.
+- **The default branch is read, never assumed:** a `--live` file with no `default_branch` was taken as `main` by `find`, `build`, `join` and `land`. They now refuse it as unread, and a default branch read as a range such as `main..x` refuses too.
+- **A train lands only into the default branch:** `land` now refuses a train pull request based on any other branch (or one whose base cannot be read), naming the retarget step, since the check for open pull requests the train would mark merged counts only those based on the default branch.
+
+## 3.310.3
+
+### Fixed
+
+- **Codex refuses more calls when a check stalls:** when the merge hold or the issue closure check never finishes loading, Codex's hook now refuses, within its time limit, the calls those checks would have refused: work in Toolkit's own folder or on its user-state files, a folder move, commands that name Toolkit's hook scripts, Claude or Codex launches that mention merging or run `env`, encoded PowerShell commands, deeply nested shells, `gh issue close`, pull request commands with options such as `-R` between their words, `gh` commands the closure check cannot read, and connector pull request, close-issue and GraphQL tools. Before, these ran once the hook hit its 120-second timeout. Claude Code already refused them.
+- **Quick screens stay fast on long commands:** the Codex and Claude Code hooks' first screens look for a program word and its subcommand apart, so a very long command no longer takes tens of seconds to screen, and a pull request command with options between its words is screened on both hosts.
+
+## 3.310.2
+
+### Fixed
+
+- **The live-data case checker says which id shapes it takes:** when `live-cases-check.cjs` refuses a record id as not opaque, its message now names the limits of the prefixed shape: a prefix of 1 to 8 lower-case letters, then `_` or `-`, then a token of 8 to 40 letters and digits with a digit in it. Before, an id such as `inv_A1B2` or `INV_a1b2c3d4` was refused while the message said its shape was allowed. The rehearsal guide names the same limits, says the refused token is just a word and a number either way round (a name next to a number), and says a name in the prefix or split by a number, such as `smith_19850101` or `user_Jane1985Doe`, still passes the shape. New tests pin the 2-letter and 1-digit edges of that rule, each way.
+
 ## 3.310.1
 
 ### Fixed
