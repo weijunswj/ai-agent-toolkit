@@ -16,7 +16,7 @@ test('approved safe helper proposal completes in the same setup flow and preserv
   writeFile(configPath, original.toString('utf8'));
   const result = run([
     '--execute', '--repo-root', setupRepo, '--repo-remote', origin,
-    '--yes-recommended', '--skip-codex-plugin-auto-refresh', '--codex-delegation-control', 'limit',
+    '--yes-recommended', '--skip-codex-plugin-auto-refresh', '--codex-helper-capacity', 'one-helper',
     '--approve-codex-config-proposal'
   ], { env: isolatedHomeEnv(root), timeout: 300000 });
   assert.equal(result.status, 0, result.stderr || result.stdout);

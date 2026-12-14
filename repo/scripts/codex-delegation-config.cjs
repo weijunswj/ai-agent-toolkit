@@ -992,7 +992,6 @@ async function configureCodexDelegation(configPath = codexConfigPath(), options 
     ...result,
     editor: edit.editor || 'injected test editor',
     proposed_block: runtime === RUNTIMES.V2 ? expectedV2Block(helperCount, initial.eol || '\n', { manageEnablement }) : expectedLegacyBlock(helperCount, initial.eol || '\n'),
-    migrated_legacy_block: initial.status === 'migration-required',
     repaired_malformed_toolkit_material: repairableMalformed,
     repair: repairableMalformed ? initial.repair : undefined,
     migrated_v2_boolean_enablement: initial.status === 'enablement-migration-required',
@@ -1062,17 +1061,10 @@ function removeCodexDelegation(configPath = codexConfigPath(), options = {}) {
 async function delegationResultForChoice(choice, configPath = codexConfigPath(), options = {}) {
   const runtime = options.runtime || RUNTIMES.UNKNOWN;
   const current = inspectCodexDelegationConfig(configPath, runtime);
-  if (choice === 'skip') return { ...current, status: 'skipped', changed: false, detail: 'Codex helper-capacity configuration was explicitly skipped.' };
   if (choice === 'remove') return removeCodexDelegation(configPath, { ...options, approveCapacityResetRisk: true });
   if (choice === 'keep') {
     return { ...current, status: current.status === 'configured' ? 'configured' : 'kept', changed: false, detail: current.status === 'configured' ? current.detail : `${current.detail} Current helper capacity was kept unchanged.` };
   }
-  if (choice === 'migrate') {
-    if (runtime !== RUNTIMES.V2 || current.status !== 'migration-required') return { ...current, changed: false, detail: `${current.detail} No exact Toolkit-managed legacy setting is available to migrate.` };
-    if (options.approvedProposal) return configureCodexDelegation(configPath, { ...options, helperCount: options.helperCount });
-    return configureCodexDelegation(configPath, { ...options, helperCount: current.helper_count });
-  }
-  if (choice === 'ram-safe') return configureCodexDelegation(configPath, { ...options, helperCount: CODEX_V2_RAM_SAFE_HELPERS });
   if (choice === 'custom') return configureCodexDelegation(configPath, options);
   throw new Error(`Unsupported helper-capacity choice: ${choice}`);
 }

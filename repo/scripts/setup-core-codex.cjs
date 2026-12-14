@@ -12,23 +12,22 @@ const { describeResult: describeGlobalRules } = require('./toolkit-global-rules.
 const { CodexToolkitInstall, describeHookStates } = require('./toolkit-codex-install-state.cjs');
 
 // The helper answers that change config.toml, so setup checks the runtime with Codex first.
-const HELPER_CHANGES = Object.freeze(['one-helper', 'root-only', 'custom', 'migrate', 'remove']);
+const HELPER_CHANGES = Object.freeze(['one-helper', 'root-only', 'custom', 'remove']);
 
 function defineCodexSetup({ RUNTIMES, defaultCodexPluginCachePath, expectedToolkitVersion, nodeScriptArgs, printDelegationPreview, printDelegationRemovalPreview, runNativePluginJsonPhase, setupGlobalRules }) {
-  function selectedHelperCount(args, current) {
+  function selectedHelperCount(args) {
     const choice = args.setupChoices.codexHelperCapacity;
     if (choice === 'one-helper') return 1;
     if (choice === 'root-only') return 0;
     if (choice === 'custom') return args.codexHelperCount;
-    if (choice === 'migrate') return current.delegation.helper_count;
     return null;
   }
 
   function needsPipedCodexProposalApproval(args, current) {
     if (args.host !== 'codex' || args.approveCodexConfigProposal) return false;
     const choice = args.setupChoices.codexHelperCapacity;
-    if (!['one-helper', 'root-only', 'custom', 'migrate', 'remove'].includes(choice)) return false;
-    const helperCount = selectedHelperCount(args, current);
+    if (!HELPER_CHANGES.includes(choice)) return false;
+    const helperCount = selectedHelperCount(args);
     if (choice === 'custom' && !Number.isSafeInteger(helperCount)) return false;
     // Before the answers the runtime may be read from the file only; when it is unknown, either
     // form needing a confirmation means the piped answer may hold one.
@@ -60,17 +59,11 @@ function defineCodexSetup({ RUNTIMES, defaultCodexPluginCachePath, expectedToolk
       return null;
     }
     const choice = args.setupChoices.codexHelperCapacity;
-    if (!['one-helper', 'root-only', 'custom', 'migrate', 'remove'].includes(choice)) {
+    if (!HELPER_CHANGES.includes(choice)) {
       assertQuestionBankConsumed();
       return null;
     }
-    if (current.delegation.status === 'migration-required' && choice !== 'migrate') {
-      throw new Error('Selected helper setting remains unapplied. The exact old Toolkit helper block can only change through the explicit `migrate` choice; choose `migrate` or `keep`.');
-    }
-    if (choice === 'migrate' && (current.runtime.runtime !== RUNTIMES.V2 || current.delegation.status !== 'migration-required')) {
-      throw new Error('Selected helper setting remains unapplied. No exact old Toolkit helper block is available to migrate; choose an ordinary helper setting or `keep`.');
-    }
-    const helperCount = selectedHelperCount(args, current);
+    const helperCount = selectedHelperCount(args);
     const previewOptions = {
       runtime: current.runtime.runtime,
       setupScriptPath: path.resolve(__dirname, 'setup-toolkit.cjs'),
@@ -134,14 +127,13 @@ function defineCodexSetup({ RUNTIMES, defaultCodexPluginCachePath, expectedToolk
     const configPath = current.delegation.config_path || delegation.codexConfigPath();
     const options = {
       runtime: current.runtime.runtime,
-      helperCount: selectedHelperCount(args, current),
+      helperCount: selectedHelperCount(args),
       codexCommand: args.codexCli,
       codexHome: delegation.defaultCodexHome(),
       setupScriptPath: path.resolve(__dirname, 'setup-toolkit.cjs'),
       allowUserOwnedReplacement: args.approveCodexConfigProposal,
     };
-    if (!['migrate', 'one-helper', 'root-only', 'custom', 'remove'].includes(choice)) return delegation.delegationResultForChoice(choice, configPath, options);
-    if (choice === 'migrate') options.helperCount = current.delegation.helper_count;
+    if (!HELPER_CHANGES.includes(choice)) return delegation.delegationResultForChoice(choice, configPath, options);
     const preview = args.codexDelegationPreview;
     if (preview?.selected_outcome_matches === true) {
       const verifiedNoop = delegation.previewCodexDelegation(configPath, {

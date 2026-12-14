@@ -14,7 +14,7 @@ test('downstream setup failure cannot mutate Codex config or create a backup', (
   const result = run([
     '--execute', '--repo-root', setupRepo, '--repo-remote', origin,
     '--yes-recommended', '--skip-codex-plugin-auto-refresh',
-    '--codex-delegation-control', 'limit'
+    '--codex-helper-capacity', 'one-helper'
   ], { env: isolatedHomeEnv(root), timeout: 300000 });
   assert.notEqual(result.status, 0);
   assert.deepEqual(fs.readFileSync(configPath), original);
@@ -30,7 +30,7 @@ test('final bridge audit failure occurs before delegation config commitment', ()
   const result = run([
     '--execute', '--repo-root', setupRepo, '--repo-remote', origin,
     '--yes-recommended', '--skip-codex-plugin-auto-refresh',
-    '--codex-delegation-control', 'limit', '--codex-cli', createFakeCodexAppServer(root)
+    '--codex-helper-capacity', 'one-helper', '--codex-cli', createFakeCodexAppServer(root)
   ], {
     env: { ...isolatedHomeEnv(root), SETUP_FAKE_AUDIT_MALFORMED: '1' },
     timeout: 300000,
