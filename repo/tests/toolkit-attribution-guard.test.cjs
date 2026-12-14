@@ -1047,3 +1047,56 @@ test('a push reads no shell redirection or background & as a branch, in every sh
     assert.deepEqual(read(`& git push origin feat`, shell), [['feat']], `${shell}: call operator`);
   }
 });
+
+// #1467 row 112 (PR 2064 G2 L1): bash runs a backtick span as one command substitution, so a redirection
+// target written as one (`> \`echo push.log\``) is a single word however many words are inside it. Read
+// with the backtick as an escape, its inner words were read as branches, the credential check could not
+// resolve them and checked nothing. Where PowerShell may run the line, its own reading (the backtick an
+// escape, the words after the target pushed) is read too.
+test('a backtick redirection target is one word in the bash reading (#1467 row 112)', () => {
+  const { outgoingTargets } = require('../scripts/toolkit-attribution-guard.cjs');
+  const folder = path.resolve(os.tmpdir(), 'row-112');
+  const P = ['git', 'push'].join(' ');
+  const B = String.fromCharCode(96);
+  const read = (command, shell) => outgoingTargets(command, folder, shell).map(target => target.destinations);
+  for (const [command, branches] of [
+    [`${P} origin feat > ${B}echo push.log${B}`, ['feat']],
+    [`${P} origin feat >${B}echo push.log${B}`, ['feat']],
+    [`${P} origin feat 2> ${B}echo err${B}.log`, ['feat']],
+    [`${P} origin feat > ${B}echo a b${B} other`, ['feat', 'other']],
+    [`${P} origin feat > ${B}echo a ${String.fromCharCode(92)}${B}b${B} other`, ['feat', 'other']],
+    [`${P} origin feat > ${B}echo unclosed`, ['feat']],
+  ]) assert.deepEqual(read(command, 'posix')[0], branches, command);
+  // Where PowerShell may run it, both readings are taken: bash's as above, and PowerShell's, where the
+  // backtick escapes and every word after the target goes to git.
+  const both = read(`${P} origin feat > ${B}x other`, null);
+  assert.deepEqual(both[0], ['feat'], 'bash reading');
+  assert.ok(both.slice(1).some(branches => branches.includes('other')), 'PowerShell reading still reads other');
+  // Controls: a backtick span that is not a target stays one word, read as written, and a plain target
+  // drops only itself.
+  assert.deepEqual(read(`${P} origin feat ${B}echo a b${B}`, 'posix')[0], ['feat', `${B}echo a b${B}`]);
+  assert.deepEqual(read(`${P} origin feat > push.log other`, 'posix'), [['feat', 'other']]);
+});
+
+// PR 2089 G2 M1: the span reading alone hid a push bash runs. A push inside a backtick span runs as a
+// command substitution, and an ANSI-C quote holds a backtick as text where the span reading opened a span
+// that swallowed a top-level push. A line with a backtick is read with the backtick as an escape too, so
+// each push is still read on the bash-only Claude Code Bash tool.
+test('a push a backtick span would hide is still read on the bash-only reading (PR 2089 G2 M1)', () => {
+  const { outgoingTargets } = require('../scripts/toolkit-attribution-guard.cjs');
+  const folder = path.resolve(os.tmpdir(), 'row-112-m1');
+  const P = ['git', 'push'].join(' ');
+  const B = String.fromCharCode(96);
+  const Q = String.fromCharCode(39);
+  const BS = String.fromCharCode(92);
+  const pushes = (command) => outgoingTargets(command, folder, 'posix').filter((target) => target.destinations?.includes('feature'));
+  for (const command of [
+    `echo ${B}x; ${P} origin feature; y${B}`,
+    `echo ${B}x\n${P} origin feature\ny${B}`,
+    `echo ${B}x; ${P} --force origin feature; y${B}`,
+    `echo $${Q}${BS}${Q}${B}${Q} ; ${P} origin feature ; echo ${Q}${B}${Q}`,
+    `echo $${Q}${BS}${Q}${B}${Q} ; ${P} --force origin feature ; echo ${Q}${B}${Q}`,
+  ]) assert.ok(pushes(command).length, command);
+  // Control: a backtick span with no push in it adds no push.
+  assert.deepEqual(outgoingTargets(`echo ${B}date${B}`, folder, 'posix'), []);
+});

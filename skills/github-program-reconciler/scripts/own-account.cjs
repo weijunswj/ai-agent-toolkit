@@ -121,6 +121,17 @@ function claimsFor(account, pr, recorded = false) {
   return scope === 'all' || (scope === 'recorded' && recorded === true);
 }
 
+// The pull requests in `listed` closed after the closed-list `watermark` that `account` could not judge:
+// while the login is unread, a person's (claims 'recorded') that `settled(pr)` does not already place (a
+// task's claim on record, a train, an excluded bot). Each keeps the watermark, since past it the closed
+// list never shows it again and no later pass could raise its PR_WITHOUT_TASK; the pass that keeps it
+// raises PR_SCAN_HELD. [] with no watermark or no account, and always [] once the login is read.
+function unjudgedCloses(account, listed, watermark, settled) {
+  if (!watermark || !account) return [];
+  return listed.filter(pr => pr.state !== 'OPEN' && pr.closed_at && Date.parse(pr.closed_at) > Date.parse(watermark)
+    && account.claims(pr) === 'recorded' && !settled(pr));
+}
+
 // Whether task `issue`'s stored document (`docOf(issue)`) already records pull request `number`, as
 // its tracked PR or in its PR history: the claims an unread login keeps (claimsFor).
 function recordedOn(docOf) {
@@ -145,4 +156,4 @@ function unclaimedRow(where, pr, account, scope) {
     next: `held: your GitHub login could not be read (${account.reason}), so whose pull request this is was not judged`, ...facts };
 }
 
-module.exports = { OwnAccount, aboardProblems, claimsFor, commentAuthor, openerOf, readSignedIn, recordedOn, unclaimedRow };
+module.exports = { OwnAccount, aboardProblems, claimsFor, commentAuthor, openerOf, readSignedIn, recordedOn, unclaimedRow, unjudgedCloses };
