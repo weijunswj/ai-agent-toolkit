@@ -542,7 +542,7 @@ test('O-27 the stop text asks for the owed work only, and a message to the owner
   // 13 Dec 2026 (owner, #1808): the controller printed the Needs-you heading over a "." on nearly every
   // automated turn, so the text says the "." stands alone, with no heading; only a task auto-merge landing
   // notice may follow it (PR 2079 G2 L1).
-  assert.match(reason, /^Toolkit owed check: this turn leaves work owed\. Do each owed item now, or record the reason it waits\. Then reply with only a \*\*Needs you:\*\* numbered list of the owner's own steps, each item "\*\*Title:\*\* what they do", when a step is theirs \(steps below that go to the owner included\), or a single "\." when none is\. With no owner step the reply is that bare "\.": no \*\*Needs you:\*\* heading, and nothing else but the landing notice below\. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task \(a readable one where it fits: `pr #<n>: \.\.\.`, `task #<n>: \.\.\.` or `toolkit <x\.y\.z>: \.\.\.`\), until that is done\. An owner step's needed text stays in its item as given: the merge summary before Toolkit's merge card, and any exact line a step below gives\. A pull request landed this turn under task auto-merge adds its one-line notice \(what landed, its effect, how to undo it\) after the list or the "\."\. No other status, summary or list of what you did, and never repeat your last message or ask its question again\.\n/);
+  assert.match(reason, /^Toolkit owed check: this turn leaves work owed\. Do each owed item now, or record the reason it waits\. Then reply with only a \*\*Needs you:\*\* numbered list of the owner's own steps, each item "\*\*Title:\*\* what they do", when a step is theirs \(steps below that go to the owner included\), or a single "\." when none is\. With no owner step the reply is that bare "\.": no \*\*Needs you:\*\* heading, and nothing else but the landing notice below\. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task \(a readable one where it fits: `pr #<n>: \.\.\.`, `task #<n>: \.\.\.` or `toolkit <x\.y\.z>: \.\.\.`\), until that is done; a wait for a build slot, a free lane or the pick order goes in its next_action, never a blocker\. An owner step's needed text stays in its item as given: the merge summary before Toolkit's merge card, and any exact line a step below gives\. A pull request landed this turn under task auto-merge adds its one-line notice \(what landed, its effect, how to undo it\) after the list or the "\."\. No other status, summary or list of what you did, and never repeat your last message or ask its question again\.\n/);
   assert.doesNotMatch(reason, /no message to them|end the turn with no message/);
   // No step sends the agent to write the owner a reason.
   assert.doesNotMatch(reason, /in your reply|say so|say in/i);
@@ -1643,7 +1643,7 @@ test('red-first (#1467 row 30): a waiting owner test stays off until its wait cl
   const listed = fx.run();
   assert.equal(listed.outcome, 'BLOCK');
   assert.match(listed.output.reason, /Steps waiting on the owner that can run now \(1\):\n- your test of #1456 on PR #1590 \(needs Toolkit 3\.213\.3; 3\.213\.4 is installed\)/);
-  assert.match(listed.output.reason, /List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task \(a readable one where it fits: `pr #<n>: \.\.\.`, `task #<n>: \.\.\.` or `toolkit <x\.y\.z>: \.\.\.`\), until that is done\./);
+  assert.match(listed.output.reason, /List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task \(a readable one where it fits: `pr #<n>: \.\.\.`, `task #<n>: \.\.\.` or `toolkit <x\.y\.z>: \.\.\.`\), until that is done; a wait for a build slot, a free lane or the pick order goes in its next_action, never a blocker\./);
   assert.deepEqual(fx.run(), { outcome: 'REMINDED', output: { systemMessage: LINE } });
 });
 
@@ -1754,6 +1754,21 @@ test('S1 M3 rows 3, 6 and 7: an owner-opened turn that ends without the waiting 
       assert.equal(fx.run().outcome, 'BLOCK', `${name}: a later owner turn that misses it again`);
     }
   }
+});
+
+// #2069 S1 gap C (G0 acceptance 4): a compaction summary row (older turn number and time; 3 of 9 in the 12-13 Dec
+// controller chat came inside an owner turn) opens no turn. Red on 872d21e: it read as a newer non-owner turn.
+const compacted = (fx, hoursAgo, turnOrigin = 'human') => { fx.rows.push({ type: 'user', sessionId: SESSION, timestamp: iso(NOW - hoursAgo * HOUR), isCompactSummary: true,
+  turnPosition: { promptIndex: 1, turnIndex: 1 }, turnOrigin, message: { role: 'user', content: 'This session is being continued from a previous conversation.' } }); return fx; };
+test('#2069 S1 gap C: a compaction inside an owner turn opens no turn, so that turn still stops once without the waiting start', t => {
+  const base = () => refuseStart(fixture(t).controller(), 'A', { hoursAgo: 2 });
+  const owner = compacted(opens(base()), 0.9).shell('git status', { hoursAgo: 0.7 }).writeTranscript().desktop().net([]);
+  assert.match(said(owner.run()), WAITMISS);
+  assert.deepEqual(hook.scanTranscript(owner.transcript, SESSION, NOW).turns.map(turn => turn.owner), [true], 'one turn, the owner\'s');
+  // Controls: a compaction in an automated turn stops nothing; a Remote Control refusal after one in an owner turn keeps the fallback.
+  assert.equal(compacted(opens(base(), { owner: false }), 0.9, 'system').shell('git status', { hoursAgo: 0.7 }).writeTranscript().desktop().net([]).run().outcome, 'REMINDED');
+  const remote = refuseStart(compacted(opens(fixture(t).controller()), 0.9), 'B', { text: REFUSED_REMOTE, hoursAgo: 0.7 }).writeTranscript().desktop().net([]);
+  assert.deepEqual(remote.run(), nextLine('Starts on your next message: B; if it is refused again, start it in the desktop app'));
 });
 
 test('S4.8 and S4.9 Toolkit\'s own refusals wait for nothing and say nothing; an unknown error is one note, never a stop', t => {
