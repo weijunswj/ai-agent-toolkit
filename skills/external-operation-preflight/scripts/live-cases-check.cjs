@@ -28,8 +28,8 @@ const CASE_REASONS = Object.freeze([
   'bug_repro', 'data_shape', 'old_format', 'reference_data', 'large_record', 'ai_output', 'export'
 ]);
 // An opaque record id is one of these shapes: a number of up to 64 digits, a UUID, lower-case hex,
-// a ULID, or a prefix of 1 to 8 lower-case letters, then _ or -, then a token of 8 to 40 letters and
-// digits with a digit in it (such as cus_8f3k2m9q). The token is never just a word of two or more
+// an upper-case ULID (a lower-case one fails closed), or a prefix of 1 to 8 lower-case letters,
+// then _ or -, then a token of 8 to 40 letters and digits with a digit in it (such as cus_8f3k2m9q). The token is never just a word of two or more
 // letters and a number, either way round (jane-smith1985, user_1985JaneDoe),
 // the shape of a name with a birth year or date. That also refuses some random tokens: about 1 in 9
 // of 8 characters, 1 in 25 of 14 and under 1 in 100 of 24 or more (a token with no digit already
@@ -84,7 +84,7 @@ function checkCase(item, where, reasons) {
     }
   }
   if (!opaque(item.id)) {
-    fail(reasons, REASONS.FIELD_NOT_OPAQUE, `${where}.id is not an opaque record id: text that is a number of up to 64 digits, a UUID, lower-case hex of 8 to 64 characters, a ULID, or a prefix of 1 to 8 lower-case letters, then _ or -, then a token of 8 to 40 letters and digits with a digit in it that is not just a word of 2 or more letters and a number, either way round (so a letter-code id such as INV2024001 fails, like smith1985); never a name (with or without a number), email, address or free text`);
+    fail(reasons, REASONS.FIELD_NOT_OPAQUE, `${where}.id is not an opaque record id: text that is a number of up to 64 digits, a UUID, lower-case hex of 8 to 64 characters, an upper-case ULID, or a prefix of 1 to 8 lower-case letters, then _ or -, then a token of 8 to 40 letters and digits with a digit in it that is not just a word of 2 or more letters and a number, either way round (so a letter-code id such as INV2024001 fails, like smith1985); never a name (with or without a number), email, address or free text`);
   }
   if (!CASE_REASONS.includes(item.reason)) fail(reasons, REASONS.CASES_INVALID, `${where}.reason must be one of ${CASE_REASONS.join(', ')}`);
   if (typeof item.approval !== 'string' || !REFERENCE.test(item.approval)) {
