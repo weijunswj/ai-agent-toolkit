@@ -117,6 +117,9 @@ test('guidance moved out of root AGENTS.md is still reachable from a loaded laye
     ['repo/docs/agent-playbooks/INDEX.md', ROOT_AGENTS],
     ['Check long runs early against their usual time', GLOBAL],
     ['## Long Runs', read('skills/toolkit-playbooks/fast-tests-and-sharding.md')],
+    // Owner principles: one in, one out for always-on parts (global), no backwards compatibility (Toolkit only).
+    ['- **One in, one out:** a new hook, finding code or always-on rule line removes or merges one, or says why not.', GLOBAL],
+    ['- **No backwards compatibility:** Toolkit is not an app deployment', ROOT_AGENTS],
   ];
   for (const [text, layer] of moved) assert.ok(layer.includes(text), text);
   assert.doesNotMatch(ROOT_AGENTS, /^<!-- AI-AGENT-TOOLKIT:|Decision traces|one pending owner question/m);

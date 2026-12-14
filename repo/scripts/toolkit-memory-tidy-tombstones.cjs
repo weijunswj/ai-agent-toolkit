@@ -327,10 +327,15 @@ class Tombstones {
 }
 
 // The recheck's lines for a chat (check, apply and recheck print them). `script` is the tidy script
-// for the put-back command. Returns '' when there is nothing recorded and `quiet` is set.
-function recheckText(result, { script, environment = process.env, quiet = false, version = null }) {
+// for the put-back command; `all` when the recheck read every memory folder on this computer, not only
+// this repository's. Returns '' when there is nothing recorded and `quiet` is set.
+function recheckText(result, { script, environment = process.env, quiet = false, version = null, all = false }) {
   const { results, counts, notCompared } = result;
-  if (!results.length) return quiet ? '' : '**Removed notes:** memory tidy has removed none of this repository\'s notes on this computer, so there is nothing to check again.';
+  if (!results.length) {
+    if (quiet) return '';
+    const where = all ? 'no notes from any memory folder' : 'none of this repository\'s notes';
+    return `**Removed notes:** memory tidy has removed ${where} on this computer, so there is nothing to check again.`;
+  }
   const out = [`**Removed notes, checked again** (${plural(results.filter(item => item.file).length, 'removed note')}${version ? ` against Toolkit ${version}` : ''})`];
   const where = item => `\`${homeRelative(item.folder, environment)}\`, removed by preview ${item.preview}`;
   // The put-back offer or, when a different note now has that name (restore-note refuses to write
