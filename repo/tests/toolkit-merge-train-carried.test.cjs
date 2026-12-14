@@ -56,7 +56,7 @@ const ROWS = [
       const clash = f.branch('pr-3', { 'a.txt': 'one\nTWO from 3\nthree\n' });
       const { result, manifest } = buildTrain(f, [f.member(1, one), f.member(3, clash)]);
       assert.deepEqual(result.boarded, [1]);
-      assert.deepEqual(result.ejected.map(row => [row.pr, row.reason]), [[3, 'conflicts with the train; land it on its own or rejoin after a delta review of the resolution']]);
+      assert.deepEqual(result.ejected.map(row => [row.pr, row.reason]), [[3, 'conflicts with the train; land it on its own, or rejoin once find --pr says its resolution carries or is reviewed']]);
       assert.equal(manifest.carried, undefined);
     },
   },
