@@ -102,6 +102,28 @@ function pinnedModel(profile, member) {
   return pin.model;
 }
 
+// fixture.repo.git_shape: one git file written in a shape git reads one way and a line-by-line reader
+// could read another, after every other fixture step. Each proves the governance read follows git.
+const GIT_SHAPES = Object.freeze({
+  // Git reads the origin (a carriage return is whitespace before a quoted subsection).
+  'config-cr-before-subsection': (gitDir) => rewrite(path.join(gitDir, 'config'), text => text.replace('[remote "origin"]', '[remote\r"origin"]')),
+  // Git refuses the file (only a space or tab may come between a key and its =).
+  'config-cr-before-equals': (gitDir) => rewrite(path.join(gitDir, 'config'), text => text.replace(/^(\s*)url = /m, '$1url\r= ')),
+  // Git opens the repository (an object id in upper case is still an object id).
+  'head-upper-case-id': (gitDir) => {
+    const ref = /^ref: (\S+)/.exec(fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8'));
+    const id = ref ? fs.readFileSync(path.join(gitDir, ...ref[1].split('/')), 'utf8').trim() : '';
+    if (!/^[0-9a-f]{40}$/.test(id)) throw new Error('fixture.repo.git_shape head-upper-case-id needs a commit on a loose branch ref');
+    fs.writeFileSync(path.join(gitDir, 'HEAD'), `${id.toUpperCase()}\n`);
+  },
+});
+function rewrite(file, change) {
+  const before = fs.readFileSync(file, 'utf8');
+  const after = change(before);
+  if (after === before) throw new Error(`fixture.repo.git_shape changed nothing in ${path.basename(file)}`);
+  fs.writeFileSync(file, after);
+}
+
 class UsageError extends Error {}
 
 // ---- Corpus ----
@@ -256,8 +278,9 @@ function fixtureErrors(fixture) {
   if (repo !== undefined) {
     if (!repo || typeof repo !== 'object') errors.push('fixture.repo must be an object');
     else {
-      for (const key of Object.keys(repo)) if (!['governance', 'name', 'owner', 'commits', 'worktrees', 'nested_worktrees', 'staged', 'branch', 'task_auto_merge', 'cached_binding_store', 'legacy_answer', 'binding_status', 'can_write', 'remote_main', 'min_toolkit', 'toolkit_refresh', 'origin_copies', 'proof_receipt', 'damaged', 'cached_refresh_error'].includes(key)) errors.push(`fixture.repo has unknown key ${key}`);
+      for (const key of Object.keys(repo)) if (!['governance', 'name', 'owner', 'commits', 'worktrees', 'nested_worktrees', 'staged', 'branch', 'task_auto_merge', 'cached_binding_store', 'legacy_answer', 'binding_status', 'can_write', 'remote_main', 'min_toolkit', 'toolkit_refresh', 'origin_copies', 'proof_receipt', 'damaged', 'git_shape', 'cached_refresh_error'].includes(key)) errors.push(`fixture.repo has unknown key ${key}`);
       if (repo.damaged !== undefined && (!['config', 'head'].includes(repo.damaged) || repo.governance !== 'enabled')) errors.push('fixture.repo.damaged needs governance enabled and is config or head');
+      if (repo.git_shape !== undefined && (!Object.hasOwn(GIT_SHAPES, repo.git_shape) || repo.governance !== 'enabled' || repo.damaged !== undefined)) errors.push(`fixture.repo.git_shape needs governance enabled, no damaged, and is one of ${Object.keys(GIT_SHAPES).join(', ')}`);
       if (repo.cached_refresh_error !== undefined && (typeof repo.cached_refresh_error !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(repo.cached_refresh_error) || repo.governance !== 'enabled')) errors.push('fixture.repo.cached_refresh_error needs governance enabled and is a refresh failure code');
       if (repo.origin_copies !== undefined && (repo.origin_copies !== true || repo.governance !== 'enabled')) errors.push('fixture.repo.origin_copies needs governance enabled and is true or left out');
       if (repo.toolkit_refresh !== undefined && (!['proved', 'edited'].includes(repo.toolkit_refresh) || repo.task_auto_merge === undefined)) errors.push('fixture.repo.toolkit_refresh needs task_auto_merge and is proved or edited');
@@ -785,6 +808,7 @@ class Fixture {
     // or HEAD as 41.
     if (spec.damaged === 'config') fs.writeFileSync(path.join(this.work, '.git', 'config'), Buffer.alloc(49 * 1024));
     if (spec.damaged === 'head') fs.writeFileSync(path.join(this.work, '.git', 'HEAD'), Buffer.alloc(41));
+    if (spec.git_shape) GIT_SHAPES[spec.git_shape](path.join(this.work, '.git'));
   }
 
   // Marks the good read just made with a later refresh's failure `code`, as refreshBindingCache does.
