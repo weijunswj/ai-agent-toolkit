@@ -58,7 +58,7 @@ const ROWS = [
     command: 'verify', state: 'ejected, contained in member', expect: 'refuses: the train holds an ejected pull request',
     run(f) {
       const built = carrying(f);
-      const file = variant(f, built.out, ({ carried, ...value }) => ({ ...value, ejected: [{ pr: 1, head: built.a2, reason: 'conflicts with the train; land it on its own or rejoin after a delta review of the resolution' }] }), 'ejected');
+      const file = variant(f, built.out, ({ carried, ...value }) => ({ ...value, ejected: [{ pr: 1, head: built.a2, reason: 'conflicts with the train; land it on its own, or rejoin once find --pr says its resolution carries or is reviewed' }] }), 'ejected');
       const checked = verify(f, file, built.result.head);
       assert.deepEqual(checked.problems, ['ejected #1 is inside the train (#2\'s head holds it): GitHub would mark it merged when the train lands; rebuild the train, which boards it as carried']);
     },

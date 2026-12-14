@@ -64,7 +64,7 @@ test('build counts a row the input lists as ejected as unlisted, so a rebuild ne
   const a = commitOn(f, 'pr-1', f.main, { 'a1.txt': 'a\n' });
   const b = commitOn(f, 'pr-2', a, { 'b.txt': 'b\n' });
   const { result, manifest } = buildTrain(f, [f.member(2, b)], { live: openPulls(f, 'open', [[1, a], [2, b]]),
-    extra: { ejected: [{ pr: 1, head: a, reason: 'conflicts with the train; land it on its own or rejoin after a delta review of the resolution' }] } });
+    extra: { ejected: [{ pr: 1, head: a, reason: 'conflicts with the train; land it on its own, or rejoin once find --pr says its resolution carries or is reviewed' }] } });
   assert.equal(result.ok, false, 'main built and verified a train that GitHub would mark #1 merged with, uncounted');
   assert.deepEqual(result.problems, [`#1 is open and not on this train's manifest, but its head ${a.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. Run find with it added (node "${TRAIN}" find --pr 1,2 --out <file>), then build again; or move #2 off it`]);
   assert.equal(manifest, null);

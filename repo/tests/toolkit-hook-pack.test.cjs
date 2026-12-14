@@ -484,7 +484,7 @@ test('the scoreboard gives each family the seconds its rows took', async () => {
   await pack.main(['run', '--rows', 'ATTR.co-author-trailer,U4.push-check-stalls.push', '--concurrency', '1'], out, { ...PINNED, start, clock });
   assert.match(text, /^family +cases +pass +known-bad +false-blocks +leaks +other +seconds$/m);
   assert.match(text, /^attribution +\d+ +\d+ +\d+ +\d+ +\d+ +\d+ +0\.5$/m, text);
-  assert.match(text, /^fault +\d+ +\d+ +\d+ +\d+ +\d+ +\d+ +0\.5$/m, text);
+  assert.match(text, /^fault-stall +\d+ +\d+ +\d+ +\d+ +\d+ +\d+ +0\.5$/m, text);
   assert.match(text, /^Family seconds add up each row's own time; 1 row\(s\) ran at a time\.$/m, text);
   assert.match(text, / case\(s\) in 2\.5 s on /, text);
 });
