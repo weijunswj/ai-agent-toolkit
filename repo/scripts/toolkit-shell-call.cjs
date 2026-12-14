@@ -132,9 +132,16 @@ const SHELLS = /(?:^|[\\/])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|invo
 // A cmd script (`cmd: true`) has no backslash or backtick escapes, single quotes or # comments.
 // A command cut by an opening parenthesis is marked `opensGroup`: in PowerShell its next argument
 // is the group's value, which this reader does not see.
-function shellCommands(text, { powershell = false, uncertainShell = false, cmd = false, braces = braceBudget(text) } = {}) {
+// By default a backtick escapes the next character, as PowerShell reads it, so one reading stands for
+// both shells. `backtickSpans` (a bash-only reading, never with `powershell`) reads a backtick span as
+// bash does: one command substitution kept whole in its word, spaces included, its value unknown
+// (expanding), so `> \`echo push.log\`` is one redirection target (#1467 row 112).
+function shellCommands(text, { powershell = false, uncertainShell = false, cmd = false, backtickSpans = false, braces = braceBudget(text) } = {}) {
   const commands = [];
   let words = []; let offsets = []; let expanding = []; let expands = false; let word = ''; let started = false; let quote = ''; let offset = 0; let braced = false;
+  // Where the last unquoted, unescaped `<` or `>` was: only that one makes a following `&` part of a
+  // redirection (`2>&1`). An escaped `\>` is text, so `echo \>&git push` still runs the push (#1467 row 115).
+  let redirectAt = -1;
   // One brace budget for the whole text, shared by every braced word (braceWords). A caller that reads
   // parts of one command (nested scripts, segments) passes the command's own budget in `braces`.
   const finishWord = () => {
@@ -146,6 +153,12 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
     const char = text[index];
     const next = text[index + 1];
     if (!started) offset = index;
+    if (backtickSpans && quote !== "'" && char === '`') {
+      let end = index + 1;
+      while (end < text.length && text[end] !== '`') end += text[end] === '\\' ? 2 : 1;
+      end = Math.min(end, text.length - 1);
+      word += text.slice(index, end + 1); started = true; expands = true; index = end; continue;
+    }
     if (!cmd && quote !== "'" && (char === '\\' && !powershell || char === '`')) {
       // Preserve the generic reader's unquoted backslash while recording a literal dollar.
       if (!quote && char === '\\' && next === '$') { word += '\\$'; expands ||= powershell || uncertainShell; started = true; index++; continue; }
@@ -153,7 +166,7 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
         index += next === '\r' ? 2 : 1;
         continue;
       }
-      if (next && (char === '`' || (quote === '"' ? '"\\$`'.includes(next) : /[\s"'\\;&|()]/.test(next)))) {
+      if (next && (char === '`' || (quote === '"' ? '"\\$`'.includes(next) : /[\s"'\\;&|()<>]/.test(next) || backtickSpans && next === '`'))) {
         if (char === '\\' && next === '$' && (powershell || uncertainShell)) expands = true;
         word += next; started = true; index += 1; continue;
       }
@@ -172,11 +185,12 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
       continue;
     }
     // A lone unquoted `&` ends a command as `;` does, glued or not (`git push origin feat&`,
-    // `echo a&git push`). It stays in its word after `<` or `>` (`2>&1`, `<&3`); before `>` it opens a
+    // `echo a&git push`). It stays in its word right after an unquoted, unescaped `<` or `>` (`2>&1`,
+    // `<&3`; after `\>` it ends the command, as bash runs it); before `>` it opens a
     // redirection word of its own (`feat&>out.log` is `feat`, then `&>out.log`); first in a command it is
     // PowerShell's call operator (`& git push`), read as a word.
     if (char === '&' && next !== '&') {
-      if (started && /[<>]/.test(text[index - 1])) word += char;
+      if (started && redirectAt === index - 1) word += char;
       else if (next === '>') { finishWord(); offset = index; word = char; started = true; }
       else if (!words.length && !started) { word = char; started = true; }
       else finishCommand();
@@ -190,6 +204,7 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
       // An unquoted `{` (not `${` or PowerShell's `@{`) may open a brace expansion, outside PowerShell and cmd.
       // The text's previous character, not the word's: reading a growing word's last character copies it.
       if (char === '{' && !powershell && !cmd && text[index - 1] !== '$' && text[index - 1] !== '@') braced = true;
+      if (char === '<' || char === '>') redirectAt = index;
       word += char; started = true;
     }
   }
@@ -593,7 +608,7 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
     parts.push(line);
   }
   const source = parts.join('\n');
-  const chunks = []; let prefixText = ''; let quote = ''; let unbalancedBlock = false; const blocks = [];
+  const chunks = []; let prefixText = ''; let quote = ''; let unbalancedBlock = false; const blocks = []; let escapedAt = -1;
   let noBlockComment = cmd; let bodyReadTo = -1; let noBody = false; const blanks = new Set();
   // A data command's block stays data, unless the block sits in a parenthesised group or is a
   // hash literal (@{...}), whose values PowerShell runs before the data command sees them.
@@ -700,7 +715,7 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
       while (end < source.length && source[end] !== '`') { if (source[end] === '\\') end++; end++; }
       if (end < source.length) { nested.push(source.slice(i + 1, end)); emit('$(__subst__)'); i = end; continue; }
     }
-    if (quote !== "'" && escapes(c)) { emit(c + (source[++i] || '')); continue; }
+    if (quote !== "'" && escapes(c)) { emit(c + (source[++i] || '')); escapedAt = i; continue; }
     // Quotes in expanding document bodies are text, not shell quoting. Only their
     // substitution spans execute; ordinary gh words in that text remain data.
     if (interpolation) { emit(c); continue; }
@@ -740,7 +755,9 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
       emit(" '__inert_block__' "); i = end; boundary(); continue;
     }
     if (c === '}' && blocks.length) { blocks.pop(); emit(';'); boundary(); continue; }
-    if (c === '&' && source[i + 1] !== '&' && source[i - 1] !== '&' && !/[<>]/.test(source[i - 1] || ' ') && source[i + 1] !== '>') { emit(';'); boundary(); continue; }
+    // A lone `&` ends the statement, unless an unescaped `<` or `>` right before it makes it a redirection
+    // (`2>&1`); an escaped `\>` is text, so the gh command after `echo \>&` still runs (#1467 row 115).
+    if (c === '&' && source[i + 1] !== '&' && source[i - 1] !== '&' && (!/[<>]/.test(source[i - 1] || ' ') || escapedAt === i - 1) && source[i + 1] !== '>') { emit(';'); boundary(); continue; }
     emit(c);
     if (/[;|\n]/.test(c) || c === '&' && source[i - 1] === '&') boundary();
   }

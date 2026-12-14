@@ -1263,6 +1263,14 @@ test('P-25: P4 accepts the pinned .toolkit aggregate only beside a Toolkit check
     'path twice in two letter cases': [onToolkit('          Path: elsewhere\n'), /`uses` or `with` could not be read/],
     'if: false on the Toolkit checkout': [onToolkit('        if: false\n', '      - name: Check out the Toolkit\n'), /own `if` or continue-on-error/],
     'continue-on-error on the Toolkit checkout': [onToolkit('        continue-on-error: true\n', '      - name: Check out the Toolkit\n'), /own `if` or continue-on-error/],
+    // PR 2084 G2 L3: a later path pattern can match .toolkit, and actions/download-artifact with no
+    // path writes the workspace root.
+    'a later cache of **/.toolkit': [later(['path: \'**/.toolkit\'', 'key: x'], 'actions/cache@v4'), /after the Toolkit checkout has a path pattern/],
+    'a later cache of .tool*': [later(['path: .tool*', 'key: x'], 'actions/cache/restore@v4'), /after the Toolkit checkout has a path pattern/],
+    'a later path with ?': [later(['path: .toolki?'], 'someone/unpack@v1'), /after the Toolkit checkout has a path pattern/],
+    'a later path with [': [later(['path: .toolki[t]'], 'someone/unpack@v1'), /after the Toolkit checkout has a path pattern/],
+    'a later download with no path': [later(['name: tools'], 'actions/download-artifact@v4'), /after the Toolkit checkout writes the workspace root/],
+    'a later download in another letter case': [later(['pattern: tools-*'], 'Actions/Download-Artifact@v8'), /after the Toolkit checkout writes the workspace root/],
   };
   for (const [name, [job, reason]] of Object.entries(shapes)) {
     assert.notEqual(job, testsJob, `${name} changes the job`);
@@ -1275,6 +1283,11 @@ test('P-25: P4 accepts the pinned .toolkit aggregate only beside a Toolkit check
   assert.equal(verdict(testsJob.replace(`          repository: weijunswj/ai-agent-toolkit\n          ref: ${commit}\n          path: .toolkit\n          persist-credentials: false\n`, `          Repository: weijunswj/ai-agent-toolkit\n          REF: ${commit}\n          path: .toolkit\n          Persist-Credentials: false\n`)).status, 'ok', 'input keys in any letter case');
   assert.equal(verdict(onToolkit('        continue-on-error: false\n', '      - name: Check out the Toolkit\n')).status, 'ok', 'a plain false continue-on-error');
   assert.equal(verdict(later(['path: sub/../elsewhere'])).status, 'ok', 'a later checkout that resolves outside .toolkit');
+  // A pattern before the Toolkit checkout is replaced by it, and a download into a named folder stays
+  // there (PR 2084 G2 L3's controls).
+  assert.equal(verdict(testsJob.replace('      - name: Check out the Toolkit\n', '      - uses: actions/cache@v4\n        with:\n          path: \'**/.toolkit\'\n          key: x\n\n      - name: Check out the Toolkit\n')).status, 'ok', 'a pattern before the Toolkit checkout');
+  assert.equal(verdict(later(['name: tools', 'path: downloads'], 'actions/download-artifact@v4')).status, 'ok', 'a later download into a named folder');
+  assert.equal(verdict(later(['path: \'!.toolkit\'', 'key: x'], 'actions/cache@v4')).status, 'ok', 'a later exclusion alone writes nothing');
   // The shared hostile inputs, placed in the Toolkit checkout's inputs or at the start or end of the
   // document, are unverified: any input there beyond the four the render writes is refused, so
   // only a leading byte order mark, which the reader removes as YAML does, stays ok.
