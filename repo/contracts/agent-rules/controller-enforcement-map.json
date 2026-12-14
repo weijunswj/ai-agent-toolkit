@@ -1141,6 +1141,15 @@
     },
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
+      "rule": "**Tests that can fail:**",
+      "rule_sha": "c2036f3fea3e",
+      "instruction_only": {
+        "basis": "judgement",
+        "why": "Whether a new test that passes on the old build guards a contract the change keeps, whether an assert only checks that something exists, and whether a feature is visible are review readings."
+      }
+    },
+    {
+      "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Early returns keep the guards:**",
       "rule_sha": "5617a491b885",
       "instruction_only": {
