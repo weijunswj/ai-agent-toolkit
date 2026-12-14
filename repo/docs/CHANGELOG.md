@@ -1,5 +1,29 @@
 # Toolkit Changelog
 
+## 3.313.0
+
+### Changed
+
+- **A conflict fix that keeps both sides' changes needs no new review:** when a reviewed pull request merges main and a conflict is fixed by hand to exactly both sides' changes, each at its own place (two edits to neighbouring table rows, say), its review PASS now carries to the new head, as a clean main merge's already did. Two sides changing the same line, or both adding lines at the same place (even when one side adds them next to a line it changes), still need a look.
+- **A short review for the rest of a conflict fix:** when a fix holds lines that are neither side's change in place, `find` asks for a short resolution review of only those lines instead of a full delta review, and the new `toolkit-merge-resolution.cjs --from <PASS head> --to <head>` lists them. The short review's verdict carries `Review class: merge-resolution from=<PASS head>`, and `find` accepts that PASS only while every commit since that head is still a main merge whose fixes alone hold lines to check. Anything else since the PASS still needs a full delta review.
+- **Rules:** the gate rules say when a main merge carries the PASS and when a short review is enough.
+
+## 3.312.0 (typed merge approvals have one shape; side sessions never auto-merge)
+
+### Changed
+
+- **Typed merge approval is one line in a closed shape:** a typed approval is now a line that is only `merge 618`, with an optional `yes, ` or `ok, ` before it, `PR` before the number, `#N`, `owner/name#N` or the pull request's link, a list such as `merge 601, 605 and 609` (only numbers, or only `owner/name#N` and links), `at <sha>` after a single pull request, and one `.` or `!` at the end. Wordings that counted before, such as `618 merge`, `ok to merge #N` or `please merge 618`, record nothing, and the chat is told the shape and that the merge card is the normal way to approve.
+- **Briefs and scheduled prompts:** a session brief, a message to another session or a scheduled prompt is refused only for a line that starts like an approval (`merge`, with an optional `yes` or `ok` and `PR`, then a pull request), at any length. Long briefs that only mention merging, such as `Task 12 merge-guard rules`, now start, and the check reads each line once, so a brief near 1 MB decides quickly.
+- **Side sessions never auto-merge:** in the Claude desktop app, a side session another session started (the app's own record of the chat names `spawnedFrom`) never merges on the standing task auto-merge answer; the owner's typed line or a tap on the merge card still approves there. A side chat the owner opened counts as theirs, and a chat record that cannot be read or trusted counts as not the owner's.
+
+## 3.311.5
+
+### Fixed
+
+- **The unclaimed-tests check follows rarer shapes that run a root-level script:** a redirection that starts its command (`< test bash`, also after `&&` or a step's `run:`), standard input by number (`bash 0< test`), cat's output as a shell's code (`bash -c "$(cat test)"`, `eval "$(cat test)"`), a longer pipe (`cat test | tee log | bash`) and a shell named with `.exe` (`bash.exe test`). Another descriptor (`bash 2< test`), `||` or another break in the pipe, and `$(cat test)` passed as a plain argument still run no file.
+- **The unclaimed-tests check reads cmd's `%~dp0` and PowerShell scopes exactly:** `%~` now counts only cmd's modifiers and then an argument digit or a for-loop variable's letter (`%~dp0`, `%~1`, `%%~fI`, `%%~R`) and `$<name>:` only a PowerShell scope or drive (`$env:`, `$script:`, `$global:` and the like), so `ls %~dp0src\test` and `curl http://$host:8080/test` name another file, not a root-level `test` script. A name written right after `%~dp0`, `%~p0` or `%~sdp0` with no separator, cmd's usual call (`bash "%~dp0ci.sh"`, `bash "%~dp0test"`), is now followed; after `%~dpn0` or `%~dpnx0`, which end in the script's own name, it is another file.
+- **Default-branch protection's no-masking check (P4) reads two more path patterns:** a later step whose `path` has a backslash (`.\toolkit`, which a pattern reads as `.toolkit` on Linux) or a second leading `!` (`!!.toolkit`, which includes `.toolkit` again) leaves the Toolkit checkout unverified. A single leading `!` before a plain path still only leaves files out.
+
 ## 3.311.4
 
 ### Fixed

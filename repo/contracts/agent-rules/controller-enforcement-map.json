@@ -1165,13 +1165,26 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "After a G2 PASS, a delta G2 runs",
-      "rule_sha": "a2febd3edd92",
+      "rule_sha": "6e51b01a2bed",
       "covers": "The train finder boards a pull request only with a PASS for its current head or a scripted carry, so an edit after a PASS needs a new verdict; whether an edit is RISKY or changes reviewed behaviour stays the reviewer's.",
       "enforced_by": [
         {
           "kind": "script",
           "path": "repo/scripts/toolkit-merge-train-finder.cjs",
           "test": "repo/tests/toolkit-merge-train-finder.test.cjs"
+        }
+      ]
+    },
+    {
+      "file": "repo/contracts/agent-rules/gate-rules.md",
+      "rule": "**Main merges:**",
+      "rule_sha": "2b1ded1d42d0",
+      "covers": "The carry reader carries a PASS over main merges whose conflict fixes match the in-place merge of both sides, and the train finder accepts a short review only with its exact class line, from a PASS head whose commits since are main merges with listed lines (toolkit-merge-resolution.cjs lists them). Whether the listed lines keep the PR's intent and all of main's change stays the reviewer's.",
+      "enforced_by": [
+        {
+          "kind": "script",
+          "path": "repo/scripts/toolkit-merge-resolution.cjs",
+          "test": "repo/tests/toolkit-merge-resolution.test.cjs"
         }
       ]
     },

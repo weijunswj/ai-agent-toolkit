@@ -707,3 +707,63 @@ test('hold: the old toolkit-owner-merge label grants nothing, so naming it is no
 });
 
 }
+
+// #1807 S4 (INT-TK1807-2, Q2 B): a side session another session started, which the Claude desktop
+// app's own record of the chat names with spawnedFrom, never merges under task auto-merge; the
+// user's typed merge line in that chat still approves. The chat is marked at session start and read
+// again at each merge, so a later record cannot clear it. Red before: the side session's standing
+// merge passed with no typed approval.
+const SIDE_CHAT = 'local_33333333-3333-4333-8333-333333333333';
+function sideRecord(ctx, spawnedFrom) {
+  const folder = path.join(ctx.root, 'app', 'Claude-Data', 'claude_fixture', 'claude-code-sessions', 'a', 'b');
+  fs.mkdirSync(folder, { recursive: true });
+  const record = { sessionId: SIDE_CHAT, cliSessionId: 'c'.repeat(8), ...(spawnedFrom === undefined ? {} : { spawnedFrom }) };
+  fs.writeFileSync(path.join(folder, `${SIDE_CHAT}.json`), JSON.stringify(record));
+}
+test('claude: a side session another session started has no standing task auto-merge, and a typed line still approves there', t => {
+  const hook = require('../scripts/toolkit-governance-hook.cjs');
+  const desktop = require('../scripts/toolkit-claude-desktop-chat.cjs');
+  const ctx = context(t, 'claude-code');
+  merged(ctx, YES);
+  const environment = { CLAUDE_CODE_HOST_SESSION_ID: SIDE_CHAT };
+  const localAppData = path.join(ctx.root, 'app');
+  const start = id => { gate.startSession({ session_id: id, source: 'startup', cwd: ctx.repo }, { registryOptions: ctx.registryOptions, environment, host: 'claude-code', startedBySession: () => desktop.startedBySession(environment, { localAppData }) }); return id; };
+  const transport = { request(method, endpoint) {
+    const pr = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(endpoint);
+    if (pr) return { status: 200, json: { number: Number(pr[1]), title: 'Fixture change', body: 'Refs only', commits: 0, head: { sha: ctx.head } } };
+    if (/\/pulls\/\d+\/commits\?/.test(endpoint)) return { status: 200, json: [] };
+    return { status: 404 };
+  } };
+  const merge = session => hook.respond('PreToolUse', { ...bash(ctx, `gh pr merge 7 --merge --match-head-commit ${ctx.head}`, session), hook_event_name: 'PreToolUse' }, { registryOptions: ctx.registryOptions, environment, localAppData, transport });
+  const denied = out => (out?.hookSpecificOutput?.permissionDecision === 'deny' ? out.hookSpecificOutput.permissionDecisionReason : null);
+  const spawnedFrom = { sessionId: 'local_44444444-4444-4444-8444-444444444444', taskId: 'task_1', title: 'Fixture', sideSession: true, name: 'fixture' };
+  // Controls: the owner's own chat (no spawnedFrom) and a side chat the user opened (userFork) merge on the standing answer.
+  sideRecord(ctx);
+  assert.equal(denied(merge(start('owner-chat'))), null, 'the owner\'s own chat');
+  sideRecord(ctx, { ...spawnedFrom, userFork: true, btw: true });
+  assert.equal(denied(merge(start('btw-chat'))), null, 'a side chat the user opened');
+  // A side session another session started: refused, and the reason says the typed line still works here.
+  sideRecord(ctx, spawnedFrom);
+  const side = start('side-chat');
+  assert.match(denied(merge(side)) || '', /another session started this chat \(the app records it as a side session\), and task auto-merge never runs in a session an agent started; the user's typed merge line or the merge card still approves here/);
+  // The mark is kept: a record that later drops spawnedFrom, or a new start of the same session, does not clear it.
+  sideRecord(ctx);
+  assert.match(denied(merge(side)) || '', /another session started this chat/, 'marked at its start');
+  start(side);
+  assert.match(denied(merge(side)) || '', /another session started this chat/, 'a later start keeps the mark');
+  // Read again at the merge: a session marked before the record named spawnedFrom is refused too.
+  const early = start('early-chat');
+  sideRecord(ctx, spawnedFrom);
+  assert.match(denied(merge(early)) || '', /another session started this chat/, 'read at the merge');
+  // A record that cannot be read or trusted is a refusal, never an owner chat.
+  sideRecord(ctx, 'not an object');
+  assert.match(denied(merge(start('broken-chat'))) || '', /the app's own record of this chat could not be read or trusted/);
+  fs.rmSync(path.join(localAppData, 'Claude-Data'), { recursive: true, force: true });
+  assert.match(denied(merge(start('missing-chat'))) || '', /could not be read or trusted/, 'no record for a desktop chat id');
+  // The typed shape line still approves in the side session, once.
+  sideRecord(ctx, spawnedFrom);
+  hook.respond('UserPromptSubmit', { cwd: ctx.repo, session_id: side, hook_event_name: 'UserPromptSubmit', prompt: 'merge 7' }, { registryOptions: ctx.registryOptions, environment, localAppData });
+  assert.ok(new hold.MergeApprovals({ registryOptions: ctx.registryOptions }).find('owner/a', 7), 'the typed line is recorded in the side session');
+  assert.equal(denied(merge(side)), null, 'the typed approval lands it');
+  assert.match(denied(merge(side)) || '', /another session started this chat/, 'and is used once');
+});
