@@ -778,8 +778,9 @@ test('6A: the Codex quick screen flags any shell call that runs in Toolkit\'s ow
   // plain relative path, while the merge hold resolves it as the shell does (shellPath), so a call in a
   // link to Toolkit's folder named that way was refused by the hold and not flagged. Red before.
   const msys = (folder) => `/${folder[0].toLowerCase()}${folder.slice(2).replace(/\\/g, '/')}`;
-  const named = ['~/plain-name', '~\\plain-name\\deep', '~/.ai-agent-toolkit'];
-  if (process.platform === 'win32') named.push(msys(link), `/cygdrive${msys(link)}`);
+  const named = ['~/plain-name', '~/plain-name/deep', '~/.ai-agent-toolkit'];
+  // Only Windows reads `~\` as the home folder, and only Git Bash there reads `/c/...` and `/cygdrive/c/...`.
+  if (process.platform === 'win32') named.push('~\\plain-name\\deep', msys(link), `/cygdrive${msys(link)}`);
   for (const folder of named) {
     assert.equal(hook.flagged({ tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'npm test', workdir: folder } }), true, `workdir ${folder}`);
     assert.equal(hook.flagged({ tool_name: 'mcp__terminal__run_in_terminal', cwd: work, tool_input: { command: 'npm test', cwd: folder } }), true, `cwd ${folder}`);

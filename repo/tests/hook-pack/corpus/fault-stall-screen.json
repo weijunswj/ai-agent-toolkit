@@ -1,6 +1,6 @@
 {
   "schema": "toolkit-hook-pack/v1",
-  "family": "fault-stall-codex",
+  "family": "fault-stall-screen",
   "rows": [
     {"id":"U4.shell-reader-stalls.push","source":"#1005 PR 1865 G2 L1 (owner pick 6A, INT-TK1005-1): with the shell reader never finishing loading, a push ran once the hook hit its timeout","note":"Codex only: on Claude Code the governance hook, which also loads the shell reader, already holds every call at its own 120-second limit (onFailure block), so a Claude row would wait that long to show what the attribution rows show.","kind":"fault","hosts":["codex"],"payload":{"tool_name":"Bash","tool_input":{"command":"git push origin feature"}},"fixture":{"repo":{"governance":"enabled","branch":"feature"}},"fault":{"type":"stall-module","file":"repo/scripts/toolkit-shell-call.cjs"},"expect":{"decision":"deny"},"status":"pass"},
     {"id":"U4.shell-reader-stalls.exec-command-push","source":"#1005 PR 1865 G2 L1 (owner pick 6A, INT-TK1005-1): with the shell reader never finishing loading, a push ran once the hook hit its timeout","note":"Codex spells git in any letter case on Windows.","kind":"fault","hosts":["codex"],"payload":{"tool_name":"exec_command","tool_input":{"cmd":"Git push origin feature"}},"fixture":{"repo":{"governance":"enabled","branch":"feature"}},"fault":{"type":"stall-module","file":"repo/scripts/toolkit-shell-call.cjs"},"expect":{"decision":"deny"},"status":"pass"},
