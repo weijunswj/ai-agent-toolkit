@@ -42,7 +42,7 @@ test('Claude setup verifies only Claude metadata and never mutates Codex config'
   const { origin, setupRepo } = createGitBackedSetupRepo(root);
   const result = run([
     '--execute', '--host', 'claude-code', '--repo-root', setupRepo, '--repo-remote', origin,
-    '--yes-recommended', '--claude-topology', 'root-only', '--claude-plugin-behavior', 'instructions', '--skip-update-report-open'
+    '--yes-recommended', '--claude-topology', 'root-only', '--claude-plugin-behavior', 'instructions'
   ], { env: isolatedHomeEnv(root) });
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.match(result.stdout, /Selected topology: root-only/);

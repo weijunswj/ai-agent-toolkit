@@ -29,7 +29,7 @@ test('explicit limit previews path and block, creates backup, and writes only af
   const result = run([
     '--execute', '--repo-root', setupRepo, '--repo-remote', origin,
     '--yes-recommended', '--skip-codex-plugin-auto-refresh',
-    '--codex-delegation-control', 'limit', '--codex-cli', createFakeCodexAppServer(root)
+    '--codex-helper-capacity', 'one-helper', '--codex-cli', createFakeCodexAppServer(root)
   ], { env: isolatedHomeEnv(root), timeout: 300000 });
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.match(result.stdout, new RegExp(`Codex config path: ${escapeRegExp(configPath)}`));
@@ -93,7 +93,7 @@ test('distinct piped answers follow the canonical question order without shifts'
   assert.match(bridgeArgs, /--repo-path \S+ --repo-branch main --repo-remote \S+ --enable-auto-sync --write/);
   assert.doesNotMatch(bridgeArgs, /--enable-repo-auto-update|--disable-repo-auto-update/);
   // The setup rows this run showed are recorded as seen, so a later release's new row is counted.
-  assert.match(bridgeArgs, /--disable-update-report-open --setup-rows-seen codex --write/);
+  assert.match(bridgeArgs, /--setup-rows-seen codex --write/);
   assert.doesNotMatch(bridgeArgs, /--enable-update-reports|--update-report-retention-days/);
   assert.doesNotMatch(bridgeArgs, /codex-plugin-auto-refresh/);
   assert.doesNotMatch(bridgeArgs, /--enable-target|--disable-target/);

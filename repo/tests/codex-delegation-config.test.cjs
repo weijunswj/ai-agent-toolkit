@@ -539,14 +539,12 @@ test('restore rejects symlinked metadata, generation, backup file, and target pa
   });
 });
 
-test('keep, skip, and configured no-op create no backup or config write', async () => {
+test('keep and configured no-op create no backup or config write', async () => {
   const filePath = configPath();
   const original = '[agents]\nmax_threads = 1\nmax_depth = 1\n';
   writeConfig(filePath, original);
-  for (const choice of ['keep', 'skip']) {
-    const result = await config.delegationResultForChoice(choice, filePath);
-    assert.equal(result.changed, false);
-  }
+  const kept = await config.delegationResultForChoice('keep', filePath);
+  assert.equal(kept.changed, false);
   const noOp = await configure(filePath, {
     editor: async () => { throw new Error('configured no-op must not invoke editor'); }
   });

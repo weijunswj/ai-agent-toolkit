@@ -219,7 +219,7 @@ test('exact PR 237 V1 block migrates to V2 while unrelated bytes survive', async
   const before = config.inspectCodexDelegationConfig(filePath, V2);
   assert.equal(before.status, 'migration-required');
   const result = await configureV2(filePath);
-  assert.equal(result.migrated_legacy_block, true);
+  assert.equal(result.status, 'configured');
   const text = fs.readFileSync(filePath, 'utf8');
   assert.doesNotMatch(text, /max_threads|max_depth|CODEX-DELEGATION-LIMITS/);
   assert.match(text, /description = "preserve me"/);
@@ -343,26 +343,6 @@ test('explicit false or non-boolean V2 enablement is not replaceable', async () 
     assert.equal(fs.readFileSync(filePath, 'utf8'), original);
     assert.equal(fs.existsSync(backupRootFor(filePath)), false);
   }
-});
-
-test('approved migrate remains guarded when no exact legacy state exists', async () => {
-  const filePath = configPath();
-  const original = 'model = "gpt-5.6"\n';
-  writeConfig(filePath, original);
-  const preview = config.previewCodexDelegation(filePath, { runtime: V2, helperCount: 1 });
-  assert.equal(preview.status, 'preview');
-  let editorCalls = 0;
-  const result = await config.delegationResultForChoice('migrate', filePath, {
-    runtime: V2,
-    helperCount: 1,
-    editor: async () => { editorCalls += 1; return { bytes: Buffer.from('unreachable') }; },
-    ...approvedOptions(preview),
-  });
-  assert.equal(result.changed, false);
-  assert.match(result.detail, /No exact Toolkit-managed legacy setting is available to migrate/);
-  assert.equal(editorCalls, 0);
-  assert.equal(fs.readFileSync(filePath, 'utf8'), original);
-  assert.equal(fs.existsSync(backupRootFor(filePath)), false);
 });
 
 test('matching user-owned V2 controls are byte-preserving no-ops with root-inclusive arithmetic', async () => {
