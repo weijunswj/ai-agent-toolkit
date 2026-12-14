@@ -1,3 +1,0 @@
-### Fixed
-
-- **The live-data case checker says which id shapes it takes:** when `live-cases-check.cjs` refuses a record id as not opaque, its message now names the limits of the prefixed shape: a prefix of 1 to 8 lower-case letters, then `_` or `-`, then a token of 8 to 40 letters and digits with a digit in it. Before, an id such as `inv_A1B2` or `INV_a1b2c3d4` was refused while the message said its shape was allowed. The rehearsal guide names the same limits, says the refused token is just a word and a number either way round (a name next to a number), and says a name in the prefix or split by a number, such as `smith_19850101` or `user_Jane1985Doe`, still passes the shape. New tests pin the 2-letter and 1-digit edges of that rule, each way.
