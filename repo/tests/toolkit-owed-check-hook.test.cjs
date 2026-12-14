@@ -1756,6 +1756,21 @@ test('S1 M3 rows 3, 6 and 7: an owner-opened turn that ends without the waiting 
   }
 });
 
+// #2069 S1 gap C (G0 acceptance 4): a compaction summary row (older turn number and time; 3 of 9 in the 12-13 Dec
+// controller chat came inside an owner turn) opens no turn. Red on 872d21e: it read as a newer non-owner turn.
+const compacted = (fx, hoursAgo, turnOrigin = 'human') => { fx.rows.push({ type: 'user', sessionId: SESSION, timestamp: iso(NOW - hoursAgo * HOUR), isCompactSummary: true,
+  turnPosition: { promptIndex: 1, turnIndex: 1 }, turnOrigin, message: { role: 'user', content: 'This session is being continued from a previous conversation.' } }); return fx; };
+test('#2069 S1 gap C: a compaction inside an owner turn opens no turn, so that turn still stops once without the waiting start', t => {
+  const base = () => refuseStart(fixture(t).controller(), 'A', { hoursAgo: 2 });
+  const owner = compacted(opens(base()), 0.9).shell('git status', { hoursAgo: 0.7 }).writeTranscript().desktop().net([]);
+  assert.match(said(owner.run()), WAITMISS);
+  assert.deepEqual(hook.scanTranscript(owner.transcript, SESSION, NOW).turns.map(turn => turn.owner), [true], 'one turn, the owner\'s');
+  // Controls: a compaction in an automated turn stops nothing; a Remote Control refusal after one in an owner turn keeps the fallback.
+  assert.equal(compacted(opens(base(), { owner: false }), 0.9, 'system').shell('git status', { hoursAgo: 0.7 }).writeTranscript().desktop().net([]).run().outcome, 'REMINDED');
+  const remote = refuseStart(compacted(opens(fixture(t).controller()), 0.9), 'B', { text: REFUSED_REMOTE, hoursAgo: 0.7 }).writeTranscript().desktop().net([]);
+  assert.deepEqual(remote.run(), nextLine('Starts on your next message: B; if it is refused again, start it in the desktop app'));
+});
+
 test('S4.8 and S4.9 Toolkit\'s own refusals wait for nothing and say nothing; an unknown error is one note, never a stop', t => {
   const known = ['PreToolUse:mcp__ccd_session__start_session hook error: Toolkit gate launch check: the brief has no Route line.',
     'Proposal task_b0c327da is no longer pending, so there is nothing to start.',
