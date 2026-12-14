@@ -6,7 +6,7 @@
 
 - **Memory tidy `recheck --all` with nothing recorded:** it now says memory tidy has removed no notes from any memory folder on this computer, instead of naming only this repository's notes, since it looked in every folder.
 - **Memory tidy recheck order test:** the test now uses records whose names sort in neither date order nor its reverse, an unreadable record and one with a bad date, so it fails if records are ordered by anything but when apply made them (newest first, unreadable first, bad date last).
-- **Release smoke row for the bridge's `Memory tidy:` line:** it names the files the moved-quote check reads (current rule, doc and skill files and hook and guard scripts, never the changelog, its fragments, audits or third-party text), and takes the expected count from `recheck --all` run after the update, against the release the update installs.
+- **Release smoke row for the bridge's `Memory tidy:` line:** it names the files the moved-quote check reads (current rule, doc and skill files and hook and guard scripts, never the changelog, its fragments, the audits folder or third-party text), and takes the expected count from `recheck --all` run after the update, against the release the update installs.
 
 ## 3.310.0
 
