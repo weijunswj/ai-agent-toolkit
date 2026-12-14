@@ -986,14 +986,39 @@ function cacheGateSession(context, args, doc, deps = {}) {
 }
 
 // This computer's open record of an assignment the task's state no longer holds, closed as it is (its host
-// and sessions kept): true when one was closed. Never throws.
+// and sessions kept), and its builder chats' holds released (releaseGateChats): true when one was closed.
+// Never throws.
 function closeOwnGateRecord(context, args, deps = {}) {
   if (deps.rehearsal || (deps.originUrl && !deps.attentionDir)) return false;
   try {
     const record = (attentionCache.readGateSessions(context.repository, deps) || []).find(item => item.issue === Number(args.issue) && item.assignment === args.assignment);
     if (!record || record.closed) return false;
+    releaseGateChats(args, record.sessions, deps);
     return attentionCache.writeGateSession(context.repository, { issue: record.issue, assignment: record.assignment, ...(record.host !== undefined ? { host: record.host } : {}), closed: true }, deps);
   } catch { return false; }
+}
+
+// Closing a builder's gate record releases its branch (INT-TK421-1705): each closed G1 session of the assignment
+// becomes closed in this computer's gate-chat records (toolkit-gate-chats.cjs release), so the next fix round's
+// builder can push without a hand `toolkit-gate-chats.cjs lost`. An open or idle builder keeps its hold: only the
+// close releases it. `hashes` are the sessions' record hashes (gateSessionHash, the gate-chat record's own key).
+// Returns `released <n>`, `not released (<why>)`, or null when there is nothing to release here (no session
+// given, or a test run with no user-state folder). Never throws: the close is already recorded.
+function releaseGateChats(args, hashes, deps = {}) {
+  if (!hashes.length || deps.rehearsal) return null;
+  try {
+    const directory = deps.userStateDir || (deps.originUrl ? null : require('../../../repo/scripts/toolkit-user-state.cjs').userStateDirectory());
+    if (!directory) return null;
+    const store = new (require('../../../repo/scripts/toolkit-gate-chats.cjs').GateChats)({ directory });
+    const released = hashes.map(hash => store.release(hash, `gate record closed: #${args.issue} ${args.assignment}`)).filter(result => result && !result.unchanged);
+    return `released ${released.length}`;
+  } catch (error) { return `not released (${error.code || error.message})`; }
+}
+
+// The record hashes of an assignment's closed builder sessions in a task's document, for releaseGateChats.
+function closedBuilderHashes(doc, assignment) {
+  return (doc?.private?.gate_sessions || []).filter(entry => entry.assignment === assignment && entry.role === 'G1' && entry.closed_at && entry.session)
+    .map(entry => attentionCache.gateSessionHash(entry.session));
 }
 
 // After an accepted controller write on one task: each assignment of that task this computer keeps with no
@@ -1842,7 +1867,8 @@ const commands = {
       throw error;
     }
     cacheGateSession(context, args, result.doc, deps);
-    return { ...writeResult('child', args.issue, result, writer), ...painted(paintTask(context, deps, args.issue, result, parentDoc)),
+    const released = args.closed ? releaseGateChats(args, closedBuilderHashes(result.doc, args.assignment), deps) : null;
+    return { ...writeResult('child', args.issue, result, writer), ...painted(paintTask(context, deps, args.issue, result, parentDoc)), ...(released ? { gate_chats: released } : {}),
       next_action: args.closed ? 'Controller: the next pass resolves its CLOSE_DUE finding'
         : args.seen ? `Controller: the task reads IN PROGRESS for another ${state.LIVE_WINDOW_HOURS} hours; the next pass resolves its TASK_IDLE`
           : 'Controller: once the gate is finished and its report stored, archive its session and run gate-session --closed' };

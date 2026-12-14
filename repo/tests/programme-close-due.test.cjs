@@ -60,7 +60,7 @@ function fixture(tasks, prs = []) {
   fx.parent = () => store.read('parent', 421).doc;
   fx.child = issue => store.read('child', issue).doc;
   fx.deps = () => ({ transport: github, binding, originUrl: 'https://github.com/acme/app.git', settingsHome: fx.lanesHome, repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
-    attentionDir: fx.attentionDir || tmp(), environment: {}, now: () => new Date(github.clock).toISOString(), stdout: { write: text => { fx.output += text; } }, stderr: { write: () => {} } });
+    attentionDir: fx.attentionDir || tmp(), userStateDir: fx.userStateDir || tmp(), environment: {}, now: () => new Date(github.clock).toISOString(), stdout: { write: text => { fx.output += text; } }, stderr: { write: () => {} } });
   fx.run = (argv, { json = true, writer = true, session = controller.session, environment = null } = {}) => {
     fx.output = '';
     const deps = fx.deps();
@@ -489,4 +489,63 @@ test('red-first (#1467): reopen --role sets the role it names on an accepted gat
   const active = fixture([{ issue: 30, build: doc => setGate(assign(doc, 'g1-a1', 'G1'), 'SUBMITTED') }]);
   assert.equal(active.run(['reopen', '--issue', '30', '--reason', 'continue', '--role', 'G2']).error?.code, 'USAGE', 'a gate that is not accepted keeps its role');
   assert.equal(fixture([{ issue: 30, build: retiredG2 }]).run(['reopen', '--issue', '30', '--reason', 'x', '--assignment', 'g3-a2', '--role', 'G3']).error?.code, 'USAGE');
+});
+
+// #1808 (INT-TK421-1705): closing a builder's gate record releases its branch. On 10 Dec 2026 fix rounds on
+// PRs 1967, 1977, 1985 and 1987 were each refused at push until the controller marked the archived builder lost
+// by hand. `gate-session --closed` for a G1 now ends that chat's hold in this computer's gate-chat records, so a
+// fix round's new builder may push; an open or merely idle builder keeps its hold. Red on b5bf9f6: the closed
+// builder still held the branch.
+test('red-first (#1808, INT-TK421-1705): a closed G1 gate record frees its branch for a new builder; an unclosed one still refuses it', () => {
+  const chats = require('../scripts/toolkit-gate-chats.cjs');
+  const repo = tmp();
+  fs.mkdirSync(path.join(repo, '.git', 'refs', 'remotes', 'origin'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.git', 'HEAD'), 'ref: refs/heads/feat-a\n');
+  fs.writeFileSync(path.join(repo, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/acme/app.git\n');
+  fs.writeFileSync(path.join(repo, '.git', 'refs', 'remotes', 'origin', 'HEAD'), 'ref: refs/remotes/origin/main\n');
+  const push = { kind: 'push', folder: repo, remote: 'origin', destinations: ['feat-a'], all: false };
+  const builder = localId(1);
+  const successor = localId(2);
+  const setup = () => {
+    const fx = fixture([{ issue: 30 }]);
+    fx.userStateDir = tmp();
+    const store = new chats.GateChats({ directory: fx.userStateDir, now: () => fx.github.clock });
+    const judge = id => store.judge({ chat: { id, gate: 'G1', job: null }, effects: [push] }).deny;
+    assert.equal(fx.run(['assign', '--issue', '30', '--role', 'G1', '--assignment', 'g1-30-a']).error, null);
+    assert.equal(fx.run(['gate-session', '--issue', '30', '--assignment', 'g1-30-a', '--host', 'claude-code', '--host-session', builder]).error, null);
+    assert.equal(judge(builder), undefined, 'the first builder ties feat-a');
+    return { fx, store, judge };
+  };
+  // Unclosed: the builder is idle (its gate returned), so its hold stands.
+  const idle = setup();
+  assert.match(String(idle.judge(successor)), /already holds branch feat-a/, 'an idle builder keeps its hold');
+  // Closed: the controller archived it and recorded the close; the new builder pushes.
+  const closed = setup();
+  const out = closed.fx.run(['gate-session', '--issue', '30', '--assignment', 'g1-30-a', '--closed']);
+  assert.equal(out.error, null, out.error?.message);
+  assert.equal(out.result.gate_chats, 'released 1', 'the answer says the hold was released');
+  assert.equal(closed.store.find(builder)[0].state, 'closed');
+  assert.equal(closed.judge(successor), undefined, 'the fix round\'s builder may push');
+  assert.equal(closed.store.find(successor)[0].successor_of, chats.chatHash(builder));
+  assert.match(String(closed.judge(builder)), /gate record was closed/, 'the closed chat itself takes no more pushes');
+  // A second close changes nothing and says so.
+  assert.equal(closed.fx.run(['gate-session', '--issue', '30', '--assignment', 'g1-30-a', '--closed']).result.gate_chats, 'released 0');
+});
+
+test('#1808 (INT-TK421-1705): closing a G0 or G2 gate record leaves its gate chat as it was', () => {
+  const chats = require('../scripts/toolkit-gate-chats.cjs');
+  for (const role of ['G0', 'G2']) {
+    const fx = fixture([{ issue: 30 }]);
+    fx.userStateDir = tmp();
+    const store = new chats.GateChats({ directory: fx.userStateDir, now: () => fx.github.clock });
+    const id = localId(3);
+    const tie = role === 'G2' ? { head: sha(1) } : { plan: 'g0-30-a' };
+    store.write({ schema: chats.SCHEMA, hash: chats.chatHash(id), id, gate: role, job: null, state: role === 'G2' ? 'done' : 'open', opened_at: '2026-11-23T09:00:00.000Z', tie });
+    assert.equal(fx.run(['assign', '--issue', '30', '--role', role, '--assignment', `${role.toLowerCase()}-30-a`]).error, null);
+    assert.equal(fx.run(['gate-session', '--issue', '30', '--assignment', `${role.toLowerCase()}-30-a`, '--host', 'claude-code', '--host-session', id]).error, null);
+    const out = fx.run(['gate-session', '--issue', '30', '--assignment', `${role.toLowerCase()}-30-a`, '--closed']);
+    assert.equal(out.error, null, out.error?.message);
+    assert.equal(out.result.gate_chats, undefined, `${role}: only a builder's hold is released`);
+    assert.equal(store.find(id)[0].state, role === 'G2' ? 'done' : 'open');
+  }
 });
