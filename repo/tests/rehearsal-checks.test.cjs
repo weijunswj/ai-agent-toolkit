@@ -1029,6 +1029,17 @@ test('cases: a non-opaque field fails and is never echoed', async (t) => {
     ['a prefixed joined name and digits', 'user-JaneDoe42'],
     ['a prefixed given name and digits', 'tan_WeiMing88'],
     ['a prefixed number and a name', 'user_1985JaneDoe'],
+    // PR 2086 G2 L1: the edges of the word-next-to-a-number rule, 2 letters and 1 digit, each way.
+    ['two letters before a date', 'x_jo19850101'],
+    ['a date before two letters', 'x_19850101jo'],
+    ['a name before one digit', 'x_janedoe1'],
+    ['one digit before a name', 'x_1janedoe'],
+    // PR 2086 G2 L5: outside the prefix and token limits the FIELD_NOT_OPAQUE detail names.
+    ['a token under 8 characters', 'inv_A1B2'],
+    ['a token over 40 characters', `inv_${'a1'.repeat(20)}b`],
+    ['an upper-case prefix', 'INV_a1b2c3d4'],
+    ['a dot after the prefix', 'inv.a1b2c3d4'],
+    ['a prefix over 8 letters', 'abcdefghi_a1b2c3d4'],
     ['a 65-digit number', '1'.repeat(65)],
     ['empty', ''],
     ['a JSON number', 48213],
@@ -1044,6 +1055,16 @@ test('cases: a non-opaque field fails and is never echoed', async (t) => {
       if (typeof id === 'string' && id) assertNoEcho(result, id);
     });
   }
+  await t.test('the not-opaque detail names the prefix and token limits', () => {
+    // PR 2086 G2 L5: without them, inv_A1B2 or INV_a1b2c3d4 is refused while told its shape is allowed.
+    const manifest = casesExample();
+    manifest.cases[0].id = 'inv_A1B2';
+    const [reason] = CASES.checkCases(manifest).reasons;
+    assert.equal(reason.code, CASES.REASONS.FIELD_NOT_OPAQUE);
+    for (const limit of ['a prefix of 1 to 8 lower-case letters', 'then _ or -', 'a token of 8 to 40 letters and digits']) {
+      assert.ok(reason.detail.includes(limit), `the detail should say: ${limit}`);
+    }
+  });
   for (const [name, id] of HOSTILE('doc_7k2m9q4x')) {
     await t.test(`id doc_7k2m9q4x ${name} is not opaque`, () => {
       const manifest = casesExample();
@@ -1064,7 +1085,9 @@ test('cases: a non-opaque field fails and is never echoed', async (t) => {
     ['a prefix and a long token', 'ch_3MmlLrLkdIwHu7ix0snN0B15'],
     ['a prefix and a number', 'inv_00012345'],
     ['a prefix, one letter and a number', 'ord-A0001234'],
-    ['a prefix, a number and one letter', 'ord-0001234b']
+    ['a prefix, a number and one letter', 'ord-0001234b'],
+    ['an 8-letter prefix', 'abcdefgh_a1b2c3d4'],
+    ['a 40-character token', `inv_${'a1'.repeat(20)}`]
   ];
   for (const [name, id] of opaqueIds) {
     await t.test(`opaque id passes: ${name}`, () => {
@@ -1299,4 +1322,32 @@ test('copied live data guidance covers every privacy guard and links the live-re
   assert.ok(section.includes('(../templates/live-cases.example.json)'), 'the section should link the example manifest');
   for (const reason of CASES.CASE_REASONS) assert.ok(section.includes('`' + reason + '`'), `the section should name reason ${reason}`);
   assert.ok(section.includes('**Pass A') && section.includes('**Pass B'), 'the section should describe both passes');
+});
+
+test('the opaque id guidance names the shape limits and its examples behave as it says', () => {
+  // PR 2086 G2 L4 and L5: the guide named "a name with a number" as failing while some pass,
+  // and left out the prefix and token limits.
+  const guide = fs.readFileSync(path.join(skillRoot, 'references', 'rehearsal.md'), 'utf8');
+  const start = guide.indexOf('`node <this skill>/scripts/live-cases-check.cjs');
+  assert.ok(start > 0, 'rehearsal.md should describe the live-data case checker');
+  const paragraph = guide.slice(start, guide.indexOf('\n', start));
+  for (const limit of ['a prefix of 1 to 8 lower-case letters', 'then `_` or `-`', 'a token of 8 to 40 letters and digits']) {
+    assert.ok(paragraph.includes(limit), `the guide should say: ${limit}`);
+  }
+  const verdict = (id) => {
+    // One case only, as the example already lists doc_7k2m9q4x.
+    const manifest = casesExample();
+    manifest.cases = [{ ...manifest.cases[0], id }];
+    return CASES.checkCases(manifest).verdict;
+  };
+  const said = {
+    PASS: ['doc_7k2m9q4x', 'smith_19850101', 'user_Jane1985Doe'],
+    FAIL: ['jane-smith1985', 'inv-INV2024001', 'sku_ABCD1234']
+  };
+  for (const [expected, ids] of Object.entries(said)) {
+    for (const id of ids) {
+      assert.ok(paragraph.includes('`' + id + '`'), `the guide should cite ${id}`);
+      assert.equal(verdict(id), expected, `${id} should ${expected} as the guide says`);
+    }
+  }
 });
