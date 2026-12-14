@@ -1108,7 +1108,7 @@ test('a push a backtick span would hide is still read on the bash-only reading (
 // HIDDEN_COMMAND (a push of `feature`) from some reading; real bash runs it in every one. The push
 // reader must read that push, or find the push unreadable, on the bash-only reading and where
 // PowerShell may run the line.
-test('the push reader reads or refuses every hostile quoting and substitution shape (PR 2089 G2 L1, L4, L10, L13)', () => {
+test('the push reader reads or refuses every hostile quoting and substitution shape (PR 2089 G2 L1, L4, L10, L13; PR 2104 G2 M1, M2)', () => {
   const hostile = require('./support/hostile-inputs.cjs');
   const { outgoingTargets } = require('../scripts/toolkit-attribution-guard.cjs');
   const folder = path.resolve(os.tmpdir(), 'pr-2089-l4');
@@ -1169,6 +1169,18 @@ test('a push or pull request whose branch, remote or option is computed is refus
     'gh pr create --title t --head "$(echo feature)"',
   ]) assert.ok(unreadable(command), command);
   for (const command of [`${P} origin --delete $(echo feature)`, `${P} --dry-run origin $(echo feature)`, `${P} origin feature`]) assert.ok(!unreadable(command), command);
+  // PR 2104 G2 L1: PowerShell passes a group's value as the next argument (`(echo other)`, `@(...)`).
+  for (const command of [`${P} origin (echo other)`, `${P} origin @(echo other)`, `${P} origin ((echo other) + ':x')`, 'gh pr create --head (echo other) --title t']) {
+    assert.ok(outgoingTargets(command, folder, 'powershell').some((target) => target.unreadable), command);
+  }
+  // PR 2104 G2 L2: the shell runs a current-branch substitution in its own folder, so after -C,
+  // --git-dir or --work-tree it may name another folder's branch; in the shell's own folder it is HEAD.
+  for (const command of [`git -C ../wt push origin "$(git branch --show-current)"`, `git --git-dir=../wt/.git push origin "$(git branch --show-current)"`, `git --work-tree=../wt push origin "$(git branch --show-current)"`]) {
+    assert.ok(unreadable(command), command);
+  }
+  for (const command of [`git -C . push origin "$(git branch --show-current)"`, `${P} origin "$(git branch --show-current)"`]) {
+    assert.deepEqual(outgoingTargets(command, folder, 'posix').map((target) => target.unreadable ?? target.destinations.join()), ['HEAD'], command);
+  }
   // The refusal names the cause and the way through; no check runs for it.
   let checked = 0;
   const refusal = outgoingRefusal(`${P} origin $(echo feature)`, folder, { shell: 'posix', check: () => { checked += 1; return {}; } });
@@ -1210,4 +1222,23 @@ test('a long line of git steps read several ways is merged in linear time (PR 20
   outgoingTargets(line(2000), folder, null);
   const ms = Number(process.hrtime.bigint() - started) / 1e6;
   assert.ok(ms < 2000, `2,000 steps took ${ms.toFixed(0)} ms`);
+});
+
+// PR 2104 G2 L5: a script inside a line (a here-document body, a substitution) is read once for each
+// folder, reading and set of earlier steps, however many readings of the lines around it find it, so
+// nested here-documents read in time that grows with the depth, not with the readings to its power.
+test('nested here-documents read under several readings stay fast (PR 2104 G2 L5)', () => {
+  const { outgoingTargets, forceRefusal, storePushRefusal } = require('../scripts/toolkit-attribution-guard.cjs');
+  const folder = path.resolve(os.tmpdir(), 'pr-2104-l5');
+  const B = String.fromCharCode(96);
+  let text = `echo ${B}x${B} ; ${['git', 'push'].join(' ')} origin feature`;
+  for (let level = 8; level >= 1; level -= 1) text = `bash <<'E${level}'\necho ${B}y${B}\n${text}\nE${level}`;
+  const started = process.hrtime.bigint();
+  for (const shell of ['posix', null]) {
+    assert.ok(outgoingTargets(text, folder, shell).some((target) => target.destinations?.includes('feature')), String(shell));
+    forceRefusal(text, folder, 0, {}, shell);
+    storePushRefusal(text, folder, 0, {}, shell);
+  }
+  const ms = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(ms < 1500, `eight nested here-documents took ${ms.toFixed(0)} ms`);
 });

@@ -923,8 +923,31 @@ test('readDocuments takes no here-document from a << inside ${...} or arithmetic
   // Controls: a here-document after a closed expansion, or inside $(...), is still one.
   assert.equal(readDocuments("echo ${x} && cat <<'EOF'\ngh issue close 1\nEOF").docs.size, 1);
   assert.equal(readDocuments("echo \"$(cat <<'EOF'\ngh issue close 1\nEOF\n)\"").docs.size, 1);
-  // keepOpeners keeps a here-document's opener and takes out its body; a shell on the header runs it.
-  const kept = readDocuments("cat <<'EOF' | bash\ngit status\nEOF\necho done", { keepOpeners: true });
+  // commandsOnly keeps a here-document's opener and takes out its body, which it lists as a script.
+  const kept = readDocuments("cat <<'EOF' | bash\ngit status\nEOF\necho done", { commandsOnly: true });
   assert.equal(kept.source, "cat <<'EOF' | bash\necho done");
   assert.deepEqual(kept.nested, ['git status']);
+});
+
+// The push reader reads every here-document body as a script unless the document is shown to be a
+// message git or gh writes (PR 2104 G2 M1): a shell named by a variable or a path, `source
+// /dev/stdin`, a git alias or `$(cat <<'EOF')` as a command or a value may run it.
+test('readDocuments commandsOnly lists a body unless git or gh reads it as a message', () => {
+  const { readDocuments } = require('../scripts/toolkit-shell-call.cjs');
+  const body = 'git push origin feature';
+  const listed = (header, after = '') => readDocuments(`${header}\n${body}\nEOF${after}`, { commandsOnly: true }).nested.includes(body);
+  for (const header of ["$SHELL <<'EOF'", "${SHELL} <<'EOF'", "\"$BASH\" -s <<'EOF'", '$SHELL <<EOF', "source /dev/stdin <<'EOF'",
+    ". /dev/stdin <<'EOF'", "source /dev/fd/0 <<'EOF'", "git -c alias.p='!sh' p <<'EOF'", "s=$(cat <<'EOF'", "$(cat <<'EOF'",
+    "cat > x.sh <<'EOF'", "eval \"$(cat <<'EOF'", "git commit -m x; \"$(cat <<'EOF'", "git commit -m \"$(cat x <<'EOF'"]) {
+    assert.equal(listed(header, '\n)'), true, header);
+  }
+  // A header carried on from the line before (a continued command) is not read as data.
+  assert.equal(readDocuments(`git commit \\\n-F - <<'EOF'\n${body}\nEOF`, { commandsOnly: true }).nested.includes(body), true);
+  // Controls: a commit, tag or pull request message, as git or gh reads it, is data.
+  for (const header of ["git commit -F - <<'EOF'", "git -C ../wt commit -F - <<'EOF'", "gh pr create --body-file - <<'EOF'",
+    "git commit -m \"$(cat <<'EOF'", "gh pr create --title t --body \"$(cat <<'EOF'", "git tag -a v1 -F - <<'EOF'"]) {
+    assert.equal(listed(header, '\n)"'), false, header);
+  }
+  assert.deepEqual(readDocuments(`git commit -m @'\n${body}\n'@`, { commandsOnly: true }).nested, []);
+  assert.deepEqual(readDocuments(`$m = @'\n${body}\n'@`, { commandsOnly: true }).nested, [body]);
 });

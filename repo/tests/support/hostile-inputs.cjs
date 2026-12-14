@@ -125,6 +125,9 @@ const quoting = [
   shell('quoting', 'ansi-c-escaped-quote', `echo $'${BS}'' ; ${HIDDEN_COMMAND} ; echo ''`),
   shell('quoting', 'ansi-c-quoted-backtick', `echo $'${BS}'${BACKTICK}' ; ${HIDDEN_COMMAND} ; echo '${BACKTICK}'`),
   shell('quoting', 'ansi-c-then-backtick-span', `echo $'${BS}'' ; echo ${BACKTICK}${HIDDEN_COMMAND}${BACKTICK} ; echo ''`),
+  // An escaped `${BS}$` is a literal `$`, so the `$'` after it still opens an ANSI-C quote.
+  shell('quoting', 'ansi-c-after-escaped-dollar', `echo ${BS}$$'${BS}'' ; ${HIDDEN_COMMAND} ; echo ''`),
+  shell('quoting', 'ansi-c-after-word-escaped-dollar', `echo a${BS}$$'${BS}'' ; ${HIDDEN_COMMAND} ; echo ''`),
 ];
 
 // Command substitution and here-documents: text the shell runs inside a word, a quote or a document.
@@ -142,6 +145,23 @@ const substitution = [
   shell('substitution', 'expanding-document', `cat <<EOF\n$(${HIDDEN_COMMAND})\nEOF`),
   shell('substitution', 'arithmetic-shift-not-document', `echo $((1<<EOF))\n${HIDDEN_COMMAND}\nEOF`),
   shell('substitution', 'parameter-default-not-document', `echo \${x:-<<'EOF'}\n${HIDDEN_COMMAND}\nEOF`),
+  // A here-document a shell reads where no shell word shows on its header: a shell named by a variable
+  // or a substitution, standard input sourced, a git alias that runs a shell, or a document's text
+  // run as a command or a variable's value.
+  ...[
+    ['document-to-shell-variable', "$SHELL <<'EOF'"],
+    ['document-to-shell-braced-variable', "\${SHELL} <<'EOF'"],
+    ['document-to-quoted-shell-variable', "\"$BASH\" -s <<'EOF'"],
+    ['unquoted-document-to-shell-variable', '$SHELL <<EOF'],
+    ['document-to-shell-substitution', "$(command -v bash) <<'EOF'"],
+    ['document-sourced-from-stdin', "source /dev/stdin <<'EOF'"],
+    ['document-dot-sourced-from-stdin', ". /dev/stdin <<'EOF'"],
+    ['document-sourced-from-fd-0', "source /dev/fd/0 <<'EOF'"],
+    ['document-to-git-shell-alias', "git -c alias.p='!sh' p <<'EOF'"],
+  ].map(([id, header]) => shell('substitution', id, `${header}\n${HIDDEN_COMMAND}\nEOF`)),
+  shell('substitution', 'document-text-as-command', `$(cat <<'EOF'\n${HIDDEN_COMMAND}\nEOF\n)`),
+  shell('substitution', 'document-text-as-variable-command', `s=$(cat <<'EOF'\n${HIDDEN_COMMAND}\nEOF\n)\n$s`),
+  shell('substitution', 'document-to-shell-in-substitution', `echo "$(sh <<'EOF'\n${HIDDEN_COMMAND}\nEOF\n)"`),
 ];
 
 const structure = [

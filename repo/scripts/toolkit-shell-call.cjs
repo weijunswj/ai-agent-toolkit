@@ -126,11 +126,15 @@ const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
 // pwsh -Command "...", eval "..."), which the checks read up to two levels deep.
 const SHELLS = /(?:^|[\\/])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|invoke-expression|iex)(?:\.exe)?$/i;
 
-// How many `$` stand in a row at the end of text[0..index].
+// How many unescaped `$` stand in a row at the end of text[0..index], read outside quotes: a `$` after
+// an odd run of backslashes is a literal `$` (`\$$'` is a literal `$` and then a `$'` quote), so
+// only the ones after it pair up as `$$`.
 function dollarRun(text, index) {
   let start = index;
   while (start > 0 && text[start - 1] === '$') start -= 1;
-  return index - start + 1;
+  let slashes = 0;
+  while (start - slashes > 0 && text[start - slashes - 1] === '\\') slashes += 1;
+  return index - start + 1 - (slashes % 2);
 }
 
 // Where the command substitution whose `$(` starts at `start` ends: the index of its own `)`, read as
@@ -621,11 +625,11 @@ function connectorTarget(args, numberFields = NUMBER_FIELDS) {
 const FRAME_CLOSE = Object.freeze({ '(': ')', '{': '}', '[': ']' });
 function documentOpening(line, state) {
   const pattern = /<<(-?)\s*(?:(['"])([^'"\n]+)\2|(\\?)([A-Za-z_][\w.-]*))/y;
-  const open = (mark, inert) => { state.frames.push({ quote: state.quote, depth: 1, mark, inert }); state.quote = ''; };
+  const open = (mark, inert, at) => { state.frames.push({ quote: state.quote, depth: 1, mark, inert, at, line: state.line }); state.quote = ''; };
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
     if (state.quote !== "'" && (c === '\\' && !state.powershell || c === '`')) { i++; continue; }
-    if (state.quote !== "'" && c === '$' && line[i + 1] === '(') { open('(', line[i + 2] === '('); i++; continue; }
+    if (state.quote !== "'" && c === '$' && line[i + 1] === '(') { open('(', line[i + 2] === '(', i); i++; continue; }
     if (state.quote !== "'" && c === '$' && (line[i + 1] === '{' || line[i + 1] === '[')) { open(line[i + 1], true); i++; continue; }
     if (state.quote) { if (c === state.quote) state.quote = ''; continue; }
     if (c === '(' && line[i + 1] === '(') { open('(', true); continue; }
@@ -642,22 +646,58 @@ function documentOpening(line, state) {
   return {};
 }
 
+// Whether a command's words run git or gh to write a message: git commit, tag or notes (after only
+// -C, -P, --no-pager, --git-dir= or --work-tree=; never -c, which can set an alias or a program), or
+// gh pr, issue or release. Its standard input and its arguments are message text, never commands.
+function writesMessage(words) {
+  if (runsProgram(words[0], 'gh')) return /^(?:pr|issue|release)$/.test(commandWord(words[1] ?? ''));
+  if (!runsProgram(words[0], 'git')) return false;
+  for (let index = 1; index < words.length; index += 1) {
+    if (words[index] === '-C') { index += 1; continue; }
+    if (/^(?:-C.+|-P|--no-pager|--git-dir=.+|--work-tree=.+)$/.test(words[index])) continue;
+    return /^(?:commit|tag|notes)$/.test(commandWord(words[index]));
+  }
+  return false;
+}
+
+// Whether a document opened at `index` of line `n` is shown to be data, for the push reader: its
+// header is read whole on its own line (no quote, group or continued command carried in from an
+// earlier line), and either the command it feeds writes a message (writesMessage: `git commit -F -
+// <<'EOF'`, `gh pr create --body-file - <<'EOF'`, PowerShell's `git commit -m @'`), or it is a lone
+// `cat` in the one substitution open on the line, which is an argument of such a command (`git commit
+// -m "$(cat <<'EOF'`). Anything else may run the body (a shell named by a variable or a path, `source
+// /dev/stdin`, a git alias, `$(cat <<'EOF')` as a command or a variable's value), so it is not data.
+function documentIsData(line, index, frames, clean, n, braces) {
+  if (!clean) return false;
+  const lastWords = (text) => shellCommands(text, { braces }).at(-1)?.words ?? [];
+  if (!frames.length) { const words = lastWords(line.slice(0, index)); return words.length > 1 && writesMessage(words); }
+  const [frame] = frames;
+  if (frames.length !== 1 || frame.inert || frame.line !== n) return false;
+  const inner = shellCommands(line.slice(frame.at + 2, index), { braces });
+  if (inner.length !== 1 || inner[0].words.length !== 1 || inner[0].words[0] !== 'cat') return false;
+  const words = lastWords(line.slice(0, frame.at));
+  return words.length > 1 && writesMessage(words);
+}
+
 // Here-documents and here-strings, read once by lines: { source, docs, nested }. `source` is the text
 // with each document's body and closing line taken out; `docs` maps each document's placeholder to
 // { value, literal } (literal: a quoted delimiter, a single-quoted here-string, or a body with no $
 // or backtick); `nested` holds what runs from a document: a body a shell on its header reads as its
 // script, and the substitutions in a body that expands. By default the opener becomes its placeholder
-// word (`__heredoc_0__`, `'__herestr_0__'`), as readScript reads it; `keepOpeners` keeps a
-// here-document's opener as written (a redirection word, `<<'EOF'`) and makes a here-string an empty
-// quoted word, for a reader that reads only the commands. A document whose closing line never comes
-// is left as it is, so its lines are read as commands.
-function readDocuments(text, { powershell = false, interpolation = false, cmd = false, braces = braceBudget(text), keepOpeners = false } = {}) {
+// word (`__heredoc_0__`, `'__herestr_0__'`), as readScript reads it. `commandsOnly`, for the push
+// reader, keeps a here-document's opener as written (a redirection word, `<<'EOF'`), makes a
+// here-string an empty quoted word, and lists every body as a script unless the document is shown to
+// be data (documentIsData), since a shell can be named in ways no word on the header shows. A
+// document whose closing line never comes is left as it is, so its lines are read as commands.
+function readDocuments(text, { powershell = false, interpolation = false, cmd = false, braces = braceBudget(text), commandsOnly = false } = {}) {
   const docs = new Map(); const nested = [];
   const lines = text.split(/\r?\n/); const lastExact = new Map(); const lastTabbed = new Map();
   lines.forEach((line, i) => { lastExact.set(line, i); lastTabbed.set(line.replace(/^\t+/, ''), i); });
-  const parts = []; const documentState = { quote: '', frames: [], powershell };
+  const parts = []; const documentState = { quote: '', frames: [], powershell, line: 0 };
   for (let n = 0; n < lines.length; n++) {
     let line = lines[n];
+    const clean = !documentState.quote && !documentState.frames.length && !(n > 0 && /[\\`]$/.test(lines[n - 1]));
+    documentState.line = n;
     const { here, doc } = interpolation || cmd ? {} : documentOpening(line, documentState);
     if (here || doc) {
       const marker = here ? here[1] + '@' : doc[3] ?? doc[5];
@@ -670,12 +710,13 @@ function readDocuments(text, { powershell = false, interpolation = false, cmd = 
           const literal = here ? here[1] === "'" || !/[$`]/.test(body) : Boolean(doc[2] || doc[4]) || !/[$`]/.test(body);
           docs.set(key, { value: body, literal });
           if (!literal) nested.push(...readScript(body, { powershell, interpolation: true, braces }).nested);
-          if (here) line = line.slice(0, here.index) + (keepOpeners ? "''" : `'${key}'`);
+          if (commandsOnly && !documentIsData(line, here ? here.index : doc.index, documentState.frames, clean, n, braces)) nested.push(body);
+          if (here) line = line.slice(0, here.index) + (commandsOnly ? "''" : `'${key}'`);
           else {
             const header = line.slice(0, doc.index) + ' ' + line.slice(doc.index + doc[0].length);
             // Any shell on the header can consume this document, including pipelines and chains.
-            if (shellCommands(header, { braces }).some(command => SHELLS.test(unwrap(command).words[0] || ''))) nested.push(body);
-            if (!keepOpeners) line = line.slice(0, doc.index) + ` ${key} ` + line.slice(doc.index + doc[0].length);
+            if (!commandsOnly && shellCommands(header, { braces }).some(command => SHELLS.test(unwrap(command).words[0] || ''))) nested.push(body);
+            if (!commandsOnly) line = line.slice(0, doc.index) + ` ${key} ` + line.slice(doc.index + doc[0].length);
           }
           n = end;
         }
