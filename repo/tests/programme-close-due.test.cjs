@@ -496,14 +496,19 @@ test('red-first (#1467): reopen --role sets the role it names on an accepted gat
 // by hand. `gate-session --closed` for a G1 now ends that chat's hold in this computer's gate-chat records, so a
 // fix round's new builder may push; an open or merely idle builder keeps its hold. Red on b5bf9f6: the closed
 // builder still held the branch.
-test('red-first (#1808, INT-TK421-1705): a closed G1 gate record frees its branch for a new builder; an unclosed one still refuses it', () => {
-  const chats = require('../scripts/toolkit-gate-chats.cjs');
+// A push of branch feat-a from a scratch checkout of acme/app: the effect a builder chat ties to.
+function featurePush() {
   const repo = tmp();
   fs.mkdirSync(path.join(repo, '.git', 'refs', 'remotes', 'origin'), { recursive: true });
   fs.writeFileSync(path.join(repo, '.git', 'HEAD'), 'ref: refs/heads/feat-a\n');
   fs.writeFileSync(path.join(repo, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/acme/app.git\n');
   fs.writeFileSync(path.join(repo, '.git', 'refs', 'remotes', 'origin', 'HEAD'), 'ref: refs/remotes/origin/main\n');
-  const push = { kind: 'push', folder: repo, remote: 'origin', destinations: ['feat-a'], all: false };
+  return { kind: 'push', folder: repo, remote: 'origin', destinations: ['feat-a'], all: false };
+}
+
+test('red-first (#1808, INT-TK421-1705): a closed G1 gate record frees its branch for a new builder; an unclosed one still refuses it', () => {
+  const chats = require('../scripts/toolkit-gate-chats.cjs');
+  const push = featurePush();
   const builder = localId(1);
   const successor = localId(2);
   const setup = () => {
@@ -548,4 +553,28 @@ test('#1808 (INT-TK421-1705): closing a G0 or G2 gate record leaves its gate cha
     assert.equal(out.result.gate_chats, undefined, `${role}: only a builder's hold is released`);
     assert.equal(store.find(id)[0].state, role === 'G2' ? 'done' : 'open');
   }
+});
+
+// A close the task's state no longer takes (STALE_ASSIGNMENT) closes this computer's own record of it (row 73)
+// and releases its builder chats as gate-session --closed does (PR 2107 G2 L3). That record's sessions are
+// not filtered by role, so release() keeps a review chat as it was.
+test('#1808 (INT-TK421-1705): a close answered STALE_ASSIGNMENT releases this computer\'s builder chat; a review chat in the same record is left as it was', () => {
+  const chats = require('../scripts/toolkit-gate-chats.cjs');
+  const fx = fixture([{ issue: 30 }]);
+  fx.attentionDir = tmp();
+  fx.userStateDir = tmp();
+  // The real clock, as the release's own store keeps it (a write prunes records idle 30 days).
+  const store = new chats.GateChats({ directory: fx.userStateDir });
+  const [builder, reviewer, successor] = [localId(7), localId(8), localId(9)];
+  const push = featurePush();
+  const judge = id => store.judge({ chat: { id, gate: 'G1', job: null }, effects: [push] }).deny;
+  assert.equal(judge(builder), undefined, 'the builder ties feat-a');
+  store.write({ schema: chats.SCHEMA, hash: chats.chatHash(reviewer), id: reviewer, gate: 'G2', job: null, state: 'done', opened_at: new Date().toISOString(), tie: { head: sha(1) } });
+  for (const session of [builder, reviewer]) assert.equal(attentionCache.writeGateSession('acme/app', { issue: 30, assignment: 'dropped', host: 'claude-code', session }, { attentionDir: fx.attentionDir }), true);
+  assert.match(String(judge(successor)), /already holds branch feat-a/);
+  const stale = fx.run(['gate-session', '--issue', '30', '--assignment', 'dropped', '--closed']);
+  assert.equal(stale.error?.code, 'STALE_ASSIGNMENT');
+  assert.equal(store.find(builder)[0].state, 'closed', 'the builder chat is released');
+  assert.equal(judge(successor), undefined, 'the fix round\'s builder may push');
+  assert.equal(store.find(reviewer)[0].state, 'done', 'a review chat is not a builder\'s hold');
 });

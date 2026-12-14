@@ -106,7 +106,7 @@ function blockerGraph({ tasks, state, gaining, moves }) {
 // stuck finding, and a page it did not read no whole-task one: those open findings are carried as they stand.
 // The caller writes them only once the binding's readers know the codes (newReadersReady).
 function blockerGraphFindings({ parent, docs, observed, findings, board, facts, helpers }) {
-  const { openFindings, isFinished, holdingWaits, taskStarted, pickOrder, workLive, laneParked, laneHeld, controllerChore, nextPick, ownerAsk, taskBand, cutText, publicText, closureRows } = helpers;
+  const { openFindings, isFinished, holdingWaits, taskStarted, pickOrder, workLive, laneParked, laneHeld, controllerChore, nextPick, ownerAsk, uatOwer, taskBand, cutText, publicText, closureRows } = helpers;
   const added = [];
   const open = openFindings(parent.attention || []);
   const carry = (codes, issue = null) => added.push(...open.filter(entry => codes.includes(entry.code) && (issue === null || entry.issue === issue)).map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
@@ -138,7 +138,9 @@ function blockerGraphFindings({ parent, docs, observed, findings, board, facts, 
     const parked = taskStarted(doc) ? laneParked(doc) : null;
     if (parked && !live) return { moves: false, why: parked };
     const row = picks.get(number);
-    if (live || laneHeld(outcome, doc, board) || controllerChore(outcome, doc, board) || (row && nextPick(row)) || ownerAsk(doc) === 'decision') return { moves: true };
+    if (live || laneHeld(outcome, doc, board) || controllerChore(outcome, doc, board) || (row && nextPick(row))) return { moves: true };
+    // The owner's decision, or a UAT owed by the owner or the agent (uatOwer; after merge too), clears without any task moving.
+    if (ownerAsk(doc) === 'decision' || uatOwer(doc)) return { moves: true };
     // A wait outside the task graph (a pull request, a release, the owner, a note) moves on its own; its own findings cover it.
     if (holdingWaits(doc, parent.parent_issue).some(entry => entry.wait?.kind !== 'task')) return { moves: true };
     return { moves: false, why: cutText(publicText(taskBand(outcome, doc, board).reason), 120) };

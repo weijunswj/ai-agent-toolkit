@@ -114,6 +114,61 @@ test('#1808 (INT-TK421-1721): a chain ending at a task at work, or one a free la
   assert.deepEqual(f.open(), [], '#1467 is held by its lane and gains no rows');
 });
 
+// A chain end whose pull request merged with every row ticked and a UAT owed (the owner test after merge,
+// or the agent's UAT first) waits outside the task graph: the UAT clears it, so it is not stuck (PR 2107 G2
+// M1: the owner's UAT owed read as stuck, WAITING_OWNER and ACTIVE alike).
+const HEAD = 'c'.repeat(40);
+const DONE = 'Nearest child: none, a new area\n\n## DONE WHEN\n\n- [x] The task is done.\n';
+const MERGED_END = { blockers: { 1047: ['task #1785: the sync audit lands first'] }, outcomes: { 1785: {} }, pages: { 1785: DONE } };
+for (const [lifecycle, agent] of [['WAITING_OWNER', 'PASSED'], ['ACTIVE', 'PASSED'], ['ACTIVE', null]]) {
+  test(`#1808 (INT-TK421-1721): a chain end merged with ${agent ? 'the owner\'s' : 'the agent\'s'} UAT owed (${lifecycle}) is not stuck`, () => {
+    const f = fixture({ ...MERGED_END, docs: { 1785: doc => ({ lifecycle, pr: { ...doc.pr, number: 450 }, uat: { state: 'PENDING', at_head: HEAD },
+      private: { ...doc.private, started_at: new Date(epoch).toISOString(), done_when: { ticked: 1, total: 1 }, ...(agent ? { agent_uat: { state: agent, at_head: HEAD, evidence: 'evidence/uat/REPORT.md' } } : {}) } }) } });
+    f.github.addPr(450, { head: HEAD, body: 'Refs #1785', merged: true, mergedAt: new Date(epoch - HOUR).toISOString() });
+    f.run();
+    assert.deepEqual(f.open(), [], f.detail('BLOCKER_CHAIN_STUCK', 1785));
+  });
+}
+
+// Each way a chain end moves without any task moving (PR 2107 G2 L1): one state per guard in the stuck check,
+// built so that guard alone keeps it off the stuck list.
+const started = doc => ({ ...doc.private, started_at: new Date(epoch).toISOString() });
+const ENDS = {
+  'a free lane picks it (never started, nothing blocks it)': {},
+  'it waits on another task\'s open pull request': { blockers: { 1785: ['pr #450: the store migration merges first'] }, prs: { 450: { head: HEAD, body: 'Refs #1546' } } },
+  'its gate asks the owner a question': { docs: doc => ({ lifecycle: 'WAITING_OWNER', gate: { ...doc.gate, role: 'G0', state: 'WAITING_OWNER', assignment: { id: 'g0-1785', role: 'G0' } }, private: { ...started(doc), done_when: { ticked: 1, total: 1 } } }), page: DONE },
+  'its next step is the controller\'s (merged, every row ticked, no UAT owed)': { docs: doc => ({ lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 450 }, uat: { state: 'NOT_REQUIRED', at_head: HEAD }, private: { ...started(doc), done_when: { ticked: 1, total: 1 } } }), page: DONE, prs: { 450: { head: HEAD, body: 'Refs #1785', merged: true, mergedAt: new Date(epoch - HOUR).toISOString() } } },
+  'its lane holds it (rows left, nobody at work)': { docs: doc => ({ lifecycle: 'ACTIVE', private: { ...started(doc), done_when: { ticked: 1, total: 2 } } }) },
+  'a builder is at work on it': { docs: doc => ({ lifecycle: 'ACTIVE', gate: { ...doc.gate, role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-1785', role: 'G1' } }, private: { ...started(doc), done_when: { ticked: 1, total: 1 }, gate_sessions: [{ assignment: 'g1-1785', role: 'G1', at: new Date(epoch).toISOString(), host: 'claude-code', session: 'local_00000000-0000-4000-8000-000000001785', closed_at: null, seen_at: new Date(epoch).toISOString() }] } }), page: DONE },
+};
+for (const [name, end] of Object.entries(ENDS)) {
+  test(`#1808 (INT-TK421-1721): a chain end is not stuck when ${name}`, () => {
+    const f = fixture({ blockers: { 1047: ['task #1785: the sync audit lands first'], ...(end.blockers || {}) }, outcomes: { 1785: {} },
+      ...(end.page ? { pages: { 1785: end.page } } : {}), ...(end.docs ? { docs: { 1785: end.docs } } : {}) });
+    for (const [number, pr] of Object.entries(end.prs || {})) f.github.addPr(Number(number), pr);
+    f.run();
+    assert.deepEqual(f.open(), [], f.detail('BLOCKER_CHAIN_STUCK', 1785));
+  });
+}
+
+// A pass that cannot read what a finding rests on decides nothing (PR 2107 G2 L2): it keeps the open findings,
+// so the next readable pass does not raise them again as new.
+test('#1808 (INT-TK421-1721): a pass that cannot read a task\'s state or page keeps the open findings it could not judge', () => {
+  const f = fixture({ blockers: LOOP });
+  f.run();
+  const before = ['BLOCKER_CLOSED #1047', 'BLOCKER_LOOP #1256', 'BLOCKER_WHOLE_TASK #1256'];
+  assert.deepEqual(f.open(), before);
+  // The closed #1293's state is not read this pass (a 502): no loop, closed or stuck finding is decided.
+  f.github.hooks.push(call => (call.method === 'GET' && /\/issues\/1293$/.test(call.path) ? { status: 502, json: { message: 'Bad gateway' } } : null));
+  f.time(epoch + HOUR); f.run();
+  assert.deepEqual(f.open(), before, 'the loop and the closed blocker are carried');
+  f.github.hooks.pop();
+  // #1467's page cannot be read (a ROWS block with no end marker): the whole-task wait on it is carried.
+  f.github.issues.get(1467).body = `${GAINING}\n<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS v2 toolkit=3.311.3 sha256=000000000000 -->\n| Row | What | PRs |\n`;
+  f.time(epoch + 2 * HOUR); f.run();
+  assert.deepEqual(f.open(), before, 'the whole-task wait is carried');
+});
+
 test('#1808 (INT-TK421-1721): a queued task whose every blocker names a closed task is told to remove it; a met blocker on a started task stays UNBLOCKED\'s', () => {
   const queued = fixture({ docs: { 1546: () => ({ blockers: ['task #1293: the old audit lands first'] }) } });
   queued.run();
