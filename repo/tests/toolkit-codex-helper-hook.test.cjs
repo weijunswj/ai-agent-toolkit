@@ -890,7 +890,7 @@ test('6A: every call the merge hold or the issue closure check refuses on Codex 
   // Braces bash does not expand (quoted or escaped), padded past the brace budget: no check reads them
   // as groups, so the screen need not flag them.
   const groups = '{,}'.repeat(40);
-  commands.push(`echo '${groups}'`, `echo "${groups}"`, `echo $'${groups}'`, `echo ${groups.replace(/[{}]/g, '\\$&')}`, `echo x${groups}`);
+  commands.push(`echo '${groups}'`, `echo "${groups}"`, `echo $'${groups}'`, `echo ${'\\{,\\}'.repeat(40)}`, `echo x${groups}`);
   // Nested shells in many arrangements (seeded, so a failure repeats): the merge hold reads some scripts
   // more than once, so its nested-shell count is not the number of runner words.
   let seed = 7;
