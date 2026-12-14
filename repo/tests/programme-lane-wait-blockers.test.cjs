@@ -52,6 +52,27 @@ const SLOT_MENTIONS = [
   'task #1592: waits for the slot reader',
   'pr #2050: pick order fix must land first',
   'session start: the app starts gate chats only in a turn the owner opens; delta review g2d-1005-pr2090 of PR 2090 at 0cb30ee starts at the owner next message',
+  // PR 2098 G2 M1: the slot, lane or pick-order word does not end its phrase, so each is a real prerequisite.
+  'task #1592: waits for the pick order redesign',
+  'task #1592: no lane for OpenCode until #1592 ships its launcher',
+  'task #1592: no lanes to run OpenCode gates until #1592 ships its launcher',
+  'task #1592: waits for the lanes: #1592 ships them',
+  'pr #2100: waits on the lane: its G2 is not done',
+  'task #1592: the lane is full of stale assignments; clean them first',
+  'pr #2000: starts in a lane that #2000 adds',
+  'pr #2050: in pick order terms it lands first',
+  'owner #421 after 2026-12-14: waits for a free slot the owner approves',
+  'toolkit 3.311.0: no slot to run until this release ships the runner',
+  // The live v4 blockers on #1335, #1474, #1599 and #1656, word for word: they wait on #1256, never on a slot.
+  'task #1256: every lane is on v4 first (INT-TK421-1529); picked for a lane after the v4 sync run',
+  'task #1256: every lane is on v4 first; then the joint redesign G0 on #1678 plans this (INT-TK421-1529, -1530)',
+];
+// The 10 Dec slot-wait wording (SLOT_ON_PARENT and SLOT_ON_ITSELF below) under a `pr #` clause, as the controller
+// wrote slot waits on 14 Dec, and the same wait without "are" (PR 2098 G2 M2): each is the lane's own wait too.
+const SLOT_WAITS_ON_PR = [
+  'pr #1592: its G1 starts when a build slot frees',
+  'pr #1592: all 6 non-v4 build slots are in use (PRs 1958, 1960); this task\'s next G1 starts when one frees',
+  'pr #1592: build slots full; starts in the next free slot',
 ];
 
 // Tasks #2 and #3, each started with an interrupted G2 and one row of two still to build, #2 listing `two`
@@ -150,16 +171,18 @@ test('red-first (row 48): update refuses to write a lane-wait blocker and says t
   const stored = { ...doc, blockers: [SLOT_ON_PARENT] };
   assert.deepEqual(state.applyPatch('child', stored, { blockers: [SLOT_ON_PARENT, REAL] }, { writer: holder, parentDoc }).blockers, [SLOT_ON_PARENT, REAL]);
   assert.deepEqual(state.applyPatch('child', stored, { blockers: [] }, { writer: holder, parentDoc }).blockers, []);
-  // Without the parent document only the task's own number is known.
-  assert.deepEqual(state.applyPatch('child', doc, { blockers: [SLOT_ON_PARENT] }, { writer: holder, parentDoc: null }).blockers, [SLOT_ON_PARENT]);
+  // Without the parent document only the task's own number is known; a slot wait is refused whatever it names (row 63).
+  assert.deepEqual(state.applyPatch('child', doc, { blockers: [HANDOVER_ON_PARENT] }, { writer: holder, parentDoc: null }).blockers, [HANDOVER_ON_PARENT]);
+  assert.throws(() => state.applyPatch('child', doc, { blockers: [SLOT_ON_PARENT] }, { writer: holder, parentDoc: null }), /never written/);
 });
 
 test('red-first (row 63): a 14 Dec slot-wait blocker never shows Blocked, whatever it names; it reads LANE HELD and the sweep raises UNBLOCKED', () => {
-  for (const text of SLOT_WAITS) {
+  for (const text of [...SLOT_WAITS, ...SLOT_WAITS_ON_PR]) {
     const f = fixture([text]);
     const band = f.band(2);
     assert.equal(band.status, 'WORKING · LANE HELD', text);
-    assert.ok(band.reason.startsWith(`Lane wait: ${text.slice(0, 60)}`), band.reason);
+    // The whole reason, once (PR 2098 G2 L1: a free-text slot wait also showed as `; Note: <text>` with a note chore).
+    assert.deepEqual([band.reason, band.chore], [`Lane wait: ${text}`, null], text);
     f.run();
     assert.deepEqual(f.open('UNBLOCKED'), [2], text);
     assert.deepEqual(f.open('BLOCKED_RECHECK'), [], 'a slot wait is read, never sent for a hand recheck');
@@ -175,7 +198,7 @@ test('red-first (row 63): update refuses a slot-wait blocker and says to use nex
   const parentDoc = f.parent();
   const doc = f.docs().get(2);
   const patch = blockers => state.applyPatch('child', doc, { blockers }, { writer: holder, parentDoc });
-  for (const text of SLOT_WAITS) {
+  for (const text of [...SLOT_WAITS, ...SLOT_WAITS_ON_PR]) {
     assert.throws(() => patch([text]), error => error.code === 'PATCH_REFUSED' && /lane's own wait, not a prerequisite, so it is never written/.test(error.message)
       && /a build slot, a free lane or the pick order/.test(error.message) && /in next_action instead/.test(error.message), text);
     assert.throws(() => state.applyPatch('child', doc, { blockers: [text] }, { writer: holder, parentDoc: null }), /PATCH_REFUSED|never written/, 'refused without the parent too');
