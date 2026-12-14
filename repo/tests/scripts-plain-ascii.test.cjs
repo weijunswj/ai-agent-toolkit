@@ -37,7 +37,7 @@ const KNOWN = Object.freeze({
   'repo/scripts/toolkit-install-health.cjs': 1,
   'repo/scripts/toolkit-keep-this.cjs': 1,
   'repo/scripts/toolkit-managed-block.cjs': 1,
-  'repo/scripts/toolkit-merge-hold.cjs': 23,
+  'repo/scripts/toolkit-merge-hold.cjs': 16,
   'repo/scripts/toolkit-merge-train-regen.cjs': 1,
   'repo/scripts/toolkit-merge-train.cjs': 1,
   'repo/scripts/toolkit-owed-check-hook.cjs': 2,

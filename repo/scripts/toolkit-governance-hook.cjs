@@ -238,7 +238,7 @@ function respondSteady(event, input, options) {
       const decision = cloud ? null : new gate.ToolGate(options).decide(input);
       if (decision) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: decision.deny } };
       if (input.tool_name === 'AskUserQuestion') {
-        const cardOptions = { environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options) };
+        const cardOptions = { environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options), startedBySession: startedBySessionOf(options) };
         // An agent's own merge question is pointed at the merge card; a reader failure shows it.
         let redirect = null;
         try { redirect = (options.mergeHold || mergeHold()).cardRedirect(input, cardOptions); } catch { /* shown: at worst a second tap */ }
@@ -274,7 +274,7 @@ function respondSteady(event, input, options) {
     }
     exportHostSession(input, options.environment || process.env, gate);
     let fresh = null;
-    gate.startSession(input, { ...options, host: 'claude-code', continuation: continuationOf(options), shellUnproven: shellUnprovenOf(options), onRefresh: read => { fresh = read; } });
+    gate.startSession(input, { ...options, host: 'claude-code', continuation: continuationOf(options), shellUnproven: shellUnprovenOf(options), startedBySession: startedBySessionOf(options), onRefresh: read => { fresh = read; } });
     let text;
     // The bytes kept free after the text for the desktop app's asking line.
     let reserved = 0;
@@ -356,6 +356,17 @@ function shellUnprovenOf(options) {
   if (options.cloud === true) return null;
   const environment = options.environment || process.env;
   return () => require('./toolkit-claude-desktop-chat.cjs').movedChat(environment, { localAppData: options.localAppData });
+}
+
+// The desktop app's own record of who started this chat, for the session mark and the merge hold's
+// standing task auto-merge (toolkit-claude-desktop-chat.cjs startedBySession): 'spawned' in a side
+// session another session started. Local sessions only. A reader that cannot load answers
+// 'unreadable', so standing waits for the owner's typed line or card rather than passing unread.
+function startedBySessionOf(options) {
+  if (options.startedBySession !== undefined) return options.startedBySession;
+  if (options.cloud === true) return null;
+  const environment = options.environment || process.env;
+  return () => require('./toolkit-claude-desktop-chat.cjs').startedBySession(environment, { localAppData: options.localAppData });
 }
 
 // The session-start catch-up's one line (toolkit-repo-catchup.cjs), from this start's fresh read of
@@ -489,7 +500,7 @@ function closureDecision(input, options) {
 // when the module cannot run. When it cannot even load, a call plainRead proves a plain git read
 // neither merges nor pushes, so its words or folder (`git log -- merge-notes.md`) do not hold it.
 function mergeDecision(input, options = {}) {
-  try { return (options.mergeHold || mergeHold()).decide(input, { registryOptions: options.registryOptions, now: options.now, environment: options.environment || process.env, host: 'claude', continuation: continuationOf(options), consume: options.consume !== false, checked: options.checked === true, readEvidenceGitHub: options.readEvidenceGitHub, evidenceResponses: options.evidenceResponses, scopeProofs: options.scopeProofs, closureGuard: options.closureGuard, transport: options.transport, deadline: options.deadline }); } catch {
+  try { return (options.mergeHold || mergeHold()).decide(input, { registryOptions: options.registryOptions, now: options.now, environment: options.environment || process.env, host: 'claude', continuation: continuationOf(options), startedBySession: startedBySessionOf(options), consume: options.consume !== false, checked: options.checked === true, readEvidenceGitHub: options.readEvidenceGitHub, evidenceResponses: options.evidenceResponses, scopeProofs: options.scopeProofs, closureGuard: options.closureGuard, transport: options.transport, deadline: options.deadline }); } catch {
     let mayMerge = true;
     try { mayMerge = (options.mergeHold || mergeHold()).mayMerge(input); } catch { mayMerge = STATE_CHANGING_TOOLS.test(String(input && input.tool_name || '')) && !plainRead(input) && mentionsMergeOrPush(input); }
     return mayMerge ? { deny: MERGE_CHECK_FAILED } : null;
