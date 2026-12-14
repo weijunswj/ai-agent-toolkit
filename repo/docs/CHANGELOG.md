@@ -1,5 +1,13 @@
 # Toolkit Changelog
 
+## 3.312.0 (typed merge approvals have one shape; side sessions never auto-merge)
+
+### Changed
+
+- **Typed merge approval is one line in a closed shape:** a typed approval is now a line that is only `merge 618`, with an optional `yes, ` or `ok, ` before it, `PR` before the number, `#N`, `owner/name#N` or the pull request's link, a list such as `merge 601, 605 and 609` (only numbers, or only `owner/name#N` and links), `at <sha>` after a single pull request, and one `.` or `!` at the end. Wordings that counted before, such as `618 merge`, `ok to merge #N` or `please merge 618`, record nothing, and the chat is told the shape and that the merge card is the normal way to approve.
+- **Briefs and scheduled prompts:** a session brief, a message to another session or a scheduled prompt is refused only for a line that starts like an approval (`merge`, with an optional `yes` or `ok` and `PR`, then a pull request), at any length. Long briefs that only mention merging, such as `Task 12 merge-guard rules`, now start, and the check reads each line once, so a brief near 1 MB decides quickly.
+- **Side sessions never auto-merge:** in the Claude desktop app, a side session another session started (the app's own record of the chat names `spawnedFrom`) never merges on the standing task auto-merge answer; the owner's typed line or a tap on the merge card still approves there. A side chat the owner opened counts as theirs, and a chat record that cannot be read or trusted counts as not the owner's.
+
 ## 3.311.5
 
 ### Fixed
