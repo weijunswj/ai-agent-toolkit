@@ -276,19 +276,30 @@ const HOLD_ROUTES = [
   // More nested shells than the merge hold reads (a brace group may repeat one), and a merge or push it
   // cannot read: nested in another shell, behind brace groups that may spend its brace budget, or too long.
   // The merge hold counts a runner's script again where the outer command also holds it (twice at most),
-  // and reads all the words after an eval-family word again, so it counts at most 2 * runners * 2^evals.
+  // and reads all the words after an eval-family word, and after PowerShell's or cmd's script option,
+  // again, so it counts at most 2 * runners * 2^rereads.
   (text) => {
     const runners = (text.match(RUNNER_WORDS) || []).length;
-    const evals = (text.match(EVAL_WORDS) || []).length;
+    const rereads = (text.match(REREAD_WORDS) || []).length;
     const braced = braceGroup(text);
-    return 2 * runners * 2 ** Math.min(evals, 5) > MOST_RUNNERS || (runners > 0 && braced) || (/merge|push/i.test(text) && (runners > 0 || braced || text.length > MAX_COMMAND_CHARS));
+    return 2 * runners * 2 ** Math.min(rereads, 5) > MOST_RUNNERS || (runners > 0 && braced) || (/merge|push/i.test(text) && (runners > 0 || braced || text.length > MAX_COMMAND_CHARS));
   },
   // The issue closure check's shell routes beside FLAGGED's: gh issue close, and a gh command whose words
   // it cannot read (a variable, `@` splatting, a parenthesised expression or a backtick), which it refuses.
   (text) => /\bgh\b/i.test(text) && ((/\bissue\b/i.test(text) && /\bclose\b/i.test(text)) || /[$@(`]/.test(text)),
+  // A gh command the closure check builds from pieces, as its own marks read them (toolkit-shell-call.cjs
+  // GH_PIECES, SCRIPT_FROM_TEXT, placementMayRunGh): a script block or Invoke-Expression text that may hold
+  // gh's pieces, and a shell script's positional parameter beside a g, h or gh word or glued to g or h
+  // (`bash -c '$0$1 issue close 5' g h`).
+  (text) => (SCRIPT_FROM_TEXT.test(text) || /\b(?:iex|invoke-expression)\b/i.test(text)) && GH_PIECES.test(text),
+  (text) => POSITIONAL.test(text) && (/g\$|\$\{?[0-9@*]\}?h/i.test(text) || GH_PIECE_WORD.test(text)),
 ];
 const RUNNER_WORDS = /\b(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|iex|invoke-expression)\b/gi;
-const EVAL_WORDS = /\b(?:eval|iex|invoke-expression)\b/gi;
+const REREAD_WORDS = /\b(?:eval|iex|invoke-expression|pwsh|powershell|cmd)\b/gi;
+const GH_PIECES = /\bgh\b|\b(?:issue|pr|api)\b|\[char\]|['"]g['"]/i;
+const SCRIPT_FROM_TEXT = /scriptblock\]\s*::\s*create\b|\binvokecommand\s*\.\s*(?:invokescript|newscriptblock)\b/i;
+const POSITIONAL = /\$\{?[0-9@*]/;
+const GH_PIECE_WORD = /(?:^|[\s;&|()<>'"`])(?:[^\s;&|()<>'"`]*[\\/])?(?:g|gh|h)(?:\.exe)?(?=$|[\s;&|()<>'"`])/i;
 const MOST_RUNNERS = 16;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 // Whether the text holds a brace group with a comma or `..` in it, read in one pass.
@@ -301,6 +312,44 @@ function braceGroup(text) {
     else if (char === '}' && open.length && open.pop()) return true;
   }
   return false;
+}
+// The most the shell reader's brace expansion (toolkit-shell-call.cjs braceWords) could spend reading
+// the text as bash splits it into words, in one pass: per word with brace groups, 2 * (groups + 1) *
+// (each group's alternatives multiplied, a sequence counted as its 64-item cap) * (word length + 1).
+// That bounds it, since a word gives at most that many strings, each no longer than the word and paid
+// for twice (built and scanned). Quoted and backslash-escaped braces are not expanded, as in bash.
+// A command whose words may spend more than half the reader's brace budget floor (braceBudget's 65,536,
+// with the rest of the budget left for the words without groups) may be refused by the merge hold or
+// the closure check as unreadable, whatever its words, so it is flagged (BRACE_COST_LIMIT).
+const BRACE_COST_LIMIT = 65536 / 2;
+const SEQUENCE_ITEMS = 64;
+function braceCost(text) {
+  let total = 0; let start = 0; let groups = 0; let product = 1; let quote = '';
+  const open = [];
+  const endWord = (at) => {
+    if (groups) total += 2 * (groups + 1) * product * (at - start + 1);
+    groups = 0; product = 1; open.length = 0; start = at + 1;
+  };
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at];
+    if (quote === "'") { if (char === "'") quote = ''; continue; }
+    // A double-quoted string, and bash's $'...' quoting ($), take backslash escapes.
+    if (quote) { if (char === '\\') at += 1; else if (char === (quote === '$' ? "'" : '"')) quote = ''; continue; }
+    if (char === '\\') { at += 1; continue; }
+    if (char === "'" || char === '"') { quote = char; continue; }
+    if (char === '$' && text[at + 1] === "'") { quote = '$'; at += 1; continue; }
+    if (/[\s;&|()<>]/.test(char)) { endWord(at); continue; }
+    if (char === '{') open.push({ commas: 0, sequence: false });
+    else if (open.length && char === ',') open[open.length - 1].commas += 1;
+    else if (open.length && char === '.' && text[at + 1] === '.') open[open.length - 1].sequence = true;
+    else if (char === '}' && open.length) {
+      const group = open.pop();
+      if (group.commas) { groups += 1; product *= group.commas + 1; }
+      else if (group.sequence) { groups += 1; product *= SEQUENCE_ITEMS; }
+    }
+  }
+  endWord(text.length);
+  return total;
 }
 // The issue closure check's connector routes: a pull request create or edit, an issue close and GraphQL.
 const CLOSURE_TOOL = /(?:create|update|edit)_pull_request$|close_issue$|issue_write$|update_issue$|(?:^|__)(?:graphql|graphql_query|execute_graphql)$/i;
@@ -326,20 +375,42 @@ function inToolkitFolder(input) {
     const homes = [home, real(home)];
     const base = typeof input?.cwd === 'string' && input.cwd ? path.resolve(input.cwd) : process.cwd();
     const args = input?.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
-    const folders = [base, ...['workdir', 'cwd'].filter(field => typeof args[field] === 'string' && args[field]).map(field => path.resolve(base, args[field]))];
+    const folders = [base, ...['workdir', 'cwd'].filter(field => typeof args[field] === 'string' && args[field]).map(field => shellFolder(base, args[field]))];
     return folders.some(folder => [folder, real(folder)].some(item => homes.some(toolkit => within(item, toolkit))));
   } catch { return true; }
 }
+// A folder a call names, resolved as the merge hold resolves it (toolkit-shell-call.cjs shellPath, written
+// out because that module may be what stalls): a leading `~` is the home folder, and on Windows a Git Bash
+// drive path (`/c/...`, `/cygdrive/c/...`) names that drive and `/tmp` the temp folder. A test keeps the two
+// the same.
+function shellFolder(base, value, { platform = process.platform, home = require('node:os').homedir(), temp = require('node:os').tmpdir() } = {}) {
+  const path = require('node:path');
+  const paths = platform === 'win32' ? path.win32 : path;
+  const text = String(value);
+  const tilde = /^~(?:[\\/](.*))?$/s.exec(text);
+  if (tilde) return paths.resolve(home, tilde[1] || '');
+  if (platform === 'win32') {
+    const drive = /^\/(?:cygdrive\/)?([A-Za-z])(?:\/(.*))?$/s.exec(text);
+    if (drive) return path.win32.resolve(`${drive[1].toUpperCase()}:\\`, drive[2] || '');
+    const tmp = /^\/tmp(?:\/(.*))?$/s.exec(text);
+    if (tmp) return path.win32.resolve(temp, tmp[1] || '');
+  }
+  return paths.resolve(base, text);
+}
 // The string values of a tool input, joined by spaces: the words as the shell gets them, so a tab or a
 // line break between two words reads as the space it is (the input's JSON text writes it as `\t` or
-// `\n`, which no word screen reads as a space: `git<TAB>push`).
-function inputText(toolInput) {
+// `\n`, which no word screen reads as a space: `git<TAB>push`). `keys` adds each object key before its
+// value, for a tool whose keys reach a reader too (a prompt tool's input: plantedApproval reads them).
+function inputText(toolInput, { keys = false } = {}) {
   const parts = [];
   const pending = [toolInput];
   while (pending.length) {
     const value = pending.pop();
     if (typeof value === 'string') parts.push(value);
-    else if (value && typeof value === 'object') { const items = Object.values(value); for (let at = items.length - 1; at >= 0; at -= 1) pending.push(items[at]); }
+    else if (value && typeof value === 'object') {
+      const items = keys && !Array.isArray(value) ? Object.entries(value).flat() : Object.values(value);
+      for (let at = items.length - 1; at >= 0; at -= 1) pending.push(items[at]);
+    }
   }
   return parts.join(' ');
 }
@@ -350,9 +421,10 @@ function flagged(input) {
   const prompt = PROMPT_TOOLS.has(tool);
   if (!prompt && !SHELL_TOOL_NAMES.has(tool)) return false;
   let text;
-  try { text = inputText(input.tool_input); } catch { return true; }
+  try { text = inputText(input.tool_input, { keys: prompt }); } catch { return true; }
   if (prompt) return /merge/i.test(text) || spellingReadings(text).some((reading) => /merge/i.test(reading));
   if (inToolkitFolder(input)) return true;
+  if (braceCost(text) > BRACE_COST_LIMIT) return true;
   // As written, as the shell may spell its words, and with cmd.exe's carets dropped (`.ai^-agent-toolkit`).
   const readings = [text, ...spellingReadings(text)];
   if (text.includes('^')) readings.push(text.replace(/\^/g, ''));
@@ -433,4 +505,4 @@ async function main() {
   // hook failure and continues). An admitted request is exit 0 with empty output.
 }
 if (require.main === module) main().catch(() => deny(HELD));
-module.exports = { CODEX_DEADLINE_MS, CONNECTOR_MERGE, LOAD_MS, ANSWER_MS, PROMPT_TOOLS, SHELL_TOOL_NAMES, main, decide, decideInOwnProcess, decidePrompt, flagged, governed, inputText, promptEvent, NEVER_OWNER, PROMPT_FAILED };
+module.exports = { CODEX_DEADLINE_MS, CONNECTOR_MERGE, LOAD_MS, ANSWER_MS, PROMPT_TOOLS, SHELL_TOOL_NAMES, main, decide, decideInOwnProcess, decidePrompt, braceCost, flagged, governed, inputText, shellFolder, promptEvent, NEVER_OWNER, PROMPT_FAILED };

@@ -472,7 +472,8 @@ function inlineBody(rest, cwd) {
 // comment post (gh pr|issue comment, or gh api with a body field), body for a pull request body
 // write. Reads (gh api with GET or no body field, gh pr view) publish nothing.
 function ghBodies(segment, cwd) {
-  const kind = /^gh\s+(?:(pr|issue)\s+(comment|create|edit)|(api))\b/.exec(segment);
+  // `new` is gh's own alias of `create`, for pull requests and issues.
+  const kind = /^gh\s+(?:(pr|issue)\s+(comment|create|new|edit)|(api))\b/.exec(segment);
   if (!kind) return null;
   const api = Boolean(kind[3]);
   if (api && /(?:^|\s)(?:-X|--method)(?:=|\s+)["']?GET\b/i.test(segment)) return null;
@@ -600,7 +601,7 @@ function preToolUse(input, { environment = process.env, registry, notes = [], ga
 // A call that may carry an effect the gate chat check reads, as written or as the shell may spell its
 // words (`programme."cjs" bind`, `program'me'.cjs bind`: mentions in toolkit-shell-call.cjs), in any
 // letter case, since Windows opens `PROGRAMME.CJS` as programme.cjs; anything else is not read further.
-const CHAT_EFFECT = /\bpush\b|\bpr\s+create\b|programme\.cjs|toolkit-store\.cjs/i;
+const CHAT_EFFECT = /\bpush\b|\bpr\s+(?:create|new)\b|programme\.cjs|toolkit-store\.cjs/i;
 const mayCarryChatEffect = (command) => typeof command === 'string' && require('./toolkit-shell-call.cjs').mentions(CHAT_EFFECT, command);
 const HOST_CHAT = /^local_[A-Za-z0-9-]{1,100}$/;
 
@@ -612,12 +613,16 @@ function chatId(input, environment) {
   return typeof (input && input.session_id) === 'string' ? input.session_id : null;
 }
 
-// The value of `--name value` or `--name=value` in a command's words, each one.
-function optionValues(words, name) {
+// The value of `--name value` or `--name=value` in a command's words, each one. `spell` reads a word as
+// the shell runs it (`--assign\ment` is `--assignment` in bash), so the option name is matched spelled;
+// each value is given as written and, where that differs, as spelled, so either reading counts.
+function optionValues(words, name, spell = (word) => word) {
   const out = [];
+  const add = (...values) => { for (const value of values) if (!out.includes(value)) out.push(value); };
   for (let index = 0; index < words.length; index += 1) {
-    if (words[index] === name && words[index + 1] !== undefined) out.push(words[++index]);
-    else if (words[index].startsWith(`${name}=`)) out.push(words[index].slice(name.length + 1));
+    const word = spell(words[index]);
+    if (word === name && words[index + 1] !== undefined) { index += 1; add(words[index], spell(words[index])); }
+    else if (word.startsWith(`${name}=`)) add(...(words[index].startsWith(`${name}=`) ? [words[index].slice(name.length + 1)] : []), word.slice(name.length + 1));
   }
   return out;
 }
@@ -698,14 +703,17 @@ function chatEffects(input, verdicts) {
     else effects.push({ kind: 'push', folder: target.folder, remote: target.remote, destinations: target.destinations, all: target.all });
   }
   for (const reading of shellCall.shellReadings(shell)) {
+    // The reader keeps a backslash inside a bare word, which bash drops (`bi\nd` runs `bind`), so outside
+    // PowerShell the subcommand and option words are read as the shell runs them (commandWord).
+    const spell = reading === 'powershell' ? (word) => word : shellCall.commandWord;
     for (const { words } of shellCall.shellCommands(call.text, { powershell: reading === 'powershell', uncertainShell: reading === null })) {
       words.forEach((word, index) => {
         // The reader keeps a backslash inside a bare word, so a script word is also read as bash joins it.
-        if (shellCall.mentions(/(?:^|[\\/])programme\.cjs$/i, word) && words[index + 1] === 'bind') {
-          for (const plan of optionValues(words.slice(index + 2), '--assignment')) effects.push({ kind: 'plan', plan });
+        if (shellCall.mentions(/(?:^|[\\/])programme\.cjs$/i, word) && spell(words[index + 1] ?? '') === 'bind') {
+          for (const plan of optionValues(words.slice(index + 2), '--assignment', spell)) effects.push({ kind: 'plan', plan });
         }
-        if (shellCall.mentions(/(?:^|[\\/])toolkit-store\.cjs$/i, word) && words[index + 1] === 'save') {
-          for (const file of optionValues(words.slice(index + 2), '--path')) {
+        if (shellCall.mentions(/(?:^|[\\/])toolkit-store\.cjs$/i, word) && spell(words[index + 1] ?? '') === 'save') {
+          for (const file of optionValues(words.slice(index + 2), '--path', spell)) {
             const under = /^\.?\/?evidence\/([^/\\]+)[/\\]/.exec(file);
             if (under) effects.push({ kind: 'plan', plan: under[1] });
           }
