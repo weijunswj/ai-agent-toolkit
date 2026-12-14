@@ -1,3 +1,0 @@
-### Fixed
-
-- **Waiting session starts are offered on every owner message, and only then:** who opened a turn is now read from the turn's own transcript row, never from the message text. An owner message the Claude desktop app prefixed with its own reminder now gets the "start them first" line at the top of the turn, a cross-session idle notice no longer does, and a compaction inside an owner turn no longer hides that turn from the turn-end check, so an owner turn that ends without the waiting starts still stops once. The prompt hook, the turn-end check and the Remote Control fallback share one reader.
