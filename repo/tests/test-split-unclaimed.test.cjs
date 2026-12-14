@@ -354,8 +354,20 @@ test('signal 4 follows a root-level script by a path that can be the root and by
     assert.deepEqual(check(ci(run)), followed('.github/workflows/ci.yml'), run);
   }
   assert.deepEqual(check({ 'package.json': JSON.stringify({ scripts: { ci: 'bash -o pipefail -- test' } }), test: script }), followed('package.json'));
+  // PR 2094 G2 M1: a backtick substitution, a cmd `%~` expansion and a pwsh scoped variable can each
+  // be the root, from a step or from the script it calls; a `:` with no `$` scope before it cannot.
+  for (const run of ['bash "`git rev-parse --show-toplevel`/test"', 'sh `pwd`/test', 'bash "%~dp0..\\test"', '& "$script:Root/test"', 'bash $global:root/test']) {
+    assert.deepEqual(check(ci(run)), followed('.github/workflows/ci.yml'), run);
+  }
+  const called = (caller, body) => ({ '.github/workflows/ci.yml': `jobs:\n  a:\n    steps:\n      - run: ${caller}\n`, [caller.split(' ').pop()]: body, test: script });
+  assert.deepEqual(check(called('cmd /c ci.cmd', '@echo off\r\nbash "%~dp0\\test"\r\n')), followed('ci.cmd'));
+  assert.deepEqual(check(called('pwsh -File ci.ps1', '$script:Root = $PSScriptRoot\n& bash "$script:Root/test"\n')), followed('ci.ps1'));
+  assert.deepEqual(check(called('bash ci.sh', 'bash "`cd "$(dirname "$0")" && pwd`/test"\n')), followed('ci.sh'));
+  for (const run of ['curl -fsSLO https://example.com:8080/test', 'ls c:root/test', 'ls backup~1/test']) {
+    assert.deepEqual(check(ci(run)), [], run);
+  }
   // Each new shape is read about once on a long line.
-  for (const unit of ['src/test ', 'bash -c x -- test ', 'cat test | x ', 'x < test ']) {
+  for (const unit of ['src/test ', 'bash -c x -- test ', 'cat test | x ', 'x < test ', 'x:y/test ', 'a~b/test ']) {
     const line = size => `echo ${unit.repeat(size)}x`;
     const growth = hostile.timing(text => check(ci(text)), line);
     assert.ok(growth.ok, `${JSON.stringify(unit)}: ${growth.message}`);

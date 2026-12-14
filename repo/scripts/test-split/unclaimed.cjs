@@ -37,10 +37,11 @@
 //
 // The reads are default-deny: a package.json that is not plain JSON is a finding, and every other
 // file is scanned whole as text (any line break, quotes and backslashes removed first; for the file
-// names Signal 4 follows, each backslash read as a folder separator instead), so a comment
-// or an odd line end cannot hide a word, and a word in a comment is a finding like any other. It
-// catches tests a repository adds and forgets to claim, not deliberate hiding; review still asks
-// whether new tests run in CI. Pure: the caller lists the tracked paths and reads the files.
+// names Signal 4 follows, each backslash read as a folder separator and each backtick as a space
+// instead), so a comment or an odd line end cannot hide a word, and a word in a comment is a
+// finding like any other. It catches tests a repository adds and forgets to claim, not deliberate
+// hiding; review still asks whether new tests run in CI. Pure: the caller lists the tracked paths
+// and reads the files.
 
 const path = require('node:path');
 
@@ -252,16 +253,21 @@ function catsIntoShell(text, lineStart, lineEnd, at, end) {
 
 // Whether text[lineStart, at), a line's text before a root-level file's name, ends with a path that
 // can resolve to the repository root: a `/` after nothing a name holds (`./test`, `../test`,
-// `${{ github.workspace }}/test`, `${DIR}/test`, `$(pwd)/test`, `%DIR%/test`, `~/test`, `/test`) or
-// after a variable (`$DIR/test`, pwsh's `$env:DIR/test`). A folder or host name before the `/`
-// (`src/test`, `https://example.com/test`) names another file. The name read back stops at the `/`,
-// so a long line is read about once.
+// `${{ github.workspace }}/test`, `${DIR}/test`, `$(pwd)/test`, `` `pwd`/test ``, `%DIR%/test`,
+// `~/test`, `/test`) or after a variable (`$DIR/test`, pwsh's scoped `$env:DIR/test` and
+// `$script:Root/test`, cmd's `%~dp0../test`). A folder or host name before the `/` (`src/test`,
+// `https://example.com/test`, `c:root/test`) names another file. The names read back stop at the `/`
+// and the `:`, so a long line is read about once.
 function rootPathBefore(text, lineStart, at) {
   if (at === lineStart || text[at - 1] !== '/') return false;
   let pos = at - 1;
   while (pos > lineStart && NAME_CHAR.test(text[pos - 1])) pos -= 1;
   if (!/[^.]/.test(text.slice(pos, at - 1))) return true;
-  return text[pos - 1] === '$' || (text[pos - 1] === ':' && pos - 5 >= lineStart && text.slice(pos - 5, pos - 1) === '$env');
+  if (text[pos - 1] === '$' || (text[pos - 1] === '~' && text[pos - 2] === '%')) return true;
+  if (text[pos - 1] !== ':') return false;
+  let scope = pos - 1;
+  while (scope > lineStart && /[a-z]/.test(text[scope - 1])) scope -= 1;
+  return text[scope - 1] === '$';
 }
 
 // Whether a text read by pathText runs a root-level file with no extension, whose path is its base
@@ -370,9 +376,10 @@ function scanText(text) {
 }
 
 // The text as Signal 4 reads the file names in it: joined, every backslash a `/` (a Windows path's
-// folder separator), then quotes gone.
+// folder separator), every backtick a space (a command substitution's edge, so `` `pwd`/test `` keeps
+// the `/` after it apart from the name before it), then quotes gone.
 function pathText(text) {
-  return joinedText(text).replace(/\\/g, '/').replace(/["'`]/g, '');
+  return joinedText(text).replace(/\\/g, '/').replace(/`/g, ' ').replace(/["']/g, '');
 }
 
 // The 1-based line of a position in a scanned text.
