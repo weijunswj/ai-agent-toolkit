@@ -1,5 +1,66 @@
 # Toolkit Changelog
 
+## 3.310.1
+
+### Fixed
+
+- **Memory tidy `recheck --all` with nothing recorded:** it now says memory tidy has removed no notes from any memory folder on this computer, instead of naming only this repository's notes, since it looked in every folder.
+- **Memory tidy recheck order test:** the test now uses records whose names sort in neither date order nor its reverse, an unreadable record and one with a bad date, so it fails if records are ordered by anything but when apply made them (newest first, unreadable first, bad date last).
+- **Release smoke row for the bridge's `Memory tidy:` line:** it names the files the moved-quote check reads (current rule, doc and skill files and hook and guard scripts, never the changelog, its fragments, the audits folder or third-party text), and takes the expected count from `recheck --all` run after the update, against the release the update installs.
+
+## 3.310.0
+
+### Added
+
+- **A long controller chat asks once whether to wind down:** when a chat's transcript first passes the turn-end owed check's 256 MB read window, the turn stops once with an ask for the owner: wind this chat down and hand over to a fresh controller chat? The controller records the answer with `toolkit-owed-check-hook.cjs wind-down yes|no`, and the check never asks again in that chat. On no nothing more is asked. On yes the check stops naming new starts (free build slots, free lanes, freed tasks, agent UAT sessions, gate assignments with no launch, delta reviews for moved heads, and a ready line whose next gate has not started; a parked session's go-ahead stays), lists any gate or session the chat starts after the answer, and at the first quiet point (no landing in flight, no session the chat started still working) asks once for the owner to type `controller takeover` in a new chat.
+
+### Fixed
+
+- **The owed check reads a long transcript instead of skipping it:** a transcript over 256 MB was not read at all, so a long controller chat got only "this session's transcript is too large to scan" at every turn end and lost its session-results and waiting-starts checks. It now reads the newest 256 MB, with a note, and judges anything older from the gate-session records on this computer.
+- **A review named in plain text counts as that pull request's review:** a review whose brief named its pull request only in plain text (the word PR and its number) matched no builder, so the ready line said "its review has not started" while that review ran or sat parked. The match now also reads plain-text pull request mentions in the brief's `Assignment:` line, and reads a `pr<N>` assignment id that has more text after it on its line.
+- **No empty "Needs you" heading:** the owed check's stop text asked for a Needs-you list or a single ".", and the controller kept printing the heading over a "." when the owner had nothing to do. The text now says that with no owner step the reply is the bare ".", with no heading; only a task auto-merge landing notice may follow it.
+
+## 3.309.0
+
+### Added
+
+- **One in, one out for always-on parts:** the global Development Principles gain a line: a new hook, finding code or always-on rule line removes or merges one, or says why not.
+- **No backwards compatibility in Toolkit:** this repository's `AGENTS.md` says Toolkit keeps no old flags, aliases, formats, readers or fallbacks; a change to a shape fixes every caller in the same change, and only a one-time cleanup of what an older install left may know an old shape, with its removal trigger.
+
+## 3.308.7
+
+### Fixed
+
+- **Default-branch protection reads a governed copy's test workflow:** the no-masking check (P4) now accepts the pinned Toolkit's aggregate command, `node .toolkit/repo/scripts/run-tests.cjs`, but only beside that job's own checkout of the Toolkit repository at a full commit SHA into `.toolkit`, before the step, with no condition, `continue-on-error` or inputs beyond repository, ref, path and persist-credentials on it. Input names are read in any letter case and every action step's path is resolved against the workspace: a second step writing into or below `.toolkit` (`Path:`, `x/../.toolkit`), a later checkout into the workspace root, or a path the check cannot place (an expression, an absolute path) leaves it unverified, as do a missing checkout, a branch or short ref, another repository, another server or a block-scalar input, naming why. A repository's own `repo/scripts/run-tests.cjs` stays trusted in any repository: the check proves the workflow wiring, and that script is the repository's own reviewed code.
+- **The unittest piece names the real cause of an unread result header:** a test that writes a line holding ` ... ` to stderr (a log message such as `Parsing ... done`) still gets its unit refused, as the reader cannot tell it from a header in no known shape, but the refusal now names both causes, a TestCase's own `__str__` or a test's stderr line, and how to fix each (keep unittest's own `__str__`; keep ` ... ` out of test stderr, for example by capturing logs with `assertLogs`).
+- **The unclaimed-tests check follows a root-level script only where a caller runs it:** a root file with no extension, whose path is a bare word, was followed on any matching word (`echo test` followed a root `test` script). It is now followed only when named by a path (`./test`, `$GITHUB_WORKSPACE/test`) or after a shell, `source` or `.` and any options (`bash test`, `sh -e test`, `bash --norc -o pipefail test`); files in a folder are still followed by their path.
+
+## 3.308.6
+
+### Changed
+
+- **A launch that holds "merge" is refused with no exceptions:** a command that starts a Claude or Codex session is refused when it holds the letters "merge" anywhere, in any letter case, as typed or as the shell joins quoted pieces and escapes. Branch upkeep (`git merge origin/main`), merge commits, merge conflicts, merge-base, tool names such as `merge_pull_request` and longer words such as "emerged" now count too. Put such a prompt in a file and pass its path, or start the session through the app; the refusal says so.
+
+### Fixed
+
+- **A host name that is not the program no longer counts as a launch:** a command counts as starting Claude or Codex only when the program it runs is one, read as the shell reads it: after `NAME=value` words and the wrappers `env`, `npx`, `bunx`, `pnpm dlx`, `exec`, `nohup` and `start`, the command word's last path part is exactly `claude`, `claude-code` or `codex` (with an optional `@<version>` and `.exe`, `.cmd` or `.ps1`). A host name in a variable's value (such as `C="--session claude-code-desktop-controller-8"`), a path argument, a heredoc body or a session name starts nothing, so commands such as a controller's `programme.cjs` call with a note that mentions merging are no longer refused.
+- **Versioned host packages count as launches:** `npx @openai/codex@0.5.1 exec ...` and `claude@1.2.3 -p ...` are now read as starting Codex or Claude.
+
+## 3.308.5
+
+### Fixed
+
+- **An unread GitHub login adds no task claim and drops none:** while the controller's own login cannot be read (a failed local read, or the cloud sweep of an organisation's repository), a pull request a person opened keeps only the task links already on record. It records no new task PR, joins no PR history and backfills nothing, and it raises no open-PR finding (`PR_UNOWNED`, `PR_RED_UNOWNED`, `PR_WITHOUT_TASK`); one already raised is held, never cleared, and `attention` lists the pull request as held. Such a pass keeps the closed-PR watermark before a person's pull request it saw closed or merged with no task, so the next pass with the login read still raises its `PR_WITHOUT_TASK`. A bot's pull request is judged as before, and any open pull request a person opened that names a finished task still holds its detach.
+- **Another account's train on any base is a landing in flight for find, build and the sweep alike:** one rule (`theirLandings` in `landing-route.cjs`) now says another account's open train that is not a draft is waited for, whatever its base: main, a draft train of theirs, or any other branch. Before, find and the sweep waited only for a train based on main, so find wrote a train beside their stacked train that build then refused.
+- **A rebuild's stale onto names a route that works:** when `toolkit-merge-train.cjs build --replaces <train>` is refused because the manifest's onto is no longer the head of our train below, the refusal now names that train's head now to put in the manifest (or says to remove the onto once that train is gone) when the manifest named our own train below, and always closing the replaced train and running find, or `--separate`. It no longer points at find, which writes nothing for an open train's members, or at a build on main, which is refused while a train is open.
+- **Tidy-ups:** the programme reader no longer takes an unused `account` setting, and the open pull request tests carry distinct labels and accurate titles.
+
+## 3.308.4
+
+### Fixed
+
+- **The live-data case checker refuses a word next to a number as a record id:** `live-cases-check.cjs` no longer takes a prefixed token that is a word next to a number, such as `jane-smith1985`, `john_doe19900101` or `user_1985JaneDoe`, as an opaque id. That includes letter-code ids such as `inv-INV2024001` and `sku_ABCD1234`, which passed before. Ids such as `cus_8f3K2m9Q` and `inv_00012345` still pass, as does a single letter before a number, while some short random tokens now fail (about 1 in 9 of 8 characters, under 1 in 100 of 24 or more). A number id is text of up to 64 digits, as before. A secret under a `cases` that is not a list is named as `cases` and fails with exit 2, now pinned by a test. The changelog entry for 3.305.0 now matches this: the id shapes cannot prove an id holds no personal data, and `cases` is one of the places a secret is named by.
+
 ## 3.308.3
 
 ### Fixed
@@ -90,7 +151,7 @@
 
 ### Added
 
-- **External operation preflight checks a live-data case manifest:** `scripts/live-cases-check.cjs` checks the list of live records a release test run uses on an owner-approved copy. It fails on a field other than the record's opaque id, reason and approval, an id that is not opaque (a name, email, address or free text), a case without the owner's approval, and a missing clean-up step or read-back. It prints no value from the manifest, and names where a secret sits only by case number, `schema`, `cleanup` or "a top-level field", never by a key a pasted record brought in. An example manifest ships with it.
+- **External operation preflight checks a live-data case manifest:** `scripts/live-cases-check.cjs` checks the list of live records a release test run uses on an owner-approved copy. It fails on a field other than the record's opaque id, reason and approval, an id that fits none of the opaque id shapes (such as an email, a name with a space or free text; the shape cannot prove an id holds no personal data), a case without the owner's approval, and a missing clean-up step or read-back. It prints no value from the manifest, and names where a secret sits only by case number, `cases`, `schema`, `cleanup` or "a top-level field", never by a key a pasted record brought in. An example manifest ships with it.
 - **Copied live data guidance:** `references/rehearsal.md` covers the privacy guards for a run on a copy of live data (the owner's OK per run, a copy only, outbound off, no other access, metadata-only results, removal by the next day) and links the skill's live-read approval and the release UAT data rules. It also describes the two passes: cases on the copy against the live build, then a read-only check on live.
 
 ### Fixed

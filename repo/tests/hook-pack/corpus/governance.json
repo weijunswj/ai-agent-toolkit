@@ -3377,6 +3377,49 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-their-stacked-train-waits",
+      "source": "turn-end owed check, one controller per GitHub account (#1934, G2 Low L2 on PR 2058): another account's train stacked on its own train branch is a landing in flight, as find and build read it, so our ready pull request waits for it",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "ready_their_stacked_train"
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "note": "Our #2 is ready, and #3 is another account's train (not a draft) based on that account's train branch, not main: the live read waits for #3, so no LAND_DUE stops the turn, as find answers WAIT_FOR.",
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-moved-head-no-review-stops",
       "source": "owner decision INT-TK421-1703 (#1808 row 38): on 10 Dec 2026 a pull request whose fix round moved its head past its G2 PASS sat with no return and no review running; the controller turn end names it from a live read, judged by the merge-train finder's carry rule",
       "hosts": [
@@ -5644,6 +5687,194 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-ready-review-plain-pr-parked-stops",
+      "source": "turn-end owed check (PR 1974 G2 M3, #1808 row 35): a review whose brief names its pull request only in plain text, as the real 8 Dec 2026 brief g2-1808-s6 did (\"Assignment: g2-1808-s6 (issue ...#1808, PR 1891, round 1, full review)\"), is matched to its builder, so the ready line names it parked instead of saying its review has not started",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_ready_g1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-7-a1\nBuild it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_ready_g1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Started session \"G1 fixture\" (session_id: local_00000000-0000-4000-8000-000000000002, name: g1-fixture). It runs on its own."
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_ready_g2",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G2 fixture",
+                    "prompt": "Gate: G2\nRoute: owner-claude REVIEWER fixture-model/high\nAssignment: g2-7-s6 (issue toolkit-test-fixture/hook-pack-owed#7, PR 5, round 1, full review)\nFirst turn: reply only READY, then stop. The controller sends the go-ahead.\nFull G2 review of PR 5 at head cccccccccccccccccccccccccccccccccccccccc. Post the verdict on the PR and end with a toolkit-return block."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_ready_g2",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Started session \"G2 fixture\" (session_id: local_00000000-0000-4000-8000-000000000003, name: g2-fixture). It runs on its own."
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [
+              {
+                "prNumber": 5,
+                "state": "OPEN",
+                "repo": "toolkit-test-fixture/hook-pack-owed",
+                "own": true
+              }
+            ],
+            "completedTurns": 2,
+            "cliSessionId": "22222222-2222-4222-8222-000000000011",
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:60}"
+          }
+        ],
+        "side_transcripts": {
+          "22222222-2222-4222-8222-000000000011": [
+            {
+              "type": "user",
+              "isMeta": true,
+              "origin": {
+                "kind": "peer",
+                "from": "local_00000000-0000-4000-8000-000000000001",
+                "name": "Controller"
+              },
+              "message": {
+                "role": "user",
+                "content": "Fix the Lows."
+              },
+              "timestamp": "{minutes_ago:50}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_1",
+                    "name": "Bash",
+                    "input": {
+                      "command": "git push origin toolkit/x"
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:45}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_1",
+                    "content": "ok"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:45}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Ready for review.\n\n```toolkit-return\nreturn_id: g1-r1\nverdict_requested: READY_FOR_G2\nat_head: cccccccccccccccccccccccccccccccccccccccc\nnext_action: review it\nblockers: none\n```"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:31}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "Ready for the next gate (1):",
+          "- PR #5 (#7) is ready for review at ccccccc; its review G2 fixture (session_id local_00000000-0000-4000-8000-000000000003) is parked with no go-ahead"
+        ],
+        "context_excludes": [
+          "Session results not acted on"
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-ready-review-go-ahead-silent",
       "source": "turn-end owed check (#1808 row 8; 7-8 Dec 2026: six READY_FOR_G2 builders beside six reviews parked with no go-ahead showed only as generic results): once the parked review gets its go-ahead after the ready turn, neither the ready line nor a session result is owed (the launches' missing gate-session records still stop the turn)",
       "hosts": [
@@ -6117,6 +6348,153 @@
           "Ready for the next gate",
           "Session results not acted on"
         ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-large-transcript-read-stops",
+      "source": "owner, 10 Dec 2026, INT-TK421-1691 (#1808 row 32): the controller's 269 MB transcript passed the owed check's 256 MB cap and got only \"this session's transcript is too large to scan\" at every turn end; a transcript over the cap is read from its newest 256 MB, so a gate launch there with no gate-session record still stops the turn, with the one wind-down ask",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:30}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:60}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_window_g1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-7-a1\nBuild it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:60}",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_window_g1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Started session \"G1 fixture\" (session_id: local_00000000-0000-4000-8000-000000000002, name: g1-fixture). It runs on its own."
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "transcript_older_mb": 260
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "This chat's transcript passed the owed check's read window (1):",
+          "Gate launches with no gate-session record (1):"
+        ],
+        "context_excludes": [
+          "too large to scan"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-large-transcript-asks-once",
+      "source": "owner, 10 Dec 2026, INT-TK421-1691 (#1808 row 32): the controller's 269 MB transcript passed the owed check's 256 MB cap and got only \"this session's transcript is too large to scan\" at every turn end; the chat asks the owner once whether to wind down, and the next turn end does not ask again",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "steps": [
+        {
+          "event": "Stop",
+          "payload": {
+            "stop_hook_active": false
+          },
+          "expect": {
+            "decision": "deny",
+            "reason": "toolkit-owed-check-hook",
+            "context_contains": [
+              "This chat's transcript passed the owed check's read window (1):"
+            ]
+          }
+        }
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:30}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "transcript_older_mb": 260
+      },
+      "expect": {
+        "decision": "allow"
       },
       "status": "pass"
     },

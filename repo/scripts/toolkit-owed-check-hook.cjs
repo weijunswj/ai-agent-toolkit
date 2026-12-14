@@ -101,6 +101,10 @@
 //   return was recorded; a ready line for the same pull request and head names it instead. The failure it
 //   prevents: on 10 Dec 2026 PR 1977 sat about 30 minutes after a Lows fix round whose report carried no
 //   return block, though the train finder already said it needed a delta review.
+// - a long chat's wind-down (#1808 row 32, INT-TK421-1691; toolkit-owed-check-wind-down.cjs): a transcript
+//   past the read window is read from its newest part; the chat then asks the owner once whether to wind down
+//   (`wind-down yes|no` records the answer), and on yes lists any session started after it, leaves out the
+//   starts this check would name, and asks once for `controller takeover` at the first quiet point.
 // Apart from those bounded gh reads (the landing read, the parent re-check and the prerequisite read), made
 // only for a controller's session, it reads only local files (no git or other network call), and it never
 // writes to GitHub. It stops a turn when the list has an entry it has not shown this session before; at
@@ -138,8 +142,9 @@ const STATE_SCHEMA = 'toolkit.owed-check.v1';
 const BINDING_FILE = path.join('.github', 'toolkit-programme.json');
 const CLAUDE_SESSION = /^local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PR_STATES = new Set(['OPEN', 'MERGED', 'CLOSED']);
-// A transcript larger than this is not scanned (one note instead), so the hook stays inside its timeout.
-const TRANSCRIPT_MAX_BYTES = 256 * 1024 * 1024;
+// The most of the end of this session's transcript read, so the hook stays inside its timeout; a longer one is read
+// from its newest part, and the chat asks the owner once whether to wind down (scanTranscript, WindDown).
+const TRANSCRIPT_WINDOW_BYTES = 256 * 1024 * 1024;
 // How much of the end of another chat's transcript is read to see when it last went on.
 const TAIL_BYTES = 1024 * 1024;
 // Desktop session files read per turn end, at most; past it the check says it stopped early.
@@ -156,7 +161,9 @@ const ARCHIVE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 // An assignment kept on this computer with no launch recorded this long after it was given is owed (#1467).
 const UNLAUNCHED_MS = 30 * 60 * 1000;
 
-const { assignmentPrs, freeSlots, movedHeads, oneLine, reviewCapItems } = require('./toolkit-owed-landing-items.cjs');
+const { freeSlots, movedHeads, oneLine, reviewCapItems } = require('./toolkit-owed-landing-items.cjs');
+const { NEXT_GATE, launchPrs, readyLine, taskOf } = require('./toolkit-owed-ready-line.cjs');
+const { WindDown } = require('./toolkit-owed-check-wind-down.cjs');
 const sha = text => crypto.createHash('sha256').update(text).digest('hex');
 
 function boundRepository(root) {
@@ -245,12 +252,26 @@ function messageTarget(name, input) {
 // `owner` when the app marks it typed by a person (origin human; a message the owner sends into a running
 // turn is a queued_command attachment instead and opens nothing, F5 of the G0 plan); `blocks`, the times a
 // Stop hook blocked a turn end (its hook_blocking_error attachment).
-function scanTranscript(file, sessionId, nowMs = Date.now()) {
-  const out = { file, controller: false, launches: [], archived: [], messages: [], records: [], peers: [], refused: new Map(), starts: { calls: [], results: new Map(), errors: new Set() }, turns: [], blocks: [] };
+//
+// A transcript longer than the window (`windowBytes`, #1808 row 32, INT-TK421-1691) is read from its newest part
+// only, and `window` says its size and how much was read. Older rows do not count: a launch there is read from the
+// gate-session records alone. Accepted gaps until the owner's wind-down: a refused archive older than the window
+// may be asked for again; a chat whose controller acts all predate it reads as no controller.
+function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRANSCRIPT_WINDOW_BYTES } = {}) {
+  const out = { file, controller: false, launches: [], archived: [], messages: [], records: [], peers: [], refused: new Map(), starts: { calls: [], results: new Map(), errors: new Set() }, turns: [], blocks: [], window: null };
   let turnIndex = null;
   const size = fs.statSync(file).size;
-  if (size > TRANSCRIPT_MAX_BYTES) throw Object.assign(new Error('too large'), { note: 'this session\'s transcript is too large to scan' });
-  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  let text;
+  if (size > windowBytes) {
+    text = require('./toolkit-transcript-head.cjs').readSlice(file, size - windowBytes, windowBytes);
+    // The part starts mid-line; that partial line is never read.
+    const cut = text.indexOf('\n');
+    text = cut < 0 ? '' : text.slice(cut + 1);
+    out.window = { size, read: windowBytes };
+  } else {
+    text = fs.readFileSync(file, 'utf8');
+  }
+  const lines = text.split('\n');
   const errors = new Set();
   const calls = [];
   const results = new Map();
@@ -564,7 +585,9 @@ function landingRead({ root, repository, env, deps }) {
     const due = state.landingDue({ reader, binding, now: new Date(deps.nowMs ?? Date.now()).toISOString(), open, carries });
     // Main red at its head (the same read MAIN_RED comes from): the landing step says to fix main first.
     const red = due.main_red && !due.main_red.unread && typeof due.main_red.head === 'string' ? due.main_red.head.slice(0, 7) : null;
-    return { read: true, note: null, open, account, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.map(entry => entry.number) : [],
+    // The landing in flight ('train #N', main's required checks or one landing alone), null with none: the
+    // wind-down's quiet point waits for none (toolkit-owed-check-wind-down.cjs).
+    return { read: true, note: null, open, account, inflight: typeof due.inflight === 'string' ? due.inflight : null, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.map(entry => entry.number) : [],
       moved: Array.isArray(due.moved) ? due.moved : [], items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing',
         restates: `${entry.code}:${entry.number}`, pr: entry.number, head: entry.head, ...(red ? { red } : {}), text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
   } catch (error) {
@@ -635,21 +658,6 @@ function freeLanes({ root, repository, cache, landing, deps }) {
   out.items.push({ key: `freelane:${pick}:${waits.join(',')}`, section: 'freelane', daily: true,
     text: `${uncapped ? 'no lane cap' : `${free} of ${live} lanes free`} (${cache.lanes.in_use} in use) while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start #${pick}, the next task in the pick order (held, then paused work first, then the queue; a controller chore is never the pick), in a free lane${todo}` });
   return out;
-}
-
-// The task a brief's Assignment line names (`issue #<n>` or `#<n>`, else the number after the gate in an
-// id like `g1-<n>-...`), or null: lane-hops and the ready line never guess one.
-function taskOf(assignment) {
-  const text = String(assignment || '');
-  const match = /#(\d+)\b/.exec(text) || /^`?[a-z][a-z0-9]*-(\d+)\b/i.exec(text.trim());
-  return match ? Number(match[1]) : null;
-}
-
-// The pull requests a gate launch is for: the `pr<N>` parts of its Assignment id (assignmentPrs), else
-// every pull request link in its brief; none when it names neither.
-function launchPrs(brief) {
-  const named = assignmentPrs(require('./toolkit-gate-route.cjs').parseBrief(brief, { opening: false }).assignment);
-  return named.length ? named : [...new Set([...String(brief || '').matchAll(/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)\b/g)].map(match => Number(match[1])))];
 }
 
 // Lane-hops (INT-TK421-1603, -1604): a lane stays on its task until every row is done, and CI, review and
@@ -739,49 +747,6 @@ function unblockRead({ root, cache, env, deps }) {
       text: `#${entry.issue}: ${what}${own ? ' (its own pull request: it continues in its own lane)' : ''}` };
   });
   return { items, notes };
-}
-
-// The ready line (#1808 row 8). On 7-8 Dec 2026 six builders returned READY_FOR_G2 while their six
-// reviews sat parked with no go-ahead, and each showed only as a session result not acted on. A G1 whose
-// newest turn that did work (or that carried a return block) requests READY_FOR_G2 or ACCEPT at a full
-// head SHA is ready for review; a G0 that requests PLAN_READY or ACCEPT is ready for its build. The block
-// is read default-deny (programme-checkpoint.cjs parseReturnBlock), and the task from the launch's
-// Assignment line (taskOf); else no ready turn, and the turn stays a generic result. The return counts
-// from the first turn that carried it (same return_id and at_head), so a repeated block is not ready again
-// (PR 1974 G2 M1); the next gate is matched to the builder's pull requests (launchPrs), to the task only
-// when it has none, so parallel builders on a task keep their own lines (G2 M2). Null for no ready turn;
-// else `item`, null once a matched next gate started or got its go-ahead after the return, or once a
-// programme record here consumed it.
-const NEXT_GATE = Object.freeze({ G1: { next: 'G2', asks: ['READY_FOR_G2', 'ACCEPT'] }, G0: { next: 'G1', asks: ['PLAN_READY', 'ACCEPT'] } });
-function readyLine({ entry, launch, turns, quiet, transcript, own }) {
-  const gate = NEXT_GATE[launch.gate];
-  const task = taskOf(launch.assignment);
-  const carries = item => item.text.includes('```toolkit-return');
-  const turn = turns.filter(item => !quiet(item) || carries(item)).at(-1);
-  if (!gate || !task || !turn) return null;
-  const { parseReturnBlock } = require(path.join(SCRIPTS, 'programme-checkpoint.cjs'));
-  const block = parseReturnBlock(turn.text).entry;
-  if (!block || !gate.asks.includes(block.verdict_requested) || (launch.gate === 'G1' && !/^[0-9a-f]{40}$/.test(block.at_head || ''))) return null;
-  const same = item => carries(item) && (found => found?.return_id === block.return_id && (found.at_head || '') === (block.at_head || ''))(parseReturnBlock(item.text).entry);
-  const since = turns.find(same).lastAt;
-  const prs = [...new Set(entry.prs.filter(pr => pr.repo === own).map(pr => pr.number))];
-  const next = transcript.launches.filter(item => item.gate === gate.next && taskOf(item.assignment) === task && (!prs.length || item.prs.some(number => prs.includes(number))));
-  // A `return --consume <id>` record naming exactly this return (never a longer id that starts with it).
-  const consumes = command => {
-    const words = command.split(/\s+/).map(word => word.replace(/^['"]|['"]$/g, ''));
-    return words.includes('return') && words.some((word, index) => word === `--consume=${block.return_id}` || (word === '--consume' && words[index + 1] === block.return_id));
-  };
-  const consumed = transcript.records.some(record => record.at > since && consumes(record.command));
-  if (consumed || next.some(item => !item.held && (item.goAheadAt ?? item.at) > since)) return { item: null };
-  // A launch still held waits for its go-ahead whenever it was made (a review parked beside its builder).
-  const parked = next.filter(item => item.held).at(-1);
-  const state = parked ? `its ${launch.gate === 'G1' ? 'review' : 'build'} ${parked.title || '(no title)'} (session_id ${parked.session}) is parked with no go-ahead`
-    : `its ${launch.gate === 'G1' ? 'review' : 'build'} has not started`;
-  const what = launch.gate === 'G1'
-    ? `${prs.length ? `PR ${prs.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}`} is ready for review at ${block.at_head.slice(0, 7)}`
-    : `#${task}'s plan is ready (${block.return_id})`;
-  return { item: { key: `ready:${entry.session}:${block.return_id}:${block.at_head || ''}:${parked ? parked.session : ''}`, section: 'ready', text: `${what}; ${state}`,
-    covers: launch.gate === 'G1' ? prs.map(number => `${number}:${block.at_head}`) : [] } };
 }
 
 // FIX_DUE and RESULT_UNREAD (row 10): ready work nobody is on, read only in a Claude desktop controller chat
@@ -1159,7 +1124,9 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     items.push(...movedHeads({ landing, transcript, recorded, cache, covered }));
   }
   for (const item of items) delete item.covers;
-  return { items, notes, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), full: lanes.full, live: landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set(), waiting: waitingStarts };
+  // `read`: what the wind-down reads at this same turn end (the live landing read and the desktop app's sessions).
+  return { items, notes, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), full: lanes.full, live: landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set(), waiting: waitingStarts,
+    read: { landing, side } };
 }
 
 // ---- owner steps -----------------------------------------------------------------------------------
@@ -1224,6 +1191,9 @@ const LIVE_WORK = 'If it refuses because the session still has live work, first 
 const UAT_EVIDENCE = 'Before naming an owner test (UAT), check whether evidence you can read settles it (an agent UAT that passed, the merged pull request\'s UAT: line, the checks at its head); if it does, record that instead of asking.';
 const SECTIONS = Object.freeze({
   waitmiss: { title: 'Owner turn ended without the waiting session starts', step: () => `Start each first at the owner's next message, before any other tool call, with its same title and brief (${require('./toolkit-claude-waiting-launches.cjs').listCommand()} prints them); the prompt hook lists them at the top of that turn. Never retry it in this turn: a start after this stop may be refused because of the stop. While starts wait keep chained background work short: an owner message sent into a running turn opens no turn. It is not the owner's step: keep it off the Needs you list: the owner owes no go-ahead for it.` },
+  winddown: { title: 'This chat\'s transcript passed the owed check\'s read window', step: () => `Ask the owner once, in plain words, whether to wind this chat down and hand over to a fresh controller chat; this check never asks again in this chat. Record their answer: \`${windDownCommand('yes')}\` or \`${windDownCommand('no')}\`. On yes this chat starts no new gate or session, lets the ones in flight finish their turns and lands what is ready, and this check asks for the handover at the first quiet point (no landing in flight, no session this chat started still working). On no nothing more is asked.` },
+  windstart: { title: 'Sessions started after the owner chose to wind down', step: () => 'The owner chose to wind this chat down: start no new gate or session here. Let each one listed finish its turn or stop it, and say in your closing message why it started; new work waits for the next controller chat.' },
+  takeover: { title: 'Wind-down reached a quiet point', step: () => 'Ask the owner, in one plain line, to type `controller takeover` as their whole message in a new chat; that chat takes over as controller. This check asks once.' },
   unblocked: { title: 'Tasks whose prerequisites cleared since the last sweep (read live from GitHub)', step: (command, rows) => unblockedStep(command, rows) },
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: (command, rows, landing) => landing.landingRule(rows.find(row => row.red)?.red) },
   reviewcap: { title: 'G2 findings with no row, or verdicts that cannot land (round cap, read live from GitHub)', step: () => 'For each finding with no row, add the DONE WHEN row on the named task page this turn, its text starting `**PR <n> G2 <id> (` (one row may name several ids, `L1 and L2`; a delta review writes `G2d`), so the pull request lands; for a `then=text` Low, fix the pull request body or wording first and tick its row. Never send these findings back to the builder for a fix round. For a verdict that cannot land, ask its reviewer to post it again with `Lows:`, `Mediums:` and one `Finding:` line per finding, each Low marked `then=row|fix|text`.' },
@@ -1232,7 +1202,7 @@ const SECTIONS = Object.freeze({
   freelane: { title: 'Free lanes while a merge waits for the owner', step: command => `A lane is free while a merge waits for the owner: start the named task's gate this turn (${command('show --queue')} shows the pick order and why). If you hold the lane on purpose, such as for the usage pace, say so in your closing message; this check asks again the next day.` },
   lanehop: { title: 'Lane-hops: a new task started while every lane holds a task', step: command => `A lane stays on its task until every row is done: CI, a review, a merge or the owner never free it, only a prerequisite on another task does. Send the lane back to its held task (${command('show --queue')} lists them), or record that prerequisite on the held task as a readable blocker (\`task #<n>: ...\` or \`pr #<n>: ...\`). If the owner chose the start, say so in your closing message.` },
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report), so it fixes them at its next turn; or say in the PR why the fix waits.' },
-  ready: { title: 'Ready for the next gate', step: () => 'Send the parked session its go-ahead, or start the next gate, this turn.' },
+  ready: { title: 'Ready for the next gate', step: (command, rows) => (rows.every(row => row.parked) ? 'Send each parked session its go-ahead this turn.' : 'Send the parked session its go-ahead, or start the next gate, this turn.') },
   moved: { title: 'Pull requests whose head moved past their G2 PASS, with no review running (read live from GitHub)', step: (command, rows, landing) => `Each needs a delta review (\`${landing.train('find', '--pr <n>')}\` says so): assign it this turn (${command('assign --issue <task> --role G2 --assignment g2d-<task>-pr<n>')}, its id naming pr<n>) and start it, or send a reviewer parked for it its go-ahead. A builder saying only the owner's merge OK is left does not make it ready. If the head should not have moved, say why in the pull request.` },
   result: { title: 'Session results not acted on', step: () => 'Read each session\'s final report now and act on it this turn: record it (gate-session, return, update), send the next step, or archive the session once its work is stored.' },
   message: { title: 'Session messages not acted on', step: () => 'Read each message now and act on it this turn: answer it, record what it reports, or send the next step. One that only acknowledges needs nothing.' },
@@ -1270,7 +1240,7 @@ function reasonText(items, notes, command, cacheAge = null, waiting = [], landin
   // the safety floor relies on, an exact line a step gives) stays in its item, and a task auto-merge landing
   // keeps its one-line notice (INT-TK421-1528). Only this stop's text says so; every other turn end is as the
   // host does it.
-  const lines = ['Toolkit owed check: this turn leaves work owed. Do each owed item now, or record the reason it waits. Then reply with only a **Needs you:** numbered list of the owner\'s own steps, each item "**Title:** what they do", when a step is theirs (steps below that go to the owner included), or a single "." when none is. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task (a readable one where it fits: `pr #<n>: ...`, `task #<n>: ...` or `toolkit <x.y.z>: ...`), until that is done. An owner step\'s needed text stays in its item as given: the merge summary before Toolkit\'s merge card, and any exact line a step below gives. A pull request landed this turn under task auto-merge adds its one-line notice (what landed, its effect, how to undo it) after the list or the ".". No other status, summary or list of what you did, and never repeat your last message or ask its question again.'];
+  const lines = ['Toolkit owed check: this turn leaves work owed. Do each owed item now, or record the reason it waits. Then reply with only a **Needs you:** numbered list of the owner\'s own steps, each item "**Title:** what they do", when a step is theirs (steps below that go to the owner included), or a single "." when none is. With no owner step the reply is that bare ".": no **Needs you:** heading, and nothing else but the landing notice below. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task (a readable one where it fits: `pr #<n>: ...`, `task #<n>: ...` or `toolkit <x.y.z>: ...`), until that is done. An owner step\'s needed text stays in its item as given: the merge summary before Toolkit\'s merge card, and any exact line a step below gives. A pull request landed this turn under task auto-merge adds its one-line notice (what landed, its effect, how to undo it) after the list or the ".". No other status, summary or list of what you did, and never repeat your last message or ask its question again.'];
   for (const [section, spec] of Object.entries(SECTIONS)) {
     const rows = items.filter(item => item.section === section);
     if (!rows.length) continue;
@@ -1475,7 +1445,10 @@ function controllerChat(input, env, deps) {
       const brief = route.readTranscript(transcriptPath, { brief: true, served: false }).brief;
       if (route.declaredGate(route.parseBrief(brief))) return { done: { outcome: 'GATE', output: null } };
     } catch { /* an unreadable brief is caught by the scan below */ }
-    try { transcript = scanTranscript(transcriptPath, sessionId, deps.nowMs ?? Date.now()); } catch (error) { notes.push(error.note || 'this session\'s transcript could not be read, so gate launches and records were not checked'); }
+    try { transcript = scanTranscript(transcriptPath, sessionId, deps.nowMs ?? Date.now(), deps.transcriptWindowBytes ? { windowBytes: deps.transcriptWindowBytes } : {}); }
+    catch { notes.push('this session\'s transcript could not be read, so gate launches and records were not checked'); }
+    const windowNote = WindDown.windowNote(transcript);
+    if (windowNote) notes.push(windowNote);
   } else {
     notes.push('the host gave no transcript, so gate launches and records were not checked');
   }
@@ -1537,6 +1510,15 @@ function owedCheck(input, deps = {}) {
   const ownerLines = turnEndLines.length && ownerStartedChat(env, deps) ? turnEndLines : [];
   const file = stateFile(sessionId, deps);
   const previous = readState(file);
+  // A long chat's wind-down (#1808 row 32, INT-TK421-1691): while it winds down by the owner's choice the starts
+  // this check would name are left out, and its asks join the list.
+  const windDown = new WindDown(previous?.wind_down);
+  if (transcript) {
+    owed.items = owed.items.filter(item => !windDown.holds(item));
+    const winding = windDown.items({ transcript, side: owed.read?.side ?? null, landing: owed.read?.landing ?? null });
+    owed.items.push(...winding.items);
+    owed.notes.push(...winding.notes);
+  }
   const hashOf = key => sha(key).slice(0, 16);
   // A refused archive is listed in one stop only: once shown it stays told for the rest of the chat, even
   // if it drops off the list for a while and comes back.
@@ -1582,7 +1564,10 @@ function owedCheck(input, deps = {}) {
   // A new refused entry always stops the turn (its key is new), so it is told in the stop saved here; the
   // newest TOLD_LIMIT are kept.
   const toldNow = [...toldBefore, ...telling].slice(-TOLD_LIMIT);
-  const remembered = writeState(file, { keys, notes: noteDigest, stopped_at: stops ? nowMs : stoppedAt, ...(toldNow.length ? { told: toldNow } : {}) });
+  // The wind-down's asks are made once each: a stop that lists one remembers it.
+  const wind = (stops ? windDown.after(owed.items, nowMs) : windDown).state;
+  const remembered = writeState(file, { keys, notes: noteDigest, stopped_at: stops ? nowMs : stoppedAt, ...(toldNow.length ? { told: toldNow } : {}),
+    ...(Object.values(wind).some(value => value !== null) ? { wind_down: wind } : {}) });
   // Without its memory this check would stop every later turn with the same list, so it only notes.
   const withOwner = text => [text, ...ownerLines].filter(Boolean).join('\n');
   if (stops && !remembered) {
@@ -1615,6 +1600,23 @@ function main(deps = {}) {
   return 0;
 }
 
-module.exports = Object.freeze({ check, main, ownerStartedChat, scanTranscript, finishedSideSessions, owedList, reasonText, recheckTransport, LIVE_READ_DEADLINES_MS, STATE_SCHEMA });
+// The command the controller runs to record the owner's answer to the wind-down ask, in this chat's own shell.
+const windDownCommand = answer => `node "${__filename}" wind-down ${answer}`;
+const CLI_SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-if (require.main === module) process.exitCode = main();
+// `wind-down yes|no [--session <id>]` (WindDown.command): the chat is the Claude Code session
+// `CLAUDE_CODE_SESSION_ID` names, as the turn-end hook's session_id does. Returns the exit code.
+function windDownMain(args, deps = {}) {
+  const memory = given => {
+    const sessionId = given ?? String((deps.env || process.env).CLAUDE_CODE_SESSION_ID || '');
+    if (!CLI_SESSION.test(sessionId)) return null;
+    const file = stateFile(sessionId, deps);
+    return { read: () => readState(file), write: state => writeState(file, state) };
+  };
+  const refusal = 'toolkit-owed-check-hook.cjs wind-down needs this chat\'s session id: run it from this chat\'s own shell (CLAUDE_CODE_SESSION_ID), or pass --session <session id> (the Claude Code session id, not the desktop app\'s local_ one).\n';
+  return WindDown.command(args, { memory, refusal, nowMs: deps.nowMs ?? Date.now(), stdout: deps.stdout || process.stdout, stderr: deps.stderr || process.stderr });
+}
+
+module.exports = Object.freeze({ check, main, windDownMain, ownerStartedChat, scanTranscript, finishedSideSessions, owedList, reasonText, recheckTransport, LIVE_READ_DEADLINES_MS, STATE_SCHEMA });
+
+if (require.main === module) process.exitCode = process.argv[2] === 'wind-down' ? windDownMain(process.argv.slice(3)) : main();

@@ -92,6 +92,7 @@ All development aims at these; repository rules may add, never relax:
 - **OOP by default:** stateful or effectful code lives in owner objects behind interfaces, with dependencies passed in; plug-ins (hosts, stores, transports) are adapters, never branches in shared code (OOP design playbook).
 - **One source of truth:** every rule or fact has one home; edit the source and regenerate, never a copy or summary.
 - **Lean always-on text:** always-loaded instructions stay short; detail lives in files read at the step that needs it.
+- **One in, one out:** a new hook, finding code or always-on rule line removes or merges one, or says why not.
 - **Automate first:** enforce clear-cut rules in code (hooks, scripts, CI), else in writing, memory last; controllers still decide judgement calls; checks prove results, not self-grading.
 - **Vet outside material:** review and pin third-party code, packages and skills before use; never run upstream code to judge it.
 - **Cheapest capable route:** the cheapest model and effort that does the job; any raise states its reason.
