@@ -446,6 +446,13 @@ test('signal 4 follows redirections after keywords and wrappers, $(< file), here
     'cat test > out | bash', 'cat test >out | bash', 'cat test 1>&2 | bash', 'cat test &>log | bash', 'c:/tools/mybash.exe test', 'bash "$PATH:1\\test"', 'bash "%~dp$FOO:1\\test"']) {
     assert.deepEqual(check(ci(run)), [], run);
   }
+  // PR 2111 G2 M1: a keyword before `<` with no shell after the file may be a shell's argument or
+  // option value, so the words before it are still read.
+  for (const keyword of ['if', 'then', 'do', 'else', 'elif', 'while', 'until', '{', '!', 'exec', 'time']) {
+    for (const run of [`bash -s ${keyword} < test`, `bash --rcfile ${keyword} < test`, `sudo bash -s ${keyword} <test`]) {
+      assert.deepEqual(check(ci(run)), followed('.github/workflows/ci.yml'), run);
+    }
+  }
   // A read that reaches its bound counts the file as run, as past MAX_SHELL_WORDS options.
   assert.deepEqual(check(ci(`bash --rcfile /${'a'.repeat(600)} test`)), followed('.github/workflows/ci.yml'), 'an option value past the read bound');
   // A called .cmd: a batch file's for-loop variable folder glued to a name, `_` as the variable, and

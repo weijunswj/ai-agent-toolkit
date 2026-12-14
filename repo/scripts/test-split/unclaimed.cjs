@@ -296,7 +296,10 @@ function runsFileBefore(text, lineStart, lineEnd, at, end) {
     if (current === null) return true;
     // `$(< test)` is the file's text, as `$(cat test)` is.
     if (current.endsWith('$(') && substitutionRuns(current.slice(0, -2), word)) return true;
-    if (!current || ENDS_COMMAND.test(current) || REDIRECT_START.test(current)) return shellAfter(wordsAfter(text, lineEnd, end));
+    if (!current || ENDS_COMMAND.test(current)) return shellAfter(wordsAfter(text, lineEnd, end));
+    // A keyword may also be a shell's argument or option value (`bash -s if < test`), so with no
+    // shell after the file the words before it are read as for any other `<`.
+    if (REDIRECT_START.test(current) && shellAfter(wordsAfter(text, lineEnd, end))) return true;
   }
   for (let read = 0; read < MAX_SHELL_WORDS; read += 1) {
     if (current === null) return true;
