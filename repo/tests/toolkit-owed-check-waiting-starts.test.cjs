@@ -7,7 +7,7 @@
 // repeated a title that already waited. Now a start a waiting launch already covers is not owed, and a start item
 // in a turn the owner did not open asks for one start_session call, never a retry before the owner's next message.
 // Every test builds its own temp home, checkout, transcript, desktop files and fake GitHub
-// (support/owed-check-fixture.cjs) and runs the hook's own check.
+// (support/owed-check-fixture.cjs) and runs the hook's own check (repo/scripts/toolkit-owed-check-hook.cjs).
 
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -185,4 +185,18 @@ test('#2069 S2 G0 4: a ready line whose next gate\'s start waits is not named; o
   // A review start refused before the ready turn ended was for an older head: the line stays.
   const older = ready(fx => refuse(fx, 'G2 PR 21 old', [...reviewer, 'Assignment: g2-11-pr21'], 3));
   assert.match(sectionOf(older, READY), /- PR #21 \(#11\) is ready for review at ccccccc/, said(older));
+});
+
+test('#2069: a gate session recorded on this computer for a refused start\'s assignment clears it at turn end', t => {
+  const base = then => {
+    const fx = opens(fixture(t).controller(), { owner: false, hoursAgo: 3 });
+    refuse(fx, 'G1 #6 at aaaaaaa', ['Gate: G1', BUILDER, 'Assignment: g1-6-s1'], 2.5);
+    then(fx);
+    return opens(fx, { owner: false, hoursAgo: 0.5 }).shell('git status', { hoursAgo: 0.4 }).writeTranscript().desktop().net([]).run();
+  };
+  assert.deepEqual(base(fx => fx), { outcome: 'REMINDED', output: { systemMessage: 'Starts on your next message: G1 #6 at aaaaaaa' } }, 'nothing recorded');
+  // Started elsewhere and recorded by gate-session after the refusal: nothing waits.
+  assert.equal(base(fx => fx.record(7, 'g1-6-s1', { issue: 6 })).outcome, 'NOTHING_OWED');
+  // A record for another assignment clears nothing.
+  assert.match(said(base(fx => fx.record(7, 'g1-9-s1', { issue: 9 }))), /G1 #6 at aaaaaaa/);
 });

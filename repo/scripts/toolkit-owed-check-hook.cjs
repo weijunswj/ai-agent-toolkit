@@ -1000,28 +1000,14 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   let archived = new Set();
   let movedOn = new Set();
   const side = self ? finishedSideSessions(self, env, deps) : null;
-  let waitingStarts = [];
+  // The gate sessions recorded on this computer: read before the waiting starts, which a session recorded for
+  // the same assignment clears (#2069), and for the gate records owed below.
+  const recorded = transcript ? cacheModule.readGateSessions(repository, deps) : [];
   // Read first: a start item a waiting launch already covers is not owed (#2069 S2, coverOf).
-  if (transcript) {
-    // Session starts the app refused, waiting for the owner's next message (#1430 S4, #1467 S1). Only this
-    // chat's own record and the sessions the app shows it started decide them. They are never owed work and
-    // never the owner's step: the owner's next message starts them (the prompt hook says so at the top of
-    // that turn), and each turn end shows the owner one line (owedCheck). Only a turn the owner opened that
-    // ends with one still waiting from before it is owed (`waitmiss`): it stops that turn once, for the next
-    // owner turn, never to retry in this one (a start after a stop may be refused because of the stop, RK1).
-    const waiting = require('./toolkit-claude-waiting-launches.cjs');
-    const startedTitles = side && !side.note ? side.started.map(entry => ({ title: entry.title, at: entry.at })) : [];
-    const found = waiting.waitingLaunches({ ...transcript.starts, turns: transcript.turns, blocks: transcript.blocks, startedTitles, nowMs });
-    waitingStarts = found.entries;
-    const current = (transcript.turns || []).at(-1);
-    if (current?.owner) {
-      for (const entry of found.entries.filter(item => item.at < current.at)) {
-        items.push({ key: `waitmiss:${current.at}:${entry.id}`, section: 'waitmiss', daily: false,
-          text: `"${entry.title || '(no title)'}", ${entry.kind === 'desktop' ? 'refused over Remote Control' : 'refused'} at ${new Date(entry.at).toISOString().slice(0, 16)}Z${entry.gate ? ` (${entry.gate}${entry.assignment ? `, assignment ${entry.assignment}` : ''})` : ''}` });
-      }
-    }
-    if (found.unknown) notes.push(`${found.unknown} session start${found.unknown === 1 ? '' : 's'} in this chat failed with an error this check does not know, so ${found.unknown === 1 ? 'it is' : 'they are'} not listed as waiting for the owner`);
-  }
+  const waitingRead = require('./toolkit-claude-waiting-launches.cjs').turnEnd({ transcript, side, recorded, nowMs });
+  const waitingStarts = waitingRead.entries;
+  items.push(...waitingRead.items);
+  notes.push(...waitingRead.notes);
   const cover = require('./toolkit-claude-waiting-launches.cjs').coverOf(waitingStarts);
   const landing = transcript && transcript.controller ? landingRead({ root, repository, env, deps }) : { read: false, items: [], note: null };
   if (landing.note) notes.push(landing.note);
@@ -1100,7 +1086,6 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     }
   }
   // Read at every controller turn end: an assignment kept here with no launch is owed too (#1467).
-  const recorded = transcript ? cacheModule.readGateSessions(repository, deps) : [];
   if (recorded === null) notes.push('the gate sessions recorded on this computer could not be read, so gate launches, closes and assignments with no launch recorded were not checked');
   else if (transcript) {
     for (const launch of transcript.launches) {

@@ -271,7 +271,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Roles and routes](controller/roles-and-routes.md)",
-      "rule_sha": "6d7a6b174ff6",
+      "rule_sha": "928f2ec7202c",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -542,13 +542,18 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "Launch every gate with model and effort pinned explicitly",
-      "rule_sha": "6638446b4b12",
-      "covers": "On Claude Code, the gate launch hook refuses a start_session gate brief without valid Gate, Route and Assignment lines or with an unpinned model or effort, and after a start prints the effort raise and record steps and how to be woken for each gate; the started session's route check refuses an off-pin gate. Projects threads and starts by a person stay instruction-only.",
+      "rule_sha": "94e5b8154069",
+      "covers": "On Claude Code, the gate launch hook refuses a start_session gate brief without valid Gate, Route and Assignment lines or with an unpinned model or effort, and after a start prints the effort raise and record steps and how to be woken for each gate; the started session's route check refuses an off-pin gate. A start the app refused outside an owner turn: the turn-end owed check asks for one call per start there and no start a waiting one covers, and the prompt hook names the waiting starts first at the owner's next message; a second call is steered, not refused. Projects threads and starts by a person stay instruction-only.",
       "enforced_by": [
         {
           "kind": "hook",
           "path": "repo/scripts/toolkit-claude-gate-launch-hook.cjs",
           "test": "repo/tests/toolkit-claude-gate-launch-hook.test.cjs"
+        },
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-owed-check-hook.cjs",
+          "test": "repo/tests/toolkit-owed-check-waiting-starts.test.cjs"
         },
         {
           "kind": "hook",

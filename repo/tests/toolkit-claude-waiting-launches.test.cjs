@@ -278,3 +278,34 @@ test('#2069 S1: the prompt\'s own opening row is found by its promptId, never by
   for (const id of [undefined, null, '', 5, {}]) assert.equal(waiting.promptOpening([owner, { ...owner, promptId: id }], id), null, `no usable prompt id: ${JSON.stringify(id)}`);
   assert.equal(waiting.promptOpening(null, 'p-owner'), null);
 });
+
+// #2069 (new row): a later start under a new title clears a refused start of the same assignment. A fix round
+// restarts a gate under its new head ("X at sha2" after a refused "X at sha1"); the refusal kept waiting, so the
+// owed check and the prompt hook asked for a start that had already happened. The title still clears a brief
+// with no Assignment line; a gate session recorded on this computer for the assignment after the refusal clears it too.
+test('#2069: a later real start with the same Assignment line clears a refusal under another title; the title still clears one with none', t => {
+  const brief = (assignment, title) => ({ prompt: `Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\n${assignment ? `Assignment: ${assignment}\n` : ''}${title}` });
+  const run = (list, extra = {}) => waiting.waitingLaunches({ ...starts(list), nowMs: NOW, ...extra }).entries.map(entry => entry.title);
+  assert.deepEqual(run([['X at sha1', OPENINGS.go[0], 2, true, brief('g1-7-s1', 'X at sha1')], ['X at sha2', started, 1, false, brief('g1-7-s1', 'X at sha2')]]), [], 'same assignment, new title');
+  assert.deepEqual(run([['X at sha1', OPENINGS.go[0], 2, true, brief('g1-7-s1', 'X at sha1')], ['X at sha2', started, 1, false, brief('g1-8-s1', 'X at sha2')]]), ['X at sha1'], 'another assignment');
+  assert.deepEqual(run([['X at sha1', OPENINGS.go[0], 2, true, brief('g1-7-s1', 'X at sha1')], ['X at sha2', started, 1, false, brief(null, 'X at sha2')]]), ['X at sha1'], 'a start with no assignment and another title');
+  assert.deepEqual(run([['X', OPENINGS.go[0], 2, true, brief(null, 'X')], ['X', started, 1, false, brief(null, 'X')]]), [], 'no assignment: the title clears it');
+  assert.deepEqual(run([['X at sha2', started, 3, false, brief('g1-7-s1', 'X at sha2')], ['X at sha1', OPENINGS.go[0], 2, true, brief('g1-7-s1', 'X at sha1')]]), ['X at sha1'], 'a start before the refusal clears nothing');
+  assert.deepEqual(run([['X at sha2', OPENINGS.go[0], 1, true, brief('g1-7-s1', 'X at sha2')]], { bound: waiting.boundOf([{ assignment: 'g1-7-s1', sessions: ['h'], closed: false, at: new Date(NOW - 0.5 * HOUR).toISOString() }]) }), [], 'a gate session recorded after it');
+  for (const [why, record] of [['recorded before it', { sessions: ['h'], closed: false, at: new Date(NOW - 2 * HOUR).toISOString() }], ['no session', { sessions: [], closed: false, at: new Date(NOW).toISOString() }], ['closed', { sessions: ['h'], closed: true, at: new Date(NOW).toISOString() }]]) {
+    assert.deepEqual(run([['X at sha2', OPENINGS.go[0], 1, true, brief('g1-7-s1', 'X at sha2')]], { bound: waiting.boundOf([{ assignment: 'g1-7-s1', ...record }]) }), ['X at sha2'], why);
+  }
+  // The list command reads the same rule from this chat's own transcript.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'waiting-launches-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const session = '00000000-0000-4000-8000-0000000000c2';
+  fs.mkdirSync(path.join(dir, 'projects', 'fixture'), { recursive: true });
+  const row = (id, title, text, refused, hoursAgo) => [
+    { type: 'assistant', sessionId: session, timestamp: new Date(NOW - hoursAgo * HOUR).toISOString(), message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__ccd_session__start_session', input: { title, ...brief('g1-7-s1', title) } }] } },
+    { type: 'user', sessionId: session, timestamp: new Date(NOW - hoursAgo * HOUR).toISOString(), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text, ...(refused ? { is_error: true } : {}) }] } },
+  ];
+  fs.writeFileSync(path.join(dir, 'projects', 'fixture', `${session}.jsonl`), `${[...row('t1', 'X at sha1', OPENINGS.go[0], true, 2), ...row('t2', 'X at sha2', started, false, 1)].map(item => JSON.stringify(item)).join('\n')}\n`);
+  let out = '';
+  assert.equal(waiting.main(['list'], { environment: { CLAUDE_CONFIG_DIR: dir, CLAUDE_CODE_SESSION_ID: session }, stdout: { write: text => { out += text; } }, nowMs: NOW, cwd: dir, home: dir }), 0);
+  assert.equal(out, 'No waiting launches.\n');
+});
