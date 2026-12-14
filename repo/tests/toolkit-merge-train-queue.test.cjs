@@ -113,7 +113,7 @@ test('join adds a ready pull request to an open train without rewriting it, re-b
   assert.equal(joined.ok, true, JSON.stringify(joined));
   assert.deepEqual(joined.joined, [2]);
   assert.deepEqual(joined.dropped.map(entry => [entry.pr, entry.reason]), [[3, 'conflicts with the train']]);
-  assert.ok(joined.next.includes(`#3 conflicts with train toolkit-train/one, so it is dropped and boards no train for now: once this train lands, its builder merges main into #3's branch and resolves the conflict there, a delta review checks the resolution at the new head, then it boards the next train (node "${TRAIN}" find --pr 3 --out <file>)`), joined.next.join('\n'));
+  assert.ok(joined.next.includes(`#3 conflicts with train toolkit-train/one, so it is dropped and boards no train for now: once this train lands, its builder merges main into #3's branch and resolves the conflict there, then it boards the next train once find says the resolution carries or is reviewed (node "${TRAIN}" find --pr 3 --out <file>)`), joined.next.join('\n'));
   assert.doesNotMatch(joined.next.join('\n'), /--next-train|at once/, 'G2 round 1 M1: no step that cannot succeed');
   // join prints its next steps under "Next:" (G2 on PR 1814, L7).
   assert.match(train.render(joined), /^Next:\n- push toolkit-train\/one \(no force/m);

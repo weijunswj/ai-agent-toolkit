@@ -192,15 +192,19 @@ function lineHunks(from, to) {
 
 // Both sides' line changes against their merge base applied together, as git merges a file: lines, or
 // null when a change on one side overlaps or touches a different change on the other (a conflict), or a
-// side is too large to compare.
-function mergeLines(base, ours, theirs) {
+// side is too large to compare. With `inPlace`, changes that only touch are applied too, each at its own
+// place (the merge a conflict fix keeping both sides' lines as they were gives); only changes to the same
+// base lines, or two insertions at one place (whose order nobody wrote), stay a conflict.
+function mergeLines(base, ours, theirs, { inPlace = false } = {}) {
   const mine = lineHunks(base, ours), other = lineHunks(base, theirs);
   if (!mine || !other) return null;
   const same = (x, y) => x.start === y.start && x.end === y.end && x.lines.join('\n') === y.lines.join('\n');
+  const meet = inPlace ? (x, y) => (x.start < y.end && y.start < x.end) || (x.start === x.end && y.start === y.end && x.start === y.start)
+    : (x, y) => x.start <= y.end && y.start <= x.end;
   const hunks = [...mine];
   for (const y of other) {
     if (mine.some(x => same(x, y))) continue;
-    if (mine.some(x => x.start <= y.end && y.start <= x.end)) return null;
+    if (mine.some(x => meet(x, y))) return null;
     hunks.push(y);
   }
   const merged = [];
@@ -217,4 +221,4 @@ function wordingOnly(files, tiers) {
   return files.length > 0 && files.every(file => /\.md$/i.test(file) && riskTier.classify([{ path: file }], tiers).tier === 'LIGHT');
 }
 
-module.exports = Object.freeze({ CARRY, OUTPUTS, SHARD_BRANCH, WORDING_EFFORT, carryFloor, generatedSyncProblem, maskGenerated, mergeLines, outsideBlocks, shardRefreshProblem, syncCheckProblem, textProblem, uatKept, wordingOnly });
+module.exports = Object.freeze({ CARRY, OUTPUTS, SHARD_BRANCH, WORDING_EFFORT, carryFloor, generatedSyncProblem, lineHunks, maskGenerated, mergeLines, outsideBlocks, shardRefreshProblem, syncCheckProblem, textProblem, uatKept, wordingOnly });
