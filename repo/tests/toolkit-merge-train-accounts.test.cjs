@@ -397,7 +397,7 @@ test('cloud sweep: an organisation\'s sweep that holds the watermark raises one 
   assert.deepEqual(held.map(finding => finding.issue), [421], 'one finding, on the parent');
   assert.ok(held[0].detail.includes(`closed-PR watermark stays at ${fx.seeded}:`), `it names the held watermark: ${held[0].detail}`);
   assert.match(held[0].detail, /#40, #41/, 'and the pull requests it could not judge');
-  assert.match(held[0].detail, /organisation/, 'and why the login is unread');
+  assert.ok(held[0].detail.includes('belongs to an organisation (acme)'), `and why the login is unread: ${held[0].detail}`);
   assert.deepEqual([fx.open('PR_SCAN_HELD'), watermark(fx)], [[421], fx.seeded]);
   fx.github.clock += 60 * 60 * 1000;
   fx.cloud('acme');

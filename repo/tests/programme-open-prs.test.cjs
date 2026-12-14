@@ -559,7 +559,7 @@ test('T18: a pull request closed while the login is unread keeps the watermark, 
 // bot's merged pull request, and ours that merged after its task recorded it. Red on a mutant that holds
 // the watermark for every close past it (own-account.cjs unjudgedCloses): it stayed at the seeded time.
 test('T19: with the login unread, the watermark still moves past closes it can judge (a bot\'s, and ours its task recorded)', () => {
-  const fx = fixture([{ issue: 500, doc: active() }]);
+  const fx = fixture([{ issue: 500, doc: active() }], { min_toolkit: READY });
   fx.blind = false;
   const request = fx.github.request.bind(fx.github);
   fx.github.request = (method, endpoint, body) => (fx.blind && endpoint === 'user' ? { status: 502, json: null } : request(method, endpoint, body));
