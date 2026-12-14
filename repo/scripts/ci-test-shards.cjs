@@ -56,8 +56,8 @@ const LEG_SETS = Object.freeze({ legs: LEG_JOBS, gate: TEST_JOBS, validate: REQU
 const VERIFY_JOB_SETS = Object.freeze(['gate', 'validate', 'tests']);
 const JOB_ORDER = Object.freeze(['route', ...TEST_JOBS, 'issue-closure', 'gate', 'validate']);
 // The hook-pack groups: each matrix member runs the families joined by +.
-const HOOK_PACK_LINUX_GROUPS = Object.freeze(['attribution+env-edit+fault-stall', 'closure-matrix+closure-shell+fault+governance', 'gate-chat+issue-closure+merge+merge-auto+merge-launch+merge-sequence+push']);
-const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+env-edit+issue-closure', 'closure-matrix', 'closure-shell', 'fault+gate-chat+merge-auto+merge-launch', 'fault-stall', 'governance', 'merge', 'merge-sequence+push']);
+const HOOK_PACK_LINUX_GROUPS = Object.freeze(['attribution+env-edit+fault-stall', 'closure-matrix+closure-shell+fault+governance', 'fault-stall-codex', 'gate-chat+issue-closure+merge+merge-auto+merge-launch+merge-sequence+push']);
+const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+env-edit+issue-closure', 'closure-matrix', 'closure-shell', 'fault+gate-chat+merge-auto+merge-launch', 'fault-stall', 'fault-stall-codex', 'governance', 'merge', 'merge-sequence+push']);
 // The prefix of the clock-ahead job's summary artifact, which names the commit a validate run tested.
 const CLOCK_AHEAD_SUMMARY = 'clock-ahead-summary';
 
