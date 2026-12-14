@@ -295,6 +295,12 @@ test('#2069: a later real start with the same Assignment line clears a refusal u
   for (const [why, record] of [['recorded before it', { sessions: ['h'], closed: false, at: new Date(NOW - 2 * HOUR).toISOString() }], ['no session', { sessions: [], closed: false, at: new Date(NOW).toISOString() }], ['closed', { sessions: ['h'], closed: true, at: new Date(NOW).toISOString() }]]) {
     assert.deepEqual(run([['X at sha2', OPENINGS.go[0], 1, true, brief('g1-7-s1', 'X at sha2')]], { bound: waiting.boundOf([{ assignment: 'g1-7-s1', ...record }]) }), ['X at sha2'], why);
   }
+  // PR 2106 G2 M1: compared by id, so a note after it (or backticks) neither blocks a start nor a record clearing it.
+  assert.deepEqual(run([['X at sha1', OPENINGS.go[0], 2, true, brief('g1-7-s1 (issue #7, round 1)', 'X at sha1')], ['X at sha2', started, 1, false, brief('`g1-7-s1` (issue #7, round 2)', 'X at sha2')]]), [], 'same id, other notes');
+  assert.deepEqual(run([['X at sha2', OPENINGS.go[0], 1, true, brief('g1-7-s1 (issue #7, round 2)', 'X at sha2')]], { bound: waiting.boundOf([{ assignment: 'g1-7-s1', sessions: ['h'], closed: false, at: new Date(NOW - 0.5 * HOUR).toISOString() }]) }), [], 'a record for the id, the line with a note');
+  assert.deepEqual(run([['X at sha1', OPENINGS.go[0], 2, true, brief('g1-7-s1 (issue #7)', 'X at sha1')], ['X at sha2', started, 1, false, brief('g1-7-s10 (issue #7)', 'X at sha2')]]), ['X at sha1'], 'a longer id is another assignment');
+  // A start with no Assignment line clears no other-titled refusal that has none either.
+  assert.deepEqual(run([['X', OPENINGS.go[0], 2, true, brief(null, 'X')], ['Y', started, 1, false, brief(null, 'Y')]]), ['X'], 'no assignment on either side');
   // The list command reads the same rule from this chat's own transcript.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'waiting-launches-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

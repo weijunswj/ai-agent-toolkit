@@ -50,6 +50,8 @@ const REMOTE = 'The user is working over Remote Control';
 const DENIED = 'Permission for this action was denied by the Claude Code auto mode classifier';
 
 const route = () => require('./toolkit-gate-route.cjs');
+// Compared by id alone (PR 2106 G2 M1): a note after the id must not stop a start or a record clearing it.
+const assignmentId = line => require('./toolkit-owed-ready-line.cjs').assignmentId(line);
 
 // The text of a tool result: a string, or the text parts of an array.
 function textOf(content) {
@@ -140,8 +142,8 @@ function waitingLaunches({ calls = [], results = new Map(), errors = new Set(), 
     if (!errors.has(call.id)) {
       // A real start clears any earlier refusal of the same title, or of the same assignment.
       if (!/session_id: local_/.test(textOf(results.get(call.id)))) continue;
-      const assignment = route().parseBrief(briefOf(input), { opening: false }).assignment;
-      for (const [key, entry] of byTitle) if (key === title || (assignment && entry.assignment === assignment)) byTitle.delete(key);
+      const id = assignmentId(route().parseBrief(briefOf(input), { opening: false }).assignment);
+      for (const [key, entry] of byTitle) if (key === title || (id && assignmentId(entry.assignment) === id)) byTitle.delete(key);
       continue;
     }
     const kind = refusalKind(results.get(call.id));
@@ -154,7 +156,7 @@ function waitingLaunches({ calls = [], results = new Map(), errors = new Set(), 
       gate: route().declaredGate(parsed) || null, assignment: parsed.assignment, agentUat: parsed.agentUat, brief });
   }
   const entries = [...byTitle.values()].filter(entry => !startedTitles.some(started => oneLine(started.title) === entry.title && Number(started.at) > entry.at)
-    && !(entry.assignment && bound.some(record => record.assignment === entry.assignment && Number(record.at) > entry.at)));
+    && !(assignmentId(entry.assignment) && bound.some(record => record.assignment === assignmentId(entry.assignment) && Number(record.at) > entry.at)));
   return { entries, unknown };
 }
 

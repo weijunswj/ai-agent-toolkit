@@ -9,6 +9,10 @@ const { assignmentPrs } = require('./toolkit-owed-landing-items.cjs');
 
 const SCRIPTS = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
 
+// The assignment id an Assignment line starts with (its first word, backticks removed), or '' for none: real
+// lines often add a note after it ("g1-6-s1 (issue #6, round 2)"), and a gate-session record holds the id alone.
+const assignmentId = line => String(line || '').trim().split(/\s+/)[0].replaceAll('`', '');
+
 // The task a brief's Assignment line names (`issue #<n>` or `#<n>`, else the number after the gate in an
 // id like `g1-<n>-...`), or null: lane-hops and the ready line never guess one.
 function taskOf(assignment) {
@@ -30,7 +34,7 @@ const PLAIN_PR = /(?<![\w-])(?:pr|pull request)[ \t]*#?(\d+)(?!\w)/gi;
 const plainPrs = text => [...new Set([...String(text || '').matchAll(PLAIN_PR)].map(match => Number(match[1])))];
 function launchPrs(brief) {
   const assignment = require('./toolkit-gate-route.cjs').parseBrief(brief, { opening: false }).assignment;
-  const id = String(assignment || '').trim().split(/\s+/)[0].replaceAll('`', '');
+  const id = assignmentId(assignment);
   const linked = () => [...new Set([...String(brief || '').matchAll(/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)\b/g)].map(match => Number(match[1])))];
   for (const read of [() => assignmentPrs(id), () => plainPrs(assignment), linked]) {
     const found = read();
@@ -83,4 +87,4 @@ function readyLine({ entry, launch, turns, quiet, transcript, own, cover }) {
     covers: launch.gate === 'G1' ? prs.map(number => `${number}:${block.at_head}`) : [] } };
 }
 
-module.exports = Object.freeze({ NEXT_GATE, launchPrs, readyLine, taskOf });
+module.exports = Object.freeze({ NEXT_GATE, assignmentId, launchPrs, readyLine, taskOf });

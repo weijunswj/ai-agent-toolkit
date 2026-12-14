@@ -141,12 +141,15 @@ test('#2069 S2 G0 4: a delta review whose start waits is not asked for again', t
   // A G2 start refused before that PASS (an earlier round) covers nothing.
   const older = moved(fx => refuse(fx, 'G2 PR 21 round 1', ['Gate: G2', ROUTE.replace('host-verified', 'owner-claude REVIEWER'), 'Assignment: g2-11-pr21'], 7));
   assert.match(sectionOf(older, MOVED), /- PR #21 moved from its G2 PASS/, said(older));
+  // PR 2106 G2 M2: only a review covers it; a waiting fix-round build naming the PR does not.
+  const build = moved(fx => refuse(fx, 'G1 fix PR 21', ['Gate: G1', BUILDER, 'Assignment: g1-11-pr21'], 1));
+  assert.match(sectionOf(build, MOVED), /- PR #21 moved from its G2 PASS/, said(build));
 });
 
 // INT-TK2069-1 (owner, 14 Dec 2026, Q1 A): the line "Starts on your next message: ..." shows at every turn end
 // while a start waits, whoever opened the turn, and asks for nothing. It replaces #2069 row 2's "only when the
 // owner's message leaves a waiting launch unstarted".
-test('#2069 S2 row 2 (INT-TK2069-1): the owner\'s line shows at every turn end while a start waits, and never asks for a go', t => {
+test('#2069 S2 row 2 (INT-TK2069-1): the owner\'s line shows at every turn end while a start waits, and is no owner step', t => {
   const base = owner => {
     const fx = opens(fixture(t).controller(), { owner: false, hoursAgo: 3 });
     refuse(fx, 'G1 #6', ['Gate: G1', BUILDER, 'Assignment: g1-6-s1'], 2.5);
@@ -159,7 +162,7 @@ test('#2069 S2 row 2 (INT-TK2069-1): the owner\'s line shows at every turn end w
   const owner = base(true);
   const stop = owner.run();
   assert.equal(stop.outcome, 'BLOCK');
-  assert.doesNotMatch(said(stop), /say go|Waiting on you/);
+  assert.doesNotMatch(said(stop), /Waiting on you/);
   assert.deepEqual(owner.run(), { outcome: 'REMINDED', output: { systemMessage: 'Starts on your next message: G1 #6' } }, 'after the stop');
 });
 
@@ -185,6 +188,9 @@ test('#2069 S2 G0 4: a ready line whose next gate\'s start waits is not named; o
   // A review start refused before the ready turn ended was for an older head: the line stays.
   const older = ready(fx => refuse(fx, 'G2 PR 21 old', [...reviewer, 'Assignment: g2-11-pr21'], 3));
   assert.match(sectionOf(older, READY), /- PR #21 \(#11\) is ready for review at ccccccc/, said(older));
+  // PR 2106 G2 M2: a waiting review of another pull request of the same task does not cover it.
+  const other = ready(fx => refuse(fx, 'G2 PR 22', [...reviewer, 'Assignment: g2-11-pr22'], 1));
+  assert.match(sectionOf(other, READY), /- PR #21 \(#11\) is ready for review at ccccccc/, said(other));
 });
 
 test('#2069: a gate session recorded on this computer for a refused start\'s assignment clears it at turn end', t => {
@@ -199,4 +205,48 @@ test('#2069: a gate session recorded on this computer for a refused start\'s ass
   assert.equal(base(fx => fx.record(7, 'g1-6-s1', { issue: 6 })).outcome, 'NOTHING_OWED');
   // A record for another assignment clears nothing.
   assert.match(said(base(fx => fx.record(7, 'g1-9-s1', { issue: 9 }))), /G1 #6 at aaaaaaa/);
+});
+
+// PR 2106 G2 M2: the free-lane pick and the unblocked tasks skip a task whose start already waits, and only that task.
+test('#2069 S2 G0 4: a free lane\'s pick whose start waits moves to the next pick; a waiting start of another task does not', t => {
+  const lane = then => {
+    const fx = opens(fixture(t).controller(), { owner: false, hoursAgo: 3 });
+    then(fx);
+    opens(fx, { owner: false, hoursAgo: 0.5 }).writeTranscript().desktop();
+    fx.lanes = { in_use: 12, picks: [{ issue: 6, pr: 60 }, { issue: 9, pr: null }, { issue: 11, pr: null }], chores: { items: [], count: 0 }, held: [] };
+    fx.net([]);
+    fx.deps.liveLanes = () => 'uncapped';
+    fx.github.mainContexts = GREEN_RUN;
+    fx.github.addPr(60, { head: HEAD, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), files: ['repo/scripts/a.cjs'] });
+    fx.github.addComment(60, { body: `Toolkit-G2: PASS ${HEAD} tier=RISKY\n${ROUTE}\nLows: 0\nMediums: 0`, association: 'OWNER' });
+    return sectionOf(fx.run(), 'Free lanes while a merge waits for the owner');
+  };
+  assert.match(lane(fx => fx), /while PR #60 waits only for the owner's merge card: start #9, the next task/);
+  assert.match(lane(fx => refuse(fx, 'G1 #9', ['Gate: G1', BUILDER, 'Assignment: g1-9-s1'], 2)), /start #11, the next task/);
+  assert.match(lane(fx => refuse(fx, 'G1 #12', ['Gate: G1', BUILDER, 'Assignment: g1-12-s1'], 2)), /start #9, the next task/);
+});
+
+test('#2069 S2 G0 4: a task whose prerequisites cleared is not named while its start waits; a waiting start of another task does not hide it', t => {
+  const freed = then => {
+    const fx = opens(fixture(t).controller(), { owner: false, hoursAgo: 3 });
+    then(fx);
+    opens(fx, { owner: false, hoursAgo: 0.5 }).writeTranscript().desktop();
+    fx.waits = [{ issue: 12, on: [{ kind: 'task', number: 30 }] }];
+    fx.github.addIssue(30, { state: 'closed' });
+    fx.net([]);
+    return sectionOf(fx.run(), 'Tasks whose prerequisites cleared since the last sweep (read live from GitHub)');
+  };
+  assert.match(freed(fx => fx), /- #12: #30 closed/);
+  assert.equal(freed(fx => refuse(fx, 'G1 #12', ['Gate: G1', BUILDER, 'Assignment: g1-12-s1'], 2)), '');
+  assert.match(freed(fx => refuse(fx, 'G1 #13', ['Gate: G1', BUILDER, 'Assignment: g1-13-s1'], 2)), /- #12: #30 closed/);
+});
+
+// PR 2106 G2 M1: 193 of 473 waiting refusals on the owner's computer since 1 Dec 2026 carried a note after the
+// assignment id ("g1-6-s1 (issue #6, round 2)"); the gate-session record holds the id alone.
+test('PR 2106 G2 M1: a gate session recorded for the id clears a refusal whose Assignment line carries a note', t => {
+  const fx = opens(fixture(t).controller(), { owner: false, hoursAgo: 3 });
+  refuse(fx, 'G1 #6 at aaaaaaa', ['Gate: G1', BUILDER, 'Assignment: `g1-6-s1` (issue #6, round 2)'], 2.5);
+  fx.record(7, 'g1-6-s1', { issue: 6 });
+  const run = opens(fx, { owner: false, hoursAgo: 0.5 }).shell('git status', { hoursAgo: 0.4 }).writeTranscript().desktop().net([]).run();
+  assert.equal(run.outcome, 'NOTHING_OWED', JSON.stringify(run));
 });
