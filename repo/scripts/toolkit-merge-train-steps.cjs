@@ -70,8 +70,10 @@ function stackSteps(train, branch, options) {
 }
 
 // Why join refuses a stacked train it cannot judge from the train under it (its manifest's onto,
-// { pr, branch, head }): no onto, that head is not here, or it is no longer under this train (`under`
-// is that open train of ours, { head, branch }, or null when it is no open train of ours).
+// { pr, branch, head }): no onto, it names the train being joined (`joined`, { pr, branch }), that head
+// is not here, or it is no longer under this train (`under` is that open train of ours, { head, branch },
+// or null when it is no open train of ours).
+const stackSelf = (onto, joined) => `this train's manifest says it stacks on train #${onto.pr} (${onto.branch}), which is the train being joined (#${joined.pr}, ${joined.branch}), so its own commits would pass as the train below: nothing joined. The onto build writes names the train under this one: use the manifest build wrote, or close this train and run find for its members`;
 const STACK_NO_ONTO = 'this train is stacked, but its manifest does not name the train it stacks on ("onto"), so join cannot tell that train\'s commits from its own: once the train under it lands, catch this one up (catchup), then run find and join again';
 const stackAbsent = onto => `train #${onto.pr}'s head ${onto.head.slice(0, 12)}, which this train stacks on, is not here: git fetch origin ${onto.branch}, then join again`;
 function stackGone(onto, under) {
@@ -79,6 +81,14 @@ function stackGone(onto, under) {
   return under ? `${at} and not inside #${onto.pr}'s open head ${String(under.head).slice(0, 12)}: git fetch origin ${under.branch} and join again; if it still refuses, #${onto.pr} was rebuilt under this train, so close this train and run find for its members, which boards them behind the open train`
     : `${at}, and #${onto.pr} is no open train of ours: the train under it was rebuilt or closed, so close this train and run find for its members, which boards them behind the open train`;
 }
+
+// Why land refuses a train pull request based on `base` rather than the default branch, as a list (empty
+// when it is based there): the stowaway check counts only pull requests based on the default branch.
+const offBase = (pr, base, defaultBranch) => (base === defaultBranch ? [] : [`the train pull request #${pr} is based on ${typeof base === 'string' && base ? base : 'a branch that could not be read'}, not the default branch ${defaultBranch}: retarget it to ${defaultBranch} (gh pr edit ${pr} --base ${defaultBranch}), wait for its CI, then land`]);
+
+// The refusal for an owner-test member whose manifest has no Agent UAT: PASSED line: find writes the
+// line from the member's own body, so a manifest without it was made before that or by hand.
+const NO_AGENT_UAT = pr => `#${pr} owes an owner test, but the manifest records no Agent UAT: PASSED line for it, so the train cannot say its agent UAT passed: rebuild the manifest from find once the pull request body has its own Agent UAT: PASSED (<evidence>) line`;
 
 // What the merging agent does about each ejected member: it never just drops off the train.
 // `under` is the train a stacked build stacks on ({ pr, branch }), for the step that rebuilds it.
@@ -92,4 +102,4 @@ function ejectedNext(ejected = [], under = null) {
         : 'land it on its own, or rejoin the next train once its review passes the head it boards at'} (${row.reason})`);
 }
 
-module.exports = Object.freeze({ CONFLICT_PATH, INSIDE, JOIN_CONFLICT, ON_MAIN, ON_STACKED, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, nextBranch, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackGone, stackSteps });
+module.exports = Object.freeze({ CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, nextBranch, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackGone, stackSelf, stackSteps, offBase });

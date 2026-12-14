@@ -1,5 +1,57 @@
 # Toolkit Changelog
 
+## 3.311.3
+
+### Fixed
+
+- **An empty "Needs you" heading stops the controller's turn once:** the turn-end owed check now reads the controller's reply, and one that prints a **Needs you:** heading with no numbered item under it (over a ".", alone, or with a word such as "none") stops the turn once with a note: with no owner step the reply is a bare ".", with no heading. A real Needs-you list, a bare "." and an answer to the owner pass, and a chat that is not the controller is never stopped for it. Before, only a "." after other text was caught, and the heading alone or with "none" passed silently.
+- **A wait for a build slot never shows a task Blocked:** a blocker whose first reason is a wait for a build slot, a free lane or the pick order ("build slots are full; a new G1 build starts in the next free slot by the pick order", "its G1 starts when a build slot frees", "all 6 non-v4 build slots are in use") is the lane's own wait whatever task or pull request it names: writing one is refused with a pointer to next_action, one already stored reads as lane-held (the board shows LANE HELD, naming it once, and the sweep raises UNBLOCKED), and the owed-check and controller texts now say such a wait goes in next_action, never a blocker. A real prerequisite that only mentions a slot ("lands first; that frees a build slot") still holds the task, as does one where the slot, lane or pick-order word does not end its phrase ("waits for the pick order redesign", "no lane for OpenCode until that task ships its launcher").
+
+## 3.311.2
+
+### Fixed
+
+- **Waiting session starts are offered on every owner message, and only then:** who opened a turn is now read from the turn's own transcript row, never from the message text. An owner message the Claude desktop app prefixed with its own reminder now gets the "start them first" line at the top of the turn, a cross-session idle notice no longer does, and a compaction inside an owner turn no longer hides that turn from the turn-end check, so an owner turn that ends without the waiting starts still stops once. The prompt hook, the turn-end check and the Remote Control fallback share one reader.
+
+## 3.311.1
+
+### Fixed
+
+- **A held closed-PR watermark is now reported:** in an organisation's repository run only by the cloud sweep, the GitHub login is never read, so the sweep kept the closed-PR watermark before every person's close it could not judge, read more closed pull requests each pass, and said nothing. A complete pass that keeps the watermark for that reason now raises one `PR_SCAN_HELD` finding on the parent; its report names the held watermark, the pull requests it could not judge and why the login is unread. Running refresh from the controller's own computer, signed in with gh, judges them, moves the watermark and resolves it.
+- **A test now proves the watermark still moves while the login is unread:** a pass that cannot read the login still moves the watermark past closes it can judge (a bot's, or one its task already records); no test checked that before, so code that held it for every close passed.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** it adds the finding code `PR_SCAN_HELD`, which older copies refuse.
+
+## 3.311.0
+
+### Fixed
+
+- **Push checks read an escaped `>` or `<` before `&` as text:** `echo \>&git push origin feature` ran the push in bash while the credential, force-push and evidence-store checks read it as words of `echo`, so a committed credential went out unchecked. Both shell readers, and the gh command reader the merge hold and issue-closure checks use, now treat only an unescaped `<` or `>` as the start of a redirection like `2>&1`.
+- **Push checks read a backtick redirection target as one word:** `` git push origin feature > `echo push.log` `` read the words inside the backticks as branches, so the credential check could not resolve them and checked nothing. The push checks now read a line with a backtick two bash ways: with each backtick span kept whole, as bash runs it, and with the backtick escaping the next character, so a push after `;` or a line break with more of an unquoted span after it, or after an ANSI-C `$'...'` quote that holds a backtick, is still read. Where PowerShell may run the line (Claude Code's PowerShell tool, Codex), it is read the PowerShell way too.
+
+### Added
+
+- **Saved keys before "no access":** the global rules' Tool Preference section tells every agent to check the saved keys (`toolkit env status`, names only) and use a fitting one through `toolkit env run` before saying a key or token is missing, and to name `toolkit env edit` when none fits. The controller rules point capability checks at it.
+- **Split big tasks to fill idle lanes:** the controller rules say that when free lanes outnumber tasks ready to start, the controller splits the biggest remaining tasks along file lines into new tasks with `programme.cjs file`, moving the split rows and recording one decision on the source task; the open-PR cap and one gate per task still hold.
+
+## 3.310.5
+
+### Fixed
+
+- **The unclaimed-tests check follows a root-level script by a path only when the path can be the root:** a `/` before the name followed a root `test` script whatever came before it, so `npx jest src/test`, `ls docs/test` or a URL ending `/test` were read as running it. Now the part before the `/` must hold no name (`./test`, `../test`, `${{ github.workspace }}/test`, `$(pwd)/test`, `` `pwd`/test ``, `%DIR%\test`) or end a variable (`$DIR/test`, a PowerShell scoped variable such as `$env:GITHUB_WORKSPACE/test` or `$script:Root/test`, cmd's `%~dp0..\test`); a folder or host name there, a written-out absolute path such as `D:\a\app\app\test` included, names another file.
+- **The unclaimed-tests check follows more shapes that run a root-level script:** the end-of-options marker (`bash -- test`, `bash -o pipefail -- test`), an option's value word (`pwsh -ExecutionPolicy Bypass -File test`), the file read into a shell's input (`bash < test`, `bash -s <test`) and `cat test | bash` are now followed, in CI steps, package.json scripts and the scripts they call. The word after a command option (`bash -c`, pwsh's `-Command`) is code, so it is never read as the option's value, and a here-document (`<<`) runs no file.
+- **Default-branch protection's no-masking check (P4) sees more later writes into `.toolkit`:** a step after the Toolkit checkout whose `path` is a pattern (`*`, `?` or `[`, as `actions/cache` takes) leaves it unverified, since the pattern can match `.toolkit`, and `actions/download-artifact` with no path now counts as writing the workspace root, as `actions/checkout` does. Another action with no `path` stays outside the wiring model, like a `run` step.
+
+## 3.310.4
+
+### Fixed
+
+- **A stacked join cannot name its own train as the one below:** `join` took a stacked train's `onto` that named the train being joined, so a hand-written commit already pushed into that train passed as the train below. It now refuses an `onto` with the joined train's number or branch.
+- **The default branch is read, never assumed:** a `--live` file with no `default_branch` was taken as `main` by `find`, `build`, `join` and `land`. They now refuse it as unread, and a default branch read as a range such as `main..x` refuses too.
+- **A train lands only into the default branch:** `land` now refuses a train pull request based on any other branch (or one whose base cannot be read), naming the retarget step, since the check for open pull requests the train would mark merged counts only those based on the default branch.
+
 ## 3.310.3
 
 ### Fixed

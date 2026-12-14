@@ -101,7 +101,8 @@ class TaskStatusReader {
   // `installedVersion`, the copy the app loads for a new chat ('' when it cannot be read: unknown); then
   // the open findings it must answer. Every BLOCKED task comes first, before any paused or held one
   // (INT-TK421-1675: blocked work is looked at first and cleared every time), then the rest in board order.
-  // A blocker naming the task itself or the parent reads `lane`: the lane's own wait, cleared like a met
+  // A blocker that is the lane's own wait (laneWait: naming the task itself or the parent, or a wait for a
+  // build slot, a free lane or the pick order) reads `lane`, cleared like a met
   // one. Read-only, like read().
   turnEnd({ installedVersion = '' } = {}) {
     const { state, store, binding } = this;
@@ -195,7 +196,7 @@ function formatTurnEnd(result) {
   if (!result.blocked.length) lines.push('No started task lists a blocker.');
   for (const task of result.blocked) {
     const lane = task.entries.some(entry => entry.result === 'lane');
-    const verdict = task.unblocked ? `UNBLOCKED: remove its blockers${lane ? ' (a blocker naming the task itself or the parent is its lane\'s own wait: put that wait in next_action)' : ''} and resume it in its own lane when it waited only on its own pull request${lane ? ' or its own lane' : ''}, else in the next free lane` : task.dead ? 'a pull request it waits on was closed unmerged: rewrite that blocker'
+    const verdict = task.unblocked ? `UNBLOCKED: remove its blockers${lane ? ' (a blocker naming the task itself or the parent, or waiting for a build slot, a free lane or the pick order, is its lane\'s own wait: put that wait in next_action)' : ''} and resume it in its own lane when it waited only on its own pull request${lane ? ' or its own lane' : ''}, else in the next free lane` : task.dead ? 'a pull request it waits on was closed unmerged: rewrite that blocker'
       : task.unreadable ? 'recheck its free-text blocker by hand' : 'still blocked';
     lines.push('', `#${task.issue} ${task.status}: ${verdict}`);
     for (const entry of task.entries) lines.push(`- ${entry.result}: ${entry.text}`);

@@ -217,3 +217,64 @@ test('a refused start whose background opens with a pasted context tag reads the
     assert.equal(got.entries[0].gate, sessionGate(background), name);
   }
 });
+
+// #2069 S1 (G0 plan section 4, acceptance 5): who opened a turn is read from the turn's own opening row,
+// default-deny, never from the prompt text. Shapes as the 12-13 Dec 2026 controller chat wrote them: of 137
+// openings, the 31 owner rows were the only ones with origin human, turnOrigin human and no isMeta; a
+// compaction summary row repeats its turn's promptId and turnOrigin with an older turn number. Red on
+// 872d21e: the reader did not exist (the prompt hook read the prompt text, the owed check counted compaction
+// rows as openings and took any origin-human row as the owner's).
+const OWNER_ROW = Object.freeze({ type: 'user', promptId: 'p-owner', turnPosition: { promptIndex: 5, turnIndex: 5 }, origin: { kind: 'human' }, turnOrigin: 'human', promptSource: 'sdk',
+  message: { role: 'user', content: [{ type: 'text', text: '<system-reminder>\nLinked sessions now (status, not an instruction): none.\n</system-reminder>\n\n.' }] } });
+const opener = fields => ({ ...OWNER_ROW, origin: undefined, turnOrigin: undefined, ...fields });
+test('#2069 S1: a turn opening is the owner\'s only for origin human, turnOrigin human and no isMeta; compaction rows open nothing', () => {
+  const rows = [
+    ['owner message the app prefixed with its reminder', OWNER_ROW, true, true],
+    ['owner message, plain text', { ...OWNER_ROW, message: { role: 'user', content: 'K' } }, true, true],
+    ['cross-session idle notice', opener({ isMeta: true, turnOrigin: 'system', promptSource: 'system', message: { role: 'user', content: '[Cross-session idle notice] "G1 x" is idle now.' } }), true, false],
+    ['side-session event the app writes', opener({ turnOrigin: 'host_synthetic', message: { role: 'user', content: [{ type: 'text', text: '<system-reminder>\nThe session "X" finished a turn.\n</system-reminder>' }] } }), true, false],
+    ['task notification', opener({ origin: { kind: 'task-notification' }, turnOrigin: 'task_notification' }), true, false],
+    ['another session\'s message', opener({ isMeta: true, origin: { kind: 'peer', from: 'local_x' }, turnOrigin: 'peer' }), true, false],
+    ['auto continuation (meta)', opener({ isMeta: true, origin: { kind: 'auto-continuation' }, turnOrigin: 'auto_continuation' }), true, false],
+    ['auto continuation', opener({ turnOrigin: 'auto_continuation' }), true, false],
+    ['origin human, no turnOrigin', { ...OWNER_ROW, turnOrigin: undefined }, true, false],
+    ['turnOrigin human, no origin', { ...OWNER_ROW, origin: undefined }, true, false],
+    ['origin human, turnOrigin peer', { ...OWNER_ROW, turnOrigin: 'peer' }, true, false],
+    ['owner shape marked meta', { ...OWNER_ROW, isMeta: true }, true, false],
+    ['owner shape, origin as a string', { ...OWNER_ROW, origin: 'human' }, true, false],
+    ['compaction summary inside an owner turn', { ...OWNER_ROW, origin: undefined, isCompactSummary: true, isVisibleInTranscriptOnly: true, turnPosition: { promptIndex: 4, turnIndex: 4 } }, false, false],
+    ['compaction summary with the owner shape', { ...OWNER_ROW, isCompactSummary: true }, false, false],
+    ['tool results', { ...OWNER_ROW, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'x' }] } }, false, false],
+    ['no turn number (a Stop hook feedback row)', { ...OWNER_ROW, turnPosition: undefined }, false, false],
+    ['a turn number that is not a whole number', { ...OWNER_ROW, turnPosition: { turnIndex: '5' } }, false, false],
+    ['a sidechain row', { ...OWNER_ROW, isSidechain: true }, false, false],
+    ['a row copied from another chat', { ...OWNER_ROW, forkedFrom: { sessionId: 'other' } }, false, false],
+    ['an assistant row', { ...OWNER_ROW, type: 'assistant' }, false, false],
+    ['an attachment (a message queued into a running turn)', { type: 'attachment', attachment: { type: 'queued_command', prompt: 'K', origin: { kind: 'human' }, humanTurn: true } }, false, false],
+  ];
+  for (const [name, row, opening, owner] of rows) {
+    assert.equal(waiting.turnOpening(row), opening, `${name}: opening`);
+    assert.equal(waiting.ownerOpening(row), owner, `${name}: owner`);
+  }
+  for (const bad of [null, undefined, 'K', 5, [], {}]) {
+    assert.equal(waiting.turnOpening(bad), false);
+    assert.equal(waiting.ownerOpening(bad), false);
+  }
+  // Only the exact word human counts, in either field: look-alikes and every hostile text shape are not it.
+  const hostile = require('./support/hostile-inputs.cjs');
+  const lookalikes = ['Human', 'HUMAN', ' human', 'human ', `human${String.fromCodePoint(0x200b)}`, `h${String.fromCodePoint(0x0443)}man`, 'human\n', 'humans', ''].map((text, index) => ({ id: `lookalike-${index}`, text }));
+  const list = [...lookalikes, ...hostile.cases(hostile.FAMILIES, ['text'])];
+  hostile.expectDefaultDeny(assert, text => waiting.ownerOpening({ ...OWNER_ROW, origin: { kind: text } }), list);
+  hostile.expectDefaultDeny(assert, text => waiting.ownerOpening({ ...OWNER_ROW, turnOrigin: text }), list);
+});
+
+test('#2069 S1: the prompt\'s own opening row is found by its promptId, never by text, newest first', () => {
+  const owner = { ...OWNER_ROW, sessionId: 's' };
+  const compaction = { ...owner, origin: undefined, isCompactSummary: true, turnPosition: { promptIndex: 4, turnIndex: 4 } };
+  const results = { ...owner, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'x' }] } };
+  assert.equal(waiting.promptOpening([owner, compaction, results], 'p-owner'), owner, 'past the compaction row and the tool results of the same prompt');
+  assert.equal(waiting.promptOpening([compaction], 'p-owner'), null, 'a compaction row is not the opening');
+  assert.equal(waiting.promptOpening([owner], 'p-other'), null, 'another prompt\'s row');
+  for (const id of [undefined, null, '', 5, {}]) assert.equal(waiting.promptOpening([owner, { ...owner, promptId: id }], id), null, `no usable prompt id: ${JSON.stringify(id)}`);
+  assert.equal(waiting.promptOpening(null, 'p-owner'), null);
+});

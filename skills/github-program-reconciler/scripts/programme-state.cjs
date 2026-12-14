@@ -462,6 +462,7 @@ const FINDING_CODES = Object.freeze({
   // that waits on it: then findingText puts it first in the queue.
   SETUP_TASK_FILED: { source: 'reconcile', net: true, callout_now: true, next_action: 'Controller: governance setup filed this task and the sweep added it to the catalogue; confirm its place in the queue, or move it' },
   PR_WITHOUT_TASK: { source: 'reconcile', catch_all: true, next_action: 'Controller: link the PR to a task or dispose with a reason' },
+  PR_SCAN_HELD: { source: 'reconcile', catch_all: true, next_action: 'Controller: the sweep could not read whose pull requests are the programme\'s (an organisation\'s repository, or a failed read of the signed-in user), so it keeps the closed-PR watermark before the closes it could not judge. Run refresh from your own computer, signed in with gh: it judges them, moves the watermark and resolves this' },
   CLOSING_COMMENT_MISSING: { source: 'reconcile', catch_all: true, next_action: 'The closing agent posts the story with closing-comment; facts alone leave it waiting' },
   MANAGED_BLOCK_BROKEN: { source: 'reconcile', catch_all: true, next_action: 'Controller: repair the page\'s Toolkit markers so each block has one BEGIN line and one END line, in order (the pass report names the line): put back a missing BEGIN or END line, and remove a stray or malformed marker line, a marker inside another block or a second copy of a block; the page is not redrawn until then' },
   BODY_TOO_LARGE: { source: 'reconcile', catch_all: true, next_action: 'Controller: arrange an approved reduction of the largest page sections, then refresh' },
@@ -481,8 +482,8 @@ const FINDING_CODES = Object.freeze({
   GRAPHQL_REFUSED: { source: 'reconcile', catch_all: true, next_action: 'Controller: GitHub refused GraphQL to three sweeps in a row; check the sign-in and GitHub status, the sweep reads one document at a time meanwhile' },
   TRACE_UNLINKED: { source: 'reconcile', catch_all: true, next_action: 'Controller: link the decision comments with decision-trace-audit --repair' },
   TRACE_SUPERSEDED_UNMARKED: { source: 'reconcile', catch_all: true, next_action: 'Controller: mark the superseded decision record' },
-  TASK_IDLE: { source: 'reconcile', queue: true, next_action: 'Controller: hand the task to a lane, record what it waits on as a blocker (update --patch), put its decision on record or retire it; for a quiet gate, check its session and record it still working (gate-session --seen), paused or blocked' },
-  TASK_MERGED_OPEN: { source: 'reconcile', queue: true, next_action: 'Controller: judge its done-when, then close it as completed, plan and hand out its next slice, record what it waits on as a blocker (update --patch), or mark it kept open on purpose with a new keep_open reason' },
+  TASK_IDLE: { source: 'reconcile', queue: true, next_action: 'Controller: hand the task to a lane, record what it waits on as a blocker (update --patch; a slot, lane or pick-order wait goes in next_action instead), put its decision on record or retire it; for a quiet gate, check its session and record it still working (gate-session --seen), paused or blocked' },
+  TASK_MERGED_OPEN: { source: 'reconcile', queue: true, next_action: 'Controller: judge its done-when, then close it as completed, plan and hand out its next slice, record what it waits on as a blocker (update --patch; a slot, lane or pick-order wait goes in next_action instead), or mark it kept open on purpose with a new keep_open reason' },
   UNBLOCKED: { source: 'reconcile', queue: true, next_action: 'Controller: every blocker this task lists is met now (it reads WORKING · LANE HELD, Ready): remove them with update --patch and resume the task in its own lane when it waited only on its own pull request, else in the next free lane' },
   HANDOVER_STALE: { source: 'reconcile', net: true, ack_max_hours: 24, next_action: 'Controller: rewrite the file with the handover command (handover --issue <n> --apply; any session may), or acknowledge with the next step and a due time while the store cannot be written' },
   BLOCKER_DEAD: { source: 'reconcile', queue: true, next_action: 'Controller: a pull request this task waits on was closed unmerged, so that blocker can never be met: rewrite it for what the task waits on now (update --patch), or remove it' },
@@ -2780,9 +2781,10 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
 }
 
 // A blocker that is the lane's own wait (programme-blockers.cjs laneWait: `task #<n>` naming the task itself
-// or the parent) is never written (INT-TK421-1675, -1702): on 10 Dec 2026 fifteen such blockers ("task #421:
-// ... starts when a build slot frees", a handover note, "task #466: ...") showed their tasks BLOCKED
-// though each waited only for its own lane. A write that adds one is refused; one already stored may stay
+// or the parent, or a wait for a build slot, a free lane or the pick order whatever it names) is never
+// written (INT-TK421-1675, -1702; #1808 row 63): on 10 Dec 2026 fifteen such blockers ("task #421:
+// ... starts when a build slot frees", a handover note, "task #466: ...") and on 14 Dec six ("pr #2092: build
+// slots are full; ...") showed their tasks BLOCKED though each waited only for its own lane. A write that adds one is refused; one already stored may stay
 // or be removed, so the write that clears it passes.
 function refuseLaneWaitBlockers(previous, next, parentDoc) {
   const { laneWait } = require('./programme-blockers.cjs');
@@ -2790,7 +2792,7 @@ function refuseLaneWaitBlockers(previous, next, parentDoc) {
   const own = { issue: next.issue, parent: Number.isSafeInteger(parentDoc?.parent_issue) ? parentDoc.parent_issue : null };
   const added = (Array.isArray(next.blockers) ? next.blockers : []).filter(text => !before.has(text) && laneWait(text, own));
   if (!added.length) return;
-  throw new ProgrammeError('PATCH_REFUSED', `A blocker naming this task (#${next.issue})${own.parent ? ` or the parent (#${own.parent})` : ''} is the lane's own wait, not a prerequisite, so it is never written: ${added.map(text => `"${cutText(text, 120)}"`).join('; ')}. Put that wait (a build slot, a lane, its own gate or a controller handover) in next_action instead; a blocker names another task, a pull request, a Toolkit release or an owner record.`);
+  throw new ProgrammeError('PATCH_REFUSED', `A blocker naming this task (#${next.issue})${own.parent ? ` or the parent (#${own.parent})` : ''}, or waiting for a build slot, a free lane or the pick order whatever it names, is the lane's own wait, not a prerequisite, so it is never written: ${added.map(text => `"${cutText(text, 120)}"`).join('; ')}. Put that wait (a build slot, a free lane or the pick order, its own gate or a controller handover) in next_action instead; a blocker names another task, a pull request, a Toolkit release or an owner record.`);
 }
 
 // Agent UAT first. The agent's UAT record is the controller's, like `uat`: any other writer that
@@ -3674,8 +3676,8 @@ function rowsDone(child) {
 
 // The task's blockers, each with what a check reads in it (blockerWait; null for free text) and whether it
 // is the lane's own wait (`lane`, programme-blockers.cjs laneWait: a `task #<n>` naming the task itself or
-// the programme's parent `parent`, never a prerequisite, INT-TK421-1675, -1702). Without `parent` only the
-// task's own number is read as a lane wait.
+// the programme's parent `parent`, or a wait for a build slot, a free lane or the pick order, never a
+// prerequisite, INT-TK421-1675, -1702; #1808 row 63). Without `parent` the parent's number is not read.
 function blockerWaits(child, parent = null) {
   const { blockerWait, laneWait } = require('./programme-blockers.cjs');
   return (child.blockers || []).map(text => ({ text, wait: blockerWait(text), lane: laneWait(text, { issue: child.issue, parent }) }));
@@ -3775,15 +3777,16 @@ function taskBand(outcome, child, facts) {
   }
   // A `pr #n` blocker naming the task's own pull request (its CI, review or merge) is its lane's own work
   // (INT-TK421-1603), never a prerequisite: it does not block, and with only such waits the lane holds it.
-  // A blocker that is the lane's own wait (a `task #<n>` naming the task itself or the parent: a build slot, a
-  // lane or a handover) is the same (INT-TK421-1675, -1702): the task reads LANE HELD, with that wait as its
+  // A blocker that is the lane's own wait (a `task #<n>` naming the task itself or the parent, or a wait for a
+  // build slot, a free lane or the pick order) is the same (INT-TK421-1675, -1702): the task reads LANE HELD, with that wait as its
   // own reason, and the pick takes it first.
   const ownWait = ownPrWait(child, facts);
   if (!met && holding.some(entry => entry.wait && !ownWait(entry))) return { status: NOW_BLOCKED, reason: `Blocked: ${holding.map(entry => publicText(entry.text)).join('; ')}${laneNote(outcome, facts)}` };
   if (!met && waits.some(entry => ownWait(entry) || entry.lane) && laneHeld(outcome, child, facts)) {
-    // A free-text note beside them shows too (PR 1823 G2 L5): it is the controller's to clear.
-    const parts = [[ownWait, 'Own PR'], [entry => entry.lane, 'Lane wait'], [entry => !entry.wait, 'Note']].map(([is, label]) => [label, waits.filter(is)]).filter(([, list]) => list.length);
-    return { status: NOW_LANE_HELD, reason: `${parts.map(([label, list]) => `${label}: ${list.map(entry => publicText(entry.text)).join('; ')}`).join('; ')}${laneNote(outcome, facts)}`, chore: waits.some(entry => !entry.wait) ? 'note' : null };
+    // A free-text note beside them shows too (PR 1823 G2 L5): it is the controller's to clear. A free-text
+    // lane wait (a slot wait written without a clause) shows once, as a lane wait, never as a note.
+    const parts = [[ownWait, 'Own PR'], [entry => entry.lane, 'Lane wait'], [entry => !entry.wait && !entry.lane, 'Note']].map(([is, label]) => [label, waits.filter(is)]).filter(([, list]) => list.length);
+    return { status: NOW_LANE_HELD, reason: `${parts.map(([label, list]) => `${label}: ${list.map(entry => publicText(entry.text)).join('; ')}`).join('; ')}${laneNote(outcome, facts)}`, chore: waits.some(entry => !entry.wait && !entry.lane) ? 'note' : null };
   }
   // A quiet gate stays IN PROGRESS until the controller records the task still working, paused (on
   // hold, its session closed, its gate interrupted) or blocked (any blocker), unless a fact the task
@@ -3970,7 +3973,7 @@ function pausedReason(outcome, child, facts, { waits, met, ower }) {
     return chore(gate.state === 'ASSIGNED' ? `${role} assigned, not started` : `${role} active, no checkpoint`, 'quiet');
   }
   if (role && gate.state === 'INTERRUPTED') return lane(`${role} interrupted`);
-  const notes = waits.filter(entry => !entry.wait);
+  const notes = waits.filter(entry => !entry.wait && !entry.lane);
   if (notes.length) return chore(`Note: ${notes.map(entry => publicText(entry.text)).join('; ')} (replace with a readable blocker)`, 'note');
   const count = child.private?.done_when;
   const left = [child.pr, ...(child.prs || [])].some(entry => entry?.state === 'MERGED') && count && count.ticked < count.total ? count.total - count.ticked : 0;
@@ -9030,20 +9033,18 @@ class Reconciler {
     }
     const complete = listsComplete && [...discovery.values()].every(entry=>entry.complete);
     for(const [number,pr] of selectedPrs) if(discovery.get(number)?.complete) prs.set(number,pr);
-    // Another account's pull request owes no PR_WITHOUT_TASK: it is never ours to link. One whose opener could not be judged (the login unread) raises none, and an open finding on it is held below.
+    // Another account's pull request owes no PR_WITHOUT_TASK: it is never ours to link. One whose opener could not be judged (the login unread) raises none, and an open finding on it is held below, as is PR_SCAN_HELD on an incomplete read.
     const theirsListed = number => { const pr = listed.find(entry => entry.number === number); return Boolean(pr) && theirs(pr); };
     const withoutTask = complete ? listed.filter(pr=> !excludedGraphPr(pr) && !listedCarriers.has(pr.number) && !linked.has(pr.number) && ours(pr)
       && (pr.state==='OPEN' || watermark && Date.parse(pr.closed_at) > Date.parse(watermark))) : [];
-    const holdWithoutTask = (parent.attention || []).filter(entry=>entry.code==='PR_WITHOUT_TASK' && !linked.has(entry.issue) && !theirsListed(entry.issue)
+    const holdWithoutTask = (parent.attention || []).filter(entry=>entry.code==='PR_SCAN_HELD' && !complete || entry.code==='PR_WITHOUT_TASK' && !linked.has(entry.issue) && !theirsListed(entry.issue)
       && (!complete || !excludedGraphPr(listed.find(pr=>pr.number===entry.issue)) && !listedCarriers.has(entry.issue))).map(entry=>entry.id);
-    // A person's pull request closed after the watermark that this pass could not judge (the login unread) keeps
-    // the watermark: past it the closed list never shows it again, so no later pass could raise its PR_WITHOUT_TASK.
-    const closedUnjudged = Boolean(watermark) && Boolean(account) && listed.some(pr => pr.state !== 'OPEN' && pr.closed_at
-      && Date.parse(pr.closed_at) > Date.parse(watermark) && account.claims(pr) === 'recorded'
-      && !excludedGraphPr(pr) && !listedCarriers.has(pr.number) && !linked.has(pr.number));
-    const advance = complete && !closedUnjudged && (!watermark || listed.some(pr=>pr.closed_at && Date.parse(pr.closed_at)>Date.parse(watermark)));
+    // A person's close this pass could not judge (the login unread) keeps the watermark, and a complete pass says so (PR_SCAN_HELD; own-account.cjs unjudgedCloses).
+    const unjudged = require('./own-account.cjs').unjudgedCloses(account, listed, watermark, pr => excludedGraphPr(pr) || listedCarriers.has(pr.number) || linked.has(pr.number));
+    const advance = complete && !unjudged.length && (!watermark || listed.some(pr=>pr.closed_at && Date.parse(pr.closed_at)>Date.parse(watermark)));
+    const scanHeld = complete && unjudged.length ? { watermark, prs: unjudged.map(pr => pr.number).sort((a, b) => a - b), reason: account.reason } : null;
     listed.forEach(noteTitle);
-    return {discovery,histories,titles,openReferences,openListed,withoutTask,holdWithoutTask,complete,openComplete,advance,requests:requests+pages,pages,watermark,scanStarted,closedListed,closedComplete};
+    return {discovery,histories,titles,openReferences,openListed,withoutTask,holdWithoutTask,complete,openComplete,advance,scanHeld,requests:requests+pages,pages,watermark,scanStarted,closedListed,closedComplete};
   }
 
   // Additional discovery reads share one hard budget. Ordinary tracking is outside this budget.
@@ -9733,7 +9734,7 @@ class Reconciler {
         findings.push(...open.filter(entry => entry.issue === outcome.issue).map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
         continue;
       }
-      // A blocker naming the task itself or the parent is the lane's own wait (INT-TK421-1675, -1702): it never held
+      // A blocker that is the lane's own wait (laneWait, INT-TK421-1675, -1702; #1808 row 63): it never held
       // the task, so it is cleared like a met one and the task goes back to the pick.
       const lanes = checked.entries.some(entry => entry.result === 'lane')
         ? [list(['met']), `its lane's own wait, not a prerequisite (put it in next_action): ${list(['lane'])}`].filter(Boolean).join('; ') : null;
@@ -10949,7 +10950,7 @@ class Reconciler {
       .map(([issue]) => findingId(FINDING_CODES.COMPLETED_PR_MISSING.source, 'COMPLETED_PR_MISSING', issue));
     const seen = () => findings.filter(finding => ATTENTION.has(finding.code) && (!only || PAGE_CODES.includes(finding.code)) && !finishedWork(finding.code, finding.issue));
     const refreshHolds = !this.refreshFacts ? (parent.attention || []).filter(entry => {
-      if (['CLOSED_WITHOUT_ACCEPTANCE','PR_WITHOUT_TASK','CLOSING_COMMENT_MISSING'].includes(entry.code)) return true;
+      if (['CLOSED_WITHOUT_ACCEPTANCE','PR_WITHOUT_TASK','PR_SCAN_HELD','CLOSING_COMMENT_MISSING'].includes(entry.code)) return true;
       if (entry.code !== 'CHILD_STATE_CONFLICT') return false;
       const doc=projected.get(entry.issue); const issue=observed.issues.get(entry.issue);
       return doc?.lifecycle === 'RETIRED' && issue?.state === 'open'
@@ -11131,6 +11132,7 @@ class Reconciler {
       }
     }
     findings.push(...(observed.prGraph?.withoutTask || []).map(pr=>({code:'PR_WITHOUT_TASK',issue:pr.number})));
+    const held = observed.prGraph?.scanHeld; if (held && newReadersReady(this.binding)) findings.push({ code: 'PR_SCAN_HELD', issue: parent.parent_issue, detail: `The closed-PR watermark stays at ${held.watermark}: the GitHub login was not read (${held.reason}), so whose pull requests ${held.prs.map(n => `#${n}`).join(', ')} are was not judged, and each pass reads every close since. ${FINDING_CODES.PR_SCAN_HELD.next_action}` });
     this.planContext = { parent, children };
     this.diffParentLifecycle(parent, observed, effects, findings, holds);
     const desiredDocs = new Map();
