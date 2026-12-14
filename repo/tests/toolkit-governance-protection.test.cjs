@@ -1271,6 +1271,13 @@ test('P-25: P4 accepts the pinned .toolkit aggregate only beside a Toolkit check
     'a later path with [': [later(['path: .toolki[t]'], 'someone/unpack@v1'), /after the Toolkit checkout has a path pattern/],
     'a later download with no path': [later(['name: tools'], 'actions/download-artifact@v4'), /after the Toolkit checkout writes the workspace root/],
     'a later download in another letter case': [later(['pattern: tools-*'], 'Actions/Download-Artifact@v8'), /after the Toolkit checkout writes the workspace root/],
+    // PR 2094 G2 L2: a second leading `!` includes again, and on Linux a backslash is a pattern's
+    // escape, so each of these can resolve into .toolkit.
+    'a later cache of !!.toolkit': [later(['path: \'!!.toolkit\'', 'key: x'], 'actions/cache@v4'), /after the Toolkit checkout has a path pattern/],
+    'a later cache of ! !.toolkit': [later(['path: \'! !.toolkit\'', 'key: x'], 'actions/cache@v4'), /after the Toolkit checkout has a path pattern/],
+    'a later cache of !!!!.toolkit': [later(['path: \'!!!!.toolkit\'', 'key: x'], 'actions/cache@v4'), /after the Toolkit checkout has a path pattern/],
+    'a later cache of .\\toolkit': [later(['path: .\\toolkit', 'key: x'], 'actions/cache@v4'), /after the Toolkit checkout has a path pattern/],
+    'a later cache of .tool\\kit': [later(['path: .tool\\kit', 'key: x'], 'actions/cache/restore@v4'), /after the Toolkit checkout has a path pattern/],
   };
   for (const [name, [job, reason]] of Object.entries(shapes)) {
     assert.notEqual(job, testsJob, `${name} changes the job`);
