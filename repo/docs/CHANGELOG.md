@@ -1,5 +1,18 @@
 # Toolkit Changelog
 
+## 3.310.3
+
+### Fixed
+
+- **Codex refuses more calls when a check stalls:** when the merge hold or the issue closure check never finishes loading, Codex's hook now refuses, within its time limit, the calls those checks would have refused: work in Toolkit's own folder or on its user-state files, a folder move, commands that name Toolkit's hook scripts, Claude or Codex launches that mention merging or run `env`, encoded PowerShell commands, deeply nested shells, `gh issue close`, pull request commands with options such as `-R` between their words, `gh` commands the closure check cannot read, and connector pull request, close-issue and GraphQL tools. Before, these ran once the hook hit its 120-second timeout. Claude Code already refused them.
+- **Quick screens stay fast on long commands:** the Codex and Claude Code hooks' first screens look for a program word and its subcommand apart, so a very long command no longer takes tens of seconds to screen, and a pull request command with options between its words is screened on both hosts.
+
+## 3.310.2
+
+### Fixed
+
+- **The live-data case checker says which id shapes it takes:** when `live-cases-check.cjs` refuses a record id as not opaque, its message now names the limits of the prefixed shape: a prefix of 1 to 8 lower-case letters, then `_` or `-`, then a token of 8 to 40 letters and digits with a digit in it. Before, an id such as `inv_A1B2` or `INV_a1b2c3d4` was refused while the message said its shape was allowed. The rehearsal guide names the same limits, says the refused token is just a word and a number either way round (a name next to a number), and says a name in the prefix or split by a number, such as `smith_19850101` or `user_Jane1985Doe`, still passes the shape. New tests pin the 2-letter and 1-digit edges of that rule, each way.
+
 ## 3.310.1
 
 ### Fixed
