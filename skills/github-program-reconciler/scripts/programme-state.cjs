@@ -25,6 +25,7 @@ const { spawnSync } = require('node:child_process');
 const { DEFAULT_THRESHOLD, INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER, MAX_INDEX_COMMENTS, auditDecisionTraces, traceEntries, indexErrorText, indexRecoveryText, commentLink, issueUrl } = require('./decision-trace-audit.cjs');
 const { OTHER_COMMENTS } = require('./decision-tags.cjs');
 const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs');
+const { blockerWaits, holdingWaits } = require('./programme-blockers.cjs');
 const SAFE_LIMIT = 55000;
 // The hold on a programme page that only the cloud sweep may archive (Reconciler.archiveReadOnly), when
 // the rows waiting for it would take the page to the size limit.
@@ -487,7 +488,11 @@ const FINDING_CODES = Object.freeze({
   UNBLOCKED: { source: 'reconcile', queue: true, next_action: 'Controller: every blocker this task lists is met now (it reads WORKING · LANE HELD, Ready): remove them with update --patch and resume the task in its own lane when it waited only on its own pull request, else in the next free lane' },
   HANDOVER_STALE: { source: 'reconcile', net: true, ack_max_hours: 24, next_action: 'Controller: rewrite the file with the handover command (handover --issue <n> --apply; any session may), or acknowledge with the next step and a due time while the store cannot be written' },
   BLOCKER_DEAD: { source: 'reconcile', queue: true, next_action: 'Controller: a pull request this task waits on was closed unmerged, so that blocker can never be met: rewrite it for what the task waits on now (update --patch), or remove it' },
-  ...require('./programme-blocker-graph.cjs').FINDING_CODES, // blocker graph checks: waits that can never clear
+  // Blocker graph checks (#1808, INT-TK421-1721; programme-blocker-graph.cjs): waits that can never clear.
+  BLOCKER_LOOP: { source: 'reconcile', queue: true, next_action: 'Controller: these tasks wait on each other in a loop, so none of them, nor any task behind them, can start: remove or narrow one blocker in the loop (update --patch), keeping the real order' },
+  BLOCKER_CLOSED: { source: 'reconcile', queue: true, next_action: 'Controller: this task still lists a blocker on a closed task, which holds nothing now: remove it (update --patch), or rewrite it for what the task waits on now' },
+  BLOCKER_WHOLE_TASK: { source: 'reconcile', net: true, next_action: 'Controller: this task waits on the whole of a task that keeps gaining rows, so the wait may never clear: narrow it to what it needs (a pr #<n> blocker on the pull request that delivers it, or the rows it names), or dispose with why the whole task must close first' },
+  BLOCKER_CHAIN_STUCK: { source: 'reconcile', queue: true, next_action: 'Controller: tasks wait on this one through their blockers, but no lane holds it and no build can start on it: start it (take it off hold, plan or assign it), or rewrite the blockers behind it' },
   BOARD_ROW_STALE: { source: 'reconcile', queue: true, next_action: 'Controller: this task\'s board row contradicts what the sweep read (the detail names each fact): fix the state it is drawn from (remove a met blocker, record the owed UAT or its result, or refresh the task), so the row shows who acts next' },
   WAIT_AGED: { source: 'reconcile', queue: true, next_action: 'Controller: this task has waited a day or more with nothing changing: act on what its Waiting on names (close it, chase the owner\'s step, start it in a free lane, or record a readable blocker); it comes back each day the wait stands' },
   BLOCKED_RECHECK: { source: 'reconcile', net: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: this started task lists a blocker no check can read, so nothing proves it still holds. Check by hand that it still holds, then rewrite it as task #n:, pr #n:, toolkit x.y.z: or owner #n after YYYY-MM-DD: with its text, or remove it; an ack lasts a day' },
@@ -3673,20 +3678,6 @@ function rowsDone(child) {
   const count = child.private?.done_when;
   if (count) return count.ticked >= count.total;
   return child.pr?.state === 'MERGED' && child.lifecycle !== 'PLANNED';
-}
-
-// The task's blockers, each with what a check reads in it (blockerWait; null for free text) and whether it
-// is the lane's own wait (`lane`, programme-blockers.cjs laneWait: a `task #<n>` naming the task itself or
-// the programme's parent `parent`, or a wait for a build slot, a free lane or the pick order, never a
-// prerequisite, INT-TK421-1675, -1702; #1808 row 63). Without `parent` the parent's number is not read.
-function blockerWaits(child, parent = null) {
-  const { blockerWait, laneWait } = require('./programme-blockers.cjs');
-  return (child.blockers || []).map(text => ({ text, wait: blockerWait(text), lane: laneWait(text, { issue: child.issue, parent }) }));
-}
-
-// The blockers that hold the task: every one but the lane's own waits (blockerWaits `lane`).
-function holdingWaits(child, parent = null) {
-  return blockerWaits(child, parent).filter(entry => !entry.lane);
 }
 
 // A readable blocker's prerequisite as a short phrase: `task #n`, `pr #n`, `toolkit x.y.z` or `owner

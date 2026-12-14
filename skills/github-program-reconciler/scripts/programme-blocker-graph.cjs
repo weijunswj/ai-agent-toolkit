@@ -19,14 +19,6 @@
 // caller reads the facts and passes them in. blockerGraphFindings is the sweep's step (Reconciler, after the
 // per-task blocker recheck): it builds those facts from the pass and words the findings.
 
-// The four finding codes, folded into programme-state.cjs FINDING_CODES.
-const FINDING_CODES = Object.freeze({
-  BLOCKER_LOOP: { source: 'reconcile', queue: true, next_action: 'Controller: these tasks wait on each other in a loop, so none of them, nor any task behind them, can start: remove or narrow one blocker in the loop (update --patch), keeping the real order' },
-  BLOCKER_CLOSED: { source: 'reconcile', queue: true, next_action: 'Controller: this task still lists a blocker on a closed task, which holds nothing now: remove it (update --patch), or rewrite it for what the task waits on now' },
-  BLOCKER_WHOLE_TASK: { source: 'reconcile', net: true, next_action: 'Controller: this task waits on the whole of a task that keeps gaining rows, so the wait may never clear: narrow it to what it needs (a pr #<n> blocker on the pull request that delivers it, or the rows it names), or dispose with why the whole task must close first' },
-  BLOCKER_CHAIN_STUCK: { source: 'reconcile', queue: true, next_action: 'Controller: tasks wait on this one through their blockers, but no lane holds it and no build can start on it: start it (take it off hold, plan or assign it), or rewrite the blockers behind it' },
-});
-
 // An open review row's label, as gate rules write them: `**PR <n> G2 <id>` (a delta review `G2d` too).
 const REVIEW_ROW = /^\*\*PR [1-9][0-9]{0,8} G2d? [A-Z][0-9]{1,3}\b/;
 
@@ -172,4 +164,4 @@ function blockerGraphFindings({ parent, docs, observed, findings, board, facts, 
   return added;
 }
 
-module.exports = Object.freeze({ FINDING_CODES, REVIEW_ROW, gainsRows, loopsOf, behind, blockerGraph, blockerGraphFindings });
+module.exports = Object.freeze({ REVIEW_ROW, gainsRows, loopsOf, behind, blockerGraph, blockerGraphFindings });
