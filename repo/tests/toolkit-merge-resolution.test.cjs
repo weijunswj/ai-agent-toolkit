@@ -35,14 +35,8 @@ const G1_STAMP = `Route: host-verified ${MODEL}/high pin=owner-claude/BUILDER`;
 const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
 const GUARD = '  if (!allowed) return deny();';
 
-// A scratch repository: the reviewed change on `pr`, main's four changes each on its own branch and all
-// merged into main, a side branch that never reached main, and one PR head per case.
-let built = null;
-// Removed once every test is done (a hook added inside a test would run when that test ends).
-test.after(() => built && fs.rmSync(built.dir, { recursive: true, force: true }));
-function scratch() {
-  if (built) return built;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-resolution-'));
+// Git in a scratch folder, with a fixed identity and no host settings that change line endings.
+function repo(dir) {
   const run = (args, ok = [0]) => {
     const result = spawnSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.test', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8' });
     if (!ok.includes(result.status)) throw new Error(`git ${args.join(' ')}: ${result.stdout}${result.stderr}`);
@@ -52,6 +46,60 @@ function scratch() {
   const status = (args, ok) => run(args, ok).status;
   const write = (file, lines) => { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), `${lines.join('\n')}\n`); };
   const commit = message => { run(['add', '-A']); run(['commit', '-q', '-m', message]); return git(['rev-parse', 'HEAD']).out; };
+  return { run, git, status, write, commit };
+}
+
+// GitHub's REST answers, read from a scratch repository (default branch: main), each read once.
+function restTransport(dir, git) {
+  const resolve = ref => (/^[0-9a-f]{40}$/.test(ref) ? ref : git(['rev-parse', ref]).out);
+  // One diff for all files, cut at each file's header (file names here hold no spaces).
+  const files = (a, b) => {
+    const codes = new Map(git(['diff', '--name-status', a, b]).out.split('\n').filter(Boolean).map(line => line.split('\t')).map(([code, name]) => [name, code[0]]));
+    return git(['diff', '--no-color', '-U3', a, b]).out.split(/^diff --git /m).slice(1).map(part => {
+      const filename = / b\/(\S+)\n/.exec(part)[1];
+      return { filename, status: { M: 'modified', A: 'added', D: 'removed' }[codes.get(filename)] || 'renamed', patch: part.slice(part.indexOf('@@')) };
+    });
+  };
+  const answer = endpoint => {
+    let match;
+    if (endpoint === `repos/${REPOSITORY}`) return { default_branch: 'main' };
+    if ((match = new RegExp(`^repos/${REPOSITORY}/compare/([^.]+)\\.\\.\\.([^?]+)`).exec(endpoint))) {
+      const [a, b] = [resolve(decodeURIComponent(match[1])), resolve(decodeURIComponent(match[2]))];
+      const mergeBase = git(['merge-base', a, b]).out;
+      const state = a === b ? 'identical' : mergeBase === a ? 'ahead' : mergeBase === b ? 'behind' : 'diverged';
+      const commits = git(['rev-list', '--reverse', '--parents', `${a}..${b}`]).out.split('\n').filter(Boolean)
+        .map(line => line.split(' ')).map(([sha, ...parents]) => ({ sha, parents: parents.map(parent => ({ sha: parent })) }));
+      return { status: state, total_commits: commits.length, commits, merge_base_commit: { sha: mergeBase }, files: files(mergeBase, b) };
+    }
+    if ((match = new RegExp(`^repos/${REPOSITORY}/commits/([0-9a-f]{40})$`).exec(endpoint))) return { sha: match[1], files: files(`${match[1]}^`, match[1]) };
+    if ((match = new RegExp(`^repos/${REPOSITORY}/contents/(.+)\\?ref=([0-9a-f]{40})$`).exec(endpoint))) {
+      const file = match[1].split('/').map(decodeURIComponent).join('/');
+      const shown = spawnSync('git', ['show', `${match[2]}:${file}`], { cwd: dir });
+      return shown.status === 0 ? { encoding: 'base64', content: shown.stdout.toString('base64') } : null;
+    }
+    return null;
+  };
+  // Every answer a reader asks for, recorded for the finder's --live file.
+  const api = {};
+  const answers = new Map();
+  const transport = { request: (method, endpoint) => {
+    if (method === 'GET' && !answers.has(endpoint)) answers.set(endpoint, answer(endpoint));
+    const json = method === 'GET' ? answers.get(endpoint) : null;
+    if (json) api[endpoint] = json;
+    return json ? { status: 200, json } : { status: 404, json: null };
+  } };
+  return { api, transport };
+}
+
+// A scratch repository: the reviewed change on `pr`, main's four changes each on its own branch and all
+// merged into main, a side branch that never reached main, and one PR head per case.
+let built = null;
+// Removed once every test is done (a hook added inside a test would run when that test ends).
+test.after(() => built && fs.rmSync(built.dir, { recursive: true, force: true }));
+function scratch() {
+  if (built) return built;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-resolution-'));
+  const { run, git, status, write, commit } = repo(dir);
   const table = (beta, gamma) => ['| Skill | Use |', '|---|---|', '| alpha | one |', `| beta | ${beta} |`, `| gamma | ${gamma} |`, '| delta | four |'];
   const guard = body => ['function act(allowed) {', '  prepare();', ...body, '}'];
   const rules = added => ['const rules = [', "  'one',", ...added, '];'];
@@ -109,44 +157,7 @@ function scratch() {
   write('src/rules.js', rules(["  'branch-rule',", "  'later-rule',"]));
   heads.fixAfter = commit('a change after the review');
 
-  // GitHub's REST answers, read from this repository (default branch: main), each read once.
-  const resolve = ref => (/^[0-9a-f]{40}$/.test(ref) ? ref : git(['rev-parse', ref]).out);
-  // One diff for all files, cut at each file's header (file names here hold no spaces).
-  const files = (a, b) => {
-    const codes = new Map(git(['diff', '--name-status', a, b]).out.split('\n').filter(Boolean).map(line => line.split('\t')).map(([code, name]) => [name, code[0]]));
-    return git(['diff', '--no-color', '-U3', a, b]).out.split(/^diff --git /m).slice(1).map(part => {
-      const filename = / b\/(\S+)\n/.exec(part)[1];
-      return { filename, status: { M: 'modified', A: 'added', D: 'removed' }[codes.get(filename)] || 'renamed', patch: part.slice(part.indexOf('@@')) };
-    });
-  };
-  const answer = endpoint => {
-    let match;
-    if (endpoint === `repos/${REPOSITORY}`) return { default_branch: 'main' };
-    if ((match = new RegExp(`^repos/${REPOSITORY}/compare/([^.]+)\\.\\.\\.([^?]+)`).exec(endpoint))) {
-      const [a, b] = [resolve(decodeURIComponent(match[1])), resolve(decodeURIComponent(match[2]))];
-      const mergeBase = git(['merge-base', a, b]).out;
-      const state = a === b ? 'identical' : mergeBase === a ? 'ahead' : mergeBase === b ? 'behind' : 'diverged';
-      const commits = git(['rev-list', '--reverse', '--parents', `${a}..${b}`]).out.split('\n').filter(Boolean)
-        .map(line => line.split(' ')).map(([sha, ...parents]) => ({ sha, parents: parents.map(parent => ({ sha: parent })) }));
-      return { status: state, total_commits: commits.length, commits, merge_base_commit: { sha: mergeBase }, files: files(mergeBase, b) };
-    }
-    if ((match = new RegExp(`^repos/${REPOSITORY}/commits/([0-9a-f]{40})$`).exec(endpoint))) return { sha: match[1], files: files(`${match[1]}^`, match[1]) };
-    if ((match = new RegExp(`^repos/${REPOSITORY}/contents/(.+)\\?ref=([0-9a-f]{40})$`).exec(endpoint))) {
-      const file = match[1].split('/').map(decodeURIComponent).join('/');
-      const shown = spawnSync('git', ['show', `${match[2]}:${file}`], { cwd: dir });
-      return shown.status === 0 ? { encoding: 'base64', content: shown.stdout.toString('base64') } : null;
-    }
-    return null;
-  };
-  // Every answer a reader asks for, recorded for the finder's --live file.
-  const api = {};
-  const answers = new Map();
-  const transport = { request: (method, endpoint) => {
-    if (method === 'GET' && !answers.has(endpoint)) answers.set(endpoint, answer(endpoint));
-    const json = method === 'GET' ? answers.get(endpoint) : null;
-    if (json) api[endpoint] = json;
-    return json ? { status: 200, json } : { status: 404, json: null };
-  } };
+  const { api, transport } = restTransport(dir, git);
   for (const head of Object.values(heads)) carryReader({ repository: REPOSITORY, transport }).resolution(reviewed, head);
   built = { dir, reviewed, heads, api, transport };
   return built;
@@ -165,6 +176,68 @@ test('in-place merge: changes that only touch apply each at its own place; the s
   assert.equal(mergeLines(base, ['a', 'B1', 'c'], ['a', 'B2', 'c'], { inPlace: true }), null);
   // The same change on both sides is one change.
   assert.deepEqual(mergeLines(base, ['a', 'B', 'c'], ['a', 'B', 'c'], { inPlace: true }), ['a', 'B', 'c']);
+  // Two insertions at one place stay a conflict when one is fused with a changed line (G2 M1 on PR 2101):
+  // a guard added with a changed call, against an effect inserted before that call.
+  assert.equal(mergeLines(base, ['a', 'x', 'b', 'c'], ['a', 'guard', 'b2', 'c'], { inPlace: true }), null, 'insert at the start of a growing change');
+  assert.equal(mergeLines(base, ['a2', 'x', 'b', 'c'], ['a', 'guard', 'b', 'c'], { inPlace: true }), null, 'insert at the end of a growing change');
+  assert.equal(mergeLines(base, ['a2', 'x', 'b', 'c'], ['a', 'y', 'b2', 'c'], { inPlace: true }), null, 'two growing changes that touch');
+  // A one-for-one change touching an insertion or another one-for-one change has one place for each line.
+  assert.deepEqual(mergeLines(base, ['a2', 'b', 'c'], ['a', 'guard', 'b', 'c'], { inPlace: true }), ['a2', 'guard', 'b', 'c']);
+  assert.deepEqual(mergeLines(base, ['a', 'c'], ['a', 'guard', 'b', 'c'], { inPlace: true }), ['a', 'guard', 'c'], 'a removal adds no line beside the insertion');
+});
+
+// The G2 probe shapes for PR 2101 M1 (real git merges): base `prepare(); doThing();`, one file per case
+// so all main changes sit on one main. Each fix is what an in-place merge that ignores the shared
+// insertion point would write.
+let fusedBuilt = null;
+test.after(() => fusedBuilt && fs.rmSync(fusedBuilt.dir, { recursive: true, force: true }));
+function fusedScratch() {
+  if (fusedBuilt) return fusedBuilt;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-resolution-fused-'));
+  const { run, git, status, write, commit } = repo(dir);
+  const act = body => ['function act(ok) {', ...body, '}'];
+  const OK = '  if (!ok) return;';
+  const cases = {
+    // The PR inserts an effect before doThing(); main adds a guard there and changes the call.
+    effectBeforeMainsGuard: { pr: ['  prepare();', '  sendEmail();', '  doThing();'], main: ['  prepare();', OK, '  doThing(ctx);'], fix: ['  prepare();', '  sendEmail();', OK, '  doThing(ctx);'] },
+    // The PR changes prepare() and adds an effect after it; main inserts a guard before doThing().
+    prTailFused: { pr: ['  prepare(true);', '  sendEmail();', '  doThing();'], main: ['  prepare();', OK, '  doThing();'], fix: ['  prepare(true);', '  sendEmail();', OK, '  doThing();'] },
+    // Touching at the end: main changes doThing() and adds a line after it; the PR inserts an effect there.
+    mainTailFused: { pr: ['  prepare();', '  doThing();', '  sendEmail();'], main: ['  prepare();', '  doThing(ctx);', '  audit();'], fix: ['  prepare();', '  doThing(ctx);', '  audit();', '  sendEmail();'] },
+    // Controls: two plain insertions at one place; neighbouring one-for-one changes (the table shape).
+    twoInsertions: { pr: ['  prepare();', '  sendEmail();', '  doThing();'], main: ['  prepare();', OK, '  doThing();'], fix: ['  prepare();', '  sendEmail();', OK, '  doThing();'] },
+    neighbours: { pr: ['  prepare(true);', '  doThing();'], main: ['  prepare();', '  doThing(ctx);'], fix: ['  prepare(true);', '  doThing(ctx);'] },
+  };
+  const file = name => `src/${name}.js`;
+  run(['init', '-q', '-b', 'main']);
+  for (const name of Object.keys(cases)) write(file(name), act(['  prepare();', '  doThing();']));
+  const base = commit('base');
+  for (const [name, shape] of Object.entries(cases)) write(file(name), act(shape.main));
+  commit('main: every case');
+  const reviewed = {}, heads = {};
+  for (const [name, shape] of Object.entries(cases)) {
+    run(['checkout', '-q', '-B', `pr-${name}`, base]);
+    write(file(name), act(shape.pr));
+    reviewed[name] = commit(`reviewed ${name}`);
+    assert.equal(status(['merge', '-q', '--no-ff', '-m', `Merge main (${name})`, 'main'], [0, 1]), 1, `${name}: git stops on the conflict`);
+    write(file(name), act(shape.fix));
+    run(['add', '-A']);
+    run(['commit', '-q', '--no-edit']);
+    heads[name] = git(['rev-parse', 'HEAD']).out;
+  }
+  fusedBuilt = { dir, reviewed, heads, transport: restTransport(dir, git).transport };
+  return fusedBuilt;
+}
+
+test('a fix where both sides add lines at one place is never carried, though one side added them with a changed line', () => {
+  const { reviewed, heads, transport } = fusedScratch();
+  const reader = carryReader({ repository: REPOSITORY, transport });
+  const verdicts = Object.fromEntries(Object.keys(heads).map(name => [name, reader.resolution(reviewed[name], heads[name]).verdict]));
+  assert.deepEqual(verdicts, { effectBeforeMainsGuard: 'SHORT', prTailFused: 'SHORT', mainTailFused: 'SHORT', twoInsertions: 'SHORT', neighbours: 'CARRY' });
+  // The short review is shown where the effect landed against main's guard.
+  const [entry] = reader.resolution(reviewed.effectBeforeMainsGuard, heads.effectBeforeMainsGuard).files;
+  assert.equal(entry.file, 'src/effectBeforeMainsGuard.js');
+  assert.ok(entry.lines.includes('+   sendEmail();'), entry.lines.join('\n'));
 });
 
 test('the carry reader: an in-place fix carries, other fixes are short reviews listing their lines, anything more is a full delta', () => {
