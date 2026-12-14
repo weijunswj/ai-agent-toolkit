@@ -66,7 +66,11 @@ function runUnit(unit, { python, env, root }) {
       const module = path.posix.basename(unit, '.py');
       const others = otherModules(errText, module);
       if (others.length) {
-        process.stderr.write(`${unit}: its run also ran tests outside module ${module}, or tests that name no module (${others.join(', ')}), so it has no result. Tests of another module would be counted again in every unit that reaches them: a package load_tests that ignores its pattern argument, a TestCase class imported from another module, or a load_tests that adds another module's doctests. A FunctionTestCase whose class is not this module's, a DocFileSuite file, or a result header in no shape the reader knows (a TestCase with its own __str__) names no module, so its owner is unknown. Make load_tests use its pattern and add only this module's doctests, import no TestCase class, write FunctionTestCase and DocFileSuite tests as this module's TestCase methods or doctests, and keep unittest's own __str__.\n`);
+        // An unread result header has two causes the reader cannot tell apart, so the message names both.
+        const unread = others.some((item) => item.startsWith('unread result header '))
+          ? ' An unread result header is a line holding ` ... ` in no shape the reader knows: the header of a TestCase with its own __str__, or a line a test wrote to stderr (a log message such as `Parsing ... done`). Keep unittest\'s own __str__, and keep ` ... ` out of what tests write to stderr, for example by capturing their logs with assertLogs.'
+          : '';
+        process.stderr.write(`${unit}: its run also ran tests outside module ${module}, or tests that name no module (${others.join(', ')}), so it has no result. Tests of another module would be counted again in every unit that reaches them: a package load_tests that ignores its pattern argument, a TestCase class imported from another module, or a load_tests that adds another module's doctests. A FunctionTestCase whose class is not this module's, a DocFileSuite file, or an unread result header names no module, so its owner is unknown. Make load_tests use its pattern and add only this module's doctests, import no TestCase class, and write FunctionTestCase and DocFileSuite tests as this module's TestCase methods or doctests.${unread}\n`);
         resolve({ ok: false, lines: [] });
         return;
       }

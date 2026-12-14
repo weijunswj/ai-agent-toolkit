@@ -97,6 +97,17 @@ function failedBoarding(body, comments = [], account = null) {
   return false;
 }
 
+// Another account's landing in flight (#1934, one controller per GitHub account, owner decision D2 A),
+// the one rule `find` (loneLandings), the sweep (boardingOf) and `build` (trainsBeside) read, so a train
+// find writes is one build accepts: of the open trains, `trains` as [{ pr, draft, ours }], each one
+// another account opened (every one while the login is unread) that is not a draft, on any base: main,
+// another train of theirs, a draft train of theirs or any other branch. Ours waits for it until it lands
+// or closes and never joins or stacks onto it, whatever its checks say. A draft train lands nothing until
+// it is marked ready, so it holds nothing. Their numbers, lowest first.
+function theirLandings(trains) {
+  return trains.filter(train => train.ours !== true && train.draft !== true).map(train => train.pr).sort((a, b) => a - b);
+}
+
 function landingRoute({ branch, mainRunning = false, lone = [], trains = [], ready = [], maxMembers, nextTrain = false }) {
   if (!Number.isInteger(maxMembers) || maxMembers < 1) throw new TypeError('landingRoute needs a train cap');
   const { tip, others } = stackTip(trains);
@@ -241,4 +252,4 @@ function loadReport({ load, ready = [], skipped = [], findStep = null, cap = OPE
   return { count: load.count, cap, prs: [...load.prs], builds: [...load.builds], others: [...(load.others || [])], skipped: [...skipped], ready: ready.map(entry => ({ number: entry.number, head: entry.head || null, tasks: [...entry.tasks] })), held, wait: over, line, steps };
 }
 
-module.exports = { ROUTES, TRAIN_CAP, OPEN_PR_CAP, AUTOMATION_BRANCHES, atCap, buildRefusal, failedBoarding, landingRoute, loadReport, openPrLoad, stackTip, waitsForOwner };
+module.exports = { ROUTES, TRAIN_CAP, OPEN_PR_CAP, AUTOMATION_BRANCHES, atCap, buildRefusal, failedBoarding, landingRoute, loadReport, openPrLoad, stackTip, theirLandings, waitsForOwner };

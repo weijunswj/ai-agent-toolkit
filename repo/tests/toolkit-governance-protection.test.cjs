@@ -1163,3 +1163,143 @@ test('P-24: GitHub\'s folder read is read only as a plain listing of whole blob 
   }
   assert.deepEqual(protection.workflowsFromTree({ __typename: 'Tree', entries: [{ ...entry, name: 'README.md' }] }), [], 'only .yml and .yaml files are workflows');
 });
+
+// PR 2037 G2 L1: a governed copy of the Toolkit Tests workflow ends its `tests` job with the pinned
+// Toolkit's aggregate command, `node .toolkit/repo/scripts/run-tests.cjs --verify-jobs tests`. P4
+// trusts that command only beside the job's own checkout of the Toolkit repository at a full commit
+// SHA into .toolkit, before the step, with nothing else checked out there; anything else is
+// unverified. The repository's own `repo/scripts/run-tests.cjs` stays trusted in any repository (P-25b).
+test('P-25: P4 accepts the pinned .toolkit aggregate only beside a Toolkit checkout at a full commit SHA', () => {
+  const renderer = require(path.join(scripts, 'toolkit-tests-workflow.cjs'));
+  const { testConfig } = require('./support/test-config-fixture.cjs');
+  const template = fs.readFileSync(path.join(__dirname, '..', '..', renderer.TEMPLATE_REL), 'utf8').replace(/\r\n/g, '\n');
+  const commit = '0123456789abcdef0123456789abcdef01234567';
+  const pinned = renderer.render(template, testConfig(), { commit, pinned: true });
+  const [before, testsJob] = [pinned.slice(0, pinned.indexOf('\n  tests:\n')), pinned.slice(pinned.indexOf('\n  tests:\n'))];
+  assert.match(testsJob, /run: node \.toolkit\/repo\/scripts\/run-tests\.cjs --verify-jobs tests\n/);
+  const verdict = job => protection.producerVerdict(['tests'], [{ file: 'toolkit-tests.yml', workflow: protection.readWorkflow(`${before}${job}`) }], 'main').P4;
+  assert.equal(verdict(testsJob).status, 'ok', verdict(testsJob).details.join('\n'));
+  assert.equal(verdict(testsJob.replace(/\n/g, '\r\n')).status, 'ok', 'CRLF copy');
+  const checkout = `      - name: Check out the Toolkit\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          repository: weijunswj/ai-agent-toolkit\n          ref: ${commit}\n          path: .toolkit\n          persist-credentials: false\n`;
+  assert.ok(testsJob.includes(checkout), 'the render has the checkout these cases change');
+  const aggregate = '      - name: Check every job passed\n';
+  const without = testsJob.replace(`${checkout}\n`, '');
+  const mustFail = {
+    'no Toolkit checkout': without,
+    'ref by branch': testsJob.replace(`ref: ${commit}`, 'ref: main'),
+    'ref by short SHA': testsJob.replace(`ref: ${commit}`, `ref: ${commit.slice(0, 12)}`),
+    'ref from an expression': testsJob.replace(`ref: ${commit}`, 'ref: ${{ inputs.ref }}'),
+    'no ref': testsJob.replace(`          ref: ${commit}\n`, ''),
+    'another repository': testsJob.replace('repository: weijunswj/ai-agent-toolkit', 'repository: someone-else/ai-agent-toolkit'),
+    'no repository': testsJob.replace('          repository: weijunswj/ai-agent-toolkit\n', ''),
+    'another path': testsJob.replace('path: .toolkit', 'path: toolkit'),
+    'checkout action by tag': testsJob.replace('actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          repository', 'actions/checkout@v7\n        with:\n          repository'),
+    'another action': testsJob.replace('actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          repository', 'someone/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          repository'),
+    'checkout after the aggregate': `${without}\n${checkout}`,
+    'a second checkout into .toolkit': testsJob.replace(aggregate, `${checkout.replace(`ref: ${commit}`, 'ref: main').replace('Check out the Toolkit', 'Again')}\n${aggregate}`),
+    'a flow-mapping with': testsJob.replace(`        with:\n          repository: weijunswj/ai-agent-toolkit\n          ref: ${commit}\n          path: .toolkit\n          persist-credentials: false\n`, `        with: {repository: weijunswj/ai-agent-toolkit, ref: ${commit}, path: .toolkit}\n`),
+  };
+  // Each case fails for its own reason, not by accident.
+  const reasons = {
+    'no Toolkit checkout': /no step checks out the Toolkit/,
+    'ref by branch': /not at a full commit SHA/,
+    'ref by short SHA': /not at a full commit SHA/,
+    'ref from an expression': /not at a full commit SHA/,
+    'no ref': /not at a full commit SHA/,
+    'another repository': /is not of weijunswj\/ai-agent-toolkit/,
+    'no repository': /is not of weijunswj\/ai-agent-toolkit/,
+    'another path': /no step checks out the Toolkit/,
+    'checkout action by tag': /not actions\/checkout pinned to a full commit SHA/,
+    'another action': /not actions\/checkout pinned to a full commit SHA/,
+    'checkout after the aggregate': /comes after the aggregate step/,
+    'a second checkout into .toolkit': /2 steps check out into \.toolkit/,
+    'a flow-mapping with': /outside the YAML subset/,
+  };
+  assert.deepEqual(Object.keys(reasons).sort(), Object.keys(mustFail).sort());
+  for (const [name, job] of Object.entries(mustFail)) {
+    assert.notEqual(job, testsJob, `${name} changes the job`);
+    const result = verdict(job);
+    assert.equal(result.status, 'unverified', name);
+    assert.match(result.details.join('\n'), reasons[name], name);
+  }
+  // A path spelled ./.toolkit or .toolkit/ is the same folder: a second checkout there is seen.
+  for (const spelling of ['./.toolkit', '.toolkit/']) {
+    const again = testsJob.replace(aggregate, `${checkout.replace('path: .toolkit', `path: ${spelling}`).replace('Check out the Toolkit', 'Again')}\n${aggregate}`);
+    assert.match(verdict(again).details.join('\n'), /2 steps check out into \.toolkit/, spelling);
+    // Alone, the folder matches but the path is not written exactly .toolkit.
+    assert.match(verdict(testsJob.replace('path: .toolkit', `path: ${spelling}`)).details.join('\n'), /path is not exactly \.toolkit/, spelling);
+  }
+  // A checkout into a folder below .toolkit, or into .Toolkit (one folder on Windows), replaces part
+  // of the Toolkit's files; a block-scalar input is skipped unread, so it is never taken as a value.
+  const second = path => testsJob.replace(aggregate, `      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          repository: someone-else/scripts\n          path: ${path}\n\n${aggregate}`);
+  for (const below of ['.toolkit/repo', '.toolkit/repo/scripts', '.Toolkit', '.toolkit\\repo', '.\\.toolkit']) {
+    assert.match(verdict(second(below)).details.join('\n'), /2 steps check out into \.toolkit/, below);
+  }
+  assert.match(verdict(second('|\n            .toolkit')).details.join('\n'), /`with` could not be read/);
+  assert.match(verdict(testsJob.replace(`ref: ${commit}`, `ref: |\n            ${commit}`)).details.join('\n'), /not at a full commit SHA/);
+  assert.match(verdict(testsJob.replace('repository: weijunswj/ai-agent-toolkit', 'repository: >-\n            weijunswj/ai-agent-toolkit')).details.join('\n'), /is not of weijunswj\/ai-agent-toolkit/);
+  assert.equal(verdict(testsJob.replace('repository: weijunswj/ai-agent-toolkit', 'repository: WeiJunSWJ/AI-Agent-Toolkit')).status, 'ok', 'GitHub names ignore letter case');
+  assert.equal(verdict(second('elsewhere')).status, 'ok', 'a checkout outside .toolkit changes nothing');
+  // PR 2084 G2 M1: the runner reads `with` keys in any letter case and actions/checkout resolves
+  // `path` against the workspace, so each of these runs code other than the pinned Toolkit checkout
+  // and is unverified, for its own reason.
+  const later = (inputs, uses = 'actions/checkout@v4') => testsJob.replace(aggregate, `      - uses: ${uses}\n        with:\n${inputs.map(line => `          ${line}\n`).join('')}\n${aggregate}`);
+  const onToolkit = (lines, at = '          path: .toolkit\n') => testsJob.replace(at, `${at}${lines}`);
+  const shapes = {
+    'a later Path: .toolkit': [later(['repository: someone-else/scripts', 'ref: main', 'Path: .toolkit']), /2 steps check out into \.toolkit/],
+    'a later PATH: .toolkit': [later(['repository: someone-else/scripts', 'ref: main', 'PATH: .toolkit']), /2 steps check out into \.toolkit/],
+    'a later x/../.toolkit': [later(['repository: someone-else/scripts', 'path: x/../.toolkit']), /2 steps check out into \.toolkit/],
+    'a later workspace expression': [later(['repository: someone-else/scripts', 'path: ${{ github.workspace }}/.toolkit']), /path cannot be placed/],
+    'a later absolute path': [later(['repository: someone-else/scripts', 'path: /home/runner/work/repo/repo/.toolkit']), /path cannot be placed/],
+    'a later Windows absolute path': [later(['repository: someone-else/scripts', 'path: D:\\a\\repo\\repo\\.toolkit']), /path cannot be placed/],
+    'a later path above the workspace': [later(['repository: someone-else/scripts', 'path: ../repo/.toolkit']), /path cannot be placed/],
+    'a later null path': [later(['repository: someone-else/scripts', 'path: null']), /path cannot be placed/],
+    'a later root checkout': [later(['fetch-depth: 0']), /after the Toolkit checkout writes the workspace root/],
+    'a later root checkout with path: .': [later(['path: .']), /after the Toolkit checkout writes the workspace root/],
+    'a later root checkout by any action': [later(['path: ./'], 'someone/unpack@v1'), /after the Toolkit checkout writes the workspace root/],
+    'github-server-url on the Toolkit checkout': [onToolkit('          github-server-url: https://git.example.test\n'), /sets github-server-url, an input P4 does not allow/],
+    'GITHUB-SERVER-URL on the Toolkit checkout': [onToolkit('          GITHUB-SERVER-URL: https://git.example.test\n'), /sets github-server-url, an input P4 does not allow/],
+    'a token on the Toolkit checkout': [onToolkit('          token: example\n'), /sets token, an input P4 does not allow/],
+    'path twice in two letter cases': [onToolkit('          Path: elsewhere\n'), /`uses` or `with` could not be read/],
+    'if: false on the Toolkit checkout': [onToolkit('        if: false\n', '      - name: Check out the Toolkit\n'), /own `if` or continue-on-error/],
+    'continue-on-error on the Toolkit checkout': [onToolkit('        continue-on-error: true\n', '      - name: Check out the Toolkit\n'), /own `if` or continue-on-error/],
+  };
+  for (const [name, [job, reason]] of Object.entries(shapes)) {
+    assert.notEqual(job, testsJob, `${name} changes the job`);
+    const result = verdict(job);
+    assert.equal(result.status, 'unverified', name);
+    assert.match(result.details.join('\n'), reason, name);
+  }
+  // Inputs in another letter case are the same inputs; the repository's own checkout before the
+  // Toolkit's (as the render has it), a plain false continue-on-error and a checkout elsewhere stay ok.
+  assert.equal(verdict(testsJob.replace(`          repository: weijunswj/ai-agent-toolkit\n          ref: ${commit}\n          path: .toolkit\n          persist-credentials: false\n`, `          Repository: weijunswj/ai-agent-toolkit\n          REF: ${commit}\n          path: .toolkit\n          Persist-Credentials: false\n`)).status, 'ok', 'input keys in any letter case');
+  assert.equal(verdict(onToolkit('        continue-on-error: false\n', '      - name: Check out the Toolkit\n')).status, 'ok', 'a plain false continue-on-error');
+  assert.equal(verdict(later(['path: sub/../elsewhere'])).status, 'ok', 'a later checkout that resolves outside .toolkit');
+  // The shared hostile inputs, placed in the Toolkit checkout's inputs or at the start or end of the
+  // document, are unverified: any input there beyond the four the render writes is refused, so
+  // only a leading byte order mark, which the reader removes as YAML does, stays ok.
+  const place = shape => shape.place === 'start' ? `${shape.text}${before}${testsJob}` : shape.place === 'end' ? `${before}${testsJob}${shape.text}`
+    : `${before}${testsJob.replace('          repository: weijunswj/ai-agent-toolkit\n', `${hostile.indent(shape.text, 10)}\n          repository: weijunswj/ai-agent-toolkit\n`)}`;
+  const accepts = shape => protection.producerVerdict(['tests'], [{ file: 'toolkit-tests.yml', workflow: protection.readWorkflow(place(shape)) }], 'main').P4.status === 'ok';
+  hostile.expectDefaultDeny(assert, (text, shape) => shape.place === 'name' || accepts(shape), hostile.cases(['line-breaks', 'continued-lines', 'quoting', 'yaml-structure', 'indents', 'invisible'], ['yaml']), {
+    allow: ['bom-at-start'],
+  });
+  // The .toolkit form is the pinned Toolkit's command only: any other leading folder is not one.
+  for (const other of ['node ./.toolkit/repo/scripts/run-tests.cjs', 'node .toolkit2/repo/scripts/run-tests.cjs', 'node x/.toolkit/repo/scripts/run-tests.cjs']) {
+    const result = verdict(testsJob.replace('node .toolkit/repo/scripts/run-tests.cjs', other));
+    assert.equal(result.status, 'unverified', other);
+    assert.match(result.details.join('\n'), /no step ends with/, other);
+  }
+});
+
+// The decision on PR 2037 G2 L1's second half: P4 keeps trusting a repository's own
+// `repo/scripts/run-tests.cjs`, whatever repository it is in. P4 proves the workflow wiring (the
+// step's exit code is that command's, and it gets every needed job's result); the script itself is
+// that repository's own code under its own review, like the tests it checks, and Toolkit reads no
+// repository's code to judge it. Governed copies run the pinned Toolkit's command (P-25).
+test('P-25b: P4 trusts a repository\'s own repo/scripts/run-tests.cjs aggregate in any repository', (t) => {
+  const root = repo(t, { 'ci.yml': AGGREGATE }, 'https://github.com/example-owner/example-repo.git');
+  assert.equal(check(root).checks.P4.status, 'ok');
+  const toolkit = repo(t, { 'ci.yml': AGGREGATE }, 'https://github.com/weijunswj/ai-agent-toolkit.git');
+  assert.equal(check(toolkit).checks.P4.status, 'ok');
+});
