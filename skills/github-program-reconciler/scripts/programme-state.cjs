@@ -25,7 +25,6 @@ const { spawnSync } = require('node:child_process');
 const { DEFAULT_THRESHOLD, INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER, MAX_INDEX_COMMENTS, auditDecisionTraces, traceEntries, indexErrorText, indexRecoveryText, commentLink, issueUrl } = require('./decision-trace-audit.cjs');
 const { OTHER_COMMENTS } = require('./decision-tags.cjs');
 const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs');
-const { blockerWaits, holdingWaits } = require('./programme-blockers.cjs');
 const SAFE_LIMIT = 55000;
 // The hold on a programme page that only the cloud sweep may archive (Reconciler.archiveReadOnly), when
 // the rows waiting for it would take the page to the size limit.
@@ -3678,6 +3677,14 @@ function rowsDone(child) {
   const count = child.private?.done_when;
   if (count) return count.ticked >= count.total;
   return child.pr?.state === 'MERGED' && child.lifecycle !== 'PLANNED';
+}
+
+// The task's blockers, and the ones that hold it (programme-blockers.cjs), loaded when first read (hook load time).
+function blockerWaits(child, parent = null) {
+  return require('./programme-blockers.cjs').blockerWaits(child, parent);
+}
+function holdingWaits(child, parent = null) {
+  return require('./programme-blockers.cjs').holdingWaits(child, parent);
 }
 
 // A readable blocker's prerequisite as a short phrase: `task #n`, `pr #n`, `toolkit x.y.z` or `owner
