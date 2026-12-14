@@ -155,3 +155,33 @@ test('a stacked join refuses an onto that is not the train below, and one with n
   assert.equal(flagged.ok, true, JSON.stringify(flagged));
   assert.deepEqual(read(byFlag).onto, { pr: 50, branch: 'toolkit-train/one', head: trains[0].head });
 });
+
+// PR 2081 G2 L1: a stacked join's onto naming the joined train itself let a hand-written commit already
+// pushed into that train pass as the train below. Red on the parent: the join went through.
+test('a stacked join refuses an onto that names the train being joined', t => {
+  const f = fixture(t);
+  const { two, first, out, trains } = stackedTrains(f);
+  const three = f.branch('pr-3', { 'd.txt': 'd\n' });
+  const manifest = read(out);
+
+  // #51 rebuilt by hand on a commit of its own under #2's boarding, and pushed: its open head holds that commit.
+  f.git('switch', '--quiet', '--detach', first.result.head);
+  f.write('hand.txt', 'not reviewed\n');
+  f.git('add', 'hand.txt');
+  f.git('commit', '--quiet', '-m', 'hand-written');
+  const hand = f.git('rev-parse', 'HEAD');
+  f.git('merge', '--quiet', '--no-ff', '--no-edit', '-m', `Merge train: board #2 at ${two.slice(0, 12)}`, two);
+  const pushed = f.git('rev-parse', 'HEAD');
+  f.git('switch', '--quiet', 'main');
+  f.git('branch', '--force', 'toolkit-train/two', pushed);
+  const live = facts(f, 'self', { ready: [[3, three]], trains: [trains[0], { ...trains[1], head: pushed }] });
+  const add = f.manifestFile({ join: { pr: 51, branch: 'toolkit-train/two', head: pushed }, members: [f.member(3, three)] }, 'self-add.json');
+  const refusal = /this train's manifest says it stacks on train #(51|52) \(toolkit-train\/(two|elsewhere)\), which is the train being joined \(#51, toolkit-train\/two\), so its own commits would pass as the train below: nothing joined/;
+  // The joined train's number or its branch: either names it.
+  for (const onto of [{ pr: 51, branch: 'toolkit-train/two', head: hand }, { pr: 52, branch: 'toolkit-train/two', head: hand }, { pr: 51, branch: 'toolkit-train/elsewhere', head: hand }]) {
+    const self = path.join(f.root, `self-${onto.pr}-${onto.branch.split('/')[1]}.json`);
+    fs.writeFileSync(self, JSON.stringify({ ...manifest, onto }));
+    assert.throws(() => train.run(['join', '--manifest', self, '--add', add, '--main', 'main', '--live', live], f.repo, f.opts), refusal);
+    assert.equal(f.git('rev-parse', 'toolkit-train/two'), pushed, 'nothing moved');
+  }
+});
