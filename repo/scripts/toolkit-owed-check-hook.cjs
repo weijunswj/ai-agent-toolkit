@@ -248,10 +248,11 @@ function messageTarget(name, input) {
 // A resume after a restart, and a compaction, keep the session id, so those rows are the chat's own.
 //
 // It also reads the chat's turn openings and turn-end stops for the waiting launches (#1467 S1): `turns`,
-// in order, each user row that is not tool results and carries a new turn number (turnPosition.turnIndex),
-// `owner` when the app marks it typed by a person (origin human; a message the owner sends into a running
-// turn is a queued_command attachment instead and opens nothing, F5 of the G0 plan); `blocks`, the times a
-// Stop hook blocked a turn end (its hook_blocking_error attachment).
+// in order, each opening row (toolkit-claude-waiting-launches.cjs turnOpening: a user row with a turn number,
+// never tool results or a compaction summary, #2069 S1) that carries a new turn number, `owner` when it is
+// the owner's own message (ownerOpening: origin and turnOrigin human, not meta; a message the owner sends
+// into a running turn is a queued_command attachment instead and opens nothing, F5 of the G0 plan);
+// `blocks`, the times a Stop hook blocked a turn end (its hook_blocking_error attachment).
 //
 // A transcript longer than the window (`windowBytes`, #1808 row 32, INT-TK421-1691) is read from its newest part
 // only, and `window` says its size and how much was read. Older rows do not count: a launch there is read from the
@@ -277,6 +278,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
   const results = new Map();
   // When this chat itself began: its first assistant row that was not carried over.
   let beganMs = null;
+  const { turnOpening, ownerOpening } = require('./toolkit-claude-waiting-launches.cjs');
   // The messages sessions sent here (peer rows), in order.
   const peers = [];
   for (const line of lines) {
@@ -286,11 +288,9 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
     try { row = JSON.parse(line); } catch { continue; }
     if (!row || row.isSidechain || row.forkedFrom !== undefined || (typeof row.sessionId === 'string' && row.sessionId !== sessionId)) continue;
     const at = Date.parse(row.timestamp);
-    const opening = row.type === 'user' && Number.isInteger(row.turnPosition?.turnIndex) && row.turnPosition.turnIndex !== turnIndex
-      && !(Array.isArray(row.message?.content) && row.message.content.length > 0 && row.message.content.every(part => part?.type === 'tool_result'));
-    if (opening && Number.isFinite(at)) {
+    if (turnOpening(row) && row.turnPosition.turnIndex !== turnIndex && Number.isFinite(at)) {
       turnIndex = row.turnPosition.turnIndex;
-      out.turns.push({ at, owner: row.isMeta !== true && row.origin?.kind === 'human' });
+      out.turns.push({ at, owner: ownerOpening(row) });
     }
     if (row.type === 'attachment' && row.attachment?.type === 'hook_blocking_error' && row.attachment.hookEvent === 'Stop' && Number.isFinite(at)) out.blocks.push(at);
     if (row.type === 'user' && row.isMeta === true && row.origin?.kind === 'peer' && CLAUDE_SESSION.test(String(row.origin.from))) {

@@ -30,9 +30,9 @@
 // list` prints this chat's waiting launches with their briefs, so a context compaction loses none. Accepted
 // gaps: a start that went through outside this chat and its desktop session list stays listed for up to a
 // day; a new app wording is an unknown error (one note) until its opening is added here; a transcript with no
-// turn numbers (an older Claude Code) shows no turn edges, so no fallback and no missed-turn stop; an owner
-// message with markup in it (a pasted tag) reads as not the owner's own words, so the prompt hook adds nothing
-// and the turn-end check's missed-turn stop tells the controller instead.
+// turn numbers or turn origins (an older Claude Code) shows no owner turns, so no fallback, no prompt context
+// and no missed-turn stop; a prompt whose opening row is not yet in the transcript when the prompt hook runs
+// gets no context, and the turn-end check's missed-turn stop tells the controller instead.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -64,6 +64,43 @@ function refusalKind(content) {
 }
 
 const oneLine = text => String(text ?? '').replace(/\s+/g, ' ').trim();
+
+// ---- turn openings (#2069 S1) ----
+// Who opened a turn is read from the turn's own opening row in the transcript, never from the prompt text:
+// the app prefixes many owner messages with its own reminder blocks, and its idle notices are plain text. One
+// reader serves the prompt hook (promptContext), the turn-end owed check (toolkit-owed-check-hook.cjs
+// scanTranscript, its `waitmiss` stop) and the Remote Control fallback (ownerTurnRefusal, from those turns).
+// Default deny: anything but the exact shape below is not the owner's. Shapes from the 12-13 Dec 2026
+// controller chat (137 openings): the 31 owner rows were the only ones with origin human, turnOrigin human
+// and no isMeta; task notifications, side-session events (host_synthetic), idle notices (isMeta, system),
+// other sessions' messages (peer) and auto-continuations all differ. A compaction summary row repeats its
+// turn's promptId and turnOrigin with an older turn number and time, and opens nothing.
+
+const resultsOnly = content => Array.isArray(content) && content.length > 0 && content.every(part => part?.type === 'tool_result');
+
+// A row that opens a turn: a user row of this chat (not a sidechain, not copied from another chat) with a whole
+// turn number, that is neither a compaction summary nor tool results. A message the owner sends into a running
+// turn is a queued_command attachment and opens nothing.
+function turnOpening(row) {
+  return Boolean(row) && typeof row === 'object' && row.type === 'user' && !row.isSidechain && row.forkedFrom === undefined
+    && Number.isInteger(row.turnPosition?.turnIndex) && row.isCompactSummary !== true && !resultsOnly(row.message?.content);
+}
+
+// An opening the owner's own message made: the app marks it typed by a person on both fields.
+function ownerOpening(row) {
+  return turnOpening(row) && row.origin?.kind === 'human' && row.turnOrigin === 'human' && row.isMeta !== true;
+}
+
+// The opening row the app wrote for the prompt the hook was given: Claude Code's prompt hook input carries the
+// prompt's `prompt_id`, and every row of that prompt carries it as `promptId` (seen on 2.1.345). The newest
+// match in `rows` (oldest first), or null when the id is missing or no opening row has it (not written yet, or
+// a message queued into a running turn). The app writes the row before the hook runs (30 of 30 owner turns in
+// that chat, 0.4 to 2.5 s earlier); a host that wrote it later would only drop the advice.
+function promptOpening(rows, promptId) {
+  if (typeof promptId !== 'string' || !promptId || !Array.isArray(rows)) return null;
+  for (let index = rows.length - 1; index >= 0; index -= 1) if (rows[index]?.promptId === promptId && turnOpening(rows[index])) return rows[index];
+  return null;
+}
 
 // The brief as the started session reads it: the background, then the prompt (no background for a fork).
 function briefOf(input) {
@@ -260,24 +297,27 @@ function refusalContext(input, { environment = process.env, nowMs = Date.now(), 
 }
 
 // The context for the top of a turn the owner's own message opens (#1467 S1, M3 rows 4 and 5): this chat's
-// waiting launches, to start first, before any other tool call. `owner` is the prompt hook's own read that the
-// message is the owner's own words (toolkit-governance-gate.cjs ownTyped: no markup, so a side-session event,
-// another session's message, a task notification or a host reminder never counts). '' when it is not, when
-// a turn is under way (the message joins it and starts nothing, F5), outside a repository whose GitHub
-// governance is on (where the owed check runs), in a session a Toolkit launcher started, in a gate session or
-// a chat that has not acted as the controller (the owed check's own two tests), when nothing waits,
-// and when anything cannot be read: it is advice, so a failure only drops it. Cost per owner message in a
-// governed repository: one read of the transcript's last 256 KB and, when no turn is under way, one scan of
-// the whole transcript (the owed check's scanTranscript, about 0.55 s for a 39 MB transcript on the owner's
-// computer) plus, only when a refusal is found, the desktop session files written since it.
-function promptContext(input, { owner = false, environment = process.env, nowMs = Date.now(), localAppData, governanceState } = {}) {
+// waiting launches, to start first, before any other tool call. The owner opened this turn when the opening
+// row the app wrote for this prompt (promptOpening, by the hook input's prompt_id) is the owner's
+// (ownerOpening, #2069 S1), whatever the text holds: a side-session event, another session's message, a task
+// notification, an idle notice or a host reminder never counts, and an owner message the app prefixed with
+// its own reminder does. '' when it is not or no such row is in the transcript's last 256 KB, when a turn is
+// under way (the message joins it and starts nothing, F5), outside a repository whose GitHub governance is on
+// (where the owed check runs), in a session a Toolkit launcher started, in a gate session or a chat that has
+// not acted as the controller (the owed check's own two tests), when nothing waits, and when anything cannot
+// be read: it is advice, so a failure only drops it. Cost per message in a governed repository: one read of
+// the transcript's last 256 KB and, for an owner message when no turn is under way, one scan of the whole
+// transcript (the owed check's scanTranscript, about 0.55 s for a 39 MB transcript on the owner's computer)
+// plus, only when a refusal is found, the desktop session files written since it.
+function promptContext(input, { environment = process.env, nowMs = Date.now(), localAppData, governanceState } = {}) {
   try {
-    if (owner !== true) return '';
     const chat = governedChat(input, { environment, governanceState });
     if (!chat) return '';
     const { file, sessionId } = chat;
     const tail = require('./toolkit-transcript-tail.cjs').readTail(file, TAIL_BYTES);
-    if (!tail || turnUnderWay(tail.entries.filter(row => typeof row?.sessionId !== 'string' || row.sessionId === sessionId))) return '';
+    if (!tail) return '';
+    const own = tail.entries.filter(row => typeof row?.sessionId !== 'string' || row.sessionId === sessionId);
+    if (!ownerOpening(promptOpening(own, input.prompt_id)) || turnUnderWay(own)) return '';
     if (gateChat(file)) return '';
     const { entries, note, controller } = read(environment, { nowMs, localAppData, file, sessionId });
     if (note || controller !== true || !entries.length) return '';
@@ -297,6 +337,6 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
   return 0;
 }
 
-module.exports = Object.freeze({ WINDOW_MS, line, listCommand, main, promptContext, read, refusalContext, refusalKind, startedFromHere, turnUnderWay, waitingLaunches });
+module.exports = Object.freeze({ WINDOW_MS, line, listCommand, main, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, startedFromHere, turnOpening, turnUnderWay, waitingLaunches });
 
 if (require.main === module) process.exitCode = main();
