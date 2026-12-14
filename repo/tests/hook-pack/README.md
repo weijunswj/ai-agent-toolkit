@@ -14,8 +14,8 @@ The pack starts hooks directly in fixtures. It cannot prove that the installed h
 
 CI runs the pack in groups of families on each system, one job per group: the `hook-pack` matrix on Linux and the `hook-pack-windows` matrix on Windows, both in `validate.yml`:
 
-- Linux groups: `attribution+closure-matrix+env-edit+governance+issue-closure+merge+merge-auto+merge-launch+push`, `closure-shell+fault+gate-chat+merge-sequence`.
-- Windows groups: `attribution+issue-closure+merge-auto+merge-launch`, `closure-matrix`, `closure-shell`, `env-edit+fault+gate-chat`, `governance`, `merge`, `merge-sequence+push`.
+- Linux groups: `attribution+env-edit+fault-stall`, `closure-matrix+closure-shell+fault+governance`, `gate-chat+issue-closure+merge+merge-auto+merge-launch+merge-sequence+push`.
+- Windows groups: `attribution+env-edit+issue-closure`, `closure-matrix`, `closure-shell`, `fault+gate-chat+merge-auto+merge-launch`, `fault-stall`, `governance`, `merge`, `merge-sequence+push`.
 
 `--family` takes a list joined by commas or `+` (the workflow uses `+`), so each group runs in one job. On each system the groups are balanced by measured time and their union covers every row and host exactly once. Grouping the small families keeps more of the account's concurrent runner slots free. The pack's table gives each family's seconds (its rows' own times added up; a job takes about that total divided by the number of rows it runs at a time), so a new family joins the group with the fewest seconds on each system. Each Linux group has a 360-second pack budget and each Windows group a 420-second one, all with a 15-minute timeout. The pack reports overdue work and fails the completed run if it exceeds its budget; the budget does not stop the process. The `gate` job waits for every group on both systems and runs the expectation-change check.
 
@@ -24,6 +24,8 @@ The closure shell family covers hidden writes, strict Start-Process arguments an
 The closure matrix includes ordinary command data across folders and tool names, clean identity and body-file controls, and API, connector and approval-ordering cases. Keeping those rows together leaves headroom in the executable issue-closure family without changing any row, host or expectation. Step rows share one fixture to check merge, attribution and push decisions across Codex shell names and input shapes.
 
 The merge sequence family holds the merge rows with four or more `steps`: long approval chats whose last call must still be decided from what came before. Each starts several times as many hooks as another merge row, so keeping them together leaves headroom in the merge family.
+
+The fault stall family holds the fault rows whose hook module never finishes loading (`stall-module`). Each waits out a hook or check timeout, so it takes far longer than another fault row; keeping them together leaves headroom in the fault family.
 
 ## Rows
 

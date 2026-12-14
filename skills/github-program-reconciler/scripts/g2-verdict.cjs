@@ -17,6 +17,19 @@ const LOWS = /^Lows: (\d{1,3})[ \t]*$/;
 const MEDIUMS = /^Mediums: (\d{1,3})[ \t]*$/;
 // A verdict that failed only its pull request body carries the reviewer's UAT state to the fixed body.
 const CARRY = /^Carry: body-only uat=(NOT_REQUIRED|OWNER_TEST_NEEDED|PASSED)[ \t]*$/;
+// A short resolution review (gate rules, Fixes and delta reviews) names the PASS whose head it starts from.
+const RESOLUTION = /^Review class: merge-resolution from=([0-9a-f]{40})[ \t]*$/;
+const RESOLUTION_LIKE = /^[ \t]*review class:[ \t]*merge-resolution\b/i;
+
+// The PASS head a short resolution review starts from, read from a verdict's header lines: its SHA, null
+// when no line names that class, or 'invalid' when one does but not exactly once in that shape (never
+// read as a full review).
+function resolutionFrom(header) {
+  const like = header.filter(line => RESOLUTION_LIKE.test(String(line)));
+  if (!like.length) return null;
+  const found = like.map(line => RESOLUTION.exec(String(line))).filter(Boolean);
+  return like.length === 1 && found.length === 1 ? found[0][1] : 'invalid';
+}
 
 // The UAT state a body-only carry names, from the verdict comment's lines after its first; null
 // without exactly one Carry line.
@@ -29,7 +42,8 @@ function carryFloor(lines) {
 // { verdict, tier, route, carry, lows, mediums, at, link, line, header, created }. `route` is the comment's second line; `carry` is
 // what `carryFloor(lines after the second)` makes of the rest (null without one); `lows` is the first
 // `Lows: <n>` line after the second, or null, and `mediums` the same for `Mediums: <n>`; `at` is when the verdict was written or last edited,
-// `created` when it was first written; `line` is its first line and `header` its header lines (headerLines).
+// `created` when it was first written; `line` is its first line and `header` its header lines (headerLines);
+// `resolution` is what resolutionFrom makes of the header.
 function verdictFor(comments, head, { carryFloor = () => null } = {}) {
   const found = (Array.isArray(comments) ? comments : [])
     .filter(comment => comment && WRITERS.includes(comment.author_association))
@@ -41,7 +55,7 @@ function verdictFor(comments, head, { carryFloor = () => null } = {}) {
   const last = found[found.length - 1];
   return last ? { verdict: last.match[1], tier: last.match[3], route: last.route, carry: last.carry, lows: last.lows, mediums: last.mediums,
     at: last.comment.updated_at || last.comment.created_at || null, link: last.comment.html_url || `verdict for ${head}`,
-    line: last.lines[0].replace(/[ \t]+$/, ''), header: headerOf(last.lines), created: last.comment.created_at || null } : null;
+    line: last.lines[0].replace(/[ \t]+$/, ''), header: headerOf(last.lines), created: last.comment.created_at || null, resolution: resolutionFrom(headerOf(last.lines)) } : null;
 }
 
 // Every head a verdict comment from an account that can write here names, PASS or FAIL, once each in
@@ -67,7 +81,8 @@ function newestVerdict(comments) {
 // Whether a pull request's head moved past its last passing review (#1430 row 11, #1808 INT-TK421-1703): no
 // verdict names `head`, and the newest verdict is a PASS at an earlier head. Then { from, at, carried }: the
 // PASS's head and time, and what `carries(from, head)` (programme-owner-steps.cjs carryReader) answers. Only
-// `carried === true` (every commit since is a clean or generated-only main merge or a version-only bump) lets
+// `carried === true` (every commit since is a version-only bump or a main merge that is clean, generated-only
+// or fixed by hand to both sides' changes in place) lets
 // the PASS stand for the head; false or 'unknown' means the head needs a delta review. Null otherwise. The
 // merge train finder and the turn-end owed check both judge a moved head here, so they never disagree.
 function movedPast(comments, head, carries) {
@@ -96,4 +111,4 @@ function lowsOf(lines, pattern = LOWS) {
   return null;
 }
 
-module.exports = Object.freeze({ LOWS, MEDIUMS, VERDICT, WRITERS, CARRY, carryFloor, headerLines, lowsOf, movedPast, newestVerdict, verdictFor, verdictHeads });
+module.exports = Object.freeze({ LOWS, MEDIUMS, VERDICT, WRITERS, CARRY, carryFloor, headerLines, lowsOf, movedPast, newestVerdict, resolutionFrom, verdictFor, verdictHeads });

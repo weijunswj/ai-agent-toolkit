@@ -17,7 +17,7 @@ const UNLISTED_BELOW = 'inside the train this one stacks on, which does not list
 // What a joiner join dropped for conflicting with a train does next (the owner's rule): no train at
 // once, since every later train carries that train's content.
 const JOIN_CONFLICT = 'conflicts with the train';
-const CONFLICT_PATH = pr => `once this train lands, its builder merges main into #${pr}'s branch and resolves the conflict there, a delta review checks the resolution at the new head, then it boards the next train (${commands.train('find', `--pr ${pr}`)})`;
+const CONFLICT_PATH = pr => `once this train lands, its builder merges main into #${pr}'s branch and resolves the conflict there, then it boards the next train once find says the resolution carries or is reviewed (${commands.train('find', `--pr ${pr}`)})`;
 
 // A pushed train branch only moves forward: a rebuild starts again from main, so it is no fast-forward,
 // and Toolkit's guard refuses every force push in a governed repository. A rebuild of an open train
