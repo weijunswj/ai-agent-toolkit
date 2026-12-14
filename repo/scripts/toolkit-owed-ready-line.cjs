@@ -51,7 +51,7 @@ function launchPrs(brief) {
 // else `item`, null once a matched next gate started or got its go-ahead after the return, or once a
 // programme record here consumed it.
 const NEXT_GATE = Object.freeze({ G1: { next: 'G2', asks: ['READY_FOR_G2', 'ACCEPT'] }, G0: { next: 'G1', asks: ['PLAN_READY', 'ACCEPT'] } });
-function readyLine({ entry, launch, turns, quiet, transcript, own }) {
+function readyLine({ entry, launch, turns, quiet, transcript, own, cover }) {
   const gate = NEXT_GATE[launch.gate];
   const task = taskOf(launch.assignment);
   const carries = item => item.text.includes('```toolkit-return');
@@ -70,7 +70,8 @@ function readyLine({ entry, launch, turns, quiet, transcript, own }) {
     return words.includes('return') && words.some((word, index) => word === `--consume=${block.return_id}` || (word === '--consume' && words[index + 1] === block.return_id));
   };
   const consumed = transcript.records.some(record => record.at > since && consumes(record.command));
-  if (consumed || next.some(item => !item.held && (item.goAheadAt ?? item.at) > since)) return { item: null };
+  // A start of the next gate that waits for the owner's next message covers it too (#2069 S2).
+  if (consumed || next.some(item => !item.held && (item.goAheadAt ?? item.at) > since) || cover?.next(gate.next, task, prs, since)) return { item: null };
   // A launch still held waits for its go-ahead whenever it was made (a review parked beside its builder).
   const parked = next.filter(item => item.held).at(-1);
   const state = parked ? `its ${launch.gate === 'G1' ? 'review' : 'build'} ${parked.title || '(no title)'} (session_id ${parked.session}) is parked with no go-ahead`

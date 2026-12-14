@@ -27,12 +27,16 @@
 // the controller at the refusal itself to keep chained background work short (refusalContext, from
 // toolkit-claude-gate-launch-hook.cjs on PostToolUseFailure), `programme.cjs update` refuses
 // to record a refused agent UAT start as STARTED, and `node repo/scripts/toolkit-claude-waiting-launches.cjs
-// list` prints this chat's waiting launches with their briefs, so a context compaction loses none. Accepted
-// gaps: a start that went through outside this chat and its desktop session list stays listed for up to a
-// day; a new app wording is an unknown error (one note) until its opening is added here; a transcript with no
-// turn numbers or turn origins (an older Claude Code) shows no owner turns, so no fallback, no prompt context
-// and no missed-turn stop; a prompt whose opening row is not yet in the transcript when the prompt hook runs
-// gets no context, and the turn-end check's missed-turn stop tells the controller instead.
+// list` prints this chat's waiting launches with their briefs, so a context compaction loses none. The owed
+// check also asks for no start a waiting launch already covers (coverOf, #2069 S2). Accepted gaps: a start
+// that went through outside this chat and its desktop session list stays listed for up to a day; a new app
+// wording is an unknown error (one note) until its opening is added here; a transcript with no turn numbers or
+// turn origins (an older Claude Code) shows no owner turns, so no fallback, no prompt context and no
+// missed-turn stop; a prompt whose opening row is not yet in the transcript when the prompt hook runs, or
+// starts more than 32 MB back (ROW_BYTES), gets no context, and the turn-end check's missed-turn stop tells the
+// controller instead. Undecided (PR 2097 G2 L5, the owner's to decide): a Projects mention from a sender who
+// is not the project's principal, whose row the app marked human, would count as the owner's by its row; none
+// has been seen (664 mentions on the owner's computer from 5 Dec 2026 were all from the principal).
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -145,6 +149,29 @@ function waitingLaunches({ calls = [], results = new Map(), errors = new Set(), 
   return { entries, unknown };
 }
 
+// What the waiting launches `entries` already start (#2069 S2, gap D of its G0 plan): the turn-end owed check
+// asks for no start a waiting launch covers, since the owner's next message starts it, so a turn the owner did
+// not open never calls start_session for it again (on 12-13 Dec 2026, 5 of 24 waiting refusals repeated a
+// title that already waited). Each entry is read by its brief's Assignment line (its task: taskOf; its pull
+// requests: launchPrs) and its Agent UAT line, the same readers the owed check reads its launches with:
+// `task(n)` any start for task n; `build(n)` a G0 or G1 for task n (a build slot's start); `agentUat(n, head)` an
+// agent UAT of task n at that head (or at no head); `review(pr, since)` a G2 for that pull request; `next(gate,
+// task, prs, since)` that gate for the task, on one of the pull requests when any are given. `since` (epoch ms)
+// counts only a start made after it (after the PASS or the return it answers), so an older refused start of an
+// earlier round covers nothing.
+function coverOf(entries) {
+  const { taskOf, launchPrs } = require('./toolkit-owed-ready-line.cjs');
+  const list = (entries || []).map(entry => ({ gate: entry.gate, task: taskOf(entry.assignment), prs: launchPrs(entry.brief), agentUat: entry.agentUat, at: entry.at }));
+  const after = (item, since) => !Number.isFinite(since) || item.at > since;
+  return Object.freeze({
+    task: issue => list.some(item => item.task !== null && item.task === issue),
+    build: issue => list.some(item => (item.gate === 'G0' || item.gate === 'G1') && item.task === issue),
+    agentUat: (issue, head) => list.some(item => item.agentUat?.issue === issue && (item.agentUat.head === null || item.agentUat.head === head)),
+    review: (pr, since) => list.some(item => item.gate === 'G2' && item.prs.includes(pr) && after(item, since)),
+    next: (gate, task, prs = [], since) => list.some(item => item.gate === gate && item.task === task && (!prs.length || item.prs.some(number => prs.includes(number))) && after(item, since)),
+  });
+}
+
 const LIST_LIMIT = 12;
 const titlesOf = entries => entries.length > LIST_LIMIT
   ? `${entries.slice(0, LIST_LIMIT).map(entry => entry.title).join('; ')} and ${entries.length - LIST_LIMIT} more` : entries.map(entry => entry.title).join('; ');
@@ -250,6 +277,10 @@ function read(environment, { nowMs = Date.now(), localAppData, file = route().tr
 
 // How much of the end of the transcript is read to tell a turn under way (turnUnderWay).
 const TAIL_BYTES = 256 * 1024;
+// How far back the prompt hook reads to find the start of an opening row the tail cut (PR 2097 G2 L2): the
+// 7 owner rows over 256 KB on the owner's computer from 20 Nov to 14 Dec 2026 all carried a pasted image.
+// A longer row drops the advice, and the turn-end missed-turn stop still tells the controller.
+const ROW_BYTES = 32 * 1024 * 1024;
 
 // A hook input's chat, { file, sessionId }, where the owed check runs: a chat with a transcript, in a
 // repository whose GitHub governance is on, not started by a Toolkit launcher; else null.
@@ -314,10 +345,21 @@ function promptContext(input, { environment = process.env, nowMs = Date.now(), l
     const chat = governedChat(input, { environment, governanceState });
     if (!chat) return '';
     const { file, sessionId } = chat;
-    const tail = require('./toolkit-transcript-tail.cjs').readTail(file, TAIL_BYTES);
+    const { readTail } = require('./toolkit-transcript-tail.cjs');
+    const ownOf = tail => tail.entries.filter(row => typeof row?.sessionId !== 'string' || row.sessionId === sessionId);
+    let tail = readTail(file, TAIL_BYTES);
     if (!tail) return '';
-    const own = tail.entries.filter(row => typeof row?.sessionId !== 'string' || row.sessionId === sessionId);
-    if (!ownerOpening(promptOpening(own, input.prompt_id)) || turnUnderWay(own)) return '';
+    let own = ownOf(tail);
+    let opening = promptOpening(own, input.prompt_id);
+    // A message longer than the tail (a pasted image: PR 2097 G2 L2) has its opening row cut at the tail's
+    // start, so that row is read whole once more, as far back as ROW_BYTES.
+    if (!opening && !tail.complete && typeof input.prompt_id === 'string' && input.prompt_id) {
+      tail = readTail(file, TAIL_BYTES, { wholeLine: ROW_BYTES });
+      if (!tail) return '';
+      own = ownOf(tail);
+      opening = promptOpening(own, input.prompt_id);
+    }
+    if (!ownerOpening(opening) || turnUnderWay(own)) return '';
     if (gateChat(file)) return '';
     const { entries, note, controller } = read(environment, { nowMs, localAppData, file, sessionId });
     if (note || controller !== true || !entries.length) return '';
@@ -337,6 +379,6 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
   return 0;
 }
 
-module.exports = Object.freeze({ WINDOW_MS, line, listCommand, main, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, startedFromHere, turnOpening, turnUnderWay, waitingLaunches });
+module.exports = Object.freeze({ WINDOW_MS, coverOf, line, listCommand, main, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, startedFromHere, turnOpening, turnUnderWay, waitingLaunches });
 
 if (require.main === module) process.exitCode = main();

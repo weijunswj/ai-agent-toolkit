@@ -77,7 +77,10 @@
 //   their next message starts, and a stop for other work tells the controller not to retry them. Only a
 //   turn the owner opened that ends with one still waiting from before it stops (waitmiss), once per such
 //   turn, so the controller starts it first at the next owner turn; a message the owner sends into a
-//   running turn opens no turn and stops nothing.
+//   running turn opens no turn and stops nothing. A start item a waiting launch already covers (its task, its
+//   agent UAT, its review) is not owed (#2069 S2), and in a turn the owner's own message did not open, where
+//   the app refuses starts, the stop asks for one start_session call per start and none again before the
+//   owner's next message: the refusal is the record, and the waiting launch then covers it.
 // - a stop that would show cached findings or closes reads the parent document once first, live and
 //   read-only (parentRecheck, within 8 seconds): what the parent shows answered drops, the rest stays.
 // - tasks whose prerequisites cleared (INT-TK421-1529), in a controller's session: the attention cache's
@@ -611,13 +614,13 @@ function deadlineTransport(state, budgetMs) {
 // end's live open list plus the cached builds (programme-state.cjs buildLoad); each ready pull request names
 // its tasks (programme-state.cjs readyTasks, from the cached picks and builds and the open bodies' claims), so
 // only its own task's next build is held.
-function slotsHere({ root, repository, cache, landing, ready, deps }) {
+function slotsHere({ root, repository, cache, landing, ready, deps, cover }) {
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   const commands = new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {});
   const loadReport = builds => require(path.join(SCRIPTS, 'landing-route.cjs')).loadReport({ load: state.buildLoad({ open: landing.open, builds, repository, account: landing.account }),
     ready: state.readyTasks(ready, { open: landing.open, repository, tracked: [...(cache?.lanes?.picks || []), ...builds] }),
     findStep: args => commands.train('find', args) });
-  return freeSlots({ repository, cache, landing, loadReport, liveLanes: () => (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))() });
+  return freeSlots({ repository, cache, landing, loadReport, cover, liveLanes: () => (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))() });
 }
 
 // The free-lane half of MERGE_WAIT_IDLE (INT-TK421-1445, -1526): a merge waiting for the owner's card
@@ -629,7 +632,7 @@ function slotsHere({ root, repository, cache, landing, ready, deps }) {
 // stacked, is left out) is named to start in a free lane, with the controller's chores as its own to-do. With every lane in use, the sweep's stacked-wait findings read "start it when a lane
 // frees" (`full`). Lanes or settings that cannot be read are a note while it matters, never a guess. With no
 // lane cap (the settings say `uncapped`, INT-TK421-1673) every lane is free, so the next pick is named.
-function freeLanes({ root, repository, cache, landing, deps }) {
+function freeLanes({ root, repository, cache, landing, deps, cover }) {
   const out = { items: [], notes: [], full: null };
   const stacked = new Set((cache?.net || []).filter(entry => entry.code === 'MERGE_WAIT_IDLE' && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue));
   const waits = landing.read ? landing.ownerWait : [];
@@ -647,7 +650,8 @@ function freeLanes({ root, repository, cache, landing, deps }) {
   }
   const free = uncapped ? Infinity : live - cache.lanes.in_use;
   out.full = free <= 0 ? `every lane is in use (${cache.lanes.in_use} of ${live})` : null;
-  const pick = cache.lanes.picks.find(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr))?.issue;
+  // A pick whose start already waits for the owner's next message is not asked for again (#2069 S2).
+  const pick = cache.lanes.picks.find(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr) && !cover?.task(entry.issue))?.issue;
   if (free <= 0 || !waits.length || !pick) return out;
   const prs = waits.map(number => `#${number}`).join(', ');
   // The controller's chores (INT-TK421-1529): its own to-do now, never a lane's.
@@ -706,7 +710,7 @@ function liveLanesHere(root, repository, deps) {
 // merged) is listed, named first for the next free lane, or, when it waited only on its own pull request,
 // to continue in its own lane. Returns { items, notes }; where governance reads
 // are off (a test run) it reads nothing unless a transport is given.
-function unblockRead({ root, cache, env, deps }) {
+function unblockRead({ root, cache, env, deps, cover }) {
   if (!cache || !Array.isArray(cache.net)) return { items: [], notes: [] };
   if (!Array.isArray(cache.waits)) {
     const why = cache.waits_unknown === 'NOT_RECORDED' ? 'an older Toolkit wrote the attention cache' : `they could not be read (${oneLine(cache.waits_unknown || 'MALFORMED', 40)})`;
@@ -740,7 +744,7 @@ function unblockRead({ root, cache, env, deps }) {
   const met = wait => (wait.kind === 'task' ? found[`t${wait.number}`]?.state === 'CLOSED' : found[`p${wait.number}`]?.merged === true);
   // A task whose every wait was its own pull request never left its lane (#1467 row 49): it continues in
   // its own lane; only a task another task or pull request held is named for the next free lane.
-  const items = cache.waits.filter(entry => entry.on.every(met)).map(entry => {
+  const items = cache.waits.filter(entry => entry.on.every(met) && !cover?.task(entry.issue)).map(entry => {
     const what = entry.on.map(wait => (wait.kind === 'task' ? `#${wait.number} closed` : `PR #${wait.number} merged`)).join(', ');
     const own = entry.on.every(wait => wait.own === true);
     return { key: `unblocked:${entry.issue}:${entry.on.map(wait => `${wait.kind}${wait.number}`).join(',')}`, section: 'unblocked', own,
@@ -753,7 +757,7 @@ function unblockRead({ root, cache, env, deps }) {
 // (INT-TK421-1451), from the live verdicts, the cache's builders, the desktop app's session files and this
 // chat's own transcript. Each item stops the turn once (its key names the verdict or the turn end).
 const RESULT_WINDOW_MS = 24 * 60 * 60 * 1000;
-function readyWork({ repository, transcript, side, cache, cacheModule, landing, env, deps, nowMs, self }) {
+function readyWork({ repository, transcript, side, cache, cacheModule, landing, env, deps, nowMs, self, cover }) {
   const items = [];
   const notes = [];
   const sentTo = (names, sinceMs) => transcript.messages.some(message => names.includes(message.target) && message.at > sinceMs);
@@ -838,7 +842,7 @@ function readyWork({ repository, transcript, side, cache, cacheModule, landing, 
     let all;
     if (NEXT_GATE[launch?.gate]) {
       all = readTurns();
-      const ready = all ? readyLine({ entry, launch, turns: all, quiet, transcript, own }) : null;
+      const ready = all ? readyLine({ entry, launch, turns: all, quiet, transcript, own, cover }) : null;
       if (ready) {
         if (ready.item) items.push(ready.item);
         continue;
@@ -993,65 +997,11 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const nowMs = deps.nowMs ?? Date.now();
   const items = [];
   const notes = [];
-  const landing = transcript && transcript.controller ? landingRead({ root, repository, env, deps }) : { read: false, items: [], note: null };
-  if (landing.note) notes.push(landing.note);
-  const held = new Set((cache?.held_landings || []).map(entry => `${entry.pr}:${entry.head}`));
-  const waiting = landing.items.filter(item => !held.has(`${item.pr}:${item.head}`));
-  items.push(...waiting.map(({ pr, head, ...item }) => item));
-  const capHeld = reviewCapItems(landing);
-  items.push(...capHeld.items);
-  notes.push(...capHeld.notes);
-  const slots = transcript && transcript.controller ? slotsHere({ root, repository, cache, landing, ready: waiting.map(item => ({ number: item.pr, head: item.head })), deps }) : { items: [], notes: [], picked: false };
-  items.push(...slots.items);
-  notes.push(...slots.notes);
-  const lanes = transcript && transcript.controller ? freeLanes({ root, repository, cache, landing, deps }) : { items: [], notes: [], full: null };
-  // Picks the slot item named are the free lane's too, so its single pick is left out only then.
-  if (!slots.picked) items.push(...lanes.items);
-  notes.push(...lanes.notes);
-  const hops = transcript && transcript.controller ? laneHops({ root, repository, cache, transcript, deps }) : { items: [], notes: [] };
-  items.push(...hops.items);
-  notes.push(...hops.notes);
-  if (!cache || !Array.isArray(cache.net)) {
-    notes.push(`the attention cache for ${repository} is missing or older than this check, so findings due were not checked (${refreshing ? 'a refresh has started in the background' : `run ${attention} to refresh it`})`);
-  } else {
-    // A live landing read restates the cache's new landing findings, so those are left to it; an
-    // acknowledged one (from before they became act-only) still stops the turn once past its due time.
-    // The cache's own agent-UAT list, patched on every accepted controller write, restates the sweep's
-    // AGENT_UAT_UNSTARTED for a task it decided after that finding was raised, so such a finding is left
-    // to it; one raised later (a UAT recorded owed from another computer) still stops the turn.
-    const live = landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set();
-    // A landed task whose owed agent UAT has not started (#1430): listed until its start is recorded.
-    if (cache.agent_uats) {
-      for (const entry of cache.agent_uats) {
-        items.push({ key: `agentuat:${entry.issue}:${entry.at_head}`, section: 'agentuat', restates: `AGENT_UAT_UNSTARTED:${entry.issue}`, text: `#${entry.issue} at ${entry.at_head.slice(0, 7)}${entry.pr ? ` (PR #${entry.pr})` : ''}` });
-      }
-    } else {
-      notes.push(`the attention cache for ${repository} does not hold the owed agent UATs (${cache.agent_uats_unknown || 'NOT_RECORDED'}), so landed tasks whose agent UAT has not started were not checked (run ${attention} to refresh it)`);
-    }
-    items.push(...netItems(cache.net, { cache, cacheModule, live, nowMs, full: lanes.full }));
-    markRestated(items, cache.net, nowMs);
-    // An ack whose next step is the owner's (ack --owner), still within its due time: listed once per ack
-    // for this turn's Needs-you list (#1390 waited three days behind acks on an owner UAT nobody asked for).
-    for (const entry of cache.net) {
-      if (entry.state !== 'acknowledged' || !entry.owner_next || state.ackOverdue(entry, nowMs)) continue;
-      items.push({ key: `ownerack:${entry.id}:${entry.changed_at}`, section: 'ownerack', daily: false,
-        text: `${entry.code} on ${entry.issue ? `#${entry.issue}` : '-'}: ${oneLine(entry.owner_next, 200)} (finding ${entry.id})` });
-    }
-    // Tasks freed since the last sweep, read live: only in a controller's session (INT-TK421-1529).
-    if (transcript && transcript.controller) {
-      const freed = unblockRead({ root, cache, env, deps });
-      items.push(...freed.items);
-      notes.push(...freed.notes);
-    }
-  }
-  if (transcript && transcript.controller) {
-    const governance = require('./toolkit-owed-check-governance.cjs');
-    items.push(...governance.unreadRows(repository, deps), ...governance.programmeBehind(root, deps));
-  }
   let archived = new Set();
   let movedOn = new Set();
   const side = self ? finishedSideSessions(self, env, deps) : null;
   let waitingStarts = [];
+  // Read first: a start item a waiting launch already covers is not owed (#2069 S2, coverOf).
   if (transcript) {
     // Session starts the app refused, waiting for the owner's next message (#1430 S4, #1467 S1). Only this
     // chat's own record and the sessions the app shows it started decide them. They are never owed work and
@@ -1072,6 +1022,64 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     }
     if (found.unknown) notes.push(`${found.unknown} session start${found.unknown === 1 ? '' : 's'} in this chat failed with an error this check does not know, so ${found.unknown === 1 ? 'it is' : 'they are'} not listed as waiting for the owner`);
   }
+  const cover = require('./toolkit-claude-waiting-launches.cjs').coverOf(waitingStarts);
+  const landing = transcript && transcript.controller ? landingRead({ root, repository, env, deps }) : { read: false, items: [], note: null };
+  if (landing.note) notes.push(landing.note);
+  const held = new Set((cache?.held_landings || []).map(entry => `${entry.pr}:${entry.head}`));
+  const waiting = landing.items.filter(item => !held.has(`${item.pr}:${item.head}`));
+  items.push(...waiting.map(({ pr, head, ...item }) => item));
+  const capHeld = reviewCapItems(landing);
+  items.push(...capHeld.items);
+  notes.push(...capHeld.notes);
+  const slots = transcript && transcript.controller ? slotsHere({ root, repository, cache, landing, ready: waiting.map(item => ({ number: item.pr, head: item.head })), deps, cover }) : { items: [], notes: [], picked: false };
+  items.push(...slots.items);
+  notes.push(...slots.notes);
+  const lanes = transcript && transcript.controller ? freeLanes({ root, repository, cache, landing, deps, cover }) : { items: [], notes: [], full: null };
+  // Picks the slot item named are the free lane's too, so its single pick is left out only then.
+  if (!slots.picked) items.push(...lanes.items);
+  notes.push(...lanes.notes);
+  const hops = transcript && transcript.controller ? laneHops({ root, repository, cache, transcript, deps }) : { items: [], notes: [] };
+  items.push(...hops.items);
+  notes.push(...hops.notes);
+  if (!cache || !Array.isArray(cache.net)) {
+    notes.push(`the attention cache for ${repository} is missing or older than this check, so findings due were not checked (${refreshing ? 'a refresh has started in the background' : `run ${attention} to refresh it`})`);
+  } else {
+    // A live landing read restates the cache's new landing findings, so those are left to it; an
+    // acknowledged one (from before they became act-only) still stops the turn once past its due time.
+    // The cache's own agent-UAT list, patched on every accepted controller write, restates the sweep's
+    // AGENT_UAT_UNSTARTED for a task it decided after that finding was raised, so such a finding is left
+    // to it; one raised later (a UAT recorded owed from another computer) still stops the turn.
+    const live = landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set();
+    // A landed task whose owed agent UAT has not started (#1430): listed until its start is recorded.
+    if (cache.agent_uats) {
+      for (const entry of cache.agent_uats) {
+        // A start for it that waits for the owner's next message covers it (#2069 S2).
+        if (cover.agentUat(entry.issue, entry.at_head)) continue;
+        items.push({ key: `agentuat:${entry.issue}:${entry.at_head}`, section: 'agentuat', restates: `AGENT_UAT_UNSTARTED:${entry.issue}`, text: `#${entry.issue} at ${entry.at_head.slice(0, 7)}${entry.pr ? ` (PR #${entry.pr})` : ''}` });
+      }
+    } else {
+      notes.push(`the attention cache for ${repository} does not hold the owed agent UATs (${cache.agent_uats_unknown || 'NOT_RECORDED'}), so landed tasks whose agent UAT has not started were not checked (run ${attention} to refresh it)`);
+    }
+    items.push(...netItems(cache.net, { cache, cacheModule, live, nowMs, full: lanes.full }));
+    markRestated(items, cache.net, nowMs);
+    // An ack whose next step is the owner's (ack --owner), still within its due time: listed once per ack
+    // for this turn's Needs-you list (#1390 waited three days behind acks on an owner UAT nobody asked for).
+    for (const entry of cache.net) {
+      if (entry.state !== 'acknowledged' || !entry.owner_next || state.ackOverdue(entry, nowMs)) continue;
+      items.push({ key: `ownerack:${entry.id}:${entry.changed_at}`, section: 'ownerack', daily: false,
+        text: `${entry.code} on ${entry.issue ? `#${entry.issue}` : '-'}: ${oneLine(entry.owner_next, 200)} (finding ${entry.id})` });
+    }
+    // Tasks freed since the last sweep, read live: only in a controller's session (INT-TK421-1529).
+    if (transcript && transcript.controller) {
+      const freed = unblockRead({ root, cache, env, deps, cover });
+      items.push(...freed.items);
+      notes.push(...freed.notes);
+    }
+  }
+  if (transcript && transcript.controller) {
+    const governance = require('./toolkit-owed-check-governance.cjs');
+    items.push(...governance.unreadRows(repository, deps), ...governance.programmeBehind(root, deps));
+  }
   if (side) {
     ({ archived, movedOn } = side);
     if (side.note) notes.push(side.note);
@@ -1086,7 +1094,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     }
     // Ready work nobody is on: only here, in a Claude desktop controller chat (row 10).
     if (transcript && transcript.controller && !side.note) {
-      const work = readyWork({ repository, transcript, side, cache, cacheModule, landing, env, deps, nowMs, self });
+      const work = readyWork({ repository, transcript, side, cache, cacheModule, landing, env, deps, nowMs, self, cover });
       items.push(...work.items);
       notes.push(...work.notes);
     }
@@ -1121,11 +1129,12 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   // A moved head with no review running (#1808, INT-TK421-1703), after the ready lines it defers to.
   if (transcript && transcript.controller && landing.moved?.length) {
     const covered = new Set(items.flatMap(item => item.covers || []));
-    items.push(...movedHeads({ landing, transcript, recorded, cache, covered }));
+    items.push(...movedHeads({ landing, transcript, recorded, cache, covered, cover }));
   }
   for (const item of items) delete item.covers;
   // `read`: what the wind-down reads at this same turn end (the live landing read and the desktop app's sessions).
   return { items, notes, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), full: lanes.full, live: landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set(), waiting: waitingStarts,
+    automated: (transcript?.turns || []).at(-1)?.owner === false,
     read: { landing, side } };
 }
 
@@ -1198,11 +1207,11 @@ const SECTIONS = Object.freeze({
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: (command, rows, landing) => landing.landingRule(rows.find(row => row.red)?.red) },
   reviewcap: { title: 'G2 findings with no row, or verdicts that cannot land (round cap, read live from GitHub)', step: () => 'For each finding with no row, add the DONE WHEN row on the named task page this turn, its text starting `**PR <n> G2 <id> (` (one row may name several ids, `L1 and L2`; a delta review writes `G2d`), so the pull request lands; for a `then=text` Low, fix the pull request body or wording first and tick its row. Never send these findings back to the builder for a fix round. For a verdict that cannot land, ask its reviewer to post it again with `Lows:`, `Mediums:` and one `Finding:` line per finding, each Low marked `then=row|fix|text`.' },
   agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
-  slots: { title: 'Free build slots (read live from GitHub)', step: command => `Each free build slot is owed work: start one gate per free slot this turn, the named tasks unless your own rules rank or reserve slots differently (${command('show --queue')} shows the pick order and why; a build takes its slot from its assign). If you hold a slot on purpose, such as for the usage pace, say so in your closing message; this check asks again the next day.` },
-  freelane: { title: 'Free lanes while a merge waits for the owner', step: command => `A lane is free while a merge waits for the owner: start the named task's gate this turn (${command('show --queue')} shows the pick order and why). If you hold the lane on purpose, such as for the usage pace, say so in your closing message; this check asks again the next day.` },
+  slots: { title: 'Free build slots (read live from GitHub)', step: (command, rows, landing, turn) => `Each free build slot is owed work: start one gate per free slot${turn.automated ? '' : ' this turn'}, the named tasks unless your own rules rank or reserve slots differently (${command('show --queue')} shows the pick order and why; a build takes its slot from its assign). If you hold a slot on purpose, such as for the usage pace, say so in your closing message; this check asks again the next day.` },
+  freelane: { title: 'Free lanes while a merge waits for the owner', step: (command, rows, landing, turn) => `A lane is free while a merge waits for the owner: start the named task's gate${turn.automated ? '' : ' this turn'} (${command('show --queue')} shows the pick order and why). If you hold the lane on purpose, such as for the usage pace, say so in your closing message; this check asks again the next day.` },
   lanehop: { title: 'Lane-hops: a new task started while every lane holds a task', step: command => `A lane stays on its task until every row is done: CI, a review, a merge or the owner never free it, only a prerequisite on another task does. Send the lane back to its held task (${command('show --queue')} lists them), or record that prerequisite on the held task as a readable blocker (\`task #<n>: ...\` or \`pr #<n>: ...\`). If the owner chose the start, say so in your closing message.` },
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report), so it fixes them at its next turn; or say in the PR why the fix waits.' },
-  ready: { title: 'Ready for the next gate', step: (command, rows) => (rows.every(row => row.parked) ? 'Send each parked session its go-ahead this turn.' : 'Send the parked session its go-ahead, or start the next gate, this turn.') },
+  ready: { title: 'Ready for the next gate', step: (command, rows, landing, turn) => (rows.every(row => row.parked) ? 'Send each parked session its go-ahead this turn.' : `Send the parked session its go-ahead, or start the next gate${turn.automated ? '' : ', this turn'}.`) },
   moved: { title: 'Pull requests whose head moved past their G2 PASS, with no review running (read live from GitHub)', step: (command, rows, landing) => `Each needs a delta review (\`${landing.train('find', '--pr <n>')}\` says so): assign it this turn (${command('assign --issue <task> --role G2 --assignment g2d-<task>-pr<n>')}, its id naming pr<n>) and start it, or send a reviewer parked for it its go-ahead. A builder saying only the owner's merge OK is left does not make it ready. If the head should not have moved, say why in the pull request.` },
   result: { title: 'Session results not acted on', step: () => 'Read each session\'s final report now and act on it this turn: record it (gate-session, return, update), send the next step, or archive the session once its work is stored.' },
   message: { title: 'Session messages not acted on', step: () => 'Read each message now and act on it this turn: answer it, record what it reports, or send the next step. One that only acknowledges needs nothing.' },
@@ -1233,7 +1242,16 @@ function unblockedStep(command, rows) {
     : `${free} The ${own} marked as their own pull request waited only on that, so they never left their lanes: each continues in its own lane once its met blockers are removed.`;
 }
 
-function reasonText(items, notes, command, cacheAge = null, waiting = [], landing = new (require('./toolkit-landing-commands.cjs').LandingCommands)()) {
+// The sections whose step starts a session; `ready` only for a row with no parked session (a go-ahead is a message).
+const STARTS = Object.freeze(['agentuat', 'slots', 'freelane', 'unblocked', 'moved', 'unlaunched']);
+const startsOwed = items => items.some(item => STARTS.includes(item.section) || (item.section === 'ready' && !item.parked));
+// In a turn the owner's own message did not open, the Claude desktop app refuses session starts (#2069 S2, gap D
+// of its G0 plan): each due start is called once, and the refusal is its record (a waiting launch, which the
+// prompt hook lists at the owner's next message and which then covers the item: coverOf). The failure it
+// prevents: on 12-13 Dec 2026 the same starts were asked for at every turn end and refused again.
+const ONCE = 'This turn was not opened by the owner\'s own message, so the app refuses session starts in it: call start_session once for each start named above; a refused one waits for the owner\'s next message (the prompt hook lists it at the top of that turn, and this check stops asking for it), so never call it again before then.';
+
+function reasonText(items, notes, command, cacheAge = null, waiting = [], landing = new (require('./toolkit-landing-commands.cjs').LandingCommands)(), turn = { automated: false }) {
   // The owner reads none of this (INT-TK421-1365). The reply after a stop is only a Needs-you list or a
   // single "." (INT-TK421-1525): the app refuses an empty reply, so a stop that asked for none got a status
   // paragraph instead (106 of 116 stop replies on 2-3 Dec 2026). Text an owner step needs (the merge summary
@@ -1252,8 +1270,9 @@ function reasonText(items, notes, command, cacheAge = null, waiting = [], landin
     const limit = section === 'findings' ? Infinity : LIST_LIMIT;
     lines.push('', `${spec.title} (${rows.length}${asOf}):`, ...shown.slice(0, limit).map(text => `- ${text}`));
     if (shown.length > limit) lines.push(`- and ${shown.length - limit} more`);
-    lines.push(spec.step(command, rows, landing));
+    lines.push(spec.step(command, rows, landing, turn));
   }
+  if (turn.automated && startsOwed(items)) lines.push('', ONCE);
   // Waiting starts are never owed and never the owner's step; a stop for other work says so once, so the
   // controller neither retries them in this turn nor lists them (#1467 S1).
   if (waiting.length && !items.some(item => item.section === 'waitmiss')) {
@@ -1578,7 +1597,7 @@ function owedCheck(input, deps = {}) {
     // Findings read live just now carry no cache age.
     const ageMs = cache && !rechecked ? nowMs - Date.parse(cache.as_of) : 0;
     const cacheAge = ageMs > cacheModule.STALE_MS ? cacheModule.ageText(ageMs) : null;
-    return { outcome: 'BLOCK', output: { decision: 'block', reason: [reasonText(owed.items, owed.notes, owed.command, cacheAge, owed.waiting || [], owed.landing), dot].filter(Boolean).join('\n\n') } };
+    return { outcome: 'BLOCK', output: { decision: 'block', reason: [reasonText(owed.items, owed.notes, owed.command, cacheAge, owed.waiting || [], owed.landing, { automated: owed.automated === true }), dot].filter(Boolean).join('\n\n') } };
   }
   // The notes this turn end shows; a stop for the reply format alone carries them, since they are
   // remembered as told.
