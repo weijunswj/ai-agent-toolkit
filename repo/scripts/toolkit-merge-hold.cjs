@@ -176,10 +176,10 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 //     run through another shell or expression runner (bash -c, pwsh -Command, cmd /c, eval) is
 //     refused whatever branch it names; encoded PowerShell commands are refused unread;
 //   - refused, as a tripwire against an agent approving for itself: a command that starts a Claude
-//     or Codex session and mentions merge (branch upkeep wording aside: `git merge`, merge commits,
-//     merge conflicts and merge-base; the approval reader skips, by the same definition, a line
-//     whose only merge wording is upkeep, such as "git merge 5" or "update #5 with a merge commit";
-//     that only ever removes a line), or that sets or clears TOOLKIT_HOST_SESSION (assignment,
+//     or Codex session and holds the letters "merge" anywhere, branch upkeep such as `git merge`
+//     included (the approval reader still skips a line whose only merge wording is upkeep, such as
+//     "git merge 5" or "update #5 with a merge commit"; that only ever removes a line), or that
+//     sets or clears TOOLKIT_HOST_SESSION (assignment,
 //     unset, env -u, Remove-Item Env:\, export -n, declare +x, SetEnvironmentVariable, or an empty
 //     environment on a host launch through env -i, --ignore-environment or a bare -), names
 //     Toolkit's user-state folder or runs where it could reach it (ToolkitFolders: anything inside
@@ -214,11 +214,11 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 //
 // Not covered: a fresh `codex exec` launch from a running Codex shell still keeps standing as it
 // did before, wrapped or nested host launches (bash -lc, timeout, Start-Process and the like),
-// launch text the shell reshapes before the new session reads it (variables or substitutions that
-// spell merge wording, or turn upkeep wording into it, only after expansion; quote marks and
-// escapes that split a merge word are read as the shell joins them, launchMergeWording, but other
-// rewrites are not: $'' and $"" pieces, $'...' escapes such as \x65 or \145, PowerShell's `u{65},
-// brace expansion and PowerShell string joins such as ('mer'+'ge')),
+// a host started through a variable, alias or function, launch text the shell reshapes before the
+// new session reads it (variables or substitutions that spell the letters merge only after
+// expansion; quote marks and escapes that split the letters are read as the shell joins them,
+// mergeLetters, but other rewrites are not: $'' and $"" pieces, $'...' escapes such as \x65 or
+// \145, PowerShell's `u{65}, brace expansion and PowerShell string joins such as ('mer'+'ge')),
 // pushes wrapped in a program that is not a shell (timeout, Start-Process, xargs and the like), a
 // prompt file fed to a hook script, other hook-feed wrappers or Node flags (including node -e
 // loading toolkit-governance-gate.cjs, direct toolkit-codex-session-start.ps1, env FOO=1 node,
@@ -881,7 +881,26 @@ const FEED_WORDS = /\brequire\b|\brecordPrompt\b|\bUserPromptSubmit\b|\bimport\b
 // Tool-event words count only in a command that runs a script runtime (not its test runner), so a
 // search, a diff or a commit message that names a hook script and an event is not a feed.
 const TOOL_FEED_WORDS = /\bPreToolUse\b|\bPostToolUse\b|\bcardAsked\b|\bcardAnswered\b/;
-const HOST_WORD = /^(?:claude|codex)(?:-code)?(?:\.exe|\.cmd|\.ps1)?$|claude-code|@openai\/codex/i;
+// A coding-agent host program: a word whose last path part is exactly claude, claude-code or codex,
+// with an optional @<version> and .exe, .cmd or .ps1 (C:/tools/codex.cmd, @openai/codex,
+// @anthropic-ai/claude-code@latest). A word that only holds one of these names inside it, such as a
+// session name (claude-code-desktop-controller-8), is not one.
+const HOST_PROGRAM = /^(?:claude(?:-code)?|codex)$/i;
+function hostProgram(word) {
+  const name = String(word || '').split(/[\\/]/).pop().replace(/@[^@]*$/, '').replace(/\.(?:exe|cmd|ps1)$/i, '');
+  return HOST_PROGRAM.test(name);
+}
+// Claude or Codex named as a word anywhere: what a text the readers cannot read in full is held for.
+const HOST_NAMED = /\b(?:claude|codex)\b/i;
+// The launch wrappers the launch rule reads past to the program a command runs, with their dash options.
+const LAUNCH_WRAPPER = /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start)$/i;
+// Whether a command's words start a host: the first word after NAME=value assignments and the
+// wrappers is a host program. The words inside an assignment are never the program.
+function startsHost(words) {
+  let index = 0;
+  while (index < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]) || LAUNCH_WRAPPER.test(words[index]) || (words[index].startsWith('-') && index > 0))) index += 1;
+  return hostProgram(words[index]);
+}
 // gh pr merge flags that take a value, so the value is not read as the pull request.
 const VALUE_FLAGS = new Set(['--repo', '-R', '--match-head-commit', '--subject', '-t', '--body', '-b', '--body-file', '-F', '--author-email', '-A']);
 const GIT_VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--exec-path']);
@@ -991,30 +1010,24 @@ function normalise(text) {
 // phrases aside.
 const UPKEEP_MERGE = /\bgit[ \t]+merge(?:-base)?\b|\bmerge[- ](?:commits?|conflicts?|base)\b/gi;
 function withoutUpkeep(text) { return normalise(text).replace(UPKEEP_MERGE, ' '); }
-// The one definition of "this text talks about merging" for the launch rule and the approval
-// reader. The launch rule refuses a launch whose text has it. The reader reads every line exactly
-// as it did before this definition existed and then drops a line that lacks it, so the definition
-// can only take approvals away, never add one. Invariant: a launch the hold lets through carries
-// no text the reader counts, because none of its lines has merge wording.
+// "This text talks about merging" for the approval reader. The reader reads every line exactly as
+// it did before this definition existed and then drops a line that lacks it, so the definition can
+// only take approvals away, never add one.
 function mergeWording(text) { return /\bmerge\b/i.test(withoutUpkeep(text)); }
-// The launch rule also reads the command as the shell joins it: quote marks (PowerShell's too) and
-// backslash, PowerShell backtick and cmd caret escapes dropped, so "mer"ge, m\erge and mer`ge read as
-// merge. Branch upkeep wording is set aside on that join, the text the new session reads: set aside
-// as typed, glue before or after it ("le"'git merge 618', "_"'git merge 618' or "merge base"line")
-// would reach the session as merge wording. So upkeep that glue breaks counts as merge wording, a
-// glued apostrophe or backtick too ("merge-base's", `merge-base`s): a false block, the cost of
-// reading the join. Only then are a tool name's words parted (an underscore or a case change next
-// to "merge"), so mcp__github__merge_pull_request and mergePullRequest read as merge too; parting
-// earlier made glued upkeep look whole ("emerge_"'git merge 618', 'emerge'"Git merge 618"). Parting
-// only adds word breaks, so a merge word the session reads stays one. An identifier holding merge_
-// or _merge (merge_commit_sha, git_merge_helper) reads as a tool name and is refused too. It only
-// adds to mergeWording, so a launch that passes still has no merge wording as written, and the
-// invariant above holds. Variables, substitutions and other shell rewrites stay unread (the Not
-// covered list).
-function launchMergeWording(text) {
-  if (mergeWording(text)) return true;
-  const joined = withoutUpkeep(normalise(text).replace(/[\\'"`^]/g, ''));
-  return /\bmerge\b/i.test(joined.replace(/_(?=merge)|(?<=merge)_/gi, ' ').replace(/([a-z0-9])(Merge)/g, '$1 $2').replace(/([Mm]erge)([A-Z])/g, '$1 $2'));
+// The launch rule's merge test: the letters "merge" in any letter case, anywhere in the command as
+// written or as the shell joins it (quote marks, PowerShell's too, and backslash, PowerShell backtick
+// and cmd caret escapes dropped, so "mer"ge, m\erge and mer`ge read as merge). No exceptions: branch
+// upkeep (git merge), tool names (merge_pull_request), identifiers and longer words (emerged) count
+// too. Invariant: a launch the hold lets through carries no text the approval reader counts, because
+// that reader counts only lines with "merge" in them. Variables, substitutions and other shell
+// rewrites that build the letters from other text stay unread (the Not covered list).
+// A text as written (normalised) and with the marks a shell removes from inside a word dropped.
+function launchReadings(text) {
+  const written = normalise(text);
+  return [written, written.replace(/[\\'"`^]/g, '')];
+}
+function mergeLetters(text) {
+  return launchReadings(text).some(reading => /merge/i.test(reading));
 }
 const PROMPT_LINES = /\r\n|[\n\r\v\f\x1c-\x1e\u0085\u2028\u2029]/;
 
@@ -1228,9 +1241,11 @@ function segments(text) {
 // the shell reads them (O\'Brien is one word), wrappers (env, nohup, time, then, !, ( ), $( )) and
 // nested scripts (bash -c, pwsh -Command) unwrapped. null when it cannot read the text (too deep).
 // `braces` is the brace budget of the whole command when `text` is one of its parts (braceBudget).
-function sharedCommands(text, shell, braces) {
+// `unread`, when given, gets `cut: true` if the reader left part of the text unread (nested too deep).
+function sharedCommands(text, shell, braces, unread = null) {
   const context = shell === 'posix' ? { powershell: false, uncertainShell: false } : shell === 'powershell' ? { powershell: true, uncertainShell: false } : { powershell: false, uncertainShell: true };
   if (braces) context.braces = braces;
+  if (unread) context.unread = unread;
   try { return scriptCommands(String(text), context); } catch (error) { if (error?.code === 'SHELL_BRACE_LIMIT') throw error; return null; }
 }
 
@@ -1905,9 +1920,7 @@ function judge(merge, approvals, standing = null, evidence = null) {
   return { approval };
 }
 
-// PowerShell's special escapes, which stand for another character (`t a tab, `u{20} a space).
-const PS_SPECIAL_ESCAPE = /`(?:[0abefnrtv]|u\{[0-9A-Fa-f]{1,6}\})/;
-const PS_SPECIAL_ESCAPES = new RegExp(PS_SPECIAL_ESCAPE.source, 'g');
+const LAUNCH_REFUSAL = 'a session an agent starts must not approve a merge, so starting another coding-agent session with a command that holds the letters "merge" anywhere, branch upkeep such as git merge included, is refused. Put the prompt in a file and pass its path, start the session through the app, or ask the user.';
 
 // A refusal for a shell command that could make an approval without the user, or merges outside
 // what an approval can allow; '' when there is none.
@@ -1919,30 +1932,19 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   const sessionStartFeed = hookStartFeed(text);
   if (HOOK_FEED.test(text) && clearedEnvironment(text)) return refuse('merge authority must come from the user, so a command that names Toolkit\'s hook scripts and starts with an empty environment is refused.');
   if (HOOK_FEED.test(text) && ((PROMPT_HOOK_FEED.test(text) && (FEED_WORDS.test(text) || (TOOL_FEED_WORDS.test(text) && runsScript(text)))) || sessionStartFeed)) return refuse('merge authority must come from the user, so commands that load Toolkit\'s hook scripts or feed them a prompt, tool or session-start event are refused.');
-  // Launches and pushes are judged on two readings, and a refusal under either stands: the split
-  // reading (segments) and the shared shell reader's (sharedCommands), which reads quotes and escapes
-  // as the shell does (O\'Brien, "g"it, "HEAD:ma"in) and unwraps wrappers and nested scripts.
-  const shared = sharedCommands(text, shell);
+  // Pushes are judged on two readings, and a refusal under either stands: the split reading
+  // (segments) and the shared shell reader's (sharedCommands), which reads quotes and escapes as the
+  // shell does (O\'Brien, "g"it, "HEAD:ma"in) and unwraps wrappers and nested scripts.
+  const unread = { cut: false };
+  const shared = sharedCommands(text, shell, null, unread);
   if (shared === null && /\b(?:push|merge)\b/i.test(text)) return refuse('Toolkit\'s shell reader cannot read this command (shells nested too deeply), and it may push or merge, so it is refused. Split it into plain commands.');
+  // A launch is read on the shared reader's commands only, which keep a quoted NAME=value whole and
+  // read a heredoc body as data, so a host name in a value, a path argument, a heredoc or a session
+  // name starts nothing. The commands it did read always decide; when it could not read the whole
+  // text (nested too deeply, or not at all), the text also counts as a launch when it names claude or
+  // codex as a word, as written or with the shell's quote and escape marks dropped (cl"aude").
+  if (mergeLetters(text) && ((shared || []).some(command => startsHost(sharedSegment(command)) || startsHost(command.words)) || ((shared === null || unread.cut) && launchReadings(text).some(reading => HOST_NAMED.test(reading))))) return refuse(LAUNCH_REFUSAL);
   const sharedParts = (shared || []).filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
-  // The shared reader reads a PowerShell special escape as its letter (merge`t618 as "merget618"),
-  // so the launch rule also reads each as an escaped space, as PowerShell reads the text (a POSIX
-  // shell can start PowerShell, and an unknown shell would pair two backticks as a substitution):
-  // one argument, "merge 618", as the new session reads it.
-  const special = PS_SPECIAL_ESCAPE.test(text) ? sharedCommands(text.replace(PS_SPECIAL_ESCAPES, '` '), 'powershell') : null;
-  const specialParts = (special || []).filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
-  const parts = [...segments(text), ...sharedParts, ...specialParts];
-  for (const words of parts) {
-    let index = 0;
-    while (index < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]) || /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start)$/i.test(words[index]) || (words[index].startsWith('-') && index > 0))) index += 1;
-    // Upkeep wording is judged per argument too: the new session reads one argument, so upkeep the
-    // whole line completes across arguments (`-C git merge" 618"`, the session reads "merge 618") is
-    // not upkeep there. Only the shared reader's words are read this way, as the shell parts them.
-    if (words.slice(0, index + 1).some(word => HOST_WORD.test(path.basename(word)))
-      && (launchMergeWording(text) || ((sharedParts.includes(words) || specialParts.includes(words)) && words.some(word => launchMergeWording(word))))) {
-      return refuse('a session an agent starts must not approve a merge, so starting another coding-agent session with a command that mentions merging is refused. Ask the user.');
-    }
-  }
   if (GH_ALIAS_MERGE.test(text)) return refuse('a gh alias would hide a merge from Toolkit\'s check, so it is refused.');
   if (GH_REPO_SYNC.test(text)) return refuse('`gh repo sync` writes to a default branch without a pull request, so it is refused. Ask the user to run it themselves.');
   const unjudged = unjudgedMerge(text, shell);
@@ -2091,7 +2093,7 @@ function clearedEnvironment(text, host = false) {
       if (['-i', '--ignore-environment', '-'].includes(words[index])) cleared = true;
       index += 1;
     }
-    return cleared && (!host || HOST_WORD.test(path.basename(words[index] || '')));
+    return cleared && (!host || hostProgram(words[index]));
   });
 }
 
@@ -2829,7 +2831,7 @@ function mayMerge(input) {
   let json, raw;
   try { json = JSON.stringify(args); raw = stringValues(args); } catch { json = raw = String(args); }
   for (const text of [json, raw]) {
-    if (mentions(/\bgh\b[\s\S]*\b(?:merge|sync|alias|api)\b/i, text) || mentions(/\bgit\b[\s\S]*\bpush\b/i, text) || stateWords(text) || stateWords(unescaped(text)) || mentions(HOOK_FEED, text) || mentions(/\b(?:claude|codex)\b/i, text)) return true;
+    if (mentions(/\bgh\b[\s\S]*\b(?:merge|sync|alias|api)\b/i, text) || mentions(/\bgit\b[\s\S]*\bpush\b/i, text) || stateWords(text) || stateWords(unescaped(text)) || mentions(HOOK_FEED, text) || mentions(HOST_NAMED, text)) return true;
   }
   // A command in Toolkit's own folder is guarded too (ToolkitFolders); a folder that cannot be read
   // here is not, as before.
