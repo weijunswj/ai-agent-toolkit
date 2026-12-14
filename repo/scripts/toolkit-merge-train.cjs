@@ -94,8 +94,8 @@
 // push needs no force). The bump revert is recorded under "rebumps", which verify accepts. A joiner that
 // does not merge cleanly is dropped and boards no train for now: every later train carries this one's
 // content, so once this train lands its builder merges main into the joiner's branch and resolves the
-// conflict there, a delta review checks the resolution at the new head, and then it boards the next
-// train (CONFLICT_PATH); when none joins, the train is left as it was. A joiner another joiner's head
+// conflict there, and it boards the next train once find says the resolution carries or is reviewed
+// (CONFLICT_PATH); when none joins, the train is left as it was. A joiner another joiner's head
 // holds is carried, as in build, and is no failed boarding; one already on main is dropped. It refuses
 // a joiner inside a member that boarded before the join (that member's bump did not count it: it names
 // the step that boards it in a rebuild), or inside a member ejected after boarding (rebuild without that
@@ -665,7 +665,7 @@ function makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, 
     // A conflict only in files the train rebuilds boards with them rebuilt; any other conflict ejects.
     const merged = mergeRebuilding(tree, member.head, memberMessage(member));
     if (!merged.ok) {
-      ejected.push({ ...member, reason: `conflicts with the train; land it on its own or rejoin after a delta review of the resolution${notRebuilt(merged)}` });
+      ejected.push({ ...member, reason: `conflicts with the train; land it on its own, or rejoin once find --pr says its resolution carries or is reviewed${notRebuilt(merged)}` });
       continue;
     }
     boarded.push(merged.regenerated ? { ...member, regenerated: merged.regenerated } : member);

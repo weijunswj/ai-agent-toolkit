@@ -1,0 +1,346 @@
+'use strict';
+
+// #1030 row "Short delta review for conflict fixes" (INT-TK421-1647, refined by INT-TK421-1649): a PASS
+// carries over a main merge whose conflict fixes keep exactly both sides' changes, each at its own place
+// (no review); when a fix holds other lines, only those are listed for a short resolution review; any
+// other change since the PASS still needs a full delta review. Red on 770e198: the in-place fixes (the 8 Dec
+// bd6947e shape, neighbouring table rows kept) were never carried, nothing listed a fix's lines, and a
+// short review's PASS could stand at a head with more on it. The merges here are real git merges in a
+// scratch repository; the carry reader's GitHub answers (compare, commits and contents) are read from it
+// in GitHub's REST shapes.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { spawnSync } = require('node:child_process');
+const train = require('../scripts/toolkit-merge-train.cjs');
+const resolutionCheck = require('../scripts/toolkit-merge-resolution.cjs');
+const { mergeLines } = require('../scripts/toolkit-review-carry.cjs');
+const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
+const { resolutionFrom } = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
+const { fixture } = require('./support/merge-train-fixture.cjs');
+const checkFacts = require('./support/check-facts.cjs');
+
+const REPOSITORY = 'example/repo';
+// The route stamps' model, read from the stack registry's owner-claude stack rather than copied here.
+const REGISTRY = require('../contracts/controller-kernel/stack-registry-v3.json');
+const MODEL = (function find(node) {
+  if (!node || typeof node !== 'object') return null;
+  return node['owner-claude'] || Object.values(node).map(find).find(Boolean) || null;
+}(REGISTRY)).routes.BUILDER.model;
+const G2_STAMP = `Route: host-verified ${MODEL}/xhigh pin=owner-claude/opus`;
+const G1_STAMP = `Route: host-verified ${MODEL}/high pin=owner-claude/BUILDER`;
+const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
+const GUARD = '  if (!allowed) return deny();';
+
+// Git in a scratch folder, with a fixed identity and no host settings that change line endings.
+function repo(dir) {
+  const run = (args, ok = [0]) => {
+    const result = spawnSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.test', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8' });
+    if (!ok.includes(result.status)) throw new Error(`git ${args.join(' ')}: ${result.stdout}${result.stderr}`);
+    return result;
+  };
+  const git = (args, ok) => ({ out: run(args, ok).stdout.trim() });
+  const status = (args, ok) => run(args, ok).status;
+  const write = (file, lines) => { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), `${lines.join('\n')}\n`); };
+  const commit = message => { run(['add', '-A']); run(['commit', '-q', '-m', message]); return git(['rev-parse', 'HEAD']).out; };
+  return { run, git, status, write, commit };
+}
+
+// GitHub's REST answers, read from a scratch repository (default branch: main), each read once.
+function restTransport(dir, git) {
+  const resolve = ref => (/^[0-9a-f]{40}$/.test(ref) ? ref : git(['rev-parse', ref]).out);
+  // One diff for all files, cut at each file's header (file names here hold no spaces).
+  const files = (a, b) => {
+    const codes = new Map(git(['diff', '--name-status', a, b]).out.split('\n').filter(Boolean).map(line => line.split('\t')).map(([code, name]) => [name, code[0]]));
+    return git(['diff', '--no-color', '-U3', a, b]).out.split(/^diff --git /m).slice(1).map(part => {
+      const filename = / b\/(\S+)\n/.exec(part)[1];
+      return { filename, status: { M: 'modified', A: 'added', D: 'removed' }[codes.get(filename)] || 'renamed', patch: part.slice(part.indexOf('@@')) };
+    });
+  };
+  const answer = endpoint => {
+    let match;
+    if (endpoint === `repos/${REPOSITORY}`) return { default_branch: 'main' };
+    if ((match = new RegExp(`^repos/${REPOSITORY}/compare/([^.]+)\\.\\.\\.([^?]+)`).exec(endpoint))) {
+      const [a, b] = [resolve(decodeURIComponent(match[1])), resolve(decodeURIComponent(match[2]))];
+      const mergeBase = git(['merge-base', a, b]).out;
+      const state = a === b ? 'identical' : mergeBase === a ? 'ahead' : mergeBase === b ? 'behind' : 'diverged';
+      const commits = git(['rev-list', '--reverse', '--parents', `${a}..${b}`]).out.split('\n').filter(Boolean)
+        .map(line => line.split(' ')).map(([sha, ...parents]) => ({ sha, parents: parents.map(parent => ({ sha: parent })) }));
+      return { status: state, total_commits: commits.length, commits, merge_base_commit: { sha: mergeBase }, files: files(mergeBase, b) };
+    }
+    if ((match = new RegExp(`^repos/${REPOSITORY}/commits/([0-9a-f]{40})$`).exec(endpoint))) return { sha: match[1], files: files(`${match[1]}^`, match[1]) };
+    if ((match = new RegExp(`^repos/${REPOSITORY}/contents/(.+)\\?ref=([0-9a-f]{40})$`).exec(endpoint))) {
+      const file = match[1].split('/').map(decodeURIComponent).join('/');
+      const shown = spawnSync('git', ['show', `${match[2]}:${file}`], { cwd: dir });
+      return shown.status === 0 ? { encoding: 'base64', content: shown.stdout.toString('base64') } : null;
+    }
+    return null;
+  };
+  // Every answer a reader asks for, recorded for the finder's --live file.
+  const api = {};
+  const answers = new Map();
+  const transport = { request: (method, endpoint) => {
+    if (method === 'GET' && !answers.has(endpoint)) answers.set(endpoint, answer(endpoint));
+    const json = method === 'GET' ? answers.get(endpoint) : null;
+    if (json) api[endpoint] = json;
+    return json ? { status: 200, json } : { status: 404, json: null };
+  } };
+  return { api, transport };
+}
+
+// A scratch repository: the reviewed change on `pr`, main's four changes each on its own branch and all
+// merged into main, a side branch that never reached main, and one PR head per case.
+let built = null;
+// Removed once every test is done (a hook added inside a test would run when that test ends).
+test.after(() => built && fs.rmSync(built.dir, { recursive: true, force: true }));
+function scratch() {
+  if (built) return built;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-resolution-'));
+  const { run, git, status, write, commit } = repo(dir);
+  const table = (beta, gamma) => ['| Skill | Use |', '|---|---|', '| alpha | one |', `| beta | ${beta} |`, `| gamma | ${gamma} |`, '| delta | four |'];
+  const guard = body => ['function act(allowed) {', '  prepare();', ...body, '}'];
+  const rules = added => ['const rules = [', "  'one',", ...added, '];'];
+  const config = retries => ['module.exports = {', `  retries: ${retries},`, "  name: 'x',", '};'];
+  run(['init', '-q', '-b', 'main']);
+  write('docs/table.md', table('two', 'three'));
+  write('src/guard.js', guard(['  doThing();']));
+  write('src/rules.js', rules([]));
+  write('src/config.js', config('1'));
+  write('src/other.js', ['const a = 1;', '', '', '', '', 'const z = 26;']);
+  const base = commit('base');
+  run(['checkout', '-q', '-b', 'pr']);
+  write('docs/table.md', table('two, reviewed', 'three'));
+  write('src/guard.js', guard([GUARD, '  doThing();']));
+  write('src/rules.js', rules(["  'branch-rule',"]));
+  write('src/config.js', config('2'));
+  const reviewed = commit('reviewed change');
+  const mainChange = (name, file, lines) => { run(['checkout', '-q', '-b', name, base]); write(file, lines); return commit(`main: ${name}`); };
+  // The 8 Dec bd6947e shape: main edits the table row right under the one the branch edits.
+  const mains = {
+    table: mainChange('m-table', 'docs/table.md', table('two', 'three, from main')),
+    guard: mainChange('m-guard', 'src/guard.js', guard(['  doThing(context);'])),
+    rules: mainChange('m-rules', 'src/rules.js', rules(["  'main-rule',"])),
+    config: mainChange('m-config', 'src/config.js', config('3')),
+  };
+  const side = mainChange('side', 'docs/table.md', table('two', 'three, never on main'));
+  run(['checkout', '-q', 'main']);
+  run(['merge', '-q', '--no-ff', '-m', 'main takes its four changes', 'm-table', 'm-guard', 'm-rules', 'm-config']);
+  const mainTip = git(['rev-parse', 'HEAD']).out;
+  // Each case: the reviewed head merges `branch`; git must stop on a conflict; `files` are the fix.
+  const from = (start, branch, name, files) => {
+    run(['checkout', '-q', '-B', `case-${name}`, start]);
+    assert.equal(status(['merge', '-q', '--no-ff', '-m', `Merge ${branch} (${name})`, branch], [0, 1]), 1, `${name}: git stops on the conflict`);
+    for (const [file, lines] of Object.entries(files)) write(file, lines);
+    run(['add', '-A']);
+    run(['commit', '-q', '--no-edit']);
+    return git(['rev-parse', 'HEAD']).out;
+  };
+  const both = { 'docs/table.md': table('two, reviewed', 'three, from main') };
+  const heads = {
+    tableInPlace: from(reviewed, 'm-table', 'table-in-place', both),
+    guardInPlace: from(reviewed, 'm-guard', 'guard-in-place', { 'src/guard.js': guard([GUARD, '  doThing(context);']) }),
+    guardMoved: from(reviewed, 'm-guard', 'guard-moved', { 'src/guard.js': guard(['  doThing(context);', GUARD]) }),
+    keepBoth: from(reviewed, 'm-rules', 'keep-both', { 'src/rules.js': rules(["  'branch-rule',", "  'main-rule',"]) }),
+    combined: from(reviewed, 'm-config', 'combined', { 'src/config.js': config('2 // main asked for 3') }),
+    dropMain: from(reviewed, 'm-table', 'drop-main', { 'docs/table.md': table('two, reviewed', 'three') }),
+    outside: from(reviewed, 'm-table', 'outside', { ...both, 'src/other.js': ['const a = 2;', '', '', '', '', 'const z = 26;'] }),
+    notMain: from(reviewed, 'side', 'not-main', { 'docs/table.md': table('two, reviewed', 'three, never on main') }),
+    // All of main at once: the table and guard fixed in place; the rules inserted at one place and the
+    // config line both sides changed have no in-place merge.
+    allButRules: from(reviewed, 'main', 'all-but-rules', { ...both, 'src/guard.js': guard([GUARD, '  doThing(context);']), 'src/rules.js': rules(["  'main-rule',", "  'branch-rule',"]), 'src/config.js': config('2') }),
+  };
+  // A commit of its own after an in-place fix.
+  run(['checkout', '-q', '-B', 'case-fix-after', heads.tableInPlace]);
+  write('src/rules.js', rules(["  'branch-rule',", "  'later-rule',"]));
+  heads.fixAfter = commit('a change after the review');
+
+  const { api, transport } = restTransport(dir, git);
+  for (const head of Object.values(heads)) carryReader({ repository: REPOSITORY, transport }).resolution(reviewed, head);
+  built = { dir, reviewed, heads, api, transport };
+  return built;
+}
+
+test('in-place merge: changes that only touch apply each at its own place; the same lines or one insertion point stay a conflict', () => {
+  const base = ['a', 'b', 'c'];
+  // Branch changes b, main changes c (touching): git calls it a conflict; in place both apply.
+  assert.equal(mergeLines(base, ['a', 'B', 'c'], ['a', 'b', 'C']), null, 'git merge: touching is a conflict');
+  assert.deepEqual(mergeLines(base, ['a', 'B', 'c'], ['a', 'b', 'C'], { inPlace: true }), ['a', 'B', 'C']);
+  // An insertion right before a line the other side changes goes before the changed line.
+  assert.deepEqual(mergeLines(base, ['a', 'guard', 'b', 'c'], ['a', 'b2', 'c'], { inPlace: true }), ['a', 'guard', 'b2', 'c']);
+  // Two insertions at one place: whose order nobody wrote.
+  assert.equal(mergeLines(base, ['a', 'x', 'b', 'c'], ['a', 'y', 'b', 'c'], { inPlace: true }), null);
+  // Both sides changing the same line.
+  assert.equal(mergeLines(base, ['a', 'B1', 'c'], ['a', 'B2', 'c'], { inPlace: true }), null);
+  // The same change on both sides is one change.
+  assert.deepEqual(mergeLines(base, ['a', 'B', 'c'], ['a', 'B', 'c'], { inPlace: true }), ['a', 'B', 'c']);
+  // Two insertions at one place stay a conflict when one is fused with a changed line (G2 M1 on PR 2101):
+  // a guard added with a changed call, against an effect inserted before that call.
+  assert.equal(mergeLines(base, ['a', 'x', 'b', 'c'], ['a', 'guard', 'b2', 'c'], { inPlace: true }), null, 'insert at the start of a growing change');
+  assert.equal(mergeLines(base, ['a2', 'x', 'b', 'c'], ['a', 'guard', 'b', 'c'], { inPlace: true }), null, 'insert at the end of a growing change');
+  assert.equal(mergeLines(base, ['a2', 'x', 'b', 'c'], ['a', 'y', 'b2', 'c'], { inPlace: true }), null, 'two growing changes that touch');
+  // A one-for-one change touching an insertion or another one-for-one change has one place for each line.
+  assert.deepEqual(mergeLines(base, ['a2', 'b', 'c'], ['a', 'guard', 'b', 'c'], { inPlace: true }), ['a2', 'guard', 'b', 'c']);
+  assert.deepEqual(mergeLines(base, ['a', 'c'], ['a', 'guard', 'b', 'c'], { inPlace: true }), ['a', 'guard', 'c'], 'a removal adds no line beside the insertion');
+});
+
+// The G2 probe shapes for PR 2101 M1 (real git merges): base `prepare(); doThing();`, one file per case
+// so all main changes sit on one main. Each fix is what an in-place merge that ignores the shared
+// insertion point would write.
+let fusedBuilt = null;
+test.after(() => fusedBuilt && fs.rmSync(fusedBuilt.dir, { recursive: true, force: true }));
+function fusedScratch() {
+  if (fusedBuilt) return fusedBuilt;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-resolution-fused-'));
+  const { run, git, status, write, commit } = repo(dir);
+  const act = body => ['function act(ok) {', ...body, '}'];
+  const OK = '  if (!ok) return;';
+  const cases = {
+    // The PR inserts an effect before doThing(); main adds a guard there and changes the call.
+    effectBeforeMainsGuard: { pr: ['  prepare();', '  sendEmail();', '  doThing();'], main: ['  prepare();', OK, '  doThing(ctx);'], fix: ['  prepare();', '  sendEmail();', OK, '  doThing(ctx);'] },
+    // The PR changes prepare() and adds an effect after it; main inserts a guard before doThing().
+    prTailFused: { pr: ['  prepare(true);', '  sendEmail();', '  doThing();'], main: ['  prepare();', OK, '  doThing();'], fix: ['  prepare(true);', '  sendEmail();', OK, '  doThing();'] },
+    // Touching at the end: main changes doThing() and adds a line after it; the PR inserts an effect there.
+    mainTailFused: { pr: ['  prepare();', '  doThing();', '  sendEmail();'], main: ['  prepare();', '  doThing(ctx);', '  audit();'], fix: ['  prepare();', '  doThing(ctx);', '  audit();', '  sendEmail();'] },
+    // Controls: two plain insertions at one place; neighbouring one-for-one changes (the table shape).
+    twoInsertions: { pr: ['  prepare();', '  sendEmail();', '  doThing();'], main: ['  prepare();', OK, '  doThing();'], fix: ['  prepare();', '  sendEmail();', OK, '  doThing();'] },
+    neighbours: { pr: ['  prepare(true);', '  doThing();'], main: ['  prepare();', '  doThing(ctx);'], fix: ['  prepare(true);', '  doThing(ctx);'] },
+  };
+  const file = name => `src/${name}.js`;
+  run(['init', '-q', '-b', 'main']);
+  for (const name of Object.keys(cases)) write(file(name), act(['  prepare();', '  doThing();']));
+  const base = commit('base');
+  for (const [name, shape] of Object.entries(cases)) write(file(name), act(shape.main));
+  commit('main: every case');
+  const reviewed = {}, heads = {};
+  for (const [name, shape] of Object.entries(cases)) {
+    run(['checkout', '-q', '-B', `pr-${name}`, base]);
+    write(file(name), act(shape.pr));
+    reviewed[name] = commit(`reviewed ${name}`);
+    assert.equal(status(['merge', '-q', '--no-ff', '-m', `Merge main (${name})`, 'main'], [0, 1]), 1, `${name}: git stops on the conflict`);
+    write(file(name), act(shape.fix));
+    run(['add', '-A']);
+    run(['commit', '-q', '--no-edit']);
+    heads[name] = git(['rev-parse', 'HEAD']).out;
+  }
+  fusedBuilt = { dir, reviewed, heads, transport: restTransport(dir, git).transport };
+  return fusedBuilt;
+}
+
+test('a fix where both sides add lines at one place is never carried, though one side added them with a changed line', () => {
+  const { reviewed, heads, transport } = fusedScratch();
+  const reader = carryReader({ repository: REPOSITORY, transport });
+  const verdicts = Object.fromEntries(Object.keys(heads).map(name => [name, reader.resolution(reviewed[name], heads[name]).verdict]));
+  assert.deepEqual(verdicts, { effectBeforeMainsGuard: 'SHORT', prTailFused: 'SHORT', mainTailFused: 'SHORT', twoInsertions: 'SHORT', neighbours: 'CARRY' });
+  // The short review is shown where the effect landed against main's guard.
+  const [entry] = reader.resolution(reviewed.effectBeforeMainsGuard, heads.effectBeforeMainsGuard).files;
+  assert.equal(entry.file, 'src/effectBeforeMainsGuard.js');
+  assert.ok(entry.lines.includes('+   sendEmail();'), entry.lines.join('\n'));
+});
+
+test('the carry reader: an in-place fix carries, other fixes are short reviews listing their lines, anything more is a full delta', () => {
+  const { reviewed, heads, transport } = scratch();
+  const reader = carryReader({ repository: REPOSITORY, transport });
+  const verdicts = Object.fromEntries(Object.entries(heads).map(([name, head]) => [name, reader.resolution(reviewed, head).verdict]));
+  assert.deepEqual(verdicts, {
+    tableInPlace: 'CARRY', guardInPlace: 'CARRY',
+    guardMoved: 'SHORT', keepBoth: 'SHORT', combined: 'SHORT', dropMain: 'SHORT', allButRules: 'SHORT',
+    outside: 'FULL', notMain: 'FULL', fixAfter: 'FULL',
+  });
+  // The plain answer agrees: only CARRY carries.
+  assert.equal(reader(reviewed, heads.tableInPlace), true);
+  assert.equal(reader(reviewed, heads.guardMoved), false);
+  assert.equal(reader(reviewed, heads.outside), false);
+  const lines = name => reader.resolution(reviewed, heads[name]).files.map(entry => [entry.file, entry.lines]);
+  // The reviewed guard moved after its action: listed against the in-place merge.
+  // The listing shows one line moving past the other (which one the line diff picks is its own choice).
+  const [[movedFile, moved]] = lines('guardMoved');
+  assert.equal(movedFile, 'src/guard.js');
+  assert.equal(moved.length, 2);
+  assert.deepEqual(moved.map(line => line[0]).sort(), ['+', '-']);
+  assert.equal(moved[0].slice(2), moved[1].slice(2));
+  assert.ok([GUARD, '  doThing(context);'].includes(moved[0].slice(2)));
+  // Two insertions at one place: the branch's line as placed on main.
+  assert.deepEqual(lines('keepBoth'), [['src/rules.js', ["+   'branch-rule',"]]]);
+  // Both changed one line: main's line dropped and the combined line, against main.
+  assert.deepEqual(lines('combined'), [['src/config.js', ['-   retries: 3,', '+   retries: 2 // main asked for 3,']]]);
+  // Main's row change dropped: listed as gone from the in-place merge.
+  assert.deepEqual(lines('dropMain'), [['docs/table.md', ['- | gamma | three, from main |', '+ | gamma | three |']]]);
+  // Several files at once: only those no in-place merge exists for are listed (one place, one line).
+  assert.deepEqual(lines('allButRules').map(([file]) => file), ['src/config.js', 'src/rules.js']);
+});
+
+test('a text the reader cannot read leaves the answer unknown, never carried', () => {
+  const { reviewed, heads, transport } = scratch();
+  assert.equal(carryReader({ repository: REPOSITORY, transport }).resolution(reviewed, heads.tableInPlace).verdict, 'CARRY', 'carried with every text read');
+  const dropContents = { request: (method, endpoint) => (endpoint.includes('/contents/') ? { status: 0, json: null } : transport.request(method, endpoint)) };
+  const reader = carryReader({ repository: REPOSITORY, transport: dropContents });
+  assert.equal(reader.resolution(reviewed, heads.tableInPlace).verdict, 'UNKNOWN');
+  assert.equal(reader(reviewed, heads.tableInPlace), 'unknown');
+});
+
+test('the listing command prints the class, the class line and the lines; bad arguments exit 2', () => {
+  const { reviewed, heads, transport } = scratch();
+  const short = resolutionCheck.run(['--from', reviewed, '--to', heads.keepBoth, '--repo', REPOSITORY], { transport });
+  assert.equal(short.code, 0);
+  assert.match(short.text, /^SHORT: /);
+  assert.ok(short.text.includes(`\nReview class: merge-resolution from=${reviewed}\n`), short.text);
+  assert.ok(short.text.includes("src/rules.js (merge ") && short.text.includes("  +   'branch-rule',"), short.text);
+  const json = JSON.parse(resolutionCheck.run(['--from', reviewed, '--to', heads.keepBoth, '--repo', REPOSITORY, '--json'], { transport }).text);
+  assert.equal(json.verdict, 'SHORT');
+  assert.equal(json.class_line, `Review class: merge-resolution from=${reviewed}`);
+  assert.match(resolutionCheck.run(['--from', reviewed, '--to', heads.tableInPlace, '--repo', REPOSITORY], { transport }).text, /^CARRY: /);
+  assert.match(resolutionCheck.run(['--from', reviewed, '--to', heads.outside, '--repo', REPOSITORY], { transport }).text, /^FULL: /);
+  assert.equal(resolutionCheck.run(['--from', 'main', '--to', heads.outside, '--repo', REPOSITORY], { transport }).code, 2);
+  assert.equal(resolutionCheck.run(['--from', reviewed, '--to', heads.outside, '--repo', 'not a repo'], { transport }).code, 2);
+  assert.equal(resolutionCheck.run(['--to'], { transport }).code, 2);
+});
+
+test('a short review names the PASS it starts from in one exact class line; anything else that names the class does not read', () => {
+  const sha = 'a'.repeat(40);
+  assert.equal(resolutionFrom(['Lows: 0']), null);
+  assert.equal(resolutionFrom([`Review class: merge-resolution from=${sha}`, 'Lows: 0']), sha);
+  assert.equal(resolutionFrom(['Review class: merge-resolution']), 'invalid');
+  assert.equal(resolutionFrom([`Review class: merge-resolution from=${sha.slice(0, 12)}`]), 'invalid');
+  assert.equal(resolutionFrom([`review class: Merge-Resolution from=${sha}`]), 'invalid');
+  assert.equal(resolutionFrom([`Review class: merge-resolution from=${sha}`, `Review class: merge-resolution from=${sha}`]), 'invalid');
+  assert.equal(resolutionFrom(['Review class: wording-only']), null);
+});
+
+test('the finder: an in-place fix boards on its carried PASS; a fix with lines to check asks for a short review; a short review stands only where it still holds', t => {
+  const f = fixture(t);
+  const { reviewed, heads, api } = scratch();
+  const at = (sha, when, extra = '') => ({ body: `Toolkit-G2: PASS ${sha} tier=NORMAL\n${G2_STAMP}\n${extra}Lows: 0\nMediums: 0\n---\nReport: evidence/g2.md`, user: { login: 'example-builder' }, author_association: 'OWNER', created_at: `2026-12-14T00:0${when}:00Z`, html_url: `https://example.test/c/${when}` });
+  const first = at(reviewed, 1);
+  const shortAt = (head, line = `Review class: merge-resolution from=${reviewed}\n`) => at(head, 2, line);
+  const cases = [
+    [1, heads.tableInPlace, [first]],
+    [2, heads.guardMoved, [first]],
+    [3, heads.outside, [first]],
+    [4, heads.guardMoved, [first, shortAt(heads.guardMoved)]],
+    [5, heads.outside, [first, shortAt(heads.outside)]],
+    [6, heads.guardMoved, [first, shortAt(heads.guardMoved, 'Review class: merge-resolution\n')]],
+    [7, heads.guardMoved, [shortAt(heads.guardMoved)]],
+  ];
+  const pulls = cases.map(([number, head]) => ({ number, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: head },
+    body: `Change ${number}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}` }));
+  const live = path.join(f.root, 'facts.json');
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', viewer: 'example-builder', pulls,
+    comments: Object.fromEntries(cases.map(([number, , comments]) => [number, comments])),
+    ...checkFacts.liveAll(pulls.map(pull => [pull.head.sha, green])),
+    files: Object.fromEntries(pulls.map(pull => [pull.number, ['src/guard.js', 'docs/table.md']])), api }));
+  const out = path.join(f.root, 'found.json');
+  const result = train.run(['find', '--out', out, '--live', live, '--pr', cases.map(([number]) => number).join(',')], f.repo, f.opts);
+  const reasons = Object.fromEntries((result.skipped || []).map(line => [line.slice(0, line.indexOf(':')), line.slice(line.indexOf(':') + 2)]));
+  assert.deepEqual(result.ready, ['#1', '#4'], JSON.stringify(result));
+  const short = reviewed.slice(0, 12);
+  const member = JSON.parse(fs.readFileSync(out, 'utf8')).members[0];
+  assert.deepEqual([member.pr, member.g2], [1, `https://example.test/c/1 (PASS at ${short}, carried over main merges that are clean, generated-only or fixed in place, and version bumps)`]);
+  assert.match(reasons['#2'] || '', new RegExp(`its PASS at ${short} does not carry to it: a main merge since fixed a conflict in src/guard\\.js with lines to check, so it needs a short resolution review of only those lines \\(brief and verdict: Review class: merge-resolution from=${reviewed}\\), listed by node "[^"]+/repo/scripts/toolkit-merge-resolution\\.cjs" --from ${reviewed} --to ${heads.guardMoved} --repo ${REPOSITORY}$`));
+  assert.match(reasons['#3'] || '', new RegExp(`its PASS at ${short} does not carry to it \\(a commit since is more than a version bump or a main merge whose conflict fixes alone hold lines to check\\): it needs a delta review$`));
+  assert.match(reasons['#5'] || '', new RegExp(`is a short resolution review from ${short}, but the commits since ${short} are more than main merges whose conflict fixes alone hold lines to check: it needs a full delta review from its last full PASS$`));
+  assert.match(reasons['#6'] || '', /has a merge-resolution class line that does not read/);
+  assert.match(reasons['#7'] || '', new RegExp(`is a short resolution review from ${short}, which has no PASS: it needs a full delta review`));
+});
