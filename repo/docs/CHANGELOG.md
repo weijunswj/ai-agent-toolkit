@@ -1,5 +1,28 @@
 # Toolkit Changelog
 
+## 3.311.1
+
+### Fixed
+
+- **A held closed-PR watermark is now reported:** in an organisation's repository run only by the cloud sweep, the GitHub login is never read, so the sweep kept the closed-PR watermark before every person's close it could not judge, read more closed pull requests each pass, and said nothing. A complete pass that keeps the watermark for that reason now raises one `PR_SCAN_HELD` finding on the parent; its report names the held watermark, the pull requests it could not judge and why the login is unread. Running refresh from the controller's own computer, signed in with gh, judges them, moves the watermark and resolves it.
+- **A test now proves the watermark still moves while the login is unread:** a pass that cannot read the login still moves the watermark past closes it can judge (a bot's, or one its task already records); no test checked that before, so code that held it for every close passed.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** it adds the finding code `PR_SCAN_HELD`, which older copies refuse.
+
+## 3.311.0
+
+### Fixed
+
+- **Push checks read an escaped `>` or `<` before `&` as text:** `echo \>&git push origin feature` ran the push in bash while the credential, force-push and evidence-store checks read it as words of `echo`, so a committed credential went out unchecked. Both shell readers, and the gh command reader the merge hold and issue-closure checks use, now treat only an unescaped `<` or `>` as the start of a redirection like `2>&1`.
+- **Push checks read a backtick redirection target as one word:** `` git push origin feature > `echo push.log` `` read the words inside the backticks as branches, so the credential check could not resolve them and checked nothing. The push checks now read a line with a backtick two bash ways: with each backtick span kept whole, as bash runs it, and with the backtick escaping the next character, so a push after `;` or a line break with more of an unquoted span after it, or after an ANSI-C `$'...'` quote that holds a backtick, is still read. Where PowerShell may run the line (Claude Code's PowerShell tool, Codex), it is read the PowerShell way too.
+
+### Added
+
+- **Saved keys before "no access":** the global rules' Tool Preference section tells every agent to check the saved keys (`toolkit env status`, names only) and use a fitting one through `toolkit env run` before saying a key or token is missing, and to name `toolkit env edit` when none fits. The controller rules point capability checks at it.
+- **Split big tasks to fill idle lanes:** the controller rules say that when free lanes outnumber tasks ready to start, the controller splits the biggest remaining tasks along file lines into new tasks with `programme.cjs file`, moving the split rows and recording one decision on the source task; the open-PR cap and one gate per task still hold.
+
 ## 3.310.5
 
 ### Fixed

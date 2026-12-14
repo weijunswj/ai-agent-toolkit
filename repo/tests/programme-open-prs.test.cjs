@@ -555,6 +555,33 @@ test('T18: a pull request closed while the login is unread keeps the watermark, 
   assert.equal(watermark(), iso(START + 3 * HOUR));
 });
 
+// PR 2073 G2 L4: a pass with the login unread still moves the watermark past the closes it can judge: a
+// bot's merged pull request, and ours that merged after its task recorded it. Red on a mutant that holds
+// the watermark for every close past it (own-account.cjs unjudgedCloses): it stayed at the seeded time.
+test('T19: with the login unread, the watermark still moves past closes it can judge (a bot\'s, and ours its task recorded)', () => {
+  const fx = fixture([{ issue: 500, doc: active() }], { min_toolkit: READY });
+  fx.blind = false;
+  const request = fx.github.request.bind(fx.github);
+  fx.github.request = (method, endpoint, body) => (fx.blind && endpoint === 'user' ? { status: 502, json: null } : request(method, endpoint, body));
+  const watermark = () => fx.parent().private?.graph_pr_watermark ?? null;
+  const withoutTask = () => (fx.parent().attention || []).filter(entry => entry.code === 'PR_WITHOUT_TASK' && entry.state === 'new').map(entry => entry.issue);
+  fx.pr(42, { author: PERSON, branch: 'task/500', body: 'Our slice.\n\nRefs #500', head: sha('e') });
+  fx.pass();
+  assert.equal(fx.store.read('child', 500).doc.pr?.number, 42, 'our open pull request is recorded while the login is read');
+  const seeded = watermark();
+  assert.equal(seeded, iso(START));
+  fx.github.clock = START + HOUR;
+  fx.pr(42, { author: PERSON, branch: 'task/500', body: 'Our slice.\n\nRefs #500', head: sha('e'), merged: true, mergedAt: iso(START + HOUR) });
+  fx.pr(41, { author: 'helper-app[bot]', branch: 'bot/41', body: 'Bot change, no task.', head: sha('9'), merged: true, mergedAt: iso(START + HOUR) });
+  fx.now = START + 2 * HOUR; fx.github.clock = fx.now;
+  fx.blind = true;
+  fx.pass();
+  assert.deepEqual(withoutTask(), [41], 'the bot\'s close is judged');
+  assert.ok(fx.store.read('child', 500).doc.prs.some(pr => pr.number === 42 && pr.state === 'MERGED'), 'and ours, by the claim on record');
+  assert.equal(watermark(), iso(START + 2 * HOUR), 'so the watermark moves past both');
+  assert.deepEqual((fx.parent().attention || []).filter(entry => entry.code === 'PR_SCAN_HELD'), [], 'and nothing is held');
+});
+
 // Guard (the invariant): reads only. Runs last, over every request the tests above made.
 test('T15: no request writes a pull request or a run, and nothing is posted on an open unowned one', () => {
   assert.ok(worlds.length >= 10);
