@@ -12,8 +12,8 @@
 //                                      record's GitHub time reads: 07:30 in Singapore on the 29th is the 28th)
 // Anything else is unreadable and comes back for a hand recheck each day. The reader is default-deny
 // over exactly this subset: lower-case clause words, single spaces, ASCII digits, a real date and text
-// after the colon; nothing is inferred from free text. Pure functions only: the facts are read by the
-// caller (the sweep, or the status read) and passed in.
+// after the colon; nothing else is inferred from free text but the lane's own slot waits (slotWait). Pure
+// functions only: the facts are read by the caller (the sweep, or the status read) and passed in.
 
 const CLAUSES = Object.freeze([
   { kind: 'task', pattern: /^task #([1-9][0-9]{0,8}): \S/ },
@@ -38,11 +38,13 @@ function utcDay(time) {
   return Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 10) : '';
 }
 
+// Control characters, line and paragraph separators, a byte order mark, zero-width and direction marks:
+// none belongs in a one-line blocker, and each can make the text read differently.
+const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]/;
+
 // What one blocker waits on: { kind, target, after? }, or null when no check can read it.
 function blockerWait(text) {
-  // Control characters, line and paragraph separators, a byte order mark, zero-width and direction
-  // marks: none belongs in a one-line blocker, and each can make the text read differently.
-  if (typeof text !== 'string' || text.length > 500 || /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]/.test(text)) return null;
+  if (typeof text !== 'string' || text.length > 500 || UNSAFE.test(text)) return null;
   for (const { kind, pattern } of CLAUSES) {
     const match = pattern.exec(text);
     if (!match) continue;
@@ -58,14 +60,38 @@ function isOwnerRecord(entry) {
   return Boolean(entry?.record) && OWNER_KINDS.test(String(entry.text || '').split('\n').find(line => line.trim()) || '');
 }
 
-// Whether one blocker is the lane's own wait, never a prerequisite (INT-TK421-1675, -1702): a readable
-// `task #<n>` naming the task itself (`issue`) or the programme's parent (`parent`). Neither can be met
-// while the task is open (the task closes only once its own work is done, and the parent closes last), so
-// such a blocker only ever said the task waits for a build slot, a lane, its own gate or a controller
-// handover. Nothing is read from the free text: a blocker no clause reads is never a lane wait.
+// The first reason a blocker gives (its text after the clause, or all of it without one, up to the first ";"
+// or full stop) when that reason is a wait for a build slot, a free lane or the pick order (#1808 row 63,
+// owner, 14 Dec 2026), in one of these shapes: slots or lanes that are full or in use ("build slots are
+// full", "build slots: all in use", "lanes are all taken"), slots that go by the pick order, no free slot,
+// a wait for the pick order, or a wait for or a start in a free slot or lane. Default-deny: the slot or
+// lane must end its phrase ("waits for the slot reader" is no slot wait), and only that first reason is
+// read, so a real prerequisite that mentions a slot later ("lands first; that frees a build slot") holds.
+const SLOT = String.raw`(?:free |open |build )*(?:slots?|lanes?)(?=$|[,:(]| (?:to|that|by|in|after|before|for|then|frees?|opens?|left|free|open|available|yet|now|until)\b)`;
+const SLOT_REASON = [
+  /^(?:the |all (?:[0-9]{1,3} )?)?(?:build |free |open )?(?:slots?|lanes?)(?: \([^)]*\))?(?::| (?:are|is|were|stay|stays|remain|remains)) (?:all |still )?(?:full|in use|taken|busy|occupied)\b/i,
+  /^(?:the )?(?:build |free |open )?(?:slots?|lanes?) (?:go|goes) by the pick order\b/i,
+  /^(?:waits? (?:for|on) |waiting (?:for|on) |by |in |next in )(?:the )?pick order\b/i,
+  new RegExp(String.raw`^no ${SLOT}`, 'i'),
+  new RegExp(String.raw`^(?:waits?|waiting|queued) (?:for|on) (?:a |an |the |the next )?${SLOT}`, 'i'),
+  new RegExp(String.raw`^(?:starts?|runs?|builds?|goes) (?:in|into|at|with) (?:a |an |the |the next )?${SLOT}`, 'i'),
+];
+const CLAUSE_HEAD = /^(?:task #[1-9][0-9]{0,8}|pr #[1-9][0-9]{0,8}|toolkit [0-9.]+|owner #[1-9][0-9]{0,8} after [0-9-]+): /;
+
+function slotWait(text) {
+  if (typeof text !== 'string' || text.length > 500 || UNSAFE.test(text)) return false;
+  const reason = text.replace(CLAUSE_HEAD, '').split(/;|\.(?:\s|$)/)[0].trim();
+  return SLOT_REASON.some(pattern => pattern.test(reason));
+}
+
+// Whether one blocker is the lane's own wait, never a prerequisite (INT-TK421-1675, -1702; #1808 row 63): a
+// readable `task #<n>` naming the task itself (`issue`) or the programme's parent (`parent`), which cannot
+// be met while the task is open, or any blocker, whatever it names, whose first reason is a wait for a build
+// slot, a free lane or the pick order (slotWait). On 14 Dec 2026 six tasks read Blocked on "pr #2092: build
+// slots are full; a new G1 build starts in the next free slot by the pick order".
 function laneWait(text, { issue = null, parent = null } = {}) {
   const wait = blockerWait(text);
-  return wait?.kind === 'task' && [issue, parent].some(number => Number.isSafeInteger(number) && number === wait.target);
+  return (wait?.kind === 'task' && [issue, parent].some(number => Number.isSafeInteger(number) && number === wait.target)) || slotWait(text);
 }
 
 // One blocker checked against the facts read: 'met', 'unmet', 'dead' (a pull request it waits on was
@@ -79,8 +105,8 @@ function laneWait(text, { issue = null, parent = null } = {}) {
 // `compare` orders two versions (-1, 0, 1).
 function checkBlocker(text, facts, compare, own = {}) {
   const wait = blockerWait(text);
-  if (!wait) return { text, result: 'unreadable' };
   if (laneWait(text, own)) return { text, ...wait, result: 'lane' };
+  if (!wait) return { text, result: 'unreadable' };
   const fact = wait.kind === 'task' ? facts.issue(wait.target) : wait.kind === 'pr' ? facts.pr(wait.target)
     : wait.kind === 'toolkit' ? facts.version() : facts.ownerSince(wait.target, wait.after);
   if (fact === undefined) return { text, ...wait, result: 'unknown' };
