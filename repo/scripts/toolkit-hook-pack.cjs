@@ -39,6 +39,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue, knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
 const { expectErrors, expectationChanges, explainedRows } = require('./toolkit-hook-pack-expectations.cjs');
+const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const CORPUS_REL = 'repo/tests/hook-pack/corpus';
@@ -100,28 +101,6 @@ function pinnedModel(profile, member) {
   if (!pin) throw new Error(`the stack registry has no route ${profile}/${member}`);
   if (gateRoute.registryModel(pin.model) !== pin.model) throw new Error(`the pinned model ${pin.model} does not read back as itself`);
   return pin.model;
-}
-
-// fixture.repo.git_shape: one git file written in a shape git reads one way and a line-by-line reader
-// could read another, after every other fixture step. Each proves the governance read follows git.
-const GIT_SHAPES = Object.freeze({
-  // Git reads the origin (a carriage return is whitespace before a quoted subsection).
-  'config-cr-before-subsection': (gitDir) => rewrite(path.join(gitDir, 'config'), text => text.replace('[remote "origin"]', '[remote\r"origin"]')),
-  // Git refuses the file (only a space or tab may come between a key and its =).
-  'config-cr-before-equals': (gitDir) => rewrite(path.join(gitDir, 'config'), text => text.replace(/^(\s*)url = /m, '$1url\r= ')),
-  // Git opens the repository (an object id in upper case is still an object id).
-  'head-upper-case-id': (gitDir) => {
-    const ref = /^ref: (\S+)/.exec(fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8'));
-    const id = ref ? fs.readFileSync(path.join(gitDir, ...ref[1].split('/')), 'utf8').trim() : '';
-    if (!/^[0-9a-f]{40}$/.test(id)) throw new Error('fixture.repo.git_shape head-upper-case-id needs a commit on a loose branch ref');
-    fs.writeFileSync(path.join(gitDir, 'HEAD'), `${id.toUpperCase()}\n`);
-  },
-});
-function rewrite(file, change) {
-  const before = fs.readFileSync(file, 'utf8');
-  const after = change(before);
-  if (after === before) throw new Error(`fixture.repo.git_shape changed nothing in ${path.basename(file)}`);
-  fs.writeFileSync(file, after);
 }
 
 class UsageError extends Error {}
