@@ -187,3 +187,41 @@ test('hostile ids in the record or the environment never prove a Rewind', t => {
     hostile.expectDefaultDeny(assert, text => Boolean(desktop.rewindAncestors(S, environment(text), w.deps)?.ancestors), list);
   }
 });
+
+// #1807 S4: whether another session started this chat, from the app's own record (spawnedFrom). A
+// side chat the user opened (userFork) and the owner's own chat are not; anything the reader cannot
+// trust is 'unreadable', never an owner chat.
+test('the started-by reader says spawned only for a record naming another session, and unreadable for anything it cannot trust', t => {
+  const from = { sessionId: OTHER_CHAT, taskId: 'task_1', title: 'Fixture', sideSession: true, name: 'fixture' };
+  // [name, environment, files ([content, options]), expected]
+  const rows = [
+    ['a side session another session started', ENV, [[record({ spawnedFrom: from })]], 'spawned'],
+    ['a side chat the user opened', ENV, [[record({ spawnedFrom: { ...from, userFork: true, btw: true } })]], null],
+    ['the owner\'s own chat', ENV, [[record()]], null],
+    ['no desktop chat id (a terminal or IDE chat)', {}, [[record({ spawnedFrom: from })]], null],
+    ['a chat id not in the app form', { CLAUDE_CODE_HOST_SESSION_ID: CHAT.toUpperCase() }, [[record({ spawnedFrom: from })]], null],
+    ['userFork that is not true', ENV, [[record({ spawnedFrom: { ...from, userFork: 'true' } })]], 'spawned'],
+    ['no record for the chat', ENV, [], 'unreadable'],
+    ['spawnedFrom that is not an object', ENV, [[record({ spawnedFrom: 'x' })]], 'unreadable'],
+    ['spawnedFrom that is a list', ENV, [[record({ spawnedFrom: [from] })]], 'unreadable'],
+    ['spawnedFrom null', ENV, [[record({ spawnedFrom: null })]], 'unreadable'],
+    ['a record whose sessionId is another chat\'s', ENV, [[record({ sessionId: OTHER_CHAT })]], 'unreadable'],
+    ['a record that is not JSON', ENV, [['{"sessionId":']], 'unreadable'],
+    ['a record that is JSON null', ENV, [['null']], 'unreadable'],
+    ['a record over 4 MB', ENV, [[JSON.stringify({ ...record(), padding: 'x'.repeat(desktop.MAX_RECORD_BYTES) })]], 'unreadable'],
+    ['the chat\'s record in two accounts', ENV, [[record()], [record(), { account: 'claude_second' }]], 'unreadable'],
+  ];
+  for (const [name, environment, files, expected] of rows) {
+    const w = world(t);
+    for (const [content, options] of files) w.write(content, options);
+    assert.equal(desktop.startedBySession(environment, w.deps), expected, name);
+  }
+  const w = world(t);
+  fs.mkdirSync(path.join(w.folder(), `${CHAT}.json`));
+  assert.equal(desktop.startedBySession(ENV, w.deps), 'unreadable', 'a folder named like the record');
+  const throwing = { get CLAUDE_CODE_HOST_SESSION_ID() { throw new Error('fixture failure'); } };
+  assert.equal(desktop.startedBySession(throwing, {}), 'unreadable', 'a reader failure');
+  // Hostile text in the record's ids is never an owner chat or a side session the reader trusts as one.
+  const list = hostile.cases(hostile.FAMILIES).filter(shape => typeof shape.text === 'string');
+  hostile.expectDefaultDeny(assert, text => desktop.recordStartedBy(record({ sessionId: `${CHAT}${text}`, spawnedFrom: from }), CHAT) !== 'unreadable', list);
+});

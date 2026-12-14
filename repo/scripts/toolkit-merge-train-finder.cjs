@@ -33,8 +33,12 @@
 //     programme's carry reader (programme-owner-steps.cjs carryReader) answers exactly true: every commit
 //     since is a merge of the default branch git makes with no conflict, unchanged after, a merge whose
 //     only conflicts are in generated text CI checks (sync outputs, the rest of each file as git would
-//     merge it), or a commit that changes only version stamps and changelog notes. False or 'unknown'
-//     (a read that failed or came back cut short) never carries; that pull request needs a delta review;
+//     merge it) or are fixed to exactly both sides' changes, each at its own place, or a commit that
+//     changes only version stamps and changelog notes. False or 'unknown' (a read that failed or came back
+//     cut short) never carries; that pull request needs a delta review, a short one (only the lines
+//     toolkit-merge-resolution.cjs lists) when the conflict fixes alone hold lines to check. A PASS whose
+//     `Review class: merge-resolution from=<sha>` line marks a short review stands only while that still
+//     holds from <sha>, which has a PASS of its own;
 //   - or, with no PASS for the head, a scripted review carry (toolkit-review-carry.cjs) stands in: a
 //     FAIL whose `Carry: body-only uat=<state>` line says only the body failed, with the fixed body's
 //     UAT kept or made stricter; the shard-timing bot's manifest-only refresh; or a change to sync
@@ -116,6 +120,7 @@ const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cj
 const { prClaims } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
 const reviewCap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
+const resolutionCheck = require('./toolkit-merge-resolution.cjs');
 const { OwnAccount, aboardProblems, readSignedIn } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 
 const { VERDICT } = g2;
@@ -163,15 +168,10 @@ class GitHubFacts {
     return result.stdout.trim();
   }
   // Whether a PASS at `from` still holds at `to` (programme-owner-steps.cjs carryReader): true,
-  // false or 'unknown'. A read that fails is 'unknown'.
-  carries(from, to) {
-    this.#carries ??= carryReader({ repository: this.repository, transport: { request: (method, endpoint) => {
-      const result = spawnSync('gh', ['api', '--method', method, endpoint], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
-      if (result.error || result.status !== 0) return { status: 0, json: null };
-      try { return { status: 200, json: JSON.parse(result.stdout) }; } catch { return { status: 0, json: null }; }
-    } } });
-    return this.#carries(from, to);
-  }
+  // false or 'unknown'. A read that fails is 'unknown'. `resolution` gives the same answer as a class.
+  carries(from, to) { return this.#reader()(from, to); }
+  resolution(from, to) { return this.#reader().resolution(from, to); }
+  #reader() { return (this.#carries ??= carryReader({ repository: this.repository, transport: resolutionCheck.ghTransport() })); }
   #carries = null;
   // A task page's text (review-cap.cjs taskPageText: an issue body, a pull request's empty), or null when it
   // could not be read: the round cap reads the rows a verdict's findings need when they land as rows, one
@@ -211,12 +211,13 @@ class LiveFacts {
   mergeBase(base, head) { return (this.facts.merge_bases || {})[`${base}...${head}`] || base; }
   text(ref, file) { const value = (this.facts.contents || {})[`${ref}:${file}`]; return typeof value === 'string' ? value : null; }
   issueBody(number) { return reviewCap.taskPageText((this.facts.issues || {})[String(number)]); }
-  carries(from, to) {
+  carries(from, to) { return this.#reader()(from, to); }
+  resolution(from, to) { return this.#reader().resolution(from, to); }
+  #reader() {
     const api = this.facts.api || {};
-    this.reader ??= carryReader({ repository: this.repository, transport: {
+    return (this.reader ??= carryReader({ repository: this.repository, transport: {
       request: (method, endpoint) => (method === 'GET' && Object.hasOwn(api, endpoint) ? { status: 200, json: api[endpoint] } : { status: 404, json: null }),
-    } });
-    return this.reader(from, to);
+    } }));
   }
 }
 
@@ -393,6 +394,26 @@ function withAgentUat(member, body) {
 
 const higher = (a, b) => (TIERS.indexOf(a) > TIERS.indexOf(b) ? a : b);
 
+// Why a PASS at `head` that is a short resolution review (its `Review class: merge-resolution from=<sha>`
+// line, g2-verdict.cjs resolutionFrom) does not stand, or null (none, or it holds). It holds only while the
+// carry reader still calls every commit from `from` to `head` a main merge whose fixes alone hold lines to
+// check (SHORT) or none (CARRY), and `from` has a PASS of its own, which may itself be a short review
+// (followed back a few steps). Anything else needs a full delta review: a short review never covers a head
+// with more on it than its brief listed (INT-TK421-1647).
+const MAX_SHORT_CHAIN = 4;
+function resolutionProblem(comments, head, from, facts, depth = 0) {
+  if (from === null || from === undefined) return null;
+  const at = String(head).slice(0, 12);
+  const full = `it needs a full delta review from its last full PASS`;
+  if (from === 'invalid') return `its PASS at ${at} has a merge-resolution class line that does not read (one \`Review class: merge-resolution from=<full PASS head>\`): ${full}`;
+  const answer = facts.resolution(from, head).verdict;
+  if (answer !== 'CARRY' && answer !== 'SHORT') return `its PASS at ${at} is a short resolution review from ${from.slice(0, 12)}, but the commits since ${from.slice(0, 12)} ${answer === 'UNKNOWN' ? 'could not be read in full' : 'are more than main merges whose conflict fixes alone hold lines to check'}: ${full}`;
+  const before = verdictFor(comments, from);
+  if (!before || before.verdict !== 'PASS') return `its PASS at ${at} is a short resolution review from ${from.slice(0, 12)}, which has no PASS: ${full}`;
+  if (before.resolution !== null && depth + 1 >= MAX_SHORT_CHAIN) return `its PASS at ${at} follows ${MAX_SHORT_CHAIN} short resolution reviews in a row: ${full}`;
+  return resolutionProblem(comments, from, before.resolution, facts, depth + 1);
+}
+
 // What stands for the review at the head: a G2 PASS, a body-only FAIL carried forward, or a scripted
 // carry (toolkit-review-carry.cjs) when no verdict names the head. { verdict, tier, g2, route } or
 // { skip }. A carried pull request also needs a title and body the personal-data guard passes. `comments`
@@ -407,6 +428,8 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers, commen
   const read = (ref, file) => facts.text(ref, file);
   const carryProblem = () => (isShard ? carry.shardRefreshProblem(pull, files, read, base()) : carry.generatedSyncProblem(pull, files, read, base()));
   if (verdict && verdict.verdict === 'PASS') {
+    const short = resolutionProblem(comments, head, verdict.resolution, facts);
+    if (short) return { skip: short };
     // A pull request that would board as a scripted carry with no review at all keeps that route when it
     // also got a G2 PASS (a bot's shard refresh has no G1 stamp, so the reviewed route's RISKY stamp rule
     // would skip it, as PR 1611 was): only an off-pin G1 stamp counts against it. The PASS stands on its
@@ -426,8 +449,9 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers, commen
   let none = `no review verdict comment for its head ${String(head).slice(0, 12)}`;
   // The newest verdict is a PASS at an earlier head (#1430 row 11, g2-verdict.cjs movedPast, the judge the
   // turn-end owed check shares): it stands for this head only when the carry reader says every commit since
-  // is a clean or generated-only merge of main or a version-only bump. 'unknown' and false are not carried;
-  // that pull request needs a delta review.
+  // is a version-only bump or a merge of main that is clean, generated-only or fixed in place. 'unknown' and
+  // false are not carried; that pull request needs a delta review, a short one when only conflict fixes
+  // hold lines to check (SHORT).
   if (!Array.isArray(comments)) throw new TypeError('reviewFor needs the signed-in account\'s comments to judge a moved head');
   const moved = g2.movedPast(comments, head, (from, to) => facts.carries(from, to));
   if (moved) {
@@ -438,9 +462,14 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers, commen
       // A carried PASS is judged by the round cap like one at the head: its Lows still count.
       const cap = capProblem(pull, facts, comments, passed, moved.from);
       if (cap) return { skip: cap };
-      return { verdict: passed, tier: higher(byFiles, passed.tier), g2: `${passed.link} (PASS at ${from}, carried over clean or generated-only main merges and version bumps)`, route: { wording } };
+      // The PASS carried over may itself be a short resolution review: its own start must still hold.
+      const short = resolutionProblem(comments, moved.from, passed.resolution, facts);
+      if (short) return { skip: short };
+      return { verdict: passed, tier: higher(byFiles, passed.tier), g2: `${passed.link} (PASS at ${from}, carried over main merges that are clean, generated-only or fixed in place, and version bumps)`, route: { wording } };
     }
-    none += `; its PASS at ${from} does not carry to it (${carried === false ? 'a commit since is more than a clean or generated-only main merge or a version bump' : 'the commits since could not be read in full'}): it needs a delta review`;
+    const shortReview = carried === false && facts.resolution(moved.from, head);
+    if (shortReview && shortReview.verdict === 'SHORT') return { skip: `${none}; its PASS at ${from} does not carry to it: a main merge since fixed a conflict in ${[...new Set(shortReview.files.map(entry => entry.file))].join(', ')} with lines to check, so it needs a short resolution review of only those lines (brief and verdict: ${resolutionCheck.classLine(moved.from)}), listed by ${landing.node('toolkit-merge-resolution.cjs', `--from ${moved.from} --to ${head}${facts.repository ? ` --repo ${facts.repository}` : ''}`)}` };
+    none += `; its PASS at ${from} does not carry to it (${carried === false ? 'a commit since is more than a version bump or a main merge whose conflict fixes alone hold lines to check' : 'the commits since could not be read in full'}): it needs a delta review`;
   }
   if (!isShard && !isSync) return { skip: none };
   const problem = carryProblem();

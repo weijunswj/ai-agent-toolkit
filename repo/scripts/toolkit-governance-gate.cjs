@@ -308,6 +308,7 @@ function continued(inherit, current) {
     resumedFromSessionShell: inherit.resumedFromSessionShell === true || current.resumedFromSessionShell,
     resumeNeedsTypedMerge: inherit.resumeNeedsTypedMerge === true || current.resumeNeedsTypedMerge,
     ...(inherit.movedChatShell === true ? { movedChatShell: true } : {}),
+    ...(inherit.spawned === true || current.spawned ? { spawned: true } : {}),
     ...(startRecord ? { startRecord } : {}),
     resumed: true,
     ...(inherit.forked === true || current.forked ? { forked: true } : {}),
@@ -340,10 +341,15 @@ function continued(inherit, current) {
 // that returns true when the host's own record shows the chat this start runs in was moved. A
 // startup or resume it covers, for whatever session id, is then marked a launch from that shell
 // (origin automation, movedChatShell, kept on later starts), and so is any resume of a carried mark.
+//
+// The host's entry can also pass `startedBySession`, a function that returns 'spawned' when the
+// host's own record shows another session started this chat (a side session). The mark then notes
+// `spawned`, kept on every later start and carried by a continuation; the merge hold refuses
+// standing task auto-merge there, while typed lines and the merge card still count.
 class SessionEpochs {
-  #folder; #now; #registryOptions; #environment; #host; #continuation; #shellUnproven;
+  #folder; #now; #registryOptions; #environment; #host; #continuation; #shellUnproven; #startedBySession;
 
-  constructor({ registryOptions = {}, now = () => new Date(), environment = process.env, host = null, continuation = null, shellUnproven = null } = {}) {
+  constructor({ registryOptions = {}, now = () => new Date(), environment = process.env, host = null, continuation = null, shellUnproven = null, startedBySession = null } = {}) {
     this.#folder = path.join(governance.userStateDirectory(registryOptions), SESSIONS_FOLDER);
     this.#now = now;
     this.#registryOptions = registryOptions;
@@ -351,6 +357,7 @@ class SessionEpochs {
     this.#host = normaliseHost(host);
     this.#continuation = typeof continuation === 'function' ? continuation : null;
     this.#shellUnproven = typeof shellUnproven === 'function' ? shellUnproven : null;
+    this.#startedBySession = typeof startedBySession === 'function' ? startedBySession : null;
   }
 
   static #valid(key) { return typeof key === 'string' && key !== ''; }
@@ -380,7 +387,16 @@ class SessionEpochs {
   // replace it. A mark any resume wrote is never lost: that resume may have been an agent's run.
   static #lost(mark) {
     return !['user-started', 'automation'].includes(mark.origin) && mark.startRecord === 'missing' && mark.resumed !== true
-      && mark.resumedFromSessionShell !== true && mark.resumeNeedsTypedMerge !== true && mark.forked !== true && mark.movedChatShell !== true;
+      && mark.resumedFromSessionShell !== true && mark.resumeNeedsTypedMerge !== true && mark.forked !== true && mark.movedChatShell !== true
+      && mark.spawned !== true;
+  }
+
+  // Whether the host's own record says another session started this chat (see the class note). A
+  // failing input proves nothing here; the merge hold reads the record again and refuses standing
+  // when it cannot.
+  #spawnedNow() {
+    if (!this.#startedBySession) return false;
+    try { return this.#startedBySession() === 'spawned'; } catch { return false; }
   }
 
   // Whether the host's own record says this start runs in a moved chat's shell (see the class note).
@@ -458,9 +474,12 @@ class SessionEpochs {
         // say exactly why the reopened chat cannot approve. A fresh startup or fork has no mark yet.
         const startRecord = previous ? (previous.startRecord === 'missing' || previous.startRecord === 'unreadable' ? previous.startRecord : null)
           : existing ? 'unreadable' : ['resume', 'compact', 'clear'].includes(source) ? 'missing' : null;
-        provenance = inherit ? continued(inherit, { resumeHostSessionPresent, resumedFromSessionShell, resumeNeedsTypedMerge, automation: launched || mismatch, forked: source === 'fork' })
+        // A side session another session started (the host's record), kept on later starts.
+        const spawned = previous?.spawned === true || this.#spawnedNow();
+        provenance = inherit ? continued(inherit, { resumeHostSessionPresent, resumedFromSessionShell, resumeNeedsTypedMerge, automation: launched || mismatch, forked: source === 'fork', spawned })
           : { origin, resumeHostSessionPresent, resumedFromSessionShell, resumeNeedsTypedMerge,
             ...(movedChatShell ? { movedChatShell: true } : {}),
+            ...(spawned ? { spawned: true } : {}),
             ...(startRecord ? { startRecord } : {}),
             ...(RESUMED_SOURCES.includes(source) || previous?.resumed === true ? { resumed: true } : {}),
             ...(source === 'fork' || previous?.forked === true ? { forked: true } : {}),
@@ -497,6 +516,9 @@ class SessionEpochs {
 
   // Whether this session was started or resumed in a moved chat's shell (see the class note).
   movedChatShell(sessionId) { return this.#record('s', sessionId)?.movedChatShell === true; }
+
+  // Whether another session started this session's chat, as its mark notes (see the class note).
+  spawned(sessionId) { return this.#record('s', sessionId)?.spawned === true; }
 
   // 'missing' or 'unreadable' when a resume of this id found no readable earlier mark; else null.
   startRecord(sessionId) {
@@ -592,7 +614,7 @@ class SessionEpochs {
 // is for tests; a test registry or test run never reaches the network (refreshMergedBinding).
 // `onRefresh` receives that refresh's result (the session-start catch-up uses its fresh read).
 // `continuation` is the host entry's own proof that a session continues an earlier one (SessionEpochs).
-function startSession(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, shellUnproven = null, refreshBinding = null, proposalTransport = null, programmeDeps = {}, onRefresh = null } = {}) {
+function startSession(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, shellUnproven = null, startedBySession = null, refreshBinding = null, proposalTransport = null, programmeDeps = {}, onRefresh = null } = {}) {
   try {
     let repositoryId = null;
     if (input && typeof input.cwd === 'string' && input.cwd && input.source !== 'clear' && input.source !== 'compact') {
@@ -619,7 +641,7 @@ function startSession(input, { registryOptions = {}, now, environment = process.
     }
     // Messages an earlier version held are never delivered again, so their file is removed.
     try { fs.rmSync(path.join(governance.userStateDirectory(registryOptions), RETIRED_HELD_BASENAME), { force: true }); } catch { /* housekeeping only */ }
-    return new SessionEpochs({ registryOptions, now, environment, host, continuation, shellUnproven }).start(sessionIdOf(input), input && input.source, repositoryId);
+    return new SessionEpochs({ registryOptions, now, environment, host, continuation, shellUnproven, startedBySession }).start(sessionIdOf(input), input && input.source, repositoryId);
   } catch { return null; }
 }
 
