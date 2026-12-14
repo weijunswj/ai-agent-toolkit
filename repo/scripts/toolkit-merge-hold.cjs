@@ -284,7 +284,9 @@ const MAX_APPROVAL_LINE = 200;
 // target only. The line is read after trimming spaces and tabs at its ends and one matching run of 1
 // to 3 backticks around it (`merge 618`, the way hosts show a suggested reply). Every other line
 // approves nothing: anything more on the line (a hold word, a question, a quote, a condition) fails
-// the whole match, so there is no list of exceptions to keep up.
+// the whole match, so there is no list of exceptions to keep up. A list names only bare numbers or
+// only named targets (owner/name#N or links): a mixed one (shapeApprovals) leaves the bare number's
+// repository unnamed, so it is not the shape.
 const SHAPE_BLANK = '[ \\t]';
 const SHAPE_NUMBER = '[1-9]\\d{0,5}';
 const SHAPE_LINK = `(?:https?:\\/\\/)?(?:www\\.)?github\\.com\\/(${SLUG})\\/pull\\/(${SHAPE_NUMBER})`;
@@ -305,7 +307,7 @@ const SHAPE_TARGETS = new RegExp(SHAPE_TARGET, 'gi');
 // character of a target (#, a digit, owner/ or a link).
 const SHAPE_START = new RegExp(`^${SHAPE_BLANK}*\`{0,3}${SHAPE_BLANK}*${SHAPE_OPENING}(?:[#0-9]|[A-Za-z0-9._-]+\\/|(?:https?:\\/\\/)?(?:www\\.)?github\\.com\\/)`, 'i');
 // What the chat is told when a line holds merge and a number but is not the shape (recordPromptNote).
-const SHAPE_TEXT = 'a typed merge approval is one line that is only `merge 618`, with an optional `yes, ` or `ok, ` before it, `PR` before the number, `#618`, `owner/name#618` or the pull request link for the number, a list such as `merge 601, 605 and 609`, `at <sha>` after a single pull request, and one `.` or `!` at the end';
+const SHAPE_TEXT = 'a typed merge approval is one line that is only `merge 618`, with an optional `yes, ` or `ok, ` before it, `PR` before the number, `#618`, `owner/name#618` or the pull request link for the number, a list such as `merge 601, 605 and 609` (only numbers, or only `owner/name#N` and links), `at <sha>` after a single pull request, and one `.` or `!` at the end';
 // One list marker: a bullet, a checkbox, (1), 1. 1) 1: (not the start of a time such as 17:00), or a
 // letter marker such as a) or b. A fence is looked for under any number of them (approvalsIn).
 const LIST_MARKER = /^\s*(?:[-*+\u2022]|\[[ x]?\]|\(\d{1,4}\)|\d{1,4}[.):](?!\d)|[a-z][.)](?!\d+\s))\s*/i;
@@ -1034,11 +1036,18 @@ function shapeApprovals(line) {
   const match = APPROVAL_SHAPE.exec(line);
   if (!match) return null;
   const found = [];
+  let named = false;
+  let bare = false;
   for (const target of match[1].matchAll(SHAPE_TARGETS)) {
     const repository = target[1] || target[3] || null;
     const pr = Number(target[2] || target[4] || target[5]);
+    if (repository) named = true; else bare = true;
     if (!found.some(item => item.pr === pr && (item.repository || '').toLowerCase() === (repository || '').toLowerCase())) found.push({ repository, pr });
   }
+  // A list that mixes a named target (owner/name#N or a link) with a bare N or #N names no single
+  // repository for the bare one: "merge owner/b#5 and 6" may mean owner/b's 6, not this folder's,
+  // so the line is not the shape in either order.
+  if (named && bare) return null;
   // A head SHA pins one pull request; after a list it names no single head, so the line is not one.
   const sha = match[2] ? match[2].toLowerCase() : null;
   if (sha && found.length !== 1) return null;

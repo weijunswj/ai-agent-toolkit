@@ -806,10 +806,12 @@ test('a typed approval is one line in the closed shape; a no, a doubt, a questio
     ['merge 622 & 623', [[null, 622, null], [null, 623, null]]],
     ['merge 601, 605, 609', [[null, 601, null], [null, 605, null], [null, 609, null]]],
     ['merge 601 and 605', [[null, 601, null], [null, 605, null]]],
-    ['merge owner/a#5 and 6', [['owner/a', 5, null], [null, 6, null]]],
+    // A list of named targets names each repository, so it may cross repositories.
+    ['merge owner/a#5 and owner/b#6', [['owner/a', 5, null], ['owner/b', 6, null]]],
+    ['merge owner/a#5, https://github.com/o/b/pull/6', [['owner/a', 5, null], ['o/b', 6, null]]],
     // An owner's name that starts with digits is one target, never a pull request number too.
     ['merge 1password/cli#5', [['1password/cli', 5, null]]],
-    ['merge 6 and 1o/r#5', [[null, 6, null], ['1o/r', 5, null]]],
+    ['merge 6 and 7', [[null, 6, null], [null, 7, null]]],
     ['merge https://github.com/9o/r/pull/5', [['9o/r', 5, null]]],
     ['merge 618 and #618', [[null, 618, null]]],
     ['looks good\nmerge 618', [[null, 618, null]]],
@@ -892,9 +894,60 @@ test('a typed approval is one line in the closed shape; a no, a doubt, a questio
   // other near miss (two SHAs, a short SHA, a leading zero, seven digits, a question mark, two marks,
   // a link with a path after the number, a slug with three parts, a shape line over 200 characters).
   for (const text of ['merge 601 and 605 at 62405eb', 'merge 618 at 62405eb at 7a1b2c3', 'merge 618 at 62405e', 'merge 0618', 'merge 1234567', 'merge 618?', 'merge 618!!', 'merge 618..',
-    'merge https://github.com/o/r/pull/622/', 'merge owner/a/b#618', `merge ${Array.from({ length: 40 }, (_, i) => 600 + i).join(', ')}`]) assert.deepEqual(hold.approvalsIn(text), [], text);
+    'merge https://github.com/o/r/pull/622/', 'merge owner/a/b#618', `merge ${Array.from({ length: 40 }, (_, i) => 600 + i).join(', ')}`,
+    // A list mixing a named target with a bare one names no repository for the bare one, in either order.
+    'merge owner/b#5 and 6', 'merge https://github.com/owner/b/pull/5 and 6', 'merge owner/b#5, 6', 'merge 6 and owner/b#5', 'merge #6 & owner/b#5',
+    'merge 6 and 1o/r#5', 'yes, merge PR owner/b#5, #6 and 7']) assert.deepEqual(hold.approvalsIn(text), [], text);
   // Every line the reader refused before is still refused: the shape only narrows what counts.
   hostile.expectDefaultDeny(assert, text => hold.approvalsIn(text).length > 0, hostile.cases(['free-text', 'line-breaks', 'invisible', 'quoting']));
+});
+
+// G2 M1 on the #1807 S1 PR: "merge owner/b#5 and 6" typed in owner/a's folder approved owner/a#6,
+// a pull request the owner never named (main read only owner/b#5). The check compares targets, not
+// only whether a line counts: every target a line approves is one it names, a bare number only when
+// the line names no repository, and a single fully named target reads as exactly that target.
+// Red before: the three mixed lines read [owner/b#5, here#6] and the merge of owner/a#6 was allowed.
+test('a mixed list of named and bare targets approves nothing, and no target is ever widened', (t) => {
+  const ctx = context(t);
+  for (const text of ['merge owner/b#5 and 6', 'merge https://github.com/owner/b/pull/5 and 6', 'merge owner/b#5, 6']) {
+    assert.equal(typed(ctx, text), 0, text);
+    assert.ok(decide(ctx, bash(ctx.repo, `gh pr merge 6 --merge --match-head-commit ${SHA}`))?.deny, `${text}: owner/a#6 is not approved`);
+  }
+  // Generated lists: each target is named, bare or a link; any mix of named and bare approves nothing,
+  // and an approving line returns exactly its targets, each with the repository it names or none.
+  let seed = 1807;
+  const next = n => { seed = (seed * 1103515245 + 12345) % 2147483648; return (seed >>> 16) % n; };
+  const target = () => {
+    const pr = 1 + next(999);
+    const kind = next(4);
+    if (kind === 0) return { text: `${pr}`, repository: null, pr };
+    if (kind === 1) return { text: `#${pr}`, repository: null, pr };
+    const repository = `o${next(3)}/r${next(3)}`;
+    return kind === 2 ? { text: `${repository}#${pr}`, repository, pr } : { text: `https://github.com/${repository}/pull/${pr}`, repository, pr };
+  };
+  const joins = [', ', ' and ', ', and ', ' & '];
+  let mixed = 0;
+  let named = 0;
+  for (let i = 0; i < 4000; i++) {
+    const items = Array.from({ length: 1 + next(4) }, target);
+    const text = `${['', 'yes, ', 'ok '][next(3)]}merge ${next(2) ? 'PR ' : ''}${items.map((item, k) => (k ? joins[next(joins.length)] : '') + item.text).join('')}`;
+    const got = hold.approvalsIn(text).map(({ repository, pr }) => `${repository || ''}#${pr}`);
+    const hasNamed = items.some(item => item.repository);
+    const hasBare = items.some(item => !item.repository);
+    if (hasNamed && hasBare) { mixed += 1; assert.deepEqual(got, [], text); continue; }
+    if (hasNamed) named += 1;
+    const want = [...new Set(items.map(item => `${item.repository || ''}#${item.pr}`))];
+    assert.deepEqual(got.map(key => key.toLowerCase()).sort(), want.map(key => key.toLowerCase()).sort(), text);
+  }
+  assert.ok(mixed >= 1000 && named >= 500, `mixed ${mixed}, named ${named}`);
+  // A single fully named target approved before reads as exactly that target, with every opening and end.
+  for (const opening of ['', 'yes, ', 'ok, ', 'okay ']) for (const pr of ['', 'PR ']) for (const end of ['', '.', '!']) {
+    for (const [form, repository] of [['owner/b#618', 'owner/b'], ['https://github.com/owner/b/pull/618', 'owner/b'], ['github.com/Other/Repo/pull/618', 'Other/Repo']]) {
+      const text = `${opening}merge ${pr}${form}${end}`;
+      assert.deepEqual(hold.approvalsIn(text).map(({ repository: r, pr: n, sha }) => [r, n, sha]), [[repository, 618, null]], text);
+      assert.deepEqual(hold.approvalsIn(`${opening}merge ${pr}${form} at 62405eb${end}`).map(({ repository: r, pr: n, sha }) => [r, n, sha]), [[repository, 618, '62405eb']], text);
+    }
+  }
 });
 
 test('an approval is recorded only in a session the user started', (t) => {
