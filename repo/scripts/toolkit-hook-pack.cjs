@@ -830,14 +830,9 @@ class Fixture {
     this.#githubFixture({ [`repos/${store}`]: repo, [`repos/${store}/pulls/5`]: pr, [`repos/${store}/pulls/5/commits?per_page=100&page=1`]: [] });
   }
 
-  // Who is signed in, for the merge hold's task auto-merge (one controller per GitHub account): a fixture
-  // with task_auto_merge reads fixture-owner, or with `repo.signed_in` unread GitHub answers 502. Who
-  // opened the pull request is the default pull request read's (`repo.pr_opener`, else fixture-owner).
-  // The other fixtures' own answers come after, so a landing row's login stands.
-  #accountFixture(spec) {
-    if (!spec.repo?.task_auto_merge) return {};
-    return { user: spec.repo.signed_in === 'unread' ? { fixtureStatus: 502 } : { login: 'fixture-owner' } };
-  }
+  // Who is signed in for the merge hold's task auto-merge: fixture-owner, or a 502 with `repo.signed_in` unread.
+  // The default pull request read names `repo.pr_opener` (else fixture-owner); later fixtures' answers win.
+  #accountFixture(spec) { return spec.repo?.task_auto_merge ? { user: spec.repo.signed_in === 'unread' ? { fixtureStatus: 502 } : { login: 'fixture-owner' } } : {}; }
 
   #closureFixture(spec) {
     if (!spec.issue_closure || spec.issue_closure === 'unavailable') return {};
