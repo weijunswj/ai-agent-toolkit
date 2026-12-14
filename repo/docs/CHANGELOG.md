@@ -1,5 +1,13 @@
 # Toolkit Changelog
 
+## 3.313.0
+
+### Changed
+
+- **A conflict fix that keeps both sides' changes needs no new review:** when a reviewed pull request merges main and a conflict is fixed by hand to exactly both sides' changes, each at its own place (two edits to neighbouring table rows, say), its review PASS now carries to the new head, as a clean main merge's already did. Two sides changing the same line, or both adding lines at the same place (even when one side adds them next to a line it changes), still need a look.
+- **A short review for the rest of a conflict fix:** when a fix holds lines that are neither side's change in place, `find` asks for a short resolution review of only those lines instead of a full delta review, and the new `toolkit-merge-resolution.cjs --from <PASS head> --to <head>` lists them. The short review's verdict carries `Review class: merge-resolution from=<PASS head>`, and `find` accepts that PASS only while every commit since that head is still a main merge whose fixes alone hold lines to check. Anything else since the PASS still needs a full delta review.
+- **Rules:** the gate rules say when a main merge carries the PASS and when a short review is enough.
+
 ## 3.312.0 (typed merge approvals have one shape; side sessions never auto-merge)
 
 ### Changed
