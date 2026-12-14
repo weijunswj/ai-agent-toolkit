@@ -48,13 +48,19 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         const source = fs.readFileSync(full, 'utf8');
         const loads = [...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim());
         // Repository identity already loads through governance state; its direct import normalises the target identity.
-        assert.deepEqual(loads.sort(), ["'../../skills/github-program-reconciler/scripts/programme-state.cjs'", "'../../skills/github-program-reconciler/scripts/resolve-executable.cjs'", "'./toolkit-auto-merge-eligible.cjs'", "'./toolkit-copies-proof.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-governance-gate.cjs'", "'./toolkit-governance-ready.cjs'", "'./toolkit-governance-state.cjs'", "'./toolkit-projects-cloud.cjs'", "'./toolkit-projects-delivery.cjs'", "'./toolkit-repository-identity.cjs'", "'./toolkit-shell-call.cjs'", "'node:crypto'", "'node:fs'", "'node:path'"]);
+        assert.deepEqual(loads.sort(), ["'../../skills/github-program-reconciler/scripts/own-account.cjs'", "'../../skills/github-program-reconciler/scripts/programme-state.cjs'", "'../../skills/github-program-reconciler/scripts/resolve-executable.cjs'", "'./toolkit-auto-merge-eligible.cjs'", "'./toolkit-copies-proof.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-governance-gate.cjs'", "'./toolkit-governance-ready.cjs'", "'./toolkit-governance-state.cjs'", "'./toolkit-projects-cloud.cjs'", "'./toolkit-projects-delivery.cjs'", "'./toolkit-repository-identity.cjs'", "'./toolkit-shell-call.cjs'", "'node:crypto'", "'node:fs'", "'node:path'"]);
         // The readiness hold it reads for standing task auto-merge only reads local files: it runs no
         // process and no GitHub request of its own.
         const ready = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-governance-ready.cjs'), 'utf8');
         assert.doesNotMatch(ready, /\bimport\s*\(|child_process|(?<![.\w])(?:spawn|exec|execFile|fork)(?:Sync)?\s*\(|\bfetch\s*\(|node:https?\b|node:net\b|\.request\(/);
         assert.doesNotMatch(source, /\bimport\s*\(|child_process|(?<![.\w])(?:spawn|exec|execFile|fork)(?:Sync)?\s*\(|\bfetch\s*\(|node:https?\b|node:net\b/);
         assert.deepEqual([...source.matchAll(/\.request\('([A-Z]+)',\s*([^)]*)\)/g)].map(match => [match[1], match[2]]), [['GET', 'apiPath']]);
+        // The signed-in account reader it loads for task auto-merge only reads: one GET of the signed-in
+        // user through the transport, and its own gh call (not used by the hold) only `gh api user`.
+        const own = fs.readFileSync(path.join(root, 'skills', 'github-program-reconciler', 'scripts', 'own-account.cjs'), 'utf8');
+        assert.deepEqual([...own.matchAll(/\.request\(([^)]*)\)/g)].map(match => match[1]), ["'GET', 'user'"]);
+        assert.deepEqual([...own.matchAll(/\bspawn\(([^,]+),\s*(\[[^\]]*\])/g)].map(match => match[2]), ["['api', 'user', '--jq', '.login']"]);
+        assert.doesNotMatch(own, /\bimport\s*\(|\bfetch\s*\(|node:https?\b|node:net\b|--method|'-X'|'pr'|\bexecSync\b|\bexecFileSync\b|\bwriteFileSync\b/);
         // The Projects cloud reader it loads only parses host text and the head of the session
         // transcript, through a reader that loads only node:fs and writes nothing.
         const cloud = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-projects-cloud.cjs'), 'utf8');
