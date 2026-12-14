@@ -403,8 +403,19 @@ test('signal 4 follows the rarer run shapes and reads the %~ and $scope: prefixe
   assert.deepEqual(check(cmd('bash "%~dp0test"', { test: script })), followed('ci.cmd'));
   assert.deepEqual(check(cmd('bash "%~dp0tools\\test"', { 'tools/test': script })), followed('ci.cmd', 'tools/test'));
   assert.deepEqual(check(cmd('bash "%~p0test"', { test: script })), followed('ci.cmd'));
+  assert.deepEqual(check(cmd('bash "%~sdp0test"', { test: script })), followed('ci.cmd'));
   for (const line of ['bash "%~dp0xci.sh"', 'bash "%~dp0atest"', 'bash "%~dpxtest"', 'bash "%~dp0src\\test"', 'bash "%~f1ci.sh"', 'bash "%~1test"']) {
     assert.deepEqual(check(cmd(line, { 'ci.sh': 'pytest -q\n', test: script })), [], line);
+  }
+  // A for-loop variable's expansion (`%%~fI`, `%%~R`) can be the root folder, so a root script after it
+  // and a separator is followed. Only `d`, `p` and `s` keep a `p` expansion a folder: `n` and `x` add
+  // the script's own name, so a name glued after it is another file.
+  for (const line of ['for %%I in ("%~dp0..") do bash "%%~fI\\test"', 'for %%I in ("%~dp0.") do bash "%%~dpI\\test"',
+    'for %%R in ("%~dp0.") do bash "%%~fR/test"', 'for /f %%R in (\'cd\') do bash "%%~R\\test"']) {
+    assert.deepEqual(check(cmd(line, { test: script })), followed('ci.cmd'), line);
+  }
+  for (const line of ['bash "%~dpn0test"', 'bash "%~dpnx0test"', 'bash "%~dpx0test"', 'bash "%~fp0test"']) {
+    assert.deepEqual(check(cmd(line, { test: script })), [], line);
   }
   // Each new shape is read about once on a long line.
   for (const unit of ['< test x ', 'x 0< test ', '-c $(cat test) ', 'cat test | x | ', '%~dp0test ', '%~dp0src/test ', '$host:1/test ']) {

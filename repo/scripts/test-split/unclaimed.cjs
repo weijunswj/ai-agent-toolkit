@@ -18,10 +18,11 @@
 //      file, a package.json script, or a script they call holds, with `/`, `\` or cmd's `%~dp0` before
 //      it; each tracked file with no extension one of them names by its repo-relative path, when its
 //      first line is a #! naming a shell (a root-level one, whose path is a bare word, only where a
-//      caller runs it: by a path that can be the root such as `./test`, `$DIR/test` or `%~dp0test`,
-//      never `src/test`; after a shell (`bash.exe` too), `source` or `.` and its options; into a
-//      shell's input, `bash < test`, `< test bash` or `cat test | tee log | bash`; or as a shell's
-//      code, `bash -c "$(cat test)"`); and every tracked Makefile once one of them runs make. A script in
+//      caller runs it: by a path that can be the root such as `./test`, `$DIR/test`, `%~dp0test` or
+//      `%%~fI\test`, never `src/test`; after a shell (`bash.exe` too), `source` or `.` and its
+//      options; into a shell's input, `bash < test`, `< test bash` or `cat test | tee log | bash`; or
+//      as a shell's code, `bash -c "$(cat test)"`); and every tracked Makefile once one of them runs
+//      make. A script in
 //      another language (a Python or JavaScript file a step runs), and a file with no extension named
 //      only by its base name (a step that changes folder and runs `./test`), are not read.
 //
@@ -159,13 +160,15 @@ const NO_EXTENSION = /^[^.]+$/;
 const SHELL_SHEBANG = /^#!\s*(?:\S*\/)?(?:env\s+(?:-\S+\s+)*)?(?:\S*\/)?(?:(?:a|ba|da|k|z)?sh|pwsh)(?:\s|$)/;
 // A character that may sit next to a file name inside a longer name.
 const NAME_CHAR = /[A-Za-z0-9_.-]/;
-// A cmd batch argument expansion (read lowercased): `%~`, cmd's modifiers, then the argument's digit.
-// With the `p` modifier (`%~dp0`, `%~p0`) it is a folder ending in a backslash, so a name may follow
-// it with no separator (`"%~dp0ci.sh"`): BATCH_FOLDER_TAIL matches the end of the text before such a
-// name. BATCH_FOLDER_NAME matches the part rootPathBefore reads back from a `/` after `%~`, with any
-// dots after it (`%~dp0..\test`, `%~1\test`).
-const BATCH_FOLDER_TAIL = /%~[fdnxsatz]{0,6}p[fdnxsatz]{0,6}\d$/;
-const BATCH_FOLDER_NAME = /^[fdpnxsatz]{0,12}\d\.*$/;
+// A cmd expansion (read lowercased): `%~`, cmd's modifiers, then a batch argument's digit or a for-loop
+// variable's letter. A batch argument with the `p` modifier and only `d` or `s` beside it (`%~dp0`,
+// `%~p0`, `%~sdp0`) is a folder ending in a backslash, so a name may follow it with no separator
+// (`"%~dp0ci.sh"`): BATCH_FOLDER_TAIL matches the end of the text before such a name (`n` and `x` add
+// the script's own name, and a glued letter may be the loop variable's name or the file's).
+// BATCH_FOLDER_NAME matches the part rootPathBefore reads back from a `/` after `%~`, with any dots
+// after it (`%~dp0..\test`, `%~1\test`, `%%~fI\test`, `%%~R\test`).
+const BATCH_FOLDER_TAIL = /%~[ds]{0,2}p[ds]{0,2}\d$/;
+const BATCH_FOLDER_NAME = /^[fdpnxsatz]{0,12}[a-z0-9]\.*$/;
 const BATCH_FOLDER_READ = 16;
 // PowerShell's variable scopes and the drives a folder variable is read from (`$env:ROOT`,
 // `$script:Root`), read lowercased.
@@ -309,10 +312,11 @@ function catsIntoShell(text, lineStart, lineEnd, at, end) {
 // can resolve to the repository root: a `/` after nothing a name holds (`./test`, `../test`,
 // `${{ github.workspace }}/test`, `${DIR}/test`, `$(pwd)/test`, `` `pwd`/test ``, `%DIR%/test`,
 // `~/test`, `/test`) or after a variable (`$DIR/test`, a pwsh scope or drive such as `$env:DIR/test`
-// and `$script:Root/test` (PWSH_SCOPE), cmd's batch argument folder `%~dp0../test`
-// (BATCH_FOLDER_NAME)). A folder or host name before the `/` (`src/test`, `%~dp0src/test`,
-// `https://example.com/test`, `http://$host:8080/test`, `c:root/test`) names another file. The names
-// read back stop at the `/` and the `:`, so a long line is read about once.
+// and `$script:Root/test` (PWSH_SCOPE), cmd's batch argument or for-loop variable folder
+// `%~dp0../test` or `%%~fI/test` (BATCH_FOLDER_NAME)). A folder or host name before the `/`
+// (`src/test`, `%~dp0src/test`, `https://example.com/test`, `http://$host:8080/test`, `c:root/test`)
+// names another file. The names read back stop at the `/` and the `:`, so a long line is read about
+// once.
 function rootPathBefore(text, lineStart, at) {
   if (at === lineStart || text[at - 1] !== '/') return false;
   let pos = at - 1;
