@@ -269,7 +269,35 @@ test('recheck --all reads every memory folder on this computer; the bridge line 
   fs.mkdirSync(path.join(blocked.home, '.ai-agent-toolkit', 'backups'), { recursive: true });
   fs.writeFileSync(path.join(blocked.home, '.ai-agent-toolkit', 'backups', 'memory-tidy'), 'not a folder\n');
   assert.match(tombstones.afterUpdateLine({ root: ROOT, environment: blocked.env }), /^Memory tidy: the notes it removed were not checked again after this update \(ENOTDIR\); say toolkit memory tidy in a repository to check them\.$/);
-  assert.equal(tombstones.afterUpdateLine({ root: ROOT, environment: world(t, { notes: false }).env }), '', 'nothing recorded, nothing said');
+  const empty = world(t, { notes: false });
+  assert.equal(tombstones.afterUpdateLine({ root: ROOT, environment: empty.env }), '', 'nothing recorded, nothing said');
+  // With nothing recorded, --all says it looked in every memory folder, not only this repository's (PR 2085 G2 L5).
+  const none = cli(empty, ['recheck', '--all']).out;
+  assert.match(none, /^\*\*Removed notes:\*\* memory tidy has removed no notes from any memory folder on this computer, so there is nothing to check again\.$/m);
+  assert.doesNotMatch(none, /this repository/);
+});
+
+test('recheck orders records by when apply made them, newest first, never by name: an unreadable record first, a bad date last (PR 2085 G2 L1)', t => {
+  const w = world(t, { notes: false });
+  // Names sort in neither date order nor its reverse: 1111 oldest, ffff middle, aaaa newest.
+  const record = (preview, file, madeAt) => handRecord(w, w.memory, preview, [{ file, verdict: 'owner-preference', evidence: null }], madeAt);
+  record('aaaaaaaaaaaaaaaa', 'newest.md', '2026-12-03T00:00:00.000Z');
+  record('1111111111111111', 'oldest.md', '2026-12-01T00:00:00.000Z');
+  record('ffffffffffffffff', 'middle.md', '2026-12-02T00:00:00.000Z');
+  // A record with a date that does not parse sorts last; one that cannot be read cannot be dated, so comes first.
+  const undated = record('5555555555555555', 'undated.md', '2026-12-04T00:00:00.000Z');
+  const ledger = ledgerOf(undated);
+  fs.writeFileSync(path.join(undated, 'removed.json'), `${JSON.stringify({ ...ledger, made_at: 'not a date' }, null, 2)}\n`);
+  const unread = record('9999999999999999', 'unread.md', '2026-12-05T00:00:00.000Z');
+  fs.writeFileSync(path.join(unread, 'removed.json'), '{ not json');
+  const { results } = new tombstones.Tombstones({ backupRoot: tombstones.backupRootFor(w.env), root: ROOT }).recheck();
+  assert.deepEqual(results.map(item => [item.preview, item.file, item.status]), [
+    ['9999999999999999', null, 'unread'],
+    ['aaaaaaaaaaaaaaaa', 'newest.md', 'holds'],
+    ['ffffffffffffffff', 'middle.md', 'holds'],
+    ['1111111111111111', 'oldest.md', 'holds'],
+    ['5555555555555555', 'undated.md', 'holds'],
+  ]);
 });
 
 // A removal record for `folder` made as apply writes one, at `madeAt`: each note's copy in the backup,
