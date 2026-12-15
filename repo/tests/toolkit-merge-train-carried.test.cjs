@@ -147,7 +147,7 @@ const ROWS = [
   {
     command: 'join', state: 'carried', expect: 'a joiner contained in a joined one is carried',
     run(f) {
-      const one = f.branch('pr-1', { 'x.txt': 'x\n' });
+      const one = f.branch('pr-10', { 'x.txt': 'x\n' });
       const first = built(f, [f.member(1, one)]);
       const { a2, b } = stackedPair(f);
       const add = f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: first.result.head }, members: [f.member(2, b), f.member(3, a2)] }, 'add.json');
