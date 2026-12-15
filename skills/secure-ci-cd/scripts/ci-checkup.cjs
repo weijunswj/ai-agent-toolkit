@@ -985,8 +985,8 @@ function minutes(seconds) { return seconds >= 120 ? `${Math.round(seconds / 60)}
 // the ungated ones other than the route jobs and the aggregates (jobs that need a gated job or an
 // aggregate and run on `!cancelled()` or `always()`) and the jobs skipped with them. The workflow is raised when one of those has a
 // matrix or they outnumber the gated jobs, and any job that needs a gated job without `!cancelled()`
-// or `always()`, and is not gated itself, is raised because it is skipped too and a required check
-// on it never passes after an edit.
+// or `always()`, and is not gated itself, is raised because it is skipped too, and
+// GitHub counts a skipped required check as passed.
 function checkEdits(workflow) {
   const routeGated = (job) => job.needs.some((id) => new RegExp(`\\bneeds\\.${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.outputs\\.`).test(job.if));
   const gated = (job) => /github\.event\.action/.test(job.if) || routeGated(job);
@@ -1006,7 +1006,7 @@ function checkEdits(workflow) {
   const skipped = heavy.filter((job) => job.needs.some((id) => skipIds.has(id)) && !runsAfterSkip(job));
   const running = heavy.filter((job) => !routes.has(job.id) && !aggregates.has(job.id) && !skipped.includes(job));
   const out = running.some((job) => job.matrix) || running.length > skipIds.size ? [reruns(running)] : [];
-  return out.concat(skipped.map((job) => item('CHECK', 'speed.edits', `${workflow.rel}:${job.line}`, `job ${job.id} needs a job a route skips on a light run and has no !cancelled() or always(), so it is skipped too and a required check on it never passes after an edit`, 'give it if: ${{ !cancelled() }} and have it check the results of the jobs it needs')));
+  return out.concat(skipped.map((job) => item('CHECK', 'speed.edits', `${workflow.rel}:${job.line}`, `job ${job.id} needs a job a route skips on a light run and has no always(), so it is skipped too, and GitHub counts a skipped required check as passed`, 'give it if: ${{ always() }}, so that no skipped job and no cancelled run can skip it, and have it only check the results of the jobs it needs, because cancelling a run does not stop it')));
 }
 
 // Delivery speed read from the workflow files alone: edits that rerun heavy jobs, and concurrency

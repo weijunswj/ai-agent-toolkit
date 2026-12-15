@@ -930,7 +930,9 @@ test('speed: a route job that gates the test legs is a light edit run; one that 
   const skipped = edits(ROUTED({ aggIf: 'success()' }));
   assert.equal(skipped.length, 1, 'an aggregate that skips after the light legs is raised');
   assert.match(skipped[0].message, /validate.*skipped/);
-  assert.match(skipped[0].fix, /!cancelled\(\)/);
+  assert.match(skipped[0].fix, /if: \$\{\{ always\(\) \}\}/);
+  assert.match(skipped[0].fix, /only check the results of the jobs it needs/);
+  assert.doesNotMatch(skipped[0].fix, /!cancelled/, 'a cancelled run can end that shape without a result of its own');
 });
 
 test('speed: a route that gates fewer jobs than it leaves running is raised; a gated job is not called skipped', () => {

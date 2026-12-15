@@ -10,7 +10,7 @@
 //                                                   the test config), which the leg jobs' matrix reads
 //   node repo/scripts/ci-validate-route.cjs legs validate|tests    the gate or tests-gate job: the test job
 //                                                   results and the run whose summaries to read
-//   node repo/scripts/ci-validate-route.cjs tests-result           the validate job: waits for the
+//   node repo/scripts/ci-validate-route.cjs tests-result           the tests-result job: waits for the
 //                                                   newest Toolkit Tests run of this event on HEAD_SHA
 //                                                   and fails unless its tests job passed
 //
@@ -49,7 +49,7 @@ const RUN_ID = /^[1-9][0-9]{0,19}$/;
 const MAX_CANDIDATES = 5;
 // Files whose change on the base means an older base's results do not stand for today's run.
 const RUN_INPUTS = Object.freeze([/^repo\/tests\//, /^repo\/contracts\/ci\//, /^\.github\/workflows\//, /^\.github\/actions\//, /^\.github\/toolkit-tests\.json$/, /^package(?:-lock)?\.json$/, /^\.nvmrc$/]);
-// How long the validate job waits for the Toolkit Tests run of its commit: for it to start, and in all.
+// How long the tests-result job waits for the Toolkit Tests run of its commit: for it to start, and in all.
 const TESTS_START_WAIT_MS = 5 * 60 * 1000;
 const TESTS_WAIT_MS = 40 * 60 * 1000;
 const TESTS_POLL_MS = 20 * 1000;
@@ -234,7 +234,7 @@ function legOutputs(manifest, discovered) {
 
 const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
-// The validate job's read of the Toolkit Tests result on this commit: { ok, line }. It waits for the
+// The tests-result job's read of the Toolkit Tests result on this commit: { ok, line }. It waits for the
 // newest Toolkit Tests run of this event on HEAD_SHA to finish and passes only when that run's tests
 // job concluded success in its newest attempt. No run within TESTS_START_WAIT_MS, a run still going
 // after TESTS_WAIT_MS, or any read that fails, fails it.

@@ -39,10 +39,12 @@ concurrency:
 # commits against native descendant state, and that each known-bad hook-pack row names an open issue
 # (toolkit-hook-pack.cjs check-issues). It runs on every event, light runs included, so a fixed body
 # clears it without a new commit. Personal data and plain text are checked by the copied personal
-# data guard and plain-text workflows, each its own required check. The required validate job needs
-# the gate and issue-closure jobs, and then waits for the Toolkit Tests run on this commit and fails
-# unless its tests job passed, so a failed test fails this required check too until the tests check
-# is required on its own. A cancelled run reports it as cancelled, not failed.
+# data guard and plain-text workflows, each its own required check. The tests-result job waits for
+# the Toolkit Tests run on this commit and fails unless its tests job passed, so a failed test fails
+# the required check too until the tests check is required on its own. The required validate job needs
+# the gate, issue-closure and tests-result jobs and fails unless all three passed. It runs always(),
+# so a cancelled run fails it: GitHub counts a skipped required check as passed. It only checks those
+# results, because GitHub lets a running always() job finish after a cancel and the next run waits.
 jobs:
   route:
     runs-on: ubuntu-latest
@@ -61,7 +63,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -84,7 +86,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -125,7 +127,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -152,7 +154,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -177,7 +179,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -208,7 +210,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -249,9 +251,8 @@ jobs:
           node repo/scripts/toolkit-census.cjs check
           node repo/scripts/run-tests.cjs --verify-jobs gate
 
-  validate:
+  tests-result:
     needs: [gate, issue-closure]
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -265,7 +266,30 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Check the Toolkit Tests result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node repo/scripts/ci-validate-route.cjs tests-result
+
+  validate:
+    needs: [gate, issue-closure, tests-result]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -273,9 +297,3 @@ jobs:
         env:
           TEST_LEGS: ${{ toJSON(needs) }}
         run: node repo/scripts/run-tests.cjs --verify-jobs validate
-
-      - name: Check the Toolkit Tests result
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: node repo/scripts/ci-validate-route.cjs tests-result

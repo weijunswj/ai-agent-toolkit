@@ -24,7 +24,7 @@ const WORDS = Object.freeze({
   skippable: {
     title: 'can be skipped and still count as passed',
     why: 'GitHub reports a skipped job as a success, so a pull request can merge while a job this check waits for failed.',
-    fix: 'Run the job with `if: always()` (or `!cancelled()`) and make it fail when any job it needs did not succeed.',
+    fix: 'Run the job with `if: always()`, make it fail when any job it needs did not succeed, and keep long work out of it, because cancelling a run does not stop it.',
   },
   trigger: {
     title: 'does not report on every pull request',
