@@ -213,6 +213,31 @@ test('--next major leaves an unchanged Projects skill alone and passes the guard
   assert.deepEqual(versionProblems({ workspace: lane.copy, base: 'base' }), []);
 });
 
+// Red on the base-read helper with git's default 1 MiB output limit: the bump read the base CHANGELOG as
+// missing once it passed 1 MiB ("base has no readable repo/docs/CHANGELOG.md"), so every merge-time bump
+// stopped. The base here holds a CHANGELOG over 1.25 MiB, as main's grows past the limit.
+test('red-first: --next and the CI guard read a base CHANGELOG over 1 MiB whole', (t) => {
+  const lane = gitCopy(t);
+  lane.run('checkout', '-q', 'main');
+  const older = Array.from({ length: 4000 }, (_, at) => `- **Older note ${at}:** ${'kept as it was in that release. '.repeat(3)}`).join('\n');
+  lane.write(CHANGELOG_REL_PATH, `${lane.read(CHANGELOG_REL_PATH).replace(/\r\n/g, '\n').trimEnd()}\n${older}\n`);
+  lane.run('commit', '-q', '-a', '--amend', '-m', 'base');
+  lane.run('tag', '-f', 'base');
+  lane.run('checkout', '-q', '-B', 'lane');
+  const size = Number(lane.run('cat-file', '-s', `base:${CHANGELOG_REL_PATH}`));
+  assert.ok(size > 1.25 * 1024 * 1024, `the base CHANGELOG is over 1.25 MiB: ${size} bytes`);
+  assert.equal(Buffer.byteLength(changelogAt(lane.copy, 'base') ?? ''), size, 'the base CHANGELOG is read whole');
+  lane.write(FRAGMENT, NOTES);
+  lane.commit('lane work');
+  const result = lane.bump('--next', 'patch', '--base', 'base');
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const changelog = lane.read(CHANGELOG_REL_PATH);
+  assert.equal(topChangelogVersion(changelog), nextVersion(TOOLKIT_VERSION, 'patch'));
+  assert.ok(changelog.endsWith(`${older}\n`), 'the older entries are kept to the end');
+  lane.commit('bump');
+  assert.deepEqual(versionProblems({ workspace: lane.copy, base: 'base' }), [], 'the bumped head passes CI');
+});
+
 test('--next refuses without writing when the lane is not ready', (t) => {
   const lane = gitCopy(t);
   const refuse = (pattern, message, version = TOOLKIT_VERSION) => {

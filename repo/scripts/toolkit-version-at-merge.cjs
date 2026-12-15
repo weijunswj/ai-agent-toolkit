@@ -25,8 +25,12 @@ function nextVersion(version, level) {
   return level === 'major' ? `${major + 1}.0.0` : level === 'minor' ? `${major}.${minor + 1}.0` : `${major}.${minor}.${patch + 1}`;
 }
 
+// Git's output for a whole file can pass spawnSync's 1 MiB default: the CHANGELOG did, and every
+// merge-time bump then read the base as having none.
+const GIT_OUTPUT_LIMIT = 1 << 28;
+
 function git(workspace, args) {
-  return spawnSync('git', args, { cwd: workspace, encoding: 'utf8', windowsHide: true });
+  return spawnSync('git', args, { cwd: workspace, encoding: 'utf8', windowsHide: true, maxBuffer: GIT_OUTPUT_LIMIT });
 }
 
 // The version a commit records, or '' when the commit has no readable version.json.
@@ -50,7 +54,7 @@ function versionOf(text) {
 // run. The failure this prevents: the readers-first test checks many changes against one base, and a
 // git run for each base file in each check put it over its time budget on Windows (PR 1940 G2 L2).
 function filesAtCommit(workspace, commit, rels) {
-  const batch = spawnSync('git', ['cat-file', '--batch'], { cwd: workspace, input: rels.map(rel => `${commit}:${rel}\n`).join(''), maxBuffer: 1 << 28, windowsHide: true });
+  const batch = spawnSync('git', ['cat-file', '--batch'], { cwd: workspace, input: rels.map(rel => `${commit}:${rel}\n`).join(''), maxBuffer: GIT_OUTPUT_LIMIT, windowsHide: true });
   if (batch.error || batch.status !== 0) return null;
   const out = batch.stdout;
   const texts = new Map();
