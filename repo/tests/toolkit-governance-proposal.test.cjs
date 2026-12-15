@@ -910,6 +910,17 @@ test('a disabled repository turned back on: the turn-on names the post-merge set
   assert.doesNotMatch(after, /required_checks|migrate|no required checks yet/, 'Toolkit sets the checks; the owner edits nothing and runs no migrate');
 });
 
+// The real transport over a default branch whose programme file turns governance off: the turn-on commit
+// holds the enabled file in its place.
+test('a turn-on published over a merged file that turns governance off replaces that file', t => {
+  const f = fixture(t), off = JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: 'example-owner/example-repo', governance: 'disabled' });
+  const github = fakeGitHub(f, { files: { [governance.BINDING_FILE]: off } });
+  const owner = new GovernanceProposals({ ...f.options, transport: github.transport, cloudWorkflows: () => ({ files: {}, warning: null }) });
+  const result = owner.publish(f.cwd, owner.request(f.cwd, 'yes', run).run, prepareAdoption(f), true);
+  assert.equal(result.proposal.answer, 'yes');
+  assert.equal(JSON.parse(github.read().files[governance.BINDING_FILE]).governance, 'enabled');
+});
+
 // One binding pull request per refresh (G-4e): openRefresh reads only this repository's own Toolkit
 // refresh pull request and the checks of Toolkit's own its head defines (G2 round 1, L3).
 test('openRefresh reads the repository\'s own refresh pull request and the own checks its head defines', () => {

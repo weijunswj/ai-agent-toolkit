@@ -279,6 +279,7 @@ function settingsRows(reads) {
   const security = require('./toolkit-governance-security.cjs');
   const changes = [];
   const ownRulesets = [];
+  const dependabotRulesets = [];
   const rules = { on: [], drift: [], free: [], waiting: [], controller: [], unread: [], held: [] };
   const findings = [];
   // The checks a held setting waits on: the controller's task for each names what it waits for.
@@ -288,9 +289,17 @@ function settingsRows(reads) {
     if (result.status === 'present') rules.on.push(on);
     else if (result.status === 'not-enforceable') rules.free.push(on);
     else if (result.status === 'missing') { rules.drift.push(missing); changes.push(change); }
+    else if (result.status === 'old-shape') {
+      // Each one named, the repository's own included: the yes changes exactly the ones shown.
+      for (const entry of result.old) {
+        rules.drift.push(`the "${entry.name}" ruleset stops Dependabot updating its own pull requests`);
+        changes.push(`leaves Dependabot's own branches out of ${entry.toolkit ? 'the' : 'the repository\'s own'} "${entry.name}" ruleset, so Dependabot can update its pull requests (every other branch stays covered)`);
+        if (!entry.toolkit) dependabotRulesets.push({ id: entry.id, name: entry.name });
+      }
+    }
     else rules.unread.push({ name: on, why: unreadWhy(result.reason) });
   };
-  rulesetPart(reads.rulesetResult, { on: 'the no-force-push ruleset', missing: 'no ruleset blocks force pushes', change: `adds the "${rulesets.RULESET_NAME}" ruleset (every branch, no bypass)` });
+  rulesetPart(reads.rulesetResult, { on: 'the no-force-push ruleset', missing: 'no ruleset blocks force pushes', change: `adds the "${rulesets.RULESET_NAME}" ruleset (every branch but Dependabot's own, no bypass)` });
   rulesetPart(reads.keepState, { on: 'the ruleset that keeps the programme state branch', missing: 'no ruleset keeps the programme state branch', change: `adds the "${rulesets.KEEP_STATE_RULESET_NAME}" ruleset (that branch only, no deletion, no bypass)` });
   const branch = reads.protectionResult;
   const name = 'default-branch protection';
@@ -439,7 +448,7 @@ function settingsRows(reads) {
     free,
     security: securityPart.state,
     details: { protection: protectionPart.items, security: securityPart.items },
-    fix: changes.length ? { changes, ...(ownRulesets.length ? { own_rulesets: ownRulesets } : {}) } : null,
+    fix: changes.length ? { changes, ...(ownRulesets.length ? { own_rulesets: ownRulesets } : {}), ...(dependabotRulesets.length ? { dependabot_rulesets: dependabotRulesets } : {}) } : null,
     controller: [...new Map(findings.map(finding => [finding.detail, finding])).values()],
     waits: heldChecks,
   };
