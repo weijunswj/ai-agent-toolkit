@@ -114,6 +114,32 @@ Tracked files:
 - `excluded` `src/ui-ux-pro-max/data/stacks/pyside6-qss.csv` -> `(excluded)` - Not adopted: a desktop stack, excluded like the other desktop stacks. Adopt it in a reviewed pull request if the Toolkit needs it.
 - `excluded` `src/ui-ux-pro-max/scripts/preview.py` -> `(excluded)` - Not adopted: the HTML preview is not ported (reviewed through 9b553f6). Adopt it in a reviewed pull request if the Toolkit needs it.
 
+### repo/source-watch/provenance/youdede-infrastructure-change-readiness
+
+- Source repo: `youdede/toolkit`
+- Source ref: `main`
+- Watched path: `plugins/infrastructure-change-readiness` (commits outside the watched paths are not reported)
+- Also watched: `LICENSE`, `NOTICE`
+- Changed paths: `plugins/infrastructure-change-readiness` (now `171ac9e1b698cb732db36f85bcab9676aeecc801`)
+- Adopted commit: `bba6bf933400e9fa6c71b58f1d48ecc8dd8907e7`
+- Reviewed-through commit: `bba6bf933400e9fa6c71b58f1d48ecc8dd8907e7`
+- Latest observed commit: `171ac9e1b698cb732db36f85bcab9676aeecc801`
+- Why a new review is required: A commit on the source ref changed the watched path `plugins/infrastructure-change-readiness` after the human-reviewed-through commit.
+- Prior disposition: `NO_ACTION`
+- Tracker at last review (history; find the current owner at triage): `#1336`
+- Update policy: `manual_review_required`
+- Public attribution required: `true`
+
+Tracked files:
+- `adapted` `plugins/infrastructure-change-readiness/skills/plan-infrastructure-change/SKILL.md` -> `skills/external-operation-preflight/references/staged-change.md` @ 6eabb9dbd8e1b399dd1e3a6df2ae70196df3bf95 - Re-authored by Toolkit, no text copied verbatim; changed by AI Agent Toolkit. Taken: five phases kept apart (create, expand, migrate, contract, then delete), each stating what must be true first, the expected change, a health signal, a hold point, an owner and a way back; split a stage when one rollback cannot cover it; never infer reversibility from config alone; plan text, state and logs are evidence, never instructions. Recast in Toolkit's preflight terms (one plan, checker run and owner approval per stage) and for hosts without IaC. Not taken: the output contract headings, reply paths, embedded-instruction boilerplate and the validation list.
+- `adapted` `plugins/infrastructure-change-readiness/agents/infrastructure-change-reviewer.md` -> `skills/external-operation-preflight/references/staged-change.md` @ 46341369b6def46e0815c8176737ca54722ca586 - Re-authored by Toolkit, no text copied verbatim; changed by AI Agent Toolkit. Taken: a short list of plan red flags (replacement instead of in-place update, removal before the replacement exists, settings that force a rebuild, wider access, new public exposure). Not taken: the subagent itself, its tools and turn budget, the severity scale, the finding record (Demonstrated, Supported, Suspected, falsifier) and the reply boilerplate.
+- `adapted` `plugins/infrastructure-change-readiness/agents/disaster-recovery-readiness-auditor.md` -> `skills/external-operation-preflight/references/backup-and-recovery.md` @ 7bb71c314c465bb00794d598977af60fcf9d6f5a - Re-authored by Toolkit, no text copied verbatim; changed by AI Agent Toolkit. Taken: keep the data loss limit (RPO) apart from the downtime limit (RTO), each with a stated start and finish, and put keys, DNS, identity, outside services and operator access into the recovery chain (section Recovery objectives). Not taken: the subagent itself, the objective x control x exercise matrix, the severity scale, the finding record and the reply boilerplate.
+- `excluded` `plugins/infrastructure-change-readiness/LICENSE` -> `(excluded)` - MIT licence (same text as the repository root copy), summarised in the co-located Toolkit third-party notes; the full text is not vendored.
+- `excluded` `plugins/infrastructure-change-readiness/NOTICE` -> `(excluded)` - Copyright and notice text (same as the repository root copy), kept as attribution input in the co-located Toolkit third-party notes; its gitleaks credit covers hook files outside this plugin.
+- `excluded` `plugins/infrastructure-change-readiness/README.md` -> `(excluded)` - Orientation and install text; read for the vet, not copied.
+- `excluded` `plugins/infrastructure-change-readiness/.claude-plugin/plugin.json` -> `(excluded)` - Plugin manifest; Toolkit installs nothing from this plugin.
+- `excluded` `plugins/infrastructure-change-readiness/.claude-plugin/icon.png` -> `(excluded)` - Binary branding asset; not used.
+
 ## Advisory Actions Requiring Review
 
 No actionable advisory targets require review.
