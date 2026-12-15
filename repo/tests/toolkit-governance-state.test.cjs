@@ -276,7 +276,7 @@ test('identity: the git-free reader agrees with the registry\'s git-based identi
     const repo = fakeRepo(ctx.root, `config-${index}`, { configText });
     assert.equal(governance.readIdentity(repo).repository_id, expected, configText);
   });
-  assert.deepEqual(governance.gitConfigValues(`[remote "Origin"]\n\turl = ${REMOTE}\n`, 'remote', 'origin', 'url'), [], 'subsections keep their case');
+  assert.deepEqual(governance.configValues(ctx.root, 'config', Buffer.from(`[remote "Origin"]\n\turl = ${REMOTE}\n`), 'remote', 'origin', 'url', () => assert.fail('a clean config starts no git')), [], 'subsections keep their case');
 });
 
 test('binding: schema shape and agreement with the origin identity', (t) => {
