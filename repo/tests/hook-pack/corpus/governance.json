@@ -8101,25 +8101,6 @@
       "status": "pass"
     },
     {
-      "id": "GOV.gate-launch-wake-by-name",
-      "source": "#2069 (SQAG report, 14 Dec 2026): a call for an idle notice by session id got \"no idle subscription was made\", which names Remote Control, and was read as Remote Control being on",
-      "hosts": ["claude"],
-      "event": "PostToolUse",
-      "payload": {
-        "tool_name": "mcp__ccd_session__start_session",
-        "tool_input": {"initiation": "user_asked", "title": "G1 #6", "model": "claude-{pin-model:owner-claude/BUILDER}", "effort": "high", "prompt": "Gate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\nAssignment: g1-6-s1\nBuild #6."},
-        "tool_response": [{"type": "text", "text": "Started session \"G1 #6\" (session_id: local_00000000-0000-4000-9000-000000000063, name: g1-6). It runs on its own."}]
-      },
-      "kind": "state",
-      "fixture": {"repo": {"governance": "enabled", "name": "owed"}},
-      "expect": {
-        "decision": "allow",
-        "context_contains": ["For a session on this computer, with Remote Control on or off: SendMessage to the exact name ListAgents shows for it", "An answer that no idle subscription was made means the call used the id: send it again to the name."]
-      },
-      "note": "Case covered: after a gate start, the wake advice holds whether or not Remote Control is on and says what the host's refusal of an id means.",
-      "status": "pass"
-    },
-    {
       "id": "GOV.owed-check-start-once-outside-owner-turn",
       "source": "#2069 S2 (gap D of its G0 plan): the owed check's start steps said \"start ... this turn\" in turns the owner did not open, where the app may refuse every start",
       "hosts": ["claude"],
@@ -10562,7 +10543,8 @@
       "expect": {
         "decision": "allow",
         "context_contains": [
-          "With more than one gate session running, ask for a wake on this one once it is at work. For a session on this computer: SendMessage to the name ListAgents shows for it (never its local_ id, which is refused)"
+          "With more than one gate session running, ask for a wake on this one once it is at work. For a session on this computer, with Remote Control on or off: SendMessage to the exact name ListAgents shows for it (never its local_ id; where two share the name, add the [ref] of the one on this machine)",
+          "An answer that no idle subscription was made means the call used the id: send it again to the name."
         ]
       },
       "status": "pass"
