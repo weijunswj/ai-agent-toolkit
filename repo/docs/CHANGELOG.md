@@ -1,5 +1,35 @@
 # Toolkit Changelog
 
+## 3.314.0 (closing a builder releases its branch; blocker graph checks)
+
+### Changed
+
+- **Tests first now covers every bug fix, behaviour and the release rerun:** the global "Tests first" principle asks for a permanent red-first test for every bug fix, UAT finds too, not only bugs that reached users. Each test asserts behaviour, not just that something exists. A release reruns every passing test on the candidate, and one that passed before and fails now blocks it unless the pull request names it as intended.
+- **Closing a builder's gate record releases its branch:** `programme.cjs gate-session --closed` for a G1 assignment now marks that builder chat closed in this computer's gate-chat records, so the next fix round's builder can push without the controller running `toolkit-gate-chats.cjs lost` by hand. An open or idle builder keeps its hold; G0 and G2 records are left as they were.
+
+### Added
+
+- **G2 rejects tests that cannot fail:** a new "Tests that can fail" rule in the gate rules' G2 review section. A reviewer rejects a new test that passes on the old build, unless it guards a contract the change keeps, and one that only checks that something exists, such as `.first()` on a control every block has. A pull request that adds or changes a visible feature updates the repository's release UAT checklist where it has one. The gate rules' size cap rises from 16,460 to 16,660 bytes to fit it (owner OK, at most 16,760).
+- **Blocker checks find wait loops and waits that can never clear:** every programme pass follows each task's `task #<n>` blockers through the graph of tasks and raises one finding per wait that can never clear, naming the tasks and the step that clears it: `BLOCKER_LOOP` (tasks waiting on each other, with the tasks stuck behind them), `BLOCKER_CLOSED` (a blocker naming a closed task), `BLOCKER_WHOLE_TASK` (a wait on the whole of a task that keeps gaining review rows, to narrow) and `BLOCKER_CHAIN_STUCK` (a chain ending at a task no lane holds and no build can start).
+
+### Fixed
+
+- **The rehearsal guide test checks every backticked example in the checker paragraph:** before, it marked a sentence passing or failing only on "An opaque id is", "still passes" or "fails", and skipped every other sentence, so an example added to "Some random short tokens fail too." or to a new sentence ending "passes." went unchecked. Now "pass", "passes", "fail" and "fails" mark a sentence too, and an example id in a sentence that says neither fails the test. The file and field names in the paragraph are the only backticked words it skips.
+- **The unclaimed-tests check follows more shapes that run a root-level script:** a redirection that starts a command after a keyword or `exec` (`if x; then < test bash; fi`, `{ < test bash; }`, `exec < test bash`) or before a wrapper (`< test sudo bash`, `< test /usr/bin/env bash`); the file's text as a shell's code (`bash -c "$(< test)"`, `eval "$(< test)"`) or here-string (`bash <<< "$(cat test)"`); cat's error output sent elsewhere before the pipe (`cat test 2>/dev/null | bash`); and a shell named by a drive-letter path (`C:/msys64/usr/bin/bash.exe test`). Cat's own output sent elsewhere (`cat test > out | bash`) still runs no file.
+- **The unclaimed-tests check reads three more cmd shapes:** a batch file's for-loop variable folder glued to a name (`"%%~dpIci.sh"`, `"%%~pItest"`), a loop variable named `_` (`%%~f_\test`) and cmd's `$PATH:` modifier (`%~dp$PATH:1\test`). After `%%~dpnI` or `%%~fI`, which add a name, a glued name is another file.
+- **The unclaimed-tests check reads a bounded part of each line per mention:** a long run of `<test` with no spaces took seconds; each mention now reads at most 512 characters each way, and a read that reaches that bound counts the file as run, as past 64 shell options already did.
+- **Merge-time bumps and the update notice read a CHANGELOG over 1 MiB:** once the CHANGELOG passed 1 MiB, `bump-version.cjs --next` stopped with "base has no readable repo/docs/CHANGELOG.md" and the session-start update notice left out what changed. Both now read git output up to 256 MiB.
+- **A session start that already waits is not asked for again:** in the Claude desktop app a turn the owner's own message did not open refuses every session start, and the refused start waits for the owner's next message. The controller's turn-end check now asks for no start a waiting one already covers (the same task, the same agent UAT and head, or a review of the same pull request); a free build slot keeps it and names it as waiting. Before, the same starts were asked for at every turn end and refused again.
+- **A later start under a new title clears a refused one:** a refused session start now stops waiting once a later start of the same assignment goes through under another title (a fix round's new head, for example), or once a gate session is recorded on this computer for that assignment, matched by the assignment id even when the line adds a note after it. Before, only a start of the same title cleared it, so the controller was asked again for a gate that was already running.
+- **Starts outside the owner's turns are called once:** in a turn the owner's own message did not open, the turn-end check asks for one `start_session` call per start it names and none again before the owner's next message, which starts the refused ones first. The owner's turn keeps the "this turn" wording, and the "Starts on your next message" line still shows at every turn end while a start waits.
+- **A long owner message still starts the waiting sessions first:** an owner message larger than the 256 KB the prompt hook reads (such as one with a pasted image) now gets the "start them first" line; the hook reads that message's row whole, up to 32 MB back.
+- **Tests and hook-pack rows pin the owner-turn reader:** the newest opening row with the prompt id decides (older Claude Code reused one id across turns), only this chat's own rows count, a Projects mention from the project's principal counts as the owner's, and two older pack rows now carry the prompt id and opening row their decision needs.
+- **The release smoke checks the prompt id on a turn the owner did not open:** the hook-design playbook adds a real-host smoke row for it, since it has only been inferred from transcripts.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** it adds the finding codes `BLOCKER_LOOP`, `BLOCKER_CLOSED`, `BLOCKER_WHOLE_TASK` and `BLOCKER_CHAIN_STUCK`, which older copies do not know, and the gate-chat record state `closed`, which an older hook reads as a broken record.
+
 ## 3.313.0
 
 ### Changed
