@@ -1,7 +1,7 @@
 'use strict';
 
 // #2069 S2 (G0 plan g0-2069-1214, gap D): the turn-end owed check's start items in a turn the owner's own message
-// did not open. The Claude desktop app refuses session starts in every such turn, and the refused start then waits
+// did not open. The Claude desktop app may refuse session starts in such a turn, and a refused start then waits
 // for the owner's next message (toolkit-claude-waiting-launches.cjs). On 12-13 Dec 2026 the controller chat's
 // owed check asked for the same starts at every turn end ("start ... this turn"), so 5 of its 24 waiting refusals
 // repeated a title that already waited. Now a start a waiting launch already covers is not owed, and a start item
@@ -27,7 +27,7 @@ const REFUSED_GO = "Start sessions only on the user's own words to you here; thi
 const SLOTS = 'Free build slots (read live from GitHub)';
 const AGENT_UAT = 'Landed tasks whose agent UAT has not started';
 const MOVED = 'Pull requests whose head moved past their G2 PASS, with no review running (read live from GitHub)';
-const ONCE = /This turn was not opened by the owner's own message, so the app refuses session starts in it: call start_session once for each start named above; a refused one waits for the owner's next message \(the prompt hook lists it at the top of that turn, and this check stops asking for it\), so never call it again before then\./;
+const ONCE = /This turn was not opened by the owner's own message, so the app may refuse session starts in it \(it allows one case: a side-sessions-event turn right after the owner's own turn, or after another such turn, for a step the owner asked for\): call start_session once for each start named above; a refused one waits for the owner's next message \(the prompt hook lists it at the top of that turn, and this check stops asking for it\), so never call it again before then\./;
 const HEAD = 'c'.repeat(40);
 const PICKS = [{ issue: 6, pr: null }, { issue: 9, pr: null }, { issue: 11, pr: null }, { issue: 14, pr: null }];
 
@@ -144,6 +144,9 @@ test('#2069 S2 G0 4: a delta review whose start waits is not asked for again', t
   // PR 2106 G2 M2: only a review covers it; a waiting fix-round build naming the PR does not.
   const build = moved(fx => refuse(fx, 'G1 fix PR 21', ['Gate: G1', BUILDER, 'Assignment: g1-11-pr21'], 1));
   assert.match(sectionOf(build, MOVED), /- PR #21 moved from its G2 PASS/, said(build));
+  // PR 2106 G2d L5: nor does a waiting review of another pull request.
+  const other = moved(fx => refuse(fx, 'G2 PR 22', ['Gate: G2', ROUTE.replace('host-verified', 'owner-claude REVIEWER'), 'Assignment: g2-11-pr22'], 1));
+  assert.match(sectionOf(other, MOVED), /- PR #21 moved from its G2 PASS/, said(other));
 });
 
 // INT-TK2069-1 (owner, 14 Dec 2026, Q1 A): the line "Starts on your next message: ..." shows at every turn end
@@ -191,6 +194,37 @@ test('#2069 S2 G0 4: a ready line whose next gate\'s start waits is not named; o
   // PR 2106 G2 M2: a waiting review of another pull request of the same task does not cover it.
   const other = ready(fx => refuse(fx, 'G2 PR 22', [...reviewer, 'Assignment: g2-11-pr22'], 1));
   assert.match(sectionOf(other, READY), /- PR #21 \(#11\) is ready for review at ccccccc/, said(other));
+  // PR 2106 G2d L5: nor does a waiting start of another gate that names the same pull request.
+  const build = ready(fx => refuse(fx, 'G1 fix PR 21', ['Gate: G1', BUILDER, 'Assignment: g1-11-pr21'], 1));
+  assert.match(sectionOf(build, READY), /- PR #21 \(#11\) is ready for review at ccccccc/, said(build));
+});
+
+// PR 2106 G2d L5: a G0's plan-ready line names no pull request, so only the gate and the task tell which waiting
+// start covers it.
+test('PR 2106 G2d L5: a plan-ready line is covered only by a waiting build of its own task', t => {
+  const { writeSide, returnText, readyTurn, builderCli, builderDoc } = require('./support/owed-check-fixture.cjs');
+  const planned = (then = fx => fx) => {
+    const fx = opens(fixture(t).controller(), { owner: false, hoursAgo: 6 });
+    fx.launch(1, { gate: 'G0', hoursAgo: 5, brief: 'Assignment: g0-11-a1' });
+    then(fx);
+    opens(fx, { owner: false, hoursAgo: 0.5 }).writeTranscript().net([]);
+    fx.desktop({}, [builderDoc(1, { pr: null })]);
+    writeSide(fx, readyTurn({ n: 1, text: returnText({ id: 'g0-r1', verdict: 'PLAN_READY', head: null }) }), { cli: builderCli(1) });
+    return fx.run();
+  };
+  const section = result => sectionOf(result, 'Ready for the next gate');
+  const NAMED = /- #11's plan is ready \(g0-r1\); its build has not started/;
+  assert.match(section(planned()), NAMED);
+  const waiting = planned(fx => refuse(fx, 'G1 #11', ['Gate: G1', BUILDER, 'Assignment: g1-11-s1'], 1));
+  assert.equal(section(waiting), '', said(waiting));
+  for (const [why, title, lines, hoursAgo] of [
+    ['a waiting build of another task', 'G1 #12', ['Gate: G1', BUILDER, 'Assignment: g1-12-s1'], 1],
+    ['another waiting plan of the same task', 'G0 #11', ['Gate: G0', BUILDER, 'Assignment: g0-11-a2'], 1],
+    ['a build refused before the plan was ready', 'G1 #11 old', ['Gate: G1', BUILDER, 'Assignment: g1-11-s0'], 3],
+  ]) {
+    const result = planned(fx => refuse(fx, title, lines, hoursAgo));
+    assert.match(section(result), NAMED, `${why}: ${said(result)}`);
+  }
 });
 
 test('#2069: a gate session recorded on this computer for a refused start\'s assignment clears it at turn end', t => {
@@ -224,6 +258,8 @@ test('#2069 S2 G0 4: a free lane\'s pick whose start waits moves to the next pic
   assert.match(lane(fx => fx), /while PR #60 waits only for the owner's merge card: start #9, the next task/);
   assert.match(lane(fx => refuse(fx, 'G1 #9', ['Gate: G1', BUILDER, 'Assignment: g1-9-s1'], 2)), /start #11, the next task/);
   assert.match(lane(fx => refuse(fx, 'G1 #12', ['Gate: G1', BUILDER, 'Assignment: g1-12-s1'], 2)), /start #9, the next task/);
+  // PR 2106 G2d L5: a waiting start that names no task covers none.
+  assert.match(lane(fx => refuse(fx, 'Side job', ['Gate: none', 'Assignment: none'], 2)), /start #9, the next task/);
 });
 
 test('#2069 S2 G0 4: a task whose prerequisites cleared is not named while its start waits; a waiting start of another task does not hide it', t => {
@@ -239,6 +275,7 @@ test('#2069 S2 G0 4: a task whose prerequisites cleared is not named while its s
   assert.match(freed(fx => fx), /- #12: #30 closed/);
   assert.equal(freed(fx => refuse(fx, 'G1 #12', ['Gate: G1', BUILDER, 'Assignment: g1-12-s1'], 2)), '');
   assert.match(freed(fx => refuse(fx, 'G1 #13', ['Gate: G1', BUILDER, 'Assignment: g1-13-s1'], 2)), /- #12: #30 closed/);
+  assert.match(freed(fx => refuse(fx, 'Side job', ['Gate: none', 'Assignment: none'], 2)), /- #12: #30 closed/, 'a waiting start that names no task');
 });
 
 // PR 2106 G2 M1: 193 of 473 waiting refusals on the owner's computer since 1 Dec 2026 carried a note after the

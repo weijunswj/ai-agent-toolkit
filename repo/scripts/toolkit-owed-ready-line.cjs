@@ -9,9 +9,14 @@ const { assignmentPrs } = require('./toolkit-owed-landing-items.cjs');
 
 const SCRIPTS = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
 
-// The assignment id an Assignment line starts with (its first word, backticks removed), or '' for none: real
+// The assignment id an Assignment line starts with (its first word, backticks and asterisks removed), or '' for no
+// line and for `none` in any case, a gate outside a programme (the launch hook reads both the same way): real
 // lines often add a note after it ("g1-6-s1 (issue #6, round 2)"), and a gate-session record holds the id alone.
-const assignmentId = line => String(line || '').trim().split(/\s+/)[0].replaceAll('`', '');
+// PR 2106 G2d M3: read as an id, `none` let one such gate's start clear another's waiting start.
+function assignmentId(line) {
+  const id = String(line || '').replace(/[`*]/g, '').trim().split(/\s+/)[0];
+  return id.toLowerCase() === 'none' ? '' : id;
+}
 
 // The task a brief's Assignment line names (`issue #<n>` or `#<n>`, else the number after the gate in an
 // id like `g1-<n>-...`), or null: lane-hops and the ready line never guess one.
