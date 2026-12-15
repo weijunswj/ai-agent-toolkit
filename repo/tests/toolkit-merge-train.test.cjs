@@ -481,7 +481,7 @@ test('the controller, the changelog guide and the repo map describe the train th
   const read = rel => fs.readFileSync(path.join(root, rel), 'utf8');
   const finish = read('repo/controller/evidence-and-finish.md');
   // The owner's landing rule (INT-TK421-1443, -1444, -1446 answer A), as find runs it (landing-route.cjs).
-  assert.match(finish, /\*\*Merge trains:\*\* ready means G2 PASS at an exact head and green CI\. If main can merge, merge; if not, make or board a train; if a train fails, split \(`find` decides\)\./);
+  assert.match(finish, /\*\*Merge trains:\*\* ready means G2 PASS at an exact head and green CI\. If main can merge, merge; if not, make or board a train; if a train fails, split \(`find` decides: run it before any landing; the merge hold and the version bump refuse a lone one it would train\)\./);
   assert.match(finish, /Main free: one ready PR merges alone; two or more land as one train unasked \(`build`\)\./);
   assert.match(finish, /Main busy \(checks running\): a ready PR starts a train and later ready PRs board it \(`join`\); a lone landing in CI holds ready PRs until it merges\./);
   assert.match(finish, /When main frees: `catchup` \(merge main, bump once\), .*; the next ready PR starts the next train\./);
@@ -522,7 +522,7 @@ test('the controller, the changelog guide and the repo map describe the train th
   assert.match(read('repo/CONTROLLER.md'), /\[Roles and routes\]\(controller\/roles-and-routes\.md\) `[0-9a-f]{12}`: before resolving a route or launching, relaying or reviewing a gate, helper or merge-train lane\./);
   assert.match(read('skills/agent-cost-control/SKILL.md'), /\*\*A batch-merge lane is on the ladder\.\*\* Building, verifying and landing a batch merge is mechanical and needs no planning or build session: step 1 \(small, medium\)\. It never resolves a conflict or edits code/);
   assert.match(read('repo/CONTROLLER.md'), /\[Evidence, progress and finish\]\(controller\/evidence-and-finish\.md\) `[0-9a-f]{12}`: before merging,/);
-  assert.match(read('repo/contracts/claude-projects/web-controller-projects/SKILL.md'), /Toolkit PRs hold main's version\. Ready PRs ride rolling merge trains unasked \(cheap, no gates: `CONTROLLER\.md`\); a lone one: the merge thread, before the check and any card, merges `main` in/);
+  assert.match(read('repo/contracts/claude-projects/web-controller-projects/SKILL.md'), /Toolkit PRs hold main's version\. Ready PRs ride rolling merge trains unasked \(cheap, no gates: `CONTROLLER\.md`\); only one `find` says merges alone: the merge thread, before the check and any card, merges `main` in/);
   assert.match(read('repo/contracts/claude-projects/web-controller-projects/tasks/hourly-nudge.md'), /Flag `train due: <PR numbers>` when two or more PRs each have green CI and a G2 PASS at their current head, carry no bump of their own and no merge train holds them/);
 });
 
