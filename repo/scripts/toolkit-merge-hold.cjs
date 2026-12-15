@@ -1348,7 +1348,10 @@ function pushTarget(cwd, remote, registryOptions = {}, gitDir = null) {
   const remoteName = /^[A-Za-z0-9._-]+$/.test(remote) ? remote : null;
   let url = remoteName ? null : remote;
   if (remoteName) {
-    try { url = governance.gitConfigValues(fs.readFileSync(path.join(dirs.common, 'config'), 'utf8'), 'remote', remoteName, 'url')[0] || null; } catch { url = null; }
+    // Read as git reads it: a line the reader cannot place asks git, so a header or URL line git
+    // reads differently never files a store URL under this remote (a damaged config names none).
+    const file = path.join(dirs.common, 'config');
+    try { url = (governance.configValues(dirs.common, file, fs.readFileSync(file), 'remote', remoteName, 'url') || [])[0] || null; } catch { url = null; }
   }
   let defaultBranch = null;
   if (remoteName) {

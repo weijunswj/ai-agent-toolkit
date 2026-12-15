@@ -1463,7 +1463,11 @@ function formatAgentRulesPreflight(result) {
   if (result.direction === 'newer') {
     return `Toolkit note: this repository's Toolkit rules may come from a newer Toolkit (${result.authorVersion}) than the running copy (${result.runningVersion}); the repository rules are authoritative. Next step: refresh Toolkit (setup toolkit) before this task ends. No files were changed.`;
   }
-  return note(`this repository's Toolkit checks (${named(['repo-check'])}) ${missingCheck ? 'are missing or differ from' : 'differ from'} the running Toolkit ${result.runningVersion}; next step: refresh them with repository-agent-rules before this task ends.`);
+  // Refreshing the checks needs git, so in a repository git cannot read the damaged file comes first.
+  const checksStep = result.governanceError === 'repository-unreadable'
+    ? 'git cannot read this repository here, so restore its damaged file first (`git status` names it); then refresh them with repository-agent-rules.'
+    : 'next step: refresh them with repository-agent-rules before this task ends.';
+  return note(`this repository's Toolkit checks (${named(['repo-check'])}) ${missingCheck ? 'are missing or differ from' : 'differ from'} the running Toolkit ${result.runningVersion}; ${checksStep}`);
 }
 
 function agentRulesNoticeKey(result, message) {

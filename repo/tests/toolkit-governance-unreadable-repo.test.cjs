@@ -4,7 +4,7 @@
 // ERROR (rule E1) that names the file and holds governed effects; it never reads as DISABLED with "no
 // github.com origin remote", which would switch governed safeguards off. The identity read asks git
 // only about config lines it cannot place itself, and an unanswered git counts as refused.
-const { assert, childProcess, fs, os, path, test, scripts, governance, claudeHook, scratch, gitRepo, stateOf } = require('./toolkit-governance-gate-support.cjs');
+const { assert, childProcess, fs, os, path, test, scripts, gate, governance, claudeHook, scratch, gitRepo, stateOf } = require('./toolkit-governance-gate-support.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const { seedMerged } = require('./support/governance-observations.cjs');
 const cache = require(path.join(scripts, 'toolkit-governance-binding.cjs'));
@@ -69,20 +69,52 @@ test('E1: a zero-filled HEAD is an ERROR naming HEAD; a linked worktree\'s own H
   assert.equal(governance.mergedBindingRead(repo, ctx.options).status, 'unreadable');
 });
 
-test('E1: HEAD shapes git reads stay readable; a missing HEAD is left as before', (t) => {
+test('E1: a HEAD is damaged exactly where git no longer opens the repository; a missing HEAD is left as before', (t) => {
   const ctx = scratch(t);
   const repo = configRepo(ctx.root, 'heads', withOrigin());
+  fs.mkdirSync(path.join(repo, '.git', 'objects'));
+  fs.mkdirSync(path.join(repo, '.git', 'refs'));
   const head = path.join(repo, '.git', 'HEAD');
-  for (const text of ['ref: refs/heads/main\n', 'ref: refs/heads/main', 'ref:refs/heads/feature/x\r\n', `${'a'.repeat(40)}\n`, `${'b'.repeat(64)}\n`, 'ref: refs/heads/.invalid\n']) {
+  // Git opens these (validate_headref: `ref:`, any whitespace and `refs/`, or a leading object id in
+  // either case with anything after it, read from the first 255 bytes).
+  const readable = ['ref: refs/heads/main\n', 'ref: refs/heads/main', 'ref:refs/heads/feature/x\r\n', 'ref:\r\n refs/heads/x\n', `${'a'.repeat(40)}\n`, `${'b'.repeat(64)}\n`,
+    'ref: refs/heads/.invalid\n', `${'A'.repeat(40)}\n`, `${'aB'.repeat(20)}`, `${'a'.repeat(40)} and more\n`, 'ref: refs/heads/main\nsecond line\n', 'ref: refs/heads/main\0\n', Buffer.alloc(4097, 0x61)];
+  // Git refuses these: it no longer sees a repository here.
+  const damaged = ['', 'ref: heads/main\n', 'refs/heads/main\n', `${'a'.repeat(39)}\n`, `${'a'.repeat(39)}\0${'a'.repeat(9)}\n`, 'ref:\0refs/heads/main\n', `${' '.repeat(255)}ref: refs/heads/main\n`, Buffer.alloc(41)];
+  for (const [shapes, want] of [[readable, 0], [damaged, 128]]) for (const text of shapes) {
     fs.writeFileSync(head, text);
-    assert.equal(governance.readIdentity(repo, { runGit: NO_GIT }).valid, true, JSON.stringify(text));
-  }
-  for (const text of ['', 'ref: heads/main\n', 'refs/heads/main\n', `${'a'.repeat(39)}\n`, 'ref: refs/heads/main\0\n', Buffer.alloc(4097, 0x61)]) {
-    fs.writeFileSync(head, text);
-    assert.equal(governance.readIdentity(repo, { runGit: NO_GIT }).reason, 'repository-unreadable', JSON.stringify(String(text).slice(0, 20)));
+    const label = JSON.stringify(String(text).slice(0, 24));
+    assert.equal(gitIn(repo, ['rev-parse', '--git-dir']).status, want, `${label}: git's own answer`);
+    assert.equal(governance.readIdentity(repo, { runGit: NO_GIT }).reason, want === 0 ? null : 'repository-unreadable', label);
   }
   fs.rmSync(head);
   assert.equal(governance.readIdentity(repo, { runGit: NO_GIT }).valid, true, 'no HEAD at all is left to git, as before');
+});
+
+test('E1: config shapes git reads differently from a line-by-line read take git\'s own answer, so an origin is never dropped or added', (t) => {
+  const ctx = scratch(t);
+  const OTHER = 'https://github.com/example-owner/other-repo.git';
+  const head = '[core]\n\trepositoryformatversion = 0\n';
+  // [config text, what git reads: an origin, two origins (DISABLED origin-ambiguous) or a refused file].
+  const shapes = {
+    'a carriage return before the quoted subsection': [`${head}[remote\r"origin"]\n\turl = ${URL}\n`, 'origin'],
+    'a lone carriage return inside the url line': [`${head}[remote "origin"]\n\turl = ${URL}\r # note\n`, 'origin'],
+    'two section headers on one line': [`${head}[core][remote "origin"]\n\turl = ${URL}\n`, 'origin'],
+    'a comment ending in a backslash does not join the next line': [`${head}[remote "origin"]\n\tpushurl = x # c \\\n\turl = ${URL}\n\turl = ${OTHER}\n`, 'origin-ambiguous'],
+    'a comment ending in a backslash after the url': [`${head}[remote "origin"]\n\turl = ${URL}\n\tpushurl = x # c \\\n\turl = ${OTHER}\n`, 'origin-ambiguous'],
+    'a second url line holding a lone carriage return': [`${head}[remote "origin"]\n\turl = ${URL}\n\turl = \r${OTHER}\n`, 'origin-ambiguous'],
+    'a carriage return between a key and =': [`${head}[remote "origin"]\n\turl\r= ${URL}\n`, 'config-unreadable'],
+    'a bare key ending in a backslash before a blank line': [`${head}[remote "origin"]\n\turl = ${URL}\n\tmirror\\\n\n`, 'config-unreadable'],
+  };
+  Object.entries(shapes).forEach(([name, [text, want]], index) => {
+    const repo = configRepo(ctx.root, `shape-${index}`, text);
+    const file = path.join(repo, '.git', 'config');
+    const listed = gitIn(repo, ['config', '--no-includes', '--file', file, '--list', '-z']);
+    const urls = listed.stdout.split('\0').filter(entry => /^remote\.origin\.url(\n|$)/.test(entry));
+    assert.equal(listed.status !== 0 ? 'config-unreadable' : urls.length === 1 ? 'origin' : 'origin-ambiguous', want, `${name}: git's own answer`);
+    const identity = governance.readIdentity(repo);
+    assert.deepEqual([identity.valid ? 'origin' : identity.reason, identity.valid ? identity.remote.canonical : null], [want, want === 'origin' ? CANONICAL : null], name);
+  });
 });
 
 test('E1: damaged configs are config-unreadable; ones git reads stay readable, and git is asked only about lines the reader cannot place', (t) => {
@@ -137,26 +169,37 @@ test('E1: a git that cannot be started or answers nothing on the confirm path co
   assert.equal(governance.readIdentity(odd, { runGit: () => ({ status: 1, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }) }).reason, 'config-unreadable');
 });
 
-test('E1 hostile inputs: an origin the reader accepts is the one git reads, and config-unreadable only where git refuses the file', (t) => {
+test('E1 hostile inputs: the reader reads the origin git reads (one, none or two), and config-unreadable only where git refuses the file', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-unreadable-hostile-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   // The families that shape a line of text: YAML documents, GitHub check names and size limits say
   // nothing about git's config grammar, and each case costs a git process.
   const list = hostile.cases(['line-breaks', 'continued-lines', 'quoting', 'indents', 'invisible', 'free-text']);
   let refused = 0;
-  list.forEach((shape, index) => {
-    const repo = configRepo(root, `h${index}`, withOrigin('', `${shape.text}\n`));
+  // Each shape after the origin's url line, and before the origin's own header (where a line the
+  // reader cannot place could take the header with it).
+  list.flatMap(shape => [['after', shape, withOrigin('', `${shape.text}\n`)], ['before', shape, withOrigin(`${shape.text}\n`)]]).forEach(([where, shape, text], index) => {
+    shape = { ...shape, id: `${shape.id} (${where})` };
+    const repo = configRepo(root, `h${index}`, text);
     const file = path.join(repo, '.git', 'config');
     // The real git answers the confirm path; its own exit status is the evidence for an ERROR.
     const answers = [];
-    const identity = governance.readIdentity(repo, { runGit: (args, options) => { const run = cache.defaultRunGit(args, options); answers.push(run.status); return run; } });
+    const identity = governance.readIdentity(repo, { runGit: (args, options) => { const run = cache.defaultRunGit(args, options); answers.push({ ...run, args }); return run; } });
+    // Git's own origin values, empty ones included (`url =` is a value git keeps). Where the reader
+    // already asked git that same question, its answer is reused (one git process per shape).
+    const LIST = ['config', '--no-includes', '--file', file, '--list', '-z'];
+    const asked = answers.find(run => run.args.join('\0') === LIST.join('\0'));
+    const listed = asked ? { status: asked.status, stdout: asked.stdout.toString('utf8') } : gitIn(repo, LIST);
+    const urls = listed.status !== 0 ? null : listed.stdout.split('\0').filter(entry => /^remote\.origin\.url(\n|$)/.test(entry)).map(entry => entry.slice('remote.origin.url\n'.length));
     if (identity.valid) {
-      const read = gitIn(repo, ['config', '--no-includes', '--file', file, '--get-all', 'remote.origin.url']);
-      const urls = read.status === 0 ? read.stdout.split('\n').filter(Boolean) : [];
-      assert.deepEqual(urls.map(url => validateRemoteIdentity(url).canonical), [identity.remote.canonical], `${shape.id}: git reads the same single origin`);
+      assert.deepEqual((urls || []).map(url => validateRemoteIdentity(url).canonical), [identity.remote.canonical], `${shape.id}: git reads the same single origin`);
+    } else if (identity.reason === 'origin-missing' || identity.reason === 'origin-ambiguous') {
+      assert.ok(urls, `${shape.id}: git reads the file the reader read as ${identity.reason}`);
+      const gitReason = urls.length === 0 || (urls.length === 1 && urls[0].trim() === '') ? 'origin-missing' : urls.length > 1 ? 'origin-ambiguous' : 'origin';
+      assert.equal(gitReason, identity.reason, `${shape.id}: git reads ${JSON.stringify(urls)}`);
     } else if (identity.reason === 'config-unreadable') {
       refused += 1;
-      if (!fs.readFileSync(file).includes(0)) assert.deepEqual([answers.length, answers[0] !== 0], [1, true], `${shape.id}: no ERROR where git reads the file`);
+      if (!fs.readFileSync(file).includes(0)) assert.deepEqual([answers.length, answers[0].status !== 0], [1, true], `${shape.id}: no ERROR where git reads the file`);
     }
   });
   assert.ok(refused > 0, 'some hostile shapes are lines git refuses');
@@ -216,4 +259,116 @@ test('E1 refresh: a zero-filled HEAD makes the default-branch read say repositor
   assert.deepEqual(cache.readDefaultBranchBinding(repo, { expectedRemote: CANONICAL, hooksDir, environment: {}, runGit: stub({ 'ls-remote --get-url origin': ok('not a url\n'), 'rev-parse --git-dir': ok('.git\n') }) }),
     { status: 'unknown', error: 'remote-redirected' });
   assert.equal(cache.refreshCause('repository-unreadable'), 'git could not open this repository here');
+});
+
+// Every reader that branches on rule E1 says what git cannot read and what comes first, never "off",
+// "binding cannot be used" or a step that needs git. Each case fails when its E1 branch is removed.
+test('E1 consumers: setup and refresh, check, discovery, takeover, the cloud refresh and the shortened cloud line name the damaged file', async (t) => {
+  const ctx = scratch(t);
+  const repoRoot = path.resolve(__dirname, '..', '..');
+  const { ToolkitGovernanceCli } = require(path.join(scripts, 'toolkit-governance.cjs'));
+  const { checkConformance } = require(path.join(scripts, 'toolkit-governance-conformance.cjs'));
+  const { GovernanceDiscovery } = require(path.join(scripts, 'toolkit-governance-discovery.cjs'));
+  const commands = require(path.join(scripts, 'toolkit-commands.cjs'));
+  const cloudRefresh = require(path.join(scripts, 'toolkit-cloud-workflows-refresh.cjs'));
+  const never = () => { throw new Error('GitHub is not read for a damaged repository'); };
+  const cloud = path.join(ctx.root, 'cloud');
+  fs.mkdirSync(cloud);
+  for (const [damage, reason] of [['config', 'config-unreadable'], ['HEAD', 'repository-unreadable']]) {
+    const repo = enabledRepo(ctx, path.join('cloud', `zero-${damage.toLowerCase()}`));
+    zeroFill(path.join(repo, '.git', damage), damage === 'config' ? 49 * 1024 : 41);
+    const what = governance.unreadableRepositoryText(reason);
+    // setup and refresh (the governance bank): name the file and the `git status` step.
+    for (const command of ['setup', 'refresh']) {
+      const out = [];
+      const err = [];
+      const cli = new ToolkitGovernanceCli({ cwd: repo, registryOptions: ctx.options, interactive: false, stdout: { write: text => out.push(text) }, stderr: { write: text => err.push(text) }, refresh: () => ({ refreshed: false, error: reason }) });
+      const code = await cli.main([command]);
+      assert.deepEqual([code, out.join('')], [2, ''], `${damage} ${command}`);
+      assert.equal(err.join(''), `The governance state could not be read: ${what}. \`git status\` names what it cannot read; restore that file from a good copy (a backup, or a fresh clone's). Nothing was written.\n`, `${damage} ${command}`);
+    }
+    // check: exit 2 with the file named (without its branch, check throws on state.merged.problems).
+    const checked = checkConformance(repo, { ...ctx.options, offline: true });
+    assert.equal(checked.exit_code, 2, damage);
+    assert.deepEqual(checked.findings.map(item => [item.id, item.severity, item.message.includes(what)]), [['STATE_ERROR', 'error', true]], damage);
+    // discovery: an error naming the file, never "not on github.com".
+    assert.deepEqual(new GovernanceDiscovery({ registryOptions: ctx.options }).discover(repo), { schema: 'toolkit.governance-discovery.v1', state: 'ERROR', rule: 'E1', status: 'error', reason: `${what}; restore it first` });
+    // controller takeover: refused with the file named, never "its programme file cannot be used".
+    const takeover = commands.phraseContext('controller takeover', { folder: repo, environment: {}, home: ctx.options.home, registryOptions: ctx.options });
+    assert.ok(takeover.includes(`\`controller takeover\` found that ${what} in this folder, so governance cannot be read: restore that file from a good copy, then type it again.`), takeover);
+    // The cloud workflow refresh: one note, nothing read from GitHub.
+    assert.deepEqual(cloudRefresh.refreshPr({ repo, root: repoRoot, governance: target => governance.governanceState(target, ctx.options), github: never }),
+      { code: 0, line: 'No refresh pull request: git cannot read it here, and only governed repositories carry Toolkit copies.' });
+  }
+  // A cloud start whose text must shrink keeps the damaged file in each repository's short line.
+  const text = gate.cloudSessionText(cloud, { registryOptions: ctx.options, refreshBinding: () => null, limit: 600 });
+  assert.match(text, /\(Shortened to keep this text within the host's session-start limit/);
+  for (const [name, reason] of [['zero-config', 'config-unreadable'], ['zero-head', 'repository-unreadable']]) {
+    assert.ok(text.includes(`- ${name}: ERROR (${governance.unreadableRepositoryText(reason)}; governed effects hold)`), text);
+  }
+});
+
+test('E1 session-start note: leftover copies and Toolkit checks in a damaged repository say to restore the damaged file first', (t) => {
+  const ctx = scratch(t);
+  const repoRoot = path.resolve(__dirname, '..', '..');
+  const { runAgentRulesPreflight, formatAgentRulesPreflight } = require(path.join(scripts, 'toolkit-local-bridge.cjs'));
+  // A governed repository with a leftover governed-rules copy in AGENTS.md and no plain-text check.
+  const repo = gitRepo(ctx, 'note', { block: true });
+  seedMerged(repo, 'enable', { registryOptions: ctx.options });
+  zeroFill(path.join(repo, '.git', 'config'), 49 * 1024);
+  const stateAt = (root) => { const found = governance.governanceState(root, ctx.options); return { state: found.state, reason: found.reason || null, minToolkit: null }; };
+  assert.deepEqual(stateAt(repo), { state: 'ERROR', reason: 'config-unreadable', minToolkit: null });
+  const result = runAgentRulesPreflight({ hook: true, syncSource: 'codex-plugin' }, { targetRoot: repo, pluginRoot: repoRoot, runningVersion: '3.0.0', state: {}, governanceEnabled: root => ['ENABLED', 'ERROR'].includes(stateAt(root).state), governanceStateAt: stateAt });
+  assert.equal(result.governanceError, 'repository-unreadable');
+  const note = formatAgentRulesPreflight(result);
+  assert.ok(note.includes('Removing them is the owner\'s choice: git cannot read this repository here, so restore its damaged file first (`git status` names it); then `refresh governance` asks about them.'), note);
+  assert.ok(note.includes('(.github/scripts/plain-text-check.cjs) are missing or differ from the running Toolkit 3.0.0; git cannot read this repository here, so restore its damaged file first (`git status` names it); then refresh them with repository-agent-rules.'), note);
+  assert.doesNotMatch(note, /before this task ends/);
+});
+
+test('the default-branch push refusal reads the remote URL as git does, so a store URL git files elsewhere never lifts it', (t) => {
+  const ctx = scratch(t);
+  const hold = require(path.join(scripts, 'toolkit-merge-hold.cjs'));
+  const real = 'https://github.com/owner/a.git';
+  const store = 'https://github.com/owner/TRANSPORT-a.git';
+  const repo = path.join(ctx.root, 'a');
+  fs.mkdirSync(repo);
+  for (const args of [['init', '-q', '-b', 'main'], ['remote', 'add', 'origin', real]]) assert.equal(childProcess.spawnSync('git', args, { cwd: repo }).status, 0);
+  const remotes = path.join(repo, '.git', 'refs', 'remotes', 'origin');
+  fs.mkdirSync(remotes, { recursive: true });
+  fs.writeFileSync(path.join(remotes, 'main'), `${'6'.repeat(40)}\n`);
+  fs.writeFileSync(path.join(remotes, 'HEAD'), 'ref: refs/remotes/origin/main\n');
+  require('./toolkit-governed-fixture-support.cjs').recordAbsent(repo, { home: ctx.options.home });
+  const config = path.join(repo, '.git', 'config');
+  const command = ['git', 'push', 'origin', 'main'].join(' ');
+  const decide = () => hold.decide({ cwd: repo, tool_name: 'Bash', tool_input: { command } }, { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, registryOptions: ctx.options, environment: {} });
+  const firstUrl = () => {
+    const run = childProcess.spawnSync('git', ['config', '--file', config, '--get-all', 'remote.origin.url'], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout.split('\n')[0];
+  };
+  // Each config gives origin the real URL first as git reads it, while a line-by-line reader could
+  // file the store URL under origin first; the last is a clean control.
+  const refused = [
+    `[remote "origin"]\n[remote\r"store"]\n\turl = ${store}\n[remote "origin"]\n\turl = ${real}\n`,
+    `[remote "origin"]\n[remote "store"]\r # note\n\turl = ${store}\n[remote "origin"]\n\turl = ${real}\n`,
+    `[remote "origin"]\n\turl = ${real}\r# note\n\turl = ${store}\n`,
+    `[remote "origin"][core]\n\turl = ${store}\n[remote "origin"]\n\turl = ${real}\n`,
+    `[remote "origin"]\n\turl = ${real}\n[remote "store"]\n\turl = ${store}\n`,
+  ];
+  // Origin's first URL as git reads it is a store, beside a line the reader cannot place.
+  const allowed = [
+    `[remote "origin"]\n\turl = ${store}\r# note\n\turl = ${real}\n`,
+    `[core]\r\n\tbare = false\n[remote\r"origin"]\n\turl = ${store}\n`,
+  ];
+  for (const text of refused) {
+    fs.writeFileSync(config, text);
+    assert.equal(firstUrl(), real, JSON.stringify(text));
+    assert.match(decide()?.deny || '', /default branch `main`/, JSON.stringify(text));
+  }
+  for (const text of allowed) {
+    fs.writeFileSync(config, text);
+    assert.equal(firstUrl(), store, JSON.stringify(text));
+    assert.equal(decide(), null, JSON.stringify(text));
+  }
 });
