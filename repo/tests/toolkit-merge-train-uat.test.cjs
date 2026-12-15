@@ -133,7 +133,7 @@ test('body says Agent UAT: PASSED only from each owner-test member\'s own line (
     const real4Dec = real.body.replace(/\r\n/g, '\n').trimEnd();
     assert.match(real4Dec, /^Agent UAT: PASSED \(each owner-test member's own line: #\d+\)$/m);
     assert.equal(text.trimEnd(), real4Dec.replace(/^Agent UAT: .*$/m, agentLine));
-    assert.deepEqual(require('../scripts/toolkit-pr-body.cjs').lineProblems(text, { toolkit: true }), [], 'the pull request body check passes the train body');
+    assert.deepEqual(require('../scripts/toolkit-pr-body.cjs').lineProblems(text, {}), [], 'the pull request body check passes the train body');
   }
 });
 

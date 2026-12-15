@@ -49,8 +49,8 @@
 //     workflow and event that runs it must pass on its newest run, and another app or a commit status
 //     can only fail or hold it); a binding that lists none
 //     boards nothing, as train `land` refuses it;
-//   - its body has exactly one `Bump:` line and a `UAT:` line the auto-merge check accepts (uatVerdict, which
-//     reads only visible lines, so a commented, fenced or quoted UAT line is never the member's line);
+//   - its body has a `UAT:` line the auto-merge check accepts (uatVerdict, which reads only
+//     visible lines, so a commented, fenced or quoted UAT line is never the member's line);
 //   - with `UAT: OWNER_TEST_NEEDED`, its body also has its own one visible `Agent UAT: PASSED (<evidence>)`
 //     line (agentUatVerdict, as the pull request body check reads it), which the manifest carries as the
 //     member's `agent_uat`: the train body says an agent UAT passed only from these lines;
@@ -58,7 +58,7 @@
 // The manifest takes at most the train's cap (landing-route.cjs TRAIN_CAP), oldest pull request first, with the head from
 // the verdict and the higher of the verdict's tier and the tier the repository's risk-tier list
 // (toolkit-risk-tier.cjs) gives the changed files, so a verdict can never lower a tier; then the
-// bump level, UAT line, closing lines and any `Pack changes` lines from the body. It never fills
+// UAT line, closing lines and any `Pack changes` lines from the body. It never fills
 // `owner_ok`, so a RISKY member keeps the owner's merge card.
 // Trains form a queue under the owner's landing rule, decided in one place
 // (skills/github-program-reconciler/scripts/landing-route.cjs): a pull request that becomes ready while
@@ -126,24 +126,25 @@ const { OwnAccount, aboardProblems, readSignedIn } = require('../../skills/githu
 const { VERDICT } = g2;
 // The commands its next steps name, by the managed checkout's absolute path (toolkit-landing-commands.cjs).
 const landing = new (require('./toolkit-landing-commands.cjs').LandingCommands)();
-const BUMP = /^Bump: (patch|minor|major|none)[ \t]*$/gm;
 const LINK = /^(?:Closes|Fixes|Resolves|Refs) #\d+$/;
 // A pull request that changes this file carries its own release bump; it lands alone.
 const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
 const TIERS = Object.freeze(['LIGHT', 'NORMAL', 'RISKY']);
 
+// `spawn` starts gh: the merge hold passes one that names gh's full path and stops at its call's deadline.
 class GitHubFacts {
-  constructor(repository) { this.repository = repository; }
-  #api(endpoint) { return ghPages(endpoint, '.[]?'); }
+  #spawn;
+  constructor(repository, { spawn = spawnSync } = {}) { this.repository = repository; this.#spawn = spawn; }
+  #api(endpoint) { return ghPages(endpoint, '.[]?', this.#spawn); }
   defaultBranch() {
-    const result = spawnSync('gh', ['api', `repos/${this.repository}`, '--jq', '.default_branch'], { encoding: 'utf8', windowsHide: true });
+    const result = this.#spawn('gh', ['api', `repos/${this.repository}`, '--jq', '.default_branch'], { encoding: 'utf8', windowsHide: true });
     if (result.error || result.status !== 0) throw new Error(`could not read ${this.repository}`);
     return result.stdout.trim();
   }
-  pulls() { return this.#api(`repos/${this.repository}/pulls?state=open&per_page=100`); }
+  pulls() { return this.#once('pulls', () => this.#api(`repos/${this.repository}/pulls?state=open&per_page=100`)); }
   comments(number) { return this.#api(`repos/${this.repository}/issues/${number}/comments?per_page=100`); }
   // The signed-in account (own-account.cjs), read once; unknown when `gh api user` does not answer.
-  viewer() { return this.#once('viewer', () => readSignedIn()); }
+  viewer() { return this.#once('viewer', () => readSignedIn({ run: this.#spawn })); }
   // Each head's check contexts and each pull request's files are read once a run (judging and the
   // lone-landing test both need them).
   #once(key, read) {
@@ -153,17 +154,17 @@ class GitHubFacts {
   #seen = new Map();
   // The check contexts at a full commit SHA (required-checks.cjs fromRest): every page of its check runs,
   // the workflow runs at that head and its combined status. A read that fails throws.
-  checks(sha) { return this.#once(`checks:${sha}`, () => readCommitChecks(this.repository, sha)); }
+  checks(sha) { return this.#once(`checks:${sha}`, () => readCommitChecks(this.repository, sha, this.#spawn)); }
   // The default branch's head: { checks, committedAt }, its contexts and when it was committed.
   mainChecks(branch) {
-    const result = spawnSync('gh', ['api', `repos/${this.repository}/commits/${encodeURIComponent(branch)}`, '--jq', '[.sha, .commit.committer.date] | @tsv'], { encoding: 'utf8', windowsHide: true });
+    const result = this.#spawn('gh', ['api', `repos/${this.repository}/commits/${encodeURIComponent(branch)}`, '--jq', '[.sha, .commit.committer.date] | @tsv'], { encoding: 'utf8', windowsHide: true });
     const [head, at] = String(result.stdout || '').trim().split('\t');
     if (result.error || result.status !== 0 || !SHA40.test(head || '') || !Number.isFinite(Date.parse(at))) throw new Error(`could not read ${branch}'s head and when it was committed`);
     return { checks: this.checks(head), committedAt: at };
   }
   files(number) { return this.#once(`files:${number}`, () => this.#api(`repos/${this.repository}/pulls/${number}/files?per_page=100`).map(file => file.filename)); }
   mergeBase(base, head) {
-    const result = spawnSync('gh', ['api', `repos/${this.repository}/compare/${base}...${head}`, '--jq', '.merge_base_commit.sha'], { encoding: 'utf8', windowsHide: true });
+    const result = this.#spawn('gh', ['api', `repos/${this.repository}/compare/${base}...${head}`, '--jq', '.merge_base_commit.sha'], { encoding: 'utf8', windowsHide: true });
     if (result.error || result.status !== 0) throw new Error(`could not compare ${base}...${head}`);
     return result.stdout.trim();
   }
@@ -171,21 +172,21 @@ class GitHubFacts {
   // false or 'unknown'. A read that fails is 'unknown'. `resolution` gives the same answer as a class.
   carries(from, to) { return this.#reader()(from, to); }
   resolution(from, to) { return this.#reader().resolution(from, to); }
-  #reader() { return (this.#carries ??= carryReader({ repository: this.repository, transport: resolutionCheck.ghTransport() })); }
+  #reader() { return (this.#carries ??= carryReader({ repository: this.repository, transport: resolutionCheck.ghTransport(this.#spawn) })); }
   #carries = null;
   // A task page's text (review-cap.cjs taskPageText: an issue body, a pull request's empty), or null when it
   // could not be read: the round cap reads the rows a verdict's findings need when they land as rows, one
   // REST read per named task, once a run.
   issueBody(number) {
     return this.#once(`issue:${number}`, () => {
-      const result = spawnSync('gh', ['api', `repos/${this.repository}/issues/${number}`], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+      const result = this.#spawn('gh', ['api', `repos/${this.repository}/issues/${number}`], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
       if (result.error || result.status !== 0) return null;
       try { return reviewCap.taskPageText(JSON.parse(result.stdout)); } catch { return null; }
     });
   }
   // A file's text at a commit, or null when it is not there.
   text(ref, file) {
-    const result = spawnSync('gh', ['api', '-H', 'Accept: application/vnd.github.raw+json', `repos/${this.repository}/contents/${file.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+    const result = this.#spawn('gh', ['api', '-H', 'Accept: application/vnd.github.raw+json', `repos/${this.repository}/contents/${file.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
     if (result.error) throw new Error(`could not read ${file} at ${ref}: ${result.error.message}`);
     if (result.status !== 0) {
       if (/HTTP 404/.test(result.stderr || '')) return null;
@@ -229,8 +230,8 @@ function verdictFor(comments, head) {
 
 // Every gh api page of `endpoint` with `--jq <jq>`, one JSON value a line. A failed read throws, keeping
 // GitHub's status and message from gh's stderr on `error.answer` (required-checks.cjs runsReadFailure).
-function ghPages(endpoint, jq) {
-  const result = spawnSync('gh', ['api', '--paginate', '--jq', jq, endpoint], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+function ghPages(endpoint, jq, spawn = spawnSync) {
+  const result = spawn('gh', ['api', '--paginate', '--jq', jq, endpoint], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
   if (result.error || result.status !== 0) {
     const stderr = String(result.stderr || '').trim();
     const error = new Error(`could not read ${endpoint}: ${result.error ? result.error.message : stderr}`);
@@ -243,12 +244,12 @@ function ghPages(endpoint, jq) {
 // workflow runs at that head (each Actions check run's workflow file and event) and its statuses. A
 // refused workflow-runs read, or one that hid the runs, stops naming the Actions (read) permission
 // (required-checks.cjs).
-function readCommitChecks(repository, sha) {
+function readCommitChecks(repository, sha, spawn = spawnSync) {
   if (!SHA40.test(String(sha || ''))) throw new Error(`could not read the checks of ${sha}: not a full commit SHA`);
-  const checkRuns = ghPages(`repos/${repository}/commits/${sha}/check-runs?per_page=100`, '.check_runs[]');
+  const checkRuns = ghPages(`repos/${repository}/commits/${sha}/check-runs?per_page=100`, '.check_runs[]', spawn);
   let workflowRuns;
-  try { workflowRuns = ghPages(`repos/${repository}/actions/runs?head_sha=${sha}&per_page=100`, '.workflow_runs[]'); } catch (error) { throw requiredChecks.runsReadError(error); }
-  const statuses = ghPages(`repos/${repository}/commits/${sha}/status?per_page=100`, '.statuses[]');
+  try { workflowRuns = ghPages(`repos/${repository}/actions/runs?head_sha=${sha}&per_page=100`, '.workflow_runs[]', spawn); } catch (error) { throw requiredChecks.runsReadError(error); }
+  const statuses = ghPages(`repos/${repository}/commits/${sha}/status?per_page=100`, '.statuses[]', spawn);
   return requiredChecks.stopIfRunsHidden(requiredChecks.fromRest({ checkRuns, workflowRuns, statuses }), workflowRuns);
 }
 
@@ -281,7 +282,9 @@ function mainRunning(contexts, required, { committedAt = null, now = Date.now(),
 }
 
 // The body lines that end a Pack changes section even with no heading between: member bodies put
-// their UAT, Bump, closing and route lines and the programme-state block straight after it.
+// their UAT, closing and route lines and the programme-state block straight after it. Nothing reads a
+// `Bump:` line any more, but bodies opened before that still hold one there, so it ends the section until
+// none is open.
 const PACK_END = /^(?:#{1,6} |UAT:|Agent UAT:|Bump:|Route:|Tier:|(?:Refs|Closes|Fixes|Resolves) |<!--)/;
 
 // The `Pack changes` lines under that heading, up to the next heading or body line that ends it.
@@ -314,17 +317,18 @@ function routeProblem(verdict, body, tier, registry, { scripted = false, wording
   return null;
 }
 
-// Why the pull request cannot board, or a manifest member.
+// Why the pull request cannot board (`skip`; `alone` when it never will, because it lands by itself whatever
+// else is ready), or a manifest member.
 function judge(pull, facts, { required, producers, branch, held, tiers, registry, account }) {
   const head = pull.head && pull.head.sha;
   if (pull.draft) return { skip: 'a draft' };
   // A dependency update lands only by its own workflow (Dependabot patch and minor, where the programme
   // file allows it) or by the owner's merge card: never by a train, a carry or task auto-merge.
-  if (dependencyUpdate({ author: pull.user && pull.user.login })) return { skip: 'a dependency update: its own workflow lands it, else the owner\'s merge card' };
+  if (dependencyUpdate({ author: pull.user && pull.user.login })) return { skip: 'a dependency update: its own workflow lands it, else the owner\'s merge card', alone: true };
   // One controller per GitHub account: another account's pull request is only named, and with the
   // signed-in login unread nothing boards.
   const alone = account.leftAlone(pull);
-  if (alone) return { skip: alone };
+  if (alone) return { skip: alone, alone: account.known };
   if (!pull.base || pull.base.ref !== branch) return { skip: `based on ${pull.base && pull.base.ref}, not ${branch}` };
   if (held.has(pull.number)) return { skip: 'already on an open train' };
   // Only the signed-in account's comments: a teammate's verdict never readies our pull request.
@@ -341,24 +345,23 @@ function judge(pull, facts, { required, producers, branch, held, tiers, registry
   const missing = missingChecks(facts.checks(head), required, producers);
   if (missing.length) return { skip: `required checks not green: ${missing.join(', ')}` };
   const body = String(pull.body || '');
-  const bumps = [...body.matchAll(BUMP)];
-  if (bumps.length !== 1) return { skip: `needs exactly one Bump: line (has ${bumps.length})` };
   const uatState = uatVerdict(body);
   if (!uatState.mergeable) {
     const why = uatState.state === 'absent' ? 'missing' : `invalid${uatState.problem ? `: ${uatState.problem}` : ''}`;
     return { skip: `no UAT: line the auto-merge check accepts (${why})` };
   }
   const files = facts.files(pull.number);
-  if (files.includes(VERSION_FILE)) return { skip: 'carries its own version bump: it lands alone' };
+  if (files.includes(VERSION_FILE)) return { skip: 'carries its own version bump: it lands alone', alone: true };
   const byFiles = riskTier.classify(files.map(file => ({ path: file })), tiers).tier;
   const review = reviewFor(pull, facts, verdict, files, uatState.state, byFiles, tiers, comments);
-  if (review.skip) return review;
+  // A LIGHT change needs no review, so with no verdict it boards no train and lands alone.
+  if (review.skip) return { skip: review.skip, alone: byFiles === 'LIGHT' && !verdict };
   const route = routeProblem(review.verdict, body, review.tier, registry, review.route);
   if (route) return { skip: route };
   const links = body.split(/\r?\n/).map(line => line.trim()).filter(line => LINK.test(line));
   const pack = packChanges(body);
   const rows = rowsOf(body, links, facts.repository || null);
-  return { member: { pr: pull.number, head, g2: review.g2, tier: review.tier, bump: bumps[0][1], uat: `UAT: ${uatState.state} (${uatState.detail})`, links, ...(rows.length ? { rows } : {}), ...(pack.length ? { pack_changes: pack } : {}) } };
+  return { member: { pr: pull.number, head, g2: review.g2, tier: review.tier, uat: `UAT: ${uatState.state} (${uatState.detail})`, links, ...(rows.length ? { rows } : {}), ...(pack.length ? { pack_changes: pack } : {}) } };
 }
 
 // A member's Rows lines for the tasks its link lines name, each written `Rows #<task>: ...` as the closing
@@ -558,7 +561,7 @@ function checksRunning(contexts, required) {
 function loneLandings(pulls, facts, { branch, required, held, trains, foreign = new Set() }) {
   const alone = pulls.filter(pull => !pull.draft && pull.base && pull.base.ref === branch && !held.has(pull.number)
     && !trains.some(entry => entry.pr === pull.number) && !mergeTrainMembers(pull.body) && !foreign.has(pull.number))
-    .filter(pull => checksRunning(facts.checks(pull.head && pull.head.sha), required) && facts.files(pull.number).includes(VERSION_FILE))
+    .filter(pull => facts.files(pull.number).includes(VERSION_FILE) && checksRunning(facts.checks(pull.head && pull.head.sha), required))
     .map(pull => pull.number);
   return [...foreign, ...alone];
 }
@@ -668,54 +671,97 @@ function trainsBeside({ repository, pulls, viewer }, branch, replaced = null) {
 const plainRef = ref => typeof ref === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(ref) && !ref.includes('..');
 const SHA40 = /^[0-9a-f]{40}$/;
 
+// One read of what is open and landing in the repository at `cwd`: its open pull requests, our open trains,
+// whether main's checks run, the lone landings, and whether each pull request is ready. `find` builds its
+// manifest from it and the lone landing check (toolkit-lone-landing.cjs) asks it how one pull request lands,
+// so the two never answer differently. Each pull request is judged once, and only when asked for.
+class LandingSurvey {
+  #judged = new Map();
+  #main = null;
+  #lone = null;
+
+  constructor(cwd, { facts, maxMembers, registryOptions = {} }) {
+    const { repository } = facts;
+    const binding = governance.mergedBinding(cwd, registryOptions);
+    this.required = binding ? [...binding.required_checks] : [];
+    // Each required check passes only from its own workflow file on the default branch (required-checks.cjs).
+    this.producers = this.required.length ? protection.mergedProducers(cwd, this.required, registryOptions) : null;
+    this.facts = facts;
+    this.maxMembers = maxMembers;
+    this.branch = facts.defaultBranch();
+    this.pulls = facts.pulls().slice().sort((a, b) => a.number - b.number);
+    // One controller per GitHub account (own-account.cjs): only the signed-in account's pull requests and
+    // trains are ours; with the login unread nothing boards.
+    this.account = facts.viewer();
+    // A failed boarding this computer saw closes its train at once, whatever the body says yet; on every
+    // other computer the `Ejected:` comment posted on the train pull request does.
+    const open = openTrains(this.pulls, repository, number => facts.comments(number), this.account);
+    this.foreign = foreignLandings(this.pulls, repository, open);
+    const failed = new BoardingFailures(registryOptions).closedBranches(repository, open.map(entry => entry.branch));
+    this.trains = open.map(entry => (failed.has(entry.branch) ? { ...entry, closed: true } : entry));
+    this.held = new Set(this.pulls.filter(pull => this.trains.some(entry => entry.pr === pull.number)).flatMap(pull => mergeTrainMembers(pull.body)));
+    const { tip, others } = stackTip(this.trains);
+    if (tip && (!plainRef(tip.branch) || !SHA40.test(tip.head || ''))) {
+      throw new Error(`open train #${tip.pr} has no readable head branch and SHA, so nothing can stack onto it; read it again`);
+    }
+    Object.assign(this, { tip, others });
+    this.tiers = riskTier.loadConfig(governance.findGitRoot(cwd)).config;
+    this.registry = gateRoute.loadRegistry();
+  }
+
+  // { member } for a pull request ready to land, else { skip, alone } (judge).
+  judged(pull) {
+    if (!this.#judged.has(pull.number)) {
+      const judged = judge(pull, this.facts, this);
+      this.#judged.set(pull.number, judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged);
+    }
+    return this.#judged.get(pull.number);
+  }
+
+  get mainRunning() {
+    if (this.#main === null) {
+      const main = this.facts.mainChecks(this.branch);
+      this.#main = mainRunning(main.checks, this.required, { committedAt: main.committedAt, producers: this.producers });
+    }
+    return this.#main;
+  }
+
+  // The owner's landing rule (landing-route.cjs) for these ready pull requests: merge alone, start or join a
+  // train, stack the next train behind a closed one, or wait for a lone landing in flight. Lone landings are
+  // looked for only when one could hold a ready pull request back (G2 round 1 L3).
+  route(ready, { nextTrain = false } = {}) {
+    const lone = this.tip || !ready.length ? [] : (this.#lone ??= loneLandings(this.pulls, this.facts, this));
+    return landingRoute({ branch: this.branch, mainRunning: this.mainRunning, lone, trains: this.trains, ready, maxMembers: this.maxMembers, nextTrain });
+  }
+
+  // The first other pull request ready to land beside `number`, or null.
+  otherReady(number) {
+    const other = this.pulls.find(pull => pull.number !== number && !mergeTrainMembers(pull.body) && this.judged(pull).member);
+    return other ? other.number : null;
+  }
+}
+
 // `maxMembers` is the train's own cap (toolkit-merge-train.cjs).
 function find(cwd, options, maxMembers) {
   const repository = governance.remoteSlug(governance.readIdentity(cwd).remote);
   if (!repository) throw new Error('this folder has no github.com repository');
-  const binding = governance.mergedBinding(cwd, options.registryOptions || {});
-  const required = binding ? [...binding.required_checks] : [];
-  // Each required check passes only from its own workflow file on the default branch (required-checks.cjs).
-  const producers = required.length ? protection.mergedProducers(cwd, required, options.registryOptions || {}) : null;
-  const facts = options.live ? new LiveFacts(options.live, repository) : new GitHubFacts(repository);
-  const branch = facts.defaultBranch();
-  const pulls = facts.pulls().slice().sort((a, b) => a.number - b.number);
-  // One controller per GitHub account (own-account.cjs): only the signed-in account's pull requests and
-  // trains are ours; with the login unread nothing boards.
-  const account = facts.viewer();
-  // A failed boarding this computer saw closes its train at once, whatever the body says yet; on every
-  // other computer the `Ejected:` comment posted on the train pull request does.
-  const open = openTrains(pulls, repository, number => facts.comments(number), account);
-  const foreign = foreignLandings(pulls, repository, open);
-  const failed = new BoardingFailures(options.registryOptions || {}).closedBranches(repository, open.map(entry => entry.branch));
-  const trains = open.map(entry => (failed.has(entry.branch) ? { ...entry, closed: true } : entry));
-  const held = new Set(pulls.filter(pull => trains.some(entry => entry.pr === pull.number)).flatMap(pull => mergeTrainMembers(pull.body)));
-  const { tip, others } = stackTip(trains);
-  if (tip && (!plainRef(tip.branch) || !SHA40.test(tip.head || ''))) {
-    throw new Error(`open train #${tip.pr} has no readable head branch and SHA, so nothing can stack onto it; read it again`);
-  }
-  const tiers = riskTier.loadConfig(governance.findGitRoot(cwd)).config;
-  const registry = gateRoute.loadRegistry();
+  const survey = new LandingSurvey(cwd, { facts: options.live ? new LiveFacts(options.live, repository) : new GitHubFacts(repository), maxMembers, registryOptions: options.registryOptions });
+  const { branch, foreign, others, pulls, tip } = survey;
   const ready = [];
   const skipped = [];
   const named = options.prs ? new Set(options.prs) : null;
   for (const pull of pulls) {
     if (named && !named.has(pull.number)) continue; // only the named pull requests are judged
     if (mergeTrainMembers(pull.body)) { if (named) skipped.push(`#${pull.number}: a train pull request, not a member`); continue; }
-    const judged = judge(pull, facts, { required, producers, branch, held, tiers, registry, account });
-    const outcome = judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged;
+    const outcome = survey.judged(pull);
     if (outcome.member) ready.push(outcome.member);
     else skipped.push(`#${pull.number}: ${outcome.skip}`);
   }
   for (const number of named ? [...named].sort((a, b) => a - b) : []) {
     if (!pulls.some(pull => pull.number === number)) skipped.push(`#${number}: not an open pull request here`);
   }
-  // The owner's landing rule (landing-route.cjs): merge alone, start or join a train, stack the next
-  // train behind a closed one, or wait for a lone landing in flight.
-  const main = facts.mainChecks(branch);
-  const running = mainRunning(main.checks, required, { committedAt: main.committedAt, producers });
-  // Lone landings are looked for only when one could hold a ready pull request back (G2 round 1 L3).
-  const lone = tip || !ready.length ? [] : loneLandings(pulls, facts, { branch, required, held, trains, foreign });
-  const plan = landingRoute({ branch, mainRunning: running, lone, trains, ready: ready.map(member => member.pr), maxMembers, nextTrain: Boolean(options.nextTrain) });
+  const running = survey.mainRunning;
+  const plan = survey.route(ready.map(member => member.pr), { nextTrain: Boolean(options.nextTrain) });
   const members = ready.filter(member => plan.board.includes(member.pr));
   const later = plan.later.map(pr => `#${pr}`);
   const state = running ? 'main\'s required checks are running' : 'main\'s required checks are done';
@@ -724,6 +770,13 @@ function find(cwd, options, maxMembers) {
     return { ok: true, written: false, ready: later, skipped, main_ci: mainCi, landing: `#${plan.wait_for}`,
       next: [foreign.has(plan.wait_for) ? `#${plan.wait_for} is another account's open train, never ours to join or stack onto: ${later.join(', ')} start${later.length === 1 ? 's' : ''} the next train once it lands or closes; run find again then`
         : `#${plan.wait_for} is landing alone (it carries its own version bump and its CI is running): ${later.join(', ')} start${later.length === 1 ? 's' : ''} the next train once it merges; run find again then`] };
+  }
+  // Only the named pull requests were judged, so one that would land alone is checked against the rest: two
+  // ready go as one train, and the lone landing check refuses the merge and the bump alike.
+  const beside = named && plan.route === 'LAND_ALONE' ? survey.otherReady(members[0].pr) : null;
+  if (beside) {
+    return { ok: true, written: false, ready: [`#${members[0].pr}`], skipped, main_ci: mainCi,
+      next: [`#${beside} is ready too, so #${members[0].pr} does not land alone: they go as one train. Run ${landing.train('find')}, alone, and follow its next step`] };
   }
   if (!members.length || plan.route === 'LAND_ALONE') {
     return { ok: true, written: false, ready: members.map(member => `#${member.pr}`), skipped, main_ci: mainCi,
@@ -754,4 +807,4 @@ function find(cwd, options, maxMembers) {
     ...(onto ? { onto } : {}), next };
 }
 
-module.exports = { VERDICT, BoardingFailures, GitHubFacts, LiveFacts, find, liveChecks, mainRunning, missingChecks, openForBoarding, openTrains, packChanges, plainRef, readCommitChecks, readOpenPulls, trainsBeside, reviewFor, stackTip, stackedOn, verdictFor };
+module.exports = { VERDICT, BoardingFailures, GitHubFacts, LandingSurvey, LiveFacts, find, liveChecks, mainRunning, missingChecks, openForBoarding, openTrains, packChanges, plainRef, readCommitChecks, readOpenPulls, trainsBeside, reviewFor, stackTip, stackedOn, verdictFor };

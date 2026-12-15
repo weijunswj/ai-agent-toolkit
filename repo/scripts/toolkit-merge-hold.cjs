@@ -2575,7 +2575,7 @@ function unreadableMayGuard(call, registryOptions) {
   const tight = call.text.replace(/[\\^]\r?\n/g, '').replace(/`\r?\n/g, ' ').replace(STOP_PARSING, '$1');
   return mentions(/merge|push|\.ai-agent-toolkit\b/i, text) || [text, tight].some(reading => stateWords(reading) || stateWords(unescaped(reading))) || MOVES_TARGET.test(text) || new ToolkitFolders(registryOptions).holds(call.folder);
 }
-function decideCall(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, startedBySession = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs, closureGuard, transport, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
+function decideCall(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, startedBySession = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs = new Map(), closureGuard, transport, loneLanding = null, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
   deadline ??= globalThis.performance.now() + (host ? HOOK_CALL_MS : deadlineMs);
   const tool = String(input && (input.tool_name || input.toolName) || '');
   let merges;
@@ -2636,7 +2636,16 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
   const routes = [];
   for (const merge of merges) {
     // Preserve specific authority refusals; closure safety still precedes approval consumption.
-    const { refusal, approval, standing: byStanding } = judge(merge, approvals, standing, evidence);
+    const { refusal, approval, standing: byStanding, evidence: byEvidence } = judge(merge, approvals, standing, evidence);
+    // A merge an approval could land asks the landing route first, so no card is shown and no approval used
+    // for a pull request that lands with a train: `loneLanding` (toolkit-lone-landing.cjs hookCheck, which each
+    // harness's hook entry passes in) gives the refusal, once for both passes. A proved refresh lands by its
+    // own route (--land-refresh), never in a train.
+    if (loneLanding && !byEvidence && !(byStanding && standing.scope(merge.sha)?.proved_refresh) && (!refusal || refusal.deny.endsWith(ASK_TEXT) || cloudCard(refusal, merge, environment) !== refusal)) {
+      const key = `lone-landing:${merge.repository}#${merge.pr}`;
+      if (!scopeProofs.has(key)) scopeProofs.set(key, loneLanding(merge, { cwd: cwd || process.cwd(), registryOptions, environment, deadline: deadline - PROOF_RESERVE_MS }));
+      if (scopeProofs.get(key)) return refuse(scopeProofs.get(key));
+    }
     if (!refusal) routes.push(approval ? (approval.card ? 'card' : 'typed') : byStanding ? (standing.scope(merge.sha)?.proved_refresh ? 'refresh' : 'standing') : 'evidence');
     if (refusal) {
       // A Projects cloud thread gets its posted merge card; elsewhere Claude Code may offer the tap card.

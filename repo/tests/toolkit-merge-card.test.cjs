@@ -705,7 +705,7 @@ function standingContext(t, autoMerge) {
   fs.writeFileSync(file, JSON.stringify({ schema: bindingCache.CACHE_SCHEMA, repository_id: identity.repository_id, remote: identity.remote.canonical, default_branch: 'main', commit: main,
     fetched_at: new Date().toISOString(), status: 'present', bytes_sha256: require('node:crypto').createHash('sha256').update(text, 'utf8').digest('hex'), text, problem: null }));
   gate.startSession({ session_id: 'user', source: 'startup', cwd: repo }, { registryOptions, environment: {} });
-  return { repo, head, options: { registryOptions, environment: {}, closureGuard } };
+  return { repo, head, options: { registryOptions, environment: {}, closureGuard, loneLanding: () => null } };
 }
 
 test('where task auto-merge would take the merge with no card, an agent\'s merge question is shown', t => {

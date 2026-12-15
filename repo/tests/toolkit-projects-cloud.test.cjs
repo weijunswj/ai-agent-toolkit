@@ -207,7 +207,7 @@ function context(t, { taskPrs = 'after-gates' } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify({ schema: bindingCache.CACHE_SCHEMA, repository_id: identity.repository_id, remote: identity.remote.canonical, default_branch: 'main', commit: main, fetched_at: new Date().toISOString(), status: 'present', bytes_sha256: crypto.createHash('sha256').update(text, 'utf8').digest('hex'), text, problem: null }));
   const closureGuard = { checkPullRequest: () => ({ status: 'allowed' }) };
-  return { root, repo, head, authority, registryOptions, closureGuard, transcript: null, options: { registryOptions, closureGuard, refreshBinding: () => {} } };
+  return { root, repo, head, authority, registryOptions, closureGuard, transcript: null, options: { registryOptions, closureGuard, loneLanding: () => null, refreshBinding: () => {} } };
 }
 
 const merge = (ctx, sha, extra = {}) => ({ cwd: ctx.repo, session_id: 'thread', transcript_path: ctx.transcript, tool_name: 'mcp__github__merge_pull_request', tool_input: { owner: 'owner', repo: 'a', pullNumber: 5, merge_method: 'merge', expectedHeadSha: sha, ...extra } });

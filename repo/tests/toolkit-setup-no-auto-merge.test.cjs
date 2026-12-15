@@ -146,7 +146,7 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         const readChecks = finderSource.slice(finderSource.indexOf('function readCommitChecks('), finderSource.indexOf('\n}\n', finderSource.indexOf('function readCommitChecks(')));
         assert.deepEqual([...readChecks.matchAll(/\b(spawnSync|ghPages)\(/g)].map(match => match[1]), ['ghPages', 'ghPages', 'ghPages'], 'readCommitChecks starts nothing but ghPages');
         const pages = finderSource.slice(finderSource.indexOf('function ghPages('), finderSource.indexOf('\n}\n', finderSource.indexOf('function ghPages(')));
-        assert.deepEqual([...pages.matchAll(/\bspawnSync\(([^)]*\])/g)].map(match => match[1]), ["'gh', ['api', '--paginate', '--jq', jq, endpoint]"], 'ghPages runs one gh api GET');
+        assert.deepEqual([...pages.matchAll(/\bspawn(?:Sync)?\(([^)]*\])/g)].map(match => match[1]), ["'gh', ['api', '--paginate', '--jq', jq, endpoint]"], 'ghPages runs one gh api GET');
         assert.doesNotMatch(source, /(?<![.\w])(?:spawn|exec|execFile|fork|execSync|execFileSync)\s*\(|\bimport\s*\(|\bfetch\s*\(|node:https?\b|enablePullRequestAutoMerge|merge\s+--auto\b|--auto-merge\b/i);
         continue;
       }

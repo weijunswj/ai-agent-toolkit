@@ -18,6 +18,8 @@ const LEVELS = Object.freeze(['patch', 'minor', 'major']);
 // The notes section that says a change adds something older Toolkit copies cannot read, so governed
 // repositories raise min_toolkit to its release (toolkit-readers-first.cjs reads it).
 const OLDER_COPIES_HEADING = '### Older copies must update';
+// The notes section that makes a release minor; notes without one make it a patch.
+const ADDED_HEADING = '### Added';
 
 function nextVersion(version, level) {
   if (!SEMVER.test(version) || !LEVELS.includes(level)) throw new Error('expected a semver version and patch, minor or major');
@@ -181,6 +183,19 @@ function fragmentFiles(workspace) {
     .map((name) => `${FRAGMENT_DIR_REL_PATH}/${name}`);
 }
 
+// The release level a commit's own notes ask for, the one source of it: its fragments and any
+// "## Unreleased" notes, 'minor' where one has an "### Added" section, else 'patch', and 'none' where
+// the commit holds no notes. A major release is the owner's choice at merge, never read from notes.
+function levelAt(workspace, commit) {
+  const listed = git(workspace, ['ls-tree', '-z', '--name-only', commit, `${FRAGMENT_DIR_REL_PATH}/`]);
+  const rels = listed.status === 0 ? listed.stdout.split('\0').filter((rel) => rel.endsWith('.md') && path.posix.basename(rel) !== 'README.md') : null;
+  const texts = rels && filesAtCommit(workspace, commit, [...rels, CHANGELOG_REL_PATH]);
+  if (!texts) throw new Error(`the changelog notes at ${commit} could not be read`);
+  const notes = [...rels.map((rel) => texts.get(rel) || ''), takeUnreleased(texts.get(CHANGELOG_REL_PATH)).notes].filter((text) => text.trim());
+  if (!notes.length) return 'none';
+  return notes.some((text) => text.split(/\r?\n/).some((line) => line.trimEnd() === ADDED_HEADING)) ? 'minor' : 'patch';
+}
+
 // A fragment holds "### Section" headings and bullets, as a CHANGELOG version entry does, with an
 // optional first line "Title: <words>" for the version heading. Returns its problems, if any.
 function fragmentProblems(rel, text) {
@@ -327,6 +342,6 @@ function versionProblems({ workspace, base }) {
 module.exports = {
   CHANGELOG_REL_PATH, FRAGMENT_DIR_REL_PATH, LEVELS, OLDER_COPIES_HEADING, PROJECTS_SKILL_DIR_REL_PATH, PROJECTS_SKILL_REL_PATH, UNRELEASED_HEADING,
   changelogAt, changelogHeadings, droppedUnreleasedProblem, filesAtCommit, headingOf, mergeSections, foldFragments, fragmentFiles, fragmentProblems, git, heldHeadingsProblem,
-  nextSkillVersion, nextVersion, parseFragment, skillVersionOf, takeUnreleased, topChangelogVersion, unreleasedProblems, versionAt,
+  levelAt, nextSkillVersion, nextVersion, parseFragment, skillVersionOf, takeUnreleased, topChangelogVersion, unreleasedProblems, versionAt,
   versionProblems,
 };
