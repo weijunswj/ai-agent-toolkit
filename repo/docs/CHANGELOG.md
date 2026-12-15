@@ -1,5 +1,19 @@
 # Toolkit Changelog
 
+## 3.313.1
+
+### Fixed
+
+- **The unclaimed-tests check follows more shapes that run a root-level script:** a redirection that starts a command after a keyword or `exec` (`if x; then < test bash; fi`, `{ < test bash; }`, `exec < test bash`) or before a wrapper (`< test sudo bash`, `< test /usr/bin/env bash`); the file's text as a shell's code (`bash -c "$(< test)"`, `eval "$(< test)"`) or here-string (`bash <<< "$(cat test)"`); cat's error output sent elsewhere before the pipe (`cat test 2>/dev/null | bash`); and a shell named by a drive-letter path (`C:/msys64/usr/bin/bash.exe test`). Cat's own output sent elsewhere (`cat test > out | bash`) still runs no file.
+- **The unclaimed-tests check reads three more cmd shapes:** a batch file's for-loop variable folder glued to a name (`"%%~dpIci.sh"`, `"%%~pItest"`), a loop variable named `_` (`%%~f_\test`) and cmd's `$PATH:` modifier (`%~dp$PATH:1\test`). After `%%~dpnI` or `%%~fI`, which add a name, a glued name is another file.
+- **The unclaimed-tests check reads a bounded part of each line per mention:** a long run of `<test` with no spaces took seconds; each mention now reads at most 512 characters each way, and a read that reaches that bound counts the file as run, as past 64 shell options already did.
+- **A session start that already waits is not asked for again:** in the Claude desktop app a turn the owner's own message did not open refuses every session start, and the refused start waits for the owner's next message. The controller's turn-end check now asks for no start a waiting one already covers (the same task, the same agent UAT and head, or a review of the same pull request); a free build slot keeps it and names it as waiting. Before, the same starts were asked for at every turn end and refused again.
+- **A later start under a new title clears a refused one:** a refused session start now stops waiting once a later start of the same assignment goes through under another title (a fix round's new head, for example), or once a gate session is recorded on this computer for that assignment, matched by the assignment id even when the line adds a note after it. Before, only a start of the same title cleared it, so the controller was asked again for a gate that was already running.
+- **Starts outside the owner's turns are called once:** in a turn the owner's own message did not open, the turn-end check asks for one `start_session` call per start it names and none again before the owner's next message, which starts the refused ones first. The owner's turn keeps the "this turn" wording, and the "Starts on your next message" line still shows at every turn end while a start waits.
+- **A long owner message still starts the waiting sessions first:** an owner message larger than the 256 KB the prompt hook reads (such as one with a pasted image) now gets the "start them first" line; the hook reads that message's row whole, up to 32 MB back.
+- **Tests and hook-pack rows pin the owner-turn reader:** the newest opening row with the prompt id decides (older Claude Code reused one id across turns), only this chat's own rows count, a Projects mention from the project's principal counts as the owner's, and two older pack rows now carry the prompt id and opening row their decision needs.
+- **The release smoke checks the prompt id on a turn the owner did not open:** the hook-design playbook adds a real-host smoke row for it, since it has only been inferred from transcripts.
+
 ## 3.313.0
 
 ### Changed
