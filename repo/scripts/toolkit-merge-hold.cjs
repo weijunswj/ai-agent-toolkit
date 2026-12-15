@@ -82,7 +82,9 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 // typed approval. Accepted gap: the hold does not read the repository's TOOLKIT_REF pin or its checks;
 // the controller checks both before it merges (`toolkit-cloud-workflows.cjs --land-refresh`). --auto, --admin, --squash, --rebase,
 // --delete-branch, the API endpoint, connector auto-merge and any other repository still need a typed
-// approval. The other gate conditions (review, CI, testing) are the controller's to check before it
+// approval. So does a pull request another GitHub account opened, or any while the signed-in login
+// cannot be read (one controller per GitHub account, own-account.cjs): the final pass reads the login
+// once and judges the pull request the closure check reads (otherAccountMerge). The other gate conditions (review, CI, testing) are the controller's to check before it
 // merges; this hold cannot read them.
 // `node repo/scripts/toolkit-merge-hold.cjs check` reports the standing checks through the hook's
 // native session context. The hook stops that shell call after reporting; it writes nothing and
@@ -249,6 +251,7 @@ const bindingCache = require('./toolkit-governance-binding.cjs');
 const { validateRemoteIdentity, repositoryIdForCanonicalRemote } = require('./toolkit-repository-identity.cjs');
 const { GitHubTransport, IssueClosureGuard, closureRows } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
+const { OwnAccount, openerOf, signedInThrough } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 
 const APPROVALS_BASENAME = 'merge-approvals.v1.json';
 const APPROVALS_SCHEMA = 'toolkit.merge-approvals.v1';
@@ -1615,6 +1618,20 @@ function standingProblem(merge, standing) {
   return '';
 }
 
+// The refusal for a merge on the standing answer of pull request `pr` (REST, as the closure check read
+// it) that `account` (own-account.cjs) does not act on: one another GitHub account opened, or any while
+// the signed-in login is unread. Task auto-merge lands only this account's own work (and a bot's, as
+// before), so the user's own approval lands another account's, and the refusal names that account for
+// the merge summary. The failure it prevents: a teammate's eligible pull request landing with no card.
+// null when the account acts on it.
+function otherAccountMerge(merge, pr, account, repository) {
+  const name = `${merge.repository}#${merge.pr}`;
+  if (!account.known) return deny(`task auto-merge is on for ${repository}, but Toolkit could not read which GitHub account is signed in here (${account.reason}), so it cannot tell whether ${name} is this account's own pull request. Task auto-merge lands only pull requests this account opened, so this merge needs the user's typed approval.`);
+  if (account.actsOn(pr)) return null;
+  const opener = openerOf(pr) || 'an account GitHub did not name';
+  return deny(`task auto-merge is on for ${repository}, but ${name} was opened by ${opener}, not ${account.login}. Task auto-merge lands only pull requests this account opened (one controller per GitHub account), so this merge of another account's pull request needs the user's typed approval. Say in the merge summary that ${opener} opened it.`);
+}
+
 // ---- merge card -------------------------------------------------------------------------------
 
 const CARD_TOOL = 'AskUserQuestion';
@@ -2631,6 +2648,18 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
   const evidence = new EvidenceStoreMerges(cwd, { registryOptions, now, environment: environment || {}, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, deadline });
   const used = [];
   const routes = [];
+  // One GitHub transport for the call's final-pass reads, and the signed-in account, read once and only
+  // for a merge on the standing answer. With less than one read's time left it is not read: unknown.
+  let gh = transport || null;
+  const github = () => (gh ??= new GitHubTransport({ ghPath: resolveExecutable('gh', { cwd: cwd || process.cwd(), environment }), timeoutMs }));
+  let account = null;
+  const ownAccount = () => {
+    if (account) return account;
+    if (deadline - globalThis.performance.now() < READ_FLOOR_MS) return (account = OwnAccount.unread('Toolkit ran out of its own time before reading it'));
+    let reader;
+    try { reader = github(); } catch { return (account = OwnAccount.unread('gh is unavailable on this computer')); }
+    return (account = signedInThrough(reader, { timeoutMs: Math.max(1, Math.ceil(deadline - globalThis.performance.now())) }));
+  };
   for (const merge of merges) {
     // Preserve specific authority refusals; closure safety still precedes approval consumption.
     const { refusal, approval, standing: byStanding } = judge(merge, approvals, standing, evidence);
@@ -2697,13 +2726,24 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
         mergeTexts = ['commit_title', 'commit_message', 'commitTitle', 'commitMessage'].filter(key => args[key] !== undefined).map(key => args[key]);
       }
     } catch (error) { return refuse(error.unmatched ? 'this merge sits inside an assignment, script block or wrapper Toolkit does not read, or a quoted mention sits beside it, so its merge text stays generated or unresolved and it was refused. The approval is kept. Run the merge as its own command.' : error.code === 'MERGE_TEXT_UNRESOLVED' ? 'merge-message content is generated or unresolved. Provide literal text, or write the body file in a separate command before retrying.' : 'the merge-message file could not be read. Provide a readable body file or literal heredoc.'); }
+    let read;
     try {
       const guard = closureGuard || new IssueClosureGuard({ repository: merge.repository, deadlineMs, deadline, maxRequests, readFloorMs: READ_FLOOR_MS,
-        rows: closureRows,
-        transport: transport || new GitHubTransport({ ghPath: resolveExecutable('gh', { cwd: cwd || process.cwd(), environment }), timeoutMs }) });
-      const result = guard.checkPullRequest(merge.pr, { head: merge.sha, mergeTexts });
-      if (result.status !== 'allowed') return refuse(result.reason);
+        rows: closureRows, transport: github() });
+      read = guard.checkPullRequest(merge.pr, { head: merge.sha, mergeTexts });
+      if (read.status !== 'allowed') return refuse(read.reason);
     } catch { return refuse('gh is unavailable for issue closure safety. Run setup toolkit and gh auth login, then retry.'); }
+    // Task auto-merge lands only this account's own pull requests (one controller per GitHub
+    // account): another account's, or any while the signed-in login is unread, waits for the user's own
+    // approval, which names that account. The pull request is the one the closure check just read. A
+    // proved Toolkit refresh is exempt: its content is Toolkit's own render, whoever opened it.
+    if (byStanding && !standing.scope(merge.sha)?.proved_refresh) {
+      const other = otherAccountMerge(merge, read.pr, ownAccount(), standing.repository);
+      if (other) {
+        const cloud = cloudCard(other, merge, environment);
+        return cloud !== other ? cloud : withCardFirst(other, cardOffer(merge, input, { environment: environment || {}, registryOptions, now, host, continuation }));
+      }
+    }
     if (approval) used.push(approval);
   }
   if (consume) for (const approval of used) approvals.use(approval);

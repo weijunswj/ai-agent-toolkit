@@ -6818,12 +6818,11 @@ class ProgrammeGraphReader {
   // expired sign-in still stops the pass.
   ownAccount() {
     if (this.account) return this.account;
-    const { OwnAccount } = require('./own-account.cjs');
+    const { OwnAccount, accountOfUser } = require('./own-account.cjs');
     if (this.cloudOwner !== null) return (this.account = this.cloudOwnerAccount(OwnAccount));
     const response = this.transport.request('GET', 'user');
     if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
-    this.account = response.status === 200 ? OwnAccount.of(response.json?.login) : OwnAccount.unread(`reading the signed-in user failed (${response.status || 'no answer'})`);
-    return this.account;
+    return (this.account = accountOfUser(response));
   }
 
   // The cloud sweep has no signed-in user, so it acts for the owner its workflow names, and only when
