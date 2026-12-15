@@ -136,6 +136,25 @@ test('no rule, doc, skill or schema text describes the old Now and Later bands',
   for (const rel of files) assert.doesNotMatch(flat(read(rel)), /Now, then Later|\bNow child|\bNow children|Later or optional|Later polish|Later\/optional|\bBATCH_NEXT\b(?![^.]*(?:reads|older|stored))/, rel);
 });
 
+// Tests that can fail: the global "Tests first" principle names behavioural asserts, a red-first test for
+// every bug fix (UAT finds too) and the release rerun; G2 rejects a test that cannot fail on a broken build.
+test('tests first: every bug fix gets a red-first test, asserts behaviour, and a release reruns every passing test', () => {
+  const principle = flat(read('repo/contracts/agent-rules/global-rules.md')).match(/- \*\*Tests first:\*\*.*?(?= - \*\*)/);
+  assert.ok(principle, 'the global rules keep a Tests first principle');
+  assert.match(principle[0], /every bug fix, UAT finds too, gets a permanent red-first test before merge, end-to-end first/);
+  assert.match(principle[0], /via the real path with realistic inputs, asserting behaviour, not just that something exists;/);
+  assert.match(principle[0], /A release reruns every passing test on the candidate; one that passed before and fails now blocks it unless the PR names it as intended\./);
+});
+
+test('G2 rejects a test that cannot fail on a broken build and checks the release UAT checklist', () => {
+  const bullet = read('repo/contracts/agent-rules/gate-rules.md').match(/^- \*\*Tests that can fail:\*\*[^\n]*/m);
+  assert.ok(bullet, 'the gate rules hold a Tests that can fail bullet');
+  // It sits in the G2 review section, beside the no-weakening proof.
+  const g2 = read('repo/contracts/agent-rules/gate-rules.md').split(/^## /m).find(part => part.startsWith('G2 review'));
+  assert.ok(g2.includes(bullet[0]), 'the bullet is in the G2 review section');
+  assert.equal(bullet[0], '- **Tests that can fail:** reject a new test that passes on the old build, unless it guards a contract the change keeps, and one that only checks that something exists, such as `.first()` on a control every block has. A PR that adds or changes a visible feature updates the repository\'s release UAT checklist where it has one.');
+});
+
 test('the controller answers status questions from programme.cjs status, never row counts alone', () => {
   assert.match(flat(read('repo/CONTROLLER.md')), /answer any status, progress or what's-left question from `programme\.cjs status`, never row counts alone/);
 });
