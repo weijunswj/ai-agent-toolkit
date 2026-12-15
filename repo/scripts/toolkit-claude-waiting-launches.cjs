@@ -30,9 +30,9 @@
 // list` prints this chat's waiting launches with their briefs, so a context compaction loses none. The owed
 // check also asks for no start a waiting launch already covers (coverOf, #2069 S2). A later start clears a
 // refusal of the same title or the same assignment id (the first word of the Assignment line; `none` is no id),
-// as does a gate session recorded on this computer for that id after the refusal (#2069). Accepted gaps: a start with no assignment that went through outside
-// this chat and its desktop session list stays listed for up to a day; a new app
-// wording is an unknown error (one note) until its opening is added here; a transcript with no turn numbers or
+// as does a gate session recorded on this computer for that id after the refusal (#2069). Accepted gaps: a start
+// with no assignment that went through outside this chat and its desktop session list stays listed for up to a
+// day; a new app wording is an unknown error (one note) until its opening is added here; a transcript with no turn numbers or
 // turn origins (an older Claude Code) shows no owner turns, so no fallback, no prompt context and no
 // missed-turn stop; a prompt whose opening row is not yet in the transcript when the prompt hook runs, or
 // starts more than 32 MB back (ROW_BYTES), gets no context, and the turn-end check's missed-turn stop tells the
@@ -127,9 +127,9 @@ function ownerTurnRefusal(at, turns, blocks) {
 // each refused start (an id in `errors`, kind go or desktop, under a day old) that no later real start
 // cleared, newest per title. A later real start clears a refusal of the same title, or of the same
 // assignment id when its brief names one, whatever note follows it (assignmentId; #2069: a fix round restarts
-// under a new title, "X at sha2" after "X at sha1", and the refusal must not wait on). `startedTitles` ({ title, at }) are the sessions the
-// desktop app shows started from this chat (titles only); `bound` ({ assignment, at }) the assignments a gate
-// session was recorded for on this computer, at `at`: one recorded after a refusal of that assignment clears
+// under a new title, "X at sha2" after "X at sha1", and the refusal must not wait on).
+// `startedTitles` ({ title, at }) are the sessions the desktop app shows started from this chat (titles only);
+// `bound` ({ assignment, at }) the assignments a gate session was recorded for on this computer, at `at`: one recorded after a refusal of that assignment clears
 // it. `turns` and `blocks` (from scanTranscript) set each entry's `fallback`.
 // Returns { entries (oldest first), unknown (errored starts of unknown kind) }.
 function waitingLaunches({ calls = [], results = new Map(), errors = new Set(), startedTitles = [], bound = [], turns = [], blocks = [], nowMs = Date.now() } = {}) {
