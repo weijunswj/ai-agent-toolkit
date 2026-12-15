@@ -64,27 +64,14 @@ function readSmallFile(file, limit, tooLargeCode) {
 
 // ---- identity ---------------------------------------------------------------------------------
 
-// The values of `<section> "<subsection>"` `<key>` in one git config file, as `git config --local
-// --get-all` returns them: section and key names ignore case, the quoted subsection does not;
-// include directives are not followed (git does not follow them for --local either).
-function gitConfigValues(text, section, subsection, key) {
-  const values = [];
-  const wantSection = section.toLowerCase();
-  const wantKey = key.toLowerCase();
-  scanGitConfig(text, (name, sub, variable, hasValue, raw) => {
-    if (name === wantSection && sub === subsection && variable === wantKey) values.push(hasValue ? parseGitConfigValue(raw) : '');
-  });
-  return values;
-}
-
-// Walks one git config file's lines as gitConfigValues reads them, calling `visit(section, subsection,
+// Walks one git config file's lines as configValues reads them, calling `visit(section, subsection,
 // key, hasValue, raw)` for each variable (section and key lowercased, a dotted legacy subsection too).
 // Returns how many lines it could not place in git's own grammar: not blank, not a comment, not a
 // section header of plain name characters, not a variable followed by nothing or `=`, a value with an
 // unclosed quote or an escape git does not know, or any line holding a carriage return that is not
 // part of a CRLF ending (git reads one as whitespace in some places and as a character in others).
 // Such a line may be one git also refuses (a damaged file), or one git reads that this reader does
-// not: configOrigins asks git about those and then takes git's own answer.
+// not: configValues asks git about those and then takes git's own answer.
 const CONFIG_BLANK = /^[ \t]*$/;
 const CONFIG_COMMENT = /^[ \t]*[#;]/;
 function scanGitConfig(text, visit) {
@@ -167,29 +154,33 @@ const UNREADABLE_TEXT = Object.freeze({
 });
 function unreadableRepositoryText(reason) { return UNREADABLE_TEXT[reason] || null; }
 
-// The values of remote.origin.url in one git config file, or null when the file is damaged: it holds
-// a NUL byte (zero-filled, binary or UTF-16, none of which git reads as config), or git itself refuses
-// it. A file this reader can place line by line is read here with no subprocess. Otherwise git is
-// asked once (`git config --file <path> --list -z`) and its own answer is the one used, so a line git
-// reads that this reader cannot place never drops an origin, and one git refuses is never read. A git
-// that cannot be started or answered there counts as refused (fail closed).
-function configOrigins(root, file, bytes, runGit) {
+// The values of `<section> "<subsection>"` `<key>` in one git config file (`bytes`, read from `file`),
+// as `git config --file <file> --get-all` returns them, or null when the file is damaged: it holds a
+// NUL byte (zero-filled, binary or UTF-16, none of which git reads as config), or git itself refuses
+// it. Section and key names ignore case, the quoted subsection does not; includes are not followed.
+// A file this reader can place line by line is read here with no subprocess. Otherwise git is asked
+// once (`git config --file <path> --list -z`, run in `cwd`) and its own answer is the one used, so a
+// line git reads that this reader cannot place never drops or misfiles a value, and one git refuses
+// is never read. A git that cannot be started or answered there counts as refused (fail closed).
+function configValues(cwd, file, bytes, section, subsection, key, runGit) {
   if (bytes.includes(0)) return null;
-  const text = bytes.toString('utf8');
-  const origins = [];
-  const unplaced = scanGitConfig(text, (section, subsection, key, hasValue, raw) => {
-    if (section === 'remote' && subsection === 'origin' && key === 'url') origins.push(hasValue ? parseGitConfigValue(raw) : '');
+  const wantSection = section.toLowerCase();
+  const wantKey = key.toLowerCase();
+  const values = [];
+  const unplaced = scanGitConfig(bytes.toString('utf8'), (name, sub, variable, hasValue, raw) => {
+    if (name === wantSection && sub === subsection && variable === wantKey) values.push(hasValue ? parseGitConfigValue(raw) : '');
   });
-  if (unplaced === 0) return origins;
+  if (unplaced === 0) return values;
   let run;
-  try { run = (runGit || bindingCache.defaultRunGit)(['config', '--no-includes', '--file', file, '--list', '-z'], { cwd: root, timeout: bindingCache.GIT_TIMEOUT_MS }); } catch { return null; }
+  try { run = (runGit || bindingCache.defaultRunGit)(['config', '--no-includes', '--file', file, '--list', '-z'], { cwd, timeout: bindingCache.GIT_TIMEOUT_MS }); } catch { return null; }
   if (!run || run.status !== 0) return null;
   // Each entry is `key` NEWLINE `value` NUL, or `key` NUL for a key with no value. Git lowercases the
   // section and key and prints a quoted subsection as written.
+  const want = subsection === null ? `${wantSection}.${wantKey}` : `${wantSection}.${subsection}.${wantKey}`;
   return String(run.stdout || '').split('\0').filter(Boolean).flatMap((entry) => {
     const newline = entry.indexOf('\n');
-    const key = newline === -1 ? entry : entry.slice(0, newline);
-    return key === 'remote.origin.url' ? [newline === -1 ? '' : entry.slice(newline + 1)] : [];
+    const name = newline === -1 ? entry : entry.slice(0, newline);
+    return name === want ? [newline === -1 ? '' : entry.slice(newline + 1)] : [];
   });
 }
 
@@ -331,7 +322,7 @@ function readIdentity(cwd, { runGit = null } = {}) {
   const dirs = gitDirs(root);
   const configFile = path.join(dirs.commonDir, 'config');
   const configBytes = readSmallFile(configFile, GIT_CONFIG_READ_LIMIT, 'GIT_CONFIG_TOO_LARGE');
-  const origins = configBytes ? configOrigins(root, configFile, configBytes, runGit) : [];
+  const origins = configBytes ? configValues(root, configFile, configBytes, 'remote', 'origin', 'url', runGit) : [];
   if (origins === null) return { root, valid: false, reason: 'config-unreadable' };
   if (headDamaged(dirs.gitDir)) return { root, valid: false, reason: 'repository-unreadable' };
   if (origins.length === 0 || (origins.length === 1 && origins[0].trim() === '')) return { root, valid: false, reason: 'origin-missing' };
@@ -1064,7 +1055,7 @@ module.exports = Object.freeze({
   workingBindingPolicy,
   userStateDirectory,
   bindingProblems,
-  gitConfigValues,
+  configValues,
   UNREADABLE_REPOSITORY,
   unreadableRepositoryText,
   findGitRoot,

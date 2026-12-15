@@ -19,6 +19,12 @@ const GIT_SHAPES = Object.freeze({
   'config-cr-before-subsection': (gitDir) => rewrite(path.join(gitDir, 'config'), text => text.replace('[remote "origin"]', '[remote\r"origin"]')),
   // Git refuses the file (only a space or tab may come between a key and its =).
   'config-cr-before-equals': (gitDir) => rewrite(path.join(gitDir, 'config'), text => text.replace(/^(\s*)url = /m, '$1url\r= ')),
+  // Git files an evidence store's URL under its own remote (a carriage return is whitespace before
+  // the quoted subsection); origin's first URL is still the fixture's own, set after it.
+  'config-cr-store-header-in-origin': (gitDir) => rewrite(path.join(gitDir, 'config'), text => text.replace('[remote "origin"]\n', '[remote "origin"]\n[remote\r"store"]\n\turl = https://github.com/toolkit-test-fixture/TRANSPORT-store.git\n[remote "origin"]\n')),
+  // Git reads origin's own URL first (a carriage return is whitespace before a comment), then an
+  // evidence store's URL added after it.
+  'config-cr-in-origin-url': (gitDir) => rewrite(path.join(gitDir, 'config'), text => text.replace(/^(\s*)url = (\S+)\n/m, '$1url = $2\r# note\n$1url = https://github.com/toolkit-test-fixture/TRANSPORT-store.git\n')),
   // Git opens the repository (an object id in upper case is still an object id).
   'head-upper-case-id': (gitDir) => {
     const ref = /^ref: (\S+)/.exec(fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8'));

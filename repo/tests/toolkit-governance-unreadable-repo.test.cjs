@@ -325,3 +325,50 @@ test('E1 session-start note: leftover copies and Toolkit checks in a damaged rep
   assert.ok(note.includes('(.github/scripts/plain-text-check.cjs) are missing or differ from the running Toolkit 3.0.0; git cannot read this repository here, so restore its damaged file first (`git status` names it); then refresh them with repository-agent-rules.'), note);
   assert.doesNotMatch(note, /before this task ends/);
 });
+
+test('the default-branch push refusal reads the remote URL as git does, so a store URL git files elsewhere never lifts it', (t) => {
+  const ctx = scratch(t);
+  const hold = require(path.join(scripts, 'toolkit-merge-hold.cjs'));
+  const real = 'https://github.com/owner/a.git';
+  const store = 'https://github.com/owner/TRANSPORT-a.git';
+  const repo = path.join(ctx.root, 'a');
+  fs.mkdirSync(repo);
+  for (const args of [['init', '-q', '-b', 'main'], ['remote', 'add', 'origin', real]]) assert.equal(childProcess.spawnSync('git', args, { cwd: repo }).status, 0);
+  const remotes = path.join(repo, '.git', 'refs', 'remotes', 'origin');
+  fs.mkdirSync(remotes, { recursive: true });
+  fs.writeFileSync(path.join(remotes, 'main'), `${'6'.repeat(40)}\n`);
+  fs.writeFileSync(path.join(remotes, 'HEAD'), 'ref: refs/remotes/origin/main\n');
+  require('./toolkit-governed-fixture-support.cjs').recordAbsent(repo, { home: ctx.options.home });
+  const config = path.join(repo, '.git', 'config');
+  const command = ['git', 'push', 'origin', 'main'].join(' ');
+  const decide = () => hold.decide({ cwd: repo, tool_name: 'Bash', tool_input: { command } }, { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, registryOptions: ctx.options, environment: {} });
+  const firstUrl = () => {
+    const run = childProcess.spawnSync('git', ['config', '--file', config, '--get-all', 'remote.origin.url'], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout.split('\n')[0];
+  };
+  // Each config gives origin the real URL first as git reads it, while a line-by-line reader could
+  // file the store URL under origin first; the last is a clean control.
+  const refused = [
+    `[remote "origin"]\n[remote\r"store"]\n\turl = ${store}\n[remote "origin"]\n\turl = ${real}\n`,
+    `[remote "origin"]\n[remote "store"]\r # note\n\turl = ${store}\n[remote "origin"]\n\turl = ${real}\n`,
+    `[remote "origin"]\n\turl = ${real}\r# note\n\turl = ${store}\n`,
+    `[remote "origin"][core]\n\turl = ${store}\n[remote "origin"]\n\turl = ${real}\n`,
+    `[remote "origin"]\n\turl = ${real}\n[remote "store"]\n\turl = ${store}\n`,
+  ];
+  // Origin's first URL as git reads it is a store, beside a line the reader cannot place.
+  const allowed = [
+    `[remote "origin"]\n\turl = ${store}\r# note\n\turl = ${real}\n`,
+    `[core]\r\n\tbare = false\n[remote\r"origin"]\n\turl = ${store}\n`,
+  ];
+  for (const text of refused) {
+    fs.writeFileSync(config, text);
+    assert.equal(firstUrl(), real, JSON.stringify(text));
+    assert.match(decide()?.deny || '', /default branch `main`/, JSON.stringify(text));
+  }
+  for (const text of allowed) {
+    fs.writeFileSync(config, text);
+    assert.equal(firstUrl(), store, JSON.stringify(text));
+    assert.equal(decide(), null, JSON.stringify(text));
+  }
+});
