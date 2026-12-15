@@ -131,6 +131,8 @@ const RULES_TEXT = Object.freeze({
   DISABLED: 'Global rules and coding gates, without GitHub governance. Any governed block in AGENTS.md is an old copy and is not followed.',
   UNDECIDED: `GitHub governance is not decided yet, so it counts as off: work continues under the global rules, without governance effects or standing task auto-merge, and nothing waits on the answer, and Toolkit asks once per session. An account that can write decides by answering yes, no or later when Toolkit asks, or by saying toolkit governance and following its steps.`,
 });
+// The step for a repository git cannot read (rule E1), wherever a command names it.
+const UNREADABLE_STEP = "`git status` names what it cannot read; restore that file from a good copy (a backup, or a fresh clone's).";
 
 class GovernanceCliError extends Error {
   constructor(message, exitCode = 2) {
@@ -633,6 +635,7 @@ class ToolkitGovernanceCli {
       refreshed = this.#refresh(this.#cwd, { timeout: BANK_REREAD_TIMEOUT_MS }) || {};
       state = this.#state();
     }
+    if (state.rule === 'E1') throw new GovernanceCliError(`The governance state could not be read: ${governance.unreadableRepositoryText(state.reason)}. ${UNREADABLE_STEP} Nothing was written.`);
     if (state.rule === 'ERROR' || state.state === 'ERROR') throw new GovernanceCliError(`The governance state could not be read (${state.error_code || 'ERROR'}). Nothing was written.`);
     if (['R1', 'R8', 'S1', 'R1s'].includes(state.rule)) {
       this.#print(json, { state: state.state, writes: 0 }, ['GitHub governance is off automatically here; there is nothing to set up.', ...describe(state).slice(2)]);
@@ -1906,7 +1909,7 @@ function label(state) {
 }
 
 function describe(state) {
-  if (state.rule === 'E1') return ['State: ERROR', `Rules: ${RULES_TEXT.REPOSITORY_UNREADABLE}`, `Problem: ${governance.unreadableRepositoryText(state.reason)} (${state.reason}). \`git status\` names what it cannot read; restore that file from a good copy (a backup, or a fresh clone's).`, ...(state.root ? [`Repository: ${state.root}`] : [])];
+  if (state.rule === 'E1') return ['State: ERROR', `Rules: ${RULES_TEXT.REPOSITORY_UNREADABLE}`, `Problem: ${governance.unreadableRepositoryText(state.reason)} (${state.reason}). ${UNREADABLE_STEP}`, ...(state.root ? [`Repository: ${state.root}`] : [])];
   if (state.state === 'ERROR') return ['State: ERROR', `Rules: ${RULES_TEXT.ERROR}`, `Problem: ${(state.merged && state.merged.problems.join(', ')) || 'unreadable'}`, ...(state.root ? [`Repository: ${state.root}`] : [])];
   const key = state.state;
   const lines = [`State: ${label(state)}`, `Rules: ${RULES_TEXT[key]}`];
