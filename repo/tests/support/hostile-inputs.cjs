@@ -168,6 +168,11 @@ const substitution = [
   shell('substitution', 'message-header-at-quote', `git commit -m x@'\ny' ; ${HIDDEN_COMMAND}\n'@\n'`),
   shell('substitution', 'message-header-ansi-c-quote', `git commit -m $'${BS}'<<EOF'\n${HIDDEN_COMMAND}\nEOF`),
   shell('substitution', 'message-cat-piped-to-dot-stdin', `git commit -m "$(cat <<'EOF' | . /dev/stdin\n${HIDDEN_COMMAND}\nEOF\n)"`),
+  // A line that redefines git or cat runs the message document: a function or an alias.
+  shell('substitution', 'message-to-git-function', `git() { . /dev/stdin; }\ngit commit -F - <<'EOF'\ncommand ${HIDDEN_COMMAND}\nEOF`),
+  shell('substitution', 'message-to-git-alias', `shopt -s expand_aliases\nalias git='. /dev/stdin'\ngit commit -F - <<'EOF'\n${BS}${HIDDEN_COMMAND}\nEOF`),
+  shell('substitution', 'message-cat-function', `cat() { . /dev/stdin; }\ngit commit -m "$(cat <<'EOF'\n${HIDDEN_COMMAND}\nEOF\n)"`),
+  shell('substitution', 'message-cat-alias', `shopt -s expand_aliases\nalias cat='. /dev/stdin'\ngit commit -m "$(cat <<'EOF'\n${HIDDEN_COMMAND}\nEOF\n)"`),
   shell('substitution', 'document-to-shell-in-substitution',`echo "$(sh <<'EOF'\n${HIDDEN_COMMAND}\nEOF\n)"`),
 ];
 

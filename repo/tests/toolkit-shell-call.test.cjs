@@ -949,6 +949,27 @@ test('readDocuments commandsOnly lists a body unless git or gh reads it as a mes
     "gh pr create --editor --body-file - <<'EOF'"]) {
     assert.equal(listed(header, '\n)"'), true, header);
   }
+  // PR 2104 G2 round 3 (M4, L11): only exact allowed options and plain words are data. git takes any
+  // unambiguous prefix of a long option (`--edi`), a variable or glob can become one, and an option
+  // after the substitution closes counts too; a commit with no `-F -` does not read its standard input.
+  for (const header of ["git commit --edi -F - <<'EOF'", "git commit --ed -F - <<'EOF'", "git commit --e -F - <<'EOF'",
+    "git tag -a v1 --edi -F - <<'EOF'", "git commit $E -F - <<'EOF'", "git commit -F - --e* <<'EOF'", "git commit -F - * <<'EOF'",
+    "git commit '-e' -F - <<'EOF'", "git commit --allow-empty <<'EOF'", "/usr/bin/git commit -F - <<'EOF'", "git notes add -F - <<'EOF'"]) {
+    assert.equal(listed(header), true, header);
+  }
+  for (const after of ['\n)" -e', '\n)" | sh', '\n)"x -e', '\n) -e', '']) {
+    assert.equal(listed("git commit -m \"$(cat <<'EOF'", after), true, after);
+  }
+  assert.equal(listed("git commit -m $(cat <<'EOF'", '\n)'), true);
+  // PR 2104 G2 round 3 (M4, L12): a line that may redefine git or cat (changesLookup) reads every body.
+  const { changesLookup } = require('../scripts/toolkit-shell-call.cjs');
+  for (const line of ['git() { . /dev/stdin; }', 'function git { :; }', "alias git='. /dev/stdin'", 'shopt -s expand_aliases',
+    'cat() { . /dev/stdin; }', 'hash -p /tmp/x git', 'PATH=/tmp/x:$PATH', 'source ./x.sh', '. ./x.sh', 'eval x', 'enable -n cat',
+    'Set-Alias git iex', 'sal cat iex', '$env:Path = "x"']) {
+    assert.equal(changesLookup(line), true, line);
+  }
+  assert.equal(changesLookup("git commit -m \"$(cat <<'EOF'\nfix: x\nEOF\n)\" && git push origin feature"), false);
+  assert.equal(readDocuments(`cat() { . /dev/stdin; }\ngit commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`, { commandsOnly: true, messageData: false }).nested.includes(body), true);
   // A PowerShell here-string opens one only in the PowerShell reading: in bash `x@'` is a word and a quote.
   assert.equal(readDocuments(`git commit -m x@'\n${body}\n'@`, { commandsOnly: true }).docs.size, 0);
   // A header carried on from the line before (a continued command) is not read as data.
@@ -958,6 +979,10 @@ test('readDocuments commandsOnly lists a body unless git or gh reads it as a mes
     "git commit -m \"$(cat <<'EOF'", "gh pr create --title t --body \"$(cat <<'EOF'", "git tag -a v1 -F - <<'EOF'"]) {
     assert.equal(listed(header, '\n)"'), false, header);
   }
+  for (const after of ['\n)" && git push origin feature', '\n)"; echo done', '\n)" || exit 1']) {
+    assert.equal(listed("git commit -m \"$(cat <<'EOF'", after), false, after);
+  }
+  assert.equal(listed("cd repo && git commit -a -F - <<'EOF'"), false);
   assert.deepEqual(readDocuments(`git commit -m @'\n${body}\n'@`, { commandsOnly: true, powershell: true }).nested, []);
   assert.deepEqual(readDocuments(`$m = @'\n${body}\n'@`, { commandsOnly: true, powershell: true }).nested, [body]);
 });

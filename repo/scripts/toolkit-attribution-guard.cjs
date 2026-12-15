@@ -47,7 +47,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { STORE_PUSH_MESSAGE, SHELLS, ShellCall, braceBudget, absoluteShellPath, githubSlug, assignVariable, assignmentOf, folderWord, commandWord, mentions, plainGitLine, readDocuments, runsProgram, shellCommands, shellOf, shellPath, shellReadings, spellingReadings, substitutionEnd } = require('./toolkit-shell-call.cjs');
+const { STORE_PUSH_MESSAGE, SHELLS, ShellCall, braceBudget, absoluteShellPath, githubSlug, assignVariable, assignmentOf, folderWord, changesLookup, commandWord, mentions, plainGitLine, readDocuments, runsProgram, shellCommands, shellOf, shellPath, shellReadings, spellingReadings, substitutionEnd } = require('./toolkit-shell-call.cjs');
 
 const MESSAGE = 'Remove the AI attribution trailers, session links and generated footers, then retry.';
 const ATTRIBUTION_PATTERNS = Object.freeze([
@@ -184,6 +184,10 @@ const READ_LIMITS = new Set(['SHELL_BRACE_LIMIT', 'SHELL_NEST_LIMIT']);
 // lists get equal numbers, read on from where it last read that list, since a list only grows.
 class NestedReads {
   #results = new Map(); #children = new Map(); #lists = new WeakMap(); #next = 1;
+  // Whether a message here-document may be data anywhere in this command line: false when any word of
+  // the outermost line may change what git or cat runs (changesLookup), which no nested read can see.
+  #messageData;
+  messageData(text) { this.#messageData ??= !changesLookup(text); return this.#messageData; }
   get(key) { return this.#results.get(key); }
   set(key, value) { this.#results.set(key, value); return value; }
   stepsId(steps) {
@@ -203,9 +207,9 @@ class NestedReads {
 // redirections dropped, each with the text of its own command substitutions (`substitutions`), and
 // `scripts`, the command lines its here-documents may run (every body but a message git or gh reads,
 // and the substitutions in a body that expands). Each body is taken out of the line, so a commit
-// message or pull request body is not read as commands.
-function readLine(text, powershell, spans, budget) {
-  const { source, nested } = readDocuments(text, { powershell, braces: budget, commandsOnly: true });
+// message or pull request body is not read as commands, unless `messageData` is false.
+function readLine(text, powershell, spans, budget, messageData) {
+  const { source, nested } = readDocuments(text, { powershell, braces: budget, commandsOnly: true, messageData });
   const commands = shellCommands(source, { powershell, bash: spans, substitutions: true, braces: budget }).flatMap((command) => withoutRedirections(command, source, powershell, spans));
   return { commands, scripts: nested.map((script) => (typeof script === 'string' ? script : script.text)) };
 }
@@ -587,7 +591,7 @@ function eachGitCommand(command, cwd, depth, shell, quoting, judge, braces, nest
   const spans = readings[0] === 'bash';
   const budget = braces || braceBudget(text);
   let root = cwd || process.cwd();
-  const { commands, scripts } = readLine(text, powershell, spans, budget);
+  const { commands, scripts } = readLine(text, powershell, spans, budget, reads.messageData(text));
   const inner = (script, innerShell, innerQuoting) => {
     const key = [nest, depth, root, innerShell, innerQuoting, script].join('\0');
     return reads.get(key) ?? reads.set(key, eachGitCommand(script, root, depth, innerShell, innerQuoting, judge, budget, nest + 1, reads));
@@ -858,7 +862,7 @@ function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = tr
   let root = cwd || process.cwd();
   const withPreceding = (target) => (preceding.length ? { ...target, preceding: preceding.slice() } : target);
   const marked = (entry, known) => (known ? entry : { ...entry, folderConfirmed: false });
-  const { commands, scripts } = readLine(text, powershell, spans, budget);
+  const { commands, scripts } = readLine(text, powershell, spans, budget, reads.messageData(text));
   // A script read before with the same earlier steps adds the same targets and steps again.
   const inner = (script, innerShell, innerQuoting) => {
     const key = [nest, depth, root, confirmed, detail, innerShell, innerQuoting, reads.stepsId(preceding), script].join('\0');
