@@ -80,8 +80,10 @@ test('the on-demand gate rules stay compact', () => {
   // (owner asked for this rule in the gate rules, 4 December) for one gate chat per job: G0 per plan,
   // G1 per pull request, G2 per review round, and when a second chat on one job is allowed; then to
   // 16,460 (owner asked for this rule in the gate rules, INT-TK421-1643, 8 December) for Lows as rows:
-  // each Low marked then=row, fix or text, and every Medium and High fixed before merge.
-  assert.ok(crlfBytes(read('repo/contracts/agent-rules/gate-rules.md')) <= 16460, 'gate rules');
+  // each Low marked then=row, fix or text, and every Medium and High fixed before merge; then to
+  // 16,660 (owner OK, INT-TK421-1629 Q6, confirmed 9 December in INT-TK421-1653, at most 16,760) for the
+  // G2 rule on tests that can fail.
+  assert.ok(crlfBytes(read('repo/contracts/agent-rules/gate-rules.md')) <= 16660, 'gate rules');
 });
 
 test('the Projects controller skill fits a claude.ai skill card, with room for lanes in flight', () => {

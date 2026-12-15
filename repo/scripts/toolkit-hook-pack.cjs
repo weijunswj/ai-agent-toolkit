@@ -39,6 +39,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue, knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
 const { expectErrors, expectationChanges, explainedRows } = require('./toolkit-hook-pack-expectations.cjs');
+const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const CORPUS_REL = 'repo/tests/hook-pack/corpus';
@@ -182,7 +183,7 @@ function fixtureErrors(fixture) {
   for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.gate_chats !== undefined && fixture.gate_chats !== 'unreadable' && (!Array.isArray(fixture.gate_chats) || !fixture.repo
     || fixture.gate_chats.some(entry => !entry || typeof entry !== 'object' || typeof entry.chat !== 'string' || !['G0', 'G1', 'G2'].includes(entry.gate)
-      || (entry.state !== undefined && !['open', 'done', 'lost'].includes(entry.state)) || [entry.head, entry.branch, entry.plan].filter(value => value !== undefined).length > 1
+      || (entry.state !== undefined && !require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-chats.cjs')).STATES.includes(entry.state)) || [entry.head, entry.branch, entry.plan].filter(value => value !== undefined).length > 1
       || Object.keys(entry).some(key => !['chat', 'gate', 'state', 'head', 'branch', 'plan', 'broken'].includes(key))))) errors.push('fixture.gate_chats is unreadable, or a list of { chat, gate, state?, head|branch|plan?, broken? } with a repository');
   if (fixture.owed_check_aged_hours !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || typeof fixture.owed_check_aged_hours !== 'number'
     || !(fixture.owed_check_aged_hours > 0) || fixture.owed_check_aged_hours > 24 * 30)) errors.push('fixture.owed_check_aged_hours needs an enabled repository and a number of hours above 0, at most 720');
@@ -256,8 +257,9 @@ function fixtureErrors(fixture) {
   if (repo !== undefined) {
     if (!repo || typeof repo !== 'object') errors.push('fixture.repo must be an object');
     else {
-      for (const key of Object.keys(repo)) if (!['governance', 'name', 'owner', 'commits', 'worktrees', 'nested_worktrees', 'staged', 'branch', 'task_auto_merge', 'cached_binding_store', 'legacy_answer', 'binding_status', 'can_write', 'remote_main', 'min_toolkit', 'toolkit_refresh', 'origin_copies', 'proof_receipt', 'damaged', 'cached_refresh_error', 'pr_opener', 'signed_in'].includes(key)) errors.push(`fixture.repo has unknown key ${key}`);
+      for (const key of Object.keys(repo)) if (!['governance', 'name', 'owner', 'commits', 'worktrees', 'nested_worktrees', 'staged', 'branch', 'task_auto_merge', 'cached_binding_store', 'legacy_answer', 'binding_status', 'can_write', 'remote_main', 'min_toolkit', 'toolkit_refresh', 'origin_copies', 'proof_receipt', 'damaged', 'git_shape', 'cached_refresh_error', 'pr_opener', 'signed_in'].includes(key)) errors.push(`fixture.repo has unknown key ${key}`);
       if (repo.damaged !== undefined && (!['config', 'head'].includes(repo.damaged) || repo.governance !== 'enabled')) errors.push('fixture.repo.damaged needs governance enabled and is config or head');
+      if (repo.git_shape !== undefined && (!Object.hasOwn(GIT_SHAPES, repo.git_shape) || repo.governance !== 'enabled' || repo.damaged !== undefined)) errors.push(`fixture.repo.git_shape needs governance enabled, no damaged, and is one of ${Object.keys(GIT_SHAPES).join(', ')}`);
       if (repo.cached_refresh_error !== undefined && (typeof repo.cached_refresh_error !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(repo.cached_refresh_error) || repo.governance !== 'enabled')) errors.push('fixture.repo.cached_refresh_error needs governance enabled and is a refresh failure code');
       if (repo.origin_copies !== undefined && (repo.origin_copies !== true || repo.governance !== 'enabled')) errors.push('fixture.repo.origin_copies needs governance enabled and is true or left out');
       if (repo.toolkit_refresh !== undefined && (!['proved', 'edited'].includes(repo.toolkit_refresh) || repo.task_auto_merge === undefined)) errors.push('fixture.repo.toolkit_refresh needs task_auto_merge and is proved or edited');
@@ -787,6 +789,7 @@ class Fixture {
     // or HEAD as 41.
     if (spec.damaged === 'config') fs.writeFileSync(path.join(this.work, '.git', 'config'), Buffer.alloc(49 * 1024));
     if (spec.damaged === 'head') fs.writeFileSync(path.join(this.work, '.git', 'HEAD'), Buffer.alloc(41));
+    if (spec.git_shape) GIT_SHAPES[spec.git_shape](path.join(this.work, '.git'));
   }
 
   // Marks the good read just made with a later refresh's failure `code`, as refreshBindingCache does.
@@ -830,8 +833,7 @@ class Fixture {
     this.#githubFixture({ [`repos/${store}`]: repo, [`repos/${store}/pulls/5`]: pr, [`repos/${store}/pulls/5/commits?per_page=100&page=1`]: [] });
   }
 
-  // Who is signed in for the merge hold's task auto-merge: fixture-owner, or a 502 with `repo.signed_in` unread.
-  // The default pull request read names `repo.pr_opener` (else fixture-owner); later fixtures' answers win.
+  // Who is signed in for task auto-merge: fixture-owner, or a 502 with `repo.signed_in` unread; later fixtures' answers win.
   #accountFixture(spec) { return spec.repo?.task_auto_merge ? { user: spec.repo.signed_in === 'unread' ? { fixtureStatus: 502 } : { login: 'fixture-owner' } } : {}; }
 
   #closureFixture(spec) {

@@ -198,6 +198,61 @@ test('#2069 S1 acceptance 5 and 6: an opening row of any other shape, or none ma
   assert.match(fx.prompt('K').split('\n')[0], START_FIRST);
 });
 
+// PR 2097 G2 L1 (#2069 S2): the reader's two lookup rules. Claude Code 2.1.325 to 2.1.331 reused one prompt id
+// across consecutive turns (owner, then a host event, a peer message or a task notification), so the newest
+// opening row with the id is this prompt's; and only this chat's own rows count. Each case kills a one-line
+// mutant that passed every test before (search oldest first; drop promptContext's own-session filter).
+test('PR 2097 G2 L1: the newest opening row with the prompt id decides, and only this chat\'s own rows count', t => {
+  const ID = '00000000-0000-4000-8000-00000000c001';
+  const opening = (index, minutesAgo, by, fields = {}) => row({ type: 'user', promptId: ID, turnPosition: { promptIndex: index, turnIndex: index }, ...OPENERS[by],
+    message: { role: 'user', content: by === 'owner' ? 'K' : '<side-sessions-event>done</side-sessions-event>' }, ...fields }, minutesAgo);
+  // An older owner opening, then a newer host event with the same id: the event's prompt gets nothing.
+  assert.equal(fixture(t, [...WAITING_ROWS, opening(2, 20, 'owner'), ...turnEnd(19), opening(3, 0, 'host')]).prompt('x', { by: 'none', promptId: ID }), '',
+    'older owner row, newer non-owner row');
+  // The reverse: an older host event, then the owner's newer opening with the same id.
+  assert.match(fixture(t, [...WAITING_ROWS, opening(2, 20, 'host'), ...turnEnd(19), opening(3, 0, 'owner')]).prompt('K', { by: 'none', promptId: ID }).split('\n')[0], START_FIRST,
+    'older non-owner row, newer owner row');
+  // An owner row another session wrote, with this prompt's id: not this chat's opening.
+  assert.equal(fixture(t, [...WAITING_ROWS, opening(2, 0, 'owner', { sessionId: '00000000-0000-4000-8000-0000000000ff' })]).prompt('K', { by: 'none', promptId: ID }), '',
+    'an owner row of another session');
+});
+
+// PR 2097 G2 L2 (#2069 S2): an owner message larger than the 256 KB tail (7 of 2,484 owner openings on the owner's
+// computer since 20 Nov 2026, all with a pasted image) still gets the start-first line. Red on 19d0b14: its row
+// starts before the tail, so the reader never saw it and the message got nothing.
+test('PR 2097 G2 L2: an owner message larger than the transcript tail still gets the start-first context', t => {
+  const big = `${'K '.repeat(150 * 1024)}start them`;
+  const fx = fixture(t, WAITING_ROWS);
+  assert.match(fx.prompt(big).split('\n')[0], START_FIRST, 'a 300 KB owner message');
+  // Controls: the same size from the app's own event, and an owner message sent into a running turn, get nothing.
+  assert.equal(fx.prompt(big, { by: 'host' }), '', 'a 300 KB host event');
+  assert.equal(fixture(t, [...WAITING_ROWS, ...turnOpens(2, 10, true), ...running(5)]).prompt(big), '', 'a 300 KB owner message into a running turn');
+});
+
+test('PR 2097 G2 L2: the tail reader reads a cut line whole only within its limit, with the entries before it', t => {
+  const { readTail } = require('../scripts/toolkit-transcript-tail.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tail-whole-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 't.jsonl');
+  const rows = [{ n: 1 }, { n: 2, text: 'x'.repeat(5000) }, { n: 3 }];
+  fs.writeFileSync(file, `${rows.map(item => JSON.stringify(item)).join('\n')}\n`);
+  const numbers = tail => tail.entries.map(entry => entry.n);
+  assert.deepEqual(numbers(readTail(file, 100)), [3], 'the cut line is dropped by default');
+  assert.deepEqual(numbers(readTail(file, 100, { wholeLine: 10000 })), [1, 2, 3], 'read whole, with the slice\'s size before it');
+  assert.equal(readTail(file, 100, { wholeLine: 10000 }).complete, true);
+  assert.deepEqual(numbers(readTail(file, 100, { wholeLine: 1000 })), [3], 'its start is past the limit: still dropped');
+  assert.deepEqual(numbers(readTail(file, 1 << 20, { wholeLine: 10 })), [1, 2, 3], 'a slice that holds the whole file');
+});
+
+// PR 2097 G2 L5 (#2069 S2): a Projects mention from the project's principal is an owner turn by its row alone, as
+// every such row on the owner's computer was (664 since 5 Dec 2026, all from="human" trust="principal"). A mention
+// from a sender who is not the principal has not been seen and is left for the owner to decide.
+const WAKE = '<wake reason="mention" current-time="2026-12-06T12:00:00Z">\n<project id="p" type="project">\n<message trigger="true" from="human" trust="principal" author-id="a" id="m" sent-at="2026-12-06T12:00:00Z" mention="true">start the queued gates</message>\n</project>\n</wake>';
+test('PR 2097 G2 L5: a Projects mention from the principal, as the app writes its row, gets the start-first context', t => {
+  const projects = { projectsUserTurn: true, verifiedSlackHumanTurn: true, textNotTyped: true, queueSkipSlashCommands: true };
+  assert.match(fixture(t, WAITING_ROWS).prompt(WAKE, { row: projects }).split('\n')[0], START_FIRST);
+});
+
 // #1467 row 40 (PR 1877 G2 M1): the advice to keep chained background work short while a start waits reached
 // the controller only inside an owed-check stop, so in a turn that refused a start and owed nothing else it
 // got nothing (and the owner's line carried advice only the agent can act on). The start_session hook's

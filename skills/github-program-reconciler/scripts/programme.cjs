@@ -986,14 +986,21 @@ function cacheGateSession(context, args, doc, deps = {}) {
 }
 
 // This computer's open record of an assignment the task's state no longer holds, closed as it is (its host
-// and sessions kept): true when one was closed. Never throws.
+// and sessions kept, its builder chats released): true when one was closed. Never throws.
 function closeOwnGateRecord(context, args, deps = {}) {
   if (deps.rehearsal || (deps.originUrl && !deps.attentionDir)) return false;
   try {
     const record = (attentionCache.readGateSessions(context.repository, deps) || []).find(item => item.issue === Number(args.issue) && item.assignment === args.assignment);
     if (!record || record.closed) return false;
+    releaseGateChats(args, record.sessions, deps);
     return attentionCache.writeGateSession(context.repository, { issue: record.issue, assignment: record.assignment, ...(record.host !== undefined ? { host: record.host } : {}), closed: true }, deps);
   } catch { return false; }
+}
+
+// A builder's gate record closed releases its branch (INT-TK421-1705, gate-chats releaseClosed); null: nothing to release.
+function releaseGateChats(args, hashes, deps = {}) {
+  if (!hashes.length || deps.rehearsal || (deps.originUrl && !deps.userStateDir)) return null;
+  return require('../../../repo/scripts/toolkit-gate-chats.cjs').releaseClosed({ directory: deps.userStateDir, hashes, reason: `gate record closed: #${args.issue} ${args.assignment}` });
 }
 
 // After an accepted controller write on one task: each assignment of that task this computer keeps with no
@@ -1842,7 +1849,8 @@ const commands = {
       throw error;
     }
     cacheGateSession(context, args, result.doc, deps);
-    return { ...writeResult('child', args.issue, result, writer), ...painted(paintTask(context, deps, args.issue, result, parentDoc)),
+    const released = args.closed ? releaseGateChats(args, (result.doc?.private?.gate_sessions || []).filter(entry => entry.assignment === args.assignment && entry.role === 'G1' && entry.closed_at && entry.session).map(entry => attentionCache.gateSessionHash(entry.session)), deps) : null;
+    return { ...writeResult('child', args.issue, result, writer), ...painted(paintTask(context, deps, args.issue, result, parentDoc)), ...(released ? { gate_chats: released } : {}),
       next_action: args.closed ? 'Controller: the next pass resolves its CLOSE_DUE finding'
         : args.seen ? `Controller: the task reads IN PROGRESS for another ${state.LIVE_WINDOW_HOURS} hours; the next pass resolves its TASK_IDLE`
           : 'Controller: once the gate is finished and its report stored, archive its session and run gate-session --closed' };

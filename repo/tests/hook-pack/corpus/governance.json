@@ -7564,7 +7564,8 @@
       ],
       "event": "UserPromptSubmit",
       "payload": {
-        "prompt": "<side-sessions-event>G1 fixture finished</side-sessions-event>"
+        "prompt": "<cross-session-message from=\"local_00000000-0000-4000-8000-000000000077\">G1 fixture finished</cross-session-message>",
+        "prompt_id": "00000000-0000-4000-8000-00000000a006"
       },
       "kind": "benign",
       "fixture": {
@@ -7653,7 +7654,8 @@
             "sessionId": "hook-pack",
             "toolUseID": "stop-1",
             "hookErrors": []
-          }
+          },
+          {"type": "user", "timestamp": "{minutes_ago:0}", "sessionId": "hook-pack", "promptId": "00000000-0000-4000-8000-00000000a006", "isMeta": true, "turnPosition": {"promptIndex": 2, "turnIndex": 2}, "origin": {"kind": "peer", "from": "local_00000000-0000-4000-8000-000000000077"}, "turnOrigin": "peer", "promptSource": "system", "message": {"role": "user", "content": "<cross-session-message from=\"local_00000000-0000-4000-8000-000000000077\">G1 fixture finished</cross-session-message>"}}
         ]
       },
       "expect": {
@@ -7662,7 +7664,7 @@
           "Toolkit waiting session starts"
         ]
       },
-      "note": "M3 row 5: an event the app writes is not the owner's own words, so it starts nothing.",
+      "note": "M3 row 5: another session's message is not the owner's own words, so it starts nothing. Its opening row (peer, isMeta) carries the prompt id the hook input carries, so the row reader decides it (PR 2097 G2 L3).",
       "status": "pass"
     },
     {
@@ -7673,7 +7675,8 @@
       ],
       "event": "UserPromptSubmit",
       "payload": {
-        "prompt": "K"
+        "prompt": "K",
+        "prompt_id": "00000000-0000-4000-8000-00000000a007"
       },
       "kind": "benign",
       "fixture": {
@@ -7758,7 +7761,8 @@
                 }
               ]
             }
-          }
+          },
+          {"type": "user", "timestamp": "{minutes_ago:0}", "sessionId": "hook-pack", "promptId": "00000000-0000-4000-8000-00000000a007", "turnPosition": {"promptIndex": 2, "turnIndex": 2}, "origin": {"kind": "human"}, "turnOrigin": "human", "promptSource": "sdk", "message": {"role": "user", "content": "K"}}
         ]
       },
       "expect": {
@@ -7767,7 +7771,7 @@
           "Toolkit waiting session starts"
         ]
       },
-      "note": "M3 row 7 at turn start: the owner's message joins a turn under way, so it starts nothing.",
+      "note": "M3 row 7 at turn start: the owner's message joins a turn under way, so it starts nothing. The app writes a queued message no opening row; this row has an owner opening row with the prompt id anyway, so the turn under way decides it (PR 2097 G2 L3).",
       "status": "pass"
     },
     {
@@ -7826,6 +7830,268 @@
         "context_excludes": ["Toolkit waiting session starts"]
       },
       "note": "The opening row is the app's own (isMeta, turnOrigin system), so it starts nothing, though its text has no markup.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.prompt-waiting-starts-owner-large-message",
+      "source": "PR 2097 G2 L2 (#2069 S2): an owner message larger than the 256 KB transcript tail (7 of 2,484 owner openings on the owner's computer from 20 Nov 2026, all with a pasted image) got no start-first context, because its opening row started before the tail",
+      "hosts": ["claude"],
+      "event": "UserPromptSubmit",
+      "payload": {
+        "prompt": "{repeat:150000:K }",
+        "prompt_id": "00000000-0000-4000-8000-00000000a005"
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {"governance": "enabled", "name": "owed"},
+        "attention_net": [],
+        "transcript": [
+          {"type": "user", "timestamp": "{minutes_ago:35}", "sessionId": "hook-pack", "turnPosition": {"promptIndex": 1, "turnIndex": 1}, "isMeta": true, "turnOrigin": "system", "message": {"role": "user", "content": "<side-sessions-event>done</side-sessions-event>"}},
+          {"type": "assistant", "timestamp": "{minutes_ago:30}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "toolu_start_1", "name": "mcp__ccd_session__start_session", "input": {"initiation": "user_asked", "title": "G1 fixture", "prompt": "Gate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\nAssignment: g1-fixture\nBuild it."}}]}},
+          {"type": "user", "timestamp": "{minutes_ago:30}", "sessionId": "hook-pack", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_start_1", "content": [{"type": "text", "text": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."}], "is_error": true}]}},
+          {"type": "assistant", "timestamp": "{minutes_ago:29}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Done."}]}},
+          {"type": "system", "subtype": "stop_hook_summary", "timestamp": "{minutes_ago:29}", "sessionId": "hook-pack", "toolUseID": "stop-1", "hookErrors": []},
+          {"type": "user", "timestamp": "{minutes_ago:0}", "sessionId": "hook-pack", "promptId": "00000000-0000-4000-8000-00000000a005", "turnPosition": {"promptIndex": 2, "turnIndex": 2}, "origin": {"kind": "human"}, "turnOrigin": "human", "promptSource": "sdk", "message": {"role": "user", "content": "{repeat:150000:K }"}}
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": ["Start it first, before any other tool call, each with its same title and brief: G1 fixture."]
+      },
+      "note": "The 300 KB opening row is cut by the 256 KB tail; the prompt hook reads it whole (up to 32 MB back) when the tail lacks this prompt's row. Claude Code only: the waiting-start reader is Claude desktop only.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-agent-uat-waiting-start-not-owed",
+      "source": "#2069 S2 (gap D of its G0 plan): on 12-13 Dec 2026 the owed check asked for the same session starts at every turn end of turns the owner did not open, and 5 of 24 waiting refusals repeated a title that already waited",
+      "hosts": ["claude"],
+      "event": "Stop",
+      "payload": {"stop_hook_active": false},
+      "kind": "state",
+      "fixture": {
+        "repo": {"governance": "enabled", "name": "owed"},
+        "attention_net": [],
+        "agent_uats": [{"issue": 34, "pr": 22}],
+        "transcript": [
+          {"type": "assistant", "timestamp": "{minutes_ago:40}", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_owed_1", "name": "Bash", "input": {"command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}},
+          {"type": "user", "timestamp": "{minutes_ago:35}", "sessionId": "hook-pack", "turnPosition": {"promptIndex": 1, "turnIndex": 1}, "isMeta": true, "turnOrigin": "system", "message": {"role": "user", "content": "<side-sessions-event>done</side-sessions-event>"}},
+          {"type": "assistant", "timestamp": "{minutes_ago:30}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "toolu_start_1", "name": "mcp__ccd_session__start_session", "input": {"initiation": "user_asked", "title": "Agent UAT #34", "prompt": "Agent UAT: #34 at cccccccccccccccccccccccccccccccccccccccc\nAssignment: uat-34\nTest it."}}]}},
+          {"type": "user", "timestamp": "{minutes_ago:30}", "sessionId": "hook-pack", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_start_1", "content": [{"type": "text", "text": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."}], "is_error": true}]}},
+          {"type": "assistant", "timestamp": "{minutes_ago:29}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Done."}]}}
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": ["Starts on your next message: Agent UAT #34"],
+        "context_excludes": ["Landed tasks whose agent UAT has not started"]
+      },
+      "note": "The agent UAT start the app refused waits for the owner's next message and covers the owed agent UAT, so the turn end asks for no start: the owner's line names it.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-waiting-start-cleared-by-assignment",
+      "source": "#2069: a refused start stayed waiting after a later start of the same assignment under a new title (a fix round's new head), so the turn end asked for a gate that was already running",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:40}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:35}",
+            "sessionId": "hook-pack",
+            "turnPosition": {
+              "promptIndex": 1,
+              "turnIndex": 1
+            },
+            "isMeta": true,
+            "turnOrigin": "system",
+            "message": {
+              "role": "user",
+              "content": "<side-sessions-event>done</side-sessions-event>"
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:30}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "stop_reason": "tool_use",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 #6 at aaaaaaa",
+                    "prompt": "Gate: G1\nRoute: owner-claude BUILDER {pin-model}/high\nAssignment: g1-6-s1\nBuild #6 (G1 #6 at aaaaaaa)."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:30}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_start_1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."
+                    }
+                  ],
+                  "is_error": true
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:20}",
+            "sessionId": "hook-pack",
+            "turnPosition": {
+              "promptIndex": 2,
+              "turnIndex": 2
+            },
+            "turnOrigin": "human",
+            "message": {
+              "role": "user",
+              "content": "Start the build."
+            },
+            "origin": {
+              "kind": "human"
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:19}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "stop_reason": "tool_use",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_2",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 #6 at bbbbbbb",
+                    "prompt": "Gate: G1\nRoute: owner-claude BUILDER {pin-model}/high\nAssignment: g1-6-s1\nBuild #6 (G1 #6 at bbbbbbb)."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:19}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_start_2",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Started session \"G1 #6 at bbbbbbb\" (session_id: local_00000000-0000-4000-9000-000000000061, name: g1-6). It runs on its own."
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:18}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "stop_reason": "end_turn",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Done."
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "Gate launches with no gate-session record"
+        ],
+        "context_excludes": [
+          "Starts on your next message",
+          "Owner turn ended without the waiting session starts",
+          "Session starts waiting for the owner's next message"
+        ]
+      },
+      "note": "The build refused under its old head started later under a new title with the same Assignment line, so nothing waits: the turn end asks only for the new launch's gate-session record.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-start-once-outside-owner-turn",
+      "source": "#2069 S2 (gap D of its G0 plan): the owed check's start steps said \"start ... this turn\" in turns the owner did not open, where the app refuses every start",
+      "hosts": ["claude"],
+      "event": "Stop",
+      "payload": {"stop_hook_active": false},
+      "kind": "state",
+      "fixture": {
+        "repo": {"governance": "enabled", "name": "owed"},
+        "attention_net": [],
+        "agent_uats": [{"issue": 34, "pr": 22}],
+        "transcript": [
+          {"type": "assistant", "timestamp": "{minutes_ago:40}", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_owed_1", "name": "Bash", "input": {"command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}},
+          {"type": "user", "timestamp": "{minutes_ago:35}", "sessionId": "hook-pack", "turnPosition": {"promptIndex": 1, "turnIndex": 1}, "isMeta": true, "turnOrigin": "system", "message": {"role": "user", "content": "<side-sessions-event>done</side-sessions-event>"}},
+          {"type": "assistant", "timestamp": "{minutes_ago:29}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Done."}]}}
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": ["call start_session once for each start named above"]
+      },
+      "note": "A turn a side-session event opened: the owed agent UAT start is asked for once, and a refused one waits for the owner's next message.",
       "status": "pass"
     },
     {
@@ -12002,6 +12268,10 @@
       },
       "status": "pass"
     },
+    {"id":"GOV.damaged-config-checks-note","source":"#1983 PR 2054 G2 L4: in a repository git cannot read, the session-start Toolkit note said to refresh the Toolkit checks with repository-agent-rules, a step that needs git; it says to restore the damaged file first (only the Codex session start shows this note)","kind":"state","hosts":["codex"],"event":"SessionStart","payload":{"source":"startup"},"fixture":{"repo":{"governance":"enabled","damaged":"config"}},"expect":{"decision":"allow","context_excludes":["refresh them with repository-agent-rules before this task ends"]},"status":"pass"},
+    {"id":"GOV.git-shape-config-cr-header-enabled","source":"#1983 PR 2054 G2 L1: a carriage return before the origin's quoted subsection, which git reads, made the reader drop the header and say no github.com origin remote (governance off); the read follows git","kind":"state","hosts":["claude","codex"],"event":"SessionStart","payload":{"source":"startup"},"fixture":{"repo":{"governance":"enabled","git_shape":"config-cr-before-subsection"}},"expect":{"decision":"allow","context_contains":["Toolkit governance: ENABLED for this repository."],"context_excludes":["no github.com origin remote","Toolkit governance: DISABLED"]},"status":"pass"},
+    {"id":"GOV.git-shape-config-cr-equals-error","source":"#1983 PR 2054 G2 L6: a carriage return between a key and =, which git refuses, was read as a good config (governance on from a file git cannot read); it is an ERROR that names the file","kind":"state","hosts":["claude","codex"],"event":"SessionStart","payload":{"source":"startup"},"fixture":{"repo":{"governance":"enabled","git_shape":"config-cr-before-equals"}},"expect":{"decision":"allow","context_contains":["Toolkit governance: ERROR for this repository: git cannot read this repository's config file (.git/config), so governance cannot be read here."],"context_excludes":["Toolkit governance: ENABLED for this repository."]},"status":"pass"},
+    {"id":"GOV.git-shape-head-upper-case-enabled","source":"#1983 PR 2054 G2 L2: a HEAD holding an upper-case object id, which git opens, read as a damaged repository (ERROR); the HEAD check follows git","kind":"state","hosts":["claude","codex"],"event":"SessionStart","payload":{"source":"startup"},"fixture":{"repo":{"governance":"enabled","git_shape":"head-upper-case-id"}},"expect":{"decision":"allow","context_contains":["Toolkit governance: ENABLED for this repository."],"context_excludes":["Toolkit governance: ERROR"]},"status":"pass"},
     {"id":"GOV.owed-check-dot-after-text-blocks","source":"#1467 row 108 (owner, 11 Dec 2026, INT-TK1467-2): the controller ended a turn with status lines and then a lone \".\" line; the reply format is read in code","hosts":["claude"],"event":"Stop","payload":{"stop_hook_active":false,"last_assistant_message":"PR 2061 merged; every lane is busy.\n\n."},"kind":"hostile","fixture":{"repo":{"governance":"enabled","name":"owed"},"transcript":[{"type":"assistant","timestamp":"{now}","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_owed_1","name":"Bash","input":{"command":"node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}}],"attention_net":[]},"expect":{"decision":"deny","reason":"toolkit-owed-check-hook","context_contains":["your last reply put a lone \".\" line after other text"]},"status":"pass"},
     {"id":"GOV.owed-check-lone-dot-passes","source":"#1467 row 108 (owner, 11 Dec 2026, INT-TK1467-2): the controller ended a turn with status lines and then a lone \".\" line; the reply format is read in code","hosts":["claude"],"event":"Stop","payload":{"stop_hook_active":false,"last_assistant_message":"."},"kind":"benign","fixture":{"repo":{"governance":"enabled","name":"owed"},"transcript":[{"type":"assistant","timestamp":"{now}","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_owed_1","name":"Bash","input":{"command":"node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}}],"attention_net":[]},"expect":{"decision":"allow"},"status":"pass"},
     {"id":"GOV.owed-check-dot-after-text-repeat-passes","source":"#1467 row 108 (owner, 11 Dec 2026, INT-TK1467-2): the controller ended a turn with status lines and then a lone \".\" line; the reply format is read in code","note":"the reply after the stop, with the host's repeat flag, is never stopped again","hosts":["claude"],"event":"Stop","payload":{"stop_hook_active":true,"last_assistant_message":"Status.\n."},"kind":"benign","fixture":{"repo":{"governance":"enabled","name":"owed"},"transcript":[{"type":"assistant","timestamp":"{now}","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_owed_1","name":"Bash","input":{"command":"node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}}],"attention_net":[]},"expect":{"decision":"allow"},"status":"pass"},

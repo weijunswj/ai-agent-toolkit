@@ -1348,23 +1348,44 @@ test('the opaque id guidance names the shape limits and its examples behave as i
   };
   // PR 2093 G2 L2: each example id is checked against the sentence the guide puts it in, so a
   // rewrite that moves an id to the other side, or adds one the checker disagrees with, fails.
+  // PR 2100 G2 L1: every backticked example in the paragraph is checked. A sentence says pass
+  // ("An opaque id is", "pass" or "passes") or fail ("fail" or "fails"); an example in a sentence
+  // that says neither fails the test, so no example can sit in the guide unchecked. Only the file
+  // and field names below are not examples.
+  const NOT_EXAMPLES = new Set(['live-cases.json', 'cases', 'schema', 'cleanup']);
   const side = (sentence) => {
-    const passes = sentence.startsWith('An opaque id is') || sentence.includes('still passes');
-    const fails = /\bfails\b/.test(sentence);
+    const passes = sentence.startsWith('An opaque id is') || /\bpass(es)?\b/.test(sentence);
+    const fails = /\bfails?\b/.test(sentence);
     assert.ok(!(passes && fails), `a sentence should say one way: ${sentence}`);
     return passes ? 'PASS' : fails ? 'FAIL' : null;
   };
-  const placed = { PASS: [], FAIL: [] };
-  for (const sentence of paragraph.split(/(?<=\.)\s+(?=[A-Z])/)) {
-    const expected = side(sentence);
-    // Backticked ids; single characters are the `_` and `-` separators.
-    const ids = [...sentence.matchAll(/`([^`\s]{2,})`/g)].map((match) => match[1]);
-    if (!expected) continue;
-    for (const id of ids) {
-      placed[expected].push(id);
-      assert.equal(verdict(id), expected, `${id} should ${expected} as its sentence in the guide says`);
+  const placeExamples = (text) => {
+    const placed = { PASS: [], FAIL: [] };
+    for (const sentence of text.split(/(?<=\.)\s+(?=[A-Z])/)) {
+      const expected = side(sentence);
+      // Backticked examples; single characters are the `_` and `-` separators.
+      const ids = [...sentence.matchAll(/`([^`\s]{2,})`/g)].map((match) => match[1]).filter((id) => !NOT_EXAMPLES.has(id));
+      assert.ok(expected || ids.length === 0, `say whether ${ids.join(', ')} passes or fails in: ${sentence}`);
+      for (const id of ids) {
+        placed[expected].push(id);
+        assert.equal(verdict(id), expected, `${id} should ${expected} as its sentence in the guide says`);
+      }
     }
+    return placed;
+  };
+  const placed = placeExamples(paragraph);
+  // Rewrites the check must refuse: a passing id in the short-tokens sentence, a lower-case ULID said
+  // to pass, and an example in a sentence that says neither. A lower-case ULID said to fail is fine.
+  const lowerUlid = '01arz3ndektsv4rrffq69g5fav';
+  for (const [name, rewrite] of Object.entries({
+    'passing id said to fail': paragraph.replace('Some random short tokens fail too.', 'Some random short tokens, such as `doc_7k2m9q4x`, fail too.'),
+    'lower-case ULID said to pass': `${paragraph} A lower-case ULID such as \`${lowerUlid}\` passes.`,
+    'example in an unmarked sentence': `${paragraph} A common shape is \`doc_7k2m9q4x\`.`
+  })) {
+    assert.notEqual(rewrite, paragraph, name);
+    assert.throws(() => placeExamples(rewrite), assert.AssertionError, name);
   }
+  assert.ok(placeExamples(`${paragraph} A lower-case ULID such as \`${lowerUlid}\` fails.`).FAIL.includes(lowerUlid));
   const said = {
     PASS: ['doc_7k2m9q4x', 'smith_19850101', 'user_Jane1985Doe'],
     FAIL: ['jane-smith1985', 'inv-INV2024001', 'sku_ABCD1234']
