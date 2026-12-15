@@ -87,7 +87,7 @@
       "file": "repo/CONTROLLER.md",
       "rule": "**Work queue:**",
       "rule_sha": "7336a9b19b74",
-      "covers": "The reconciler keeps QUEUED for tasks never started, in work order with blocked rows after ready ones (priority, size S, all other work, marked last, dependencies held); works each started task's band out at render time from session facts (WORKING · IN PROGRESS only while a session is at work; AWAITING SIGN-OFF, PAUSED or BLOCKED with its reason otherwise); raises TASK_IDLE and TASK_MERGED_OPEN for started tasks nothing is moving, and UNBLOCKED once a blocked task's readable blockers are met; refuses to acknowledge them and lists them first. Each task's priority and size, and its next step, are the controller's judgement.",
+      "covers": "The reconciler keeps QUEUED for tasks never started, in work order with blocked rows after ready ones (priority, size S, all other work, marked last, dependencies held); works each started task's band out at render time from session facts (WORKING · IN PROGRESS only while a session is at work; AWAITING SIGN-OFF, PAUSED or BLOCKED with its reason otherwise); raises TASK_IDLE and TASK_MERGED_OPEN for started tasks nothing is moving, UNBLOCKED once a blocked task's readable blockers are met, and, following each task blocker through the graph, BLOCKER_LOOP, BLOCKER_CLOSED and BLOCKER_CHAIN_STUCK for waits that can never clear; refuses to acknowledge them and lists them first. A wait on the whole of a task that keeps gaining rows raises BLOCKER_WHOLE_TASK, a net finding acknowledged with its reason. Each task's priority and size, and its next step, are the controller's judgement.",
       "enforced_by": [
         {
           "kind": "reconciler",
@@ -103,6 +103,11 @@
           "kind": "reconciler",
           "path": "skills/github-program-reconciler/scripts/programme-blockers.cjs",
           "test": "repo/tests/programme-blocker-recheck.test.cjs"
+        },
+        {
+          "kind": "reconciler",
+          "path": "skills/github-program-reconciler/scripts/programme-blocker-graph.cjs",
+          "test": "repo/tests/programme-blocker-graph.test.cjs"
         }
       ]
     },
@@ -271,7 +276,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Roles and routes](controller/roles-and-routes.md)",
-      "rule_sha": "6d7a6b174ff6",
+      "rule_sha": "928f2ec7202c",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -542,13 +547,18 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "Launch every gate with model and effort pinned explicitly",
-      "rule_sha": "6638446b4b12",
-      "covers": "On Claude Code, the gate launch hook refuses a start_session gate brief without valid Gate, Route and Assignment lines or with an unpinned model or effort, and after a start prints the effort raise and record steps and how to be woken for each gate; the started session's route check refuses an off-pin gate. Projects threads and starts by a person stay instruction-only.",
+      "rule_sha": "94e5b8154069",
+      "covers": "On Claude Code, the gate launch hook refuses a start_session gate brief without valid Gate, Route and Assignment lines or with an unpinned model or effort, and after a start prints the effort raise and record steps and how to be woken for each gate; the started session's route check refuses an off-pin gate. A start the app refused outside an owner turn: the turn-end owed check asks for one call per start there and no start a waiting one covers, and the prompt hook names the waiting starts first at the owner's next message; a second call is steered, not refused. Projects threads and starts by a person stay instruction-only.",
       "enforced_by": [
         {
           "kind": "hook",
           "path": "repo/scripts/toolkit-claude-gate-launch-hook.cjs",
           "test": "repo/tests/toolkit-claude-gate-launch-hook.test.cjs"
+        },
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-owed-check-hook.cjs",
+          "test": "repo/tests/toolkit-owed-check-waiting-starts.test.cjs"
         },
         {
           "kind": "hook",
@@ -1138,6 +1148,15 @@
           "test": "repo/tests/toolkit-hook-pack.test.cjs"
         }
       ]
+    },
+    {
+      "file": "repo/contracts/agent-rules/gate-rules.md",
+      "rule": "**Tests that can fail:**",
+      "rule_sha": "c2036f3fea3e",
+      "instruction_only": {
+        "basis": "judgement",
+        "why": "Whether a new test that passes on the old build guards a contract the change keeps, whether an assert only checks that something exists, and whether a feature is visible are review readings."
+      }
     },
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",

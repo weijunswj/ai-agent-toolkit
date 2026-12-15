@@ -16,9 +16,10 @@ function assignmentPrs(assignment) {
 // is assigned or running. A review counts when it started after that PASS was written: a G2 this chat
 // launched whose brief names the pull request (launchPrs; held ones too, archived ones not), or an open G2
 // assignment recorded on this computer (an id starting g2) whose id names pr<N> or whose task is the one the
-// attention cache's builders give for it. `covered` holds the `<pr>:<head>` pairs a ready line already
-// names, so one pull request is never named twice.
-function movedHeads({ landing, transcript, recorded, cache, covered }) {
+// attention cache's builders give for it, or a G2 start for it that waits for the owner's next message (`cover`,
+// toolkit-claude-waiting-launches.cjs coverOf, #2069 S2). `covered` holds the `<pr>:<head>` pairs a ready line
+// already names, so one pull request is never named twice.
+function movedHeads({ landing, transcript, recorded, cache, covered, cover }) {
   const items = [];
   for (const entry of landing.moved || []) {
     if (covered.has(`${entry.number}:${entry.head}`)) continue;
@@ -27,7 +28,7 @@ function movedHeads({ landing, transcript, recorded, cache, covered }) {
     const task = (cache?.builders || []).find(builder => builder.pr === entry.number)?.issue ?? null;
     const launched = transcript.launches.some(launch => launch.gate === 'G2' && launch.prs.includes(entry.number) && !transcript.archived.includes(launch.session) && after(launch.at));
     const assigned = (recorded || []).some(record => !record.closed && /^g2/i.test(record.assignment) && (assignmentPrs(record.assignment).includes(entry.number) || (task !== null && record.issue === task)) && after(Date.parse(record.at)));
-    if (launched || assigned) continue;
+    if (launched || assigned || cover?.review(entry.number, since)) continue;
     const why = entry.carried === false ? 'more than a clean main merge or a version-only bump' : 'the commits since could not be read in full';
     items.push({ key: `moved:${entry.number}:${entry.head}`, section: 'moved',
       text: `PR #${entry.number}${task ? ` (#${task})` : ''} moved from its G2 PASS at ${String(entry.from).slice(0, 7)} to ${String(entry.head).slice(0, 7)} (${why}), and no review of that head is assigned or running` });
@@ -74,12 +75,14 @@ function reviewCapItems(landing) {
 // (INT-TK1467-1, landing-route.cjs loadReport `held`), so a task it holds is left out of the picks and the rest
 // are named beside it. With no free slot nothing is listed. The failure it prevents: on 11 Dec 2026 the check
 // named one task while 3 of the then 8 slots sat free, the free count shown only in the landing finder's load
-// line. `loadReport(builds)` is landing-route.cjs loadReport over that count and `liveLanes()` the lane cap. Returns { items, notes, picked };
+// line. A pick whose start already waits for the owner's next message (`cover`, toolkit-claude-waiting-launches.cjs
+// coverOf, #2069 S2) keeps its slot and is named as waiting, never asked for again. `loadReport(builds)` is
+// landing-route.cjs loadReport over that count and `liveLanes()` the lane cap. Returns { items, notes, picked };
 // `picked` only when it named picks, so the free-lane item, which names a single pick, is left out only then:
 // at the cap, or with no pick to name, a merge waiting for the owner's card still names its free lane, which a G0,
 // G2 or fix round can take. The named tasks are the pick order's next ones; where the controller's own rules
 // rank or reserve slots differently, it picks by those.
-function freeSlots({ repository, cache, landing, loadReport, liveLanes }) {
+function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover }) {
   const out = { items: [], notes: [], picked: false };
   if (!landing.read || !Array.isArray(landing.open)) return out;
   const builds = cache?.lanes?.builds;
@@ -101,11 +104,14 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes }) {
   let live = null;
   try { live = liveLanes(); } catch { live = null; }
   const lanesFree = Number.isInteger(live) ? Math.max(0, live - cache.lanes.in_use) : Infinity;
-  const picks = cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr) && !held.has(entry.issue)).slice(0, Math.min(free, lanesFree)).map(entry => entry.issue);
+  const chosen = cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr) && !held.has(entry.issue)).slice(0, Math.min(free, lanesFree)).map(entry => entry.issue);
+  const waiting = chosen.filter(issue => cover?.build(issue));
+  const picks = chosen.filter(issue => !waiting.includes(issue));
   if (!picks.length) return out;
-  const short = picks.length < free ? `; ${lanesFree < free ? `only ${plural(lanesFree, 'lane')} free (${cache.lanes.in_use} of ${live} in use)` : 'the pick order names no more'}` : '';
+  const already = waiting.length ? `; ${waiting.map(issue => `#${issue}`).join(', ')} already wait${waiting.length === 1 ? 's' : ''} to start at the owner's next message` : '';
+  const short = chosen.length < free ? `; ${lanesFree < free ? `only ${plural(lanesFree, 'lane')} free (${cache.lanes.in_use} of ${live} in use)` : 'the pick order names no more'}` : '';
   out.items.push({ key: `slots:${picks.join(',')}:${report.count}`, section: 'slots', daily: true,
-    text: `${report.line}. ${plural(free, 'build slot')} free, one start each: the pick order's next ${picks.length === 1 ? 'task is' : 'tasks are'} ${picks.map(issue => `#${issue}`).join(', ')} (held, then paused work first, then the queue; a controller chore is never the pick${held.size ? `, nor a task whose own ready PR waits to land` : ''})${short}; where your own rules rank or reserve slots differently, pick by those` });
+    text: `${report.line}. ${plural(free, 'build slot')} free, one start each: the pick order's next ${picks.length === 1 ? 'task is' : 'tasks are'} ${picks.map(issue => `#${issue}`).join(', ')} (held, then paused work first, then the queue; a controller chore is never the pick${held.size ? `, nor a task whose own ready PR waits to land` : ''})${already}${short}; where your own rules rank or reserve slots differently, pick by those` });
   out.picked = true;
   return out;
 }

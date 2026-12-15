@@ -9,6 +9,10 @@ const { assignmentPrs } = require('./toolkit-owed-landing-items.cjs');
 
 const SCRIPTS = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
 
+// The assignment id an Assignment line starts with (its first word, backticks removed), or '' for none: real
+// lines often add a note after it ("g1-6-s1 (issue #6, round 2)"), and a gate-session record holds the id alone.
+const assignmentId = line => String(line || '').trim().split(/\s+/)[0].replaceAll('`', '');
+
 // The task a brief's Assignment line names (`issue #<n>` or `#<n>`, else the number after the gate in an
 // id like `g1-<n>-...`), or null: lane-hops and the ready line never guess one.
 function taskOf(assignment) {
@@ -30,7 +34,7 @@ const PLAIN_PR = /(?<![\w-])(?:pr|pull request)[ \t]*#?(\d+)(?!\w)/gi;
 const plainPrs = text => [...new Set([...String(text || '').matchAll(PLAIN_PR)].map(match => Number(match[1])))];
 function launchPrs(brief) {
   const assignment = require('./toolkit-gate-route.cjs').parseBrief(brief, { opening: false }).assignment;
-  const id = String(assignment || '').trim().split(/\s+/)[0].replaceAll('`', '');
+  const id = assignmentId(assignment);
   const linked = () => [...new Set([...String(brief || '').matchAll(/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)\b/g)].map(match => Number(match[1])))];
   for (const read of [() => assignmentPrs(id), () => plainPrs(assignment), linked]) {
     const found = read();
@@ -51,7 +55,7 @@ function launchPrs(brief) {
 // else `item`, null once a matched next gate started or got its go-ahead after the return, or once a
 // programme record here consumed it.
 const NEXT_GATE = Object.freeze({ G1: { next: 'G2', asks: ['READY_FOR_G2', 'ACCEPT'] }, G0: { next: 'G1', asks: ['PLAN_READY', 'ACCEPT'] } });
-function readyLine({ entry, launch, turns, quiet, transcript, own }) {
+function readyLine({ entry, launch, turns, quiet, transcript, own, cover }) {
   const gate = NEXT_GATE[launch.gate];
   const task = taskOf(launch.assignment);
   const carries = item => item.text.includes('```toolkit-return');
@@ -70,7 +74,8 @@ function readyLine({ entry, launch, turns, quiet, transcript, own }) {
     return words.includes('return') && words.some((word, index) => word === `--consume=${block.return_id}` || (word === '--consume' && words[index + 1] === block.return_id));
   };
   const consumed = transcript.records.some(record => record.at > since && consumes(record.command));
-  if (consumed || next.some(item => !item.held && (item.goAheadAt ?? item.at) > since)) return { item: null };
+  // A start of the next gate that waits for the owner's next message covers it too (#2069 S2).
+  if (consumed || next.some(item => !item.held && (item.goAheadAt ?? item.at) > since) || cover?.next(gate.next, task, prs, since)) return { item: null };
   // A launch still held waits for its go-ahead whenever it was made (a review parked beside its builder).
   const parked = next.filter(item => item.held).at(-1);
   const state = parked ? `its ${launch.gate === 'G1' ? 'review' : 'build'} ${parked.title || '(no title)'} (session_id ${parked.session}) is parked with no go-ahead`
@@ -82,4 +87,4 @@ function readyLine({ entry, launch, turns, quiet, transcript, own }) {
     covers: launch.gate === 'G1' ? prs.map(number => `${number}:${block.at_head}`) : [] } };
 }
 
-module.exports = Object.freeze({ NEXT_GATE, launchPrs, readyLine, taskOf });
+module.exports = Object.freeze({ NEXT_GATE, assignmentId, launchPrs, readyLine, taskOf });

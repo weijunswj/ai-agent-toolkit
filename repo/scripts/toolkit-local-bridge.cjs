@@ -382,11 +382,16 @@ function commandProbe(command, commandArgs) {
   }
 }
 
+// Above spawnSync's 1 MiB output default, which `git show` of the CHANGELOG passes (the update
+// notice then left out what changed).
+const COMMAND_OUTPUT_LIMIT = 1 << 28;
+
 function runCommand(command, commandArgs, options = {}) {
   try {
     const result = spawnSync(command, commandArgs, {
       cwd: options.cwd,
       encoding: 'utf8',
+      maxBuffer: COMMAND_OUTPUT_LIMIT,
       timeout: options.timeout || 30000,
       windowsHide: true,
       env: { ...process.env, ...(options.env || {}) }

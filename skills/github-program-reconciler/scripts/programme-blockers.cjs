@@ -207,4 +207,17 @@ class BlockerFacts {
   }
 }
 
-module.exports = Object.freeze({ CLAUSES, blockerWait, laneWait, isOwnerRecord, utcDay, checkBlocker, recheck, BlockerFacts });
+// The task's blockers, each with what a check reads in it (blockerWait; null for free text) and whether it
+// is the lane's own wait (`lane`, laneWait: a `task #<n>` naming the task itself or
+// the programme's parent `parent`, or a wait for a build slot, a free lane or the pick order, never a
+// prerequisite, INT-TK421-1675, -1702; #1808 row 63). Without `parent` the parent's number is not read.
+function blockerWaits(child, parent = null) {
+  return (child.blockers || []).map(text => ({ text, wait: blockerWait(text), lane: laneWait(text, { issue: child.issue, parent }) }));
+}
+
+// The blockers that hold the task: every one but the lane's own waits (blockerWaits `lane`).
+function holdingWaits(child, parent = null) {
+  return blockerWaits(child, parent).filter(entry => !entry.lane);
+}
+
+module.exports = Object.freeze({ CLAUSES, blockerWait, laneWait, blockerWaits, holdingWaits, isOwnerRecord, utcDay, checkBlocker, recheck, BlockerFacts });
