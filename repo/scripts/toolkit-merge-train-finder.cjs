@@ -339,6 +339,12 @@ function judge(pull, facts, { required, producers, branch, held, tiers, registry
   // or a landing, the same rule the sweep's boarding read applies.
   const cap = verdict && capProblem(pull, facts, comments, verdict, head);
   if (cap) return { skip: cap };
+  // With no PASS in its comments only a generated change could board, which its files show before its checks
+  // cost three more reads: the merge hold asks this of every open pull request inside one call's time.
+  if (!verdict && g2.newestVerdict(comments)?.verdict !== 'PASS') {
+    const files = facts.files(pull.number);
+    if (!generated(pull, files) && !files.includes(VERSION_FILE) && riskTier.classify(files.map(file => ({ path: file })), tiers).tier !== 'LIGHT') return { skip: unreviewed(head) };
+  }
   // With no required check listed, nothing shows the pull request passes CI (train land refuses alike).
   if (!required.length) return { skip: 'the merged binding lists no required check, so nothing shows it passes CI: set the required checks (refresh governance)' };
   if (!(producers instanceof Map)) return { skip: 'the default branch\'s workflow files could not be read here (git at the commit the merged binding was read from), so no required check reads passed: run refresh governance, then find again' };
@@ -417,6 +423,14 @@ function resolutionProblem(comments, head, from, facts, depth = 0) {
   return resolutionProblem(comments, from, before.resolution, facts, depth + 1);
 }
 
+const unreviewed = head => `no review verdict comment for its head ${String(head).slice(0, 12)}`;
+// The two generated changes a scripted carry may board with no review, or null.
+function generated(pull, files) {
+  const isShard = String(pull.head && pull.head.ref).startsWith(carry.SHARD_BRANCH);
+  const isSync = files.length > 0 && files.every(file => carry.OUTPUTS.has(file));
+  return isShard || isSync ? { isShard, isSync } : null;
+}
+
 // What stands for the review at the head: a G2 PASS, a body-only FAIL carried forward, or a scripted
 // carry (toolkit-review-carry.cjs) when no verdict names the head. { verdict, tier, g2, route } or
 // { skip }. A carried pull request also needs a title and body the personal-data guard passes. `comments`
@@ -425,8 +439,7 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers, commen
   const head = pull.head.sha;
   const wording = carry.wordingOnly(files, tiers);
   const text = carry.textProblem(pull.title, pull.body);
-  const isShard = String(pull.head && pull.head.ref).startsWith(carry.SHARD_BRANCH);
-  const isSync = files.length > 0 && files.every(file => carry.OUTPUTS.has(file));
+  const { isShard, isSync } = generated(pull, files) || {};
   const base = () => facts.mergeBase(pull.base.ref, head);
   const read = (ref, file) => facts.text(ref, file);
   const carryProblem = () => (isShard ? carry.shardRefreshProblem(pull, files, read, base()) : carry.generatedSyncProblem(pull, files, read, base()));
@@ -449,7 +462,7 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers, commen
     if (text) return { skip: text };
     return { verdict, tier: higher(byFiles, verdict.tier), g2: `body-only FAIL carried forward: ${verdict.link}`, route: {} };
   }
-  let none = `no review verdict comment for its head ${String(head).slice(0, 12)}`;
+  let none = unreviewed(head);
   // The newest verdict is a PASS at an earlier head (#1430 row 11, g2-verdict.cjs movedPast, the judge the
   // turn-end owed check shares): it stands for this head only when the carry reader says every commit since
   // is a version-only bump or a merge of main that is clean, generated-only or fixed in place. 'unknown' and

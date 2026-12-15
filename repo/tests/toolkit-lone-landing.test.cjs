@@ -14,10 +14,10 @@ const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 const gate = require('../scripts/toolkit-governance-gate.cjs');
-const { LiveFacts } = require('../scripts/toolkit-merge-train-finder.cjs');
+const { GitHubFacts, LiveFacts } = require('../scripts/toolkit-merge-train-finder.cjs');
 const { LoneLanding, boundedGh } = require('../scripts/toolkit-lone-landing.cjs');
 const { fixture } = require('./support/merge-train-fixture.cjs');
-const { facts, ghPreload, green, running, sha, VERSION_FILE } = require('./support/landing-facts.cjs');
+const { facts, ghPreload, green, pagedGh, running, sha, VERSION_FILE } = require('./support/landing-facts.cjs');
 
 const BUMP = path.join(__dirname, '..', 'scripts', 'bump-version.cjs');
 const SLUG = 'example/repo';
@@ -75,6 +75,22 @@ test('a GitHub read that fails refuses the merge and the bump with its reason, a
   assert.deepEqual(calls, [['/opt/gh', 500], ['/opt/gh', 30000]]);
   assert.match(gh('gh', ['api', 'user']).error.message, /ran out of its own time/);
   assert.equal(calls.length, 2, 'no read starts with no time left');
+});
+
+// The merge hold reads GitHub one call at a time inside its own deadline. Red before: each pull request still
+// in review cost five reads (its checks too), so eight of them took a lone merge to 52 and near its time.
+test('a pull request still in review costs the check two reads, so a busy repository does not run it out of time', t => {
+  const f = fixture(t);
+  const reads = waiting => {
+    const gh = pagedGh(facts(f, { ready: [2], waiting, changed: Object.fromEntries(waiting.map(number => [number, ['src/change.cjs']])) }));
+    let count = 0;
+    const spawn = (file, args) => { count += 1; return { status: 0, stdout: gh(args) }; };
+    assert.equal(lone(f, null, { facts: repository => new GitHubFacts(repository, { spawn }) }).merge(SLUG, 2), null);
+    return count;
+  };
+  const alone = reads([]);
+  assert.ok(alone <= 12, `${alone} reads for one ready pull request`);
+  assert.equal(reads([4, 5, 6, 7, 8, 9, 10, 11]) - alone, 16);
 });
 
 const merge = (f, pr, head) => ({ tool_name: 'Bash', cwd: f.repo, session_id: 'owner-session', tool_input: { command: `gh pr merge ${pr} --merge --match-head-commit ${head}` } });
