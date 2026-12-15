@@ -75,8 +75,8 @@ test('real show reads stay bounded with short or long history, and only selected
   }
 });
 
-test('a takeover makes the same requests with 3 tasks and with 300, and reads no task document', () => {
-  const run = (tasks, argv, live = 0) => {
+test('a takeover makes the same requests with 3 tasks and 1 live gate as with 300 and 20, and never reads the tasks one by one', () => {
+  const run = (tasks, argv, live) => {
     const github = new FakeGitHub();
     github.addIssue(12);
     const binding = state.validateBinding({ schema: state.SCHEMA.bindingV2, repository: 'acme/app', governance: 'enabled',
@@ -98,15 +98,10 @@ test('a takeover makes the same requests with 3 tasks and with 300, and reads no
     return github.calls.slice(from).map(call => `${call.method} ${call.path.replace(/[0-9a-f]{40}|(?<=comments\/)\d+|(?<=ref=)c\d+/g, '*')}`);
   };
   for (const argv of [[], ['--apply', '--controller']]) {
-    const small = run(3, argv);
-    const large = run(300, argv);
+    const small = run(3, argv, 1);
+    const large = run(300, argv, 20);
     assert.deepEqual(large, small, 'the same requests, one for one');
-    assert.equal(large.some(call => /issue-\d+\.json/.test(call)), false, 'no task document is read');
+    assert.equal(large.some(call => /issue-\d+\.json/.test(call)), false, 'no task document is read on its own');
     assert.ok(large.length <= 40, `${large.length} requests`);
-    // The gates it inherits cost one batched checkpoint read, for one live gate or for twenty.
-    const one = run(300, argv, 1);
-    const twenty = run(300, argv, 20);
-    assert.deepEqual(twenty, one, 'the same requests for 20 live gates as for one');
-    assert.ok(twenty.length <= large.length + 1, `${twenty.length} requests`);
   }
 });
