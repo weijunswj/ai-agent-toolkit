@@ -61,4 +61,4 @@ function streakGitHub(findings, extra = {}) {
   return fakeGitHub({ runs, runJobs, notes, ...extra });
 }
 
-module.exports = { HOUR, MIN, T, iso, done, COMPLETE, PAUSED, TIMED, binding, actionsToken, fakeGitHub, gateEnv, gateScript, finished, sweepJob, note, streakGitHub, CATCH_UP_DISPATCH, SWEEP_DISPATCH, declined };
+module.exports = { HOUR, MIN, T, iso, done, COMPLETE, PAUSED, TIMED, binding, gateBinding, actionsToken, fakeGitHub, gateEnv, gateScript, finished, sweepJob, note, streakGitHub, CATCH_UP_DISPATCH, SWEEP_DISPATCH, declined };

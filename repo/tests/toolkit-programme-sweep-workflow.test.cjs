@@ -14,7 +14,7 @@ const action = () => require(path.join(ROOT, 'repo/scripts/toolkit-programme-swe
 const cloudJobs = () => require(path.join(ROOT, 'repo/scripts/toolkit-cloud-jobs.cjs'));
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
 const cli = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme.cjs'));
-const { HOUR, MIN, T, done, COMPLETE, PAUSED, TIMED, binding, actionsToken, fakeGitHub, gateEnv, finished, sweepJob, note, streakGitHub, CATCH_UP_DISPATCH, declined, gateScript } = require('./toolkit-programme-sweep-gate-support.cjs');
+const { HOUR, MIN, T, done, COMPLETE, PAUSED, TIMED, binding, gateBinding, actionsToken, fakeGitHub, gateEnv, finished, sweepJob, note, streakGitHub, CATCH_UP_DISPATCH, declined, gateScript } = require('./toolkit-programme-sweep-gate-support.cjs');
 const fakeToken = ['example', 'token', 'not', 'a', 'credential'].join('-');
 const storeToken = ['example', 'store', 'token'].join('-');
 const workflow = () => fs.readFileSync(workflowPath, 'utf8');
@@ -879,8 +879,8 @@ test('gate: a sweep skipped for want of the App is passed over once the App is s
   for (const code of ['public_state', 'disabled', 'foreign_store']) assert.deepEqual(await three(code, appSet), declined(5 * MIN), code);
   // Once the App is set up, those three no-App skips are passed over: one start.
   assert.deepEqual(await three('no_app', appSet), { start: true, reason: 'no sweep has finished yet' });
-  // G2 (unchanged): a real pass 9 minutes ago still makes activity wait for the hourly start.
-  assert.deepEqual(await gate({ env: { ...appSet, EVENT_NAME: 'issue_comment' }, fetchImpl: timeline([], [{ ...done(9 * 60 * 1000), id: 200 }]).fetchImpl, now: T, log: () => {} }), declined(5 * MIN));
+  // G2 (unchanged): a real pass 9 minutes ago still makes activity wait for a catch-up start.
+  assert.deepEqual(await gate({ env: { ...appSet, EVENT_NAME: 'issue_comment' }, fetchImpl: timeline([], [{ ...done(9 * 60 * 1000), id: 200 }]).fetchImpl, now: T, log: () => {} }), declined(9 * MIN));
   // decide(): a run named in `skipped` neither counts as the last sweep nor starts the hour's wait.
   const skipped = { ...done(9 * 60 * 1000), id: 200 };
   assert.deepEqual(decide({ event: 'issues', now: T, lines: [COMPLETE], changedSince: false, runs: [skipped], noPass: new Set([200]), skipped: new Set([200]) }),
