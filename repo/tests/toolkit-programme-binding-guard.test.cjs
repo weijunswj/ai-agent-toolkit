@@ -99,7 +99,7 @@ test('programme-state.cjs keeps exactly these top-level requires, each light eno
     [28, "const queueNumbers = require('./programme-queue-numbers.cjs');"],
   ]);
   // The queue numbers load with it because the record shapes name their retired fields; they load nothing in turn.
-  const loaded = require('node:child_process').spawnSync(process.execPath, ['-e', `require(${JSON.stringify(path.join(path.dirname(STATE_FILE), 'programme-queue-numbers.cjs'))}); console.log(Object.keys(require.cache).length)`], { encoding: 'utf8' });
+  const loaded = require('node:child_process').spawnSync(process.execPath, ['-e', `const before = Object.keys(require.cache).length; require(${JSON.stringify(path.join(path.dirname(STATE_FILE), 'programme-queue-numbers.cjs'))}); console.log(Object.keys(require.cache).length - before)`], { encoding: 'utf8' });
   assert.equal(loaded.stdout.trim(), '1');
   // Any other require sits inside a function body (indented), loaded on first use.
   const others = lines.filter(line => /\brequire\(/.test(line) && !/^(?:const|let|var)\b/.test(line));

@@ -116,6 +116,7 @@ const holderOrder = require('./programme-holder-order.cjs');
 const { OrderQueue } = require('./programme-order-queue.cjs');
 const takeoverRun = require('./programme-takeover.cjs');
 const takeoverWork = require('./programme-takeover-work.cjs');
+const programmeNumber = require('./programme-number.cjs');
 const queueNumbers = require('./programme-queue-numbers.cjs');
 const { takeLock, lockState, lockMinutes, LOCK_STALE_MS, LOCK_ABANDONED_MS } = require('./programme-lock.cjs');
 
@@ -269,11 +270,8 @@ function parseArgs(argv) {
     needs(!extra.length, `status takes only --issue, --open, --turn-end, --json and --repo-root (got --${extra[0]}); it reads and writes nothing.`);
     needs([args.issues, args.open, args['turn-end']].filter(Boolean).length === 1, 'status needs one of --issue <n>[,<n>...], --open or --turn-end.');
   } else needs(!args.open && !args['turn-end'], '--open and --turn-end go with status.');
-  if (command === 'number') {
-    const extra = Object.keys(args).filter(key => !['command', 'json', 'repo-root', ...(args.check ? ['check'] : ['set', 'reason', 'shift', 'controller', 'session', 'prefix'])].includes(key));
-    needs(!extra.length, args.check ? `number --check takes only --json and --repo-root (got --${extra[0]}); it reads and writes nothing.` : `number takes only --set, --reason, --shift, --controller, --session, --json and --repo-root (got --${extra[0]}).`);
-    needs(args.check || (args.set && args.reason), 'number needs --set <task>=<number>[,...] and --reason <why>, or --check.');
-  } else needs(args.set === undefined && !args.shift && !args.check, '--set, --shift and --check go with number.');
+  const numberProblem = programmeNumber.argsProblem(args);
+  needs(!numberProblem, numberProblem);
   if (command === 'done-when-rows') {
     const extra = Object.keys(args).filter(key => !['command', 'issue', 'apply', 'json', 'repo-root', 'session', 'controller', 'prefix'].includes(key));
     needs(!extra.length, `done-when-rows takes only --issue, --apply, --json, --repo-root and, with --apply, --session and --controller (got --${extra[0]}).`);
@@ -739,7 +737,7 @@ function parentOf(issue) {
 // Read-only: nothing is written. Verdicts that could not be read leave a waiting task's merge as the
 // chore, and the result says so (`verdicts_unread`). `lanes` holds the tasks their lanes hold
 // (state.heldTasks) and this computer's live lanes (toolkit-controller-settings.cjs), or null where it
-// keeps none, for the lane-hop flag (laneHop).
+// keeps none, for the lane-hop flag (programme-number.cjs laneHop).
 function queueOf(context, deps = {}) {
   const parentDoc = readParent(context);
   const snapshot = context.store.readSnapshot();
@@ -750,36 +748,8 @@ function queueOf(context, deps = {}) {
   const live = context.settingsHome ? require('../../../repo/scripts/toolkit-controller-settings.cjs').liveLanes({ ...context.settingsHome, repository: context.repository }) : null;
   const lanes = { held, live: Number.isSafeInteger(live) || live === 'uncapped' ? live : null };
   const queue = state.explainQueue(parentDoc, children, facts, { lanesFree: Number.isSafeInteger(live) ? Math.max(0, live - state.lanesInUse(parentDoc, children, facts)) : Infinity });
-  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue, lanes: { ...lanes, hop: laneHop(lanes) },
+  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue, lanes: { ...lanes, hop: programmeNumber.laneHop(lanes) },
     ...(read.unread ? { verdicts_unread: read.unread } : {}) };
-}
-
-// The lane-hop flag (INT-TK421-1603, -1604): a lane stays on its task until every row is done, so more held
-// tasks than live lanes means a lane already left a task with open rows. The next pick never hops: it is a held
-// task, or one a free lane takes (programme-queue-numbers.cjs startPicks). Null when nothing hops, the live
-// lanes are unknown, or there is no lane cap (`uncapped`, INT-TK421-1673).
-function laneHop({ held, live }) {
-  return Number.isSafeInteger(live) && held.length > live ? { kind: 'over', held: held.length, live } : null;
-}
-
-function formatQueue(result) {
-  const { rows, cycles, problems } = result.queue;
-  const lines = [`Queue of #${result.parent_issue} (state revision ${result.revision}): every open task by its own queue number, lowest first. A free slot takes the lowest number that can start; a task that cannot is skipped and keeps its number, and a lane goes back to its own task. Next: ${result.queue.next ? `#${result.queue.next}` : 'none'}.`,
-    ...(rows.length ? rows.map(row => `${row.number ?? '-'}. #${row.issue} · ${row.band} · ${row.why}`) : ['No open tasks.']),
-    ...(problems ? [`Queue numbers due: ${queueNumbers.dueText(problems)}.`] : []),
-    ...cycles.map(loop => `Loop (after set aside, DEPENDENCY_CYCLE): ${loop.map(number => `#${number}`).join(', ')}`),
-    ...(result.verdicts_unread ? [`G2 verdicts not read (${result.verdicts_unread}): a merge due here may be a builder's fix due.`] : []),
-    ...laneLines(result.lanes)];
-  return `${lines.join('\n')}\n`;
-}
-
-// The held tasks and the lane-hop flag under the queue.
-function laneLines(lanes) {
-  if (!lanes) return [];
-  const named = lanes.held.length ? lanes.held.map(number => `#${number}`).join(', ') : 'none';
-  const lines = [`Held by their lanes (open rows, no prerequisite block): ${named}; live lanes: ${lanes.live === null ? 'unknown on this computer, so lane-hops were not checked' : lanes.live === 'uncapped' ? 'no cap, so nothing is a lane-hop' : lanes.live}.`];
-  if (lanes.hop?.kind === 'over') lines.push(`Lane-hop: ${lanes.hop.held} tasks are held for ${lanes.hop.live} lanes, so a new task started while a lane's task still had open rows. Finish a held task before starting another.`);
-  return lines;
 }
 
 // The tasks waiting on the owner (state.ownerWaits), from the children's documents as they stand
@@ -1764,29 +1734,10 @@ const commands = {
     return writeResult('parent', context.binding.parent_issue, result, writer);
   },
 
-  // Gives open tasks their queue numbers, the only way one is ever set (programme-queue-numbers.cjs): the open
-  // tasks are read live, the write records when and why, and the programme page's Queue # column and row order are
-  // drawn at once. --check reads only: the live open tasks with no number or a shared one.
+  // The queue numbers (programme-number.cjs): --set gives or changes them, --check reads the live task list.
   number(args, context, deps = {}) {
-    const parentDoc = readParent(context);
-    const { open, problems } = new queueNumbers.QueueNumberReader(context).read(parentDoc);
-    if (args.check) return { mode: 'check', parent_issue: parentDoc.parent_issue, open: open.size, problems, text: problems ? queueNumbers.dueText(problems) : `Queue numbers: every open task has its own (${open.size})` };
-    const writer = requireParentHolder(context, parentDoc);
-    const given = queueNumbers.readPairs(args.set);
-    const why = String(args.reason).trim();
-    if (given.error) throw usage(`--set: ${given.error}.`);
-    if (why.length > queueNumbers.WHY_LIMIT) throw usage(`--reason is at most ${queueNumbers.WHY_LIMIT} characters.`);
-    let changed = [];
-    const result = context.store.mutate('parent', context.binding.parent_issue, { writer, change: doc => {
-      const set = queueNumbers.giveNumbers(doc, given.pairs, { open, shift: Boolean(args.shift), why, at: nowText(deps) });
-      if (set.refused) throw new ProgrammeError('NUMBER_REFUSED', `No queue number was changed: ${set.refused}.`);
-      changed = set.changed;
-      return set.doc;
-    } });
-    const left = queueNumbers.openProblems(result.doc, open);
-    const drawn = paint(context, deps, painter => painter.paintNumbers({ parentDoc: result.doc }));
-    return { ...writeResult('parent', context.binding.parent_issue, result, writer), changed, problems: left, ...painted(drawn),
-      next_action: left ? queueNumbers.dueText(left) : 'Every open task has its own queue number; the next refresh redraws the pages and settles the finding.' };
+    return new programmeNumber.NumberCommand({ context, now: nowText(deps), holder: doc => requireParentHolder(context, doc), paint: run => painted(paint(context, deps, run)),
+      written: (result, writer) => writeResult('parent', context.binding.parent_issue, result, writer) }).run(args, readParent(context));
   },
 
   // One controller takeover of the parent (programme-takeover.cjs); its context is opened there too.
@@ -2569,7 +2520,7 @@ function finish(args, deps, out, opened = null) {
   if (pass && !args.json) out.write(formatReport(result));
   else if (args.command === 'attention' && !args.json) out.write(formatAttention(result));
   else if (args.command === 'inventory' && !args.json) out.write(formatInventory(result));
-  else if (args.command === 'show' && args.queue && !args.json) out.write(formatQueue(result));
+  else if (args.command === 'show' && args.queue && !args.json) out.write(programmeNumber.formatQueue(result));
   else if (args.command === 'number' && args.check && !args.json) out.write(`${result.text}\n`);
   else if (args.command === 'status' && !args.json) out.write(require('./programme-status.cjs')[args['turn-end'] ? 'formatTurnEnd' : 'formatStatus'](result));
   else if (args.command === 'takeover' && !args.json) out.write(takeoverRun.formatTakeover(result));

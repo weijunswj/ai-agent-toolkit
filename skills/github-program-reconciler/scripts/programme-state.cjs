@@ -1481,9 +1481,9 @@ function findingText(entry) {
     return `ARCHIVE_COMMENT_UNTRUSTED #${entry.issue}: a comment holding archived notes is ${entry.diagnostics.reason === 'missing' ? 'missing' : 'no longer as written'}; the notes are in the private store at page-copies/issue-${entry.issue}/${entry.diagnostics.copy}.md. Put them back on the page under \`## Archive\` for a fresh comment, or dispose of this finding`;
   }
   if (entry.code === 'SETUP_TASK_FILED' && entry.diagnostics?.waits) {
-    return `SETUP_TASK_FILED #${entry.issue}: Controller: governance setup filed this task, and ${entry.diagnostics.waits} waits on it: give it the lowest queue number, ${queueNumbers.setCommand(`number --set ${entry.issue}=1 --reason <why> --shift`)}, then confirm it`;
+    return `SETUP_TASK_FILED #${entry.issue}: Controller: governance setup filed this task, and ${entry.diagnostics.waits} waits on it: give it the lowest queue number, ${numberCommand(`number --set ${entry.issue}=1 --reason <why> --shift`)}, then confirm it`;
   }
-  if (entry.code === 'QUEUE_NUMBER_DUE') return `QUEUE_NUMBER_DUE #${entry.issue}: ${queueNumbers.dueText(entry.diagnostics)}`;
+  if (entry.code === 'QUEUE_NUMBER_DUE') return `QUEUE_NUMBER_DUE #${entry.issue}: ${queueDueText(entry.diagnostics)}`;
   if (entry.code === 'FREEZE_HELD' && entry.diagnostics) return `FREEZE_HELD #${entry.issue}: ${freezer().heldText(entry.diagnostics)}`;
   const next = FINDING_CODES[entry.code]?.next_action || (unknownFinding(entry) ? `Controller: ${NEWER_TOOLKIT} to read its next step` : '');
   return `${entry.code}${refText(entry)}${entry.head ? ` at ${shortSha(entry.head)}` : ''}: ${entry.issue ? next.replace('issue-<n>', `issue-${entry.issue}`) : next}`;
@@ -1493,7 +1493,7 @@ function findingText(entry) {
 // step, except that a landing finding (LAND_DUE, TRAIN_BOARD_DUE) says first, while MAIN_RED is open, that
 // main is red and nothing lands on it until it is green, naming that finding. Null for an unknown code.
 function findingNextAction(entry, attention) {
-  if (entry.code === 'QUEUE_NUMBER_DUE') return queueNumbers.dueText(entry.diagnostics);
+  if (entry.code === 'QUEUE_NUMBER_DUE') return queueDueText(entry.diagnostics);
   const step = FINDING_CODES[entry.code]?.next_action ?? null;
   const red = LANDING_CODES.has(entry.code) ? (attention || []).find(row => row?.code === 'MAIN_RED' && ['new', 'acknowledged'].includes(row.state)) : null;
   return red ? `Controller: main is red${red.head ? ` at ${shortSha(red.head)}` : ''} (${red.id} MAIN_RED): fix main first and land nothing on it until it is green; then ${step.replace(/^Controller: /, '')}` : step;
@@ -2229,6 +2229,12 @@ function newParent({ repository, parentIssue, outcomes = [], releasePlan = null 
     release_plan: releasePlan, outcomes, pending_effects: [], private: {},
   };
 }
+
+// The line the controller runs on this computer to set a queue number, and the finding in words with it.
+function numberCommand(args) {
+  return require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand(`${args} --controller --session <id>`);
+}
+const queueDueText = problems => queueNumbers.dueText(problems, numberCommand);
 
 // A task nobody has placed yet, found by the sweep or filed by governance setup: it has no queue number.
 function newOutcome({ issue, parent, ...more }) { return { issue, class: 'COMMITTED', parent, order: queueNumbers.NO_NUMBER, ...more }; }
@@ -11030,10 +11036,10 @@ class Reconciler {
     if (legacy.length) findings.push({ code: 'CLASS_LEGACY', issue: parent.parent_issue, patch: legacyMigrationPatch(parent),
       detail: `${legacy.map(outcome => `#${outcome.issue} ${outcome.class}`).join(', ')} read as COMMITTED and sort like any other task, by queue number; to migrate, save this finding's patch (reconcile --json) and apply it whole with update-parent, which sets COMMITTED` });
     // Every open task's queue number, judged with the tasks this pass adds (the once-a-day check and the
-    // controller takeover judge the live task list themselves, programme-queue-numbers.cjs QueueNumberReader).
+    // controller takeover judge the live task list themselves, programme-number.cjs QueueNumberReader).
     if (!only && newReadersReady(this.binding)) {
       const problems = queueNumbers.numberProblems(parent.outcomes.filter(outcome => !isFinished(outcome, desiredDocs.get(outcome.issue)) && observed.issues.get(outcome.issue)?.state !== 'closed'));
-      if (problems) findings.push({ code: 'QUEUE_NUMBER_DUE', issue: parent.parent_issue, diagnostics: problems, detail: queueNumbers.dueText(problems) });
+      if (problems) findings.push({ code: 'QUEUE_NUMBER_DUE', issue: parent.parent_issue, diagnostics: problems, detail: queueDueText(problems) });
     }
     if (!only) for (const loop of dependencyCycles(queuedOutcomes(parent, desiredDocs))) findings.push({ code: 'DEPENDENCY_CYCLE', issue: parent.parent_issue, detail: `${loop.map(number => `#${number}`).join(', ')} wait for each other in a loop (after), so their after is set aside. Controller: remove the wrong after entry with update-parent` });
     const closedPrs = this.closedPrPages(parent, observed);
@@ -12597,7 +12603,7 @@ module.exports = Object.freeze({
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
   quietGate,
-  recordReturn, consumeReturn, readyTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, pickOrder, lanesInUse, freeLanePick, heldTasks, laneHeld, laneHome, laneVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
+  recordReturn, consumeReturn, readyTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, pickOrder, lanesInUse, freeLanePick, heldTasks, laneHeld, laneHome, laneVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   graphRow, queueCell, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,

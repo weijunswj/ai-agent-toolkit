@@ -329,7 +329,7 @@ test('red-first: a takeover is claimed, not done, while a live open task has no 
 
 test('a takeover that could not read the live task list is not done, and says which command shows it', () => {
   const fx = world({ 510: doc => doc });
-  const { QueueNumberReader } = require('../../skills/github-program-reconciler/scripts/programme-queue-numbers.cjs');
+  const { QueueNumberReader } = require('../../skills/github-program-reconciler/scripts/programme-number.cjs');
   const { read } = QueueNumberReader.prototype;
   QueueNumberReader.prototype.read = () => { throw new state.ProgrammeError('GH_FAILED', 'refused'); };
   let done;

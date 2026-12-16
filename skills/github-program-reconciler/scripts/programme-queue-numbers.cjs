@@ -14,8 +14,8 @@
 // and size on every read, so it moved each time any of them did, and the page showed 1, 4, 2 down one
 // status because a row drawn alone kept its neighbours' old places.
 //
-// Pure functions over the catalogue, plus the one live read (QueueNumberReader) that the once-a-day check,
-// the controller takeover and the command share, so a sweep that did not run hides nothing.
+// Pure functions over the catalogue, with nothing loaded. The command itself and the one live read that it, the
+// once-a-day check and the controller takeover share are programme-number.cjs.
 
 // The stored value of a task nobody has placed yet.
 const NO_NUMBER = 0;
@@ -57,11 +57,11 @@ function setArgs({ missing, shared }) {
   const tasks = [...missing, ...shared.flatMap(({ issues }) => issues.slice(1))];
   return `number --set ${tasks.map(issue => `${issue}=<number>`).join(',')} --reason <why>`;
 }
-const setCommand = args => require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand(`${args} --controller --session <id>`);
 
 // The finding in words: every task, and the command that settles it. The same text in the sweep's finding, the
-// once-a-day check and the takeover, which names its own session in the command (`command`).
-function dueText(problems, command = setCommand) {
+// once-a-day check (programme-state.cjs queueDueText) and the takeover, which names its own session in it. `command`
+// builds the line to run from the number command's arguments.
+function dueText(problems, command) {
   return `${problemText(problems)}. Controller: give each its own number now, 1 first, with ${command(setArgs(problems))} (--shift moves the tasks in the way); work is taken by it, and a task with none is never picked`;
 }
 
@@ -181,32 +181,4 @@ function keepNumbers(previous, outcomes) {
   return { outcomes: outcomes.map(outcome => (outcome && typeof outcome === 'object' ? { ...outcome, order: numberOf(outcome) } : outcome)) };
 }
 
-// The numbers against the LIVE task list: the repository's open issues under the parent, read now in one
-// request per hundred open issues, never the stored finding a sweep may have missed.
-class QueueNumberReader {
-  // `binding` names the programme's parent and every registered one; the open issues and their parent chains are
-  // read as the inventory reads them (programme-state.cjs ProgrammeInventory).
-  constructor({ transport, repository, binding }) {
-    const { ProgrammeInventory, registeredParents } = require('./programme-state.cjs');
-    this.inventory = new ProgrammeInventory({ transport, repository, parents: registeredParents(binding) });
-    this.parent = binding.parent_issue;
-  }
-
-  // The issue numbers of the programme's open tasks: every open issue whose chain of parents reaches the
-  // programme's parent, and a catalogued one that hangs under no parent.
-  openTasks(outcomes) {
-    const issues = this.inventory.openIssues();
-    const known = new Map(issues);
-    const catalogued = new Set(outcomes.map(outcome => outcome.issue));
-    return new Set([...issues.values()].filter(issue => !this.inventory.parents.has(issue.number)
-      && (issue.parent === null ? catalogued.has(issue.number) : this.inventory.registeredRoot(issue.number, known) === this.parent)).map(issue => issue.number));
-  }
-
-  // { open, problems }: the open tasks, and their problems against the stored parent document.
-  read(doc) {
-    const open = this.openTasks(doc.outcomes);
-    return { open, problems: openProblems(doc, open) };
-  }
-}
-
-module.exports = Object.freeze({ NO_NUMBER, RETIRED_FIELDS, WHY_LIMIT, QueueNumberReader, byNumber, clearAutomatic, dueText, setCommand, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, startPicks });
+module.exports = Object.freeze({ NO_NUMBER, RETIRED_FIELDS, WHY_LIMIT, byNumber, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, startPicks });

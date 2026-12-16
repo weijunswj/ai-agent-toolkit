@@ -18,7 +18,8 @@ const path = require('node:path');
 const state = require('./programme-state.cjs');
 const attentionCache = require('./programme-attention-cache.cjs');
 const { GATE_COMPUTER_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
-const { QueueNumberReader, dueText, problemText, startPicks } = require('./programme-queue-numbers.cjs');
+const { QueueNumberReader } = require('./programme-number.cjs');
+const { dueText, problemText, startPicks } = require('./programme-queue-numbers.cjs');
 
 const HOSTS = Object.freeze(JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'repo', 'contracts', 'controller-kernel', 'gate-hosts.json'), 'utf8')).hosts);
 const hostOf = host => (host && Object.hasOwn(HOSTS, host) ? HOSTS[host] : null);

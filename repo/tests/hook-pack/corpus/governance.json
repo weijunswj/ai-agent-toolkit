@@ -2470,7 +2470,7 @@
       "expect": {
         "decision": "deny",
         "context_contains": [
-          "Free build slots (read live from GitHub) (1):\n- Open task work: 6 of 9 (0 PRs, 6 builds with no PR yet on #30, #31, #32, #33, #34, #35); new builds may start. 3 build slots free, one start each: the pick order's next tasks are #6, #9, #11 (held"
+          "Free build slots (read live from GitHub) (1):\n- Open task work: 6 of 9 (0 PRs, 6 builds with no PR yet on #30, #31, #32, #33, #34, #35); new builds may start. 3 build slots free, one start each: the lowest queue numbers that can start are #6, #9, #11 (a task that waits"
         ],
         "context_excludes": [
           "#6, #9, #11, #14"
@@ -2601,11 +2601,11 @@
       "expect": {
         "decision": "deny",
         "context_contains": [
-          "Free lanes while a merge waits for the owner (1):\n- no lane cap (1 in use) while PR #2 waits only for the owner's merge card: start #6, the next task in the pick order"
+          "Free lanes while a merge waits for the owner (1):\n- no lane cap (1 in use) while PR #2 waits only for the owner's merge card: start #6, the lowest queue number that can start (a task that waits"
         ],
         "context_excludes": [
           "Free build slots",
-          "the pick order's next task"
+          "one start each"
         ]
       },
       "note": "One RISKY ready pull request and eight builds with no PR yet: 9 of 9, so no slot is free and the free lane is named.",
