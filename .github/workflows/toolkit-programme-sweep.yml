@@ -1,4 +1,4 @@
-# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED programme-sweep toolkit=5bc9d7ef8d35841f2cd5cba6ba5ffdb35dbdb8f5 sha256=36c12510772f layout=1
+# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED programme-sweep toolkit=bac7e3c04852f32b5a45d7599197595da11bebf2 sha256=36c12510772f layout=2
 # A copy of the Toolkit's own workflow, rendered at the Toolkit commit above. It runs Toolkit main, or the commit this repository's TOOLKIT_REF variable pins. Do not edit it here: refresh the repository rules to update it.
 # Toolkit Programme Sweep: the programme refresh, run on GitHub instead of a computer.
 #
@@ -98,7 +98,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
