@@ -53,7 +53,7 @@ function callSurface(id, text) {
     const runs = [...step.matchAll(/node (\.toolkit\/repo\/scripts\/[^\n]+)/g)].map(match => match[1].trim().replace(/\$\{\{[^}]*\}\}/g, '<expr>'));
     const toolkit = /repository: weijunswj\/ai-agent-toolkit\n/.test(step);
     if (!runs.length && !toolkit) continue;
-    const env = /\n {8}env:\n((?: {10}[A-Z_]+:[^\n]*\n)+)/.exec(`${step}\n`);
+    const env = /\n {8}env:\n((?: {10}(?:[A-Z_]+:|#)[^\n]*\n)+)/.exec(`${step}\n`);
     const sparse = /\n {10}sparse-checkout: ([^\n]+)/.exec(step);
     const names = env ? [...env[1].matchAll(/^ {10}([A-Z_]+):/gm)].map(match => match[1]).sort() : [];
     const shell = (/\n {8}run: ([\s\S]*)$/.exec(step) || [])[1] || '';

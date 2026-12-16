@@ -1,0 +1,11 @@
+{
+  "schema": "toolkit.gate-hosts.v1",
+  "description": "Where a gate on each recorded host runs: on the computer that launched it, or in the signed-in account, which every computer reaches. `ends_with_run` marks a host whose gate is one process, so it leaves no chat open. The host ids are the ones gate-session --host takes.",
+  "hosts": {
+    "claude-code": { "runs_on": "computer" },
+    "claude-code-cloud": { "runs_on": "account" },
+    "claude-projects": { "runs_on": "account" },
+    "codex-app": { "runs_on": "computer" },
+    "codex-exec": { "runs_on": "computer", "ends_with_run": true }
+  }
+}
