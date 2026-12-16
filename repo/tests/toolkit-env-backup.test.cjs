@@ -906,7 +906,8 @@ test('after Enter nothing of the passphrase is left on screen, and no row above 
     ['pasted with its line end', keys(`${'q'.repeat(30)}\r\n`)],
     ['pasted with its line end, exactly the width', keys(`${'q'.repeat(21)}\r\n`)],
     ['pasted with its line end, exactly two rows', keys(`${'q'.repeat(61)}\r\n`)],
-    ['pasted with a Unicode line end, wrapped', keys(`${'q'.repeat(30)}\u2028`)],
+    // Newer Node ends the line at U+2028; Node 22 takes it as text and needs the Enter after it.
+    ['pasted with a Unicode line end, wrapped', keys(`${'q'.repeat(30)}\u2028`, '\r')],
     ['pasted wrapped, then Backspace', keys('q'.repeat(30), BACKSPACE, '\r')],
     ['pasted wrapped, then Home', keys('q'.repeat(30), HOME, '\r')],
     ['pasted wrapped, then Home and a typed key', keys('q'.repeat(70), HOME, 'q', '\r')],
