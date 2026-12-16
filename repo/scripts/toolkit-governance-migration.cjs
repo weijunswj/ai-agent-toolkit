@@ -156,20 +156,21 @@ function protectionNotes(result) {
 // It never reads, copies, repairs or writes a historical local governance answer. Keep the command
 // name for existing operators until the explicit migration route separates inventory and maintenance.
 class GovernanceMaintenance {
-  #stdout; #confirm; #interactive; #registryOptions; #rulesetReader; #rulesetCreator; #stateRulesetCreator; #protectionReader; #protectionWriter; #securityReader; #securityWriter; #securityFileWriter; #ownRulesetWriter; #firstSweep; #weaknessTasks; #now;
+  #stdout; #confirm; #interactive; #registryOptions; #rulesetReader; #rulesetCreator; #dependabotExclusionWriter; #stateRulesetCreator; #protectionReader; #protectionWriter; #securityReader; #securityWriter; #securityFileWriter; #ownRulesetWriter; #firstSweep; #weaknessTasks; #now;
   // Every step line this run said, kept in its private run record. The owner never sees this log:
   // the finish's outcome is what they read (SQAG, 28 November 2026: about 20 raw lines after a yes,
   // the same CI line three times).
   #log = [];
 
   // `firstSweep` runs the first-install sweep (toolkit-governance-first-sweep.cjs), or null where it cannot run here.
-  constructor({ stdout, confirm, interactive, registryOptions = {}, rulesetReader = null, rulesetCreator = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, ownRulesetWriter = null, firstSweep = null, weaknessTasks = null, now = () => new Date() }) {
+  constructor({ stdout, confirm, interactive, registryOptions = {}, rulesetReader = null, rulesetCreator = null, dependabotExclusionWriter = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, ownRulesetWriter = null, firstSweep = null, weaknessTasks = null, now = () => new Date() }) {
     this.#stdout = stdout;
     this.#confirm = confirm;
     this.#interactive = interactive === true;
     this.#registryOptions = registryOptions;
     this.#rulesetReader = rulesetReader;
     this.#rulesetCreator = rulesetCreator || ruleset.ghRulesetCreator;
+    this.#dependabotExclusionWriter = dependabotExclusionWriter || ruleset.ghDependabotExclusionWriter;
     this.#stateRulesetCreator = stateRulesetCreator || ruleset.ghKeepStateRulesetCreator;
     this.#protectionReader = protectionReader;
     this.#protectionWriter = protectionWriter || protection.ghProtectionRulesetWriter;
@@ -214,9 +215,11 @@ class GovernanceMaintenance {
   // `sweep` is whether the turn-on added the personal data guard, so its first-install sweep runs too.
   // `ownRulesets` is the repository's own ruleset changes the owner said yes to, exactly as shown
   // (toolkit-governance-summary.cjs settingsRows, owner decision INT-TK421-1398); a turn-on's finish
-  // passes none, so it never touches a repository's own ruleset.
+  // passes none, so it never touches a repository's own ruleset. `dependabotRulesets` is the same for
+  // the repository's own old-shape force-push rulesets ({ id, name }) the owner was shown; Toolkit's
+  // own old-shape ruleset is repaired in every finish.
   // { result: 'not-ready' } or { result: 'done' | 'failed', reason, on, unavailable, held, reports, files }.
-  async finish(root, { sweep = false, ownRulesets = null } = {}) {
+  async finish(root, { sweep = false, ownRulesets = null, dependabotRulesets = [] } = {}) {
     const state = governance.governanceState(root, this.#registryOptions);
     const slug = slugFor(root);
     if (state.state !== 'ENABLED' || state.programme_records_bind !== true || !slug) return { result: 'not-ready' };
@@ -225,6 +228,8 @@ class GovernanceMaintenance {
     // The owner's own ruleset changes go first, so the protection plan, its by-hand notes and Toolkit's
     // read-back all see them: nothing the yes changes is ever listed to change by hand.
     const owned = Array.isArray(ownRulesets) ? this.#applyOwnRulesets(rows[0], ownRulesets) : [];
+    // After the own rule changes: those refuse a ruleset whose branches are no longer the shown ones.
+    if (dependabotRulesets.length) rulesets.push(...this.#applyRulesets([{ ...rows[0], old: dependabotRulesets.map(entry => ({ ...entry, toolkit: false })) }]));
     const protections = this.#finishProtection(rows);
     const securities = await this.#applySecurity(rows);
     if (rulesets.length || owned.length || protections.length || securities.length) this.#writeRecord([], [...rulesets, ...owned], protections, securities);
@@ -244,6 +249,8 @@ class GovernanceMaintenance {
       if (read.status === 'present') on.push(name);
       else if (read.status === 'not-enforceable') unavailable.push(name);
       else if (forbidden(answered(entries))) held.push({ name, step: admin });
+      // Only the repository's own rulesets are left, which change only as shown to the owner.
+      else if (read.status === 'old-shape' && read.old.every(entry => !entry.toolkit) && answered(entries).every(reason => reason === 'ruleset-changed')) held.push({ name, step: `the repository's own ${read.old.map(entry => `"${entry.name}"`).join(', ')} also stops Dependabot updating its pull requests. Say refresh governance: it shows that one change and asks first.` });
       else retry.push(`${name} is not read back${because(answered(entries))}`);
     };
     const noForcePush = ruleset.noForcePushRuleset(rows[0].root, reader);
@@ -297,7 +304,11 @@ class GovernanceMaintenance {
     const changed = [], unconfirmed = [];
     for (const entry of rulesets) {
       const name = `the "${entry.ruleset === 'keep-programme-state' ? ruleset.KEEP_STATE_RULESET_NAME : ruleset.RULESET_NAME}" ruleset`;
-      if (entry.result === 'added') changed.push(`${name}, added`);
+      if (entry.repaired) {
+        const old = `${entry.repaired.toolkit ? 'the' : 'the repository\'s own'} "${entry.repaired.name}" ruleset`;
+        if (entry.result === 'repaired') changed.push(`${old}, which now leaves Dependabot's own branches out`);
+        else if (entry.written) unconfirmed.push(`${old}: GitHub accepted the change, but reading it back does not show Dependabot's branches left out`);
+      } else if (entry.result === 'added') changed.push(`${name}, added`);
       else if (entry.written) unconfirmed.push(`${name}: GitHub accepted it, but it was not found when read back`);
     }
     for (const entry of owned) {
@@ -427,7 +438,9 @@ class GovernanceMaintenance {
   async #approve({ noForcePush, keepState, protectionCandidates }) {
     if (noForcePush.length + keepState.length + protectionCandidates.length === 0) return false;
     const changes = [];
-    if (noForcePush.length) changes.push(`- Add the "${ruleset.RULESET_NAME}" ruleset (every branch, no bypass) to:`, ...noForcePush.map(row => `  - ${row.slug} (${row.root})`));
+    const missing = noForcePush.filter(row => !row.old.length), old = noForcePush.filter(row => row.old.length);
+    if (missing.length) changes.push(`- Add the "${ruleset.RULESET_NAME}" ruleset (every branch but Dependabot's own, no bypass) to:`, ...missing.map(row => `  - ${row.slug} (${row.root})`));
+    if (old.length) changes.push('- Leave Dependabot\'s own branches out of the ruleset that blocks force pushes, so Dependabot can update its pull requests, on:', ...old.map(row => `  - ${row.slug} (${row.root}): ${row.old.map(entry => `"${entry.name}"`).join(', ')}`));
     if (keepState.length) changes.push(`- Add the "${ruleset.KEEP_STATE_RULESET_NAME}" ruleset (that branch only, no deletion, no bypass) to:`, ...keepState.map(row => `  - ${row.slug} (${row.root})`));
     if (protectionCandidates.length) changes.push(`- Add or update default-branch protection (the "${protection.RULESET_NAME}" ruleset) on:`, ...protectionCandidates.flatMap(({ row, result }) => [`  - ${row.slug} (${row.root})`, ...protectionNotes(result).map(note => `    - ${note}`)]), ...GovernanceMaintenance.#protectionTerms());
     this.#say(['These governed GitHub repositories would change on GitHub. No ruleset or default-branch protection is written until you answer once; the free dependency and security settings are turned on either way:', ...changes]);
@@ -437,7 +450,7 @@ class GovernanceMaintenance {
   }
 
   static #question({ noForcePush, keepState, protectionCandidates }) {
-    const names = [noForcePush.length && ruleset.RULESET_NAME, keepState.length && ruleset.KEEP_STATE_RULESET_NAME, protectionCandidates.length && protection.RULESET_NAME].filter(Boolean);
+    const names = [...new Set([noForcePush.some(row => !row.old.length) && ruleset.RULESET_NAME, ...noForcePush.flatMap(row => row.old.map(entry => entry.name)), keepState.length && ruleset.KEEP_STATE_RULESET_NAME, protectionCandidates.length && protection.RULESET_NAME])].filter(Boolean);
     const what = [noForcePush.length || keepState.length ? 'the rulesets' : null, protectionCandidates.length ? 'default-branch protection' : null].filter(Boolean).join(' and ');
     return `add or update ${what} listed above to these repositories on GitHub: ${names.map(name => `"${name}"`).join(', ')}`;
   }
@@ -446,23 +459,35 @@ class GovernanceMaintenance {
     return [`The "${protection.RULESET_NAME}" ruleset covers the default branch:`, '- every change needs a pull request, and the binding\'s required checks must pass (pinned to GitHub Actions) at a head that holds the branch\'s latest commit;', '- merge commits only, and nobody can bypass it;', '- updating it replaces any rules already in that ruleset.'];
   }
 
-  // Reads only: the enabled repositories that lack the no-force-push ruleset.
+  // Reads only: the enabled repositories that lack the no-force-push ruleset (`old` is empty), or whose
+  // ruleset still has the old shape that stops Dependabot (`old`, from rulesetVerdict).
   #planRulesets(rows) {
     const enabled = rows.filter(row => row.state.state === 'ENABLED');
     const missing = [];
     for (const row of enabled) {
       const result = ruleset.noForcePushRuleset(row.root, this.#rulesetReader ? { reader: this.#rulesetReader } : {});
-      if (result.status === 'missing') missing.push(row);
+      if (result.status === 'missing') missing.push({ ...row, old: [] });
+      else if (result.status === 'old-shape') missing.push({ ...row, old: result.old });
       else if (result.status === 'not-enforceable') this.#say(`${row.root}: GitHub cannot enforce a no-force-push ruleset here (private repository on GitHub Free); the local force-push guard is the fallback.`);
       else if (result.status === 'unverified') this.#say(`${row.root}: the no-force-push ruleset could not be checked (${result.reason}).`);
     }
     return missing;
   }
 
-  // Adds the no-force-push ruleset to each planned repository, read back after each write.
-  #applyRulesets(missing) {
+  // Adds the no-force-push ruleset to each planned repository, or repairs its old-shape ones, read back
+  // after each write.
+  #applyRulesets(planned) {
     const results = [];
-    for (const row of missing) {
+    for (const row of planned) {
+      for (const entry of row.old) {
+        let written;
+        try { written = this.#dependabotExclusionWriter(row.slug, entry); } catch { written = { ok: false, reason: 'writer-failed' }; }
+        const ok = Boolean(written && written.ok);
+        const reason = (written && written.reason) || 'unknown';
+        this.#say(`- ${row.slug}: "${entry.name}" ${ok ? 'now leaves Dependabot\'s own branches out, read back' : `not changed (${reason})`}.`);
+        results.push({ repository_id: row.state.repository_id, repaired: { name: entry.name, toolkit: entry.toolkit }, result: ok ? 'repaired' : 'failed', ...(ok ? {} : { reason, written: reason === 'not-read-back' }) });
+      }
+      if (row.old.length) continue;
       const created = this.#rulesetCreator(row.slug);
       const verified = created && created.ok ? ruleset.noForcePushRuleset(row.root, this.#rulesetReader ? { reader: this.#rulesetReader } : {}) : null;
       const ok = verified && verified.status === 'present';
@@ -472,12 +497,14 @@ class GovernanceMaintenance {
     return results;
   }
 
-  // The finish path: the same list and writes as before, with no question (finish gives its yes).
+  // The finish path: the same list and writes as before, with no question (finish gives its yes), but
+  // only Toolkit's own old-shape ruleset: the repository's own changes only as shown to the owner.
   #finishRulesets(rows) {
-    const missing = this.#planRulesets(rows);
-    if (missing.length === 0) return [];
-    this.#say(['These governed GitHub repositories have no ruleset blocking force pushes:', ...missing.map(row => `- ${row.slug} (${row.root})`)]);
-    return this.#applyRulesets(missing);
+    const planned = this.#planRulesets(rows).filter(row => !row.old.length || row.old.some(entry => entry.toolkit))
+      .map(row => ({ ...row, old: row.old.filter(entry => entry.toolkit) }));
+    if (planned.length === 0) return [];
+    this.#say(['These governed GitHub repositories have no ruleset blocking force pushes that leaves Dependabot\'s own branches out:', ...planned.map(row => `- ${row.slug} (${row.root})`)]);
+    return this.#applyRulesets(planned);
   }
 
   // Repositories whose merged binding keeps programme state on the public state branch get a second

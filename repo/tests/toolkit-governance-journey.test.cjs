@@ -678,7 +678,8 @@ test('answers from a setup since turned off are forgotten: setup starts again at
   recordMerged(ctx.repo, { registryPath: ctx.registryOptions.registryPath, commit: commitFixture(ctx.repo) });
   assert.equal(governance.governanceState(ctx.repo, ctx.registryOptions).state, 'DISABLED');
   assert.equal(kept(ctx).merged, ctx.commit, 'the earlier setup\'s answers are still here');
-  const shown = await setupRun(ctx, {});
+  const discoveryGh = args => (/\/issues\?|^user\/repos/.test(args[0]) ? { ok: true, value: [] } : { ok: false, reason: 'not-found' });
+  const shown = await setupRun(ctx, { discoveryGh });
   assert.deepEqual(headings(shown.out), [1], shown.out);
   assert.doesNotMatch(shown.out, /your answers to steps 1 to 3/);
   assert.deepEqual(journey.parseStep(STEP.governance, 'turn it back on', { disabled: true }), { value: 'yes' });

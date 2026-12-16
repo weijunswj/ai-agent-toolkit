@@ -2,7 +2,7 @@
 
 // The no-force-push branch ruleset check: which rulesets count, how `gh api` answers map to
 // present, missing, not-enforceable (GitHub Free private repository) and unverified, and that a
-// non-GitHub repository is not applicable. Closure rows NF-01 to NF-04.
+// non-GitHub repository is not applicable. Closure rows NF-01 to NF-07.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -11,11 +11,18 @@ const path = require('node:path');
 const test = require('node:test');
 
 const ruleset = require(path.join(__dirname, '..', 'scripts', 'toolkit-governance-ruleset.cjs'));
+const { ghOwnRulesetWriter, protectionRulesetBody } = require(path.join(__dirname, '..', 'scripts', 'toolkit-governance-protection.cjs'));
+const { oldShape, rulesetGitHub } = require('./support/ruleset-github.cjs');
+const { run, reply, fakeGitHub, governedSince, OWN_SQAG_RULES } = require('./support/governance-summary-fixture.cjs');
+
+// Written out, not read from the module: GitHub matches with fnmatch and FNM_PATHNAME, so only the form
+// ending in /**/* leaves out a real Dependabot branch such as dependabot/npm_and_yarn/lib-1.2.
+const DEPENDABOT = 'refs/heads/dependabot/**/*';
 
 function protectedRuleset(overrides = {}) {
   return {
     id: 1, enforcement: 'active', target: 'branch',
-    conditions: { ref_name: { include: ['~ALL'], exclude: [] } },
+    conditions: { ref_name: { include: ['~ALL'], exclude: [DEPENDABOT] } },
     rules: [{ type: 'deletion' }, { type: 'non_fast_forward' }],
     bypass_actors: [],
     ...overrides,
@@ -50,6 +57,8 @@ test('NF-01: only an active all-branch non_fast_forward ruleset counts', () => {
     { target: 'tag' },
     { conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } } },
     { conditions: { ref_name: { include: ['~ALL'], exclude: ['refs/heads/scratch/*'] } } },
+    { conditions: { ref_name: { include: ['~ALL'], exclude: [DEPENDABOT, 'refs/heads/scratch/*'] } } },
+    { conditions: { ref_name: { include: ['~ALL'], exclude: ['refs/heads/dependabot/**'] } } },
     { rules: [{ type: 'deletion' }] },
   ]) assert.equal(ruleset.rulesetVerdict([protectedRuleset(broken)]).status, 'missing', JSON.stringify(broken));
   assert.equal(ruleset.rulesetVerdict([]).status, 'missing');
@@ -95,4 +104,119 @@ test('NF-04: repositories not on github.com are not applicable and GitHub is nev
     assert.equal(result.status, 'not-applicable', remote);
     assert.equal(asked, false);
   }
+});
+
+// Dependabot force-pushes its own branches to rebase or recreate its pull requests, so a ruleset over
+// every branch stopped each update ("branch is protected", 15 December 2026).
+test('NF-05: the ruleset Toolkit adds leaves out exactly Dependabot\'s branches, and the check accepts what it adds', () => {
+  const body = ruleset.noForcePushRulesetBody();
+  assert.deepEqual(body.conditions.ref_name, { include: ['~ALL'], exclude: [DEPENDABOT] });
+  assert.deepEqual([body.enforcement, body.bypass_actors, body.rules], ['active', [], [{ type: 'non_fast_forward' }]], 'nothing else is loosened');
+  assert.deepEqual({ ...ruleset.rulesetVerdict([body]) }, { status: 'present', reason: null, bypass: 'none' });
+});
+
+test('NF-06: a ruleset with the old shape is to repair, even beside the new one, and says whose it is', () => {
+  const current = { ...ruleset.noForcePushRulesetBody(), id: 9, source_type: 'Repository' };
+  const own = oldShape({ id: 6, name: 'protect all branches' });
+  const cases = [
+    ['Toolkit\'s own', [oldShape()], [{ id: 5, name: 'Toolkit: no force pushes', toolkit: true }]],
+    ['the repository\'s own', [own], [{ id: 6, name: 'protect all branches', toolkit: false }]],
+    ['one beside the new shape', [current, own], [{ id: 6, name: 'protect all branches', toolkit: false }]],
+    ['both', [oldShape(), own], [{ id: 5, name: 'Toolkit: no force pushes', toolkit: true }, { id: 6, name: 'protect all branches', toolkit: false }]],
+  ];
+  for (const [label, rulesets, old] of cases) {
+    const verdict = ruleset.rulesetVerdict(rulesets);
+    assert.equal(verdict.status, 'old-shape', label);
+    assert.deepEqual(verdict.old.map(entry => ({ ...entry })), old, label);
+  }
+  // This repository cannot change an organisation's ruleset, so one never counts as a repair here.
+  assert.equal(ruleset.rulesetVerdict([oldShape({ source_type: 'Organization' })]).status, 'missing');
+  for (const [label, changes] of [['off', { enforcement: 'disabled' }], ['tags', { target: 'tag' }], ['no force-push rule', { rules: [{ type: 'deletion' }] }]]) {
+    assert.equal(ruleset.rulesetVerdict([current, oldShape(changes)]).status, 'present', label);
+  }
+});
+
+test('NF-07: the repair writes only the branch conditions of the shown ruleset and reads every other part back unchanged', () => {
+  const slug = 'example-owner/example-repo';
+  const github = rulesetGitHub([oldShape({ rules: [{ type: 'deletion' }, { type: 'non_fast_forward' }] })]);
+  const before = structuredClone(github.rulesets[0]);
+  assert.deepEqual(github.exclusionWriter(slug, { id: 5, name: before.name }), { ok: true });
+  assert.deepEqual(github.writes, [['PUT', `repos/${slug}/rulesets/5`, { conditions: { ref_name: { exclude: [DEPENDABOT], include: ['~ALL'] } } }]]);
+  assert.deepEqual(github.rulesets[0], { ...before, conditions: { ref_name: { exclude: [DEPENDABOT], include: ['~ALL'] } } });
+  assert.equal(ruleset.rulesetVerdict(github.rulesets).status, 'present');
+});
+
+test('NF-07: the repair refuses a ruleset that changed since it was shown, and never says done on a read-back that differs', () => {
+  const slug = 'example-owner/example-repo', shown = { id: 5, name: ruleset.RULESET_NAME };
+  const changed = [
+    ['renamed', oldShape({ name: 'something else' })],
+    ['turned off', oldShape({ enforcement: 'disabled' })],
+    ['already repaired', oldShape({ conditions: { ref_name: { include: ['~ALL'], exclude: [DEPENDABOT] } } })],
+    ['other branches left out', oldShape({ conditions: { ref_name: { include: ['~ALL'], exclude: ['refs/heads/scratch/*'] } } })],
+    ['an organisation\'s', oldShape({ source_type: 'Organization' })],
+  ];
+  for (const [label, held] of changed) {
+    const github = rulesetGitHub([held]);
+    assert.deepEqual(github.exclusionWriter(slug, shown), { ok: false, reason: 'ruleset-changed' }, label);
+    assert.deepEqual(github.writes, [], `${label}: nothing written`);
+  }
+  const differs = [
+    ['not applied', held => { held.conditions = { ref_name: { include: ['~ALL'], exclude: [] } }; }],
+    ['turned off', held => { held.enforcement = 'disabled'; }],
+    ['rules lost', held => { held.rules = []; }],
+    ['a bypass appeared', held => { held.bypass_actors = [{ actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'always' }]; }],
+    ['fewer branches', held => { held.conditions.ref_name.include = ['~DEFAULT_BRANCH']; }],
+  ];
+  for (const [label, onWrite] of differs) assert.deepEqual(rulesetGitHub([oldShape()], { onWrite }).exclusionWriter(slug, shown), { ok: false, reason: 'not-read-back' }, label);
+  assert.deepEqual(rulesetGitHub([oldShape()], { refuse: { PUT: 'gh: Must have admin rights (HTTP 403)' } }).exclusionWriter(slug, shown), { ok: false, reason: 'forbidden' });
+  assert.deepEqual(rulesetGitHub([]).exclusionWriter(slug, shown), { ok: false, reason: 'repository-not-visible' });
+});
+
+// ---- the governance summary's one yes ----------------------------------------------------------
+// Dependabot could not rebase its own pull requests in any governed repository, because the ruleset that
+// blocks force pushes covered its branches too. A governed repository with that older ruleset shows it as
+// drift and one yes repairs it, the repository's own only as named in the question.
+test('a ruleset that stops Dependabot shows as drift, and one yes leaves its branches out: Toolkit\'s own and the repository\'s own, each named', async t => {
+  const ctx = governedSince(t);
+  fakeGitHub(ctx, { squash: false });
+  const github = rulesetGitHub([oldShape(), oldShape({ id: 6, name: 'protect all branches' })]);
+  ctx.cli = { ...ctx.cli, rulesetReader: github.reader, rulesetCreator: github.creator, dependabotExclusionWriter: github.exclusionWriter };
+  const shown = await run(ctx, ['setup']);
+  assert.equal(shown.code, 0, shown.err);
+  for (const { name } of github.rulesets) assert.ok(shown.out.includes(`\n- Drift: the "${name}" ruleset stops Dependabot updating its own pull requests\n`), shown.out);
+  const question = shown.out.slice(shown.out.indexOf('**Question: Fix the drifted GitHub settings?**'));
+  assert.ok(question.includes('leaves Dependabot\'s own branches out of the "Toolkit: no force pushes" ruleset'), question);
+  assert.ok(question.includes('leaves Dependabot\'s own branches out of the repository\'s own "protect all branches" ruleset'), question);
+  assert.equal((await reply(ctx, '1B')).code, 0);
+  assert.deepEqual(github.writes, [], 'a no writes nothing');
+  const yes = await reply(ctx, '1A');
+  assert.equal(yes.code, 0, yes.out + yes.err);
+  assert.deepEqual(github.writes.map(([method, endpoint, body]) => [method, endpoint.split('/').pop(), body]), ['5', '6'].map(id => ['PUT', id, { conditions: { ref_name: { exclude: ['refs/heads/dependabot/**/*'], include: ['~ALL'] } } }]), 'only the branches of the shown rulesets are written');
+  assert.match(yes.out, /^\*\*Changed and read back:\*\*\n- The "Toolkit: no force pushes" ruleset, which now leaves Dependabot's own branches out\n- The repository's own "protect all branches" ruleset, which now leaves Dependabot's own branches out$/m);
+  const after = await run(ctx, ['setup']);
+  assert.equal(after.out.split('\n')[0], '**Governance: on and ready.**');
+});
+
+// The repository's own ruleset may need its rules changed in the same yes (INT-TK421-1398), and that
+// writer refuses a ruleset whose branches are no longer the shown ones, so the repair goes after it.
+test('one yes that changes a ruleset\'s rules and leaves Dependabot out of it makes both changes', async t => {
+  const ctx = governedSince(t);
+  fakeGitHub(ctx, { squash: false });
+  const github = rulesetGitHub([oldShape({ id: 7, name: 'protect everything', rules: [{ type: 'non_fast_forward' }, ...OWN_SQAG_RULES().map(rule => (rule.type === 'required_status_checks' ? { ...rule, parameters: { ...rule.parameters, required_status_checks: [{ context: 'plain-text', integration_id: 15368 }] } } : rule))] })]);
+  ctx.cli = {
+    ...ctx.cli, rulesetReader: github.reader, rulesetCreator: github.creator, dependabotExclusionWriter: github.exclusionWriter,
+    ownRulesetWriter: (slug, entry) => ghOwnRulesetWriter(slug, entry, { spawn: github.spawn }),
+    protectionReader: () => ({ ok: true, default_branch: 'main', repository: { allow_merge_commit: true, allow_squash_merge: false, allow_rebase_merge: false },
+      rules: github.rulesets.flatMap(entry => entry.rules.map(rule => ({ ...rule, ruleset_id: entry.id }))), classic: null, toolkit_ruleset: null,
+      rulesets: github.rulesets.map(entry => ({ id: entry.id, name: entry.name, source_type: 'Repository', branches: { include: entry.conditions.ref_name.include, exclude: entry.conditions.ref_name.exclude } })) }),
+    protectionWriter: (slug, checks) => { github.rulesets.push({ id: 99, source_type: 'Repository', ...protectionRulesetBody(checks) }); return { ok: true, id: 99 }; },
+  };
+  const shown = await run(ctx, ['setup']);
+  assert.match(shown.out, /changes the repository's own ruleset "protect everything"/);
+  const yes = await reply(ctx, '1A');
+  assert.equal(yes.code, 0, yes.out + yes.err);
+  const own = github.rulesets.find(entry => entry.id === 7);
+  assert.deepEqual(own.conditions.ref_name, { include: ['~ALL'], exclude: ['refs/heads/dependabot/**/*'] });
+  assert.deepEqual(own.rules.find(rule => rule.type === 'pull_request').parameters.allowed_merge_methods, ['merge']);
+  assert.ok(own.rules.some(rule => rule.type === 'non_fast_forward'), 'force pushes stay blocked');
 });

@@ -81,7 +81,7 @@
 //   turn, so the controller starts it first at the next owner turn; a message the owner sends into a
 //   running turn opens no turn and stops nothing. A start item a waiting launch already covers (its task, its
 //   agent UAT, its review) is not owed (#2069 S2), and in a turn the owner's own message did not open, where
-//   the app refuses starts, the stop asks for one start_session call per start and none again before the
+//   the app may refuse starts, the stop asks for one start_session call per start and none again before the
 //   owner's next message: the refusal is the record, and the waiting launch then covers it.
 // - a stop that would show cached findings or closes reads the parent document once first, live and
 //   read-only (parentRecheck, within 8 seconds): what the parent shows answered drops, the rest stays.
@@ -1295,11 +1295,11 @@ function unblockedStep(command, rows) {
 // The sections whose step starts a session; `ready` only for a row with no parked session (a go-ahead is a message).
 const STARTS = Object.freeze(['agentuat', 'slots', 'freelane', 'unblocked', 'moved', 'unlaunched']);
 const startsOwed = items => items.some(item => STARTS.includes(item.section) || (item.section === 'ready' && !item.parked));
-// In a turn the owner's own message did not open, the Claude desktop app refuses session starts (#2069 S2, gap D
+// In a turn the owner's own message did not open, the Claude desktop app may refuse session starts (#2069 S2, gap D
 // of its G0 plan): each due start is called once, and the refusal is its record (a waiting launch, which the
 // prompt hook lists at the owner's next message and which then covers the item: coverOf). The failure it
 // prevents: on 12-13 Dec 2026 the same starts were asked for at every turn end and refused again.
-const ONCE = 'This turn was not opened by the owner\'s own message, so the app refuses session starts in it: call start_session once for each start named above; a refused one waits for the owner\'s next message (the prompt hook lists it at the top of that turn, and this check stops asking for it), so never call it again before then.';
+const ONCE = 'This turn was not opened by the owner\'s own message, so the app may refuse session starts in it (it allows one case: a side-sessions-event turn right after the owner\'s own turn, or after another such turn, for a step the owner asked for): call start_session once for each start named above; a refused one waits for the owner\'s next message (the prompt hook lists it at the top of that turn, and this check stops asking for it), so never call it again before then.';
 
 function reasonText(items, notes, command, cacheAge = null, waiting = [], landing = new (require('./toolkit-landing-commands.cjs').LandingCommands)(), turn = { automated: false }) {
   // The owner reads none of this (INT-TK421-1365). The reply after a stop is only a Needs-you list or a

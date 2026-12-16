@@ -8232,8 +8232,39 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-waiting-start-assignment-none",
+      "source": "PR 2106 G2d M3 (#2069): `Assignment: none` read as an assignment id, so one gate outside a programme that started cleared another one's waiting start and nothing named it again",
+      "hosts": ["claude"],
+      "event": "Stop",
+      "payload": {"stop_hook_active": false},
+      "kind": "state",
+      "fixture": {
+        "repo": {"governance": "enabled", "name": "owed"},
+        "attention_net": [],
+        "transcript": [
+          {"type": "assistant", "timestamp": "{minutes_ago:40}", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_owed_1", "name": "Bash", "input": {"command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}},
+          {"type": "user", "timestamp": "{minutes_ago:35}", "sessionId": "hook-pack", "turnPosition": {"promptIndex": 1, "turnIndex": 1}, "isMeta": true, "turnOrigin": "system", "message": {"role": "user", "content": "<side-sessions-event>done</side-sessions-event>"}},
+          {"type": "assistant", "timestamp": "{minutes_ago:30}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "toolu_start_1", "name": "mcp__ccd_session__start_session", "input": {"initiation": "user_asked", "title": "G2 PR 1480", "prompt": "Gate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\nAssignment: none\nReview (G2 PR 1480)."}}]}},
+          {"type": "user", "timestamp": "{minutes_ago:30}", "sessionId": "hook-pack", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_start_1", "content": [{"type": "text", "text": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."}], "is_error": true}]}},
+          {"type": "assistant", "timestamp": "{minutes_ago:29}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "toolu_start_2", "name": "mcp__ccd_session__start_session", "input": {"initiation": "user_asked", "title": "G2 PR 1481", "prompt": "Gate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\nAssignment: none\nReview (G2 PR 1481)."}}]}},
+          {"type": "user", "timestamp": "{minutes_ago:29}", "sessionId": "hook-pack", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_start_2", "content": [{"type": "text", "text": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."}], "is_error": true}]}},
+          {"type": "user", "timestamp": "{minutes_ago:20}", "sessionId": "hook-pack", "turnPosition": {"promptIndex": 2, "turnIndex": 2}, "origin": {"kind": "human"}, "turnOrigin": "human", "message": {"role": "user", "content": "Start the reviews."}},
+          {"type": "assistant", "timestamp": "{minutes_ago:19}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "toolu_start_3", "name": "mcp__ccd_session__start_session", "input": {"initiation": "user_asked", "title": "G2 PR 1480", "prompt": "Gate: G2\nRoute: owner-claude opus {pin-model:owner-claude/opus}/xhigh\nAssignment: none\nReview (G2 PR 1480)."}}]}},
+          {"type": "user", "timestamp": "{minutes_ago:19}", "sessionId": "hook-pack", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_start_3", "content": [{"type": "text", "text": "Started session \"G2 PR 1480\" (session_id: local_00000000-0000-4000-9000-000000000062, name: g2-1480). It runs on its own."}]}]}},
+          {"type": "assistant", "timestamp": "{minutes_ago:18}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Done."}]}}
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": ["Owner turn ended without the waiting session starts (1):\n- \"G2 PR 1481\""]
+      },
+      "note": "Case covered: two reviews outside a programme wait, the owner's turn starts one, and the turn end still names the other.",
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-start-once-outside-owner-turn",
-      "source": "#2069 S2 (gap D of its G0 plan): the owed check's start steps said \"start ... this turn\" in turns the owner did not open, where the app refuses every start",
+      "source": "#2069 S2 (gap D of its G0 plan): the owed check's start steps said \"start ... this turn\" in turns the owner did not open, where the app may refuse every start",
       "hosts": ["claude"],
       "event": "Stop",
       "payload": {"stop_hook_active": false},
@@ -8251,7 +8282,7 @@
       "expect": {
         "decision": "deny",
         "reason": "toolkit-owed-check-hook",
-        "context_contains": ["call start_session once for each start named above"]
+        "context_contains": ["so the app may refuse session starts in it (it allows one case: a side-sessions-event turn right after the owner's own turn", "call start_session once for each start named above"]
       },
       "note": "A turn a side-session event opened: the owed agent UAT start is asked for once, and a refused one waits for the owner's next message.",
       "status": "pass"
@@ -10674,7 +10705,8 @@
       "expect": {
         "decision": "allow",
         "context_contains": [
-          "With more than one gate session running, ask for a wake on this one once it is at work. For a session on this computer: SendMessage to the name ListAgents shows for it (never its local_ id, which is refused)"
+          "With more than one gate session running, ask for a wake on this one once it is at work. For a session on this computer, with Remote Control on or off: SendMessage to the exact name ListAgents shows for it (never its local_ id; where two share the name, add the [ref] of the one on this machine)",
+          "An answer that no idle subscription was made means the call used the id: send it again to the name."
         ]
       },
       "status": "pass"
