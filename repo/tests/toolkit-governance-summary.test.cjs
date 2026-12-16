@@ -95,6 +95,9 @@ test('a governed repository shows its steps left, Toolkit permissions first with
 
 test('with every part in place the summary says on and ready, with no command and no step', async t => {
   const ctx = fixture(t, { quiet: true, taskPrs: { auto_merge: 'after-gates' }, dependencyUpdates: { auto_merge: 'patch-minor', github_actions: 'owner' } });
+  // In place means GitHub also shows the App's permissions; without that read the row says so (its own test below).
+  const app = require('./support/governance-setup-fixture.cjs').appOnGitHub({ slug: SLUG });
+  ctx.cli = { ...QUIET, appReader: args => (args[0] === 'repos/toolkit-test-fixture/store' ? { ok: false, reason: 'gh-request-failed' } : app(args)) };
   const { out } = await run(ctx, ['setup']);
   assert.equal(out.split('\n')[0], '**Governance: on and ready.**');
   assert.doesNotMatch(out, /```|Say done/);
@@ -315,6 +318,7 @@ function namesCheckFirst(out, number, head) {
   const merge = out.indexOf(`gh pr merge ${number} --merge --match-head-commit ${head}`);
   assert.ok(check > 0 && forHead > check && merge > forHead, out);
   assert.match(out, /on exit 0 only, gh pr merge/, out);
+  assert.match(out, /on exit 2[^.;]* run the check again/, out);
   assert.doesNotMatch(out, /repo\/scripts\/toolkit-auto-merge-eligible\.cjs" --base[^\n]*\|/, 'never piped');
 }
 
@@ -1953,4 +1957,18 @@ test('an offline setup run leaves the saved unread rows in place', async t => {
   const shown = await run(ctx, ['setup']);
   assert.equal(shown.code, 0, shown.err);
   assert.deepEqual(parts.unreadOf(ctx.registryOptions, SLUG)?.unread, [{ key: 'protection', why: 'the GitHub CLI could not run' }]);
+});
+
+test('the GitHub App row is not ON while GitHub would refuse the App: the missing permission and both pages are its step', () => {
+  const { access } = require(path.join(scripts, 'toolkit-governance-app.cjs'));
+  const { ALL_PERMISSIONS, appOnGitHub } = require('./support/governance-setup-fixture.cjs');
+  const { actions: _actions, ...older } = ALL_PERMISSIONS;
+  const shown = world => summary.renderSummary({ ...COMPLETE, app: { variable: 'found', secret: 'found', access: access('example-owner/example-repo', { reader: appOnGitHub(world) }) } });
+  const row = text => cellsOf(tableOf(text).find(line => line.startsWith('| GitHub App |')));
+  const lacks = shown({ granted: older });
+  assert.equal(row(lacks)[2], 'OUT OF DATE - GitHub refuses its sign-in');
+  assert.match(lacks, /Actions read-only is missing\. On GitHub, add it in the App's own settings \(https:[^)]+\/settings\/apps\/example-governance\)[^\n]*; then accept the new permissions on the App's installation page \(https:[^)]+\/installations\/4242\)\./);
+  assert.deepEqual(require(path.join(scripts, 'toolkit-governance-journey.cjs')).ownerTextProblems(lacks), []);
+  assert.equal(row(shown({}))[2], 'ON');
+  for (const unread of [{ type: 'User' }, { listed: false }]) assert.equal(row(shown(unread))[2], 'ON - its permissions could not be read', 'set up, and never claimed as checked');
 });

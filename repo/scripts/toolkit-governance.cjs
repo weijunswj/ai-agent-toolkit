@@ -71,10 +71,11 @@ const COMMANDS = Object.freeze(['status', 'discover', 'enable', 'disable', 'chec
 // the merge through only after that check answered ready in the session; 10 Dec 2026, an update merged
 // without it was refused). `pull` is { number, head, base } when known.
 function landsLine(pull) {
-  const commands = new (require('./toolkit-landing-commands.cjs').LandingCommands)();
+  const { LandingCommands } = require('./toolkit-landing-commands.cjs');
+  const commands = new LandingCommands();
   const head = pull?.head || '<its full head>';
   const number = pull?.number || '<n>';
-  return `run ${commands.eligibility({ base: `origin/${pull?.base || '<default branch>'}`, head })} alone (its body saved to that file first) and, on exit 0 only, ${require('./toolkit-landing-commands.cjs').LandingCommands.merge(number, head)}`;
+  return `run ${commands.eligibility({ base: `origin/${pull?.base || '<default branch>'}`, head })} alone (its body saved to that file first) and, on exit 0 only, ${LandingCommands.merge(number, head)} (${LandingCommands.unread})`;
 }
 const RAISE_LANDS = pull => `It only raises min_toolkit, so with task auto-merge on it lands once its checks pass: ${landsLine(pull)}, with one notice to the owner after and no merge card; with it off, the owner merges it with the merge card.`;
 const UPDATE_LANDS = pull => `With task auto-merge on, an update that only raises min_toolkit lands once its checks pass: ${landsLine(pull)}, with one notice to the owner after; any other goes to the owner's merge card.`;
@@ -166,7 +167,7 @@ function openBehind(text, { running, branchChecks, ownChecks, keyReadable }) {
 const preparedWords = (prepared, update) => (update.raise ? `Brought the open update ${prepared.url} up to this Toolkit` : `Prepared ${prepared.url}`);
 
 class ToolkitGovernanceCli {
-  #proposals; #proposalsLive; #pullOutcome; #stdout; #stderr; #ask; #confirm; #interactive; #cwd; #registryOptions; #discoveryGh; #refresh; #rulesetReader; #rulesetCreator; #dependabotExclusionWriter; #stateRulesetCreator; #protectionReader; #protectionWriter; #ownRulesetWriter; #securityReader; #securityWriter; #securityFileWriter; #hookReader; #queueReader; #appReader; #switchTransport; #permissionsChecker; #environment; #adoptionWriter; #plainTextInstaller; #firstSweep; #weaknessTasks; #copiesReader; #doneWhen; #parentHolder; #parentSeed; #sweepStarter; #sweepRunReader; #parentPageReader; #offRulesets; #appRemover; #waitClock; #running;
+  #proposals; #proposalsLive; #pullOutcome; #stdout; #stderr; #ask; #confirm; #interactive; #cwd; #registryOptions; #discoveryGh; #refresh; #rulesetReader; #rulesetCreator; #dependabotExclusionWriter; #stateRulesetCreator; #protectionReader; #protectionWriter; #ownRulesetWriter; #securityReader; #securityWriter; #securityFileWriter; #hookReader; #queueReader; #appReader; #switchTransport; #permissionsChecker; #environment; #adoptionWriter; #plainTextInstaller; #firstSweep; #weaknessTasks; #copiesReader; #doneWhen; #parentHolder; #parentSeed; #sweepStarter; #sweepRunReader; #sweepRefusal; #parentPageReader; #offRulesets; #appRemover; #waitClock; #running;
 
   // `ask(question)` resolves to the typed line; `interactive` says whether a person is at a
   // terminal. `registryOptions` ({ registryPath, testOnly: true }), `rulesetReader`,
@@ -179,7 +180,7 @@ class ToolkitGovernanceCli {
   // ticket is bound to) are for tests too, as are `firstSweep` (the finish's first-install sweep),
   // `copiesReader` (version => the release identity check's read of this computer's Toolkit copies) and
   // `doneWhenBackfill` ((root, { apply }) => the DONE WHEN backfill's result, toolkit-governance-done-when.cjs).
-  constructor({ stdout = process.stdout, stderr = process.stderr, ask = terminalAsk, confirm = null, interactive = isInteractiveTerminal(), cwd = process.cwd(), registryOptions = {}, discoveryGh = null, refresh = null, rulesetReader = null, rulesetCreator = null, dependabotExclusionWriter = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, ownRulesetWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, hookReader = null, queueReader = null, proposalTransport = null, appReader = null , cloudWorkflows = null, switchTransport = null, permissionsChecker = null, environment = process.env, adoptionWriter = null, plainTextInstaller = null, firstSweep = null, weaknessTasks = null, copiesReader = null, doneWhenBackfill = null, parentHolder = null, parentSeed = null, sweepStarter = null, sweepRunReader = null, parentPageReader = null, offRulesets = null, appRemover = null, waitClock = null } = {}) {
+  constructor({ stdout = process.stdout, stderr = process.stderr, ask = terminalAsk, confirm = null, interactive = isInteractiveTerminal(), cwd = process.cwd(), registryOptions = {}, discoveryGh = null, refresh = null, rulesetReader = null, rulesetCreator = null, dependabotExclusionWriter = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, ownRulesetWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, hookReader = null, queueReader = null, proposalTransport = null, appReader = null , cloudWorkflows = null, switchTransport = null, permissionsChecker = null, environment = process.env, adoptionWriter = null, plainTextInstaller = null, firstSweep = null, weaknessTasks = null, copiesReader = null, doneWhenBackfill = null, parentHolder = null, parentSeed = null, sweepStarter = null, sweepRunReader = null, sweepRefusal = null, parentPageReader = null, offRulesets = null, appRemover = null, waitClock = null } = {}) {
     const pulls = proposalTransport || (registryOptions.testOnly || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1' ? null : new GitHubProposalTransport());
     this.#proposals = new GovernanceProposals({ registryOptions, ...(cloudWorkflows ? { cloudWorkflows } : {}), transport: pulls });
     // The turn-on pull request's outcome, read before a post-merge finish (offline and in tests: unread).
@@ -228,6 +229,7 @@ class ToolkitGovernanceCli {
     this.#parentSeed = parentSeed || (steps ? steps.seedParent : null);
     this.#sweepStarter = sweepStarter || (steps ? steps.startSweep : null);
     this.#sweepRunReader = sweepRunReader || (steps ? steps.lastSweepRun : null);
+    this.#sweepRefusal = sweepRefusal || (steps ? steps.sweepRefusedPermission : null);
     // The turn-off's GitHub writes (toolkit-governance-turnoff.cjs); none offline or in tests without them.
     this.#offRulesets = offRulesets || (live ? turnoff.ghRulesets : null);
     this.#appRemover = appRemover || (live ? slug => turnoff.removeApp(slug) : null);
@@ -585,7 +587,7 @@ class ToolkitGovernanceCli {
   // command follows the bank's other steps when it is needed, so nothing more is said here.
   #appLines(proposal, binding, app = null) {
     if (app === 'setup' || app === 'keep') return [];
-    return governanceApp.setupLines(proposal.repository, binding?.store?.repository || null, governanceApp.presence(proposal.repository, this.#appRead()));
+    return governanceApp.setupLines(proposal.repository, binding?.store?.repository || null, governanceApp.appState(proposal.repository, this.#appRead()));
   }
 
   // The repository's task auto-merge switch, as merged and read back on this computer. Once it is
@@ -672,8 +674,9 @@ class ToolkitGovernanceCli {
       try { found = this.#discovery().discover(this.#cwd); } catch { found = { status: 'unavailable', reason: 'the search failed' }; }
     }
     const adoption = found ? adopt.adoptionPlan(found) : null;
-    // The App row reads its variable and secret wherever governance is on or can be turned on (again) here.
-    const app = state.repository ? governanceApp.presence(state.repository, this.#appRead()) : null;
+    // The App row reads its variable and secret wherever governance is on or can be turned on (again) here,
+    // and, where it is on, whether an App that is set up holds every permission Toolkit asks for now.
+    const app = state.repository ? governanceApp[state.state === 'ENABLED' ? 'appState' : 'presence'](state.repository, this.#appRead()) : null;
     const copies = state.state === 'ENABLED' && state.root ? this.#cleanup(state.root, false) : null;
     const doneWhen = state.state === 'ENABLED' ? this.#doneWhen.facts(state) : null;
     // The store, read as the App is; where GitHub could not answer, its last background check. Both
@@ -984,17 +987,25 @@ class ToolkitGovernanceCli {
     // Step 6: read back each time; shown once, then "Not done yet" after a done that did not read back.
     const six = journey.permissionsLines(view.permissions, { cloud: this.#cloud(), shown: (answers.shown || []).includes('permissions') });
     if (!six.done) {
-      records.keep(id, { shown: [...new Set([...(answers.shown || []), 'permissions'])] });
+      records.keep(id, { shown: [...new Set([...(answers.shown || []).filter(step => step !== 'permissions-done'), 'permissions'])] });
       this.#print(false, {}, [...six.lines, '', governanceBank.agentsSummary()]);
       return 0;
     }
-    // Said once, as the run passes it: steps never jump from 5 to 7 (owner test 30 Nov 2026). Once step 7
-    // was shown or its sweep started, later runs start at step 7.
-    if (!(answers.shown || []).includes('app') && !answers.sweep_started) this.#print(false, {}, [...six.lines, '']);
-    // Step 7: the App read back, then the parent drawn.
+    // Said once, as the run passes it: steps never jump from 5 to 7 (owner test 30 Nov 2026). Later runs start
+    // at step 7, whatever it stopped on.
+    if (!(answers.shown || []).includes('permissions-done')) {
+      this.#print(false, {}, [...six.lines, '']);
+      records.keep(id, { shown: [...(answers.shown || []), 'permissions-done'] });
+      answers = records.answers(id);
+    }
+    // Step 7: the App read back with every permission Toolkit asks for, then the parent drawn. An App that
+    // GitHub would refuse stops here with the owner's steps, and a sweep it already failed is forgotten, so
+    // the next run after the owner's steps starts a fresh one (a permission added to Toolkit's list after the
+    // App was made once let setup reach the first sweep, which then failed).
     const seven = journey.appLines(view.app, { command: view.appCommand, shown: (answers.shown || []).includes('app') });
     if (!seven.done) {
-      if (!(answers.shown || []).includes('app')) records.keep(id, { shown: [...new Set([...(answers.shown || []), 'app'])] });
+      if (seven.blocked) records.keep(id, { sweep_started: undefined });
+      else if (!(answers.shown || []).includes('app')) records.keep(id, { shown: [...new Set([...(answers.shown || []), 'app'])] });
       this.#print(false, {}, [...seven.lines, '', governanceBank.agentsSummary()]);
       return 0;
     }
@@ -1081,7 +1092,7 @@ class ToolkitGovernanceCli {
       const running = (run = null) => {
         const where = run?.url ? ` (${run.url})` : '';
         this.#running = { step: 7, head, late: `the first sweep was still drawing parent issue #${parent} after ${journey.SWEEP_WAIT_MINUTES} minutes${where}`, fix: where ? 'open that run, then say toolkit governance once it ends' : 'say toolkit governance again' };
-        this.#print(false, {}, [head, ...journey.sweepLines(parent), '', governanceBank.agentsWait()]);
+        this.#print(false, {}, [head, ...journey.sweepLines(parent), ...journey.unreadAccessLines(view.app), '', governanceBank.agentsWait()]);
         return 0;
       };
       if (startedNow || controllerHolds) return running();
@@ -1094,7 +1105,11 @@ class ToolkitGovernanceCli {
       if (ours && (drawn() || (run.conclusion === 'success' && settled()))) return this.#drawnTable(state, records, parent, view, head);
       // Finished undrawn, or no run listed in the wait: say why, and start a fresh sweep next time.
       records.keep(id, { sweep_started: undefined });
-      this.#print(false, {}, [head, ...journey.sweepLines(parent, ours ? run : { missing: true }), '', governanceBank.agentsAfterAnswer()]);
+      // GitHub's own reason, where it refused the App for a permission: the one proof a personal account gives.
+      let refused = false;
+      if (ours && run.conclusion === 'failure' && this.#sweepRefusal) { try { refused = this.#sweepRefusal(state.repository, run) === true; } catch { refused = false; } }
+      if (refused) { this.#print(false, {}, [head, ...journey.refusedLines(view.app, run), '', governanceBank.agentsSummary()]); return 2; }
+      this.#print(false, {}, [head, ...journey.sweepLines(parent, ours ? run : { missing: true }), ...journey.unreadAccessLines(view.app), '', governanceBank.agentsAfterAnswer()]);
       return 2;
     }
     return this.#drawnTable(state, records, parent, view, head);

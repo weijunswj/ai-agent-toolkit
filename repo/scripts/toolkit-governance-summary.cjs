@@ -614,7 +614,12 @@ function summaryRows(facts) {
   const app = facts.app;
   const appSet = app && app.variable === 'found' && app.secret === 'found';
   const appUnread = !app || app.variable === 'unverified' || app.secret === 'unverified';
-  rows.push(mandatoryRow('app', appSet ? 'ON' : appUnread ? appRecorded(facts.appSaved, (record, word) => recorded('app', record, unreadWhy(app?.reason || 'gh-request-failed'), word))
+  // An App that is set up may still lack a permission Toolkit's list gained later (toolkit-governance-app.cjs access).
+  const { accessProblem, accessUnread } = require('./toolkit-governance-app.cjs');
+  const appStopped = appSet ? accessProblem(app.access) : null;
+  const appOn = !appStopped ? (appSet && accessUnread(app.access) ? status('ON', 'its permissions could not be read') : 'ON') : status('OUT OF DATE', 'GitHub refuses its sign-in');
+  if (appStopped) later.push({ part: NAME.app, text: `${appStopped.problem[0].toUpperCase()}${appStopped.problem.slice(1)}. On GitHub, ${appStopped.steps.join('; then ')}.` });
+  rows.push(mandatoryRow('app', appSet ? appOn : appUnread ? appRecorded(facts.appSaved, (record, word) => recorded('app', record, unreadWhy(app?.reason || 'gh-request-failed'), word))
     : app.variable === 'missing' && app.secret === 'missing' ? 'NOT SET UP' : status('NOT SET UP', 'partly set up')));
   if (!appSet && !appUnread && facts.appCommand) {
     later.push({ part: NAME.app, text: `Lets the cloud workflows act on GitHub. Run it in PowerShell, press Enter when it asks, then click Create and Install on GitHub.`, command: facts.appCommand });

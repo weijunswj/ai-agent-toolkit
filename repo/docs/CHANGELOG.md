@@ -1,5 +1,30 @@
 # Toolkit Changelog
 
+## 3.320.2
+
+### Changed
+
+- **Update reports open with what to do:** the top of a report now says in plain words what happened and the one thing to do. After a failure it gives a ready line to paste to your AI agent, which names the report file and has the agent ask before it removes any files or commits. A success says there is nothing to do. The technical details are below, under their own heading, and the session-start line gives the same cause.
+
+### Fixed
+
+- **An update report opens once per problem, not once per app:** Claude Code and Codex taking turns on one unresolved failure no longer open it again each time. A start closes a problem only when it really got to that step and found it passed, so a healthy start of the other app, or a start that was offline, busy or stopped early, no longer makes an unsolved problem open again. A solved problem that comes back opens again, and so does a different failure under the same words. A problem already open when this release arrives can open again until Codex has the new copy too, when Claude Code and Codex take turns.
+- **Merges Toolkit cannot read whole are refused:** a merge whose `gh`, `pr` or `merge` is spelled with quotes or escapes, filled in by a variable or a substitution, or fed by `xargs` used to pass with no approval when another program ran it (`find -exec`, `watch`, a git alias). One reader now refuses any landing the command's own text shows that the merge hold has not read, whatever runs it: pull request merges, API merges, default-branch writes, `gh repo sync` and gh aliases. That includes one split by a redirection, half held in an alias or function the command sets, or sent to the API with a filled-in method or path. Commands that only mention merging still pass; text that quotes such a command is refused, so put it in a file. A landing whose words are not in the text (built by a program, kept in a file or an earlier alias, a gh extension) is still not seen.
+- **A scheduled task's chat never merges on its own:** in the Claude desktop app, a chat a scheduled task started no longer counts as the owner's for task auto-merge, even after the owner carries it on. Their typed merge line and the merge card still approve there.
+- **A cut line approves nothing:** Toolkit reads a message's first 8,000 characters, and a merge line cut by that limit (`merge 53` read as `merge 5`) is no longer taken as an approval.
+
+## 3.320.1
+
+### Fixed
+
+- **Setup checks the Governance App's permissions before its first sweep:** an App made before a permission joined Toolkit's list (Actions read-only was the last one) let setup reach step 7, where GitHub refused the first sweep. Setup and the governance check now compare the App's installation with Toolkit's one permission list. Each missing one is named with its two steps on GitHub, in order and with both links: add it in the App's own settings, then accept it on the installation page. One that only waits to be accepted reads as that, and an App that is suspended or not installed is named too. Say done afterwards and setup carries on from step 7 with a fresh sweep.
+- **The GitHub App row is no longer plain ON for such an App:** `toolkit governance` shows it as OUT OF DATE with the same steps.
+- **Permissions that cannot be read say so:** GitHub shows an organisation's App permissions only to its owners, and a personal account's only on GitHub's own pages. There setup names both pages to look at and goes on to the first sweep, and if GitHub refuses that sweep for a permission, setup reads GitHub's reason and gives the two steps.
+- **The sweep's own failure leads with the permission:** when GitHub accepts the App for the evidence store but refuses it on the repository, the message names the permissions Toolkit asks for and the two steps first.
+- **The first controller takeover works in a repository with a long history:** with more than 1,000 comments and no record among the newest, the takeover could not tell "no record yet" from "record further back" and stopped. For a parent no controller ever held it now reads every comment in the repository, and starts at 001 only when none names a record, whoever wrote it. Any other case still stops, and the message names the record it found, or how to find the newest one, and how to go on.
+- **The auto-merge check accepts the command Toolkit prints:** landing steps name the base as `origin/<branch>`, but the check took only a commit ID, so it always exited 2 and sent pull requests that could land by themselves to the owner. It now reads the same commit the merge hold does. A commit or branch that is not on this computer names the exact fetch. An ambiguous or local name, any branch but origin's default one, and a base that already holds the pull request's commits exit 2.
+- **An unread check is fixed, not skipped:** every landing step now says that on exit 2 the agent does what the check names and runs it again, never going straight to the merge.
+
 ## 3.320.0
 
 ### Added
