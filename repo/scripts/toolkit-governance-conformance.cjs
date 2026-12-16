@@ -218,7 +218,8 @@ function taskMergeSettingFinding(root, options) {
 }
 
 function rulesetFindings(result) {
-  if (result.status === 'missing') return [finding('RULESET_NO_FORCE_PUSH_MISSING', 'drift', 'This governed repository has no active branch ruleset blocking force pushes on all branches (non_fast_forward on ~ALL). The one-time migration offers to add it, with your approval.')];
+  if (result.status === 'missing') return [finding('RULESET_NO_FORCE_PUSH_MISSING', 'drift', 'This governed repository has no active branch ruleset blocking force pushes on all branches but Dependabot\'s own (non_fast_forward on ~ALL). The one-time migration offers to add it, with your approval.')];
+  if (result.status === 'old-shape') return [finding('RULESET_BLOCKS_DEPENDABOT', 'drift', `The ruleset that blocks force pushes (${result.old.map(entry => `"${entry.name}"`).join(', ')}) covers Dependabot's own branches too, so Dependabot cannot rebase or recreate its pull requests. Refresh governance offers to leave those branches out.`)];
   if (result.status === 'present' && result.bypass === 'allowed') return [finding('RULESET_BYPASS_ALLOWED', 'info', 'The no-force-push ruleset is present but lists bypass actors, who can still force-push.')];
   if (result.status === 'present' && result.bypass === 'not-visible') return [finding('RULESET_BYPASS_NOT_VISIBLE', 'info', 'The no-force-push ruleset is present; its bypass list is visible only with write access.')];
   if (result.status === 'not-enforceable') return [finding('RULESET_NOT_ENFORCEABLE', 'info', 'GitHub cannot enforce a no-force-push ruleset here (a private repository on GitHub Free has no rulesets or branch protection), so nothing server-side blocks force pushes. Toolkit\'s local force-push guard is the fallback.')];

@@ -30,6 +30,10 @@ test('the keep-state ruleset covers only the state branch, blocks deletion and h
   assert.equal(ruleset.keepStateVerdict([body]).status, 'present');
   assert.equal(ruleset.keepStateVerdict([{ ...body, enforcement: 'evaluate' }]).status, 'missing');
   assert.equal(ruleset.keepStateVerdict([{ ...body, rules: [{ type: 'non_fast_forward' }] }]).status, 'missing');
+  // One ruleset over every branch that also blocks force pushes still counts once Dependabot is left out.
+  for (const [exclude, status] of [[[], 'present'], [['refs/heads/dependabot/**/*'], 'present'], [['refs/heads/scratch/*'], 'missing']]) {
+    assert.equal(ruleset.keepStateVerdict([{ ...body, conditions: { ref_name: { include: ['~ALL'], exclude } } }]).status, status, exclude.join());
+  }
   assert.equal(ruleset.keepStateVerdict([{ ...body, conditions: { ref_name: { include: ['refs/heads/main'], exclude: [] } } }]).status, 'missing');
   assert.equal(ruleset.keepStateVerdict([ruleset.noForcePushRulesetBody()]).status, 'missing', 'the no-force-push ruleset does not stop a deletion');
   assert.equal(ruleset.rulesetVerdict([body]).status, 'missing', 'and this one is not the no-force-push ruleset');
