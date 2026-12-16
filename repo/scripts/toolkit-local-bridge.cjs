@@ -3207,15 +3207,16 @@ class LocalBridgeRun {
     const appCopy = claudeAppCopyStatus(root, managedCheckout);
     if (appCopy.context) lines.push(appCopy.context);
     // Only this app's own copy is reported here: a Claude session never reports Codex's Toolkit state.
-    const owner = [handOff.owner, appCopy.reminder].filter(Boolean).join('\n');
-    if (!owner) {
+    const steps = [handOff.owner, appCopy.reminder].filter(Boolean);
+    if (!steps.length) {
       for (const line of lines) console.log(line);
       return true;
     }
-    // Hook text on stdout reaches only the model, so what the owner must act on goes to them twice
-    // over: in the hook's systemMessage, and as a context line asking the session to say it in its first reply.
-    lines.push(`Toolkit update reminder for the owner: ${owner} Say this reminder to the owner once, in your first reply.`);
-    console.log(JSON.stringify({ systemMessage: owner, hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: lines.join('\n') } }));
+    // Hook text on stdout reaches only the model, so what the owner must act on goes to them twice over: as the
+    // hook's owner message, and as a context line asking the session to say it in its first reply.
+    lines.push(`Toolkit update reminder for the owner: ${steps.join('\n')} Say this reminder to the owner once, in your first reply.`);
+    const { toOwner } = require('./toolkit-claude-hook-route.cjs');
+    console.log(JSON.stringify(steps.reduce((output, step) => toOwner('refresh-app-copy', step, output), { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: lines.join('\n') } })));
     return true;
   }
 

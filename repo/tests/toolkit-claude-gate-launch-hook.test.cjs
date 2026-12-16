@@ -283,11 +283,15 @@ test('an offer card brief sent with its proposal id is checked for its lines onl
   assert.match(steps.hookSpecificOutput.additionalContext, /set_session_effort with session_id local_1234abcd-0000-4000-8000-000000000003 and effort xhigh/);
 });
 
-test('a failure inside the check lets the start through with a note', () => {
+test('a failure inside the check lets the start through with a note to the agent that made it', () => {
   const broken = { get profiles() { throw new Error('registry unreadable'); } };
   const output = launch.preToolUse({ tool_name: TOOL, tool_input: start(), effort: { level: 'high' } }, { environment: {}, registry: broken });
   assert.equal(reason(output), null);
-  assert.match(output.systemMessage, /^Toolkit gate launch check could not run/);
+  const context = result => result.hookSpecificOutput?.additionalContext || '';
+  assert.match(context(output), /^Toolkit gate launch check: the launch check could not run \(registry unreadable\)\. The start goes ahead unchecked: compare .* confirm what it runs on with get_session/);
+  assert.equal(output.systemMessage, undefined, 'the owner can do nothing about it');
+  const after = launch.postToolUse({ tool_name: TOOL, tool_input: start(), tool_response: 'Started session "x" (session_id: local_1)' }, { environment: {}, registry: broken });
+  assert.match(context(after), /the next steps could not be worked out \(registry unreadable\)\. .*set_session_effort.*programme\.cjs assign/, 'the next steps are never lost without a word');
   // The script itself answers on stdout with exit 0, also for unreadable input.
   const refused = JSON.stringify({ tool_name: TOOL, tool_input: start({ model: undefined }), effort: { level: 'high' } });
   for (const [event, stdin, denies] of [['PreToolUse', refused, true], ['PreToolUse', 'not json', false], ['PostToolUse', '{}', false], ['Nope', refused, false]]) {

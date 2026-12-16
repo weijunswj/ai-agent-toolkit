@@ -725,7 +725,7 @@ function chatEffects(input, verdicts) {
 }
 
 // Why this declared gate's call is for another job than its chat's (toolkit-gate-chats.cjs), or null.
-// The check fails open with a note in `notes`, except for a G2 comment that may be a second verdict: one
+// The check fails open with a note ({ text, step }, for this chat) in `notes`, except for a G2 comment that may be a second verdict: one
 // whose chat record exists and cannot be read (the policy), one whose body cannot be read, and a
 // verdict when the check cannot run; and except for a call that may carry a chat effect (CHAT_EFFECT)
 // whose brace expansions the shell reader cannot read in time (SHELL_BRACE_LIMIT): the reader worked,
@@ -752,7 +752,8 @@ function gateChatProblem(input, decision, { environment = process.env, notes = [
     let verdict = false;
     if (decision.gate === 'G2') { try { const read = verdictHeads(input); verdict = read.unread || read.heads.length > 0; } catch { verdict = true; } }
     if (verdict) return `Toolkit gate chat check: the check could not run (${error.message}), so a verdict that may be this review chat's second is refused. Run setup toolkit to repair the plugin; a fresh G2 chat posts this review.`;
-    notes.push(`Toolkit gate chat check: the check could not run (${error.message}), so this ${decision.gate} call was let through unchecked.`);
+    notes.push({ text: `Toolkit gate chat check: the check could not run (${error.message}), so this ${decision.gate} call was let through unchecked.`,
+      step: 'Check yourself that the call was for this chat\'s own job, and name this in your return so the controller has Toolkit repaired.' });
     return null;
   }
 }

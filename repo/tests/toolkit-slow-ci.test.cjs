@@ -88,22 +88,25 @@ function computer(fx, { offline = false, startCheck = true } = {}) {
   return { record, clock, starts };
 }
 
-test('a new finding is given once, at whichever comes first: session start, then nothing at turn end', (t) => {
+test('a new finding is given once at session start, with the agent\'s own step', (t) => {
   const fx = checkout(t);
   const pc = computer(fx);
   pc.record.record(fx.repo, report(SHARDS));
   const first = slowCi.sessionStartLine(pc.record.note(fx.repo));
-  assert.equal(first, 'Toolkit CI check: acme/app\'s CI would gain from shards: CI / Validate app took up to 48 min with no sharding; about 5 shards would bring it near 10 min (142 tracked test files). In your first reply, tell the user once, in one line; this repository\'s controller arranges or rebalances shards in its own CI (fast-tests-and-sharding playbook, section Arrange Shards In This Repository\'s CI), or records why not with a reason in .github/ci-checkup.json. Nothing waits on it.');
-  assert.equal(pc.record.note(fx.repo), null, 'the next turn end says nothing');
-  assert.equal(pc.record.note(fx.repo), null, 'nor the next session start');
+  assert.equal(first, 'Toolkit CI check: acme/app\'s CI would gain from shards: CI / Validate app took up to 48 min with no sharding; about 5 shards would bring it near 10 min (142 tracked test files). If this repository\'s CI is part of your work here, arrange or rebalance the shards (fast-tests-and-sharding playbook, section Arrange Shards In This Repository\'s CI), or record why not with a reason in .github/ci-checkup.json; otherwise carry on, since nothing waits on it.');
+  assert.equal(pc.record.note(fx.repo), null, 'the next session start says nothing');
 });
 
-test('turn end first: the owner sees it there, and the next session start stays quiet', (t) => {
+test('the controller\'s turn end reads the result while it lasts, shown before or not', (t) => {
   const fx = checkout(t);
   const pc = computer(fx);
   pc.record.record(fx.repo, report(SHARDS, LOPSIDED));
-  assert.equal(slowCi.turnEndLine(pc.record.note(fx.repo)), 'Toolkit CI check: acme/app\'s CI would gain from shards: CI / Validate app took up to 48 min with no sharding; about 5 shards would bring it near 10 min (142 tracked test files); CI / Tests (1) took 15 min and CI / Tests (2) 5 min, so its shards are lopsided. Its controller can arrange or rebalance them (fast-tests-and-sharding playbook, section Arrange Shards In This Repository\'s CI); nothing waits on it.');
-  assert.equal(pc.record.note(fx.repo), null);
+  const before = pc.record.current(fx.repo);
+  assert.equal(slowCi.gainText(before), 'acme/app\'s CI would gain from shards: CI / Validate app took up to 48 min with no sharding; about 5 shards would bring it near 10 min (142 tracked test files); CI / Tests (1) took 15 min and CI / Tests (2) 5 min, so its shards are lopsided');
+  assert.ok(pc.record.note(fx.repo), 'reading it there does not use the session start\'s line up');
+  assert.equal(pc.record.current(fx.repo).result, before.result, 'and a session start does not hide it');
+  pc.record.record(fx.repo, report());
+  assert.equal(pc.record.current(fx.repo), null, 'gone once CI is fixed');
 });
 
 test('quiet until the result changes: new times or shard counts say nothing, a new job does', (t) => {
@@ -116,7 +119,7 @@ test('quiet until the result changes: new times or shard counts say nothing, a n
   pc.record.record(fx.repo, report({ ...SHARDS, facts: { ...SHARDS.facts, seconds: 3010, shards: 6 } }));
   assert.equal(pc.record.note(fx.repo), null, 'a job moving across a 10-minute line is the same result');
   pc.record.record(fx.repo, report({ ...SHARDS, facts: { ...SHARDS.facts, job: 'CI / Integration' } }));
-  assert.match(slowCi.turnEndLine(pc.record.note(fx.repo)), /CI \/ Integration took up to 48 min/);
+  assert.match(slowCi.sessionStartLine(pc.record.note(fx.repo)), /CI \/ Integration took up to 48 min/);
   pc.record.record(fx.repo, report());
   assert.equal(pc.record.note(fx.repo), null, 'a result with no finding gives no line');
   pc.record.record(fx.repo, report({ ...SHARDS, facts: { ...SHARDS.facts, job: 'CI / Integration' } }));
@@ -254,17 +257,15 @@ test('no line and no check outside a github.com checkout, offline, or when the r
   assert.ok(pc2.record.note(fx.repo), 'once it can be saved, the line is given');
 });
 
-test('turn end: the owed-check hook adds the line for the owner, never in a cloud or launcher session', (t) => {
+test('turn end: a chat that is no controller is told nothing, and neither is the owner', (t) => {
   const fx = checkout(t);
   const pc = computer(fx);
   pc.record.record(fx.repo, report(SHARDS));
   const stop = { hook_event_name: 'Stop', session_id: 'abc', cwd: fx.repo };
   assert.equal(owed.check(stop, { env: { CLAUDE_CODE_REMOTE: 'true' }, home: fx.home, slowCi: pc.record }).output, null, 'cloud');
   assert.equal(owed.check(stop, { env: { TOOLKIT_GATE_ROLE: 'G1' }, home: fx.home, slowCi: pc.record }).output, null, 'launcher');
-  const shown = owed.check(stop, { env: {}, home: fx.home, slowCi: pc.record }).output;
-  assert.match(shown.systemMessage, /^Toolkit CI check: acme\/app's CI would gain from shards: CI \/ Validate app took up to 48 min/);
-  assert.equal(shown.decision, undefined, 'never a block');
-  assert.equal(owed.check(stop, { env: {}, home: fx.home, slowCi: pc.record }).output, null, 'once');
+  assert.equal(owed.check(stop, { env: {}, home: fx.home, slowCi: pc.record }).output, null, 'an ordinary chat the owner started');
+  assert.ok(pc.record.note(fx.repo), 'the next session start still gives the agent its line');
 });
 
 // The Claude desktop app's session files, as the app writes them: the controller's own chat, and a
@@ -280,21 +281,19 @@ function desktop(fx) {
   return { localAppData };
 }
 
-test('a side session leaves the line for the owner\'s own chat, at turn end and at session start', (t) => {
+test('a side session leaves the session-start line for the owner\'s own chat', (t) => {
   const { respond } = require('../scripts/toolkit-governance-hook.cjs');
   const fx = checkout(t);
   const pc = computer(fx);
   const desk = desktop(fx);
   pc.record.record(fx.repo, report(SHARDS));
-  const stop = (session, extra = {}) => owed.check({ hook_event_name: 'Stop', session_id: 'abc', cwd: fx.repo }, { env: { CLAUDE_CODE_HOST_SESSION_ID: session }, home: fx.home, slowCi: pc.record, ...desk, ...extra }).output;
-  assert.equal(stop(SIDE), null, 'a side session\'s turn end');
   const start = session => respond('SessionStart', { cwd: fx.repo, session_id: 's1', source: 'startup' }, {
     environment: { ...fx.homeEnvironment, CLAUDE_CODE_HOST_SESSION_ID: session }, registryOptions: { testOnly: true, stateDirectory: fx.state }, refreshBinding: () => {}, gate: FAKE_GATE, repoCatchUp: { catchUp: () => null }, slowCi: pc.record, desktop: desk,
   }).hookSpecificOutput?.additionalContext || '';
   assert.equal(start(SIDE), 'Toolkit governance: off here.', 'a side session\'s start');
-  assert.equal(stop('local_33333333-3333-4333-8333-333333333333'), null, 'a desktop session whose own file is not found waits too');
-  assert.match(stop(CONTROLLER).systemMessage, /^Toolkit CI check: acme\/app's CI would gain from shards/, 'the controller\'s own chat gets it');
-  assert.equal(stop(CONTROLLER), null, 'once');
+  assert.equal(start('local_33333333-3333-4333-8333-333333333333'), 'Toolkit governance: off here.', 'a desktop session whose own file is not found waits too');
+  assert.match(start(CONTROLLER), /Toolkit CI check: acme\/app's CI would gain from shards/, 'the owner\'s own chat gets it');
+  assert.equal(start(CONTROLLER), 'Toolkit governance: off here.', 'once');
 });
 
 const FAKE_GATE ={ SESSION_TEXT_LIMIT: 10000, startSession() {}, sessionIdOf: input => input.session_id, sessionLine: () => 'Toolkit governance: off here.' };
@@ -309,7 +308,7 @@ test('Claude Code session start: the line follows the governance text once, neve
   }).hookSpecificOutput?.additionalContext || '';
   assert.equal(start({ TOOLKIT_GATE_ROLE: 'G1' }), 'Toolkit governance: off here.', 'a launcher session neither shows nor uses up the line');
   const first = start({});
-  assert.match(first, /^Toolkit governance: off here\.\n\nToolkit CI check: acme\/app's CI would gain from shards: CI \/ Validate app took up to 48 min.* In your first reply, tell the user once, in one line;/);
+  assert.match(first, /^Toolkit governance: off here\.\n\nToolkit CI check: acme\/app's CI would gain from shards: CI \/ Validate app took up to 48 min.* If this repository's CI is part of your work here, arrange or rebalance the shards/);
   assert.equal(start({}), 'Toolkit governance: off here.', 'once');
 });
 
@@ -353,6 +352,6 @@ test('Codex session start: the line is printed after the governance line once', 
   const first = start();
   assert.equal(first.length, 2);
   assert.equal(first[0], 'Toolkit governance: off here.');
-  assert.match(first[1], /^Toolkit CI check: acme\/app's CI would gain from shards: CI \/ Tests \(1\) took 15 min and CI \/ Tests \(2\) 5 min, so its shards are lopsided\. In your first reply/);
+  assert.match(first[1], /^Toolkit CI check: acme\/app's CI would gain from shards: CI \/ Tests \(1\) took 15 min and CI \/ Tests \(2\) 5 min, so its shards are lopsided\. If this repository's CI is part of your work here/);
   assert.deepEqual(start(), ['Toolkit governance: off here.']);
 });

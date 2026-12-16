@@ -68,4 +68,13 @@ function explainedRows(body) {
   return explained;
 }
 
-module.exports = Object.freeze({ contextProblems, expectErrors, expectationChanges, explainedRows });
+// What is wrong with the owner message a Claude Code hook printed, or nothing: each line must name an owner step
+// (toolkit-claude-hook-route.cjs OWNER_STEPS), whichever file printed it (INT-TK421-1733).
+function ownerMessageProblems(name, stdout) {
+  let output = null;
+  try { output = JSON.parse(stdout); } catch { return []; }
+  const line = require('./toolkit-claude-hook-route.cjs').ownerFault(output);
+  return line === null ? [] : [`${name} showed the owner a message that names no owner step: ${String(line).slice(0, 160)}`];
+}
+
+module.exports = Object.freeze({ ownerMessageProblems, contextProblems, expectErrors, expectationChanges, explainedRows });
