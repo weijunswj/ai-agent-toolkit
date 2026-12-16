@@ -385,7 +385,7 @@ test('a settings file that appears after the dry run is kept, and the store copy
   const local = settingsText().replace('"live_lanes": 2', '"live_lanes": 3');
   fs.writeFileSync(file, local);
   const settled = require('../../skills/github-program-reconciler/scripts/programme-takeover.cjs').settleSettings(fact, { local: home, binding: fx.binding, transport: fx.github });
-  assert.deepEqual(settled, { state: 'set', text: `3 live lanes (the owner), stack profile owner-claude (from Claude Code) (this computer, already there; the evidence store's copy at ${SETTINGS_FILE} was left in place)`, store: null });
+  assert.deepEqual(settled, { lanes: 3, state: 'set', text: `3 live lanes (the owner), stack profile owner-claude (from Claude Code) (this computer, already there; the evidence store's copy at ${SETTINGS_FILE} was left in place)`, store: null });
   assert.equal(fs.readFileSync(file, 'utf8'), local);
   assert.equal(fx.github.files.has(SETTINGS_FILE), true);
 });
