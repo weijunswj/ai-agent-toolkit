@@ -206,8 +206,7 @@ function fixtureErrors(fixture) {
     || !issues(fixture.lanes.picks) || !issues(fixture.lanes.builds) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds', 'live'].includes(key)) || (fixture.lanes.live !== undefined && (fixture.repo?.governance !== 'enabled' || !(fixture.lanes.live === settings.UNCAPPED || (Number.isInteger(fixture.lanes.live) && fixture.lanes.live >= 1 && fixture.lanes.live <= settings.MAX_LANES)))))) {
     errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue], live? }: the lanes part of the attention cache, its picks in pick order and the builds with no PR yet; live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES} or uncapped`);
   }
-  if (fixture.landing !== undefined && (!LANDINGS.includes(fixture.landing) || fixture.repo?.governance !== 'enabled' || fixture.evidence_merge !== undefined)) errors.push(`fixture.landing is one of ${LANDINGS.join(', ')}, in an enabled repository: what the live landing read finds on GitHub`);
-  if (fixture.ready_pulls !== undefined && (fixture.repo?.governance !== 'enabled' || !Array.isArray(fixture.ready_pulls) || !fixture.ready_pulls.length || !fixture.ready_pulls.every(number => Number.isInteger(number) && number > 0))) errors.push('fixture.ready_pulls is a list of open pull request numbers, in an enabled repository');
+  errors.push(...require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packErrors(fixture, LANDINGS));
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
   if (fixture.governance_parts !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !fixture.governance_parts || typeof fixture.governance_parts !== 'object' || Array.isArray(fixture.governance_parts)
     || Object.keys(fixture.governance_parts).some(key => !['app', 'store'].includes(key))
@@ -1055,7 +1054,6 @@ class Fixture {
     fs.mkdirSync(bin);
     fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'gh.exe' : 'gh'), '');
     const slow = path.join(bin, 'slow.cjs');
-    const paged = require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packGh(bin, spec, this);
     if (slowProposal) fs.writeFileSync(slow, 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000);');
     const preload = path.join(bin, 'transport.cjs');
     // A slow computer: the governance hook's process waits this long before it loads, as a busy runner
@@ -1074,8 +1072,7 @@ cp.spawnSync = function(file, args, options) {
     if (delay < ${spec.closure_delay_ms || 0}) return { error: Object.assign(new Error('ETIMEDOUT'), {code:'ETIMEDOUT'}) };
   }
   if (${slowProposal}) return original(process.execPath, [${JSON.stringify(slow)}, ...args], options);
-  const page = (${paged})(args);
-  if (page !== null) return { status: 0, stdout: page, stderr: '' };
+  const page = (${require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packGh(bin, spec, this)})(args); if (page !== null) return { status: 0, stdout: page, stderr: '' };
   let body = args[0] === 'api' && (args[3] === 'GET' || (args[3] === 'POST' && args[4] === 'graphql')) && responses[args[4]];
   // Authority-only rows have a PR without closing references. Explicit closure fixtures
   // override these safe PR facts; all unspecified issue and repository reads still fail.

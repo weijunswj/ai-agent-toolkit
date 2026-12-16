@@ -88,6 +88,17 @@ cp.spawnSync = (file, args, options) => {
   return `--require "${file.replace(/\\/g, '/')}"`;
 }
 
+// What is wrong with a pack row's landing keys: `landing` (one of `landings`, what the live landing read
+// finds) and `ready_pulls` (the open, ready pull requests packGh answers with).
+function packErrors(fixture, landings) {
+  const enabled = fixture.repo?.governance === 'enabled';
+  const errors = [];
+  if (fixture.landing !== undefined && (!landings.includes(fixture.landing) || !enabled || fixture.evidence_merge !== undefined)) errors.push(`fixture.landing is one of ${landings.join(', ')}, in an enabled repository: what the live landing read finds on GitHub`);
+  const ready = fixture.ready_pulls;
+  if (ready !== undefined && (!enabled || !Array.isArray(ready) || !ready.length || !ready.every(number => Number.isInteger(number) && number > 0))) errors.push('fixture.ready_pulls is a list of open pull request numbers, in an enabled repository');
+  return errors;
+}
+
 // The hook pack's landing reads (toolkit-hook-pack.cjs #githubFixture), as the source of a function like
 // pagedGh's: with `ready_pulls` those pull requests are open and ready, the first at the working folder's
 // `head`, and the merged binding is read at the folder's first commit, which holds the required check's
@@ -102,4 +113,4 @@ function packGh(root, { repo, ready_pulls: ready }, { work, home, head }) {
   return `args => (${ready ? "args[1] !== '-i'" : "args[1] === '--paginate'"} ? require(${JSON.stringify(__filename)}).pagedGh(${JSON.stringify(live)}, ${JSON.stringify(repository)})(args) : null)`;
 }
 
-module.exports = Object.freeze({ facts, pagedGh, packGh, ghPreload, green, running, sha, VERSION_FILE });
+module.exports = Object.freeze({ facts, pagedGh, packErrors, packGh, ghPreload, green, running, sha, VERSION_FILE });
