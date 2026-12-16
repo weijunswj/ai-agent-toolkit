@@ -57,12 +57,12 @@ test('red-first (#1808 row 38): a fix-round head with no return and no review is
   assert.ok(section.startsWith(`${MOVED_TITLE} (1):\n- PR #21 moved from its G2 PASS at ddddddd to eeeeeee (more than a clean main merge or a version-only bump), and no review of that head is assigned or running\n`), section);
   assert.match(section, /Each needs a delta review \(`node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --pr <n> --out <file>` says so\): assign it this turn \(node "[^"]*programme\.cjs" assign --issue <task> --role G2 --assignment g2d-<task>-pr<n>, its id naming pr<n>\) and start it/);
   // The task from the cache's builders, when it records one.
-  assert.match(movedOf(movedCase(t, { builders: [{ issue: 11, pr: 21, builder: 'f'.repeat(32) }] })), /- PR #21 \(#11\) moved from its G2 PASS/);
+  assert.match(movedOf(movedCase(t, { builders: [{ issue: 11, pr: 21, builder: 'f'.repeat(32), at: iso(NOW - 9 * HOUR) }] })), /- PR #21 \(#11\) moved from its G2 PASS/);
   // A delta review this chat launched after the PASS (parked or not), or assigned on this computer after it: quiet.
   assert.equal(movedOf(movedCase(t, { then: fx => fx.launch(61, { gate: 'G2', hoursAgo: 1, brief: 'Assignment: g2d-11-pr21' }) })), '', 'started');
   assert.equal(movedOf(movedCase(t, { then: fx => fx.held(62, { gate: 'G2', hoursAgo: 1, brief: 'FIRST TURN: reply only READY, then stop. The controller sends the go-ahead.\nAssignment: g2d-11-pr21' }) })), '', 'parked');
   assert.equal(movedOf(movedCase(t, { then: fx => fx.record(null, 'g2d-11-pr21', { issue: 11 }) })), '', 'assigned here (its id names pr21)');
-  assert.equal(movedOf(movedCase(t, { builders: [{ issue: 11, pr: 21, builder: 'f'.repeat(32) }], then: fx => fx.record(null, 'g2d-11-r2', { issue: 11 }) })), '', 'assigned here on its task');
+  assert.equal(movedOf(movedCase(t, { builders: [{ issue: 11, pr: 21, builder: 'f'.repeat(32), at: iso(NOW - 9 * HOUR) }], then: fx => fx.record(null, 'g2d-11-r2', { issue: 11 }) })), '', 'assigned here on its task');
   // Not a review of this head: the reviewer that wrote the PASS (launched before it), one since archived, a
   // closed assignment, a G1, or a G2 for another pull request.
   for (const [why, then] of [

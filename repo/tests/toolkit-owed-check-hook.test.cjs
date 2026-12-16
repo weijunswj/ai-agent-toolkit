@@ -1028,7 +1028,7 @@ function fixDue(t, { verdict = 'FAIL', lows: givenLows = null, mediums: givenMed
   const fx = fixture(t).controller();
   if (message) fx.send({ to: message.to }, { hoursAgo: message.hoursAgo });
   fx.writeTranscript();
-  fx.builders = [{ issue: 7, pr: 2, builder: cache.gateSessionHash(CHILD(9)) }];
+  fx.builders = [{ issue: 7, pr: 2, builder: cache.gateSessionHash(CHILD(9)), at: iso(NOW - 9 * HOUR) }];
   fx.net([]).desktop();
   // The builder's own session file, not one this chat started.
   fs.writeFileSync(path.join(fx.sessions, `${CHILD(9)}.json`), JSON.stringify({ sessionId: CHILD(9), title: 'G1 builder 7', isArchived: false, completedTurns: 3,
@@ -1076,7 +1076,7 @@ test('red-first (G2 L1 on PR 1737): a FAIL on a stacked task\'s non-primary PR n
   const doc = { issue: 7, pr: { number: 1, state: 'MERGED', head: 'b'.repeat(40) },
     prs: [{ number: 1, state: 'MERGED', merge_sha: 'b'.repeat(40) }, { number: 2, state: 'OPEN', merge_sha: null }],
     private: { gate_sessions: [{ assignment: 'g1-7-a', role: 'G1', at: iso(NOW - 9 * HOUR), host: 'claude-code', session: CHILD(9), closed_at: null }] } };
-  fx.builders = state.prBuilders({ outcomes: [{ issue: 7 }] }, new Map([[7, doc]])).map(({ issue, pr, session }) => ({ issue, pr, builder: cache.gateSessionHash(session) }));
+  fx.builders = cache.hashBuilders(state.prBuilders({ outcomes: [{ issue: 7 }] }, new Map([[7, doc]])));
   fx.net([]).desktop();
   fs.writeFileSync(path.join(fx.sessions, `${CHILD(9)}.json`), JSON.stringify({ sessionId: CHILD(9), title: 'G1 builder 7', isArchived: false, completedTurns: 3,
     lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 3 * HOUR }));

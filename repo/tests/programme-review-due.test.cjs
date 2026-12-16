@@ -179,18 +179,18 @@ test('the cache builders part: hashes only, refused whole when malformed, patche
   try {
     const deps = { attentionDir: dir, now: () => iso(START) };
     const hash = cache.gateSessionHash('local_00000000-0000-4000-8000-000000000003');
-    assert.equal(cache.writeCache('acme/app', { complete: true, net: [], builders: [{ issue: 5, pr: 50, builder: hash }] }, deps), true);
-    assert.deepEqual(cache.readCache('acme/app', deps).builders, [{ issue: 5, pr: 50, builder: hash }]);
+    assert.equal(cache.writeCache('acme/app', { complete: true, net: [], builders: [{ issue: 5, pr: 50, builder: hash, at: iso(START) }] }, deps), true);
+    assert.deepEqual(cache.readCache('acme/app', deps).builders, [{ issue: 5, pr: 50, builder: hash, at: iso(START) }]);
     assert.doesNotMatch(fs.readFileSync(cache.cacheFile('acme/app', deps), 'utf8'), /local_/, 'no session ID in the cache');
-    assert.equal(cache.patchBuilders('acme/app', 6, [{ issue: 6, pr: 60, builder: hash }], deps), true);
+    assert.equal(cache.patchBuilders('acme/app', 6, [{ issue: 6, pr: 60, builder: hash, at: iso(START) }], deps), true);
     assert.deepEqual(cache.readCache('acme/app', deps).builders.map(entry => entry.pr), [50, 60]);
     assert.equal(cache.patchBuilders('acme/app', 5, [], deps), true);
     assert.deepEqual(cache.readCache('acme/app', deps).builders.map(entry => entry.pr), [60]);
-    cache.writeCache('acme/app', { complete: true, net: [], builders: [{ issue: 5, pr: 50, builder: 'not-a-hash' }] }, deps);
+    cache.writeCache('acme/app', { complete: true, net: [], builders: [{ issue: 5, pr: 50, builder: 'not-a-hash', at: iso(START) }] }, deps);
     assert.deepEqual([cache.readCache('acme/app', deps).builders, cache.readCache('acme/app', deps).builders_unknown], [null, 'MALFORMED']);
     // From the task documents: each open PR's newest builder with a recorded session.
     const doc = { issue: 5, pr: { number: 50, state: 'OPEN', head: HEAD }, private: { gate_sessions: [session('g1-4', 'G1', 1), session('g1-5', 'G1', 2)] } };
-    assert.deepEqual(state.prBuilders({ outcomes: [{ issue: 5 }] }, new Map([[5, doc]])), [{ issue: 5, pr: 50, session: 'local_00000000-0000-4000-8000-000000000002' }]);
+    assert.deepEqual(state.prBuilders({ outcomes: [{ issue: 5 }] }, new Map([[5, doc]])), [{ issue: 5, pr: 50, session: 'local_00000000-0000-4000-8000-000000000002', at: session('g1-5', 'G1', 2).at }]);
     assert.deepEqual(state.prBuilders({ outcomes: [{ issue: 5 }] }, new Map([[5, { ...doc, pr: { ...doc.pr, state: 'MERGED' } }]])), []);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
@@ -204,10 +204,52 @@ test('red-first: prBuilders names the builder of every open task PR, the tracked
     prs: [{ number: 1561, state: 'MERGED', merge_sha: HEAD }, { number: 1731, state: 'OPEN', merge_sha: null }, { number: 1733, state: 'OPEN', merge_sha: null }, { number: 1600, state: 'CLOSED', merge_sha: null }],
     private: { gate_sessions: [session('g1-a', 'G1', 1), session('g1-b', 'G1', 2)] } };
   const builder = 'local_00000000-0000-4000-8000-000000000002';
-  assert.deepEqual(state.prBuilders({ outcomes: [{ issue: 1467 }] }, new Map([[1467, doc]])), [{ issue: 1467, pr: 1731, session: builder }, { issue: 1467, pr: 1733, session: builder }]);
+  assert.deepEqual(state.prBuilders({ outcomes: [{ issue: 1467 }] }, new Map([[1467, doc]])), [{ issue: 1467, pr: 1731, session: builder, at: iso(START - 8 * 600000) }, { issue: 1467, pr: 1733, session: builder, at: iso(START - 8 * 600000) }]);
   // The tracked PR open too, and listed again in the history: once each.
   const open = { ...doc, pr: { number: 1733, state: 'OPEN', head: HEAD } };
   assert.deepEqual(state.prBuilders({ outcomes: [{ issue: 1467 }] }, new Map([[1467, open]])).map(entry => entry.pr), [1731, 1733]);
+});
+
+// #1808 "One PR on two tasks empties the builder list" (16 Dec 2026): two tasks held one pull request, the
+// writer listed it once per task, and the reader refuses a repeated pull request, so EVERY builder was lost
+// ("the pull requests' builders, MALFORMED"). The real writer, hash and reader. Red on 00850f8: null, MALFORMED.
+const CACHE = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+const builderCache = t => {
+  const dir = require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'builders-shared-'));
+  t.after(() => require('node:fs').rmSync(dir, { recursive: true, force: true }));
+  return { attentionDir: dir, now: () => iso(START) };
+};
+const shown = deps => (CACHE.readCache('acme/app', deps).builders || []).map(entry => [entry.issue, entry.pr, entry.builder]);
+const LOCAL = n => `local_00000000-0000-4000-8000-00000000000${n}`;
+const holder = (issue, prs, sessions) => [issue, { issue, pr: null, prs: prs.map(number => ({ number, state: 'OPEN' })), private: { gate_sessions: sessions } }];
+
+test('a pull request two tasks hold gets one builder, the newest, and the other pull requests keep theirs', t => {
+  const deps = builderCache(t);
+  const docs = new Map([holder(5, [50, 51], [session('g1-5', 'G1', 1)]), holder(6, [50], [session('g1-6', 'G1', 2)])]);
+  const hashed = CACHE.hashBuilders(state.prBuilders({ outcomes: [{ issue: 5 }, { issue: 6 }] }, docs));
+  CACHE.writeCache('acme/app', { complete: true, net: [], builders: hashed }, deps);
+  assert.equal(CACHE.readCache('acme/app', deps).builders_unknown, null);
+  assert.deepEqual(shown(deps), [[5, 51, CACHE.gateSessionHash(LOCAL(1))], [6, 50, CACHE.gateSessionHash(LOCAL(2))]]);
+});
+
+// Its second hole: after a write on ONE task, the patch dropped the other task's entry for the same pull
+// request, so a write on the older task put the older builder back. Red on 00850f8: task 5's builder.
+test('a write on the older of two tasks keeps the newer builder of the pull request both hold', t => {
+  const deps = builderCache(t);
+  const docs = new Map([holder(5, [50, 51], [session('g1-5', 'G1', 1)]), holder(6, [50], [session('g1-6', 'G1', 2)])]);
+  const only = issue => CACHE.hashBuilders(state.prBuilders({ outcomes: [{ issue }] }, docs));
+  CACHE.writeCache('acme/app', { complete: true, net: [], builders: only(6) }, deps);
+  assert.equal(CACHE.patchBuilders('acme/app', 5, only(5), deps), true);
+  assert.deepEqual(shown(deps), [[6, 50, CACHE.gateSessionHash(LOCAL(2))], [5, 51, CACHE.gateSessionHash(LOCAL(1))]]);
+  // The newer task's own write still replaces the older builder, in either order.
+  CACHE.writeCache('acme/app', { complete: true, net: [], builders: only(5) }, deps);
+  assert.equal(CACHE.patchBuilders('acme/app', 6, only(6), deps), true);
+  assert.deepEqual(shown(deps), [[5, 51, CACHE.gateSessionHash(LOCAL(1))], [6, 50, CACHE.gateSessionHash(LOCAL(2))]]);
+  // Two entries for one pull request, or one with no time, still refuse the list: a broken writer is seen.
+  for (const broken of [[...only(5), ...only(6)], only(5).map(({ at: _at, ...entry }) => entry)]) {
+    CACHE.writeCache('acme/app', { complete: true, net: [], builders: broken }, deps);
+    assert.deepEqual([CACHE.readCache('acme/app', deps).builders, CACHE.readCache('acme/app', deps).builders_unknown], [null, 'MALFORMED']);
+  }
 });
 
 // G2 r2 M1 on PR 1653 (disputed; the controller chose to fix the real path, option A). The reviewer's
