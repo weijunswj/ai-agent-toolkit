@@ -1,5 +1,25 @@
 # Toolkit Changelog
 
+## 3.315.2
+
+### Fixed
+
+- **Dependabot can update its own pull requests again:** the "Toolkit: no force pushes" ruleset now leaves out Dependabot's own branches, which it force-pushes to rebase or recreate a pull request. Every other branch stays covered, and nobody can bypass it.
+- **An older ruleset that stops Dependabot is repaired:** the governance check and the governance table show it as drift, and the settings question offers to leave Dependabot's branches out. Toolkit's own ruleset is also repaired when a turn-on finishes. The repository's own ruleset changes only after the question names it and you say yes. Only the list of branches is written, and everything else is read back unchanged.
+- **Governance can be turned back on after a turn-off that left a programme file:** a merged programme file that turns governance off is now treated like a fresh repository. Setup asks for the evidence store, makes the parent issue and prepares one pull request that replaces the file.
+- **A part-installed plain-text check no longer blocks a turn-on:** when the checkout has the check's settings but not its script or workflow, the setup pull request adds the missing files.
+- **The "not ready" line names the cause:** when a turn-on pull request cannot be prepared, the line says which file or read stopped it and how to fix that, and no longer sends the agent back into the same step.
+- **A gate outside a programme no longer clears another one's waiting start:** `Assignment: none` was read as an assignment id, so when one such gate started, every other refused start marked `none` stopped waiting and nothing named it again. `none` (any case) now counts as no id, as the launch check already reads it, and only the same title clears such a start.
+- **The advice on being woken for a gate says what a refused idle notice means:** the app's answer "no idle subscription was made" names Remote Control among other cases, and was read as Remote Control stopping the notice. It comes from asking by the session's `local_` id. The line after a gate start now says the notice works with Remote Control on or off, to ask by the exact listed name (with its `[ref]` when two share the name), and to send the call again to the name after that answer.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** the "Toolkit: no force pushes" ruleset now excludes `refs/heads/dependabot/**/*`. An older copy reads that as no ruleset and would add the old one back, which stops Dependabot again. It also adds the finding code `RULESET_BLOCKS_DEPENDABOT`, which older copies do not know.
+
+### Changed
+
+- **The turn-end check no longer says the app refuses every start outside the owner's turns:** it says the app may refuse them and names the one case the app allows, a side-sessions-event turn right after the owner's own turn (or after another such turn) for a step the owner asked for. The host contract says the same, and describes a waiting start as matched by its assignment id rather than by the whole line.
+
 ## 3.315.1
 
 ### Fixed
