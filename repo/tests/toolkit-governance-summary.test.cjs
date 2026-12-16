@@ -315,6 +315,7 @@ function namesCheckFirst(out, number, head) {
   const merge = out.indexOf(`gh pr merge ${number} --merge --match-head-commit ${head}`);
   assert.ok(check > 0 && forHead > check && merge > forHead, out);
   assert.match(out, /on exit 0 only, gh pr merge/, out);
+  assert.match(out, /on exit 2[^.;]* run the check again/, out);
   assert.doesNotMatch(out, /repo\/scripts\/toolkit-auto-merge-eligible\.cjs" --base[^\n]*\|/, 'never piped');
 }
 

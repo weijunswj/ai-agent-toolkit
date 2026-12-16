@@ -11,8 +11,8 @@
 // load graph (toolkit-hook-graph.cjs) at the merge base, the base tip and the head; the full check also reads whether the repository's
 // governance setup is complete (toolkit-governance-ready.cjs) and waits while it is not.
 //
-//   node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit> --head <commit> --body-file <file|-> [--json]
-//   node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit> --head <commit> --scope-only [--json]
+//   node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit|origin/branch> --head <commit> --body-file <file|-> [--json]
+//   node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit|origin/branch> --head <commit> --scope-only [--json]
 //
 // --body-file is the pull request body as GitHub has it now, saved by whoever runs the check (`gh pr
 // view N --json body --jq .body`, or a connector read), or - for standard input. --scope-only reads
@@ -319,14 +319,15 @@ function hookReach(graphs, blobs, commits) {
   return { reached, data };
 }
 
-// The verdict for the pull request from `base` to `head` in the repository at `cwd`, or null when
-// git cannot read it. `userHome` is for tests (minToolkitRaise); `deadline` (a performance.now() time)
+const SHA = /^[0-9a-f]{7,64}$/i;
+
+// The verdict for the pull request from `base` to `head` (commit IDs) in the repository at `cwd`, or null
+// when git cannot read it. `userHome` is for tests (minToolkitRaise); `deadline` (a performance.now() time)
 // bounds the hook graph walk (hookReach), which past it makes the pull request wait.
 // A git process costs most of the time on a busy Windows computer, and the merge hold runs this
 // inside a hook call: one merge base, one tree listing per commit (the changed paths and the marker
 // come from the trees) and one batch read of every text the check compares or the walk reads.
 function eligibilityOf(cwd, base, head, { userHome, deadline = Infinity } = {}) {
-  const SHA = /^[0-9a-f]{7,64}$/i;
   if (!SHA.test(String(base)) || !SHA.test(String(head))) return null;
   let graphs;
   try { graphs = require('./toolkit-hook-graph.cjs'); } catch { return { eligible: false, reasons: [{ path: HOOK_GRAPH, why: 'the hook load graph reader could not load' }] }; }
@@ -393,6 +394,31 @@ function commitOf(cwd, ref) {
   if (!/^[\w./-]+$/.test(String(ref)) || String(ref).startsWith('-')) return null;
   const sha = (git(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]) || '').trim();
   return /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
+}
+
+// The command line's --base as a commit ID: one given as such, or origin/<branch>, the form Toolkit's
+// landing steps print, read as this folder's copy of that branch, which is what the merge hold reads.
+// { commit } or { problem }. No other name counts: a local branch may already hold the pull request's own
+// commits, and git itself would pick a tag or a local branch called origin/<branch> before origin's.
+function commandBase(cwd, base) {
+  if (SHA.test(base)) return { commit: base };
+  const branch = /^origin\/([\w./-]+)$/.exec(base)?.[1];
+  if (!branch) return { problem: `--base ${base} is neither a commit ID nor origin/<branch>.` };
+  const twin = [`refs/tags/${base}`, `refs/heads/${base}`].find(ref => commitOf(cwd, ref));
+  if (twin) return { problem: `${base} names more than one thing here: ${twin} has the same name as origin's branch. Give --base as a commit ID.` };
+  const commit = commitOf(cwd, `refs/remotes/${base}`);
+  return commit ? { commit } : { problem: `${base} is not on this computer. Run git fetch origin ${branch}:refs/remotes/${base}` };
+}
+
+// Why git could not read the changes from `base` (a commit ID) to `head`, with what fixes it.
+function unreadReason(cwd, base, head) {
+  if (!SHA.test(head)) return `--head ${head} is not a commit ID: give the pull request's full commit ID.`;
+  for (const [name, commit] of [['base', base], ['head', head]]) {
+    if (commitOf(cwd, commit)) continue;
+    return commit.length < 40 ? `--${name} ${commit} names no single commit on this computer: give its full commit ID.` : `The ${name} commit is not on this computer. Run git fetch origin ${commit}`;
+  }
+  if ((git(cwd, ['rev-parse', '--is-shallow-repository']) || '').trim() === 'true') return 'This clone is shallow, so the two share no commit here. Run git fetch --unshallow origin';
+  return 'Git could not compare the base and the head: check that both are in this repository.';
 }
 
 // The UAT verdict in a pull request body: { state, detail, problem, ready, mergeable }. `state` is
@@ -642,8 +668,8 @@ function readBody(file, cwd, stdin) {
   } catch { return null; }
 }
 
-const USAGE = 'Usage: node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit> --head <commit> --body-file <file|-> [--json]\n'
-  + '   or: node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit> --head <commit> --scope-only [--json]\n'
+const USAGE = 'Usage: node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit|origin/branch> --head <commit> --body-file <file|-> [--json]\n'
+  + '   or: node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit|origin/branch> --head <commit> --scope-only [--json]\n'
   + '--body-file is the pull request body, read for its UAT line. --scope-only reads the merge scope alone and grants no merge readiness.\n'
   + 'With --json, "ready" is the answer; "eligible" is the merge scope alone; "uat.mergeable" says whether the UAT line lets it merge, and "uat.ready" whether the owner owes nothing (false for an owner test after the merge).\n';
 const SCOPE_WAITS = 'Waits for the owner\'s typed merge: this pull request changes the merge rules.';
@@ -672,8 +698,9 @@ function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = pro
   const base = value('--base');
   const head = value('--head');
   if (!base || !head || scopeOnly === withBody || (withBody && (!bodyFile || (bodyFile !== '-' && bodyFile.startsWith('--'))))) { stderr.write(USAGE); return 2; }
-  const scope = eligibilityOf(cwd, base, head);
-  if (!scope) { stderr.write('The pull request\'s changes could not be read from git, so its merge scope is unknown. It waits for the owner\'s typed merge.\n'); return 2; }
+  const from = commandBase(cwd, base);
+  const scope = from.commit ? eligibilityOf(cwd, from.commit, head) : null;
+  if (!scope) { stderr.write(`The pull request's changes could not be read from git, so nothing was decided about its merge.\n${from.problem || unreadReason(cwd, from.commit, head)}\nFix that, then run this check again before any merge.\n`); return 2; }
   const scopeLines = scope.eligible ? [] : [SCOPE_WAITS, ...scope.reasons.map(entry => `- ${entry.path}: ${entry.why}`)];
   if (scopeOnly) {
     if (json) stdout.write(`${JSON.stringify(scope, null, 2)}\n`);

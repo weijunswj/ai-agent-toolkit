@@ -644,12 +644,32 @@ class TakeoverRun {
 
   recordId(number) { return `${this.prefix}${String(number).padStart(3, '0')}`; }
 
-  // Read straight before posting.
-  freeNumber() {
+  // Whether the parent's own state shows that no controller ever held it: setup still holds it at the epoch
+  // it gave it, with no takeover and no retired holder noted.
+  neverHeld(doc) {
+    return doc.fence.holder_session === state.SETUP_HOLDER && doc.fence.epoch === 1 && !takeoversOf(doc).length && !(doc.private?.retired_holders || []).length;
+  }
+
+  // When governance was first turned on here: the first commit of the programme file, which stays in place,
+  // and keeps its history, while governance is off. NaN when its history could not be read back to it.
+  governedSince(branch) {
+    const file = state.BINDING_FILE.replace(/\\/g, '/');
+    const { rows, floor } = this.list(`repos/${this.repository}/commits?sha=${encodeURIComponent(branch)}&path=${encodeURIComponent(file)}`, { pages: 1, at: row => row?.commit?.committer?.date, enough: () => true });
+    return floor ? NaN : ms(rows.at(-1)?.commit?.committer?.date);
+  }
+
+  // Read straight before posting. With older comments left unread and no record among those read, the number
+  // is 001 only when nothing can be further back: no controller ever held the parent, and the comments were
+  // read back past the day governance was first turned on, so an earlier time with it on was read too.
+  freeNumber({ doc, branch }) {
     const { rows, floor } = this.newestComments({ pages: NUMBER_PAGES, enough: found => this.nextNumber(found) !== null });
-    const number = this.nextNumber(rows) ?? (floor ? null : 1);
-    if (number === null) throw new ProgrammeError('RECORD_NUMBER_UNREADABLE', `No ${this.prefix} record is among the newest ${rows.length} comments of ${this.repository}, so the next record number is not known. Nothing was written.`);
-    return number;
+    const number = this.nextNumber(rows);
+    if (number !== null) return number;
+    const fresh = this.neverHeld(doc);
+    if (!floor || (fresh && ms(floor) < this.governedSince(branch))) return 1;
+    throw new ProgrammeError('RECORD_NUMBER_UNREADABLE', `No ${this.prefix} record is among the newest ${rows.length} comments of ${this.repository}, and one may be further back, so the next record number is not known. Nothing was written. `
+      + `Controller: find the newest one with programme.cjs trace ${this.parent} and a search of the repository's comments for ${this.prefix}, comment "Newest record: ${this.prefix}<number>" on #${this.parent}, then run takeover again. `
+      + `If there is none, ${fresh ? `comment "No record yet: ${this.prefix}000" there instead` : 'stop and report that to the owner'}.`);
   }
 
   lineFor(facts, number) {
@@ -677,7 +697,7 @@ class TakeoverRun {
   }
 
   post(facts) {
-    const line = this.lineFor(facts, this.freeNumber());
+    const line = this.lineFor(facts, this.freeNumber(facts));
     const known = new Set(this.comments.map(row => row.id));
     let answer;
     try { answer = this.transport.request('POST', `repos/${this.repository}/issues/${this.parent}/comments`, { body: line }); }
@@ -918,7 +938,7 @@ class TakeoverRun {
       result.asks = this.asks(facts, work);
     }
     if (facts.holds.every(error => error.code === 'OLD_WRITER_ACTIVE')) {
-      try { result.record = { line: this.lineFor(facts, this.freeNumber()), ready: result.ready, carrier: `comment on #${this.parent}` }; }
+      try { result.record = { line: this.lineFor(facts, this.freeNumber(facts)), ready: result.ready, carrier: `comment on #${this.parent}` }; }
       catch (error) {
         if (!error.code) throw error;
         result.ready = false;

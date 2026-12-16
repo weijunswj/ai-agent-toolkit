@@ -71,10 +71,11 @@ const COMMANDS = Object.freeze(['status', 'discover', 'enable', 'disable', 'chec
 // the merge through only after that check answered ready in the session; 10 Dec 2026, an update merged
 // without it was refused). `pull` is { number, head, base } when known.
 function landsLine(pull) {
-  const commands = new (require('./toolkit-landing-commands.cjs').LandingCommands)();
+  const { LandingCommands } = require('./toolkit-landing-commands.cjs');
+  const commands = new LandingCommands();
   const head = pull?.head || '<its full head>';
   const number = pull?.number || '<n>';
-  return `run ${commands.eligibility({ base: `origin/${pull?.base || '<default branch>'}`, head })} alone (its body saved to that file first) and, on exit 0 only, ${require('./toolkit-landing-commands.cjs').LandingCommands.merge(number, head)}`;
+  return `run ${commands.eligibility({ base: `origin/${pull?.base || '<default branch>'}`, head })} alone (its body saved to that file first) and, on exit 0 only, ${LandingCommands.merge(number, head)} (${LandingCommands.unread})`;
 }
 const RAISE_LANDS = pull => `It only raises min_toolkit, so with task auto-merge on it lands once its checks pass: ${landsLine(pull)}, with one notice to the owner after and no merge card; with it off, the owner merges it with the merge card.`;
 const UPDATE_LANDS = pull => `With task auto-merge on, an update that only raises min_toolkit lands once its checks pass: ${landsLine(pull)}, with one notice to the owner after; any other goes to the owner's merge card.`;

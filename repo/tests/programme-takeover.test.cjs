@@ -493,6 +493,82 @@ test('8 a number another comment took first: the record moves to the next free o
   wroteNothing(far, unknown, 'no number');
 });
 
+// The first controller takeover in a repository with a long history (16 Dec 2026, live): setup had just
+// drawn the parent, over 1,000 older comments were there, and the takeover refused because it could not
+// tell "no record yet" from "record further back".
+const SETUP = { session: 'toolkit-setup', prefix: PREFIX };
+const turned = (fx, governance) => fx.github.putFile('.github/toolkit-programme.json', { governance }, `Set repository governance ${governance}`);
+const chat = fx => { for (let n = 0; n < 1001; n += 1) fx.github.addComment(423, { body: 'chat' }); };
+
+test('a fresh parent past 1,000 comments starts at 001: setup still holds it, and every comment since governance was first turned on was read', () => {
+  const fx = fixture({ holder: SETUP });
+  chat(fx);
+  turned(fx, 'enabled');
+  const dry = fx.dry();
+  assert.deepEqual(dry.result?.holds, [], JSON.stringify(dry.result?.holds || dry.error?.message));
+  assert.ok(dry.result.record.line.startsWith(`${PREFIX}001 TAKEOVER: `), dry.result.record.line);
+  wroteNothing(fx, dry, 'the dry run');
+  const run = fx.takeover();
+  assert.equal(run.error, null, run.error?.message);
+  assert.equal(run.result.record.record_id, `${PREFIX}001`);
+  assert.deepEqual([fx.fence().epoch, fx.fence().holder_session], [2, NEW]);
+  // Governance on, off and on again with no controller and no record in either time: still a first takeover.
+  const again = fixture({ holder: SETUP });
+  chat(again);
+  for (const governance of ['enabled', 'disabled', 'enabled']) turned(again, governance);
+  assert.equal(again.takeover().result?.record.record_id, `${PREFIX}001`);
+});
+
+test('a parent past 1,000 comments that may have an earlier record refuses and says what to do, and that way out works', () => {
+  const refuses = (fx, why) => {
+    const run = fx.takeover();
+    assert.equal(run.error?.code, 'RECORD_NUMBER_UNREADABLE', why);
+    wroteNothing(fx, run, why);
+    const { result } = fx.dry();
+    assert.deepEqual([result.ready, result.record, result.holds.map(entry => entry.code)], [false, null, ['RECORD_NUMBER_UNREADABLE']], why);
+    return run.error.message;
+  };
+  // An earlier controller, its record further back than the comments read.
+  const held = fixture();
+  turned(held, 'enabled');
+  held.github.addComment(423, { body: `${PREFIX}007 TAKEOVER: an earlier controller` });
+  chat(held);
+  held.wait(11);
+  const message = refuses(held, 'a controller holds the parent');
+  assert.match(message, /programme\.cjs trace 421/);
+  assert.ok(message.includes(`"Newest record: ${PREFIX}<number>"`), message);
+  assert.match(message, /If there is none, stop and report that to the owner/);
+  held.github.addComment(421, { body: `Newest record: ${PREFIX}007` });
+  held.wait(11);
+  assert.equal(held.takeover().result?.record.record_id, `${PREFIX}008`, 'the way out it names works');
+  // Governance off and on again: setup drew a new parent document, but the earlier time left a record.
+  const off = fixture({ holder: SETUP });
+  turned(off, 'enabled');
+  off.github.addComment(423, { body: `${PREFIX}007 OWNER-DECISION: from the earlier time` });
+  turned(off, 'disabled');
+  chat(off);
+  turned(off, 'enabled');
+  assert.ok(refuses(off, 'an earlier time with governance on').includes(`If there is none, comment "No record yet: ${PREFIX}000"`));
+  off.github.addComment(421, { body: `No record yet: ${PREFIX}000` });
+  assert.equal(off.takeover().result?.record.record_id, `${PREFIX}001`);
+  // Each trace of an earlier controller on the parent itself refuses, however far back the comments were read.
+  for (const [why, change] of [
+    ['a retired holder', doc => { doc.private.retired_holders = ['desk-controller-0']; }],
+    ['an earlier takeover', doc => { doc.private.takeovers = [{ comment_id: 5, from_epoch: 0 }]; }],
+    ['a later epoch', doc => { doc.fence.epoch = 3; }],
+  ]) {
+    const fx = fixture({ holder: SETUP });
+    fx.other().mutate('parent', 421, { writer: SETUP, authorise: false, change: doc => { change(doc); return doc; } });
+    chat(fx);
+    turned(fx, 'enabled');
+    refuses(fx, why);
+  }
+  // Nothing says when governance was first turned on.
+  const blank = fixture({ holder: SETUP });
+  chat(blank);
+  refuses(blank, 'no commit of the programme file');
+});
+
 // --- The closure matrix ---
 
 const refused = code => ({ code });
