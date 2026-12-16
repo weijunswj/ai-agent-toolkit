@@ -8,12 +8,14 @@
 // commit or an internal name: those stay in the details.
 //
 // OpenProblems remembers the problems still open on this computer, so a report opens once per problem.
-// Every app's session starts share that record, and each run settles only what it looked at itself.
+// Every app's session starts share that record. A start closes a problem only on proof that it got to
+// that step itself and found it passed (lookedAt): a step it skipped, or one that was offline, busy or
+// threw, proves nothing, so an unsolved problem never opens a second report.
 
 const crypto = require('node:crypto');
 
-// Every error the repository update can stop on. READERS_BUSY is no problem: another session start was
-// reading Toolkit's files, and the update runs at the next one.
+// Every error the repository update can stop on, in the order the update meets them. READERS_BUSY is no
+// problem: another session start was reading Toolkit's files, and the update runs at the next one.
 const REPO_ERRORS = Object.freeze({
   NOT_CONFIGURED: 'repo_path not configured',
   PATH_MISSING: 'repo_path does not exist',
@@ -27,7 +29,10 @@ const REPO_ERRORS = Object.freeze({
   MERGE_FAILED: 'fast-forward failed',
   READERS_BUSY: 'readers busy'
 });
-const FAILED_REPO_STATUSES = Object.freeze(['skipped', 'validation-failed', 'sync-delegation-failed']);
+// The update's last two steps fail under a status of their own.
+const LAST_STEPS = Object.freeze(['validation-failed', 'sync-delegation-failed']);
+const FAILED_REPO_STATUSES = Object.freeze(['skipped', ...LAST_STEPS]);
+const FINISHED_REPO_STATUSES = Object.freeze(['up-to-date', 'updated']);
 
 const SETUP_STEP = 'Say "setup toolkit" in {app}.';
 const SEE_CHECK = 'see Install check below';
@@ -53,7 +58,8 @@ const CAUSES = Object.freeze([
   { id: 'fetch-failed', errors: [REPO_ERRORS.FETCH_FAILED], happened: 'Toolkit could not check for updates.', todo: 'Check your internet connection. Toolkit tries again at the next start.' },
   { id: 'folder', errors: [REPO_ERRORS.NOT_CONFIGURED, REPO_ERRORS.PATH_MISSING, REPO_ERRORS.NOT_GIT, REPO_ERRORS.REMOTE_MISSING, REPO_ERRORS.REMOTE_MISMATCH, REPO_ERRORS.SWITCH_FAILED],
     happened: 'Toolkit did not update, because its own folder is missing or not set up the way it expects.' },
-  { id: 'diverged', errors: [REPO_ERRORS.NOT_FAST_FORWARD], happened: 'Toolkit did not update, because its own folder does not match the published version.' },
+  { id: 'diverged', errors: [REPO_ERRORS.NOT_FAST_FORWARD], happened: 'Toolkit did not update, because its own folder does not match the published version.',
+    hint: 'the configured Toolkit source checkout{folder} could not be moved on to the published version (`not fast-forward`): show the user any commits only that checkout has, and keep them unless the user says they can go' },
   { id: 'apply-failed', errors: [REPO_ERRORS.MERGE_FAILED], happened: 'Toolkit found an update but could not apply it.' },
   // The files have moved by now, or nothing was new: either way the check stopped the run.
   { id: 'validation-failed', happened: "Toolkit's checks on its own files did not pass, so it did not finish updating.", hint: 'check hook-light validation' },
@@ -69,53 +75,89 @@ const ORDER = new Map(CAUSES.map((row, index) => [row.id, index]));
 const MORE = 'There is more than one problem; the details list them all.';
 const digest = (parts) => crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16);
 
+// One key per cause. A cause that covers several errors has one key per error, so a second failure there
+// is a new problem. An error's own words end where a name, number or path starts: those differ at every start.
+function updateKey(status, error) {
+  const row = status !== 'skipped' ? CAUSES[ORDER.get(status)] : CAUSES.find((entry) => entry.errors?.includes(error)) || CAUSES[ORDER.get('repo-other')];
+  const single = LAST_STEPS.includes(row.id) || row.errors?.length === 1;
+  return { id: row.id, key: `update:${row.id}${single ? '' : `:${digest([error.split(/['"`\d\\/]/)[0].trim()])}`}` };
+}
+const UPDATE_STEPS = Object.freeze([...Object.values(REPO_ERRORS).filter((error) => error !== REPO_ERRORS.READERS_BUSY).map((error) => updateKey('skipped', error).key),
+  ...LAST_STEPS.map((status) => updateKey(status, '').key)]);
+const checkKey = (id, app) => `${CAUSES[ORDER.get(id)]?.shared ? '' : `${app}:`}check:${id}`;
+const copyKey = (id, app) => `${app}:copy:${id}`;
+
 function repoProblem(repo = {}) {
   const error = String(repo.error || '');
   if (!FAILED_REPO_STATUSES.includes(repo.status)) return null;
   if (repo.status === 'skipped' && (!error || error === REPO_ERRORS.READERS_BUSY)) return null;
-  const row = repo.status !== 'skipped' ? repo.status : CAUSES.find((entry) => entry.errors?.includes(error))?.id || 'repo-other';
   // The commit the run stopped at, not where it began: a second start begins where the first one ended.
-  return { id: row, key: `update:${row}`, facts: [repo.status, error, repo.toCommit || ''] };
+  return { ...updateKey(repo.status, error), facts: [repo.status, error, repo.toCommit || ''] };
 }
 
 function checkProblems(check, app) {
   if (check?.status !== 'action-required') return [];
   const failing = (check.checks || []).filter((entry) => entry.status === 'action-required');
-  if (!failing.length) return [{ id: 'install-check', key: `${app}:check:install-check`, facts: check.actions || [] }];
+  if (!failing.length) return [{ id: 'install-check', key: checkKey('install-check', app), facts: check.actions || [] }];
   return failing.map((entry) => {
-    const row = CAUSES[ORDER.get(entry.id)];
-    return { id: row ? row.id : 'other', key: `${row?.shared ? '' : `${app}:`}check:${entry.id || 'other'}`, facts: [entry.summary || '', entry.action || ''] };
+    return { id: ORDER.has(entry.id) ? entry.id : 'other', key: checkKey(entry.id || 'other', app), facts: [entry.summary || '', entry.action || ''] };
   });
 }
 
-function copyProblem(copy = {}, app, retries) {
+// A start that only compared the copy meets a refresh failure that is still open again: it learned nothing
+// new about it (no facts), and "nothing now" would be wrong while a person has to act.
+function copyProblem(copy = {}, app, retries, isOpen) {
+  const failed = copyKey('copy-refresh-failed', app);
+  if (copy.status === 'stale' && retries && isOpen(failed)) return { id: 'copy-refresh-failed', key: failed, facts: null };
   const id = { stale: retries ? 'copy-stale-retry' : 'copy-stale', 'refresh-failed': 'copy-refresh-failed' }[copy.status];
-  return id ? { id, key: `${app}:copy:${id}`, facts: copy.errors || [] } : null;
+  return id ? { id, key: copyKey(id, app), facts: copy.errors || [] } : null;
 }
 
 // Every problem a run found, in table order: { id, key, facts, happened, todo, hint, quiet }. `key` is the
-// same problem at every later start, in either app; `facts` is a digest of its technical detail.
-function problemsIn({ repo, nativePluginCache, installCheck }, { app = '', appName = 'your AI app', retries = false, folder = '' } = {}) {
+// same problem at every later start, in either app; `facts` is a digest of its technical detail, or null
+// when this run has none of its own. `isOpen` says whether a problem is already on record.
+function problemsIn({ repo, nativePluginCache, installCheck }, { app = '', appName = 'your AI app', retries = false, folder = '', isOpen = () => false } = {}) {
   const fill = (text) => text.replaceAll('{app}', () => appName).replaceAll('{folder}', () => folder);
-  return [...checkProblems(installCheck, app), repoProblem(repo), copyProblem(nativePluginCache, app, retries)].filter(Boolean)
+  return [...checkProblems(installCheck, app), repoProblem(repo), copyProblem(nativePluginCache, app, retries, isOpen)].filter(Boolean)
     .sort((left, right) => ORDER.get(left.id) - ORDER.get(right.id))
     .map(({ id, key, facts }) => {
       const row = CAUSES[ORDER.get(id)];
-      return Object.freeze({ id, key, facts: digest(facts), happened: fill(row.happened), todo: row.todo ? fill(row.todo) : '',
+      return Object.freeze({ id, key, facts: facts && digest(facts), happened: fill(row.happened), todo: row.todo ? fill(row.todo) : '',
         hint: row.hint ? fill(row.hint) : `check: ${repo.error}`, quiet: row.quiet === true });
     });
 }
 
-// Which open problems this run looked at, as a test on their keys. Only these can be settled by a run that
-// no longer finds them: an update that failed never reached the install check, one app's start never
-// checks the other's install, and a start that found readers busy did not update.
-function lookedAt({ repo, nativePluginCache, installCheck }, { app = '', checksInstall = false, lastRepoStatus = '' } = {}) {
-  const repoSeen = repo?.status ? repo.error !== REPO_ERRORS.READERS_BUSY : !FAILED_REPO_STATUSES.includes(lastRepoStatus);
-  const installSeen = checksInstall && installCheck !== undefined
-    && !(installCheck?.status === 'action-required' && !(installCheck.checks || []).length);
-  return (key) => (key.startsWith('update:') && repoSeen)
-    || (key.startsWith(`${app}:copy:`) && Boolean(nativePluginCache?.status))
-    || ((key.startsWith(`${app}:check:`) || key.startsWith('check:')) && installSeen);
+// One session start's own checks, in the install check's result shape. A check is added only once it
+// really looked: its entry, or null when there is nothing to say. One that was skipped, busy or threw is
+// not added, so it closes nothing. `looked` names them, because a check with nothing to say has no entry.
+class InstallChecks {
+  #checks = []; #looked = ['install-check'];
+
+  add(id, entry = null) {
+    this.#looked.push(id);
+    if (entry) this.#checks.push(entry);
+    return this;
+  }
+
+  result() {
+    const status = ['action-required', 'restart-required'].find((worst) => this.#checks.some((entry) => entry.status === worst)) || 'passed';
+    return { status, checks: this.#checks, looked: this.#looked,
+      actions: this.#checks.filter((entry) => entry.status !== 'passed' && entry.action).map((entry) => entry.action) };
+  }
+}
+
+// The one rule for closing a problem, as a test on its key: this run got to that step and found it passed.
+//   update  every step before the one it stopped at, all of them when it finished; an error outside the
+//           list, or another session reading the files, proves none
+//   copy    the app runs a current copy; comparing an old one proves nothing about its refresh
+//   checks  the ones that say they looked
+// A problem the run found again is never asked about (OpenProblems.solved).
+function lookedAt({ repo, nativePluginCache, installCheck }, app) {
+  const stopped = UPDATE_STEPS.indexOf(repoProblem(repo)?.key);
+  const passed = new Set([...UPDATE_STEPS.slice(0, Math.max(stopped, 0)), ...(installCheck?.looked || []).map((id) => checkKey(id, app))]);
+  const finished = FINISHED_REPO_STATUSES.includes(repo?.status);
+  const copyCurrent = ['fresh', 'refreshed'].includes(nativePluginCache?.status);
+  return (key) => passed.has(key) || (finished && key.startsWith('update:')) || (copyCurrent && key.startsWith(copyKey('', app)));
 }
 
 // The problems still open, by key: { facts, path, since, sessions }, where path is the newest report that
@@ -140,6 +182,9 @@ class OpenProblems {
   value() { return this.#open.size ? Object.fromEntries(this.#open) : null; }
   paths() { return [...new Set([...this.#open.values()].map((entry) => entry.path))]; }
 
+  has(key) { return this.#open.has(key); }
+  anyUpdate() { return [...this.#open.keys()].some((key) => key.startsWith('update:')); }
+
   // The open problems a run looked at and did not find again.
   solved(problems, looked) {
     const found = new Set(problems.map((problem) => problem.key));
@@ -158,7 +203,7 @@ class OpenProblems {
   unwritten(problems, exists) {
     return problems.filter((problem) => {
       const entry = this.#open.get(problem.key);
-      return !entry || entry.facts !== problem.facts || !exists(entry.path);
+      return !entry || (problem.facts !== null && entry.facts !== problem.facts) || !exists(entry.path);
     });
   }
 
@@ -173,7 +218,7 @@ class OpenProblems {
   meet(problems, { now, written = [], path = '' }) {
     for (const problem of problems) {
       const entry = this.#open.get(problem.key);
-      this.#open.set(problem.key, { facts: problem.facts, path: written.includes(problem) ? path : entry.path,
+      this.#open.set(problem.key, { facts: problem.facts ?? entry.facts, path: written.includes(problem) ? path : entry.path,
         since: entry?.since || now, sessions: (entry?.sessions || 0) + 1 });
     }
   }
@@ -203,7 +248,7 @@ function reportTop({ problems, success, reportPath }) {
   const step = !lead.todo ? ['What to do: Paste this line to your AI agent:']
     : [`What to do: ${lead.todo}`, '', `${rest.some((problem) => !problem.todo) ? 'For the rest' : 'If that does not help'}, paste this line to your AI agent:`];
   return [`What happened: ${lead.happened}${rest.length ? ` ${MORE}` : ''}`, '', ...step, '',
-    `Toolkit's update needs a look. Read ${reportPath}, fix what it says, and ask me before changing anything outside Toolkit.`];
+    `Toolkit's update needs a look. Read ${reportPath}, fix what it says, and ask me before removing any files or commits, or changing anything outside Toolkit.`];
 }
 
-module.exports = Object.freeze({ OpenProblems, REPO_ERRORS, lookedAt, problemsIn, reportTop, successText });
+module.exports = Object.freeze({ InstallChecks, OpenProblems, REPO_ERRORS, lookedAt, problemsIn, reportTop, successText });

@@ -352,7 +352,8 @@ test('the governance hook reads no governance state while an update is moving th
   const cwd = path.join(root, 'work');
   fs.mkdirSync(cwd, { recursive: true });
   const env = { ...process.env, HOME: home, USERPROFILE: home };
-  delete env.CLAUDE_CODE_REMOTE;
+  // Run from a Claude app chat, these would add that app's own lines to the hook's answer.
+  for (const name of ['CLAUDE_CODE_REMOTE', 'CLAUDE_CODE_ENTRYPOINT']) delete env[name];
   const hookScript = path.join(repoRoot, 'repo', 'scripts', 'toolkit-governance-hook.cjs');
   const sessionStart = (environment) => {
     const result = spawnSync(process.execPath, [hookScript, '--event', 'SessionStart'],

@@ -17,13 +17,13 @@ const {
   markOwnedStaging,
   reconcileOwnedStaging
 } = require('./toolkit-staging-generations.cjs');
-const { AntigravitySessionRefresh, copyPortableSkills, refreshLock, sessionRefreshCheck } = require('./toolkit-antigravity-project-skills.cjs');
+const { AntigravitySessionRefresh, copyPortableSkills, refreshLock, sessionRefreshCheck, sessionRefreshLooked } = require('./toolkit-antigravity-project-skills.cjs');
 const { ClaudePluginRegistry } = require('./toolkit-claude-plugin-registry.cjs');
 const { samePath } = require('./toolkit-canonical-path.cjs');
 const { accountCopyBehind, claudeAccountPluginFolders } = require('./toolkit-claude-account-copy.cjs');
 const { whileTreeMoves } = require('./toolkit-update-marker.cjs');
 const { updateNotice } = require('./toolkit-update-notice.cjs');
-const { OpenProblems, REPO_ERRORS, lookedAt, problemsIn, reportTop, successText } = require('./toolkit-update-report-causes.cjs');
+const { InstallChecks, OpenProblems, REPO_ERRORS, lookedAt, problemsIn, reportTop, successText } = require('./toolkit-update-report-causes.cjs');
 const { afterUpdateLine } = require('./toolkit-memory-tidy-tombstones.cjs');
 const updateLock = require('./toolkit-update-lock.cjs');
 const { releaseLock, lockOwnerLiveness, releaseRecoveryMarker } = updateLock;
@@ -589,11 +589,12 @@ function remoteCheckFile(args) {
 
 // Whether this session start may skip the repository update. Any doubt (a failed last update, a
 // checkout moved by hand, another branch, an unreadable remote, a version not yet recorded for this
-// source) answers false, so the full update path runs and reports as before.
+// source, an update problem still open) answers false, so the full update path runs and reports as before.
 function checkoutAlreadyCurrent(args, state, { now = Date.now() } = {}) {
   if (!args.hook || !state.repo_path || args.syncSource === 'codex-plugin') return false;
   if (!CURRENT_STATUSES.has(state.last_repo_update_status) || !state.last_repo_update_to_commit) return false;
   if (recordedBridgeVersionForSource(state, args.syncSource) !== BRIDGE_VERSION) return false;
+  if (new OpenProblems(state.open_action_report).anyUpdate()) return false;
   const repoPath = path.resolve(state.repo_path);
   const branch = state.repo_branch || DEFAULT_REPO_BRANCH;
   const last = readJsonIfExists(remoteCheckFile(args));
@@ -1549,31 +1550,29 @@ function maybeRefreshCodexGlobalRules(args, state, environment = process.env) {
   }
 }
 
-// The Codex session-start global rules run as an update-report entry, in the install-check shape
-// the Claude Code session start uses: what the session line reports (a hold, a restored block or a
-// change to Codex's instruction limit) gets its own report.
-function codexGlobalRulesReportEntry(result) {
-  const restored = result?.files?.some((file) => file.action === 'restored');
-  const limitChanged = ['raised', 'restored-previous', 'deleted-file'].includes(result?.doc_limit?.action);
-  if (!result || (result.status !== 'held' && !restored && !limitChanged)) return null;
+// The Codex session-start global rules run as a check entry, in the shape the Claude Code install check
+// uses: what the session line reports (a hold, a restored block or a change to Codex's instruction limit)
+// gets its own report; anything else has nothing to say.
+function codexGlobalRulesCheck(result) {
+  const restored = result.files.some((file) => file.action === 'restored');
+  const limitChanged = ['raised', 'restored-previous', 'deleted-file'].includes(result.doc_limit?.action);
+  if (result.status !== 'held' && !restored && !limitChanged) return null;
   const summary = describeGlobalRules(result).join(' ');
-  if (result.status === 'held') {
-    return { status: 'action-required', checks: [{ id: 'global-rules', label: 'Global rules', status: 'action-required', summary: `held: ${summary}` }], actions: [summary] };
-  }
-  return { status: 'passed', checks: [{ id: 'global-rules', label: 'Global rules', status: 'passed', summary, updated: true, run: result.run_id || '' }], actions: [] };
+  const entry = { id: 'global-rules', label: 'Global rules' };
+  return result.status === 'held' ? { ...entry, status: 'action-required', summary: `held: ${summary}`, action: summary }
+    : { ...entry, status: 'passed', summary, updated: true, run: result.run_id || '' };
 }
 
-// The Codex session-start report entry: the global rules entry plus, once the user keeps Toolkit's skills
-// in Antigravity, their refresh from the managed checkout (Claude Code runs it in its install check).
-// Null when neither has anything to report.
-function codexSessionStartEntry(globalRules, hubPath) {
-  const rules = codexGlobalRulesReportEntry(globalRules);
+// The Codex session start's own checks: the global rules refresh plus, once the user keeps Toolkit's skills
+// in Antigravity, their refresh from the managed checkout (Claude Code runs it in its install check). A
+// rules refresh that threw or did not run (null), and a refresh another start holds, looked at nothing.
+function codexSessionStartChecks(globalRules, hubPath) {
+  const found = new InstallChecks();
+  if (globalRules) found.add('global-rules', codexGlobalRulesCheck(globalRules));
   const checkout = normalizedState(readJsonIfExists(path.join(hubPath, 'state.json'))).repo_path;
-  const antigravity = sessionRefreshCheck(new AntigravitySessionRefresh({ checkout, lock: refreshLock(() => ({ acquireLock, releaseLock })) }).run());
-  if (!antigravity) return rules;
-  const checks = [...(rules?.checks || []), antigravity];
-  return { status: checks.some((entry) => entry.status === 'action-required') ? 'action-required' : 'passed', checks,
-    actions: [...(rules?.actions || []), ...(antigravity.action ? [antigravity.action] : [])] };
+  const refresh = new AntigravitySessionRefresh({ checkout, lock: refreshLock(() => ({ acquireLock, releaseLock })) }).run();
+  if (sessionRefreshLooked(refresh)) found.add('antigravity-skills', sessionRefreshCheck(refresh));
+  return found.result();
 }
 
 function isLegacyDelegatedRepoSync(args) {
@@ -1704,9 +1703,9 @@ function triggeredFromTldr(syncSource) {
   return app ? `${app} plugin hook (${inlineCode(syncSource)})` : `manual or repo run (${inlineCode(syncSource || 'repo')})`;
 }
 
-function runProblems(args, state, context) {
+function runProblems(args, state, context, open) {
   return problemsIn(context, { app: args.syncSource, appName: APP_NAMES[args.syncSource], retries: state.codex_plugin_auto_refresh_enabled === true,
-    folder: state.repo_path ? ` (${inlineCode(state.repo_path)})` : '' });
+    isOpen: (key) => open.has(key), folder: state.repo_path ? ` (${inlineCode(state.repo_path)})` : '' });
 }
 
 const PLUGIN_VERSION_LABELS = Object.freeze({ 'codex-plugin': 'Recorded Codex plugin version', 'claude-plugin': 'Recorded Claude plugin version' });
@@ -1801,7 +1800,7 @@ function buildUpdateReport({ args, state, checksum, context, problems, reportPat
   }
   lines.push('- Skipped live n8n systems; not touched.');
 
-  if (installCheck) {
+  if (installCheck?.checks?.length || installCheck?.actions?.length) {
     lines.push('', '## Install check', '');
     lines.push(`- Result: ${inlineCode(installCheck.status)}`);
     for (const entry of installCheck.checks || []) lines.push(`- ${entry.label}: ${entry.summary}`);
@@ -1884,11 +1883,6 @@ function updateReportSignature({ args, checksum, context }) {
 // The reports a person may still need: cleanup never deletes these, whatever their age.
 function openReportPaths(state) { return new OpenProblems(state.open_action_report).paths(); }
 
-// Which of the open problems this run looked at. Only an app's own session start checks its install.
-function runLookedAt(args, state, context) {
-  return lookedAt(context, { app: args.syncSource, checksInstall: args.hook === true && Boolean(APP_NAMES[args.syncSource]), lastRepoStatus: state.last_repo_update_status });
-}
-
 // Writes the run's report when there is something new to say, and opens it once per problem. The path is
 // picked first, because the report names its own file in the line to paste.
 function maybeWriteUpdateReport({ args, hubPath, state, checksum, context, nextReportPath = nextUpdateReportPath, writeReport = writeUpdateReportFile, openReport = openUpdateReport }) {
@@ -1899,9 +1893,9 @@ function maybeWriteUpdateReport({ args, hubPath, state, checksum, context, nextR
     timestamp: context.timestamp || timestamp()
   };
   const classification = classifyUpdateReport(context);
-  const found = runProblems(args, state, reportContext);
   const open = new OpenProblems(state.open_action_report);
-  const solved = open.solved(found, runLookedAt(args, state, context));
+  const found = runProblems(args, state, reportContext, open);
+  const solved = open.solved(found, lookedAt(context, args.syncSource));
   open.close(solved);
   state.open_action_report = open.value();
   const changed = solved.length ? { stateChanged: true } : {};
@@ -2539,7 +2533,7 @@ function nativePluginCacheStatus(args, state) {
 // Claude Code runs Toolkit in place from the managed checkout, so the check runs in a fresh
 // process: after an update it uses the updated code and stack registry on disk.
 function sessionStartInstallCheck(args, hubPath, codexGlobalRules = null) {
-  if (args.hook && args.syncSource === 'codex-plugin') return codexSessionStartEntry(codexGlobalRules, hubPath);
+  if (args.hook && args.syncSource === 'codex-plugin') return codexSessionStartChecks(codexGlobalRules, hubPath);
   if (!args.hook || args.syncSource !== 'claude-plugin') return null;
   const root = runtimeClaudePluginRoot();
   const result = runCommand(process.execPath, [path.join(root, 'repo', 'scripts', 'toolkit-install-health.cjs'), '--session-start', '--hub', hubPath], {
@@ -3053,7 +3047,7 @@ class LocalBridgeRun {
     // A check that refreshed something (helpers, global rules, Antigravity copies) still gets its report,
     // and one that no longer finds an open problem still closes it.
     const updated = (check?.checks || []).some((entry) => entry.updated === true);
-    const solved = new OpenProblems(state.open_action_report).solved([], runLookedAt(this.#args, state, { installCheck: check })).length > 0;
+    const solved = new OpenProblems(state.open_action_report).solved([], lookedAt({ installCheck: check }, this.#args.syncSource)).length > 0;
     if (!check || (check.status === 'passed' && !updated && !solved)) return { status: 0, audit: null };
     this.#installCheck = check;
     this.#checkoutCurrent = true;
@@ -3309,6 +3303,6 @@ module.exports = {
   runAgentRulesPreflight,
   formatAgentRulesPreflight,
   maybeRefreshCodexGlobalRules,
-  codexGlobalRulesReportEntry,
+  codexGlobalRulesCheck,
   pluginVersionRow
 };

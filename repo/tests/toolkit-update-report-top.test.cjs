@@ -12,6 +12,7 @@ const test = require('node:test');
 const {
   classifyUpdateReport, cleanupUpdateReports, isUpdateReportPath, maybeWriteUpdateReport, printUpdateReportLine
 } = require('../scripts/toolkit-local-bridge.cjs');
+const { InstallChecks, REPO_ERRORS } = require('../scripts/toolkit-update-report-causes.cjs');
 const {
   createRepoAutoUpdateFixture, isolatedHomeEnv, repoRoot, run, writeFile
 } = require('./support/toolkit-local-bridge-fixture.cjs');
@@ -23,12 +24,20 @@ const COMMIT_B = 'b1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
 const RAW = 'RAW-DETAIL';
 const DETAILS = '## Details for your AI agent';
 
-const failingCheck = (id, summary = `${RAW} ${id}`) => ({ status: 'action-required',
-  checks: [{ id, label: `Label ${id}`, status: 'action-required', summary }], actions: [`${RAW} action for ${id}`] });
-const passing = { status: 'passed', checks: [{ id: 'update-record', label: 'Update record', status: 'passed', summary: 'ok' }], actions: [] };
+// An install check as the code builds it: every check looked, and the ones named need action.
+const CHECKS = ['plugin', 'update-record', 'helpers', 'global-rules', 'depth', 'env', 'antigravity-skills'];
+const installCheck = (failing = [], { looked = CHECKS, summary = (id) => `${RAW} ${id}` } = {}) => {
+  const found = new InstallChecks();
+  for (const id of new Set([...looked, ...failing])) {
+    found.add(id, failing.includes(id) ? { id, label: `Label ${id}`, status: 'action-required', summary: summary(id), action: `${RAW} action for ${id}` } : null);
+  }
+  return found.result();
+};
+const failingCheck = (id) => installCheck([id]);
+const passing = installCheck();
 const repoFailure = (status, error, extra = {}) => ({ repo: { status, error, repoPath: 'C:\\work\\toolkit', fromCommit: COMMIT_A, ...extra }, nativePluginCache: {} });
 const skipped = (error) => repoFailure('skipped', error);
-const checked = (installCheck) => ({ repo: { status: 'up-to-date' }, nativePluginCache: {}, installCheck });
+const checked = (check) => ({ repo: { status: 'up-to-date' }, nativePluginCache: {}, installCheck: check });
 const codexCopy = (status) => ({ repo: { status: 'up-to-date' }, nativePluginCache: { status, errors: [`${RAW} cache differs`] }, installCheck: null });
 
 // One computer's stored state, seen by any app's session starts, through the real report writer. Only
@@ -43,8 +52,6 @@ class Computer {
 
   start(app, context, { checksum = `${app}-files`, open = false } = {}) {
     this.#minute += 1;
-    // The bridge records the update's result in the shared state before it reports.
-    if (context.repo?.status) this.state.last_repo_update_status = context.repo.status;
     const result = maybeWriteUpdateReport({
       args: { hook: true, repoUpdateNow: false, openUpdateReport: open, suppressUpdateReport: false, syncSource: app },
       hubPath: 'unused', state: this.state, checksum,
@@ -105,7 +112,7 @@ for (const [name, app, context, happened, step, extra] of CAUSES) {
     assert.match(text, /^# AI Agent Toolkit Update\n\nWhat happened: /, 'it opens with what happened');
     const top = topOf(text);
     assert.match(field(top, 'What happened'), happened);
-    const paste = `Toolkit's update needs a look. Read ${reportPath}, fix what it says, and ask me before changing anything outside Toolkit.`;
+    const paste = `Toolkit's update needs a look. Read ${reportPath}, fix what it says, and ask me before removing any files or commits, or changing anything outside Toolkit.`;
     if (step) {
       assert.match(field(top, 'What to do'), step);
       assert.match(top, /^If that does not help, paste this line to your AI agent:$/m);
@@ -128,7 +135,6 @@ for (const [name, app, context, happened, step, extra] of CAUSES) {
 }
 
 test('every error the update can stop on has its own words, taken from the code\'s own list', () => {
-  const { REPO_ERRORS } = require('../scripts/toolkit-update-report-causes.cjs');
   const bridge = fs.readFileSync(path.join(repoRoot, 'repo', 'scripts', 'toolkit-local-bridge.cjs'), 'utf8');
   const update = bridge.slice(bridge.indexOf('function validateAndUpdateRepo('), bridge.indexOf('function compareSemver('));
   assert.doesNotMatch(update, /\berror: ['"`]/, 'a code is named in REPO_ERRORS, never typed in place');
@@ -190,7 +196,7 @@ test('two problems at once: the update failure leads, the top says there are mor
   assert.match(line, /files in its own folder were changed\. There is more than one problem/);
 
   // The user's own step leads, and a second problem that needs the agent still gets its line.
-  const checks = { status: 'action-required', actions: ['x', 'y'], checks: [...failingCheck('antigravity-skills').checks, ...failingCheck('some-later-check').checks] };
+  const checks = installCheck(['antigravity-skills', 'some-later-check']);
   const mixed = new Computer().start(CLAUDE, checked(checks));
   assert.match(field(topOf(mixed.text), 'What to do'), /^Close Antigravity/);
   assert.ok(topOf(mixed.text).includes(`For the rest, paste this line to your AI agent:\n\nToolkit's update needs a look. Read ${mixed.reportPath},`));
@@ -262,6 +268,82 @@ test('a start that could not look does not reopen a problem', () => {
   assert.equal(shared.opened.length, 1, 'both apps refresh the same Antigravity copies');
 });
 
+// Every step the update can stop at, in the order it meets them.
+const STEPS = [...Object.values(REPO_ERRORS).filter((code) => code !== REPO_ERRORS.READERS_BUSY).map(skipped),
+  ...['validation-failed', 'sync-delegation-failed'].map((status) => repoFailure(status, `${RAW} last step`, { toCommit: COMMIT_B }))];
+const UNKNOWN_STEP = skipped('read current branch failed: fatal: the index file is damaged');
+const BUSY = skipped(REPO_ERRORS.READERS_BUSY);
+// How often the report opens when `met` is found, then `between`, then `met` again.
+const openings = (met, between, app = CLAUDE, extra = {}) => {
+  const computer = new Computer(extra);
+  for (const context of [met, between, met]) computer.start(app, context);
+  return computer.opened.length;
+};
+
+test('the steps are in the order the update runs them', () => {
+  const bridge = fs.readFileSync(path.join(repoRoot, 'repo', 'scripts', 'toolkit-local-bridge.cjs'), 'utf8');
+  const update = bridge.slice(bridge.indexOf('function validateAndUpdateRepo('), bridge.indexOf('function compareSemver('));
+  const names = [...update.matchAll(/error: REPO_ERRORS\.([A-Z_]+)/g)].map(([, name]) => name);
+  assert.deepEqual(names, Object.keys(REPO_ERRORS).filter((name) => name !== 'READERS_BUSY'));
+});
+
+test('an update that stopped closes the steps before it and no later one', () => {
+  for (const [at, met] of STEPS.entries()) {
+    const name = met.repo.error;
+    for (const [stop, between] of STEPS.entries()) {
+      if (stop === at) continue;
+      // The stop in between is a problem of its own, so it opens once too.
+      assert.equal(openings(met, between), stop > at ? 3 : 2, `${name}, then ${between.repo.error}`);
+    }
+    assert.equal(openings(met, UNKNOWN_STEP), 2, `${name}, then an error at an unknown step`);
+    assert.equal(openings(met, BUSY), 1, `${name}, then a busy start`);
+    assert.equal(openings(met, { nativePluginCache: {}, installCheck: passing }), 1, `${name}, then a start without an update`);
+    assert.equal(openings(met, checked(passing)), 2, `${name}, then an update that finished`);
+  }
+  assert.equal(openings(UNKNOWN_STEP, STEPS.at(-1)), 2, 'a later stop proves nothing about an error at an unknown step');
+  assert.equal(openings(UNKNOWN_STEP, checked(passing)), 2);
+});
+
+test('a different failure under the same words opens, and the same one with another detail does not', () => {
+  const other = (text) => skipped(`read current branch failed: ${text}`);
+  const computer = new Computer();
+  computer.start(CLAUDE, other('fatal: the index file is damaged'));
+  computer.start(CLAUDE, other('fatal: no space left on device'));
+  assert.equal(computer.opened.length, 2, 'a second, unrelated failure is not hidden by the first');
+  const same = new Computer();
+  same.start(CLAUDE, other("fatal: Unable to create 'C:/work/one.lock': File exists (process 41)"));
+  same.start(CLAUDE, other("fatal: Unable to create 'C:/work/two.lock': File exists (process 97)"));
+  assert.equal(same.opened.length, 1);
+  const folder = new Computer();
+  folder.start(CLAUDE, skipped(REPO_ERRORS.PATH_MISSING));
+  folder.start(CLAUDE, skipped(REPO_ERRORS.REMOTE_MISMATCH));
+  assert.equal(folder.opened.length, 2);
+});
+
+test('a start that only compared Codex\'s copy neither closes its failed refresh nor calls it solved', () => {
+  const retries = { codex_plugin_auto_refresh_enabled: true };
+  const failed = codexCopy('refresh-failed');
+  const compared = { ...BUSY, nativePluginCache: { status: 'stale', errors: ['x'] } };
+  const computer = new Computer(retries);
+  computer.start(CODEX, failed);
+  const middle = computer.start(CODEX, compared);
+  assert.match(middle.line, /could not update its copy in Codex/);
+  assert.equal(middle.reportPath, '', 'it learned nothing new to write');
+  computer.start(CODEX, failed);
+  assert.equal(computer.opened.length, 1);
+  assert.equal(openings(failed, codexCopy('stale'), CODEX), 2, 'with auto-refresh off the old copy is its own problem, and the failed refresh stays open');
+  assert.equal(openings(failed, codexCopy('fresh'), CODEX, retries), 2, 'a copy found current closes it');
+  assert.equal(openings(failed, codexCopy('refreshed'), CODEX, retries), 2, 'and so does one just refreshed');
+  assert.equal(openings(failed, codexCopy(''), CODEX, retries), 1, 'a copy nobody compared does not');
+});
+
+test('an install check that did not look closes nothing', () => {
+  for (const id of CHECKS) {
+    assert.equal(openings(checked(failingCheck(id)), checked(installCheck([], { looked: CHECKS.filter((other) => other !== id) }))), 1, `${id} skipped`);
+    assert.equal(openings(checked(failingCheck(id)), checked(passing)), 2, `${id} passed`);
+  }
+});
+
 test('changed facts of the same problem write a fresh report without opening it again', () => {
   const computer = new Computer();
   const failed = (from, to) => repoFailure('validation-failed', 'check', { fromCommit: from, toCommit: to });
@@ -296,7 +378,7 @@ test('what a start refreshed is reported while a problem is still open, without 
 test('a new problem opens, leads its report, and a solved one that comes back opens again', () => {
   const computer = new Computer();
   computer.start(CLAUDE, checked(failingCheck('update-record')));
-  const two = { status: 'action-required', actions: ['x', 'y'], checks: [...failingCheck('update-record').checks, ...failingCheck('env').checks] };
+  const two = installCheck(['update-record', 'env']);
   const second = computer.start(CLAUDE, checked(two));
   assert.equal(computer.opened.length, 2);
   assert.match(field(topOf(second.text), 'What happened'), /saved keys need a look\. There is more than one problem/, 'never the same top twice');

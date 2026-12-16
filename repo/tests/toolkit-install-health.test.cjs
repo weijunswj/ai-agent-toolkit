@@ -72,6 +72,26 @@ test('everything current passes with no actions', (t) => {
   assert.deepEqual(passed.checks.map((entry) => entry.id), ['update-record', 'helpers', 'global-rules', 'depth']);
 });
 
+test('the result names only the checks that looked: one that was skipped or busy is left out, a silent one is not', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-install-health-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const looked = (extra, options = { topology: 'root-only' }) => {
+    const result = new ToolkitInstallHealthCheck({ toolkitRoot: root, expectedVersion: VERSION, hubPath: path.join(root, 'hub'), helperPresets: NO_HELPER_FILES,
+      globalRules: fakeGlobalRules(), depthSetting: { inspect: () => ({ state: 'claude-default' }) }, ...extra }).run(options);
+    return JSON.parse(JSON.stringify(result)).looked; // the session start reads it as printed JSON
+  };
+  const antigravity = (status) => ({ antigravitySkills: { run: () => ({ status }) } });
+  const env = (state) => ({ envHealth: { health: () => ({ state, summary: '', actions: [] }) } });
+  assert.ok(looked(antigravity('current')).includes('antigravity-skills'));
+  for (const status of ['busy', 'no-source']) assert.equal(looked(antigravity(status)).includes('antigravity-skills'), false, status);
+  assert.ok(looked(env('not-set-up')).includes('env'));
+  assert.equal(looked(env('skipped')).includes('env'), false);
+  assert.ok(looked({}).includes('depth'));
+  assert.equal(looked({}, {}).includes('depth'), false, 'no topology, no depth check');
+  for (const id of ['install-check', 'update-record', 'helpers', 'global-rules']) assert.ok(looked({}).includes(id), id);
+  assert.equal(looked({}).includes('plugin'), false, 'a session start has no plugin facts');
+});
+
 test('the plugin check follows the setup facts and the copy Claude Code runs', (t) => {
   const check = unit(t);
   const toolkitRoot = path.dirname(path.join(os.tmpdir(), 'x')); // any folder other than the check root

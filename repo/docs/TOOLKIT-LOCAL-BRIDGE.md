@@ -512,7 +512,15 @@ Meaningful work means at least one of:
 
 Normal no-op hook runs with the same observed repo commit and no stale plugin cache, skip, or validation issue do not write or open a report. A successful report is deduplicated by event signature: a later hook with the same result writes no second one. A report that needs action opens once per problem, see below. When a hook run writes a report that needs no action, the bridge prints only `Toolkit local bridge sync complete.`
 
-A problem is the same problem at every later session start, in whichever app meets it. Its report opens once. A later start that meets it again writes nothing new, or, when the technical facts changed (a newer release that fails too) or the report file is gone, a fresh report that stays closed. A start settles only what it looked at: a Codex start never closes a problem in Claude Code's own install check, an update that stopped early never closes one from the install check it did not reach, and a start that found another session reading Toolkit's files closes nothing. A problem that was solved and comes back opens again. A Codex copy Toolkit refreshes by itself at the next start never opens a second report beside the failure that held it up.
+A problem is the same problem at every later session start, in whichever app meets it. Its report opens once. A later start that meets it again writes nothing new, or, when the technical facts changed (a newer release that fails too) or the report file is gone, a fresh report that stays closed. A different failure under the same words is a problem of its own. A Codex copy Toolkit refreshes by itself at the next start never opens a second report beside the failure that held it up.
+
+A start closes a problem only when it got to that step itself and found it passed; a step it skipped, or one that was offline, busy or stopped on an error, proves nothing. One rule (`lookedAt` in `repo/scripts/toolkit-update-report-causes.cjs`) decides it:
+
+- **The update:** one that finished closes every update problem. One that stopped closes only the steps before the one it stopped at, and none when it stopped on an unexpected error or because another session was reading Toolkit's files. While an update problem is open, a start never skips the update as already current.
+- **Codex's copy:** closed once Codex runs a current copy. A start that only compared an old copy leaves a failed refresh open and still reports it.
+- **The app's own checks:** each check says that it looked (`looked` in the install check's result), so a check that was skipped, busy or threw closes nothing, and one app never closes the other's.
+
+A problem that was solved and comes back opens again. When the two apps take turns, a problem already open when this behaviour arrives can open again until Codex has the new copy too, because the older copy does not read the new record.
 
 Every hook run that meets an open problem prints one line, even when it writes no new report:
 
@@ -531,7 +539,7 @@ What happened: Toolkit did not update, because files in its own folder were chan
 
 What to do: Paste this line to your AI agent:
 
-Toolkit's update needs a look. Read <full report path>, fix what it says, and ask me before changing anything outside Toolkit.
+Toolkit's update needs a look. Read <full report path>, fix what it says, and ask me before removing any files or commits, or changing anything outside Toolkit.
 ```
 
 When more than one problem applies, the newest leads, then the order of the table, and the top says there are more. Every cause has its sentence in one table, `repo/scripts/toolkit-update-report-causes.cjs`; a new error or install check adds its row there.
