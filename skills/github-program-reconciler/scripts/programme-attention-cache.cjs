@@ -282,7 +282,10 @@ function buildersPart(value) {
   if (!Object.hasOwn(value, 'builders')) return { builders: null, builders_unknown: 'NOT_RECORDED' };
   if (value.builders === null) return { builders: null, builders_unknown: REASON.test(String(value.builders_unknown)) ? value.builders_unknown : 'MALFORMED' };
   const list = buildersOf(value.builders);
-  return list ? { builders: list, builders_unknown: null } : { builders: null, builders_unknown: 'MALFORMED' };
+  if (list) return { builders: list, builders_unknown: null };
+  // Entries with no time are an older Toolkit's, which the next refresh replaces; nothing is damaged.
+  const older = Array.isArray(value.builders) && value.builders.some(entry => entry && typeof entry === 'object' && entry.at === undefined);
+  return { builders: null, builders_unknown: older ? 'NOT_RECORDED' : 'MALFORMED' };
 }
 
 // The waits part of a cache file as read: { waits, waits_unknown }, as buildersPart.

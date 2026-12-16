@@ -72,7 +72,7 @@ test('1727: a side session whose pull requests all landed is not asked to be arc
 // that printed GitHub's answer.
 const overGh = (run, timeoutMs = 8000) => new state.GitHubTransport({ ghPath: 'gh', timeoutMs, run });
 const slowGh = () => overGh((command, args, options) => childProcess.spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { ...options, timeout: 50 }));
-const answering = status => overGh(() => ({ status: 1, stdout: `HTTP/2.0 ${status} X\r\ncontent-type: application/json\r\n\r\n{"message":"x"}`, stderr: '' }));
+const answering = (status, { message = 'x', headers = '' } = {}) => overGh(() => ({ status: 1, stdout: `HTTP/2.0 ${status} X\r\ncontent-type: application/json\r\n${headers}\r\n${JSON.stringify({ message })}`, stderr: '' }));
 
 test('O-38 live reads that run out of time are one step for the controller, at most every 4 hours, rest for 15 minutes, and never reach the owner', t => {
   const fx = fixture(t).controller().writeTranscript().desktop().net([]);
@@ -123,15 +123,84 @@ test('1726: a failed live read names its cause: the HTTP status, gh not signed i
   signedOut.deps.landingTransport = answering(401);
   assert.match(reads(signedOut.run()), /Run `gh auth status` and try another saved login \(`toolkit env status` names them\); only when none works is signing in the owner's step, for the Needs you list\n/);
   assert.equal(why(overGh(() => ({ status: 4, stdout: '', stderr: '' }))), 'gh is not signed in');
-  assert.equal(why(overGh(() => ({ status: 1, stdout: '', stderr: 'error connecting to api.github.com' }))), 'gh gave no answer (GH_FAILED)');
+  assert.equal(why(overGh(() => ({ status: 1, stdout: '', stderr: 'error connecting to api.github.com' }))), 'gh gave no answer');
   // A new cause is said at once, inside the 4 hours the one before it stays quiet.
   const changing = fixture(t).controller().writeTranscript().desktop().net([]);
   const turn = (minutes, transport) => { changing.deps.nowMs = NOW + minutes * 60000; changing.deps.landingTransport = transport; return changing.run(); };
   assert.match(reads(turn(0, answering(502))), /GitHub answered HTTP 502/);
   assert.equal(turn(5, answering(503)).output, null, 'the same cause again');
   assert.match(reads(turn(10, answering(401))), /GitHub answered HTTP 401/);
-  // A read GitHub answered with 200 and refused in its body keeps the reader's own code.
-  assert.equal(why(overGh(() => ({ status: 0, stdout: 'HTTP/2.0 200 OK\r\n\r\n{"data":null,"errors":[{"type":"FORBIDDEN"}]}', stderr: '' }))), 'PR_DISCOVERY_INCOMPLETE');
+  // A read GitHub answered with 200 and refused in its body.
+  assert.equal(why(overGh(() => ({ status: 0, stdout: 'HTTP/2.0 200 OK\r\n\r\n{"data":null,"errors":[{"type":"FORBIDDEN"}]}', stderr: '' }))), 'GitHub answered without what was asked');
+});
+
+test('red-first: a used-up GitHub request limit is told as one, never as a sign-in problem, and names no owner step', t => {
+  const told = transport => {
+    const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+    fx.deps.landingTransport = transport;
+    return reads(fx.run());
+  };
+  for (const [why, transport] of [
+    ['403, by its message', answering(403, { message: 'API rate limit exceeded for user ID 1.' })],
+    ['403, the second limit', answering(403, { message: 'You have exceeded a secondary rate limit.' })],
+    ['403, by its header', answering(403, { message: 'Forbidden', headers: 'x-ratelimit-remaining: 0\r\n' })],
+    ['429', answering(429)],
+    ['200 with the limit in its body', overGh(() => ({ status: 0, stdout: 'HTTP/2.0 200 OK\r\n\r\n{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit already exceeded"}]}', stderr: '' }))],
+  ]) {
+    const line = told(transport);
+    assert.match(line, /- Not checked live: the open pull requests \([^)]+\) \(GitHub's limit on requests from this login is reached(?:, HTTP \d+)?\)\. The list here uses/, why);
+    assert.match(line, /It clears by itself, as a rule within the hour \(`gh api rate_limit` shows when\); signing in again does not help\n/, why);
+    assert.doesNotMatch(line, /gh auth status|owner's step/, why);
+  }
+  // Any other 403 is still the login's.
+  assert.match(told(answering(403, { message: 'Resource not accessible by personal access token' })), /\(GitHub answered HTTP 403\).*Run `gh auth status`/);
+});
+
+test('red-first: no cause of an unfinished read reaches the controller as a code', t => {
+  const CODE = /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/;
+  const busy = () => {
+    const fx = fixture(t).controller().writeTranscript().desktop();
+    fx.waits = [{ issue: 12, on: [{ kind: 'task', number: 30 }] }];
+    return fx.net([]);
+  };
+  const body = json => overGh(() => ({ status: 0, stdout: `HTTP/2.0 200 OK\r\n\r\n${JSON.stringify(json)}`, stderr: '' }));
+  for (const [why, transport] of [
+    ['no answer', overGh(() => ({ status: 1, stdout: '', stderr: 'error connecting' }))],
+    ['an empty answer', body(null)],
+    ['an answer with no data', body({ data: { repository: null } })],
+    ['refused in its body', body({ errors: [{ type: 'FORBIDDEN' }] })],
+    ['gh not found', { request() { throw Object.assign(new Error('x'), { code: 'EXECUTABLE_NOT_FOUND' }); } }],
+  ]) {
+    const fx = busy();
+    fx.deps.landingTransport = transport;
+    const line = reads(fx.run());
+    assert.match(line, /Not checked live: /, why);
+    assert.doesNotMatch(line, CODE, why);
+    assert.doesNotMatch(line, /\((?:refused|unreadable)\)/, why);
+  }
+  // What the cache's own writer could not read, part by part.
+  const fx = fixture(t).controller().writeTranscript().desktop();
+  cache.writeCache(fx.repository, { complete: true, net: [], ownerSteps: null, ownerStepsUnknown: 'CHILDREN_UNREADABLE', agentUats: null, agentUatsUnknown: 'GH_FAILED', waits: null, waitsUnknown: 'CHILDREN_UNREADABLE',
+    lanes: null, lanesUnknown: 'LANES_UNREAD', builders: null, buildersUnknown: 'PR_DISCOVERY_INCOMPLETE' }, { home: fx.home, now: () => iso(NOW) });
+  const parts = reads(fx.run());
+  assert.match(parts, /the attention cache does not hold them \(the last pass could not read it\)/);
+  assert.doesNotMatch(parts, CODE);
+});
+
+test('red-first: right after an update, the cache an older Toolkit wrote is called older, never damaged', t => {
+  const owing = builders => {
+    const fx = fixture(t).controller().writeTranscript().desktop();
+    fx.github.mainContexts = GREEN_RUN;
+    fx.github.addPr(2, { head: 'a'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR) });
+    fx.github.addComment(2, { body: `Toolkit-G2: FAIL ${'a'.repeat(40)} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 1`, association: 'OWNER' });
+    fx.net([]);
+    const file = cache.cacheFile(fx.repository, fx.deps);
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), builders }));
+    return reads(fx.run());
+  };
+  const entry = { issue: 7, pr: 3, builder: 'a'.repeat(32) };
+  assert.match(owing([entry]), /builders \(an older Toolkit wrote it, or it was never read here\)/);
+  assert.match(owing([{ ...entry, at: 'soon' }]), /builders \(the list on this computer is damaged\)/);
 });
 
 test('1726: with no memory file and no turn opening known, a failed live read stops nothing and tells the owner nothing', t => {

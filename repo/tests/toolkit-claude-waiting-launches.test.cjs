@@ -104,29 +104,51 @@ test('S1 M3 rows 1 and 2: the owner line names the next message for every refusa
   for (const entries of [[{ title: 'A', kind: 'go' }], [{ title: 'A', kind: 'desktop' }, { title: 'B', kind: 'desktop', fallback: true }]]) assert.doesNotMatch(waiting.line(entries), /say go|Waiting on you/);
 });
 
-test('S1 M3 row 3: the line adds the desktop app only for a refusal the app gave on the owner\'s own turn', () => {
+test('S1 M3 row 3: the line adds the desktop app only for a refusal the app gave on the owner\'s own turn', t => {
   assert.equal(waiting.line([{ title: 'B', kind: 'desktop', fallback: true }]), 'Starts on your next message: B; if it is refused again, start it in the desktop app');
   assert.equal(waiting.line([{ title: 'A', kind: 'go' }, { title: 'B', kind: 'desktop', fallback: true }]), '2 sessions start on your next message: A; B; if B is refused again, start it in the desktop app');
   assert.equal(waiting.line([{ title: 'A', kind: 'desktop', fallback: true }, { title: 'B', kind: 'desktop', fallback: true }]), '2 sessions start on your next message: A; B; if they are refused again, start them in the desktop app');
-  // Which refusals carry it: [case, refusal text, turns, Stop-hook blocks, refused at, fallback].
-  const T = NOW - 3 * HOUR;
-  const MIN = 60000;
-  const owner = { at: T, owner: true };
-  const rows = [
-    ['Remote Control, owner turn, no stop yet', OPENINGS.desktop[0], [owner], [], T + MIN, true],
-    ['Remote Control, owner turn, after its first stop', OPENINGS.desktop[0], [owner], [T + MIN / 2], T + MIN, false],
-    ['Remote Control, owner turn, a stop only in an earlier turn', OPENINGS.desktop[1], [{ at: T - HOUR, owner: false }, owner], [T - MIN], T + MIN, true],
-    ['Remote Control, automated turn', OPENINGS.desktop[0], [{ at: T, owner: false }], [], T + MIN, false],
-    ['Remote Control, owner turn then an automated one', OPENINGS.desktop[0], [owner, { at: T + MIN / 2, owner: false }], [], T + MIN, false],
-    ['own-words refusal, owner turn', OPENINGS.go[0], [owner], [], T + MIN, false],
-    ['no turn edges known (an older transcript)', OPENINGS.desktop[0], [], [], T + MIN, false],
-  ];
-  for (const [name, text, turns, blocks, at, expected] of rows) {
-    const found = waiting.waitingLaunches({ nowMs: NOW, turns, blocks, calls: [{ id: 'r', name: 'mcp__ccd_session__start_session', input: { title: 'B', prompt: 'Build it.' }, at }],
-      results: new Map([['r', text]]), errors: new Set(['r']) });
+  // Which refusals carry it: [case, refusal text, the rows before the start, fallback]. A row's place decides, not
+  // its time: a clock that moves back between two rows changes nothing.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'waiting-fallback-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'chat.jsonl');
+  const session = '00000000-0000-4000-8000-0000000000c1';
+  for (const [name, text, before, expected] of [
+    ['Remote Control, owner turn, no stop yet', OPENINGS.desktop[0], ['owner'], true],
+    ['Remote Control, owner turn, after its first stop', OPENINGS.desktop[0], ['owner', 'stop'], false],
+    ['Remote Control, owner turn, after its first stop and a clock step back', OPENINGS.desktop[0], ['owner', 'stop', 'back'], false],
+    ['Remote Control, owner turn, no stop yet, after a clock step back', OPENINGS.desktop[0], ['app', 'owner', 'back'], true],
+    ['Remote Control, owner turn, a stop only in an earlier turn', OPENINGS.desktop[1], ['app', 'stop', 'owner'], true],
+    ['Remote Control, automated turn', OPENINGS.desktop[0], ['app'], false],
+    ['Remote Control, owner turn then an automated one', OPENINGS.desktop[0], ['owner', 'app'], false],
+    ['own-words refusal, owner turn', OPENINGS.go[0], ['owner'], false],
+    ['no turn edges known (an older transcript)', OPENINGS.desktop[0], [], false],
+  ]) {
+    let at = NOW - 3 * HOUR;
+    const rows = [];
+    const add = row => { rows.push({ sessionId: session, timestamp: new Date(at).toISOString(), ...row }); at += 1000; };
+    before.forEach((what, index) => {
+      if (what === 'back') at -= HOUR;
+      else if (what === 'stop') add({ type: 'attachment', attachment: { type: 'hook_blocking_error', hookName: 'Stop', hookEvent: 'Stop', toolUseID: `s${index}` } });
+      else add({ type: 'user', turnPosition: { promptIndex: index, turnIndex: index }, ...(what === 'owner' ? { origin: { kind: 'human' }, turnOrigin: 'human' } : { isMeta: true, turnOrigin: 'system' }), message: { role: 'user', content: 'x' } });
+    });
+    add({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'r', name: 'mcp__ccd_session__start_session', input: { title: 'B', prompt: 'Build it.' } }] } });
+    add({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'r', content: text, is_error: true }] } });
+    fs.writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n'));
+    const found = waiting.waitingLaunches({ ...require('../scripts/toolkit-owed-check-hook.cjs').scanTranscript(file, session, NOW).starts, nowMs: NOW });
     assert.equal(found.entries.length, 1, name);
     assert.equal(found.entries[0].fallback, expected, name);
   }
+});
+
+test('red-first: a refused start with no title is told apart by its proposal, named in every text, and cleared by its own start only', () => {
+  const run = list => waiting.waitingLaunches({ ...starts(list.map(([id, ...rest]) => ['', ...rest, { title: undefined, prompt: undefined, proposal_id: id }])), nowMs: NOW }).entries;
+  const two = run([['task_a1', OPENINGS.desktop[0], 2, true], ['task_b2', OPENINGS.go[0], 1, true]]);
+  assert.deepEqual(two.map(entry => entry.proposal), ['task_a1', 'task_b2'], 'neither replaces the other');
+  assert.equal(waiting.line(two), '2 sessions start on your next message: a session with no title; a session with no title');
+  assert.deepEqual(run([['task_a1', OPENINGS.desktop[0], 2, true], ['task_b2', started, 1, false]]).map(entry => entry.proposal), ['task_a1'], 'another proposal started');
+  assert.deepEqual(run([['task_a1', OPENINGS.desktop[0], 2, true], ['task_a1', started, 1, false]]), [], 'its own start');
 });
 
 // The prompt hook adds its context only when the owner's message opens a turn, never when it joins one

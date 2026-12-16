@@ -115,35 +115,36 @@ function briefOf(input) {
   return [input.context === 'fork' ? null : input.background, input.prompt].filter(text => typeof text === 'string').join('\n\n');
 }
 
-// Whether a Remote Control refusal at `at` came on a turn the owner opened, before that turn's first Stop-hook
-// block. `turns` ({ at, owner }) are the chat's turn openings in order; `blocks` the times its turn-end checks
-// stopped a turn.
-function ownerTurnRefusal(at, turns, blocks) {
-  const turn = turns.filter(item => Number.isFinite(item.at) && item.at <= at).at(-1);
-  return Boolean(turn && turn.owner === true) && !blocks.some(time => time >= turn.at && time <= at);
-}
+// What a start is called where its title would be. A start by proposal id alone carries no title (14 of 3,815
+// starts in one computer's 30 days to 16 Dec 2026), and an empty name left the owner's line unbuildable.
+const nameOf = entry => entry.title || 'a session with no title';
+// The same for the agent, with the proposal it starts again by.
+const toldAs = entry => `${nameOf(entry)}${!entry.title && entry.proposal ? ` (proposal_id ${entry.proposal})` : ''}`;
 
 // The waiting launches among `calls` (transcript order, { id, name, input, at } with `at` in epoch ms):
 // each refused start (an id in `errors`, kind go or desktop, under a day old) that no later real start
-// cleared, newest per title. A later real start clears a refusal of the same title, or of the same
+// cleared, newest per title, or per proposal for one with no title. A later real start clears a refusal of the same title, or of the same
 // assignment id when its brief names one, whatever note follows it (assignmentId; #2069: a fix round restarts
 // under a new title, "X at sha2" after "X at sha1", and the refusal must not wait on).
 // `startedTitles` ({ title, at }) are the sessions the desktop app shows started from this chat (titles only);
 // `bound` ({ assignment, at }) the assignments a gate session was recorded for on this computer, at `at`: one recorded after a refusal of that assignment clears
-// it. `turns` and `blocks` (from scanTranscript) set each entry's `fallback`.
+// it. A call's `turn` (how many turns had opened) and `ownerTurn` (it came in a turn the owner opened, before that
+// turn's first stop), both by its place in the transcript (scanTranscript), set each entry's `turn` and `fallback`.
 // Returns { entries (oldest first), unknown (errored starts of unknown kind) }.
-function waitingLaunches({ calls = [], results = new Map(), errors = new Set(), startedTitles = [], bound = [], turns = [], blocks = [], nowMs = Date.now() } = {}) {
+function waitingLaunches({ calls = [], results = new Map(), errors = new Set(), startedTitles = [], bound = [], nowMs = Date.now() } = {}) {
   const starts = calls.filter(call => call && START.test(String(call.name || '')));
   const byTitle = new Map();
   let unknown = 0;
   for (const call of starts) {
     const input = call.input && typeof call.input === 'object' ? call.input : {};
     const title = oneLine(input.title);
+    const proposal = oneLine(input.proposal_id);
+    const own = title || `proposal:${proposal || call.id}`;
     if (!errors.has(call.id)) {
       // A real start clears any earlier refusal of the same title, or of the same assignment.
       if (!/session_id: local_/.test(textOf(results.get(call.id)))) continue;
       const id = assignmentId(route().parseBrief(briefOf(input), { opening: false }).assignment);
-      for (const [key, entry] of byTitle) if (key === title || (id && assignmentId(entry.assignment) === id)) byTitle.delete(key);
+      for (const [key, entry] of byTitle) if (key === own || (id && assignmentId(entry.assignment) === id)) byTitle.delete(key);
       continue;
     }
     const kind = refusalKind(results.get(call.id));
@@ -151,11 +152,11 @@ function waitingLaunches({ calls = [], results = new Map(), errors = new Set(), 
     if (kind === 'known' || !Number.isFinite(call.at) || nowMs - call.at > WINDOW_MS) continue;
     const brief = briefOf(input);
     const parsed = route().parseBrief(brief, { opening: false });
-    byTitle.delete(title);
-    byTitle.set(title, { id: call.id, title, kind, at: call.at, fallback: kind === 'desktop' && ownerTurnRefusal(call.at, turns, blocks),
+    byTitle.delete(own);
+    byTitle.set(own, { id: call.id, title, proposal, kind, at: call.at, turn: call.turn, fallback: kind === 'desktop' && call.ownerTurn === true,
       gate: route().declaredGate(parsed) || null, assignment: parsed.assignment, agentUat: parsed.agentUat, brief });
   }
-  const entries = [...byTitle.values()].filter(entry => !startedTitles.some(started => oneLine(started.title) === entry.title && Number(started.at) > entry.at)
+  const entries = [...byTitle.values()].filter(entry => !startedTitles.some(started => entry.title && oneLine(started.title) === entry.title && Number(started.at) > entry.at)
     && !(assignmentId(entry.assignment) && bound.some(record => record.assignment === assignmentId(entry.assignment) && Number(record.at) > entry.at)));
   return { entries, unknown };
 }
@@ -170,10 +171,10 @@ function waitingLaunches({ calls = [], results = new Map(), errors = new Set(), 
 function turnEnd({ transcript, side, recorded, nowMs }) {
   if (!transcript) return { entries: [], items: [], notes: [] };
   const startedTitles = side && !side.note ? side.started.map(entry => ({ title: entry.title, at: entry.at })) : [];
-  const found = waitingLaunches({ ...transcript.starts, turns: transcript.turns, blocks: transcript.blocks, startedTitles, bound: boundOf(recorded), nowMs });
+  const found = waitingLaunches({ ...transcript.starts, startedTitles, bound: boundOf(recorded), nowMs });
   const current = (transcript.turns || []).at(-1);
-  const items = !current?.owner ? [] : found.entries.filter(entry => entry.at < current.at).map(entry => ({ key: `waitmiss:${current.at}:${entry.id}`, section: 'waitmiss', daily: false,
-    text: `"${entry.title || '(no title)'}", ${entry.kind === 'desktop' ? 'refused over Remote Control' : 'refused'} at ${new Date(entry.at).toISOString().slice(0, 16)}Z${entry.gate ? ` (${entry.gate}${entry.assignment ? `, assignment ${entry.assignment}` : ''})` : ''}` }));
+  const items = !current?.owner ? [] : found.entries.filter(entry => entry.turn < transcript.turns.length).map(entry => ({ key: `waitmiss:${current.at}:${entry.id}`, section: 'waitmiss', daily: false,
+    text: `${entry.title ? `"${entry.title}"` : toldAs(entry)}, ${entry.kind === 'desktop' ? 'refused over Remote Control' : 'refused'} at ${new Date(entry.at).toISOString().slice(0, 16)}Z${entry.gate ? ` (${entry.gate}${entry.assignment ? `, assignment ${entry.assignment}` : ''})` : ''}` }));
   const notes = found.unknown ? [{ kind: 'starts', text: `${found.unknown} session start${found.unknown === 1 ? '' : 's'} in this chat failed with an error this check does not know, so ${found.unknown === 1 ? 'it is' : 'they are'} not listed as waiting for the owner` }] : [];
   return { entries: found.entries, items, notes };
 }
@@ -202,8 +203,8 @@ function coverOf(entries) {
 }
 
 const LIST_LIMIT = 12;
-const titlesOf = entries => entries.length > LIST_LIMIT
-  ? `${entries.slice(0, LIST_LIMIT).map(entry => entry.title).join('; ')} and ${entries.length - LIST_LIMIT} more` : entries.map(entry => entry.title).join('; ');
+const titlesOf = (entries, name = nameOf) => entries.length > LIST_LIMIT
+  ? `${entries.slice(0, LIST_LIMIT).map(name).join('; ')} and ${entries.length - LIST_LIMIT} more` : entries.map(name).join('; ');
 
 // The one line for the owner, or '' when nothing waits. It says what happens, never asks: the owner's next
 // message starts them. A start the app refused on the owner's own turn adds the app's own fallback. Advice
@@ -222,7 +223,7 @@ function line(entries) {
 function describe(entry) {
   const uat = entry.agentUat ? `#${entry.agentUat.issue}${entry.agentUat.head ? ` at ${entry.agentUat.head}` : ''}` : 'none';
   const why = entry.kind === 'desktop' ? `refused over Remote Control${entry.fallback ? ' on a turn the owner opened: if it is refused again, the owner starts it in the desktop app' : ''}` : 'refused';
-  return [`- ${entry.title} (${why})`,
+  return [`- ${toldAs(entry)} (${why})`,
     `  assignment: ${entry.assignment || 'none'}; Agent UAT: ${uat}`, '  brief:', ...entry.brief.split(/\r?\n/).map(text => `    ${text}`)].join('\n');
 }
 
@@ -311,7 +312,7 @@ function read(environment, { nowMs = Date.now(), localAppData, home, cwd = proce
   // The start calls the turn-end check reads (its scanTranscript), so both skip copied rows by one rule:
   // a branch's copied rows never count, and a continuation's count unless the chat they name went on.
   try { scan = require('./toolkit-owed-check-hook.cjs').scanTranscript(file, sessionId, nowMs); } catch { return { entries: [], note: `this chat's transcript could not be read (${path.basename(file)}), so refused session starts were not checked` }; }
-  const given = { ...scan.starts, turns: scan.turns, blocks: scan.blocks, nowMs };
+  const given = { ...scan.starts, nowMs };
   // `controller`: this chat acted as the controller (the owed check's own test, scanTranscript).
   const controller = scan.controller === true;
   const first = waitingLaunches(given).entries;
@@ -411,8 +412,8 @@ function promptContext(input, { environment = process.env, nowMs = Date.now(), l
     if (note || controller !== true || !entries.length) return '';
     const desktop = entries.filter(entry => entry.fallback === true);
     return [`Toolkit waiting session starts: the app refused ${entries.length === 1 ? 'this session start' : `these ${entries.length} session starts`} earlier, and they wait for a turn the owner's own message opens, which this message does.`,
-      `Start ${entries.length === 1 ? 'it' : 'them'} first, before any other tool call, each with its same title and brief: ${titlesOf(entries)}. Briefs: ${listCommand()}.`,
-      `If one is refused again, never retry it in this turn${desktop.length ? `; for ${titlesOf(desktop)}, tell the owner in one plain line to start it in the desktop app (the app's own fallback)` : ''}. The owner owes no go-ahead for them.`].join(' ');
+      `Start ${entries.length === 1 ? 'it' : 'them'} first, before any other tool call, each with its same title and brief: ${titlesOf(entries, toldAs)}. Briefs: ${listCommand()}.`,
+      `If one is refused again, never retry it in this turn${desktop.length ? `; for ${titlesOf(desktop, toldAs)}, tell the owner in one plain line to start it in the desktop app (the app's own fallback)` : ''}. The owner owes no go-ahead for them.`].join(' ');
   } catch { return ''; }
 }
 

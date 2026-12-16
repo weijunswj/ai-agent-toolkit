@@ -4,9 +4,9 @@
 // transcript shows it did since (toolkit-owed-check-hook.cjs builds the list and the words; INT-TK421-1733,
 // -1735). Two owners:
 //
-// - ChatMemory: the one memory file of a chat. A run's memory is written beside it before the answer is printed
-//   and takes its place after, so a run the host cuts off leaves the memory as it was and nothing it would have
-//   listed counts as told.
+// - ChatMemory: the one memory file of a chat. A run's memory is written beside it, under a name of its own,
+//   before the answer is printed and takes its place after, so a run the host cuts off leaves the memory as it
+//   was and nothing it would have listed counts as told.
 // - TurnEnd: the decision. The first pass of a turn end stops for an entry this chat was not told of, for one
 //   unanswered a day, and for entries an hour limit held back. After a stop the check runs again: it stops once
 //   more for a new entry, for a reply that breaks the format, and for entries the stop first listed that were
@@ -15,9 +15,10 @@
 // The failure it prevents: 34 of the 50 stops whose new entries nothing was done about, in one controller
 // repository over 7 days of December 2026, were answered with a bare "." and no call.
 //
-// Limits: STOPS_PER_TURN stops in one turn, counted from the transcript so that a memory that cannot be saved
-// never loops; one stop for passed-over entries per RETURN_GAP_MS; each entry sent back once a day. Without a
-// memory that can be saved, one stop per turn the owner opened. Without a transcript, none after the first.
+// Limits: STOPS_PER_TURN stops in one turn, counted by their place in the transcript so that neither a memory
+// that cannot be saved nor a clock that moves back ever loops; one stop for passed-over entries per RETURN_GAP_MS;
+// each entry sent back once a day. Without a memory that can be saved, or that holds the last stop (`mark`), one
+// stop per turn the owner opened. Without a transcript, none after the first.
 //
 // An item: { key, section, text } and any of
 //   daily   stops again a day after the last stop while it is owed;
@@ -36,7 +37,7 @@ const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 // The owner's limit on stops for passed-over entries: at most one per chat in this long.
 const RETURN_GAP_MS = HOUR_MS;
-// The most stops in one turn, the first included (the host itself ends a chain at its ninth).
+// The most stops in one turn, the first included.
 const STOPS_PER_TURN = 3;
 // After a live read ran out of time, or the host cut a check off, no live read for this long.
 const REST_MS = 15 * 60 * 1000;
@@ -63,38 +64,65 @@ const factHash = (form, fact) => hashOf(`${form}:${fact}`);
 const isTime = value => Number.isSafeInteger(value) && value > 0;
 const times = (value, keep = () => true) => new Map(Object.entries(value && typeof value === 'object' && !Array.isArray(value) ? value : {}).filter(([, at]) => isTime(at) && keep(at)));
 const hashes = value => (Array.isArray(value) ? value.filter(entry => typeof entry === 'string') : []);
+const isCount = value => Number.isSafeInteger(value) && value >= 0;
+// A turn's name in a chat's memory: its turn number and its opening row's time, as written there.
+const turnName = turn => (turn ? `${turn.index}:${turn.at}` : null);
 const waitable = item => !OWNERS.has(item.section) && !ANSWERED.has(item.section) && !TOLD_ONCE.has(item.section);
+
+// Another check of this chat, or a virus scan, can hold the file for a moment on Windows: `work` is tried again
+// for up to about a sixth of a second.
+const BUSY = new Set(['EPERM', 'EACCES', 'EBUSY']);
+function patiently(work) {
+  for (let tries = 1; ; tries += 1) {
+    try { return work(); } catch (error) {
+      if (tries >= 5 || !BUSY.has(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40);
+    }
+  }
+}
 
 class ChatMemory {
   #file;
   #schema;
+  // The value written beside the file, waiting to take its place.
+  #beside = null;
   constructor(file, schema) { this.#file = file; this.#schema = schema; }
   get folder() { return path.dirname(this.#file); }
   read() {
     try {
-      const value = JSON.parse(fs.readFileSync(this.#file, 'utf8'));
+      const value = JSON.parse(patiently(() => fs.readFileSync(this.#file, 'utf8')));
       return value && value.schema === this.#schema ? value : null;
     } catch { return null; }
   }
   // Writes `value` beside the file and says whether it can take its place.
   prepare(value) {
+    this.#beside = `${this.#file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     try {
       fs.mkdirSync(this.folder, { recursive: true });
-      fs.writeFileSync(`${this.#file}.tmp`, `${JSON.stringify({ schema: this.#schema, ...value })}\n`, { mode: 0o600 });
-      if (fs.existsSync(this.#file)) fs.accessSync(this.#file, fs.constants.W_OK);
+      fs.writeFileSync(this.#beside, `${JSON.stringify({ schema: this.#schema, ...value })}\n`, { flag: 'wx', mode: 0o600 });
+      if (!this.#replaceable()) throw new Error('the memory file cannot be replaced');
       return true;
     } catch {
-      try { fs.rmSync(`${this.#file}.tmp`, { force: true }); } catch { /* nothing more to do */ }
+      this.#drop();
       return false;
     }
   }
-  // The prepared value takes the file's place. A virus scan can hold the file for a moment, so it is tried twice.
-  commit() {
-    for (let tries = 0; tries < 2; tries += 1) {
-      try { fs.renameSync(`${this.#file}.tmp`, this.#file); return true; } catch { /* tried again */ }
-    }
-    return false;
+  // Whether the file can be replaced, tried on the file itself: renaming it to its own name changes nothing and
+  // fails where a program holds it.
+  #replaceable() {
+    const found = fs.statSync(this.#file, { throwIfNoEntry: false });
+    if (!found) return true;
+    if (!found.isFile()) return false;
+    fs.accessSync(this.#file, fs.constants.W_OK);
+    patiently(() => fs.renameSync(this.#file, this.#file));
+    return true;
   }
+  // The prepared value takes the file's place. A failure here shows at the next pass: the memory then does not
+  // hold the stop the transcript shows (TurnEnd, `mark`).
+  commit() {
+    try { patiently(() => fs.renameSync(this.#beside, this.#file)); return true; } catch { this.#drop(); return false; }
+  }
+  #drop() { try { fs.rmSync(this.#beside, { force: true }); } catch { /* removed with the old stamps (toolkit-owed-check-hook.cjs pruneOld) */ } }
   write(value) { return this.prepare(value) && this.commit(); }
 }
 
@@ -112,7 +140,7 @@ class TurnEnd {
   #waits;
   #told;
 
-  // `memory`: the chat's memory as read, or null. `transcript`: { turns, blocks, kills, actedAt } of the owed
+  // `memory`: the chat's memory as read, or null. `transcript`: { turns, stops, kills, acted } of the owed
   // check's scan, or null when it could not be read. `afterStop`: the host says this turn end follows a stop.
   constructor({ memory, nowMs, transcript, afterStop = false }) {
     const value = memory || {};
@@ -132,10 +160,20 @@ class TurnEnd {
     this.#told = hashes(value.told);
   }
 
-  // The stops of the turn now ending, by the host's own rows.
-  get #blocks() {
-    const opened = this.#transcript?.turns?.at(-1)?.at ?? -Infinity;
-    return (this.#transcript?.blocks || []).filter(at => at >= opened);
+  // The stops of the turn now ending, by the host's own rows after the one that opened it.
+  get #stops() { return this.#transcript?.stops?.[this.#transcript.turns.length] || 0; }
+
+  // Whether the memory lacks the last stop the transcript shows, so a save after it failed. Every pass marks its
+  // turn and that turn's stops before it, whichever hook stops then. A memory with no mark, one of a turn the
+  // transcript no longer holds, or one whose last check the host cut off proves nothing at a first pass.
+  get behind() {
+    const { turns = [], stops = [] } = this.#transcript || {};
+    const { mark } = this.#memory;
+    if (this.#after) return !(mark && mark.turn === turnName(turns.at(-1)) && mark.stops === this.#stops - 1);
+    if (this.cutOff) return false;
+    const last = stops.findLastIndex(count => count > 0);
+    const marked = turns.findIndex(turn => turnName(turn) === mark?.turn) + 1;
+    return marked > 0 && last > 0 && (marked < last || (marked === last && mark.stops < stops[last] - 1));
   }
 
   // Whether the host cut off the last check of this chat: it ended a Stop hook on its time limit after this
@@ -144,9 +182,11 @@ class TurnEnd {
   get cutOff() {
     if (this.#after) return false;
     const { kills = [], turns = [] } = this.#transcript || {};
-    const finished = isTime(this.#memory.checked_at) ? this.#memory.checked_at : null;
-    const since = turns.at(-2)?.at ?? turns.at(-1)?.at ?? (finished === null ? Infinity : -Infinity);
-    return kills.some(kill => kill.at >= since && (finished === null || kill.at - kill.ms > finished));
+    const checked = this.#memory.checked_at;
+    if (!turns.length && !isTime(checked)) return false;
+    // A time ahead of the clock was written before the clock moved back, and says nothing.
+    const finished = isTime(checked) && checked <= this.#nowMs ? checked : -Infinity;
+    return kills.some(kill => kill.turn >= Math.min(turns.length, Math.max(1, turns.length - 1)) && kill.at - kill.ms > finished);
   }
 
   // Why no live read starts at this turn end: { after } for the pass after a stop, { why } for a rest, or null.
@@ -189,12 +229,12 @@ class TurnEnd {
   // The entries first listed in this turn's stops that were passed over: { items, refs }, the refs of those this
   // pass cannot read again (a live read, or one that leaves the list once told).
   #passedOver(items, needsYou) {
-    const acted = this.#transcript.actedAt ?? -Infinity;
+    const acted = this.#transcript.acted;
     const owed = new Map(items.map(item => [hashOf(item.key), item]));
     const found = { items: [], refs: [], hashes: [] };
     for (const [hash, entry] of Object.entries(this.#fresh)) {
       const item = owed.get(hash);
-      if (!isTime(entry?.at) || entry.at < acted || this.#passed.has(hash) || this.#waits.has(hash) || (entry.owner && needsYou)) continue;
+      if (!isCount(entry?.stop) || entry.stop <= acted || this.#passed.has(hash) || this.#waits.has(hash) || (entry.owner && needsYou)) continue;
       if (!item && !entry.kept) continue;
       if (item) found.items.push(item); else found.refs.push(hash.slice(0, REF_LENGTH));
       found.hashes.push(hash);
@@ -214,10 +254,10 @@ class TurnEnd {
       const daily = !added && items.some(item => item.daily) && this.#nowMs - this.#stoppedAt >= DAY_MS;
       const list = added || daily || due || items.some(item => item.every);
       const opening = this.#transcript?.turns?.at(-1);
-      if (!list || (!saved && !(opening?.owner && !this.#blocks.length))) return { ...none, stop: format };
+      if (!list || (!saved && !(opening?.owner && !this.#stops))) return { ...none, stop: format };
       return { ...none, stop: true, list, passed: due ? held.map(item => hashOf(item.key)) : [] };
     }
-    const stops = this.#blocks.length;
+    const stops = this.#stops;
     if (!saved || !stops) return none;
     const added = items.some(item => !item.quiet && !ARRIVALS.has(item.section) && this.#isNew(item));
     const over = this.#passedOver(items, needsYou);
@@ -246,7 +286,7 @@ class TurnEnd {
         const hash = hashOf(item.key);
         // A live read that failed never sends a reply back.
         if (fresh[hash] || !this.#isNew(item) || TOLD_ONCE.has(item.section) || (item.quiet && item.quiet < DAY_MS)) continue;
-        fresh[hash] = { at: now, ...(item.live || LEAVES_ONCE_TOLD.has(item.section) ? { kept: true } : {}), ...(OWNERS.has(item.section) ? { owner: true } : {}) };
+        fresh[hash] = { stop: this.#stops + 1, ...(item.live || LEAVES_ONCE_TOLD.has(item.section) ? { kept: true } : {}), ...(OWNERS.has(item.section) ? { owner: true } : {}) };
       }
     }
     const passed = new Map(this.#passed);
@@ -258,6 +298,7 @@ class TurnEnd {
     const past = this.#memory;
     const rest = slow ? now + REST_MS : isTime(past.slow_until) && past.slow_until > now ? past.slow_until : null;
     return {
+      ...(this.#transcript ? { mark: { turn: turnName(this.#transcript.turns.at(-1)), stops: this.#stops } } : {}),
       keys: [...keys].sort(), stopped_at: listed ? now : this.#stoppedAt, checked_at: finishedAt,
       ...(live.size ? { live: [...live].sort() } : {}),
       ...(seen.size ? { seen: Object.fromEntries(seen) } : {}),

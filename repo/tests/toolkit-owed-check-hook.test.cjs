@@ -206,7 +206,7 @@ test('O-11 the per-session memory holds hashes only: no session IDs, titles, fin
   assert.equal(files.length, 1);
   const text = fs.readFileSync(path.join(folder, files[0]), 'utf8');
   for (const secret of ['local_', 'Gate 1', 'Side 100', 'aaaaaaaaaaaa', fx.dir.replace(/\\/g, '\\\\'), SESSION]) assert.equal(text.includes(secret), false, secret);
-  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['checked_at', 'fresh', 'keys', 'schema', 'seen', 'stopped_at', 'waitable']);
+  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['checked_at', 'fresh', 'keys', 'mark', 'schema', 'seen', 'stopped_at', 'waitable']);
   assert.equal(JSON.parse(text).stopped_at, NOW, 'the last stop\'s time only');
 });
 
@@ -1484,7 +1484,7 @@ const OWNER_MATRIX = [
     r => assert.match(reads(r), /the steps waiting on the owner were not checked: the attention cache does not hold them \(an older Toolkit wrote it, or it was never read here\)/),
     r => assert.deepEqual(r, { outcome: 'SHOWN', output: null })]],
   ['H9 a list the writer could not read: the line names why', fx => cache.writeCache(fx.repository, { complete: true, net: [], ownerSteps: null, ownerStepsUnknown: 'GH_TIMEOUT' }, { home: fx.home, now: () => iso(NOW) }), [
-    r => assert.match(reads(r), /the steps waiting on the owner were not checked: the attention cache does not hold them \(the last pass could not read it \(GH_TIMEOUT\)\)/)]],
+    r => assert.match(reads(r), /the steps waiting on the owner were not checked: the attention cache does not hold them \(the last pass could not read it\)/)]],
   ['H10 a malformed or hostile list is refused whole', fx => {
     owners(fx, [UAT_STEP]);
     const file = cache.cacheFile(fx.repository, { home: fx.home });
@@ -2034,7 +2034,7 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   assert.match(reads(fx.run()), /does not hold the lanes in use \(an older Toolkit wrote it, or it was never read here\)/);
   // A list the writer could not read says why.
   cache.writeCache(fx.repository, { complete: true, net: [], lanes: null, lanesUnknown: 'CHILDREN_UNREADABLE' }, { home: fx.home, now: () => iso(NOW) });
-  assert.match(JSON.stringify(fx.run({ last_assistant_message: 'Done.\n\n.' }).output), /does not hold the lanes in use \(the last pass could not read it \(CHILDREN_UNREADABLE\)\)/);
+  assert.match(JSON.stringify(fx.run({ last_assistant_message: 'Done.\n\n.' }).output), /does not hold the lanes in use \(the last pass could not read it\)/);
   // No merge waits for the owner: nothing is read or said about lanes.
   fx.github.prs.delete(60);
   lanesCache(0);

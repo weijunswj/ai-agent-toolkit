@@ -175,9 +175,9 @@ const { freeSlots, movedHeads, oneLine, reviewCapItems } = require('./toolkit-ow
 const { LiveGate, landingRead, parentRecheck, unblockRead } = require('./toolkit-owed-live-reads.cjs');
 const { NEXT_GATE, launchPrs, readyLine, taskOf } = require('./toolkit-owed-ready-line.cjs');
 const { ChatMemory, RESTATED, TurnEnd, hashOf, refOf, waitable } = require('./toolkit-owed-turn-end.cjs');
-const { UnreadReads, heldWhy } = require('./toolkit-owed-unread.cjs');
+const { UnreadReads, heldWhy, unsavedWhy } = require('./toolkit-owed-unread.cjs');
 const { WindDown } = require('./toolkit-owed-check-wind-down.cjs');
-const { toOwner } = require('./toolkit-claude-hook-route.cjs');
+const { addOwnerLines } = require('./toolkit-claude-hook-route.cjs');
 const sha = text => crypto.createHash('sha256').update(text).digest('hex');
 
 function boundRepository(root) {
@@ -266,18 +266,22 @@ function messageTarget(name, input) {
 // never tool results or a compaction summary, #2069 S1) that carries a new turn number, `owner` when it is
 // the owner's own message (ownerOpening: origin and turnOrigin human, not meta; a message the owner sends
 // into a running turn is a queued_command attachment instead and opens nothing, F5 of the G0 plan);
-// `blocks`, the times a Stop hook blocked a turn end (its hook_blocking_error attachment); `kills`, the Stop
-// hooks the host ended on their time limit ({ at, ms }, its hook_cancelled attachment, 16 Dec 2026); and
-// `actedAt`, when the turn now ending last acted (lastAct), read once that turn was stopped.
+// `stops`, how many turn ends a Stop hook blocked in each turn (stopRow), in a list by the number of turns opened
+// before them; `kills`, the Stop hooks the host ended on their time limit ({ turn, at, ms }, its hook_cancelled
+// attachment, 16 Dec 2026); and `acted`, how many stops of the turn now ending came before its last act (lastAct).
+// All are told by a row's place, never by its time: a clock that moves back would otherwise lift the limit on
+// stops, which is read from here (G2 M1 on PR 2139). Each start call carries its own place too (`turn`,
+// `ownerTurn`; toolkit-claude-waiting-launches.cjs).
 //
 // A transcript longer than the window (`windowBytes`, #1808 row 32, INT-TK421-1691) is read from its newest part
 // only, and `window` says its size and how much was read. Older rows do not count: a launch there is read from the
 // gate-session records alone. Accepted gaps until the owner's wind-down: a refused archive older than the window
 // may be asked for again; a chat whose controller acts all predate it reads as no controller.
 function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRANSCRIPT_WINDOW_BYTES } = {}) {
-  const out = { file, controller: false, launches: [], archived: [], messages: [], records: [], peers: [], refused: new Map(), starts: { calls: [], results: new Map(), errors: new Set() }, turns: [], blocks: [], kills: [], actedAt: null, window: null };
+  const out = { file, controller: false, launches: [], archived: [], messages: [], records: [], peers: [], refused: new Map(), starts: { calls: [], results: new Map(), errors: new Set() }, turns: [], stops: [], kills: [], acted: 0, window: null };
   let opened = 0;
   let turnIndex = null;
+  let passes = new Set();
   const size = fs.statSync(file).size;
   let text;
   if (size > windowBytes) {
@@ -308,10 +312,12 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
     if (turnOpening(row) && row.turnPosition.turnIndex !== turnIndex && Number.isFinite(at)) {
       turnIndex = row.turnPosition.turnIndex;
       opened = index;
-      out.turns.push({ at, owner: ownerOpening(row) });
+      passes = new Set();
+      out.turns.push({ index: turnIndex, at, owner: ownerOpening(row) });
     }
-    if (row.type === 'attachment' && row.attachment?.type === 'hook_blocking_error' && row.attachment.hookEvent === 'Stop' && Number.isFinite(at)) out.blocks.push(at);
-    if (row.type === 'attachment' && row.attachment?.type === 'hook_cancelled' && row.attachment.hookEvent === 'Stop' && row.attachment.timedOut === true && Number.isFinite(at)) out.kills.push({ at, ms: Number(row.attachment.durationMs) || 0 });
+    const turn = out.turns.length;
+    if (stopRow(row, passes)) out.stops[turn] = passes.size;
+    if (row.type === 'attachment' && row.attachment?.type === 'hook_cancelled' && row.attachment.hookEvent === 'Stop' && row.attachment.timedOut === true && Number.isFinite(at)) out.kills.push({ turn, at, ms: Number(row.attachment.durationMs) || 0 });
     if (row.type === 'user' && row.isMeta === true && row.origin?.kind === 'peer' && CLAUDE_SESSION.test(String(row.origin.from))) {
       peers.push({ from: row.origin.from, at: Date.parse(row.timestamp), id: typeof row.uuid === 'string' && row.uuid ? row.uuid : sha(line).slice(0, 32) });
     }
@@ -323,7 +329,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
       if (!part || typeof part !== 'object') continue;
       // Only the chat's own assistant rows are calls it made: a model request body (api-request-blob)
       // repeats old calls with no time (182 sends in the 2-3 Dec chat; G2 L1 on PR 1726).
-      if (part.type === 'tool_use' && row.type === 'assistant') calls.push({ ...part, at: Date.parse(row.timestamp), from });
+      if (part.type === 'tool_use' && row.type === 'assistant') calls.push({ ...part, at: Date.parse(row.timestamp), from, turn, ownerTurn: out.turns.at(-1)?.owner === true && !passes.size });
       else if (part.type === 'tool_result') {
         if (part.is_error === true) errors.add(part.tool_use_id);
         results.set(part.tool_use_id, toolText(part.content));
@@ -380,26 +386,38 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
   out.launchedAssignments = [...new Set(out.launches.map(launch => launch.assignment).filter(Boolean))];
   out.launches = out.launches.filter(launch => launch.age <= LAUNCH_WINDOW_MS);
   out.peers = peers;
-  if (out.blocks.length && out.blocks.at(-1) >= (out.turns.at(-1)?.at ?? -Infinity)) out.actedAt = lastAct(lines.slice(opened), sessionId);
+  if (passes.size) out.acted = lastAct(lines.slice(opened), sessionId);
   return out;
+}
+
+// Whether `row` is a Stop hook's block of a turn end (the host's hook_blocking_error attachment) that `passes`, a
+// turn's blocked turn ends, does not hold yet; it is added. The host writes one row per hook that blocked, each with
+// the id of that turn end, so two hooks that block the same one are one stop.
+function stopRow(row, passes) {
+  if (row.type !== 'attachment' || row.attachment?.type !== 'hook_blocking_error' || row.attachment.hookEvent !== 'Stop') return false;
+  const before = passes.size;
+  passes.add(row.attachment.toolUseID || row);
+  return passes.size > before;
 }
 
 // Tools that only read or keep this app's own plan: a call to one is no work on a stop's list.
 const ONLY_READS = /^(?:Read|Grep|Glob|LS|NotebookRead|ToolSearch|TodoWrite|TaskGet|TaskList)$|__(?:update_plan|wrap_up|mark_chapter)$/;
-// When the turn in `lines` last made a call that worked and did more than read (epoch ms), or null. Any such call
+// How many stops of the turn in `lines` came before its last call that worked and did more than read. Any such call
 // counts, on purpose: whether it was about an entry is not judged, and an entry still owed is listed again at
 // the next stop.
 function lastAct(lines, sessionId) {
   const calls = new Map();
-  let acted = null;
+  const passes = new Set();
+  let acted = 0;
   for (const line of lines) {
-    if (!line.includes('"tool_use"') && !line.includes('"tool_result"')) continue;
+    if (!line.includes('"tool_use"') && !line.includes('"tool_result"') && !line.includes('"hook_blocking_error"')) continue;
     let row;
     try { row = JSON.parse(line); } catch { continue; }
-    if (!row || row.isSidechain || (typeof row.sessionId === 'string' && row.sessionId !== sessionId) || !Array.isArray(row.message?.content)) continue;
+    if (!row || row.isSidechain || (typeof row.sessionId === 'string' && row.sessionId !== sessionId)) continue;
+    if (stopRow(row, passes) || !Array.isArray(row.message?.content)) continue;
     for (const part of row.message.content) {
-      if (part?.type === 'tool_use' && row.type === 'assistant' && !ONLY_READS.test(String(part.name || ''))) calls.set(part.id, Date.parse(row.timestamp));
-      else if (part?.type === 'tool_result' && part.is_error !== true && calls.has(part.tool_use_id)) acted = Math.max(acted ?? 0, calls.get(part.tool_use_id));
+      if (part?.type === 'tool_use' && row.type === 'assistant' && !ONLY_READS.test(String(part.name || ''))) calls.set(part.id, passes.size);
+      else if (part?.type === 'tool_result' && part.is_error !== true && calls.has(part.tool_use_id)) acted = Math.max(acted, calls.get(part.tool_use_id));
     }
   }
   return acted;
@@ -937,7 +955,7 @@ function unrecordedTurns(root, nowMs, deps) {
   const sessions = require(path.join(SCRIPTS, 'programme-checkpoint.cjs')).localSessionsFor(root, deps);
   return sessions.filter(session => session.errors.pending && nowMs - Date.parse(session.errors.pending.at) < LAUNCH_WINDOW_MS).map(({ hash, binding, errors: { pending } }) => ({
     key: `gaterecord:${hash}:${pending.code}`, section: 'gaterecord',
-    text: `#${binding.issue} assignment ${binding.assignment || '(none)'}: the record of its turn at ${String(pending.at).slice(0, 16)}Z was not saved (${pending.code})`,
+    text: `#${binding.issue} assignment ${binding.assignment || '(none)'}: the record of its turn at ${String(pending.at).slice(0, 16)}Z was not saved (${unsavedWhy(pending.code)})`,
   }));
 }
 
@@ -1296,7 +1314,7 @@ function permissionsNote(input, deps = {}) {
     if (!root || !require(path.join(SCRIPTS, 'programme-checkpoint.cjs')).githubGovernanceOn(root, deps)) return null;
     fs.mkdirSync(path.dirname(stamp), { recursive: true });
     fs.writeFileSync(stamp, '', { flag: 'wx', mode: 0o600 });
-    pruneStamps(path.dirname(stamp), deps.nowMs ?? Date.now());
+    pruneOld(path.dirname(stamp), deps.nowMs ?? Date.now());
     const found = (deps.permissions || (where => require('./toolkit-permissions.cjs').permissionsState(where, { host: 'claude' })))(root);
     if (!found || found.checked !== true || !(found.missing > 0 || found.stale > 0)) return null;
     // Where the lines go: this computer, this repository or both (the count covers both).
@@ -1323,13 +1341,13 @@ function permissionsHold(root, found, deps = {}) {
   } catch { return false; }
 }
 
-// Stamps of chats older than a month are removed when a new chat writes its own, so they never pile up;
-// a month-old chat that resumes gets the line once more.
+// Stamps of chats older than a month, and saves a check that was cut off left beside a memory file, are removed
+// when a new chat writes its stamp, so they never pile up; a month-old chat that resumes gets the line once more.
 const STAMP_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
-function pruneStamps(folder, nowMs) {
+function pruneOld(folder, nowMs) {
   try {
     for (const name of fs.readdirSync(folder)) {
-      if (!name.endsWith('.permissions')) continue;
+      if (!/\.(?:permissions|tmp)$/.test(name)) continue;
       const file = path.join(folder, name);
       try { if (nowMs - fs.statSync(file).mtimeMs > STAMP_KEEP_MS) fs.rmSync(file, { force: true }); } catch { /* the next new chat tries again */ }
     }
@@ -1379,8 +1397,7 @@ function slowCiItems(root, env, deps) {
 function evaluate(input, deps = {}) {
   const result = owedCheck(input, deps);
   const line = permissionsNote(input, deps);
-  // A line that cannot be built never loses the stop, or the list, it would have joined.
-  try { return line ? { ...result, output: toOwner('set-permissions', line, result.output) } : result; } catch { return result; }
+  return line ? { ...result, output: addOwnerLines([{ step: 'set-permissions', text: line }], result.output).output } : result;
 }
 function check(input, deps = {}) {
   const { commit, ...result } = evaluate(input, deps);
@@ -1470,9 +1487,17 @@ function owedCheck(input, deps = {}) {
     owed.items.push(...winding.items);
     unread.addAll(winding.notes);
   }
+  // The owner's own lines, at every turn end that does not stop, in a chat the owner started only: the steps waiting
+  // on them, then one line naming the session starts their next message starts (#1467 S1). After a stop only that
+  // last line shows: the stop told the controller to name each step in its reply. A line that cannot be built goes on
+  // the controller's list instead.
+  const lines = afterStop ? [] : [...owner.lines];
+  if (owed.waiting.length) lines.push({ step: 'next-message-starts', text: require('./toolkit-claude-waiting-launches.cjs').line(owed.waiting) });
+  const owners = addOwnerLines(lines);
+  if (owners.unbuilt.length && ownerStartedChat(env, deps)) unread.add('owner-line', owners.unbuilt.map(({ text }) => `a line for the owner could not be shown to them: "${oneLine(text, 200)}"`).join('; '));
   const given = { attention: command('attention'), show: args => command(`show ${args}`), record: command('gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>'),
     refreshLog: require(path.join(SCRIPTS, 'programme-refresh-trigger.cjs')).lastRunFile(deps, root), folder: memory.folder, asOf: cache ? cacheModule.ageText(cacheAgeMs) : '' };
-  const says = { format: Boolean(reply), needsYou: ownerFormat.asksOwner(input.last_assistant_message), saved: true };
+  const says = { format: Boolean(reply), needsYou: ownerFormat.asksOwner(input.last_assistant_message), saved: !turn.behind };
   const judge = () => {
     const { items, waiting } = turn.open([...owed.items, ...unread.items(given)]);
     return { items, waiting, decision: turn.decide(items, says) };
@@ -1505,15 +1530,16 @@ function owedCheck(input, deps = {}) {
     const wind = (judged.decision.list ? windDown.after(judged.items, nowMs) : windDown).state;
     return { ...turn.after(judged.decision, judged.items, { liveFailed: unread.liveFailed, slow: gate.slow || cutOff, finishedAt: clock() }), ...(Object.values(wind).some(value => value !== null) ? { wind_down: wind } : {}) };
   };
-  says.saved = memory.prepare(remember());
-  if (!says.saved) {
+  const prepared = memory.prepare(remember());
+  if (!prepared && says.saved) {
+    says.saved = false;
     judged = judge();
-    if (judged.decision.list) {
-      unread.add('memory', 'what this check already told you could not be saved');
-      judged.items.push(...unread.items(given).filter(item => item.key === 'read:memory'));
-    }
   }
-  const commit = () => says.saved && memory.commit();
+  if (!says.saved && judged.decision.list) {
+    unread.add('memory', 'what this check already told you could not be saved');
+    judged.items.push(...unread.items(given).filter(item => item.key === 'read:memory'));
+  }
+  const commit = () => prepared && memory.commit();
   const { decision, items, waiting } = judged;
   if (decision.stop) {
     const reads = items.filter(item => item.section === 'reads');
@@ -1524,12 +1550,7 @@ function owedCheck(input, deps = {}) {
       : [reply.note, ...(reads.length ? [`${SECTIONS.reads.title}:\n${reads.map(item => `- ${item.text}`).join('\n')}`] : [])];
     return { outcome: !decision.list ? reply.outcome : afterStop ? 'SENT_BACK' : 'BLOCK', output: { decision: 'block', reason: reason.filter(Boolean).join('\n\n') }, commit };
   }
-  // The owner's own lines, at every turn end that does not stop, in a chat the owner started only: the steps waiting
-  // on them, then one line naming the session starts their next message starts (#1467 S1). After a stop only that
-  // last line shows: the stop told the controller to name each step in its reply.
-  const lines = afterStop ? [] : [...owner.lines];
-  if (owed.waiting.length) lines.push({ step: 'next-message-starts', text: require('./toolkit-claude-waiting-launches.cjs').line(owed.waiting) });
-  const output = lines.length && ownerStartedChat(env, deps) ? lines.reduce((all, { step, text }) => toOwner(step, text, all), null) : null;
+  const output = owners.output && ownerStartedChat(env, deps) ? owners.output : null;
   if (afterStop) return { outcome: 'ALREADY_BLOCKED', output, commit };
   return { outcome: output ? 'REMINDED' : items.length + waiting.length ? 'SHOWN' : 'NOTHING_OWED', output, commit };
 }
@@ -1547,7 +1568,8 @@ function crashed(input, error, deps) {
     const what = `${oneLine(error?.code || error?.name || 'Error', 40)} at ${where}`;
     const seen = previous?.crash?.[hashOf(what)];
     if (!previous || (Number.isSafeInteger(seen) && seen <= nowMs && nowMs - seen < LAUNCH_WINDOW_MS)) return null;
-    if (!memory.prepare({ ...previous, crash: { [hashOf(what)]: nowMs } })) return null;
+    // Its stop is no pass of the list, so the memory carries no mark for the next one to miss.
+    if (!memory.prepare({ ...previous, mark: undefined, crash: { [hashOf(what)]: nowMs } })) return null;
     const unread = new UnreadReads();
     unread.add('crash', `the check itself failed (${what}), so nothing owed at this turn end was listed`);
     const attention = require('./toolkit-user-state.cjs').programmeCommand('attention', { userHome: deps.home });

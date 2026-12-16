@@ -8,6 +8,7 @@
 
 const assert = require('node:assert/strict');
 const childProcess = require('node:child_process');
+const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
@@ -17,6 +18,7 @@ const HOOK = path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-check-hook.cjs');
 const hook = require(HOOK);
 const { pinnedModel } = require('../scripts/toolkit-hook-pack.cjs');
 const { LAUNCHER_MARKERS } = require('../scripts/toolkit-governed-repo.cjs');
+const { ChatMemory } = require('../scripts/toolkit-owed-turn-end.cjs');
 const { SESSION, SELF, CHILD, NOW, HOUR, iso, fixture, finished, SIDE_CLI, turnRows, writeSide, PUSH, GREEN_RUN, READY_HEAD, returnText, reads, ready, noMemory, sectionOf } = require('./support/owed-check-fixture.cjs');
 
 const MINUTE = 60000;
@@ -186,6 +188,102 @@ test('red-first: a reply that breaks the format after a stop goes back', t => {
   assert.deepEqual(chat.after('.'), PASSED);
 });
 
+// What each pass of one turn did, to the first that does not stop; `each` runs before every pass.
+function passes(chat, { reply = 'Done.\n\n.', each = () => {}, owner = true, most = 8 } = {}) {
+  chat.open({ owner });
+  let stops = 0;
+  for (let pass = 0; pass < most; pass += 1) {
+    each(pass);
+    if (chat.end(reply, { after: pass > 0 }).output?.decision !== 'block') break;
+    stops += 1;
+  }
+  return stops;
+}
+
+test('red-first: a clock that moves back in a turn lifts no limit and hides no work done', t => {
+  // The stops and calls of a turn count by their place in the transcript, so a later one with an earlier time counts.
+  const back = chat => pass => { if (pass === 1) chat.wait(-10 * MINUTE); };
+  const format = Chat.make(t).net([idle(7)]);
+  assert.equal(passes(format, { each: back(format) }), 3, 'a reply that breaks the format every time');
+  const more = Chat.make(t);
+  assert.equal(passes(more, { reply: '.', each: pass => { back(more)(pass); more.sides(pass + 1); } }), 3, 'one more finished session at each pass');
+  const acted = Chat.make(t).open().sides(1);
+  assert.equal(acted.end().outcome, 'BLOCK');
+  assert.deepEqual(acted.wait(-10 * MINUTE).call('Bash', { command: 'gh pr list' }).after(), PASSED, 'the call came after the stop');
+  // A check the host cut off after the step back is still made up.
+  const cut = Chat.make(t).open();
+  cut.end();
+  cut.wait(MINUTE).open().wait(-HOUR).cutOff().open().sides(1);
+  assert.match(cut.end().output.reason, /The last check was cut off by the host's time limit/);
+});
+
+test('red-first: two hooks that stop the same turn end are one stop of that turn', t => {
+  // The host writes one row per hook with the id of that turn end (1,867 of 1,867 rows on one computer, 17 Dec 2026).
+  const chat = Chat.make(t).open().sides(1);
+  chat.end();
+  chat.fx.rows.push({ ...chat.fx.rows.at(-1) });
+  chat.fx.writeTranscript();
+  assert.equal(chat.after().outcome, 'SENT_BACK', 'its own stop is still remembered');
+  assert.equal(chat.sides(2).after('Done.\n\n.').output?.decision, 'block', 'the third');
+  assert.equal(chat.sides(3).after('Done.\n\n.').output, null);
+});
+
+test('red-first: a memory file that cannot be replaced is noticed: one stop in a turn the owner opens, none in others', t => {
+  const broken = [
+    ['something that is no file stands in its place', chat => {
+      const folder = path.join(chat.fx.home, '.ai-agent-toolkit', 'user-state', 'owed-check');
+      const file = path.join(folder, fs.readdirSync(folder).find(name => name.endsWith('.json')));
+      fs.rmSync(file);
+      fs.mkdirSync(file);
+    }],
+    // The save beside it works and the move fails, as when a program locks the file in between.
+    ['the move fails after the answer is out', () => {
+      const real = fs.renameSync;
+      t.mock.method(fs, 'renameSync', (from, to) => {
+        if (String(from) !== String(to) && path.basename(path.dirname(String(to))) === 'owed-check') throw Object.assign(new Error('locked'), { code: 'EPERM' });
+        return real(from, to);
+      });
+    }],
+  ];
+  for (const [why, breakIt] of broken) {
+    const chat = Chat.make(t).net([idle(7)]).sides(1);
+    passes(chat, { reply: '.' });
+    breakIt(chat);
+    // The first turn may stop before it can know; from then on the limit holds.
+    const seen = [0, 1, 2, 3].map(turn => { chat.wait(MINUTE).sides(turn + 2); return passes(chat, { reply: '.', owner: turn % 2 === 0 }); });
+    assert.deepEqual(seen, [1, 0, 1, 0], why);
+    assert.equal(passes(chat.wait(MINUTE), { owner: false }), 1, `${why}: a reply that breaks the format, once`);
+    const told = chat.wait(MINUTE).open().sides(9).end();
+    assert.match(reads(told), /- what this check already told you could not be saved\. Do the list now/, why);
+    t.mock.restoreAll();
+  }
+  // A save that works again heals it.
+  const healed = Chat.make(t).sides(1);
+  passes(healed, { reply: '.' });
+  broken[1][1](healed);
+  passes(healed.wait(MINUTE).sides(2), { reply: '.' });
+  t.mock.restoreAll();
+  passes(healed.wait(MINUTE).sides(3), { reply: '.' });
+  healed.wait(MINUTE).open({ owner: false }).sides(4);
+  assert.equal(healed.end().outcome, 'BLOCK');
+});
+
+test('red-first: two checks of one chat at once keep their saves apart, and a check cut off leaves the memory as it was', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owed-memory-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'chat.json');
+  const [first, second] = [new ChatMemory(file, 1), new ChatMemory(file, 1)];
+  assert.equal(first.prepare({ by: 'first' }), true);
+  assert.equal(second.prepare({ by: 'second' }), true);
+  assert.equal(first.commit(), true);
+  assert.deepEqual(second.read(), { schema: 1, by: 'first' }, 'each saved its own');
+  assert.equal(second.commit(), true);
+  assert.deepEqual(first.read(), { schema: 1, by: 'second' });
+  assert.deepEqual(fs.readdirSync(dir), ['chat.json'], 'nothing left beside it');
+  assert.equal(first.prepare({ by: 'cut off' }), true);
+  assert.deepEqual(second.read(), { schema: 1, by: 'second' });
+});
+
 // ---- time (INT-TK421-1735): a clock the test sets, never real waiting ---------------------------------
 
 const timedOut = () => { throw Object.assign(new Error('x'), { code: 'GH_FAILED', details: { timed_out: true } }); };
@@ -324,6 +422,42 @@ test('red-first: a builder waiting on its own background work, or already on a n
   assert.match(run(turn([PUSH, WATCH]), { at: ENDED + 2 * HOUR + MINUTE }), new RegExp(`- Side 100: session_id ${CHILD(100)}, paused for 2 hours on its own background work: check it is still running\\n`));
 });
 
+// ---- the owner's own lines --------------------------------------------------------------------------
+
+const UAT_STEP = { issue: 1456, kind: 'uat', pr: 1590, at_head: 'a'.repeat(40), needs: null };
+const REMOTE = 'Not started: The user is working over Remote Control, and this turn did not start from their message.';
+
+test('red-first: a refused start with no title is named, and the other owner lines stay', t => {
+  // A start by proposal id alone carries no title: 14 of 3,815 starts in one computer's 30 days.
+  const chat = new Chat(fixture(t).controller().writeTranscript().desktop(), NOW);
+  chat.fx.net([], [UAT_STEP], { asOf: chat.ms });
+  chat.open();
+  assert.match(chat.end().output.reason, /your test of #1456 on PR #1590/);
+  chat.fx.call({ name: 'mcp__ccd_session__start_session', input: { proposal_id: 'task_b0c327da' }, error: true, result: REMOTE, hoursAgo: 0 });
+  for (let turn = 0; turn < 3; turn += 1) {
+    const shown = chat.wait(MINUTE).open({ owner: false }).end();
+    assert.equal(shown.output?.systemMessage, 'Waiting on you: your test of #1456 on PR #1590.\nStarts on your next message: a session with no title', `turn ${turn}`);
+  }
+  // In the owner's own turn the controller is told which proposal to start again.
+  assert.match(chat.wait(MINUTE).open().end().output.reason, /- a session with no title \(proposal_id task_b0c327da\), refused over Remote Control at /);
+});
+
+test('red-first: an owner line that cannot be built costs no other, and goes on the controller\'s list with its text', t => {
+  const file = require.resolve('../scripts/toolkit-claude-waiting-launches.cjs');
+  const real = require.cache[file].exports;
+  t.after(() => { require.cache[file].exports = real; });
+  require.cache[file].exports = { ...real, line: () => 'A session waits' };
+  const chat = new Chat(fixture(t).controller().writeTranscript().desktop(), NOW);
+  chat.fx.net([], [UAT_STEP], { asOf: chat.ms });
+  chat.open().end();
+  chat.fx.call({ name: 'mcp__ccd_session__start_session', input: { title: 'G1 #7' }, error: true, result: REMOTE, hoursAgo: 0 });
+  const stop = chat.wait(MINUTE).open({ owner: false }).end();
+  assert.equal(stop.output.decision, 'block');
+  assert.match(reads(stop), /\(1\):\n- a line for the owner could not be shown to them: "A session waits"\. Tell the owner yourself/);
+  const quiet = chat.wait(MINUTE).open({ owner: false }).end();
+  assert.deepEqual(quiet.output, { systemMessage: 'Waiting on you: your test of #1456 on PR #1590.' });
+});
+
 // ---- what else reaches the controller ----------------------------------------------------------------
 
 test('red-first: a slow CI file, a gate chat\'s lost turn record and an old cache are steps in the controller\'s chat, and nothing in a gate chat', t => {
@@ -346,7 +480,7 @@ test('red-first: a slow CI file, a gate chat\'s lost turn record and an old cach
   const stop = fx.run();
   assert.equal(stop.output.systemMessage, undefined);
   assert.match(sectionOf(stop, 'This repository\'s own CI is slow'), /\(1\):\n- [^\n]+'s CI would gain from shards: CI \/ Validate app [^\n]+\nNothing waits on it: put the slow file on its CI task/);
-  assert.match(sectionOf(stop, 'Gate chats whose last turn was not recorded'), /\(1\):\n- #9 assignment g1-9-a1: the record of its turn at 2026-11-23T11:00Z was not saved \(GH_TIMEOUT\)\nCheck each chat's work/);
+  assert.match(sectionOf(stop, 'Gate chats whose last turn was not recorded'), /\(1\):\n- #9 assignment g1-9-a1: the record of its turn at 2026-11-23T11:00Z was not saved \(the save failed\)\nCheck each chat's work/);
   assert.match(reads(stop), /- the attention cache is 4 h old, though a background refresh should run every hour\. Run node "[^"]+" attention; if this stays, read why the background refresh fails in \S+/);
   assert.deepEqual(fx.run(), SILENT, 'once');
   assert.deepEqual(build(fixture(t).brief(GATE_BRIEF).controller().writeTranscript().desktop()).run(), { outcome: 'GATE', output: null });

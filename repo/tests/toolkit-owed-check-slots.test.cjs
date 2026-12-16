@@ -113,7 +113,7 @@ test('S-5 a cache with no builds (an older Toolkit wrote it) is a read to repair
   // A lanes list its writer could not read names why.
   const unread = slotsCase(t, { prs: [21], builds: [] });
   cache.writeCache(unread.repository, { complete: true, net: [], lanes: null, lanesUnknown: 'CHILDREN_UNREADABLE' }, { home: unread.home, now: () => iso(NOW) });
-  assert.match(JSON.stringify(unread.run().output), /does not hold the builds the open-PR cap counts \(the last pass could not read it \(CHILDREN_UNREADABLE\)\)/);
+  assert.match(JSON.stringify(unread.run().output), /does not hold the builds the open-PR cap counts \(the last pass could not read it\)/);
   // No lanes part ever written (the cloud sweep holds the parent): nothing is said, as the free-lane check says nothing.
   const none = fixture(t).controller().writeTranscript().desktop().net([]);
   none.deps.liveLanes = () => 'uncapped';

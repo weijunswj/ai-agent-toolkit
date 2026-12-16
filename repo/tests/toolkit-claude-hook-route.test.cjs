@@ -59,6 +59,14 @@ test('the owner is told only of a step on the closed list, in that step\'s own w
   assert.equal(route.ownerFault({ systemMessage: `${LINES.decide}\nToolkit could not read GitHub.` }), 'Toolkit could not read GitHub.');
 });
 
+test('red-first: each owner line is built on its own: one that cannot be built is handed back and hides no other', () => {
+  const bad = { step: 'next-message-starts', text: 'Starts on your next message: ' };
+  const lines = [{ step: 'test', text: LINES.test }, bad, { step: 'no-such-step', text: 'x' }, { step: 'decide', text: LINES.decide }];
+  assert.deepEqual(route.addOwnerLines(lines), { output: { systemMessage: `${LINES.test}\n${LINES.decide}` }, unbuilt: [bad, lines[2]] });
+  assert.deepEqual(route.addOwnerLines([bad], { decision: 'block', reason: 'no' }), { output: { decision: 'block', reason: 'no' }, unbuilt: [bad] });
+  assert.deepEqual(route.addOwnerLines([]), { output: null, unbuilt: [] });
+});
+
 // ---- The guard ----
 
 // The files `entries` reach that write the owner's message field themselves, read as tokens, so a comment or a

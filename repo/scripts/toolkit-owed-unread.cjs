@@ -32,16 +32,32 @@ const STEPS = Object.freeze({
   starts: () => 'Check those chats with the app\'s session list, and start the missing ones again',
   transcript: ({ show }) => `Check this chat's gate launches with ${show('--issue <n>')}; if this stays, wind this chat down`,
   quietpoint: () => 'Ask the owner to type `controller takeover` in a new chat once no landing is in flight and no session this chat started is working',
+  'owner-line': () => 'Tell the owner yourself, on the Needs you list if it is their step, and file the fault',
   memory: ({ folder }) => `Do the list now, then check that ${folder} can be written: until it can, the same list comes back at each turn the owner opens`,
   crash: ({ attention }) => `Run ${attention} for the findings and check this chat's sessions yourself; if it stays, file the fault`,
 });
 
-// Why a part of the attention cache is not held, in words: its writer's code never reaches the agent alone.
+// Why a part of the attention cache is not held, in words: its writer's code never reaches the controller.
 function heldWhy(code) {
   if (code === 'MALFORMED') return 'the list on this computer is damaged';
   if (!code || code === 'NOT_RECORDED') return 'an older Toolkit wrote it, or it was never read here';
-  return `the last pass could not read it (${String(code).slice(0, 40)})`;
+  return 'the last pass could not read it';
 }
+
+// Why a gate chat's turn was not recorded (programme-checkpoint.cjs recordError), in words.
+const UNSAVED = Object.freeze({
+  RETURN_BLOCK_INVALID: 'its return block could not be recorded as written',
+  RETURN_ID_REUSED: 'it used a return id that already holds another return',
+  QUEUE_FULL: 'more turns waited for GitHub than are kept',
+  QUEUE_EXPIRED: 'it waited for GitHub for over seven days',
+  QUEUE_ENTRY_INVALID: 'its copy on this computer is damaged',
+  QUEUE_SKIPPED: 'it belonged to another task or assignment',
+  BINDING_MOVED: 'the checkout now names another repository',
+  JOURNAL_MISSING: 'its journal is missing from the evidence store',
+  GH_AUTH: 'gh is not signed in',
+  GH_FAILED: 'GitHub refused it or gave no answer',
+});
+const unsavedWhy = code => (Object.hasOwn(UNSAVED, String(code)) ? UNSAVED[code] : 'the save failed');
 
 class UnreadReads {
   #local = new Map();
@@ -59,7 +75,7 @@ class UnreadReads {
   info(text) { if (text) this.#info.push(text); }
   get notes() { return [...this.#info]; }
 
-  // A live GitHub read (`what`) that failed: { cause: 'slow' | 'http' | 'auth' | 'other', why }.
+  // A live GitHub read (`what`) that failed: { cause: 'slow' | 'limit' | 'http' | 'auth' | 'other', why }.
   live(what, { cause, why }) {
     const entry = this.#live.get(cause) || { what: [], why: [] };
     if (!entry.what.includes(what)) entry.what.push(what);
@@ -76,6 +92,7 @@ class UnreadReads {
       const said = `Not checked live: ${what.join('; ')}`;
       const last = `The list here uses the last good answer${asOf ? `, ${asOf} old` : ''}.`;
       const text = cause === 'slow' ? `${said}. This computer ran out of time (${why.join('; ')}); that is not a GitHub fault. ${last} ${BY_HAND(given.attention)}`
+        : cause === 'limit' ? `${said} (${why.join('; ')}). ${last} It clears by itself, as a rule within the hour (\`gh api rate_limit\` shows when); signing in again does not help`
         : cause === 'auth' ? `${said} (${why.join('; ')}). ${last} Run \`gh auth status\` and try another saved login (\`toolkit env status\` names them); only when none works is signing in the owner's step, for the Needs you list`
           : `${said} (${why.join('; ')}). ${last} ${BY_HAND(given.attention)}`;
       items.push({ key: `live:${cause}`, section: 'reads', quiet: LIVE_QUIET_MS, text });
@@ -87,4 +104,4 @@ class UnreadReads {
   }
 }
 
-module.exports = Object.freeze({ LIVE_QUIET_MS, UnreadReads, heldWhy });
+module.exports = Object.freeze({ LIVE_QUIET_MS, UnreadReads, heldWhy, unsavedWhy });

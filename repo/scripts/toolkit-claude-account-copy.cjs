@@ -101,9 +101,9 @@ function claudeAppCopyLine(accountVersion, localVersion) {
 // what the owner must act on (`steps`) goes to them twice over: as the hook's owner message, and as a context line
 // asking the session to say it in its first reply.
 function refreshReminder(lines, steps) {
-  const { toOwner } = require('./toolkit-claude-hook-route.cjs');
+  const { addOwnerLines } = require('./toolkit-claude-hook-route.cjs');
   const said = `Toolkit update reminder for the owner: ${steps.join('\n')} Say this reminder to the owner once, in your first reply.`;
-  return steps.reduce((output, step) => toOwner('refresh-app-copy', step, output), { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: [...lines, said].join('\n') } });
+  return addOwnerLines(steps.map(text => ({ step: 'refresh-app-copy', text })), { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: [...lines, said].join('\n') } }).output;
 }
 
 module.exports = Object.freeze({ refreshReminder, STEPS, STEPS_TEXT, claudeAccountPluginFolders, claudeAccountToolkitVersion, installedToolkitVersion, accountCopyBehind, claudeAppCopyLine });

@@ -65,8 +65,9 @@ function validBinding(root, state) {
 // How a live read's last gh call ended, so its note can say why the read failed: the failures it prevents
 // telling apart are a timeout and a GitHub error, both `GH_FAILED` before (#1808: 6 such notes in one
 // repository in 3 days, with nothing to say which). A thrown error follows the last call, so that call is
-// its cause: ran out of time, an HTTP status that is no success, gh not signed in, no answer at all, else the
-// error's own code. The message is never shown.
+// its cause: ran out of time, GitHub's limit on requests reached (which it also answers with 403), an HTTP status
+// that is no success, gh not signed in, no answer at all, else an answer without what was asked. Always in words:
+// the error's code and message are never shown.
 class LiveRead {
   #last = null;
   #limitMs;
@@ -77,27 +78,38 @@ class LiveRead {
       this.#last = null;
       try {
         const response = transport.request(method, apiPath, body, options);
-        this.#last = { status: response?.status };
+        this.#last = { status: response?.status, limited: LiveRead.#limited(response) };
         return response;
       } catch (error) { this.#last = { error }; throw error; }
     };
     return new Proxy(transport, { get: (target, key) => (key === 'request' ? keep : target[key]) });
   }
-  // { cause, why } of a read that failed: 'slow' ran out of our own time, 'http' GitHub refused or failed, 'auth'
-  // gh is not signed in or may not read this, 'other' anything else.
+  // Whether GitHub answered that its limit on requests is reached: the one reader of a REST answer
+  // (required-checks.cjs), or the error a GraphQL answer carries with status 200.
+  static #limited(response) {
+    const { runsReadFailure } = require(path.join(SCRIPTS, 'required-checks.cjs'));
+    const errors = Array.isArray(response?.json?.errors) ? response.json.errors : [];
+    return runsReadFailure({ status: response?.status, message: response?.json?.message, headers: response?.headers }) === 'rate-limited'
+      || errors.some(error => error?.type === 'RATE_LIMITED' || /rate limit/i.test(String(error?.message || '')));
+  }
+  // { cause, why } of a read that failed: 'slow' ran out of our own time, 'limit' GitHub's limit on requests is
+  // reached, 'http' GitHub refused or failed, 'auth' gh is not signed in or may not read this, 'other' anything else.
   failure(error) {
-    const { status, error: thrown } = this.#last || {};
+    const { status, limited, error: thrown } = this.#last || {};
     const refused = Number.isInteger(status) && (status < 200 || status > 299);
-    const cause = thrown?.details?.timed_out ? 'slow' : error?.code === 'GH_AUTH' || status === 401 || status === 403 ? 'auth' : refused ? 'http' : 'other';
+    const cause = thrown?.details?.timed_out ? 'slow' : limited ? 'limit' : error?.code === 'GH_AUTH' || status === 401 || status === 403 ? 'auth' : refused ? 'http' : 'other';
     return { cause, why: this.why(error) };
   }
   why(error) {
-    const { status, error: thrown } = this.#last || {};
+    const { status, limited, error: thrown } = this.#last || {};
+    const refused = Number.isInteger(status) && (status < 200 || status > 299);
     if (thrown?.details?.timed_out) return `timed out: its gh calls share ${this.#limitMs / 1000} seconds`;
-    if (Number.isInteger(status) && (status < 200 || status > 299)) return `GitHub answered HTTP ${status}`;
+    if (limited) return `GitHub's limit on requests from this login is reached${refused ? `, HTTP ${status}` : ''}`;
+    if (refused) return `GitHub answered HTTP ${status}`;
     if (error?.code === 'GH_AUTH') return 'gh is not signed in';
-    if (thrown) return `gh gave no answer (${oneLine(thrown.code || 'unreadable', 40)})`;
-    return oneLine(error?.code || 'unreadable', 40);
+    if (error?.code === 'EXECUTABLE_NOT_FOUND') return 'gh was not found on this computer';
+    if (thrown) return 'gh gave no answer';
+    return this.#last ? 'GitHub answered without what was asked' : 'it failed before GitHub was asked';
   }
 }
 
@@ -197,7 +209,7 @@ function unblockRead({ root, cache, env, deps, cover, gate = new LiveGate() }) {
   } catch (error) {
     return failed(error);
   }
-  if (!found) return failed({ code: 'refused' });
+  if (!found) return failed();
   // Met: the issue is closed (completed or not planned), the pull request merged. Anything unread is unmet.
   const met = wait => (wait.kind === 'task' ? found[`t${wait.number}`]?.state === 'CLOSED' : found[`p${wait.number}`]?.merged === true);
   // A task whose every wait was its own pull request never left its lane (#1467 row 49): it continues in

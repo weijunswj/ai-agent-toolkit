@@ -11,6 +11,8 @@
 //   leaves the host's own permission prompt as it is.
 // - toOwner: the only place that writes the host's systemMessage, the one field the owner is shown. A new step
 //   goes on OWNER_STEPS, with the words its line must hold.
+// - addOwnerLines: several owner lines, each built on its own, so one that cannot be built is handed back for the
+//   agent and never costs the owner the others.
 // - addNotes: notes joined to an answer already decided. A refusal keeps its own text, and a note that cannot
 //   be built leaves the answer as it was, so a note's failure never turns a refusal into a pass.
 // Pure: no file, git or network access.
@@ -47,6 +49,15 @@ function toOwner(step, text, output = null) {
   return { ...(output || {}), systemMessage: [output?.systemMessage, line].filter(Boolean).join('\n') };
 }
 
+// `output` with each of `lines` ({ step, text }) that can be built, and the ones that cannot: { output, unbuilt }.
+function addOwnerLines(lines, output = null) {
+  const unbuilt = [];
+  const built = lines.reduce((answer, line) => {
+    try { return toOwner(line.step, line.text, answer); } catch { unbuilt.push(line); return answer; }
+  }, output);
+  return { output: built, unbuilt };
+}
+
 // Notes ({ text, step }) for the agent joined to an answer already decided.
 function addNotes(event, output, notes) {
   if (refuses(output)) return output;
@@ -62,4 +73,4 @@ function ownerFault(output) {
   return String(output.systemMessage).split('\n').find(line => !known(line)) ?? null;
 }
 
-module.exports = Object.freeze({ OWNER_STEPS, addNotes, ownerFault, toAgent, toOwner });
+module.exports = Object.freeze({ OWNER_STEPS, addNotes, addOwnerLines, ownerFault, toAgent, toOwner });
