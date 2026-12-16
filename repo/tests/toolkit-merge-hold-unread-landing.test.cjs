@@ -1,7 +1,8 @@
 'use strict';
 
-// The merge hold's rule for a landing it cannot read whole (toolkit-landing-reader.cjs, #1005): one
-// rule, whatever program runs the words and however the shell fills them in. Every case uses a
+// The merge hold's rules for what it cannot read whole. A landing (toolkit-landing-reader.cjs, #1005) is
+// refused, whatever program runs the words and however the shell fills them in, and an approval line
+// the reader's length limit cuts (#1807) approves nothing. Every case uses a
 // temporary user-state folder and a temporary git repository, and nothing here runs a command.
 
 const assert = require('node:assert/strict');
@@ -11,6 +12,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 
+const gate = require('../scripts/toolkit-governance-gate.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 const codex = require('../scripts/toolkit-codex-helper-hook.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
@@ -194,4 +196,34 @@ test('hostile shapes beside an unread landing never let it through, and the read
     const result = hostile.timing(text => decide(ctx, BASH[0], text), size => piece.repeat(Math.floor(size / piece.length)), { maxSize: 1 << 17, runs: 1 });
     assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
   }
+});
+
+// Red before: with no merge word in it, such a landing passed once the command was too long to read.
+test('a landing in a command too long to check is refused', t => {
+  const ctx = context(t);
+  for (const landing of ['gh repo sync owner/a', 'V=mer; W=ge; gh pr $V$W 619']) assert.match(decide(ctx, BASH[0], `echo ${'x'.repeat(hold.MAX_COMMAND_CHARS)} && ${landing}`), /too long to check/, landing);
+  assert.equal(decide(ctx, BASH[0], `echo ${'x'.repeat(hold.MAX_COMMAND_CHARS)} && gh pr view 619`), '');
+});
+
+// ---- an approval read only in part ----------------------------------------------------------
+
+// #1807, PR 2096 G2 L5. Red before: 7,991 characters, a line break and `merge 618` recorded an
+// approval for pull request 61, the part of the line the 8,000-character limit left.
+test('a line the reader\'s length limit cuts approves nothing, and the chat is told', (t) => {
+  const ctx = context(t);
+  gate.startSession({ session_id: 'user', source: 'startup', cwd: ctx.repo }, { ...ctx.options, environment: {} });
+  // `line` after filler, with `kept` characters of it inside the first 8,000.
+  const at = (line, kept, rest = '') => `${'x'.repeat(8000 - kept - 1)}\n${line}${rest}`;
+  const approved = text => hold.approvalsIn(text).map(({ repository, pr, sha }) => [repository, pr, sha]);
+  for (const [line, kept] of [['merge 618', 8], ['merge 618 at 62405ebd4c2', 20], ['merge 618 at 62405eb', 9], ['merge 601, 605 and 609', 9], ['merge 618 if CI is green', 9],
+    ['merge 618?', 9], ['merge owner/a#618', 16], ['yes, merge 618', 13], ['merge https://github.com/owner/a/pull/618', 40]]) {
+    for (const rest of ['', '\nThanks.', ` ${'y'.repeat(9000)}`]) assert.deepEqual(approved(at(line, kept, rest)), [], `${line} cut at ${kept}`);
+  }
+  const result = hold.recordPromptNote({ cwd: ctx.repo, prompt: at('merge 618', 8), session_id: 'user' }, { environment: {}, host: 'claude', ...ctx.options });
+  assert.equal(result.count, 0);
+  assert.match(result.note, /recorded no merge approval from this message: .* whole within the message's first 8,000 characters/);
+  assert.equal(fs.existsSync(path.join(path.dirname(ctx.options.registryOptions.registryPath), hold.APPROVALS_BASENAME)), false, 'nothing is stored');
+  // Whole lines still count: one the limit ends exactly, with each line break after it, and earlier ones.
+  for (const next of ['', '\n', '\r\n', '\n more', '\u2028more']) assert.deepEqual(approved(at('merge 618', 9, next)), [[null, 618, null]], JSON.stringify(next));
+  assert.deepEqual(approved(`merge 619\n${at('merge 618', 8)}`.slice(0, 8005)), [[null, 619, null]]);
 });

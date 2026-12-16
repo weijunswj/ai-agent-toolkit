@@ -279,4 +279,30 @@ function mayHoldUnreadLanding(text, { judged = [], commands = [], alwaysRefused 
   return renamedGh(commands) || readingsOf(rest).some(reading => new Reading(reading, alwaysRefused).lands());
 }
 
-module.exports = Object.freeze({ mayHoldUnreadLanding });
+// What the hold says when it refuses such a landing.
+const UNREAD_LANDING = 'this command may merge a pull request, or write to a default branch, in a form Toolkit cannot read whole (its words behind another program, an alias, a variable, a substitution, quotes or escapes), so it is refused. Run a merge as its own plain command, `gh pr merge <number> --match-head-commit <sha>`. If the command only mentions merging, reword it, or put the text in a file and pass the file.';
+
+// The API calls no approval covers, and a test of a text for them or for a write to the default branch,
+// whose name `branchOf` gives; it is asked once, when needed.
+const ALWAYS_REFUSED_API = /\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch|updateRefs?)\b|\brepos\/[^\s/]+\/[^\s/]+\/merges\b/;
+function alwaysRefusedApi(branchOf) {
+  let ref = null;
+  return text => {
+    if (ALWAYS_REFUSED_API.test(text)) return true;
+    if (!text.includes('git/refs/heads/')) return false;
+    ref = ref || new RegExp(`\\bgit\\/refs\\/heads\\/(?:${branchOf().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|main|master)\\b`);
+    return ref.test(text);
+  };
+}
+
+// Whether one reading of a command's text holds the words of a landing the hold refuses or judges, in
+// any order (`echo pr merge 5 | xargs gh`), gh itself filled in (`$G pr merge`) or its command (`gh pr $V`).
+// The hold's screen when it cannot read the command or fails. Never narrower than the reading above: a
+// test compares them.
+function landingWords(text) {
+  const named = /(?:\b|\\[nrt])(?:merge|sync|alias|api)\b/i.test(text);
+  if (/\bgh\b/i.test(text)) return named || /\bpr\s+["']?[$`(]/i.test(text);
+  return named && /[$`(%]/.test(text) && /\b(?:pr|repo|api)\b/i.test(text);
+}
+
+module.exports = Object.freeze({ UNREAD_LANDING, alwaysRefusedApi, landingWords, mayHoldUnreadLanding });

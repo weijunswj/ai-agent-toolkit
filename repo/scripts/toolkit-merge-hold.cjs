@@ -251,7 +251,7 @@ const gate = require('./toolkit-governance-gate.cjs');
 const mergeScope = require('./toolkit-auto-merge-eligible.cjs');
 const projectsCloud = require('./toolkit-projects-cloud.cjs');
 const bindingCache = require('./toolkit-governance-binding.cjs');
-const { mayHoldUnreadLanding } = require('./toolkit-landing-reader.cjs');
+const { UNREAD_LANDING, alwaysRefusedApi, landingWords, mayHoldUnreadLanding } = require('./toolkit-landing-reader.cjs');
 const { validateRemoteIdentity, repositoryIdForCanonicalRemote } = require('./toolkit-repository-identity.cjs');
 const { GitHubTransport, IssueClosureGuard, closureRows } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
@@ -323,7 +323,6 @@ const LIST_MARKER = /^\s*(?:[-*+\u2022]|\[[ x]?\]|\(\d{1,4}\)|\d{1,4}[.):](?!\d)
 const GH_PR_MERGE = /\bgh(?:\.exe)?["']?\s+pr\s+((?:(?:-R|--repo)(?:=|\s+)\S+\s+)*)merge\b([^\n;&|]*)/gi;
 const GH_API = /\bgh(?:\.exe)?\s+api\b([^\n;&|]*)/gi;
 const PULL_MERGE_PATH = /\brepos\/([A-Za-z0-9._-]+|\{owner\}|:owner)\/([A-Za-z0-9._-]+|\{repo\}|:repo)\/pulls\/(\d+)\/merge\b/;
-const ALWAYS_REFUSED_API = /\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch|updateRefs?)\b|\brepos\/[^\s/]+\/[^\s/]+\/merges\b/;
 const PR_URL = /github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/pull\/(\d+)/i;
 const GH_REPO_SYNC = /\bgh(?:\.exe)?\s+repo\s+sync\b/i;
 // Toolkit's user-state files, and any setting or clearing of the session variable that tells a
@@ -1062,10 +1061,9 @@ function shapeApprovals(line) {
 
 // The approvals in one typed message, and whether a line outside a fence held merge and a number
 // without being the shape: { found: [{ repository|null, pr, sha|null }], missed }. Only the first
-// MAX_PROMPT_CHARS characters are read, and only whole lines of them: a line the limit cuts is not the
-// line the user typed ("merge 618" cut to "merge 61"), so it approves nothing. No line inside a fenced
-// code block counts, so pasted output in a fence carries no approval; a fence left open runs to the
-// end of the message.
+// MAX_PROMPT_CHARS characters are read, and a line that limit cuts ("merge 618" to "merge 61") approves
+// nothing. No line inside a fenced code block counts, so pasted output in a fence carries no approval; a
+// fence left open runs to the end of the message.
 function readApprovals(prompt) {
   const found = [];
   let missed = false;
@@ -1315,22 +1313,6 @@ function unjudgedMerge(text, shell) {
     }
   }
   return '';
-}
-
-// A landing the hold cannot read as plain text (toolkit-landing-reader.cjs). unjudgedMerge runs before
-// it and stays: it compares the options and target of a merge that is read, which this does not.
-const UNREAD_LANDING = 'this command may merge a pull request, or write to a default branch, in a form Toolkit cannot read whole (its words behind another program, an alias, a variable, a substitution, quotes or escapes), so it is refused. Run a merge as its own plain command, `gh pr merge <number> --match-head-commit <sha>`. If the command only mentions merging, reword it, or put the text in a file and pass the file.';
-const PLAIN_GH_API = /\bgh(?:\.exe)?\s+api\b/i;
-
-// A test for an API call no approval covers. The default branch of `cwd` is read once, when needed.
-function alwaysRefusedApi(cwd) {
-  let ref = null;
-  return text => {
-    if (ALWAYS_REFUSED_API.test(text)) return true;
-    if (!text.includes('git/refs/heads/')) return false;
-    ref = ref || new RegExp(`\\bgit\\/refs\\/heads\\/(?:${defaultBranchOf(cwd).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|main|master)\\b`);
-    return ref.test(text);
-  };
 }
 
 // ---- git push to the default branch -----------------------------------------------------------
@@ -1978,16 +1960,12 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   const unjudged = unjudgedMerge(text, shell);
   if (unjudged) return refuse(unjudged);
   // Checked across the whole command, so a GraphQL query or path on a later line still counts.
-  const api = PLAIN_GH_API.test(text);
-  const alwaysRefused = alwaysRefusedApi(cwd);
-  if (api) {
-    if (alwaysRefused(text)) {
-      return refuse('this API call merges or moves a branch in a way an approval cannot cover (GraphQL merges, the merge queue, branch merges or a ref write to the default branch), so it is refused. Use `gh pr merge <number> --match-head-commit <sha>` after the user approves, or ask the user to do it.');
-    }
-  }
+  const api = /\bgh(?:\.exe)?\s+api\b/i.test(text);
+  const alwaysRefused = alwaysRefusedApi(() => defaultBranchOf(cwd));
+  if (api && alwaysRefused(text)) return refuse('this API call merges or moves a branch in a way an approval cannot cover (GraphQL merges, the merge queue, branch merges or a ref write to the default branch), so it is refused. Use `gh pr merge <number> --match-head-commit <sha>` after the user approves, or ask the user to do it.');
   const reasons = [...new Set([...pushReasons(segments(text), cwd, { registryOptions, shell }), ...pushReasons(sharedParts, cwd, { registryOptions, shell })])];
   if (reasons.length) return refuse(reasons.join(' Also: '));
-  // Any landing left once the plain ones judged as approvals (shellMerges) are taken out.
+  // Any landing left once those judged as approvals (shellMerges) are out; only unjudgedMerge compares targets.
   if (mayHoldUnreadLanding(text, { judged: [{ pattern: GH_PR_MERGE, keep: 2 }, ...(api ? [{ pattern: PULL_MERGE_PATH }] : [])], commands: shared || [], alwaysRefused })) return refuse(UNREAD_LANDING);
   // The folders are read with carets dropped too, as cmd.exe reads them (stateWords).
   const folders = new ToolkitFolders(registryOptions);
@@ -2837,15 +2815,6 @@ function cloudCard(refusal, merge, environment) {
 
 // A tool input's string values as written, joined by spaces (the hooks' inputText reading).
 const stringValues = (value) => (typeof value === 'string' ? value : value && typeof value === 'object' ? Object.values(value).map(stringValues).join(' ') : '');
-
-// Whether one reading of a command's text holds the words of a landing the hold refuses or judges, in
-// any order (`echo pr merge 5 | xargs gh`), gh itself filled in (`$G pr merge`) or its command (`gh pr $V`).
-// Never narrower than toolkit-landing-reader.cjs: a test compares them.
-function landingWords(text) {
-  const named = /(?:\b|\\[nrt])(?:merge|sync|alias|api)\b/i.test(text);
-  if (/\bgh\b/i.test(text)) return named || /\bpr\s+["']?[$`(]/i.test(text);
-  return named && /[$`(%]/.test(text) && /\b(?:pr|repo|api)\b/i.test(text);
-}
 
 // Whether a tool call may be a merge or a push, for the hooks' failure path.
 function mayMerge(input) {
