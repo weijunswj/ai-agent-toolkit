@@ -20,7 +20,7 @@ const { BankTickets } = require(path.join(scripts, 'toolkit-governance-bank.cjs'
 const summary = require(path.join(scripts, 'toolkit-governance-summary.cjs'));
 const journey = require(path.join(scripts, 'toolkit-governance-journey.cjs'));
 const hostile = require('./support/hostile-inputs.cjs');
-const { SESSION, SLUG, RUNNING, NEEDED, fixture, QUIET, NO_APP, run } = require('./support/governance-summary-fixture.cjs');
+const { SESSION, SLUG, RUNNING, NEEDED, fixture, QUIET, NO_APP, run, COPIES_MERGED, PLAIN_TEXT, NO_FORCE_PUSH, DEPENDABOT, SETTINGS_ON, OWN_SQAG_RULES, tickets, epochOf, reply, fakeGitHub, governedSince } = require('./support/governance-summary-fixture.cjs');
 
 // What the agent is told sits in one last line that starts with "Agents"; nothing for the agent sits elsewhere.
 function agentsLast(out) {
@@ -148,15 +148,6 @@ test('a programme file whose auto-merge answer does not reach Dependabot shows i
 // An older governed programme file (the SQAG shape: min_toolkit 3.137.0, below the setup hold, and no
 // required checks while a ruleset requires one). Red on main: the summary offered nothing, and the
 // finish told the owner to edit required_checks by hand.
-// A governed repository with every Toolkit copy merged (their text is not read here, only that they are
-// there), so its Cloud workflows and Guards rows are on.
-const COPIES_MERGED = (() => {
-  const copied = require(path.join(scripts, 'toolkit-cloud-workflows-copied.cjs'));
-  const files = ['.github/workflows/toolkit-programme-sweep.yml', '.github/workflows/toolkit-programme-sweep-gate.yml', copied.SWEEP_WORKFLOW,
-    require(path.join(scripts, 'toolkit-governance-security.cjs')).WORKFLOW_REL, copied.COPIED_FILES['personal-data-guard'][0]];
-  return Object.fromEntries(files.map(file => [file, 'name: Toolkit copy\n']));
-})();
-const PLAIN_TEXT = 'name: plain-text\non: [pull_request]\njobs:\n  plain-text:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n';
 const RULESET_CHECK = 'Quote Basis click budget';
 const protectedBy = (...contexts) => () => ({ ok: true, default_branch: 'main', repository: {}, rules: [{ type: 'required_status_checks', parameters: { required_status_checks: contexts.map(context => ({ context, integration_id: 15368 })) } }], classic: null, toolkit_ruleset: null });
 
@@ -689,15 +680,6 @@ test('the finish record keeps the part names the summary reads, and the parts re
 
 // ---- changes in words, with the owner's ticket ---------------------------------------------------
 
-const tickets = ctx => new BankTickets({ registryOptions: ctx.registryOptions });
-const epochOf = ctx => new gate.SessionEpochs({ registryOptions: ctx.registryOptions }).get(SESSION);
-async function reply(ctx, answer) {
-  const shown = tickets(ctx).pendingFor(SESSION, epochOf(ctx));
-  assert.ok(shown, 'the summary waits for a change in words');
-  const ticket = tickets(ctx).issue(SESSION, epochOf(ctx));
-  return run(ctx, ['setup', '--answers', `${shown.bank_reference}: ${answer}`, '--ticket', ticket]);
-}
-
 test('a change in words is one pull request; a reply that is not one gets one line and the same summary stays open', async t => {
   const ctx = fixture(t, { quiet: true, taskPrs: { auto_merge: 'off', merge_train: 'off' }, dependencyUpdates: { auto_merge: 'off', github_actions: 'owner' } });
   const calls = [];
@@ -837,39 +819,6 @@ test('a repository whose governance cannot be read gets one more read, then the 
 // requiring the check, and the repository allowing squash and rebase merges. Red on main: both rows said
 // "Not checked here yet" and nothing offered the fix.
 const { protectionRulesetBody } = require(path.join(scripts, 'toolkit-governance-protection.cjs'));
-const NO_FORCE_PUSH = Object.freeze({ id: 5, name: 'protect all branches', target: 'branch', enforcement: 'active', bypass_actors: [], conditions: { ref_name: { include: ['~ALL'], exclude: [] } }, rules: [{ type: 'non_fast_forward' }] });
-const DEPENDABOT = 'version: 2\nupdates:\n  - package-ecosystem: "github-actions"\n    directory: "/"\n    schedule:\n      interval: "weekly"\n';
-const SETTINGS_ON = Object.freeze({ visibility: 'public', allow_auto_merge: true, delete_branch_on_merge: 'enabled', alerts: 'enabled', security_updates: 'enabled', secret_scanning: 'enabled', push_protection: 'enabled', code_scanning: 'enabled', private_reporting: 'enabled', advanced_codeql: null });
-
-// One GitHub repository the readers and writers share, so a write shows in the next read. `checks` are
-// the checks protect-main requires.
-function fakeGitHub(ctx, { squash = true, alerts = 'enabled', unreadable = null, noForcePush = true, checks = ['plain-text'] } = {}) {
-  const github = { merge: { allow_merge_commit: true, allow_squash_merge: squash, allow_rebase_merge: squash }, own: null, rulesets: noForcePush ? [NO_FORCE_PUSH] : [], alerts, writes: [] };
-  const binding = { status: 'ok', text: fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8') };
-  // protect-main: pull requests and the check, pinned and up to date; it says nothing on merge methods.
-  const rules = () => [
-    { type: 'pull_request', ruleset_id: 7, parameters: { required_approving_review_count: 0 } },
-    { type: 'required_status_checks', ruleset_id: 7, parameters: { strict_required_status_checks_policy: true, required_status_checks: checks.map(context => ({ context, integration_id: 15368 })) } },
-    ...(github.own ? github.own.rules.map(rule => ({ ...rule, ruleset_id: 99 })) : []),
-  ];
-  const failed = () => ({ ok: false, reason: unreadable });
-  ctx.cli = {
-    ...QUIET,
-    rulesetReader: () => (unreadable ? failed() : { ok: true, rulesets: github.rulesets }),
-    protectionReader: () => (unreadable ? failed() : { ok: true, default_branch: 'main', repository: github.merge, rules: rules(), classic: null, toolkit_ruleset: github.own ? { id: 99 } : null }),
-    securityReader: () => (unreadable ? failed() : { ok: true, ...SETTINGS_ON, alerts: github.alerts, binding }),
-    rulesetCreator: slug => { github.writes.push(['no-force-push ruleset', slug]); return { ok: false, reason: 'not-expected' }; },
-    protectionWriter: (slug, checks, existing) => { github.writes.push(['protection ruleset', slug, checks, existing]); github.own = protectionRulesetBody(checks); return { ok: true, id: 99 }; },
-    securityWriter: (slug, plan) => {
-      github.writes.push(['security', slug, Object.keys(plan).filter(key => plan[key])]);
-      if (plan.alerts) github.alerts = 'enabled';
-      return Object.keys(plan).filter(key => plan[key]).map(setting => ({ setting, ok: true, reason: null }));
-    },
-    securityFileWriter: (root, files) => { github.writes.push(['files', files]); return []; },
-  };
-  return github;
-}
-const governedSince = t => fixture(t, { quiet: true, requiredChecks: ['plain-text'], commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/dependabot.yml': DEPENDABOT } });
 const rowOf = (out, part) => tableOf(out).find(line => line.startsWith(`| ${part} |`));
 
 test('an already-governed repository with squash and rebase allowed beside an active ruleset shows the drift and offers one yes; a no writes nothing, a yes fixes it the way a turn-on does', async t => {
@@ -996,7 +945,7 @@ test('with no required checks in the programme file, the merge-method drift stil
   assert.equal(rowOf(shown.out, 'Branch protection and rulesets'), '| Branch protection and rulesets | Set up with governance, as the visibility allows | OUT OF DATE - Drift: 1 item; Waiting for you: 1 item, listed below | A. MANDATORY | - |');
   assert.ok(shown.out.includes('\n**Branch protection and rulesets:**\n- Drift: no ruleset blocks force pushes\n- Waiting for you: default-branch protection: main allows merge, squash, rebase (repository settings); only merge commits are allowed. Toolkit\'s ruleset fixes this once the programme file lists required checks (the programme file update adds them); then refresh governance offers it\n'), shown.out);
   assert.match(shown.out, /^1\. \*\*Question: Bring the programme file up to date\?\*\*$/m);
-  assert.match(shown.out, /^2\. \*\*Question: Fix the drifted GitHub settings\?\*\*\n {3}- \*\*A\. Yes \(recommended\):\*\* Toolkit adds the "Toolkit: no force pushes" ruleset \(every branch, no bypass\), then reads each one back\. Nothing else changes\.$/m);
+  assert.match(shown.out, /^2\. \*\*Question: Fix the drifted GitHub settings\?\*\*\n {3}- \*\*A\. Yes \(recommended\):\*\* Toolkit adds the "Toolkit: no force pushes" ruleset \(every branch but Dependabot's own, no bypass\), then reads each one back\. Nothing else changes\.$/m);
   assert.ok(shown.out.split('\n').includes('- **GitHub settings:** They have drifted from what governance needs, as the table shows, and one yes fixes them the way a turn-on sets them up. Answer question 2 below.'));
   assert.deepEqual(github.writes, []);
 });
@@ -1215,10 +1164,6 @@ test('while Toolkit\'s refresh pull request adds a check of its own, the program
 // rebase, does not require up-to-date branches and does not require plain-text. One yes covers
 // Toolkit's ruleset and the exact change to the own ruleset; a no writes nothing.
 const CI = 'name: CI\non: [pull_request]\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n';
-const OWN_SQAG_RULES = () => [
-  { type: 'pull_request', parameters: { required_approving_review_count: 0, allowed_merge_methods: ['merge', 'squash', 'rebase'] } },
-  { type: 'required_status_checks', parameters: { strict_required_status_checks_policy: false, required_status_checks: [{ context: 'validate', integration_id: 15368 }] } },
-];
 // One GitHub repository with the repository's own ruleset "protect-main" (on the default branch), read
 // and written through Toolkit's own ruleset writer, and Toolkit's ruleset once written.
 // `ci` is the repository's own workflow file; `noForcePush` false starts with no no-force-push

@@ -92,6 +92,26 @@ test('after the merge, finish adds the settings without asking, and stays pendin
   assert.equal(started.length, 1);
 });
 
+// A turn-on's finish repairs Toolkit's own older ruleset, which the bank's yes covers, but never touches
+// the repository's own ruleset (INT-TK421-1398): that one is said, with refresh governance as the step.
+test('finish repairs Toolkit\'s own ruleset that stops Dependabot, and holds the repository\'s own for refresh governance', async t => {
+  const { oldShape, rulesetGitHub } = require('./support/ruleset-github.cjs');
+  const ctx = governedRepo(t), state = governance.governanceState(ctx.repo, ctx.registryOptions);
+  finishing.markPending(ctx.registryOptions, state.repository_id, { proposal: 1 });
+  const finish = async github => {
+    const run = cli(ctx, [], [], { rulesetReader: github.reader, rulesetCreator: github.creator, dependabotExclusionWriter: github.exclusionWriter });
+    await run.run();
+    return finishing.entryFor(ctx.registryOptions, state.repository_id).line;
+  };
+  const toolkits = rulesetGitHub([oldShape()]);
+  assert.match(await finish(toolkits), /On and read back: the no-force-push ruleset\./);
+  assert.deepEqual(toolkits.writes.map(([method, endpoint]) => `${method} ${endpoint.split('/').pop()}`), ['PUT 5']);
+  const both = rulesetGitHub([oldShape(), oldShape({ id: 6, name: 'protect all branches' })]);
+  const line = await finish(both);
+  assert.match(line, /the repository's own "protect all branches" also stops Dependabot updating its pull requests\. Say refresh governance/);
+  assert.deepEqual(both.writes.map(([method, endpoint]) => `${method} ${endpoint.split('/').pop()}`), ['PUT 5'], 'the repository\'s own is never written here');
+});
+
 test('a finished setup is shown once by the next session, then nothing more is said or started', t => {
   const ctx = governedRepo(t);
   const state = governance.governanceState(ctx.repo, ctx.registryOptions);

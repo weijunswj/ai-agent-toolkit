@@ -1,5 +1,40 @@
 # Toolkit Changelog
 
+## 3.315.2
+
+### Fixed
+
+- **Dependabot can update its own pull requests again:** the "Toolkit: no force pushes" ruleset now leaves out Dependabot's own branches, which it force-pushes to rebase or recreate a pull request. Every other branch stays covered, and nobody can bypass it.
+- **An older ruleset that stops Dependabot is repaired:** the governance check and the governance table show it as drift, and the settings question offers to leave Dependabot's branches out. Toolkit's own ruleset is also repaired when a turn-on finishes. The repository's own ruleset changes only after the question names it and you say yes. Only the list of branches is written, and everything else is read back unchanged.
+- **Governance can be turned back on after a turn-off that left a programme file:** a merged programme file that turns governance off is now treated like a fresh repository. Setup asks for the evidence store, makes the parent issue and prepares one pull request that replaces the file.
+- **A part-installed plain-text check no longer blocks a turn-on:** when the checkout has the check's settings but not its script or workflow, the setup pull request adds the missing files.
+- **The "not ready" line names the cause:** when a turn-on pull request cannot be prepared, the line says which file or read stopped it and how to fix that, and no longer sends the agent back into the same step.
+- **A gate outside a programme no longer clears another one's waiting start:** `Assignment: none` was read as an assignment id, so when one such gate started, every other refused start marked `none` stopped waiting and nothing named it again. `none` (any case) now counts as no id, as the launch check already reads it, and only the same title clears such a start.
+- **The advice on being woken for a gate says what a refused idle notice means:** the app's answer "no idle subscription was made" names Remote Control among other cases, and was read as Remote Control stopping the notice. It comes from asking by the session's `local_` id. The line after a gate start now says the notice works with Remote Control on or off, to ask by the exact listed name (with its `[ref]` when two share the name), and to send the call again to the name after that answer.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** the "Toolkit: no force pushes" ruleset now excludes `refs/heads/dependabot/**/*`. An older copy reads that as no ruleset and would add the old one back, which stops Dependabot again. It also adds the finding code `RULESET_BLOCKS_DEPENDABOT`, which older copies do not know.
+
+### Changed
+
+- **The turn-end check no longer says the app refuses every start outside the owner's turns:** it says the app may refuse them and names the one case the app allows, a side-sessions-event turn right after the owner's own turn (or after another such turn) for a step the owner asked for. The host contract says the same, and describes a waiting start as matched by its assignment id rather than by the whole line.
+
+## 3.315.1
+
+### Fixed
+
+- **`gh pr new` is read as `gh pr create`:** gh's own alias of `gh pr create` now gets the attribution check, the credential check on what a new pull request proposes, the gate chat check, the builder route stamp check, the footer read-back note and the programme refresh start, as `gh pr create` does. Before, a Co-Authored-By trailer or a generated footer on `gh pr new` got no decision.
+- **The gate chat check reads `bind`, `save`, `--assignment` and `--path` as bash runs them:** `programme.cjs bi\nd` and `--assign\ment`, which bash runs as `bind --assignment`, no longer skip the check, so a planning or build chat cannot bind or save under another job's plan that way. PowerShell keeps a backslash, so its reading keeps these words as written.
+- **The Codex quick screen flags more of what the merge hold and the issue closure check refuse:** a command whose brace expansions may spend the shell reader's brace budget (judged by a bound on what bash would expand), a chain of PowerShell or cmd scripts past the nested shells the merge hold reads, a `gh` command built from pieces (a script's positional parameters, a script block or `Invoke-Expression` text), a folder named from `~` or a Git Bash drive path in Toolkit's folder, and a prompt tool's input that mentions merging in a key. With the check that refuses them stalled, these calls are now refused in time instead of running at Codex's 120-second hook timeout.
+
+## 3.315.0 (task auto-merge and re-bumps stay on the signed-in account's own pull requests)
+
+### Changed
+
+- **Task auto-merge lands only the signed-in account's own pull requests:** with task auto-merge on, the merge hold now reads which GitHub account is signed in and merges with no card only a pull request that account (or a bot) opened. A pull request another account opened, or any while the signed-in login cannot be read, needs the user's typed approval or a tap on Toolkit's merge card, and the refusal names both accounts. A proved Toolkit refresh lands as before, and repositories without governance are judged as before with no login read.
+- **Re-bumps touch only the signed-in account's pull requests:** `toolkit-rebump-prs.cjs` now re-bumps only pull requests the signed-in account opened unless `--authors` lists others, and refuses, re-bumping nothing, when the signed-in login cannot be read.
+
 ## 3.314.1
 
 ### Fixed

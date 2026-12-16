@@ -213,7 +213,10 @@ test('hostile line breaks and large briefs never split the launch check from the
 
 // 25 Nov 2026: a review passed at 14:07Z and the controller saw it at 14:41Z, because the app continues a
 // chat only once no session it started is working and another gate was still building.
-const WAKE = /With more than one gate session running, ask for a wake on this one once it is at work\. For a session on this computer: SendMessage to the name ListAgents shows for it \(never its local_ id, which is refused\) with notify_when_idle true and no message; its one notice wakes this chat once this chat has ended its turn\. If that is refused or no notice comes, and for a cloud session or one on another computer through Remote Control, watch GitHub in the background for its verdict comment or pull request instead\. The app continues this chat by itself only once no session it started is working\.$/;
+// #2069: the wake needs no Remote Control mode of its own. All 26 "no idle subscription was made" answers on the
+// owner's computer from 20 Oct to 14 Dec 2026 were calls to a local_ id, while 631 calls to a listed name
+// subscribed (401 of them to a session also on Remote Control), so the line says what that answer means.
+const WAKE = /With more than one gate session running, ask for a wake on this one once it is at work\. For a session on this computer, with Remote Control on or off: SendMessage to the exact name ListAgents shows for it \(never its local_ id; where two share the name, add the \[ref\] of the one on this machine\) with notify_when_idle true and no message; its one notice wakes this chat once this chat has ended its turn\. An answer that no idle subscription was made means the call used the id: send it again to the name\. If that is refused or no notice comes, and for a cloud session or one on another computer, watch GitHub in the background for its verdict comment or pull request instead\. The app continues this chat by itself only once no session it started is working\.$/;
 
 test('after a start it prints the effort raise and the record steps', () => {
   const post = (toolInput, text, level = 'high') => launch.postToolUse({ tool_name: TOOL, tool_input: toolInput, tool_response: [{ type: 'text', text }], effort: { level } }, { environment: {}, registry });

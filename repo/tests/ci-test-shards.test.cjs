@@ -374,8 +374,8 @@ test('the hook pack groups of each system cover every corpus host case exactly o
   assert.deepEqual(corpus.errors, []);
   const bySystem = { linux: packGroups(WORKFLOW, 'linux'), windows: packGroups(WORKFLOW, 'windows') };
   assert.deepEqual(bySystem, { linux: [...shards.HOOK_PACK_LINUX_GROUPS], windows: [...shards.HOOK_PACK_WINDOWS_GROUPS] }, 'the workflow runs the groups the shard script names');
-  assert.equal(bySystem.linux.length, 3, 'three Linux jobs');
-  assert.equal(bySystem.windows.length, 8, 'eight Windows jobs');
+  assert.equal(bySystem.linux.length, 4, 'four Linux jobs');
+  assert.equal(bySystem.windows.length, 9, 'nine Windows jobs');
   const families = [...new Set(corpus.rows.map(row => row.family))].sort();
   assert.deepEqual(packGroupProblems(bySystem, families, hookPackTexts()), []);
   const cases = rows => rows.flatMap(row => row.hosts.map(host => `${row.id}:${host}`)).sort();

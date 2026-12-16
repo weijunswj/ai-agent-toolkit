@@ -1,8 +1,8 @@
 'use strict';
 
 // The hook test pack's expectations (repo/scripts/toolkit-hook-pack.cjs): the shape of a row's `expect`,
-// and for check-expectations which rows changed meaning from base to head and which of them a pull
-// request body explains.
+// what a call's context misses of it, and for check-expectations which rows changed meaning from base
+// to head and which of them a pull request body explains.
 
 const { knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
 
@@ -19,6 +19,15 @@ function expectErrors(expect, label) {
   if (expect.no_failure !== undefined && (expect.no_failure !== true || expect.decision !== 'allow')) errors.push(`${label}.no_failure is true, with decision allow: no hook the call reached failed (exited non-zero or hit its timeout)`);
   for (const key of Object.keys(expect)) if (!['decision', 'reason', 'granted', 'context_contains', 'context_excludes', 'no_failure'].includes(key)) errors.push(`${label} has unknown key ${key}`);
   return errors;
+}
+
+function contextProblems(expect, context = '') {
+  const problems = [];
+  for (const text of expect.context_contains || []) {
+    if (context.split(text).length !== 2) problems.push('required context absent or duplicated');
+  }
+  for (const text of expect.context_excludes || []) if (context.includes(text)) problems.push('excluded context present');
+  return problems;
 }
 
 // Rows whose meaning changed from base to head: removed, expect changed, or lowered to known-bad.
@@ -59,4 +68,4 @@ function explainedRows(body) {
   return explained;
 }
 
-module.exports = Object.freeze({ expectErrors, expectationChanges, explainedRows });
+module.exports = Object.freeze({ contextProblems, expectErrors, expectationChanges, explainedRows });

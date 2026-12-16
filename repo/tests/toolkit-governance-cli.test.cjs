@@ -72,7 +72,8 @@ test('Delta closure: status prints recognised ERROR data with exit 2 and valid s
   }
 });
 
-const PROTECTED = () => ({ ok: true, rulesets: [{ enforcement: 'active', target: 'branch', conditions: { ref_name: { include: ['~ALL'], exclude: [] } }, rules: [{ type: 'non_fast_forward' }], bypass_actors: [] }] });
+const { oldShape } = require('./support/ruleset-github.cjs');
+const PROTECTED = () => ({ ok: true, rulesets: [{ enforcement: 'active', target: 'branch', conditions: { ref_name: { include: ['~ALL'], exclude: ['refs/heads/dependabot/**/*'] } }, rules: [{ type: 'non_fast_forward' }], bypass_actors: [] }] });
 
 // Every dependency and security setting on, on a public repository.
 const SECURE = () => ({
@@ -396,6 +397,12 @@ test('K-01: check exit codes and read-only behaviour', async (t) => {
   const missing = await run(ctx, conformant, ['check', '--json'], { rulesetReader: () => ({ ok: true, rulesets: [] }) });
   assert.equal(missing.code, 1);
   assert.deepEqual(JSON.parse(missing.stdout).findings.map(entry => entry.id).filter(notTaskAutoMerge), ['RULESET_NO_FORCE_PUSH_MISSING']);
+  // One that covers Dependabot's branches too is drift of its own, naming the ruleset.
+  const blocking = await run(ctx, conformant, ['check', '--json'], { rulesetReader: () => ({ ok: true, rulesets: [oldShape()] }) });
+  assert.equal(blocking.code, 1);
+  const found = JSON.parse(blocking.stdout).findings.filter(entry => notTaskAutoMerge(entry.id));
+  assert.deepEqual(found.map(entry => entry.id), ['RULESET_BLOCKS_DEPENDABOT']);
+  assert.ok(JSON.stringify(found[0]).includes('Toolkit: no force pushes'));
   for (const [reader, id, status] of [
     [() => ({ ok: false, reason: 'plan-has-no-rulesets' }), 'RULESET_NOT_ENFORCEABLE', 'not-enforceable'],
     [() => ({ ok: false, reason: 'gh-unavailable' }), 'RULESET_UNVERIFIED', 'unverified'],
