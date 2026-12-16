@@ -1,8 +1,10 @@
 'use strict';
 
 // The governance summary tests' fixture: a governed repository with its programme file merged and this
-// session's epoch started (fixture), the quiet host readers (QUIET), and one CLI run (run).
+// session's epoch started (fixture), the quiet host readers (QUIET), one CLI run (run), the owner's reply
+// (reply), and a long-governed repository with its GitHub settings (governedSince, fakeGitHub).
 
+const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -12,6 +14,8 @@ const scripts = path.join(__dirname, '..', '..', 'scripts');
 const { ToolkitGovernanceCli } = require(path.join(scripts, 'toolkit-governance.cjs'));
 const governance = require(path.join(scripts, 'toolkit-governance-state.cjs'));
 const gate = require(path.join(scripts, 'toolkit-governance-gate.cjs'));
+const { BankTickets } = require(path.join(scripts, 'toolkit-governance-bank.cjs'));
+const { protectionRulesetBody } = require(path.join(scripts, 'toolkit-governance-protection.cjs'));
 const governanceApp = require(path.join(scripts, 'toolkit-governance-app.cjs'));
 const SESSION = 'session-card-1';
 const SLUG = 'toolkit-test-fixture/card';
@@ -79,4 +83,64 @@ async function run(ctx, argv, { interactive = false, answers = [] } = {}) {
   return { code, out, err };
 }
 
-module.exports = { SESSION, SLUG, RUNNING, NEEDED, fixture, QUIET, NO_APP, run };
+// The owner's reply in words to the summary this session was shown, sent with its ticket.
+const tickets = ctx => new BankTickets({ registryOptions: ctx.registryOptions });
+const epochOf = ctx => new gate.SessionEpochs({ registryOptions: ctx.registryOptions }).get(SESSION);
+async function reply(ctx, answer) {
+  const shown = tickets(ctx).pendingFor(SESSION, epochOf(ctx));
+  assert.ok(shown, 'the summary waits for a change in words');
+  const ticket = tickets(ctx).issue(SESSION, epochOf(ctx));
+  return run(ctx, ['setup', '--answers', `${shown.bank_reference}: ${answer}`, '--ticket', ticket]);
+}
+
+// ---- an already-governed repository and its GitHub settings ----
+
+// A governed repository with every Toolkit copy merged (their text is not read here, only that they are
+// there), so its Cloud workflows and Guards rows are on.
+const COPIES_MERGED = (() => {
+  const copied = require(path.join(scripts, 'toolkit-cloud-workflows-copied.cjs'));
+  const files = ['.github/workflows/toolkit-programme-sweep.yml', '.github/workflows/toolkit-programme-sweep-gate.yml', copied.SWEEP_WORKFLOW,
+    require(path.join(scripts, 'toolkit-governance-security.cjs')).WORKFLOW_REL, copied.COPIED_FILES['personal-data-guard'][0]];
+  return Object.fromEntries(files.map(file => [file, 'name: Toolkit copy\n']));
+})();
+const PLAIN_TEXT = 'name: plain-text\non: [pull_request]\njobs:\n  plain-text:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n';
+const NO_FORCE_PUSH = Object.freeze({ id: 5, name: 'protect all branches', target: 'branch', enforcement: 'active', bypass_actors: [], conditions: { ref_name: { include: ['~ALL'], exclude: ['refs/heads/dependabot/**/*'] } }, rules: [{ type: 'non_fast_forward' }] });
+const DEPENDABOT = 'version: 2\nupdates:\n  - package-ecosystem: "github-actions"\n    directory: "/"\n    schedule:\n      interval: "weekly"\n';
+const SETTINGS_ON = Object.freeze({ visibility: 'public', allow_auto_merge: true, delete_branch_on_merge: 'enabled', alerts: 'enabled', security_updates: 'enabled', secret_scanning: 'enabled', push_protection: 'enabled', code_scanning: 'enabled', private_reporting: 'enabled', advanced_codeql: null });
+
+const OWN_SQAG_RULES = () => [
+  { type: 'pull_request', parameters: { required_approving_review_count: 0, allowed_merge_methods: ['merge', 'squash', 'rebase'] } },
+  { type: 'required_status_checks', parameters: { strict_required_status_checks_policy: false, required_status_checks: [{ context: 'validate', integration_id: 15368 }] } },
+];
+
+// One GitHub repository the readers and writers share, so a write shows in the next read. `checks` are
+// the checks protect-main requires.
+function fakeGitHub(ctx, { squash = true, alerts = 'enabled', unreadable = null, noForcePush = true, checks = ['plain-text'] } = {}) {
+  const github = { merge: { allow_merge_commit: true, allow_squash_merge: squash, allow_rebase_merge: squash }, own: null, rulesets: noForcePush ? [NO_FORCE_PUSH] : [], alerts, writes: [] };
+  const binding = { status: 'ok', text: fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8') };
+  // protect-main: pull requests and the check, pinned and up to date; it says nothing on merge methods.
+  const rules = () => [
+    { type: 'pull_request', ruleset_id: 7, parameters: { required_approving_review_count: 0 } },
+    { type: 'required_status_checks', ruleset_id: 7, parameters: { strict_required_status_checks_policy: true, required_status_checks: checks.map(context => ({ context, integration_id: 15368 })) } },
+    ...(github.own ? github.own.rules.map(rule => ({ ...rule, ruleset_id: 99 })) : []),
+  ];
+  const failed = () => ({ ok: false, reason: unreadable });
+  ctx.cli = {
+    ...QUIET,
+    rulesetReader: () => (unreadable ? failed() : { ok: true, rulesets: github.rulesets }),
+    protectionReader: () => (unreadable ? failed() : { ok: true, default_branch: 'main', repository: github.merge, rules: rules(), classic: null, toolkit_ruleset: github.own ? { id: 99 } : null }),
+    securityReader: () => (unreadable ? failed() : { ok: true, ...SETTINGS_ON, alerts: github.alerts, binding }),
+    rulesetCreator: slug => { github.writes.push(['no-force-push ruleset', slug]); return { ok: false, reason: 'not-expected' }; },
+    protectionWriter: (slug, checks, existing) => { github.writes.push(['protection ruleset', slug, checks, existing]); github.own = protectionRulesetBody(checks); return { ok: true, id: 99 }; },
+    securityWriter: (slug, plan) => {
+      github.writes.push(['security', slug, Object.keys(plan).filter(key => plan[key])]);
+      if (plan.alerts) github.alerts = 'enabled';
+      return Object.keys(plan).filter(key => plan[key]).map(setting => ({ setting, ok: true, reason: null }));
+    },
+    securityFileWriter: (root, files) => { github.writes.push(['files', files]); return []; },
+  };
+  return github;
+}
+const governedSince = t => fixture(t, { quiet: true, requiredChecks: ['plain-text'], commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/dependabot.yml': DEPENDABOT } });
+
+module.exports = { SESSION, SLUG, RUNNING, NEEDED, fixture, QUIET, NO_APP, run, COPIES_MERGED, PLAIN_TEXT, NO_FORCE_PUSH, DEPENDABOT, SETTINGS_ON, OWN_SQAG_RULES, tickets, epochOf, reply, fakeGitHub, governedSince };

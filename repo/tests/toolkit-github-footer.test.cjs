@@ -154,7 +154,8 @@ test('in the cloud, shell writes that post no body get no read-back note', () =>
   for (const command of ['gh issue close 3', 'gh pr ready 4', 'gh issue lock 3', 'gh api -X DELETE repos/acme/app/issues/comments/5']) {
     assert.deepEqual(guard.footerDecision(shell(command), cloud), {}, command);
   }
-  for (const command of ['gh pr comment 4 --body x', 'gh issue create --title t --body b', 'gh pr review 4 --comment --body x', 'gh api repos/acme/app/issues/1/comments -f body=x', 'gh issue close 3 --comment done', 'gh pr close 4 -c done']) {
+  // `new` is gh's own alias of `create` (PR 2072 G2 L2, #1005).
+  for (const command of ['gh pr comment 4 --body x', 'gh issue create --title t --body b', 'gh pr new --title t --body b', 'gh issue new --title t --body b','gh pr review 4 --comment --body x', 'gh api repos/acme/app/issues/1/comments -f body=x', 'gh issue close 3 --comment done', 'gh pr close 4 -c done']) {
     assert.match(guard.footerDecision(shell(command), cloud).hookSpecificOutput.additionalContext, /Read it back/, command);
   }
 });

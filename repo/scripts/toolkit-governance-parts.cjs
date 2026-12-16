@@ -67,6 +67,7 @@ const STORE_STEP = Object.freeze({ missing: `sign in to GitHub on this computer 
 // are saved.
 const SETTINGS = Object.freeze({
   RULESET_NO_FORCE_PUSH_MISSING: 'no ruleset blocks force pushes',
+  RULESET_BLOCKS_DEPENDABOT: 'the ruleset that blocks force pushes also stops Dependabot updating its pull requests',
   PROTECTION_CHECKS_MISMATCH: 'the required checks differ from the programme file',
   PROTECTION_CHECK_UNPINNED: 'a required check is not pinned to GitHub Actions',
   PROTECTION_MERGE_METHODS: 'merge methods other than merge commits are allowed',
