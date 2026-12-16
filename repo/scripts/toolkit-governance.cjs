@@ -1047,24 +1047,34 @@ class ToolkitGovernanceCli {
     const stop = (thing, fix) => { this.#print(false, {}, [head, journey.stoppedLine(thing, fix), '', governanceBank.agentsAfterAnswer()]); return 2; };
     if (!Number.isSafeInteger(parent) || !this.#parentHolder || !this.#parentSeed || !this.#sweepStarter || !this.#sweepRunReader || !this.#parentPageReader) return stop('GitHub cannot be read or written from here, so the parent was not drawn', 'say toolkit governance where gh is signed in');
     let found;
-    try { found = this.#parentHolder(state.root); } catch { return stop('GitHub could not be read just now, so the parent state was not checked', 'say toolkit governance again in a moment'); }
+    try { found = this.#parentHolder(state.root); } catch (error) { return stop(...journey.parentStopped('read', { code: error?.code, message: error?.message })); }
+    const page = () => { try { return this.#parentPageReader(state.repository, parent); } catch { return null; } };
+    const lastRun = () => { try { return this.#sweepRunReader(state.repository); } catch { return null; } };
     if (found === null) {
-      const outcomes = (answers.tasks || []).sort((a, b) => Number(b.first) - Number(a.first)).map((task, index) => ({ issue: task.issue, class: 'COMMITTED', order: index + 1, ...(task.first ? { priority: 'P0' } : {}) }));
+      const outcomes = journey.parentOutcomes(answers.tasks, parent);
       let seeded;
-      try { seeded = this.#parentSeed(state.root, { outcomes }); } catch { seeded = { ok: false }; }
-      if (!seeded?.ok && seeded?.code !== 'STATE_EXISTS') return stop(`the parent's programme state could not be written (${seeded?.code || 'no answer'})`, 'say toolkit governance again in a moment');
+      try { seeded = this.#parentSeed(state.root, { outcomes }); } catch { seeded = null; }
+      if (!seeded?.ok && seeded?.code !== 'STATE_EXISTS') return stop(...journey.parentStopped('write', seeded || {}));
     }
     this.#saveParent(state, { holder: found?.holder ?? null });
     // A parent a controller holds is that controller's: nothing is written or started for it, only read.
     const holder = found?.holder;
     const controllerHolds = typeof holder === 'string' && holder !== require('../../skills/github-program-reconciler/scripts/programme-state.cjs').SETUP_HOLDER;
-    const drawn = () => { try { return /<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN /.test(String(this.#parentPageReader(state.repository, parent) || '')); } catch { return false; } };
+    // Drawn: the page shows another status block than before this setup's first sweep. The same tasks draw
+    // the same block again, so a block that did not change is settled by this setup's finished run instead:
+    // without that, nothing would ever end the wait.
+    const drawn = () => { const now = journey.drawnBlock(page()); return now !== null && now !== answers.old_block && answers.old_block !== 'unread'; };
+    const settled = () => { try { return journey.pageSettled(page(), parent, this.#parentHolder(state.root)); } catch { return false; } };
     let startedNow = false;
     if (!controllerHolds && !answers.sweep_started) {
+      // What the page shows, and GitHub's newest run, before this setup's sweep: neither is this setup's. The
+      // page is noted once, before the first sweep, so a drawing that lands late still reads as one.
+      if (!answers.old_block) { const body = page(); answers.old_block = body === null ? 'unread' : journey.drawnBlock(body) || 'none'; }
+      const earlier = lastRun()?.created_at;
       let started;
       try { started = this.#sweepStarter(state.repository); } catch { started = false; }
       if (!started) return stop('the first sweep could not be started', 'say toolkit governance again in a moment');
-      records.keep(id, { sweep_started: records.stamp() });
+      records.keep(id, { sweep_started: records.stamp(), old_block: answers.old_block, old_run: earlier });
       startedNow = true;
     }
     if (!drawn()) {
@@ -1076,13 +1086,12 @@ class ToolkitGovernanceCli {
       };
       if (startedNow || controllerHolds) return running();
       // The newest sweep run since setup started it: still going, finished without drawing, or none yet.
-      let run = null;
-      try { run = this.#sweepRunReader(state.repository); } catch { run = null; }
-      const since = Date.parse(answers.sweep_started);
-      const ours = run && Date.parse(run.created_at) >= since - 60000;
+      // It is told from older runs by GitHub's own times; by this computer's clock only where none was listed.
+      const run = lastRun();
+      const ours = run && (answers.old_run ? Date.parse(run.created_at) > Date.parse(answers.old_run) : Date.parse(run.created_at) >= Date.parse(answers.sweep_started) - 60000);
       if (ours && run.status !== 'completed') return running(run);
       if (!ours && records.since(answers.sweep_started) < journey.SWEEP_WAIT_MINUTES * 60000) return running();
-      if (ours && drawn()) return this.#drawnTable(state, records, parent, view, head);
+      if (ours && (drawn() || (run.conclusion === 'success' && settled()))) return this.#drawnTable(state, records, parent, view, head);
       // Finished undrawn, or no run listed in the wait: say why, and start a fresh sweep next time.
       records.keep(id, { sweep_started: undefined });
       this.#print(false, {}, [head, ...journey.sweepLines(parent, ours ? run : { missing: true }), '', governanceBank.agentsAfterAnswer()]);

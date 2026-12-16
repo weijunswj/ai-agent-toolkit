@@ -4,12 +4,17 @@
 // reads, the adoption writer (store and parent issue) and the proposal transport (the one setup pull
 // request). Shared by the setup step tests and the adoption tests.
 
+const childProcess = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { makeGoverned, recordAbsent } = require('../toolkit-governed-fixture-support.cjs');
+const { makeGoverned, recordAbsent, recordMerged, commitFixture } = require('../toolkit-governed-fixture-support.cjs');
 
 const scripts = path.join(__dirname, '..', '..', 'scripts');
+const journey = require(path.join(scripts, 'toolkit-governance-journey.cjs'));
+const finishing = require(path.join(scripts, 'toolkit-governance-finish.cjs'));
+const governance = require(path.join(scripts, 'toolkit-governance-state.cjs'));
+const governanceApp = require(path.join(scripts, 'toolkit-governance-app.cjs'));
 const OWNER = 'toolkit-test-fixture';
 const SLUG = `${OWNER}/fresh`;
 const STORE = `${OWNER}/TRANSPORT-fresh`;
@@ -102,4 +107,45 @@ async function run(ctx, argv, github, { answers = [], interactive = false, plain
   return { code, out, err, published, plainText, cloud };
 }
 
-module.exports = Object.freeze({ OWNER, SLUG, STORE, SESSION, PROPOSAL, fixture, fakeGitHub, writePlainText, run });
+// A governed repository whose setup pull request merged, with the answers to steps 1 to 3 kept.
+function merged(t, { requiredChecks = [] } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-governance-steps-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, 'example-repo');
+  fs.mkdirSync(path.join(repo, '.github'), { recursive: true });
+  childProcess.execFileSync('git', ['init', '--quiet', repo], { windowsHide: true });
+  childProcess.execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', 'https://github.com/example-owner/example-repo.git'], { windowsHide: true });
+  fs.writeFileSync(path.join(repo, '.github', 'toolkit-programme.json'), JSON.stringify({
+    schema: 'toolkit.programme-binding.v2', repository: 'example-owner/example-repo', governance: 'enabled', parents: [{ issue: 3, record_prefix: 'INT-A-' }],
+    store: { kind: 'github', repository: 'example-owner/example-store', branch: 'main', path: 'state/' }, required_checks: requiredChecks,
+  }));
+  const registryOptions = { registryPath: path.join(root, 'state', 'repository-governance.v1.json'), testOnly: true };
+  const commit = commitFixture(repo);
+  recordMerged(repo, { registryPath: registryOptions.registryPath, commit });
+  const id = governance.governanceState(repo, registryOptions).repository_id;
+  new journey.JourneyRecords({ registryOptions }).keep(id, { governance: 'yes', store: { repository: 'example-owner/example-store', named: false, created: true }, task_auto_merge: 'off' });
+  finishing.markPending(registryOptions, id, { proposal: 4 });
+  return { repo, registryOptions, id, commit };
+}
+async function setupRun(ctx, readers, argv = ['setup']) {
+  const { ToolkitGovernanceCli } = require(path.join(scripts, 'toolkit-governance.cjs'));
+  let out = '';
+  const cli = new ToolkitGovernanceCli({
+    stdout: { write: text => { out += text; return true; } }, stderr: { write: text => { out += text; return true; } }, cwd: ctx.repo, interactive: false,
+    registryOptions: ctx.registryOptions, refresh: () => ({ refreshed: true }), hookReader: () => null, queueReader: () => null, environment: {},
+    permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: () => ({ ok: false, reason: 'offline' }),
+    rulesetReader: () => ({ ok: false, reason: 'gh-unavailable' }), rulesetCreator: () => ({ ok: true, id: 1 }), stateRulesetCreator: () => ({ ok: false, reason: 'not expected' }),
+    protectionReader: () => ({ ok: false, reason: 'gh-unavailable' }), securityReader: () => ({ ok: false, reason: 'gh-unavailable' }),
+    ...readers,
+  });
+  const code = await cli.main(argv);
+  return { code, out };
+}
+
+// The governance App's variable and secret as GitHub lists them.
+const appAnswer = found => args => {
+  const kind = /\/actions\/(variables|secrets)\?/.exec(args[0])[1];
+  return { ok: true, value: { total_count: found ? 1 : 0, [kind]: found ? [{ name: kind === 'variables' ? governanceApp.APP.variable : governanceApp.APP.secret }] : [] } };
+};
+
+module.exports = Object.freeze({ OWNER, SLUG, STORE, SESSION, PROPOSAL, fixture, fakeGitHub, writePlainText, run, merged, setupRun, appAnswer });
