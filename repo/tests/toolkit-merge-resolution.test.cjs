@@ -442,7 +442,7 @@ test('find, the merge hold\'s landing check and the merge-time bump all call a p
     ['a class line below the header', pass(heads[name], `\nReview class: merge-resolution from=${reviewed[name]}\n`), /has a merge-resolution class line that does not read/],
   ];
   for (const [what, body, reason] of cases) {
-    const live = landing.facts(f, { ready: [2, 4], heads: { 2: heads[name] } });
+    const live = landing.facts(f, { ready: [2, 4], heads: { 2: heads[name] }, changed: { 2: ['src/mainsGuardAndDrop.js'] } });
     const value = JSON.parse(fs.readFileSync(live, 'utf8'));
     value.comments[2][0].body = body;
     fs.writeFileSync(live, JSON.stringify({ ...value, api }));
