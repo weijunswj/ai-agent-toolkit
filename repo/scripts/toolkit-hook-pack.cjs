@@ -180,7 +180,7 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.gate_chats !== undefined && fixture.gate_chats !== 'unreadable' && (!Array.isArray(fixture.gate_chats) || !fixture.repo
     || fixture.gate_chats.some(entry => !entry || typeof entry !== 'object' || typeof entry.chat !== 'string' || !['G0', 'G1', 'G2'].includes(entry.gate)
       || (entry.state !== undefined && !require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-chats.cjs')).STATES.includes(entry.state)) || [entry.head, entry.branch, entry.plan].filter(value => value !== undefined).length > 1
@@ -207,7 +207,7 @@ function fixtureErrors(fixture) {
     || (fixture.lanes.working !== undefined && (!Array.isArray(fixture.lanes.working) || fixture.lanes.working.some(entry => !Number.isInteger(entry?.issue) || typeof entry.session !== 'string' || Object.keys(entry).length !== 2))) || (fixture.lanes.live !== undefined && (fixture.repo?.governance !== 'enabled' || !(fixture.lanes.live === settings.UNCAPPED || (Number.isInteger(fixture.lanes.live) && fixture.lanes.live >= 1 && fixture.lanes.live <= settings.MAX_LANES)))))) {
     errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue], working?: [{ issue, session }], live? }: the lanes part of the attention cache, its picks in pick order, the builds with no PR yet and the chats with live work (not given: not known); live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES} or uncapped`);
   }
-  if (fixture.landing !== undefined && (!LANDINGS.includes(fixture.landing) || fixture.repo?.governance !== 'enabled' || fixture.evidence_merge !== undefined)) errors.push(`fixture.landing is one of ${LANDINGS.join(', ')}, in an enabled repository: what the live landing read finds on GitHub`);
+  errors.push(...require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packErrors(fixture, LANDINGS));
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
   if (fixture.governance_parts !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !fixture.governance_parts || typeof fixture.governance_parts !== 'object' || Array.isArray(fixture.governance_parts)
     || Object.keys(fixture.governance_parts).some(key => !['app', 'store'].includes(key))
@@ -1072,7 +1072,7 @@ cp.spawnSync = function(file, args, options) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
     if (delay < ${spec.closure_delay_ms || 0}) return { error: Object.assign(new Error('ETIMEDOUT'), {code:'ETIMEDOUT'}) };
   }
-  if (${slowProposal}) return original(process.execPath, [${JSON.stringify(slow)}, ...args], options);
+  const given = (${slowProposal}) ? original(process.execPath, [${JSON.stringify(slow)}, ...args], options) : (${require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packGh(bin, spec, this)})(args); if (given) return given;
   let body = args[0] === 'api' && (args[3] === 'GET' || (args[3] === 'POST' && args[4] === 'graphql')) && responses[args[4]];
   // Authority-only rows have a PR without closing references. Explicit closure fixtures
   // override these safe PR facts; all unspecified issue and repository reads still fail.
