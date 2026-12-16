@@ -1776,39 +1776,17 @@ function taskPrHeads(doc) {
   return { prs, headPr };
 }
 
-// The open gate sessions of a task that are due to close: each entry with no close recorded, not a
-// `codex-exec` run, whose assignment is finished. Finished: it is not the live assignment (the slot
-// holds another one, or holds it RETIRED or INTERRUPTED); for a G1 also every PR its returns name is
-// merged or closed, or a later G1 on the task has an entry (it owns those PRs now), and no UAT is owed
-// at those PRs' heads unless the agent's UAT there is handed on (PASSED or OWNER_ONLY). A return whose
-// head names no PR the task knows keeps its G1 open. Returns [{ entry, why }].
-function closeDueOf(doc) {
-  const list = Array.isArray(doc?.private?.gate_sessions) ? doc.private.gate_sessions : [];
-  const gate = doc?.gate || {};
-  const { prs, headPr } = taskPrHeads(doc);
-  const due = [];
-  list.forEach((entry, index) => {
-    if (entry.closed_at || entry.host === 'codex-exec') return;
-    const current = gate.assignment?.id === entry.assignment;
-    if (current && !['RETIRED', 'INTERRUPTED'].includes(gate.state)) return;
-    let why = !current ? 'no longer the live assignment' : gate.state === 'RETIRED' ? 'accepted' : 'interrupted';
-    if (entry.role === 'G1') {
-      const later = list.slice(index + 1).some(other => other.role === 'G1');
-      if (!later) {
-        const heads = (gate.returns || []).filter(item => item.assignment === entry.assignment && isSha(item.at_head)).map(item => item.at_head);
-        const numbers = heads.map(head => headPr.get(head));
-        if (numbers.some(number => !number)) return;
-        if (numbers.some(number => !['MERGED', 'CLOSED'].includes(prs.get(number)?.state))) return;
-        const prHeads = new Set([...heads, ...[...headPr].filter(([, number]) => numbers.includes(number)).map(([head]) => head)]);
-        const owed = OWED_UAT_STATES.includes(doc.uat?.state) && prHeads.has(doc.uat.at_head) && !AGENT_UAT_HANDED.includes(agentUatAt(doc, doc.uat.at_head));
-        if (owed) return;
-        if (numbers.length) why += `; PR ${[...new Set(numbers)].map(number => `#${number}`).join(', ')} merged or closed`;
-      } else why += '; a later G1 took over its PRs';
-    }
-    due.push({ entry, why });
-  });
-  return due;
+// The gate entries whose assignment is finished, those due to close, those whose chat still has live work and
+// the returned heads no pass saw (gate-chat-close.cjs). A UAT owed at one of a builder's heads keeps its gate open.
+const uatOwedAt = (doc, heads) => OWED_UAT_STATES.includes(doc.uat?.state) && heads.has(doc.uat.at_head) && !AGENT_UAT_HANDED.includes(agentUatAt(doc, doc.uat.at_head));
+function gateChatRule(name, doc) {
+  const live = LIVE_GATE_STATES.includes(doc?.gate?.state) ? doc.gate.assignment?.id ?? null : null;
+  return require('./gate-chat-close.cjs')[name](doc, { ...taskPrHeads(doc), uatOwedAt, recordsNoClose: entry => entry.host === 'codex-exec', live, over: TERMINAL_LIFECYCLES.includes(doc?.lifecycle) });
 }
+const finishedGatesOf = doc => gateChatRule('finishedGatesOf', doc);
+const closeDueOf = doc => gateChatRule('closeDueOf', doc);
+const workingGates = doc => gateChatRule('workingGates', doc);
+const unseenReturns = doc => gateChatRule('unseenReturns', doc);
 
 // The controller records a gate's host session after launching it (host, and session when the host
 // gives one), that it saw the session still working (`seen`, INT-TK421-1520: the open sessions of the
@@ -3383,7 +3361,7 @@ const nextPick = row => !row.waits && !row.chore && !row.working;
 
 // Lanes in use (INT-TK421-1405, -1452, -1507): on each unfinished task a gate session is at work on
 // (workLive, a live gate rather than an agent UAT), its recorded gate sessions still open (no close
-// recorded, not due to close), each its own lane, except that a G1 builder and the G2 reviewer started
+// recorded, not finished), each its own lane, except that a G1 builder and the G2 reviewer started
 // with it (parked until READY) on one task are one lane; at least one. A codex-exec run counts only while
 // it is the live assignment (it records no close). A finished task, or one nobody is on, takes no lane,
 // nor does one whose next step is a controller chore (controllerChore: a returned gate, a quiet gate to
@@ -3396,7 +3374,7 @@ function lanesInUse(parent, docs, board) {
     const work = liveWork(outcome, doc, board);
     const held = laneHeld(outcome, doc, board) ? 1 : 0;
     if (!work || work.kind === 'agent_uat' || !workLive(outcome, doc, board) || controllerChore(outcome, doc, board)) return held;
-    const due = new Set(closeDueOf(doc).map(item => item.entry.assignment));
+    const due = new Set(finishedGatesOf(doc).map(item => item.entry.assignment));
     const working = (Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : []).filter(entry => !entry.closed_at && !due.has(entry.assignment)
       && (entry.host !== 'codex-exec' || doc.gate?.assignment?.id === entry.assignment));
     const pairs = Math.min(working.filter(entry => entry.role === 'G1').length, working.filter(entry => entry.role === 'G2').length);
@@ -5156,7 +5134,7 @@ class GitHubTransport {
       maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: Math.max(1, Math.floor(Math.min(this.timeoutMs, timeoutMs))),
       ...(this.env ? { env: this.env } : {}),
     });
-    if (result.error) throw new ProgrammeError('GH_FAILED', `gh could not run: ${result.error.message}`);
+    if (result.error) throw new ProgrammeError('GH_FAILED', `gh could not run: ${result.error.message}`, { timed_out: result.error.code === 'ETIMEDOUT' });
     // gh exits 4 when it is not signed in, before any request: a refusal, never "unreachable".
     if (result.status === 4 && !/^HTTP\/[\d.]+ \d{3}/m.test(String(result.stdout || ''))) {
       throw new ProgrammeError('GH_AUTH', 'gh is not signed in on this computer (gh auth login), so GitHub was not read.');
@@ -6698,6 +6676,9 @@ class ProgrammeGraphReader {
   // Then, in one more batched read, the bodies of the tasks a verdict whose findings land as rows needs
   // (review-cap.cjs tasksToRead): `issues` maps each to its text ('' for none, or a pull request), and a
   // refused read leaves them out with `issues_unread`, so those verdicts stay unread and never land.
+  // Where the signed-in account is not read yet, its login rides the first request, so ownAccount needs no
+  // call of its own (#1808: the turn-end live read ran out of its 8 seconds on a slow computer); an answer
+  // that names no user login leaves ownAccount its own read.
   boardingFacts(numbers) {
     const unique = [...new Set(numbers)];
     if (!unique.every(number => Number.isSafeInteger(number) && number > 0)) throw new ProgrammeError('USAGE', 'Pull request numbers must be positive integers.');
@@ -6709,11 +6690,13 @@ class ProgrammeGraphReader {
     if (!batches.length) batches.push([]);
     for (const batch of batches) {
       const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number isDraft headRefOid headRefName baseRefName body files(first:100) { pageInfo { hasNextPage } nodes { path } } comments(last:100) { nodes { body author { login } authorAssociation createdAt updatedAt } } commits(last:1) { nodes { commit { oid ${rollup(`isRequired(pullRequestNumber:${number})`)} } } } }`).join('\n');
-      const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup('')}}}} toolkitMarker: object(expression:"HEAD:repo/contracts/agent-rules/global-rules.md") { oid } riskTiers: object(expression:"HEAD:.github/toolkit-risk-tiers.json") { ... on Blob { text } } ${this.#workflowsField()} ${selection}}}`, variables: { owner, name } });
+      const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){${this.account || this.cloudOwner !== null ? '' : 'viewer{login} '}repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup('')}}}} toolkitMarker: object(expression:"HEAD:repo/contracts/agent-rules/global-rules.md") { oid } riskTiers: object(expression:"HEAD:.github/toolkit-risk-tiers.json") { ... on Blob { text } } ${this.#workflowsField()} ${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
       const repo = response.json?.data?.repository;
       stopIfRunsRefused(response);
       if (response.status !== 200 || response.json?.errors?.length || !repo) throw new ProgrammeError('BOARDING_UNREAD', 'The boarding read was refused.');
+      const viewer = this.account || this.cloudOwner !== null ? null : require('./own-account.cjs').OwnAccount.of(response.json.data.viewer?.login);
+      if (viewer?.known) this.account = viewer;
       const target = repo.defaultBranchRef?.target;
       if (!isSha(target?.oid) || !isText(repo.defaultBranchRef?.name) || !Number.isFinite(Date.parse(String(target.committedDate || '')))) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'The default branch head is unreadable.');
       // The Toolkit repository's own merge rules apply where its global rules source is on the default branch.
@@ -7076,12 +7059,13 @@ class ProgrammeGraphReader {
   // caller checks each PR it names live. A commit GitHub does not hold (it answers 422 "No commit found
   // for SHA: <this sha>") has none, so a REOPEN of a return at a lost head still sends the gate back;
   // every other failed read throws.
-  commitPullRequests(sha) {
+  // `open`: only the open ones.
+  commitPullRequests(sha, { open = false } = {}) {
     if (!/^[0-9a-f]{40}$/.test(String(sha || ''))) throw new ProgrammeError('GH_FAILED', 'A commit\'s pull requests are read only for a full commit SHA.');
     const response = this.transport.request('GET', `repos/${this.repository}/commits/${sha}/pulls?per_page=100`);
     if (response.status === 422 && response.json?.message === `No commit found for SHA: ${sha}`) return [];
     if (response.status !== 200 || !Array.isArray(response.json)) throw ghFailure(response, `Reading the pull requests of commit ${sha.slice(0, 7)}`);
-    return [...new Set(response.json.map(pr => pr?.number).filter(number => Number.isSafeInteger(number) && number > 0))];
+    return [...new Set(response.json.filter(pr => !open || pr?.state === 'open').map(pr => pr?.number).filter(number => Number.isSafeInteger(number) && number > 0))];
   }
 
   // Open pull requests with their bodies, for PRs that reference an outcome the state does not track.
@@ -12775,7 +12759,7 @@ module.exports = Object.freeze({
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
-  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, findingNextAction, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, buildTasks, buildLoad, BuildCapReader, reviewDueOf, fixDueOf, prBuilders,
+  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, findingNextAction, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, workingGates, unseenReturns, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, buildTasks, buildLoad, BuildCapReader, reviewDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
   DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText, publicText, holdingWaits, laneParked, nextPick, ownerAsk,
 });

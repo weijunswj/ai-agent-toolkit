@@ -36,7 +36,9 @@
 //   hold (`held`: issue numbers, lowest first, programme-state.cjs heldTasks; a lane stays on its task until every row is
 //   done, for the turn-end lane-hop check), and the tasks the open-PR cap counts as builds (`builds`: each task number
 //   and the pull request number its document tracks or null, programme-state.cjs buildTasks; optional, an older cache
-//   holds none), for the turn-end free build slot check, with when they were read (`lanes_as_of`). Written with the owner steps; a list that could not be read
+//   holds none), for the turn-end free build slot check, and the chats with live work (`working`: each task number and
+//   the host session as a hash only, programme-state.cjs workingGates), so the turn-end check asks for no close or archive
+//   of a chat that went on under a newer assignment; unknown reads as null, never none. With when they were read (`lanes_as_of`). Written with the owner steps; a list that could not be read
 //   is `lanes: null` with a reason code. Optional like `owner_steps`.
 // - the gate sessions `programme.cjs gate-session` recorded from this computer, one file per
 //   assignment: the host sessions by hash and whether the close is recorded. Only an accepted result
@@ -206,8 +208,9 @@ function decidedOf(value) {
 }
 
 // The lanes in use, the next tasks for a free lane, the controller's chores, the held tasks and the builds: { in_use,
-// picks: [{ issue, pr }], chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr }] or null },
-// when well formed, else null. A cache an older Toolkit wrote has no `held` or `builds`; that and null read as null (unknown, never none).
+// picks: [{ issue, pr }], chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr }] or null,
+// working: [{ issue, session }] or null }, when well formed, else null. A cache an older Toolkit wrote has no `held`, `builds` or
+// `working`; that and null read as null (unknown, never none).
 function lanesOf(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || !Number.isSafeInteger(value.in_use) || value.in_use < 0) return null;
   if (!Array.isArray(value.picks) || value.picks.length > LANE_PICKS) return null;
@@ -238,7 +241,16 @@ function lanesOf(value) {
       builds.push({ issue: entry.issue, pr: entry.pr });
     }
   }
-  return { in_use: value.in_use, picks, chores: { items, count: chores.count }, held, builds };
+  let working = null;
+  if (Object.hasOwn(value, 'working') && value.working !== null) {
+    if (!Array.isArray(value.working) || value.working.length > BUILDER_LIMIT) return null;
+    working = [];
+    for (const entry of value.working) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !/^[0-9a-f]{32}$/.test(String(entry.session)) || working.some(other => other.issue === entry.issue && other.session === entry.session)) return null;
+      working.push({ issue: entry.issue, session: entry.session });
+    }
+  }
+  return { in_use: value.in_use, picks, chores: { items, count: chores.count }, held, builds, working };
 }
 
 // The lanes part of a cache file as read: { lanes, lanes_unknown, lanes_as_of }, as ownerStepsPart.
@@ -403,16 +415,19 @@ function patchBuilders(repository, issue, entries, deps = {}) {
 }
 
 // After an accepted controller write on one task, that task's part of the lanes: its build (`build`: its
-// buildTasks entry, or null when it is not a build), and, once it has a live gate (`started`), it leaves the
-// picks, so the turn-end free build slot check neither names a task started this turn nor counts its slot
-// as free. Nothing is written when the cache holds no readable lanes part or no builds list: the next
-// `attention` or refresh writes a whole one. Never throws.
-function patchLanes(repository, issue, { build = null, started = false } = {}, deps = {}) {
+// buildTasks entry, or null when it is not a build), its chats with live work (`working`: session hashes), and,
+// once it has a live gate (`started`), it leaves the picks, so the turn-end free build slot check neither names
+// a task started this turn nor counts its slot as free. A builds or working list the cache does not hold stays
+// unknown, and nothing is written when it holds no readable lanes part: the next `attention` or refresh writes
+// a whole one. Never throws.
+function patchLanes(repository, issue, { build = null, started = false, working = [] } = {}, deps = {}) {
   const file = cacheFile(repository, deps);
   const before = readCache(repository, deps);
-  if (!file || !before?.lanes || !Array.isArray(before.lanes.builds) || !positive(issue) || (build !== null && build?.issue !== issue)) return false;
-  const builds = [...before.lanes.builds.filter(entry => entry.issue !== issue), ...(build ? [build] : [])].sort((a, b) => a.issue - b.issue);
-  const lanes = lanesOf({ ...before.lanes, picks: started ? before.lanes.picks.filter(entry => entry.issue !== issue) : before.lanes.picks, builds });
+  if (!file || !before?.lanes || !positive(issue) || (build !== null && build?.issue !== issue)) return false;
+  const patched = (list, own) => (list ? [...list.filter(entry => entry.issue !== issue), ...own].sort((a, b) => a.issue - b.issue) : null);
+  const builds = patched(before.lanes.builds, build ? [build] : []);
+  const atWork = patched(before.lanes.working, [...new Set(working)].map(session => ({ issue, session })));
+  const lanes = lanesOf({ ...before.lanes, picks: started ? before.lanes.picks.filter(entry => entry.issue !== issue) : before.lanes.picks, builds, working: atWork });
   if (!lanes) return false;
   if (JSON.stringify(lanes) === JSON.stringify(before.lanes)) return true;
   try {
