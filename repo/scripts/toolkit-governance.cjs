@@ -39,16 +39,19 @@ const { DoneWhenBackfillStep } = require('./toolkit-governance-done-when.cjs');
 const { managedToolkitFile } = require('./toolkit-user-state.cjs');
 
 const CMD = subcommand => `\`${governance.governanceCommand(subcommand)}\``;
-const ADOPTION_NOT_READY = 'The turn-on pull request is not ready: it needs the programme file and the plain-text check. Run toolkit governance where GitHub can be read: its setup steps make the missing private evidence store and parent issue and add the CI checks to one setup pull request, so build none of it by hand.';
 const PROPOSAL_ERRORS = Object.freeze({
   PROPOSAL_WRITE_REQUIRED: 'This GitHub account cannot write to this repository, so work continues under the global rules, without governance effects or standing task auto-merge. An owner with write access can publish the proposal.',
   PROPOSAL_CONFLICT: 'Conflicting governance proposals are open. Show their links and ask the owner which to keep before publishing again. None decides governance.',
   PROPOSAL_RECEIPT_REQUIRED: 'No live pending owner answer remains for this run. Check the existing decision pull request; if it closed, ask the owner again in this chat before preparing another.',
 });
-// The not-ready line: the binding's own problems when it would not be valid, so the file can be fixed.
+// The not-ready line: what stopped the turn-on pull request, the fix for exactly that, and that running
+// setup again before the fix stops the same way, so it never sends an agent back into the same step.
 function adoptionNotReady(error) {
-  const problems = Array.isArray(error.problems) ? error.problems : [];
-  return problems.length ? `The turn-on pull request is not ready: the programme file would not be valid (${problems.join('; ')}). Fix .github/toolkit-programme.json (a key it names can be deleted), then run toolkit governance again.` : ADOPTION_NOT_READY;
+  const [cause, fix] = error.problems?.length ? [`the programme file would not be valid (${error.problems.join('; ')})`, 'Fix .github/toolkit-programme.json (a key it names can be deleted)']
+    : error.unusable ? [`${error.unusable} is a link, a folder or too large to read`, 'Replace it with a plain file']
+      : error.missing?.length ? [`${error.missing.join(' and ')} ${error.missing.length === 1 ? 'is' : 'are'} missing`, `Add ${error.missing.length === 1 ? 'it' : 'them'} back to this checkout`]
+        : ['it has no programme file that turns governance on, because setup could not search GitHub for the evidence store and parent issue to put in one', 'Wait until GitHub can be read (gh signed in, with access to this repository)'];
+  return `The turn-on pull request is not ready: ${cause}. ${fix}, then run toolkit governance again. Until then it stops here again, so do not repeat it or build the pull request by hand.`;
 }
 // Whether publishing stopped with the proposal code's own reason, and not with an unexpected error.
 const publishStopped = error => /^PROPOSAL_[A-Z_]+$/.test(String(error.code));
@@ -163,11 +166,11 @@ function openBehind(text, { running, branchChecks, ownChecks, keyReadable }) {
 const preparedWords = (prepared, update) => (update.raise ? `Brought the open update ${prepared.url} up to this Toolkit` : `Prepared ${prepared.url}`);
 
 class ToolkitGovernanceCli {
-  #proposals; #proposalsLive; #pullOutcome; #stdout; #stderr; #ask; #confirm; #interactive; #cwd; #registryOptions; #discoveryGh; #refresh; #rulesetReader; #rulesetCreator; #stateRulesetCreator; #protectionReader; #protectionWriter; #ownRulesetWriter; #securityReader; #securityWriter; #securityFileWriter; #hookReader; #queueReader; #appReader; #switchTransport; #permissionsChecker; #environment; #adoptionWriter; #plainTextInstaller; #firstSweep; #weaknessTasks; #copiesReader; #doneWhen; #parentHolder; #parentSeed; #sweepStarter; #sweepRunReader; #parentPageReader; #offRulesets; #appRemover; #waitClock; #running;
+  #proposals; #proposalsLive; #pullOutcome; #stdout; #stderr; #ask; #confirm; #interactive; #cwd; #registryOptions; #discoveryGh; #refresh; #rulesetReader; #rulesetCreator; #dependabotExclusionWriter; #stateRulesetCreator; #protectionReader; #protectionWriter; #ownRulesetWriter; #securityReader; #securityWriter; #securityFileWriter; #hookReader; #queueReader; #appReader; #switchTransport; #permissionsChecker; #environment; #adoptionWriter; #plainTextInstaller; #firstSweep; #weaknessTasks; #copiesReader; #doneWhen; #parentHolder; #parentSeed; #sweepStarter; #sweepRunReader; #parentPageReader; #offRulesets; #appRemover; #waitClock; #running;
 
   // `ask(question)` resolves to the typed line; `interactive` says whether a person is at a
   // terminal. `registryOptions` ({ registryPath, testOnly: true }), `rulesetReader`,
-  // `rulesetCreator`, `stateRulesetCreator`, `protectionReader`, `protectionWriter`, `ownRulesetWriter`, `securityReader`, `securityWriter` and
+  // `rulesetCreator`, `dependabotExclusionWriter`, `stateRulesetCreator`, `protectionReader`, `protectionWriter`, `ownRulesetWriter`, `securityReader`, `securityWriter` and
   // `securityFileWriter` are only for tests, as are `discoveryGh` (discovery's GitHub reader) and
   // `refresh` (the merged-binding refresh `status` runs first), `hookReader` (the Hooks: lines) and
   // `queueReader` (the offline queue count for a repository root) and `appReader` (the governance App
@@ -176,7 +179,7 @@ class ToolkitGovernanceCli {
   // ticket is bound to) are for tests too, as are `firstSweep` (the finish's first-install sweep),
   // `copiesReader` (version => the release identity check's read of this computer's Toolkit copies) and
   // `doneWhenBackfill` ((root, { apply }) => the DONE WHEN backfill's result, toolkit-governance-done-when.cjs).
-  constructor({ stdout = process.stdout, stderr = process.stderr, ask = terminalAsk, confirm = null, interactive = isInteractiveTerminal(), cwd = process.cwd(), registryOptions = {}, discoveryGh = null, refresh = null, rulesetReader = null, rulesetCreator = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, ownRulesetWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, hookReader = null, queueReader = null, proposalTransport = null, appReader = null , cloudWorkflows = null, switchTransport = null, permissionsChecker = null, environment = process.env, adoptionWriter = null, plainTextInstaller = null, firstSweep = null, weaknessTasks = null, copiesReader = null, doneWhenBackfill = null, parentHolder = null, parentSeed = null, sweepStarter = null, sweepRunReader = null, parentPageReader = null, offRulesets = null, appRemover = null, waitClock = null } = {}) {
+  constructor({ stdout = process.stdout, stderr = process.stderr, ask = terminalAsk, confirm = null, interactive = isInteractiveTerminal(), cwd = process.cwd(), registryOptions = {}, discoveryGh = null, refresh = null, rulesetReader = null, rulesetCreator = null, dependabotExclusionWriter = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, ownRulesetWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, hookReader = null, queueReader = null, proposalTransport = null, appReader = null , cloudWorkflows = null, switchTransport = null, permissionsChecker = null, environment = process.env, adoptionWriter = null, plainTextInstaller = null, firstSweep = null, weaknessTasks = null, copiesReader = null, doneWhenBackfill = null, parentHolder = null, parentSeed = null, sweepStarter = null, sweepRunReader = null, parentPageReader = null, offRulesets = null, appRemover = null, waitClock = null } = {}) {
     const pulls = proposalTransport || (registryOptions.testOnly || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1' ? null : new GitHubProposalTransport());
     this.#proposals = new GovernanceProposals({ registryOptions, ...(cloudWorkflows ? { cloudWorkflows } : {}), transport: pulls });
     // The turn-on pull request's outcome, read before a post-merge finish (offline and in tests: unread).
@@ -195,6 +198,7 @@ class ToolkitGovernanceCli {
     this.#refresh = refresh || ((cwd, budget) => governance.refreshMergedBinding(cwd, registryOptions, budget));
     this.#rulesetReader = rulesetReader;
     this.#rulesetCreator = rulesetCreator;
+    this.#dependabotExclusionWriter = dependabotExclusionWriter;
     this.#stateRulesetCreator = stateRulesetCreator;
     this.#protectionReader = protectionReader;
     this.#protectionWriter = protectionWriter;
@@ -282,7 +286,7 @@ class ToolkitGovernanceCli {
     try {
       if (command === 'migrate') return await new GovernanceMaintenance({
         stdout: this.#stdout, confirm: this.#confirm, interactive: this.#interactive, registryOptions: this.#registryOptions,
-        rulesetReader: this.#rulesetReader, rulesetCreator: this.#rulesetCreator, stateRulesetCreator: this.#stateRulesetCreator,
+        rulesetReader: this.#rulesetReader, rulesetCreator: this.#rulesetCreator, dependabotExclusionWriter: this.#dependabotExclusionWriter, stateRulesetCreator: this.#stateRulesetCreator,
         protectionReader: this.#protectionReader, protectionWriter: this.#protectionWriter,
         securityReader: this.#securityReader, securityWriter: this.#securityWriter, securityFileWriter: this.#securityFileWriter,
       }).run(roots.length ? roots : [this.#cwd]);
@@ -649,8 +653,9 @@ class ToolkitGovernanceCli {
       return 1;
     }
     // The open governance pull requests are read again first, so one closed outside Toolkit no longer
-    // reads as pending (it would hold the turn-on with a misleading "not ready" line).
-    if (state.state === 'UNDECIDED' && this.#proposalsLive) this.#proposals.refresh(this.#cwd);
+    // reads as pending (it would hold the turn-on with a misleading "not ready" line). A merged file that
+    // turns governance off is turned on the same way, so an open turn-on is found there too.
+    if ((state.state === 'UNDECIDED' || state.rule === 'M2') && this.#proposalsLive) this.#proposals.refresh(this.#cwd);
     // Every row that shows what the merged binding sets comes from this one read: other sessions
     // refresh the same cache, and a read of theirs that fails marks it stale between two reads of ours
     // (that once showed merge trains Off for a binding that has them on). The bank says when it is stale.
@@ -842,8 +847,8 @@ class ToolkitGovernanceCli {
   // The setup step that is not done yet (toolkit-governance-journey.cjs), from the answers this
   // computer kept and what this run read: { kind: 'journey', step, answers, facts, lines, reference,
   // parts, agents, parse }. Step 4 asks only when setup resumes there (a step 3 answer makes it at
-  // once). The store is asked only where Toolkit can suggest one and governance is not merely turned
-  // back on.
+  // once). The store is asked wherever this turn-on needs one, after a turn-off too; a programme file
+  // prepared in the working tree already names it.
   #journeyView(state, adoption) {
     const records = new journey.JourneyRecords({ registryOptions: this.#registryOptions });
     const disabled = state.state === 'DISABLED';
@@ -854,7 +859,7 @@ class ToolkitGovernanceCli {
     const [owner, name] = String(state.repository || '/').split('/');
     const facts = { slug: state.repository, disabled, publicRepo: adoption?.visibility === 'public',
       store: adoption ? { repository: adoption.store.repository, folder: `state/${owner}/${name}/`, exists: Boolean(adoption.found_store) } : null };
-    const step = journey.currentStep(answers, { agreed: state.state === 'UNDECIDED' && this.#agreed(state), storeAsked: !disabled && Boolean(adoption) });
+    const step = journey.currentStep(answers, { agreed: state.state === 'UNDECIDED' && this.#agreed(state), storeAsked: Boolean(adoption) });
     const lines = journey.cardLines(step, facts);
     const text = lines.join('\n');
     return { kind: 'journey', step, answers, facts, lines, show: () => text, parts: [[step.title, lines]],
@@ -1290,7 +1295,7 @@ class ToolkitGovernanceCli {
     }
     // The repository's own ruleset changes go only as shown: the yes reached here only because what
     // was shown is unchanged (owner decision INT-TK421-1398).
-    const outcome = await this.#maintenance({ write: () => true }, null).finish(state.root || this.#cwd, { sweep: false, ownRulesets: fix.own_rulesets || [] });
+    const outcome = await this.#maintenance({ write: () => true }, null).finish(state.root || this.#cwd, { sweep: false, ownRulesets: fix.own_rulesets || [], dependabotRulesets: fix.dependabot_rulesets || [] });
     let after = null;
     if (outcome.result !== 'not-ready' && table) {
       try { after = table(); } catch { after = ['The summary table could not be read again just now; say toolkit governance to see it.']; }
@@ -1304,7 +1309,7 @@ class ToolkitGovernanceCli {
   #maintenance(stdout, firstSweep) {
     return new GovernanceMaintenance({
       stdout, confirm: async () => false, interactive: true, registryOptions: this.#registryOptions,
-      rulesetReader: this.#rulesetReader, rulesetCreator: this.#rulesetCreator, stateRulesetCreator: this.#stateRulesetCreator,
+      rulesetReader: this.#rulesetReader, rulesetCreator: this.#rulesetCreator, dependabotExclusionWriter: this.#dependabotExclusionWriter, stateRulesetCreator: this.#stateRulesetCreator,
       protectionReader: this.#protectionReader, protectionWriter: this.#protectionWriter, ownRulesetWriter: this.#ownRulesetWriter,
       securityReader: this.#securityReader, securityWriter: this.#securityWriter, securityFileWriter: this.#securityFileWriter,
       firstSweep, weaknessTasks: this.#weaknessTasks,

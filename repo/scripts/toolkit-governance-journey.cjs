@@ -417,8 +417,8 @@ class JourneyRecords {
 // ---- the journey --------------------------------------------------------------------------------
 
 // Which step is current, from the answers kept and what this run read. `facts`: { agreed (the owner
-// said yes to the session-start question in this run), storeAsked (step 2 applies: a store can be
-// suggested and governance is not merely being turned back on) }. Steps 1 to 3 are done once
+// said yes to the session-start question in this run), storeAsked (step 2 applies: this turn-on needs
+// a store, where no prepared programme file names one) }. Steps 1 to 3 are done once
 // answered; after them comes step 4, the setup pull request (read back by its own owner).
 function currentStep(answers, { agreed = false, storeAsked = true } = {}) {
   if (answers.governance !== 'yes' && !agreed) return STEP.governance;
