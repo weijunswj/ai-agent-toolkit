@@ -848,12 +848,12 @@ test('11 the record holds no secret, path, address or session ID, and names the 
   }
 });
 
-test('ownerParentHolder reads the parent holder and its fence epoch; null with no parent document', () => {
+test('ownerParentHolder reads the parent holder, its fence epoch, its revision and whether its page is too long to draw; null with no parent document', () => {
   const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
   const read = fx => cli.ownerParentHolder(fx.deps().repoRoot, fx.deps());
   const held = fixture();
-  assert.deepEqual(read(held), { holder: controller.session, epoch: held.fence().epoch });
+  assert.deepEqual(read(held), { holder: controller.session, epoch: held.fence().epoch, revision: 1, too_long: false });
   assert.ok(held.fence().epoch >= 1);
-  assert.deepEqual(read(fixture({ held: false })), { holder: null, epoch: 0 });
+  assert.deepEqual(read(fixture({ held: false })), { holder: null, epoch: 0, revision: 1, too_long: false });
   assert.equal(read(fixture({ missing: true })), null);
 });
