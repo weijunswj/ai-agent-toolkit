@@ -158,8 +158,10 @@ function callerEffortOf(input, environment) {
 // This check's own failure, as a note for the agent whose start it is: what was not done, and how to do it by
 // hand. A note that cannot be built says nothing, never a hook error line.
 const FAILED = Object.freeze({
+  // The command is named in words when the helper that builds it is what broke.
+  get assign() { try { return `\`${programmeCommand('assign --issue <n> --role <gate> --assignment <id>')}\``; } catch { return 'the programme script\'s assign command'; } },
   PreToolUse: ['the launch check could not run', 'The start goes ahead unchecked: compare the brief\'s Gate, Route and Assignment lines and the call\'s model and effort with the route\'s pin yourself, and confirm what it runs on with get_session. The started gate\'s own route check still applies.'],
-  PostToolUse: ['the next steps could not be worked out', 'If this started a gate, do them by hand: read its effort with get_session, raise it to its Route line\'s with set_session_effort once its first turn ends, record its assignment (`programme.cjs assign --issue <n> --role <gate> --assignment <id>`) if that has not run, then send the go-ahead.'],
+  get PostToolUse() { return ['the next steps could not be worked out', `If this started a gate, do them by hand: read its effort with get_session, raise it to its Route line's with set_session_effort once its first turn ends, record its assignment (${this.assign}) if that has not run, then send the go-ahead.`]; },
   PostToolUseFailure: ['what to do about this refused start could not be worked out', 'Read the refusal itself: do not retry this turn a start the app holds for the owner\'s next message; fix any other cause and start it again.'],
 });
 function failed(event, error) {

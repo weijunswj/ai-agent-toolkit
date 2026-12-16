@@ -291,7 +291,7 @@ test('a failure inside the check lets the start through with a note to the agent
   assert.match(context(output), /^Toolkit gate launch check: the launch check could not run \(registry unreadable\)\. The start goes ahead unchecked: compare .* confirm what it runs on with get_session/);
   assert.equal(output.systemMessage, undefined, 'the owner can do nothing about it');
   const after = launch.postToolUse({ tool_name: TOOL, tool_input: start(), tool_response: 'Started session "x" (session_id: local_1)' }, { environment: {}, registry: broken });
-  assert.match(context(after), /the next steps could not be worked out \(registry unreadable\)\. .*set_session_effort.*programme\.cjs assign/, 'the next steps are never lost without a word');
+  assert.match(context(after), /the next steps could not be worked out \(registry unreadable\)\. .*set_session_effort.*`node "[^"]+programme\.cjs" assign /, 'the next steps are never lost without a word, and the command runs as given');
   // The script itself answers on stdout with exit 0, also for unreadable input.
   const refused = JSON.stringify({ tool_name: TOOL, tool_input: start({ model: undefined }), effort: { level: 'high' } });
   for (const [event, stdin, denies] of [['PreToolUse', refused, true], ['PreToolUse', 'not json', false], ['PostToolUse', '{}', false], ['Nope', refused, false]]) {
