@@ -157,6 +157,12 @@ class OwnerFormat {
     return open;
   }
 
+  // Whether a turn-end reply asks the owner for something in a **Needs you:** list: the heading, with a numbered
+  // item under it.
+  asksOwner(message) {
+    return typeof message === 'string' && replyLines(message).some(line => needsYouRest(line) !== null) && !this.emptyNeedsYou(message);
+  }
+
   // The reply-format note the owed check stops a controller's turn with, or null: { outcome, note }. An empty
   // Needs-you heading comes first, since a heading over a lone "." breaks both rules.
   replyNote(message) {

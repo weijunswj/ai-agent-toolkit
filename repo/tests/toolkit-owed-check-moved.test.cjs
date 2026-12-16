@@ -145,19 +145,21 @@ test('red-first (#1808 PR 2130 L6): the turn-end read asks for each comparison o
   assert.equal(two.asked.length, 18);
 });
 
-test('red-first (#1808 PR 2130 L6): a moved head whose check did not finish is said as unread with its cause to the agent alone, never as owing a review or as carried', t => {
+test('red-first (#1808 PR 2130 L6): a moved head whose check did not finish is one read to finish, with its cause and the two heads to compare, never as owing a review or as carried', t => {
   const shared = `${MAIN}...main?per_page=1`;
   // The shared comparison fails for the first pull request only: the failure is not kept, so the second still carries.
   const once = mergedCase(t, [7, 8], (path, asked) => (path === shared && asked.filter(other => other === shared).length === 1 ? { status: 502, json: {} } : undefined));
   const run = once.run();
   assert.equal(movedOf(run), '', 'not owed');
   assert.equal(once.asked.filter(path => path === shared).length, 2);
-  // The owner hears nothing of it, however often it happens; the agent reads one line in a stop.
+  // The owner hears nothing of it; the agent reads one line, and again in any other stop.
   const told = mergedCase(t, [7], path => (path === shared ? { status: 502, json: {} } : undefined));
-  for (let turn = 1; turn <= 4; turn += 1) assert.equal(told.run().output, null, `turn end ${turn}`);
+  const COMPARE = /- Not checked live: whether PR #7's G2 PASS still stands \(compare by hand: gh api repos\/toolkit-test-fixture\/owed\/compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40}; assign a delta review unless only merges of main or a version bump came since\) \(GitHub answered HTTP 502\)\./;
+  assert.match(told.run().output.reason, COMPARE);
+  for (let turn = 2; turn <= 4; turn += 1) assert.equal(told.run().output, null, `turn end ${turn}`);
   const stop = told.run({ last_assistant_message: 'Merged.\n\n.' }).output;
   assert.equal(stop.decision, 'block');
-  assert.match(stop.reason, /PR #7: whether its G2 PASS still stands was not checked \(GitHub answered HTTP 502\)/);
+  assert.match(stop.reason, COMPARE);
   // An answer that does not read is no answer either, and is asked for again.
   const blank = mergedCase(t, [7, 8], (path, asked) => (path === shared && asked.filter(other => other === shared).length === 1 ? { status: 200, json: null } : undefined));
   assert.equal(movedOf(blank.run()), '');
@@ -181,18 +183,17 @@ test('red-first (#1808 PR 2130 L6): the limit passing on a comparison keeps what
   assert.match(run.output.reason, /LAND_DUE on PR #9: ready at 9999999/);
   assert.doesNotMatch(run.output.reason, /_DUE on PR #[78]/, 'never ready on an unread check');
   assert.equal(movedOf(run), '', 'never owing a review');
-  assert.match(run.output.reason, /PR #7: whether its G2 PASS still stands was not checked \(timed out: its gh calls share 8 seconds\)/);
-  assert.doesNotMatch(run.output.reason, /PR #8|GH_FAILED|did not finish/, 'PR 8 finished, and the read did not fail whole');
+  assert.match(run.output.reason, /- Not checked live: whether PR #7's G2 PASS still stands \([^)]+\)\. This computer ran out of time \(timed out: its gh calls share 8 seconds\)/);
+  assert.doesNotMatch(run.output.reason, /PR #8|GH_FAILED|the open pull requests/, 'PR 8 finished, and the read did not fail whole');
   // Both unfinished: one line.
   const both = mergedCase(t, [7, 8], pastLimit(pass(8)));
-  assert.equal(both.run().output, null);
-  assert.match(both.run({ last_assistant_message: 'Merged.\n\n.' }).output.reason, /PR #7 and PR #8: whether their G2 PASS still stands was not checked \(timed out: its gh calls share 8 seconds\)/);
+  assert.match(both.run().output.reason, /Reads that did not finish \(1\):\n- Not checked live: whether PR #7's G2 PASS still stands \([^)]+\); whether PR #8's G2 PASS still stands \([^)]+\)\. This computer ran out of time/);
 });
 
-test('#1808 PR 2130 L6: the limit passing on the open list is still a whole failed read, told to the owner after three in a row', t => {
+test('#1808 PR 2130 L6: the limit passing on the open list is still a whole failed read, told to the agent alone', t => {
   const whole = mergedCase(t, [7], () => undefined, () => { throw Object.assign(new Error('x'), { code: 'GH_FAILED', details: { timed_out: true } }); });
-  assert.equal(whole.run().output, null);
-  assert.equal(whole.run().output, null);
-  assert.match(whole.run().output.systemMessage, /3 turn ends in a row: the live read of the open pull requests did not finish \(timed out: its gh calls share 8 seconds\)/);
+  const { output } = whole.run();
+  assert.equal(output.systemMessage, undefined);
+  assert.match(output.reason, /- Not checked live: the open pull requests \([^)]+\)\. This computer ran out of time \(timed out: its gh calls share 8 seconds\)/);
   assert.deepEqual(whole.asked, []);
 });

@@ -3515,7 +3515,7 @@ test('native plugin manifests and hooks are valid and policy-light', () => {
   const checkpointStop = root => ({ type: 'command', command: `node "\${${root}}/repo/scripts/toolkit-programme-checkpoint-hook.cjs"`, timeout: 30 });
   assert.deepEqual(codexHooks.hooks.Stop, [{ hooks: [checkpointStop('PLUGIN_ROOT')] }]);
   assert.deepEqual(claudeHooks.hooks.Stop, [{ hooks: [checkpointStop('CLAUDE_PLUGIN_ROOT'),
-    { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-owed-check-hook.cjs"', timeout: 30 }] }]);
+    { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-owed-check-hook.cjs"', timeout: 60 }] }]);
   // The after-tool checkpoint hook runs the same script, only to mark a GitHub write for the turn-end
   // programme refresh. Claude Code also reads the answer tapped on the governance card after the tool runs.
   for (const [hooks, root, matcher] of [[codexHooks, 'PLUGIN_ROOT', '^(?:Bash|exec_command|shell|local_shell|PowerShell|mcp__.*[Gg][Ii][Tt][Hh][Uu][Bb].*)$'], [claudeHooks, 'CLAUDE_PLUGIN_ROOT', '^(?:Bash|PowerShell|mcp__.*[Gg][Ii][Tt][Hh][Uu][Bb].*)$']]) {

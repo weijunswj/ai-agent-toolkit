@@ -2,24 +2,57 @@
 
 // The live GitHub reads of the turn-end owed check (toolkit-owed-check-hook.cjs): the landing read, the
 // transports every live read of one turn end uses (a deadline each, never a write), and why a read failed.
-// Each returns its findings or a note; none stops a turn by failing.
+// Each returns its findings or why it failed ({ what, cause, why }, for toolkit-owed-unread.cjs); none throws.
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { oneLine } = require('./toolkit-owed-landing-items.cjs');
+const { heldWhy } = require('./toolkit-owed-unread.cjs');
 
 const SCRIPTS = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
 const BINDING_FILE = path.join('.github', 'toolkit-programme.json');
 // The one deadline the unblock read and the parent re-check share.
 const PARENT_DEADLINE_MS = 8000;
+// The most prerequisites the turn-end prerequisite read asks GitHub for in its one request.
+const PREREQUISITE_LIMIT = 100;
+// No live read starts once the check has run this long.
+const LATEST_START_MS = 15000;
+
+// Whether a live read may start at one turn end. A computer at full CPU and memory (INT-TK421-1735) gets its list from local
+// files and the last good answer rather than from a wait the host then cuts off with the whole check: no read
+// starts late (LATEST_START_MS), nor after another ran out of time, nor while the turn end says so (`closed`:
+// { after: true } for the pass after a stop, which reads local files only, or { why } for a rest).
+class LiveGate {
+  #clock;
+  #startedAt;
+  #closed;
+  #slow = false;
+  constructor({ clock = Date.now, startedAt = clock(), closed = null } = {}) {
+    this.#clock = clock;
+    this.#startedAt = startedAt;
+    this.#closed = closed;
+  }
+  // Null when a read may start; else { after: true }, or why not, as a failed read says it.
+  get shut() {
+    if (this.#closed) return this.#closed.after ? this.#closed : { cause: 'slow', why: this.#closed.why };
+    if (this.#slow) return { cause: 'slow', why: 'the read before it ran out of time, so it was not started' };
+    return this.#clock() - this.#startedAt > LATEST_START_MS ? { cause: 'slow', why: `the local checks alone took over ${LATEST_START_MS / 1000} seconds, so it was not started` } : null;
+  }
+  // Notes a read's failure and hands it back.
+  failed(failure) {
+    if (failure.cause === 'slow') this.#slow = true;
+    return failure;
+  }
+  // Whether a read ran out of time here.
+  get slow() { return this.#slow; }
+}
 
 // The live landing read at a controller's turn end (#1430): a ready pull request left waiting against
 // the landing rule (programme-state.cjs landingDue: LAND_DUE with main free, TRAIN_BOARD_DUE while a
 // landing is in flight) is listed at this same turn end, not when the attention cache next refreshes
 // (up to an hour later). It reads GitHub with gh: the open list, then one batched boarding read that also
-// names our own login, all within LANDING_DEADLINE_MS (about 1 to 5 seconds as a rule). Any failure,
-// timeout or unreadable programme file is one note, never a stop; a GitHub failure's note (`failed`) names
-// its cause and reaches the owner only after LIVE_FAILS_SHOWN turn ends in a row. Where governance reads are
+// names our own login, all within LANDING_DEADLINE_MS (about 1 to 5 seconds as a rule). Any failure
+// is `failed`, with its cause, and an unreadable programme file one of `notes`; none throws. Where governance reads are
 // switched off (a test run) it reads nothing unless a transport is given. A ready pull request held on purpose (its LAND_DUE or
 // TRAIN_BOARD_DUE disposed with the reason, at that head) is left out: the attention cache lists those
 // (`held_landings`), so the dispose quiets it here too until the head moves. It also hands back each
@@ -50,6 +83,14 @@ class LiveRead {
     };
     return new Proxy(transport, { get: (target, key) => (key === 'request' ? keep : target[key]) });
   }
+  // { cause, why } of a read that failed: 'slow' ran out of our own time, 'http' GitHub refused or failed, 'auth'
+  // gh is not signed in or may not read this, 'other' anything else.
+  failure(error) {
+    const { status, error: thrown } = this.#last || {};
+    const refused = Number.isInteger(status) && (status < 200 || status > 299);
+    const cause = thrown?.details?.timed_out ? 'slow' : error?.code === 'GH_AUTH' || status === 401 || status === 403 ? 'auth' : refused ? 'http' : 'other';
+    return { cause, why: this.why(error) };
+  }
   why(error) {
     const { status, error: thrown } = this.#last || {};
     if (thrown?.details?.timed_out) return `timed out: its gh calls share ${this.#limitMs / 1000} seconds`;
@@ -60,14 +101,16 @@ class LiveRead {
   }
 }
 
-function landingRead({ root, repository, env, deps }) {
-  if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return { read: false, items: [], verdicts: null, ownerWait: null, moved: null, open: null, note: null };
+function landingRead({ root, repository, env, deps, gate = new LiveGate() }) {
+  const nothing = { read: false, items: [], verdicts: null, ownerWait: null, moved: null, open: null, notes: [] };
+  const unread = failure => ({ ...nothing, failed: { what: 'the open pull requests (ready ones left waiting, moved heads, findings with no row, free build slots)', ...failure } });
+  if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return nothing;
+  if (gate.shut) return gate.shut.after ? nothing : unread(gate.shut);
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   let binding;
   try { binding = validBinding(root, state); }
-  catch { return { read: false, items: [], verdicts: null, ownerWait: null, moved: null, open: null, note: 'the programme file could not be read, so ready pull requests left waiting were not checked' }; }
+  catch { return { ...nothing, notes: [{ kind: 'programme-file', text: 'the programme file could not be read, so the open pull requests were not checked' }] }; }
   const live = new LiveRead(LANDING_DEADLINE_MS);
-  const unread = failed => ({ read: false, items: [], verdicts: null, ownerWait: null, moved: null, open: null, note: null, failed });
   try {
     const transport = live.watch(deps.landingTransport || deadlineTransport(state, LANDING_DEADLINE_MS));
     // The train finder's carry reader on the same deadline: a moved head whose commits GitHub cuts short needs a review.
@@ -77,7 +120,7 @@ function landingRead({ root, repository, env, deps }) {
     const unchecked = new Map();
     const carries = (from, to) => {
       const answer = reading(from, to);
-      if (reading.resolution(from, to).unread && !unchecked.has(to)) unchecked.set(to, live.why());
+      if (reading.resolution(from, to).unread && !unchecked.has(to)) unchecked.set(to, gate.failed(live.failure()));
       return answer;
     };
     // The open list once, for the landing rule and the free build slot count (slotsHere) alike.
@@ -88,16 +131,19 @@ function landingRead({ root, repository, env, deps }) {
     // Only our own account's pull requests are judged (own-account.cjs). With our login unread this is a
     // failed read, as the sweep's ACCOUNT_UNREAD is: the cache's landing findings still stop the turn.
     const account = reader.ownAccount();
-    if (!account.known) return unread(`your GitHub login could not be read (${oneLine(account.reason, 80)}), so ready pull requests left waiting were not checked here`);
+    if (!account.known) {
+      const { cause, why } = gate.failed(live.failure());
+      return unread({ cause, why: cause === 'other' ? `this computer's GitHub login could not be read (${oneLine(account.reason, 80)})` : cause === 'slow' ? why : `${why} when asked for your login` });
+    }
     // Main red at its head (the same read MAIN_RED comes from): the landing step says to fix main first.
     const red = due.main_red && !due.main_red.unread && typeof due.main_red.head === 'string' ? due.main_red.head.slice(0, 7) : null;
     // The landing in flight ('train #N', main's required checks or one landing alone), null with none: the
     // wind-down's quiet point waits for none (toolkit-owed-check-wind-down.cjs).
-    return { read: true, note: null, open, account, inflight: typeof due.inflight === 'string' ? due.inflight : null, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.map(entry => entry.number) : [],
-      moved: (Array.isArray(due.moved) ? due.moved : []).map(entry => (unchecked.has(entry.head) ? { ...entry, unread: unchecked.get(entry.head) } : entry)), items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing',
+    return { read: true, notes: [], open, account, inflight: typeof due.inflight === 'string' ? due.inflight : null, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.map(entry => entry.number) : [],
+      moved: (Array.isArray(due.moved) ? due.moved : []).map(entry => (unchecked.has(entry.head) ? { ...entry, unread: unchecked.get(entry.head) } : entry)), items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing', live: true, fact: `${entry.code}:${entry.number}`,
         restates: `${entry.code}:${entry.number}`, pr: entry.number, head: entry.head, ...(red ? { red } : {}), text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
   } catch (error) {
-    return unread(`the live read of the open pull requests did not finish (${live.why(error)}), so ready pull requests left waiting were not checked here`);
+    return unread(gate.failed(live.failure(error)));
   }
 }
 
@@ -111,6 +157,87 @@ function deadlineTransport(state, budgetMs) {
     return spawnSync(command, args, { ...options, timeout: Math.max(1, Math.min(options.timeout || left, left)) });
   };
   return new state.GitHubTransport({ ghPath: state.resolveExecutable('gh'), timeoutMs: budgetMs, run });
+}
+
+// Unblocks seen at the next turn (INT-TK421-1529, #1467 S6): the cache's tasks that wait only on a close or
+// a merge (programme-state.cjs prerequisiteWaits), every prerequisite read live in one GraphQL request
+// within the deadline it shares with the parent re-check (recheckTransport). A task whose every prerequisite cleared (its issue closed, its pull request
+// merged) is listed, named first for the next free lane, or, when it waited only on its own pull request,
+// to continue in its own lane. Returns { items, notes, info, failed? } (`failed` as landingRead's); where
+// governance reads are off (a test run) it reads nothing unless a transport is given, nor while `gate` is shut.
+function unblockRead({ root, cache, env, deps, cover, gate = new LiveGate() }) {
+  const nothing = { items: [], notes: [], info: [] };
+  if (!cache || !Array.isArray(cache.net)) return nothing;
+  if (!Array.isArray(cache.waits)) {
+    return { ...nothing, notes: [{ kind: 'cache:waits', text: `tasks waiting on a close or a merge were not checked: the attention cache does not hold them (${heldWhy(cache.waits_unknown || 'MALFORMED')})` }] };
+  }
+  if (!cache.waits.length || (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1')) return nothing;
+  const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
+  const unread = failure => ({ ...nothing, failed: { what: 'the prerequisites tasks wait on', ...failure } });
+  if (gate.shut) return gate.shut.after ? nothing : unread(gate.shut);
+  let binding;
+  try { binding = validBinding(root, state); }
+  catch { return { ...nothing, notes: [{ kind: 'programme-file', text: 'the programme file could not be read, so the prerequisites tasks wait on were not checked' }] }; }
+  const live = new LiveRead(PARENT_DEADLINE_MS);
+  const failed = error => unread(gate.failed(live.failure(error)));
+  // At most PREREQUISITE_LIMIT prerequisites in the one request, in the cache's task order; a prerequisite
+  // left unread reads as not met, with a note.
+  const wanted = [...new Map(cache.waits.flatMap(entry => entry.on).map(wait => [`${wait.kind}${wait.number}`, wait])).values()];
+  const read = wanted.slice(0, PREREQUISITE_LIMIT);
+  const info = wanted.length > read.length ? [`only ${PREREQUISITE_LIMIT} of the ${wanted.length} prerequisites tasks wait on were read live, so a task waiting on the rest waits for the next sweep`] : [];
+  const tasks = read.filter(wait => wait.kind === 'task').map(wait => wait.number).sort((a, b) => a - b);
+  const prs = read.filter(wait => wait.kind === 'pr').map(wait => wait.number).sort((a, b) => a - b);
+  const [owner, name] = binding.repository.split('/');
+  const fields = [...tasks.map(number => `t${number}: issue(number:${number}) { state }`), ...prs.map(number => `p${number}: pullRequest(number:${number}) { merged }`)].join('\n');
+  let found;
+  try {
+    const transport = readOnlyTransport(live.watch(recheckTransport(state, deps)));
+    const response = transport.request('POST', 'graphql', { query: `query prerequisiteStates($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields}}}`, variables: { owner, name } });
+    found = response?.status === 200 ? response.json?.data?.repository : null;
+  } catch (error) {
+    return failed(error);
+  }
+  if (!found) return failed({ code: 'refused' });
+  // Met: the issue is closed (completed or not planned), the pull request merged. Anything unread is unmet.
+  const met = wait => (wait.kind === 'task' ? found[`t${wait.number}`]?.state === 'CLOSED' : found[`p${wait.number}`]?.merged === true);
+  // A task whose every wait was its own pull request never left its lane (#1467 row 49): it continues in
+  // its own lane; only a task another task or pull request held is named for the next free lane.
+  const items = cache.waits.filter(entry => entry.on.every(met) && !cover?.task(entry.issue)).map(entry => {
+    const what = entry.on.map(wait => (wait.kind === 'task' ? `#${wait.number} closed` : `PR #${wait.number} merged`)).join(', ');
+    const own = entry.on.every(wait => wait.own === true);
+    return { key: `unblocked:${entry.issue}:${entry.on.map(wait => `${wait.kind}${wait.number}`).join(',')}`, section: 'unblocked', own, live: true, fact: `UNBLOCKED:${entry.issue}`,
+      text: `#${entry.issue}: ${what}${own ? ' (its own pull request: it continues in its own lane)' : ''}` };
+  });
+  return { ...nothing, items, info };
+}
+
+// The one live re-check before a stop (#1467 S5): the attention cache can hold a finding or close already
+// answered since it was written (1-2 stops on 2-3 Dec 2026 re-raised one). Before a stop that shows
+// cached findings or closes, the parent document is read once from the state store within the gh
+// deadline it shares with the unblock read (recheckTransport): a cached entry the parent shows answered drops, and one the parent does
+// not hold at all (a read behind the cache) stays. Returns { net, held } or { failed } (as landingRead's); where governance reads are off (a test run) it
+// reads nothing unless a transport is given, and returns null.
+function parentRecheck({ root, env, deps, gate = new LiveGate() }) {
+  if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return null;
+  const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
+  const unread = failure => ({ failed: { what: 'whether the findings and closes here are still open on the parent', ...failure } });
+  if (gate.shut) return gate.shut.after ? null : unread(gate.shut);
+  let binding;
+  try { binding = validBinding(root, state); }
+  catch { return unread({ cause: 'other', why: 'the programme file could not be read' }); }
+  const live = new LiveRead(PARENT_DEADLINE_MS);
+  try {
+    const transport = readOnlyTransport(live.watch(recheckTransport(state, deps)));
+    const { doc } = state.openStore({ transport, binding }).read('parent', binding.parent_issue);
+    if (!doc) return unread({ cause: 'other', why: 'the programme store holds no parent document' });
+    return { net: state.openFindings(doc.attention).filter(entry => state.NET_CODES.has(entry.code))
+      .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null })),
+      // Every finding the parent holds, answered or open: a cached one it does not hold at all was raised
+      // after the read's copy (a lagging read), so it stays (G2 L1 on PR 1729).
+      held: new Set((Array.isArray(doc.attention) ? doc.attention : []).map(entry => entry?.id).filter(Boolean)) };
+  } catch (error) {
+    return unread(error.readOnly ? { cause: 'other', why: 'the programme store asked to write first, and nothing was sent' } : gate.failed(live.failure(error)));
+  }
 }
 
 // The gh deadlines one turn end spends on live reads, each started once: the landing read's, and the one
@@ -153,4 +280,4 @@ function readOnlyTransport(transport) {
   });
 }
 
-module.exports = Object.freeze({ LIVE_READ_DEADLINES_MS, LiveRead, PARENT_DEADLINE_MS, landingRead, readOnlyTransport, recheckTransport, validBinding });
+module.exports = Object.freeze({ LATEST_START_MS, LIVE_READ_DEADLINES_MS, LiveGate, landingRead, parentRecheck, recheckTransport, unblockRead });

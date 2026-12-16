@@ -47,7 +47,7 @@ test('Claude Toolkit plugin SessionStart hook validator requires sync-source cla
       }],
       Stop: [{
         hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-programme-checkpoint-hook.cjs"', timeout: 30 },
-          { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-owed-check-hook.cjs"', timeout: 30 }]
+          { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-owed-check-hook.cjs"', timeout: 60 }]
       }]
     }
   });
@@ -58,7 +58,7 @@ test('Claude Toolkit plugin SessionStart hook validator requires sync-source cla
   assert.match(setup.verifySessionStartHook(hooksPath).join('\n'), /Stop must have exactly two hooks/);
   // The owed check alone, or the two in the other order, is refused too.
   const swapped = JSON.parse(JSON.stringify(withoutStop));
-  swapped.hooks.Stop = [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-owed-check-hook.cjs"', timeout: 30 },
+  swapped.hooks.Stop = [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-owed-check-hook.cjs"', timeout: 60 },
     { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-programme-checkpoint-hook.cjs"', timeout: 30 }] }];
   writeJson(hooksPath, swapped);
   assert.match(setup.verifySessionStartHook(hooksPath).join('\n'), /Stop must have exactly two hooks/);

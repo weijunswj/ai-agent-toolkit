@@ -53,10 +53,10 @@ class WindDown {
   // Whether an owed item is left out: a new start, while the chat winds down.
   holds(item) { return this.winding && (START_SECTIONS.has(item.section) || (item.section === 'ready' && !item.parked)); }
 
-  // The window note for a transcript the scan read only in part (`transcript.window`), or null.
-  static windowNote(transcript) {
-    if (!transcript?.window) return null;
-    return `this session's transcript is past the owed check's read window, so only its newest ${sizeText(transcript.window.read)} was read; anything older comes from the gate-session records on this computer`;
+  // The unfinished read of a transcript the scan read only in part (`transcript.window`), or none.
+  static windowNotes(transcript) {
+    if (!transcript?.window) return [];
+    return [{ kind: 'transcript', text: `this session's transcript is past the owed check's read window, so only its newest ${sizeText(transcript.window.read)} was read; anything older comes from the gate-session records on this computer` }];
   }
 
   // The owed items and notes for this turn end: the one ask once the transcript passed the window, then while
@@ -86,7 +86,7 @@ class WindDown {
     }
     if (state.takeover_at) return { items, notes };
     if (!side || side.note) {
-      notes.push('the sessions this chat started could not be read from the desktop app\'s session files, so the wind-down\'s quiet point was not checked; ask the owner to type `controller takeover` in a new chat once no landing is in flight and no session this chat started is working');
+      notes.push({ kind: 'quietpoint', text: 'the sessions this chat started could not be read from the desktop app\'s session files, so the wind-down\'s quiet point was not checked' });
     } else if (landing?.read && landing.inflight === null && !side.started.some(entry => !entry.archived && entry.running)) {
       items.push({ key: 'winddown:takeover', section: 'takeover', daily: false,
         text: `no landing is in flight and no session this chat started is working (the owner chose to wind down at ${state.answered_at ? minute(state.answered_at) : 'an unknown time'})` });

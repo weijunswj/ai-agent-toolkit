@@ -12,7 +12,7 @@ const test = require('node:test');
 
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
-const { CHILD, NOW, HOUR, iso, fixture, finished, GREEN_RUN, ready, noMemory } = require('./support/owed-check-fixture.cjs');
+const { CHILD, NOW, HOUR, iso, fixture, finished, GREEN_RUN, reads, ready, noMemory } = require('./support/owed-check-fixture.cjs');
 
 // The lanes part of the cache, naming the chats with live work: { chat number: task }, or a list none is in.
 const lanesWith = working => ({ in_use: 1, picks: [], chores: { items: [], count: 0 }, working: Object.entries(working).map(([n, issue]) => ({ issue, session: cache.gateSessionHash(CHILD(Number(n))) })) });
@@ -39,7 +39,7 @@ test('1727: a close due for an old assignment is left out while its chat works o
   // Which chats work is not known: never listed on a guess, and never left out without a word.
   const unknown = at([[1, 'g1-7-one'], [1, 'g1-7-two']], [OLD], null);
   assert.deepEqual(listed(unknown), []);
-  assert.match(unknown.output.systemMessage, /does not say which chats are at work \(NOT_RECORDED\), so 1 chat that may have a newer assignment was left out of the closes and archives/);
+  assert.match(reads(unknown), /1 chat that may have a newer assignment was left out of the closes and archives: the attention cache does not say which chats are at work \(an older Toolkit wrote it, or it was never read here\)\. Run node/);
   // The live re-check before a stop leaves it out as well.
   const fx = fixture(t).controller().launch(1).writeTranscript().desktop();
   fx.lanes = lanesWith({ 1: 7 });
@@ -74,36 +74,35 @@ const overGh = (run, timeoutMs = 8000) => new state.GitHubTransport({ ghPath: 'g
 const slowGh = () => overGh((command, args, options) => childProcess.spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { ...options, timeout: 50 }));
 const answering = status => overGh(() => ({ status: 1, stdout: `HTTP/2.0 ${status} X\r\ncontent-type: application/json\r\n\r\n{"message":"x"}`, stderr: '' }));
 
-test('O-38 a live read that fails or runs out of time never stops a turn, and the owner hears of it once, after three turn ends in a row; other owed entries still stop the turn', t => {
-  const failing = slowGh();
+test('O-38 live reads that run out of time are one step for the controller, at most every 4 hours, rest for 15 minutes, and never reach the owner', t => {
   const fx = fixture(t).controller().writeTranscript().desktop().net([]);
-  fx.deps.landingTransport = failing;
-  const quiet = { outcome: 'NOTHING_OWED', output: null };
-  assert.deepEqual([fx.run(), fx.run()], [quiet, quiet], 'one or two slow reads are no news');
-  const third = fx.run();
-  assert.equal(third.outcome, 'NOTE', JSON.stringify(third));
-  assert.match(third.output.systemMessage, /^Toolkit could not read everything for the owed check, 3 turn ends in a row: the live read of the open pull requests did not finish \(timed out: its gh calls share 8 seconds\), so ready pull requests left waiting were not checked here\.$/);
-  assert.deepEqual(fx.run(), quiet, 'told once while it goes on failing');
-  // A read that works starts the count again.
-  fx.deps.landingTransport = fx.github;
-  assert.deepEqual(fx.run(), quiet);
-  fx.deps.landingTransport = failing;
-  assert.deepEqual([fx.run().outcome, fx.run().outcome, fx.run().outcome], ['NOTHING_OWED', 'NOTHING_OWED', 'NOTE']);
+  let calls = 0;
+  const slow = slowGh();
+  fx.deps.landingTransport = { request: (...args) => { calls += 1; return slow.request(...args); } };
+  const turn = (minutes, input) => { fx.deps.nowMs = NOW + minutes * 60000; fx.net([], [], { asOf: fx.deps.nowMs }); return fx.run(input); };
+  const first = turn(0);
+  assert.equal(first.output.systemMessage, undefined, 'nothing to the owner');
+  const what = /^Reads that did not finish \(1\):\n- Not checked live: the open pull requests \(ready ones left waiting, moved heads, findings with no row, free build slots\)\. This computer ran out of time \(timed out: its gh calls share 8 seconds\); that is not a GitHub fault\. The list here uses the last good answer, [^.]+ old\. Check by hand: `gh pr list`, then node "[^"]+programme\.cjs" attention\n/;
+  assert.match(reads(first), what);
+  const spent = calls;
+  assert.ok(spent > 0);
+  // It rests: no live read for 15 minutes, and the same key stays quiet for 4 hours.
+  assert.deepEqual(turn(14), { outcome: 'SHOWN', output: null });
+  assert.equal(calls, spent, 'no read started while it rests');
+  assert.deepEqual(turn(16), { outcome: 'SHOWN', output: null }, 'tried again, failed again: no news');
+  assert.ok(calls > spent, 'the rest is over');
+  // A stop for another reason names it all the same, and starts the 4 hours again.
+  const format = turn(120, { last_assistant_message: 'Merged.\n\n.' });
+  assert.match(format.output.reason, /Reads that did not finish:\n- Not checked live: the open pull requests/);
+  assert.equal(turn(4 * 60 + 30).outcome, 'SHOWN', '4 hours from the last stop that named it, not from the first');
+  assert.equal(turn(6 * 60 + 1).outcome, 'BLOCK');
   // With the cache's landing finding kept, and another entry owed, the turn is still stopped.
   const busy = fixture(t).controller().writeTranscript().desktop().net([{ id: 'aaaaaaaaaaaa', code: 'LAND_DUE', issue: 2, state: 'new', changed_at: iso(NOW - HOUR) }]);
-  busy.deps.landingTransport = failing;
+  busy.deps.landingTransport = slow;
   const stop = busy.run();
-  assert.equal(stop.outcome, 'BLOCK');
   assert.match(stop.output.reason, /Findings due \(1\):\n- LAND_DUE on PR #2 \(aaaaaaaaaaaa\), new for 1 h/);
-  assert.match(stop.output.reason, /Toolkit could not read everything: the live read of the open pull requests did not finish/);
-  // A stop on the third failure leaves the owner's line for the next turn end that shows one.
-  busy.run();
-  busy.net([{ id: 'aaaaaaaaaaaa', code: 'LAND_DUE', issue: 2, state: 'new', changed_at: iso(NOW - HOUR) }, { id: 'bbbbbbbbbbbb', code: 'LAND_DUE', issue: 3, state: 'new', changed_at: iso(NOW - HOUR) }]);
-  assert.equal(busy.run().outcome, 'BLOCK');
-  const after = busy.run();
-  assert.equal(after.outcome, 'NOTE', JSON.stringify(after));
-  assert.match(after.output.systemMessage, /, 4 turn ends in a row: the live read/);
-  // An unreadable programme file is a note too.
+  assert.match(reads(stop), /\(1\):\n- Not checked live: the open pull requests/);
+  // An unreadable programme file governs nothing.
   const bad = fixture(t).controller().writeTranscript().desktop().net([]);
   fs.writeFileSync(path.join(bad.work, '.github', 'toolkit-programme.json'), '{ not json');
   ready(bad, 2, 'a'.repeat(40));
@@ -114,22 +113,26 @@ test('1726: a failed live read names its cause: the HTTP status, gh not signed i
   const why = transport => {
     const fx = fixture(t).controller().writeTranscript().desktop().net([]);
     fx.deps.landingTransport = transport;
-    fx.run(); fx.run();
-    return fx.run().output?.systemMessage.match(/did not finish \((.+?)\), so/)?.[1];
+    const line = reads(fx.run());
+    assert.doesNotMatch(line, /ran out of time/);
+    return /- Not checked live: the open pull requests \([^)]+\) \((.+?)\)\. The list/.exec(line)?.[1];
   };
   assert.equal(why(answering(502)), 'GitHub answered HTTP 502');
   assert.equal(why(answering(401)), 'GitHub answered HTTP 401');
+  const signedOut = fixture(t).controller().writeTranscript().desktop().net([]);
+  signedOut.deps.landingTransport = answering(401);
+  assert.match(reads(signedOut.run()), /Run `gh auth status` and try another saved login \(`toolkit env status` names them\); only when none works is signing in the owner's step, for the Needs you list\n/);
   assert.equal(why(overGh(() => ({ status: 4, stdout: '', stderr: '' }))), 'gh is not signed in');
   assert.equal(why(overGh(() => ({ status: 1, stdout: '', stderr: 'error connecting to api.github.com' }))), 'gh gave no answer (GH_FAILED)');
   // A read GitHub answered with 200 and refused in its body keeps the reader's own code.
   assert.equal(why(overGh(() => ({ status: 0, stdout: 'HTTP/2.0 200 OK\r\n\r\n{"data":null,"errors":[{"type":"FORBIDDEN"}]}', stderr: '' }))), 'PR_DISCOVERY_INCOMPLETE');
 });
 
-test('1726: with no memory file, each failed live read is told, since failures in a row cannot be counted', t => {
+test('1726: with no memory file and no turn opening known, a failed live read stops nothing and tells the owner nothing', t => {
   const fx = fixture(t).controller().writeTranscript().desktop().net([]);
   fx.deps.landingTransport = answering(503);
   noMemory(fx);
-  for (const turn of [1, 2]) assert.match(fx.run().output?.systemMessage || '', /for the owed check: the live read of the open pull requests did not finish \(GitHub answered HTTP 503\)/, `turn ${turn}`);
+  for (const turn of [1, 2]) assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, `turn ${turn}`);
 });
 
 test('1726: the boarding read brings our GitHub login, so the live landing read makes no call of its own for it', t => {
@@ -164,7 +167,7 @@ test('O-38 an unread GitHub login is a failed live read: a held landing finding 
   const stop = fx.run();
   assert.equal(stop.outcome, 'BLOCK', JSON.stringify(stop));
   assert.match(stop.output.reason, /LAND_DUE on PR #2 \(aaaaaaaaaaaa\)/);
-  assert.match(stop.output.reason, /your GitHub login could not be read \(reading the signed-in user failed \(502\)\), so ready pull requests left waiting were not checked here/);
+  assert.match(reads(stop), /Not checked live: the open pull requests/);
 });
 
 test('red-first (#1808 L1): a stop for the reply format alone names the failed read, at every such stop', t => {
@@ -173,14 +176,14 @@ test('red-first (#1808 L1): a stop for the reply format alone names the failed r
   for (let turn = 1; turn <= 4; turn += 1) {
     const stop = fx.run({ last_assistant_message: 'Merged.\n\n.' });
     assert.equal(stop.output?.decision, 'block', JSON.stringify(stop));
-    assert.match(stop.output.reason, /could not read everything for the owed check: .*did not finish \(GitHub answered HTTP 502\)/, `stop ${turn}`);
+    assert.match(stop.output.reason, /Reads that did not finish(?: \(1\))?:\n- Not checked live: the open pull requests .*\(GitHub answered HTTP 502\)/, `stop ${turn}`);
   }
-  // The owner still hears of it once, at the next turn end that does not stop.
-  assert.match(fx.run().output.systemMessage, /5 turn ends in a row: .*HTTP 502/);
+  // The owner hears nothing of it at the next turn end either.
+  assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });
   // Reads that work leave the stop as it was.
   const fine = fixture(t).controller().writeTranscript().desktop().net([]).run({ last_assistant_message: 'Merged.\n\n.' });
   assert.equal(fine.output?.decision, 'block');
-  assert.doesNotMatch(fine.output.reason, /could not read/);
+  assert.doesNotMatch(fine.output.reason, /did not finish/);
 });
 
 test('red-first (#1808 L3): with this computer\'s gate records unreadable, a side session at work is still not asked to be archived', t => {
