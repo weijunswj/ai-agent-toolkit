@@ -97,7 +97,7 @@ function matrix() {
     { issue: 109, build: doc => assign(withReturn(withReturn(launch(assign(Object.assign(doc, { pr: { number: 92, state: 'MERGED', head: H.d9b, checks: CHECKS },
       prs: [{ number: 91, state: 'CLOSED', merge_sha: null }], private: { ...doc.private, pr_heads: [{ pr: 91, head: H.d9a }, { pr: 92, head: H.d9b }] } }), 'd9', 'G1'), 'd9'), 'd9.r1', H.d9a), 'd9.r2', H.d9b), 'd9g2', 'G2', true) },
     // D10: its PR still open, a later G1 on the task took over.
-    { issue: 110, build: doc => launch(assign(withReturn(launch(assign(Object.assign(doc, { pr: { number: 111, state: 'OPEN', head: H.d10, checks: CHECKS } }), 'd10a', 'G1'), 'd10a'), 'd10a.r1', H.d10), 'd10b', 'G1', true), 'd10b') },
+    { issue: 110, build: doc => launch(assign(withReturn(launch(assign(Object.assign(doc, { pr: { number: 111, state: 'OPEN', head: H.d10, checks: CHECKS } }), 'd10a', 'G1'), 'd10a'), 'd10a.r1', H.d10), 'd10b', 'G1', true), 'd10b', 'claude-code', localId(10)) },
     { issue: 111, build: doc => state.interruptGate(launch(assign(doc, 'd11', 'G1'), 'd11'), { reason: 'session lost' }) },   // D11
     { issue: 113, build: doc => Object.assign(doc, { gate: { ...doc.gate, role: 'G0', state: 'RETIRED', assignment: { id: 'd13', role: 'G0' } } }) }, // D13 before C1
     { issue: 114, build: doc => setGate(assign(doc, 'd14', 'G0'), 'RETIRED') },                                      // D14 not recorded
@@ -577,4 +577,145 @@ test('#1808 (INT-TK421-1705): a close answered STALE_ASSIGNMENT releases this co
   assert.equal(store.find(builder)[0].state, 'closed', 'the builder chat is released');
   assert.equal(judge(successor), undefined, 'the fix round\'s builder may push');
   assert.equal(store.find(reviewer)[0].state, 'done', 'a review chat is not a builder\'s hold');
+});
+
+// #1808 (INT-TK421-1727): closing an old assignment never locks a working builder. On 16 Dec 2026 the builders of
+// PRs 2104, 2122 and 2123 each carried on under a new assignment in the same chat; closing the old one marked
+// the chat closed on this computer, binding the new one never opened it again, and every later push was refused.
+// Red on 7f7100e. Each row runs the real commands and the governance hook's own decision for a push.
+function builders() {
+  const chats = require('../scripts/toolkit-gate-chats.cjs');
+  const route = require('../scripts/toolkit-gate-route.cjs');
+  const fx = fixture([{ issue: 30 }, { issue: 31 }]);
+  fx.attentionDir = tmp();
+  fx.userStateDir = tmp();
+  // The real clock, as the command's own store keeps it.
+  const store = new chats.GateChats({ directory: fx.userStateDir });
+  const { folder } = featurePush();
+  const transcript = path.join(tmp(), 'builder.jsonl');
+  const brief = 'Build it.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-30-a';
+  fs.writeFileSync(transcript, [
+    { type: 'user', isMeta: true, message: { role: 'user', content: `<relay from="coordinator" session="s" current-time="2026-12-04T07:40:25Z" reason="spawn">\n  Started for you by the coordinator.\n  <note>\n${brief}\n  </note>\n</relay>` } },
+    { type: 'assistant', message: { model: 'claude-opus-5-5' }, effort: 'high' }].map(row => JSON.stringify(row)).join('\n') + '\n');
+  const ok = argv => { const out = fx.run(argv); assert.equal(out.error, null, `${argv.join(' ')}: ${out.error?.message}`); return out.result; };
+  return {
+    fx, ok,
+    // The refusal a builder chat's push of feat-a gets from the hook, or null.
+    push: id => route.preToolUse({ session_id: `cli-${id}`, transcript_path: transcript, cwd: folder, effort: { level: 'high' }, tool_name: 'Bash', tool_input: { command: 'git push origin feat-a' } },
+      { environment: { CLAUDE_CODE_HOST_SESSION_ID: id }, registry: route.loadRegistry(), notes: [], gateChats: store }),
+    assign: (assignment, { issue = 30, over = false } = {}) => ok(['assign', '--issue', String(issue), '--role', 'G1', '--assignment', assignment, ...(over ? ['--supersede', '--reason', 'fix round'] : [])]),
+    bind: (assignment, id, { issue = 30 } = {}) => ok(['gate-session', '--issue', String(issue), '--assignment', assignment, '--host', 'claude-code', '--host-session', id]),
+    close: (assignment, { issue = 30 } = {}) => ok(['gate-session', '--issue', String(issue), '--assignment', assignment, '--closed']),
+  };
+}
+
+test('red-first (#1808, INT-TK421-1727): closing the old assignment of a chat bound to a newer live one keeps its push right, until the newer one closes', () => {
+  const b = builders();
+  const [chat, successor] = [localId(1), localId(2)];
+  b.assign('g1-30-a');
+  b.bind('g1-30-a', chat);
+  assert.equal(b.push(chat), null, 'the builder ties feat-a');
+  b.assign('g1-30-b', { over: true });
+  b.bind('g1-30-b', chat);
+  const out = b.close('g1-30-a');
+  assert.equal(b.push(chat), null, 'the builder still pushes');
+  assert.equal(out.gate_chats, 'released 0; 1 kept open (works on under g1-30-b)');
+  assert.match(out.next_action, /never archive/, 'the answer never sends the controller to archive a working chat');
+  assert.match(String(b.push(successor)), /already holds branch feat-a/, 'and it still holds its branch');
+  // Repeating the close changes nothing.
+  assert.equal(b.close('g1-30-a').gate_chats, 'released 0; 1 kept open (works on under g1-30-b)');
+  assert.equal(b.push(chat), null);
+  // Truly closed: its newest assignment closes too.
+  assert.equal(b.close('g1-30-b').gate_chats, 'released 1');
+  assert.match(String(b.push(chat)), /gate record was closed/, 'a chat that is truly closed cannot push');
+  assert.equal(b.push(successor), null, 'its branch is free for one successor');
+});
+
+test('red-first (#1808, INT-TK421-1727): binding a live assignment to a chat whose old one was closed first opens it again, unless a successor took its branch', () => {
+  const b = builders();
+  const [chat, successor] = [localId(1), localId(2)];
+  b.assign('g1-30-a');
+  b.bind('g1-30-a', chat);
+  assert.equal(b.push(chat), null);
+  b.assign('g1-30-b', { over: true });
+  assert.equal(b.close('g1-30-a').gate_chats, 'released 1', 'nothing binds the chat to the new assignment yet');
+  assert.match(String(b.push(chat)), /gate record was closed/);
+  const bound = b.bind('g1-30-b', chat);
+  assert.equal(b.push(chat), null, 'the builder carries on');
+  assert.equal(bound.gate_chats, 'reopened 1');
+  assert.equal(b.bind('g1-30-b', chat).gate_chats, undefined, 'a repeated bind has nothing to open');
+  // Closed for good, and a successor took the branch: binding the old chat again never gives two writers.
+  b.close('g1-30-b');
+  assert.equal(b.push(successor), null);
+  b.assign('g1-30-c', { over: true });
+  assert.match(b.bind('g1-30-c', chat).gate_chats, /^not reopened \(.*holds branch feat-a of github\.com\/acme\/app/);
+  assert.match(String(b.push(chat)), /gate record was closed/);
+  assert.equal(b.push(successor), null);
+});
+
+test('#1808 (INT-TK421-1727): only live work keeps or opens a chat: an older open record, an interrupted one or another chat does not', () => {
+  const chat = localId(1);
+  // Closing the newest assignment frees the branch though the older record is still open, and binding the older
+  // one again never opens the chat.
+  const older = builders();
+  older.assign('g1-30-a');
+  older.bind('g1-30-a', chat);
+  assert.equal(older.push(chat), null);
+  older.assign('g1-30-b', { over: true });
+  older.bind('g1-30-b', chat);
+  assert.equal(older.close('g1-30-b').gate_chats, 'released 1');
+  assert.equal(older.bind('g1-30-a', chat).gate_chats, undefined);
+  assert.match(String(older.push(chat)), /gate record was closed/);
+  // The newer assignment was interrupted: no live work left.
+  const stopped = builders();
+  stopped.assign('g1-30-a');
+  stopped.bind('g1-30-a', chat);
+  assert.equal(stopped.push(chat), null);
+  stopped.assign('g1-30-b', { over: true });
+  stopped.bind('g1-30-b', chat);
+  stopped.ok(['interrupt', '--issue', '30', '--reason', 'stopped']);
+  assert.equal(stopped.close('g1-30-a').gate_chats, 'released 1');
+  assert.match(String(stopped.push(chat)), /gate record was closed/);
+  // The newer assignment runs in another chat.
+  const moved = builders();
+  moved.assign('g1-30-a');
+  moved.bind('g1-30-a', chat);
+  assert.equal(moved.push(chat), null);
+  moved.assign('g1-30-b', { over: true });
+  moved.bind('g1-30-b', localId(2));
+  assert.equal(moved.close('g1-30-a').gate_chats, 'released 1');
+  assert.equal(moved.push(localId(2)), null);
+});
+
+test('red-first (#1808, INT-TK421-1727): a chat that works on under another task\'s live assignment, or whose old close is answered STALE_ASSIGNMENT, still pushes', () => {
+  const b = builders();
+  const chat = localId(1);
+  b.assign('g1-30-a');
+  b.bind('g1-30-a', chat);
+  assert.equal(b.push(chat), null);
+  b.assign('g1-31-a', { issue: 31 });
+  b.bind('g1-31-a', chat, { issue: 31 });
+  b.ok(['interrupt', '--issue', '30', '--reason', 'moved to #31']);
+  const out = b.close('g1-30-a');
+  assert.equal(b.push(chat), null);
+  assert.equal(out.gate_chats, 'released 0; 1 kept open (works on under g1-31-a)');
+  // The task's state no longer holds the old assignment; this computer's record of it names the chat.
+  assert.equal(attentionCache.writeGateSession('acme/app', { issue: 30, assignment: 'dropped', host: 'claude-code', session: chat }, { attentionDir: b.fx.attentionDir, now: () => new Date(b.fx.github.clock).toISOString() }), true);
+  const stale = b.fx.run(['gate-session', '--issue', '30', '--assignment', 'dropped', '--closed']);
+  assert.equal(stale.error?.code, 'STALE_ASSIGNMENT');
+  assert.equal(b.push(chat), null, 'a stale close never locks a working chat');
+  // Once its work is over, the close locks it.
+  assert.equal(b.close('g1-31-a', { issue: 31 }).gate_chats, 'released 1');
+  assert.match(String(b.push(chat)), /gate record was closed/);
+});
+
+test('red-first (#1808, INT-TK421-1727): the sweep never asks to close a chat that works on under a newer assignment, and still counts it as one lane', () => {
+  const chat = localId(5);
+  const twice = (doc, second = chat) => launch(assign(launch(assign(doc, 'g1-a', 'G1'), 'g1-a', 'claude-code', chat), 'g1-b', 'G1', true), 'g1-b', 'claude-code', second);
+  const fx = fixture([{ issue: 30, build: doc => twice(doc) }, { issue: 31, build: doc => setGate(twice(doc), 'RETIRED') }, { issue: 32, build: doc => twice(doc, localId(6)) }]);
+  fx.pass();
+  assert.deepEqual(fx.due(), ['#31 g1-a', '#31 g1-b', '#32 g1-a'], 'a finished chat and a replaced one are still due');
+  const parent = { ...fx.parent(), outcomes: fx.parent().outcomes.filter(outcome => outcome.issue === 30) };
+  const docs = new Map([[30, fx.child(30)]]);
+  assert.equal(state.lanesInUse(parent, docs, new state.BoardFactsReader({ store: fx.store, now: new Date(fx.github.clock).toISOString() }).facts(parent, docs)), 1, 'one chat is one lane');
 });

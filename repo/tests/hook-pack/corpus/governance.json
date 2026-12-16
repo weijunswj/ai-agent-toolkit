@@ -3644,7 +3644,7 @@
     },
     {
       "id": "GOV.owed-check-land-due-github-unreadable-note",
-      "source": "owner decisions INT-TK421-1443 and -1446 (#1430 row 5): a ready pull request left waiting against the landing rule is named at the same controller turn end, from a live read",
+      "source": "owner decisions INT-TK421-1443 and -1446 (#1430 row 5): a ready pull request left waiting against the landing rule is named at the same controller turn end, from a live read; a live read that fails reaches the owner only after three turn ends in a row, with its cause (#1808, INT-TK421-1726)",
       "hosts": [
         "claude"
       ],
@@ -3677,12 +3677,174 @@
             }
           }
         ],
-        "landing": "unreadable"
+        "landing": "unreadable",
+        "attention_net": []
       },
       "expect": {
         "decision": "allow",
         "context_contains": [
-          "the live read of the open pull requests did not finish"
+          "3 turn ends in a row: the live read of the open pull requests did not finish ("
+        ],
+        "context_excludes": [
+          "did not finish (GH_FAILED)"
+        ]
+      },
+      "status": "pass",
+      "steps": [
+        {
+          "event": "Stop",
+          "payload": {
+            "stop_hook_active": false
+          },
+          "expect": {
+            "decision": "allow",
+            "context_excludes": [
+              "the live read"
+            ]
+          }
+        },
+        {
+          "event": "Stop",
+          "payload": {
+            "stop_hook_active": false
+          },
+          "expect": {
+            "decision": "allow",
+            "context_excludes": [
+              "the live read"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "GOV.owed-check-close-due-working-chat-silent",
+      "source": "#1808 (INT-TK421-1727): the turn end never asks to close and archive a chat still at work under a newer assignment",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [
+          {
+            "code": "CLOSE_DUE",
+            "state": "new",
+            "age_hours": 1,
+            "issue": 9,
+            "kind": "g1-9-a1"
+          }
+        ],
+        "gate_records": [
+          {
+            "issue": 9,
+            "assignment": "g1-9-a1",
+            "session": "local_00000000-0000-4000-8000-000000000011"
+          },
+          {
+            "issue": 9,
+            "assignment": "g1-9-a2",
+            "session": "local_00000000-0000-4000-8000-000000000011"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": [
+          "g1-9-a1"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-close-due-finished-chat-stops",
+      "source": "#1808 (INT-TK421-1727): the turn end never asks to close and archive a chat still at work under a newer assignment; once its newer assignment closed too, the old one is due",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [
+          {
+            "code": "CLOSE_DUE",
+            "state": "new",
+            "age_hours": 1,
+            "issue": 9,
+            "kind": "g1-9-a1"
+          }
+        ],
+        "gate_records": [
+          {
+            "issue": 9,
+            "assignment": "g1-9-a1",
+            "session": "local_00000000-0000-4000-8000-000000000011"
+          },
+          {
+            "issue": 9,
+            "assignment": "g1-9-a2",
+            "session": "local_00000000-0000-4000-8000-000000000011",
+            "closed": true
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "- assignment g1-9-a1 on #9"
         ]
       },
       "status": "pass"
