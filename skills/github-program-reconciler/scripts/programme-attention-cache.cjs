@@ -29,12 +29,12 @@
 //   controller disposed with its reason, as the PR number and the head it was disposed at, so the
 //   turn-end live landing read lists it no more at that head. Optional: an older cache holds none.
 // - the lanes the programme's tasks use (`lanes`: { in_use, picks }), for the free-lane half of the
-//   turn-end check (INT-TK421-1526): how many lanes the gate sessions at work take (programme-state.cjs
-//   lanesInUse) and the next tasks a free lane takes, in pick order (freeLanePick), each as its task
+//   turn-end check (INT-TK421-1526): how many gate chats work now, one lane each (programme-state.cjs
+//   lanesInUse), the finished builds whose review takes a free lane first (`reviews`: issue numbers) and the next tasks a free lane takes, in pick order (freeLanePick), each as its task
 //   number and its open pull request's number or null, and the open tasks whose next step is a controller
 //   chore (`chores`: the first few by issue, each with its chore kind, and how many in all), and the open tasks their lanes
-//   hold (`held`: issue numbers, lowest first, programme-state.cjs heldTasks; a lane stays on its task until every row is
-//   done, for the turn-end lane-hop check), and the tasks the open-PR cap counts as builds (`builds`: each task number
+//   hold (`held`: issue numbers, lowest first, programme-state.cjs heldTasks: started, with rows
+//   left and no prerequisite, for the kept-through-compaction block), and the tasks the open-PR cap counts as builds (`builds`: each task number
 //   and the pull request number its document tracks or null, programme-state.cjs buildTasks; optional, an older cache
 //   holds none), for the turn-end free build slot check, and the chats with live work (`working`: each task number and
 //   the host session as a hash only, programme-state.cjs workingGates), so the turn-end check asks for no close or archive
@@ -211,8 +211,8 @@ function decidedOf(value) {
   return out;
 }
 
-// The lanes in use, the next tasks for a free lane, the controller's chores, the held tasks and the builds: { in_use,
-// picks: [{ issue, pr }], chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr }] or null,
+// The lanes in use, the reviews that go first, the next tasks for a free lane, the controller's chores, the held tasks and the builds: { in_use,
+// reviews: [issue] or null, picks: [{ issue, pr }], chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr }] or null,
 // working: [{ issue, session }] or null }, when well formed, else null. A cache an older Toolkit wrote has no `held`, `builds` or
 // `working`; that and null read as null (unknown, never none).
 function lanesOf(value) {
@@ -254,7 +254,12 @@ function lanesOf(value) {
       working.push({ issue: entry.issue, session: entry.session });
     }
   }
-  return { in_use: value.in_use, picks, chores: { items, count: chores.count }, held, builds, working };
+  let reviews = null;
+  if (Object.hasOwn(value, 'reviews') && value.reviews !== null) {
+    if (!Array.isArray(value.reviews) || value.reviews.length > LANES_HELD_LIMIT || !value.reviews.every((issue, index) => positive(issue) && (index === 0 || issue > value.reviews[index - 1]))) return null;
+    reviews = [...value.reviews];
+  }
+  return { in_use: value.in_use, reviews, picks, chores: { items, count: chores.count }, held, builds, working };
 }
 
 // The lanes part of a cache file as read: { lanes, lanes_unknown, lanes_as_of }, as ownerStepsPart.

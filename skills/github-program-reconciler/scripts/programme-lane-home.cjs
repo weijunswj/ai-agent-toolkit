@@ -26,6 +26,8 @@
 //
 // A home waiting only on CI, a review, a landing or the owner is not lent, so it lends nothing and a start
 // past the cap is still refused (LANE_CAP). With no lane cap nothing is borrowed: every start has a lane.
+// All of this sets the pick order only: the lane cap counts working gate chats (programme-state.cjs
+// lanesInUse), so an idle task here, held, lent or borrowing, takes no lane.
 // Pure functions only: the documents and board facts are passed in.
 
 const BORROW = /^[1-9][0-9]{0,8}$/;

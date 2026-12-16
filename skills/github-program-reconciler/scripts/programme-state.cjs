@@ -3359,28 +3359,34 @@ function pickOrder(parent, children, facts) {
 // A row of the pick order a free lane may take: it neither waits, is a controller chore nor is at work.
 const nextPick = row => !row.waits && !row.chore && !row.working;
 
-// Lanes in use (INT-TK421-1405, -1452, -1507): on each unfinished task a gate session is at work on
-// (workLive, a live gate rather than an agent UAT), its recorded gate sessions still open (no close
-// recorded, not finished), each its own lane, except that a G1 builder and the G2 reviewer started
-// with it (parked until READY) on one task are one lane; at least one. A codex-exec run counts only while
-// it is the live assignment (it records no close). A finished task, or one nobody is on, takes no lane,
-// nor does one whose next step is a controller chore (controllerChore: a returned gate, a quiet gate to
-// confirm; INT-TK421-1529). A task its lane holds (laneHeld, INT-TK421-1603) takes its lane whatever it
-// waits on, chores included: CI, a review, a merge or the owner never free a lane. Accepted gap: an agent
-// UAT running outside a gate takes no lane in this count.
-function lanesInUse(parent, docs, board) {
-  const lanesOf = outcome => {
+// The gate chats working now (INT-TK421-1738): [{ issue, role, assignment, quiet }], lowest issue first. A lane
+// is one of them, whichever task it is on, so the lane setting caps how many gates use the owner's plan at
+// once. A gate chat works while its assignment is its task's live one, ASSIGNED or ACTIVE, with no close
+// recorded for its session. So none of these takes a lane: a reviewer parked until its builder is READY, a
+// builder waiting for its review, a gate that returned (SUBMITTED) or waits for the owner (WAITING_OWNER), a
+// task nobody is on (held, paused or blocked), an agent UAT, or the controller. `quiet` marks one with no sign
+// of work for a day (liveWork): nothing says it stopped, so it counts until the controller closes it, and every
+// reader that prints the count says so. Only recorded gates are seen here: a chat with no gate record is
+// counted by nobody and named where the count is shown (programme.cjs unseenChats).
+function gatesWorking(parent, docs, board) {
+  return parent.outcomes.filter(outcome => {
     const doc = docs.get(outcome.issue);
-    const work = liveWork(outcome, doc, board);
-    const held = laneHeld(outcome, doc, board) ? 1 : 0;
-    if (!work || work.kind === 'agent_uat' || !workLive(outcome, doc, board) || controllerChore(outcome, doc, board)) return held;
-    const due = new Set(finishedGatesOf(doc).map(item => item.entry.assignment));
-    const working = (Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : []).filter(entry => !entry.closed_at && !due.has(entry.assignment)
-      && (entry.host !== 'codex-exec' || doc.gate?.assignment?.id === entry.assignment));
-    const pairs = Math.min(working.filter(entry => entry.role === 'G1').length, working.filter(entry => entry.role === 'G2').length);
-    return Math.max(working.length - pairs, 1);
-  };
-  return parent.outcomes.reduce((sum, outcome) => sum + lanesOf(outcome), 0);
+    return doc && !isFinished(outcome, doc) && ['ASSIGNED', 'ACTIVE'].includes(doc.gate?.state) && doc.gate.assignment?.id && gateSessionOpen(doc);
+  }).map(outcome => {
+    const doc = docs.get(outcome.issue);
+    return { issue: outcome.issue, role: doc.gate.role, assignment: doc.gate.assignment.id, quiet: liveWork(outcome, doc, board)?.kind === 'quiet' };
+  }).sort((a, b) => a.issue - b.issue);
+}
+
+// Lanes in use: one per gate chat working now (gatesWorking). Every reader of the lane setting counts here.
+function lanesInUse(parent, docs, board) { return gatesWorking(parent, docs, board).length; }
+
+// The tasks whose finished build waits for a review nobody has started (reviewDueOf), lowest issue first: a
+// free lane goes to one of these before a new plan or build (INT-TK421-1738). A reviewer assigned and not yet at
+// work (`unbound`) already holds its lane, so it is not listed.
+function reviewsDue(parent, docs, now) {
+  return parent.outcomes.filter(outcome => { const doc = docs.get(outcome.issue); const due = doc && !isFinished(outcome, doc) ? reviewDueOf(doc, now) : null; return due && !due.unbound; })
+    .map(outcome => outcome.issue).sort((a, b) => a - b);
 }
 
 // The task a free lane takes next, or null (INT-TK421-1526): one call. The pick order (pickOrder): paused
@@ -3399,8 +3405,8 @@ function freeLanePick(parent, docs, board, { skip = new Set(), blockedBy = null 
   return row ? row.outcome.issue : null;
 }
 
-// The open tasks lanes hold (laneHeld, INT-TK421-1603), lowest issue first: each keeps its lane until every
-// row is done, so a new task may start only while fewer tasks are held than there are lanes.
+// The started tasks with rows left that no prerequisite blocks (laneHeld, INT-TK421-1603), lowest issue first:
+// each comes back before a new task in the pick order. Idle, such a task takes no lane (gatesWorking).
 function heldTasks(parent, docs, board) {
   return parent.outcomes.filter(outcome => laneHeld(outcome, docs.get(outcome.issue), board)).map(outcome => outcome.issue).sort((a, b) => a - b);
 }
@@ -12758,7 +12764,7 @@ module.exports = Object.freeze({
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
   quietGate,
-  recordReturn, consumeReturn, readyTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, byWork, queueOrder, pickOrder, lanesInUse, freeLanePick, heldTasks, laneHeld, laneHome, laneVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, PLACE_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
+  recordReturn, consumeReturn, readyTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, byWork, queueOrder, pickOrder, gatesWorking, lanesInUse, reviewsDue, freeLanePick, heldTasks, laneHeld, laneHome, laneVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, PLACE_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   graphRow, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,

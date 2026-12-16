@@ -354,6 +354,15 @@ class GateChats {
     return read.record?.gate === 'G1' ? read.record : null;
   }
 
+  // The open builder chats of `repository` (owner/name) on this computer that no gate record names: tied to one
+  // of its branches and at work in the last day, with a hash outside `recorded` (a Set). The lane count cannot
+  // see them, so whoever prints the count names them (programme.cjs unseenChats), never counts them.
+  unrecorded({ repository, recorded }) {
+    const repo = repoKey(repository);
+    return this.list().filter(record => record.gate === 'G1' && record.state === 'open' && record.tie?.repo === repo
+      && !recorded.has(record.hash) && this.now() - Date.parse(record.changed_at) < DAY_MS);
+  }
+
   // Marks a chat lost (`lost`) or done (`done`). Done keeps the job held; a lost or closed chat stays as it is.
   // Returns the record, or throws with a plain message.
   mark(value, state, reason) {

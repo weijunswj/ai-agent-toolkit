@@ -249,46 +249,39 @@ test('the validator refuses bad work-order fields with a named error', () => {
   assert.match(errors({ after: '3' }).join('\n'), /outcome 2: after must be a list of issue numbers/);
 });
 
-// INT-TK421-1603, -1604: a lane stays on its task until every row is done, so show --queue lists the tasks
-// their lanes hold and flags a lane-hop against this computer's live lanes: more held tasks than lanes (a
-// lane already left a task with open rows), or a next pick that is a new task while every lane holds one.
-// Red on 6fb81c3: the queue printed neither.
-test('show --queue lists the tasks their lanes hold and flags a lane-hop against this computer\'s live lanes', () => {
+// INT-TK421-1738: show --queue states the gate chats working now against this computer's lane cap, and the
+// finished builds whose review goes first. Red on 8e3bcb7: it compared idle started tasks with the cap and
+// flagged a lane-hop.
+test('show --queue lists the gate chats working now against this computer\'s lane cap, and the reviews that go first', () => {
   const settings = require(path.join(ROOT, 'repo/scripts/toolkit-controller-settings.cjs'));
   // A settings file names its repository as owner/name, so this fixture uses one it accepts.
   const f = fixture([{ issue: 2, lifecycle: 'ACTIVE' }, { issue: 3, lifecycle: 'ACTIVE' }, { issue: 4 }], { repository: 'example-test/app' });
-  // Both started tasks wait on a note, a controller chore, so the next pick is the queued #4.
-  for (const n of [2, 3]) f.mutate(n, () => ({ blockers: ['waits for the laptop to come back online'] }));
+  const session = { assignment: 'g1-2-x', host: 'claude-code', session: 'local_00000000-0000-4000-8000-000000000002', role: 'G1', at: new Date(epoch).toISOString(), closed_at: null };
+  f.mutate(2, doc => ({ gate: { ...doc.gate, role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-2-x', role: 'G1' } }, private: { ...doc.private, gate_sessions: [session] } }));
+  f.mutate(3, doc => state.recordReturn({ ...doc, pr: { ...doc.pr, number: 33, state: 'OPEN', head: 'c'.repeat(40) }, gate: { ...doc.gate, role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-3-x', role: 'G1' } } },
+    { returnId: 'g1-3-x-r1', assignment: 'g1-3-x', atHead: 'c'.repeat(40) }));
   f.run();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-lanes-')); temps.push(dir);
   const home = { repositoryId: 'queue-lanes-id', registryOptions: { testOnly: true, stateDirectory: dir } };
   const quiet = { write: () => true };
-  const show = (live, json = false) => {
+  const show = (live, json = false, at = live ? home : null) => {
     if (live) {
       const made = settings.localSettings({ ...home, repository: f.binding.repository });
       assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', String(live), '--owner-said', 'lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
     }
     let out = '';
     const deps = { transport: f.github, binding: f.binding, originUrl: 'https://github.com/example-test/app.git', repoRoot: dir, toolkitVersion: '3.55.1',
-      lockFile: path.join(dir, 'pass.lock'), attentionDir: path.join(dir, 'attention'), stateCheckpointDir: path.join(dir, 'checkpoints'), settingsHome: live ? home : null,
+      lockFile: path.join(dir, 'pass.lock'), attentionDir: path.join(dir, 'attention'), stateCheckpointDir: path.join(dir, 'checkpoints'), settingsHome: at,
       environment: {}, now: () => new Date(epoch).toISOString(), stdout: { write: text => { out += text; } } };
     assert.equal(cli.main(['show', '--queue', ...(json ? ['--json'] : [])], deps), 0);
     return json ? JSON.parse(out) : out;
   };
-  assert.deepEqual(show(2, true).lanes, { held: [2, 3], live: 2, hop: { kind: 'next', held: 2, live: 2, next: 4 } });
-  const next = show(2);
-  assert.match(next, /^1\. #2 · held · /m);
-  assert.match(next, /^Held by their lanes \(open rows, no prerequisite block\): #2, #3; live lanes: 2\.$/m);
-  assert.match(next, /^Lane-hop: every lane holds a task \(2 of 2\), so starting #4 now would leave a task with open rows\. Go back to a held task, or record its prerequisite block\.$/m);
-  assert.match(show(1), /^Lane-hop: 2 tasks are held for 1 lanes, so a new task started while a lane's task still had open rows\. Finish a held task before starting another\.$/m);
-  assert.doesNotMatch(show(3), /Lane-hop/, 'a free lane may start a new task');
-  // INT-TK421-1673: with no lane cap nothing is a lane-hop, and the line says so. Red on cac1ca1: the
-  // settings refused uncapped, so the queue read the old 1-lane file and flagged a hop.
-  assert.deepEqual(show('uncapped', true).lanes, { held: [2, 3], live: 'uncapped', hop: null });
-  const uncapped = show('uncapped');
-  assert.match(uncapped, /^Held by their lanes \(open rows, no prerequisite block\): #2, #3; live lanes: no cap, so nothing is a lane-hop\.$/m);
-  assert.doesNotMatch(uncapped, /Lane-hop/);
-  assert.match(show(null), /^Held by their lanes \(open rows, no prerequisite block\): #2, #3; live lanes: unknown on this computer, so lane-hops were not checked\.$/m);
+  assert.deepEqual(show(2, true).lanes, { working: [{ issue: 2, role: 'G1', assignment: 'g1-2-x', quiet: false }], live: 2, reviews: [3], unseen: '' });
+  assert.match(show(2), /^Gate chats working now: #2 G1 \(1; cap: 2 at once\)\.\nReviews that go first: #3 \(a finished build waits\)\.$/m);
+  assert.match(show('uncapped'), /^Gate chats working now: #2 G1 \(1; cap: no cap\)\.$/m);
+  assert.match(show(null), /^Gate chats working now: #2 G1 \(1; cap: no cap\)\.$/m, 'with no settings there is no cap');
+  fs.writeFileSync(settings.localFile(home.repositoryId, home.registryOptions), 'damaged');
+  assert.match(show(null, false, home), /^Gate chats working now: #2 G1 \(1; cap: not known \(the controller settings file on this computer cannot be used\)\)\.$/m);
 });
 
 test('show --queue explains each queued row and writes nothing', () => {
@@ -310,7 +303,7 @@ test('show --queue explains each queued row and writes nothing', () => {
   assert.equal(result.queue.rows[7].why, 'optional, order 8');
   out = '';
   assert.equal(cli.main(['show', '--queue'], deps), 0);
-  assert.match(out, /^Pick order of #1 \(state revision \d+\): WORKING · IN PROGRESS tasks first in work order \(a lane is at work on each, so the pick skips them\), then a blocked home whose lent lane comes back, then the task that borrowed it, then WORKING · LANE HELD tasks \(a lane stays on its task until every row is done, through BLOCKED too\), then WORKING · PAUSED tasks \(in each, prerequisites met first\), then QUEUED tasks in work order/);
+  assert.match(out, /^Pick order of #1 \(state revision \d+\): WORKING · IN PROGRESS tasks first in work order \(a lane is at work on each, so the pick skips them\), then a blocked home whose lent lane comes back, then the task that borrowed it, then WORKING · LANE HELD tasks \(started, with rows left and no chat on them now, so they come before a new task\), then WORKING · PAUSED tasks \(in each, prerequisites met first\), then QUEUED tasks in work order/);
   assert.match(out, /Next: #3\.$/m);
   assert.match(out, /^5\. #8 · queued · other · order 4, after #9, moved after #9$/m);
   assert.equal(writes(), before, 'read-only');

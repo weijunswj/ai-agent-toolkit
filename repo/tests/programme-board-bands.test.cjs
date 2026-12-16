@@ -685,7 +685,7 @@ function laneBoard(tasks, { unblocked = [] } = {}) {
   return { parent, docs, facts, band };
 }
 
-test('lane hold: a started task with open rows keeps its lane whatever it waits on; on hold, set back, rows done or a task prerequisite frees it', () => {
+test('lane hold: a started task with open rows comes back first whatever it waits on; on hold, set back, rows done or a task prerequisite sets it aside; idle, none takes a lane', () => {
   const tasks = [
     shape(60, { pr: { number: 600, state: 'OPEN', head: SHA } }),
     shape(61, { blockers: ['owner #61 after 2026-12-01: the owner picks the format'] }),
@@ -698,11 +698,11 @@ test('lane hold: a started task with open rows keeps its lane whatever it waits 
     shape(74, { pr: { number: 740, state: 'OPEN', head: SHA }, rows: { ticked: 3, total: 3 } }),
   ];
   const board = laneBoard(tasks);
-  assert.deepEqual(state.heldTasks(board.parent, board.docs, board.facts), [60, 61, 62, 63], 'CI, review, merge, owner, release and note waits keep the lane');
+  assert.deepEqual(state.heldTasks(board.parent, board.docs, board.facts), [60, 61, 62, 63], 'CI, review, merge, owner, release and note waits keep its place');
   assert.deepEqual([60, 63, 70, 71, 74].map(issue => `#${issue} ${board.band(issue)}`),
     ['#60 WORKING · LANE HELD', '#63 WORKING · LANE HELD', '#70 WORKING · PAUSED', '#71 WORKING · PAUSED', '#74 WORKING · PAUSED'], 'on hold, set back to planned or every row done: paused, free to drop');
-  assert.deepEqual([61, 62, 72, 73].map(board.band), Array(4).fill('BLOCKED'), 'a blocked task keeps its band; only its lane count differs');
-  assert.equal(state.lanesInUse(board.parent, board.docs, board.facts), 4, 'each held task takes its lane with no session at work');
+  assert.deepEqual([61, 62, 72, 73].map(board.band), Array(4).fill('BLOCKED'), 'a blocked task keeps its band; only its place differs');
+  assert.equal(state.lanesInUse(board.parent, board.docs, board.facts), 0, 'no gate chat works on any of them, so none takes a lane');
   // A held task comes before any paused one in the pick order, and its lane goes back to it.
   const picks = state.pickOrder(board.parent, board.docs, board.facts).rows.map(row => `#${row.outcome.issue} ${row.band}`);
   assert.deepEqual(picks, ['#60 WORKING · LANE HELD', '#63 WORKING · LANE HELD', '#70 WORKING · PAUSED', '#71 WORKING · PAUSED', '#74 WORKING · PAUSED']);
@@ -714,7 +714,7 @@ test('lane hold: a started task with open rows keeps its lane whatever it waits 
   assert.equal(state.pickOrder(cleared.parent, cleared.docs, cleared.facts).rows[0].outcome.issue, 72, 'prerequisites met first');
 });
 
-test('lane hold: a quiet gate still reads IN PROGRESS for the controller to confirm, and a controller chore keeps the lane but is never the pick', () => {
+test('lane hold: a quiet gate still reads IN PROGRESS and counts until the controller confirms it; a returned one takes no lane, and a controller chore is never the pick', () => {
   const quiet = shape(80, { gate: { role: 'G1', id: 'g1-80-build', state: 'ACTIVE', at: T0 - 30 * HOUR, session: 'open' } });
   const returned = shape(81, { gate: { role: 'G1', id: 'g1-81-build', state: 'SUBMITTED', at: T0 - 30 * HOUR, session: 'closed' } });
   const board = laneBoard([quiet, returned]);
@@ -722,8 +722,28 @@ test('lane hold: a quiet gate still reads IN PROGRESS for the controller to conf
   assert.match(state.waitingCell(quiet.outcome, quiet.doc, board.facts), /quiet since .*, controller to confirm$/);
   assert.equal(board.band(81), 'WORKING · LANE HELD');
   assert.deepEqual(state.heldTasks(board.parent, board.docs, board.facts), [80, 81]);
-  assert.equal(state.lanesInUse(board.parent, board.docs, board.facts), 2, 'confirming a quiet gate or acting on a return never frees the lane');
+  assert.deepEqual(state.gatesWorking(board.parent, board.docs, board.facts), [{ issue: 80, role: 'G1', assignment: 'g1-80-build', quiet: true }], 'the quiet gate is named as quiet; the returned one works no more');
   assert.equal(state.freeLanePick(board.parent, board.docs, board.facts), null, 'a controller chore is never the pick');
+});
+
+// INT-TK421-1738: a live lane is one working gate chat (G0, G1 or G2), whichever task it is on. Red on 8e3bcb7:
+// a started task took a lane with nobody on it (the returned, owner-waiting and idle tasks below), so the count read 7.
+test('the lane count is the gate chats working: one each for G0, G1 and G2; parked, returned, owner-waiting and closed ones, idle tasks and agent UATs take none', () => {
+  const at = T0 - HOUR;
+  const gate = (role, issue, gateState, session = 'open') => ({ role, id: `${role.toLowerCase()}-${issue}-x`, state: gateState, at, session });
+  const tasks = [
+    shape(40, { gate: gate('G0', 40, 'ACTIVE') }),
+    shape(41, { gate: gate('G1', 41, 'ACTIVE') }),
+    shape(42, { pr: { number: 420, state: 'OPEN', head: SHA }, gate: gate('G2', 42, 'ASSIGNED') }),
+    shape(43, { pr: { number: 430, state: 'OPEN', head: SHA }, gate: gate('G1', 43, 'SUBMITTED') }),
+    shape(44, { gate: gate('G1', 44, 'WAITING_OWNER') }),
+    shape(45, { gate: gate('G1', 45, 'ACTIVE', 'closed') }),
+    shape(46, { rows: { ticked: 1, total: 4 } }),
+  ];
+  const board = laneBoard(tasks);
+  assert.deepEqual(state.gatesWorking(board.parent, board.docs, board.facts).map(entry => `#${entry.issue} ${entry.role}`), ['#40 G0', '#41 G1', '#42 G2']);
+  assert.equal(state.lanesInUse(board.parent, board.docs, board.facts), 3);
+  assert.equal(state.lanesInUse(board.parent, new Map(), board.facts), 0, 'no task document, no gate');
 });
 
 // G2 M1 on PR 1823 (round 1): a `pr #n` blocker naming the task's own pull request is a wait on its CI,
@@ -740,7 +760,7 @@ test('lane hold: a task waiting on its own pull request is held by its lane, nev
   assert.deepEqual(state.heldTasks(board.parent, board.docs, board.facts), [61, 64], 'a wait on its own PR (tracked or listed) keeps the lane; one on another PR frees it');
   assert.deepEqual([61, 64, 62, 65].map(board.band), ['WORKING · LANE HELD', 'WORKING · LANE HELD', 'BLOCKED', 'BLOCKED']);
   assert.equal(state.waitingCell(own.outcome, own.doc, board.facts), 'Own PR: pr #610: G2 round 1 at aaaaaaa is running');
-  assert.equal(state.lanesInUse(board.parent, board.docs, board.facts), 2);
+  assert.equal(state.lanesInUse(board.parent, board.docs, board.facts), 0);
   const picks = state.pickOrder(board.parent, board.docs, board.facts).rows.map(row => [row.outcome.issue, row.band, row.waits]);
   assert.deepEqual(picks, [[61, 'WORKING · LANE HELD', true], [64, 'WORKING · LANE HELD', true]], 'nothing to start while its own PR moves');
   assert.equal(state.freeLanePick(board.parent, board.docs, board.facts), null);

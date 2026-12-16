@@ -238,7 +238,7 @@ test('a numeric lane setting limits the starts, a full cap names none, and a rea
   fx.github.addPr(900, { head: 'c'.repeat(40), body: 'Refs #510' });
   const read = lanes => new TakeoverWork({ store: fx.other(), transport: fx.github, repository: REPO, now: fx.now() }).read(fx.parentDoc(), { lanes }).slots;
   const slotsLine = slots => lineOf({ slots, unread: {} });
-  const two = read(3);
+  const two = read(2);
   assert.deepEqual([two.lanes_free, two.start.length, two.start.includes(510)], [2, 2, false]);
   assert.match(slotsLine(two), /^build slots: 1 of 9 in use, 8 free \(2 live lanes free\): start #51\d, #51\d now$/);
   assert.deepEqual(two.land, [{ issue: 510, pr: 900 }]);

@@ -635,8 +635,8 @@ function slotsHere({ root, repository, cache, landing, ready, deps, cover }) {
 // The free-lane half of MERGE_WAIT_IDLE (INT-TK421-1445, -1526): a merge waiting for the owner's card
 // holds no lane. The live lanes are kept only on this computer (toolkit-controller-settings.cjs, one file
 // per repository), so the sweep cannot count them; this check does, at the controller's turn end. While the
-// live landing read finds a merge that waits only for the owner and fewer lanes are in use than live_lanes
-// allows (the attention cache's `lanes`, programme-state.cjs lanesInUse), the next task in the pick order
+// live landing read finds a merge that waits only for the owner and fewer gate chats work than live_lanes
+// allows (the attention cache's `lanes`, programme-state.cjs lanesInUse; a waiting review takes its lane first), the next task in the pick order
 // (freeLanePick; a task whose own pull request is the one waiting, or that the sweep already names to start
 // stacked, is left out) is named to start in a free lane, with the controller's chores as its own to-do. With every lane in use, the sweep's stacked-wait findings read "start it when a lane
 // frees" (`full`). Lanes or settings that cannot be read are a note while it matters, never a guess. With no
@@ -650,15 +650,17 @@ function freeLanes({ root, repository, cache, landing, deps, cover }) {
   try { live = (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))(); } catch { live = null; }
   const uncapped = live === 'uncapped';
   if (!Number.isInteger(live) && !uncapped) {
-    out.notes.push({ kind: 'settings', text: 'this computer has no readable controller settings for this repository (a controller takeover makes them), so free lanes while a merge waits for the owner were not checked' });
+    out.notes.push({ kind: 'settings', text: 'this computer\'s controller settings file for this repository cannot be used, so free lanes while a merge waits for the owner were not checked (toolkit-controller-settings.cjs show --here says what is wrong with it)' });
     return out;
   }
   if (!cache?.lanes) {
     out.notes.push({ kind: 'cache:lanes', text: `free lanes while a merge waits for the owner were not checked: the attention cache does not hold the lanes in use (${heldWhy(cache?.lanes_unknown)})` });
     return out;
   }
-  const free = uncapped ? Infinity : live - cache.lanes.in_use;
-  out.full = free <= 0 ? `every lane is in use (${cache.lanes.in_use} of ${live})` : null;
+  // A finished build's review takes a free lane before a new plan or build (programme-state.cjs reviewsDue).
+  const reviews = cache.lanes.reviews || [];
+  const free = uncapped ? Infinity : live - cache.lanes.in_use - reviews.length;
+  out.full = free <= 0 ? `every lane is in use (${cache.lanes.in_use} of ${live} gate chats working${reviews.length ? `; the review of ${reviews.map(issue => `#${issue}`).join(', ')} goes first` : ''})` : null;
   // A pick whose start already waits for the owner's next message is not asked for again (#2069 S2).
   const pick = cache.lanes.picks.find(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr) && !cover?.task(entry.issue))?.issue;
   if (free <= 0 || !waits.length || !pick) return out;
@@ -673,41 +675,8 @@ function freeLanes({ root, repository, cache, landing, deps, cover }) {
   return out;
 }
 
-// Lane-hops (INT-TK421-1603, -1604): a lane stays on its task until every row is done, and CI, review and
-// owner waits never free it; only a prerequisite on another task does. The attention cache's `lanes.held`
-// lists the open tasks their lanes hold (programme-state.cjs heldTasks). While as many tasks are held as
-// this computer has live lanes, a gate this session launched for a task not on that list started a new task
-// in a held lane; more held tasks than lanes means a lane already did. The task is read off the brief's
-// Assignment line (taskOf); a launch whose task it cannot read is left out. Unknown live lanes or held
-// tasks are a note, never a guess.
-// With no lane cap (`uncapped`, INT-TK421-1673) nothing is a lane-hop, and nothing is noted.
-function laneHops({ root, repository, cache, transcript, deps }) {
-  const out = { items: [], notes: [] };
-  const launches = transcript.launches.map(launch => ({ ...launch, task: taskOf(launch.assignment) })).filter(launch => launch.task);
-  const held = Array.isArray(cache?.lanes?.held) ? cache.lanes.held : null;
-  if (!launches.length && !held?.length) return out;
-  let live = null;
-  try { live = (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))(); } catch { live = null; }
-  if (live === 'uncapped') return out;
-  if (!Number.isInteger(live) || held === null) {
-    if (launches.length) out.notes.push(held === null ? { kind: 'cache:held', text: `this chat's gate launches were not checked for lane-hops: the attention cache does not list the tasks their lanes hold (${cache?.lanes ? 'an older Toolkit wrote it' : heldWhy(cache?.lanes_unknown)})` }
-      : { kind: 'settings', text: 'this computer has no readable controller settings for this repository, so this chat\'s gate launches were not checked for lane-hops' });
-    return out;
-  }
-  const named = held.map(number => `#${number}`).join(', ');
-  if (held.length >= live) {
-    for (const launch of launches.filter(entry => !held.includes(entry.task))) {
-      out.items.push({ key: `lanehop:${launch.session}`, section: 'lanehop', daily: false,
-        text: `${launch.gate} "${launch.title || '(no title)'}" started #${launch.task} while every lane holds a task with open rows (${held.length} of ${live}: ${named})` });
-    }
-  }
-  if (held.length > live) out.items.push({ key: `lanehop:over:${held.join(',')}:${live}`, section: 'lanehop', daily: true,
-    text: `${held.length} tasks are held for ${live} lanes (${named}): a lane left a task with open rows` });
-  return out;
-}
-
-// This computer's live lanes for the repository at `root` ('uncapped' for no cap), or null with no readable
-// settings file.
+// This computer's lane cap for the repository at `root` ('uncapped' for no cap, the default), or null for a
+// settings file that cannot be used.
 function liveLanesHere(root, repository, deps) {
   const registryOptions = deps.home ? { userHome: deps.home, testOnly: true } : {};
   const repositoryId = deps.repositoryId || require('./toolkit-governance-state.cjs').governanceState(root, registryOptions).repository_id;
@@ -1049,9 +1018,6 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   // Picks the slot item named are the free lane's too, so its single pick is left out only then.
   if (!slots.picked) items.push(...lanes.items);
   unread.addAll(lanes.notes);
-  const hops = controller ? laneHops({ root, repository, cache, transcript, deps }) : { items: [], notes: [] };
-  items.push(...hops.items);
-  unread.addAll(hops.notes);
   if (desktop) {
     const fixes = fixesOwed({ repository, transcript, side, cache, cacheModule, landing, env, deps });
     items.push(...fixes.items);
@@ -1186,7 +1152,6 @@ const SECTIONS = Object.freeze({
   agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
   slots: { title: 'Free build slots (read live from GitHub)', step: (command, rows, landing, turn) => `Each free build slot is owed work: start one gate per free slot${turn.automated ? '' : ' this turn'}, the named tasks unless your own rules rank or reserve slots differently (${command('show --queue')} shows the pick order and why; a build takes its slot from its assign). If you hold a slot on purpose, such as for the usage pace, record the wait.` },
   freelane: { title: 'Free lanes while a merge waits for the owner', step: (command, rows, landing, turn) => `A lane is free while a merge waits for the owner: start the named task's gate${turn.automated ? '' : ' this turn'} (${command('show --queue')} shows the pick order and why). If you hold the lane on purpose, such as for the usage pace, record the wait.` },
-  lanehop: { title: 'Lane-hops: a new task started while every lane holds a task', step: command => `A lane stays on its task until every row is done: CI, a review, a merge or the owner never free it, only a prerequisite on another task does. Send the lane back to its held task (${command('show --queue')} lists them), or record that prerequisite on the held task as a readable blocker (\`task #<n>: ...\` or \`pr #<n>: ...\`). If the owner chose the start, record the wait with that reason.` },
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report) and ask for the sibling check (gate rules), so it fixes them and every sibling case at its next turn; or say in the PR why the fix waits.' },
   ready: { title: 'Ready for the next gate', step: (command, rows, landing, turn) => (rows.every(row => row.parked) ? 'Send each parked session its go-ahead this turn.' : `Send the parked session its go-ahead, or start the next gate${turn.automated ? '' : ', this turn'}.`) },
   moved: { title: 'Pull requests whose head moved past their G2 PASS, with no review running (read live from GitHub)', step: (command, rows, landing) => `Each needs a delta review (\`${landing.train('find', '--pr <n>')}\` says so): assign it this turn (${command('assign --issue <task> --role G2 --assignment g2d-<task>-pr<n>')}, its id naming pr<n>) and start it, or send a reviewer parked for it its go-ahead. A builder saying only the owner's merge OK is left does not make it ready. If the head should not have moved, say why in the pull request.` },

@@ -70,7 +70,7 @@ function fixture({ uatOwed = false, lanePrefix = null } = {}) {
   fx.child = n => store.read('child', n).doc;
   // The programme CLI's deps; the merge train's load takes the same ones (programmeDeps).
   fx.deps = () => ({ transport, binding, originUrl: 'https://github.com/acme/app.git', settingsHome: fx.lanesHome, repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
-    attentionDir: fx.attentionDir, environment: {}, localAppData: tmp(), now: () => new Date(github.clock).toISOString(), orderClock: () => github.clock, stdout: { write: text => { fx.output += text; } }, stderr: { write: () => {} } });
+    attentionDir: fx.attentionDir, userStateDir: fx.userState, environment: {}, localAppData: tmp(), now: () => new Date(github.clock).toISOString(), orderClock: () => github.clock, stdout: { write: text => { fx.output += text; } }, stderr: { write: () => {} } });
   // `toolkit-merge-train.cjs load --json` on the same GitHub and store.
   fx.load = () => train.run(['load', '--json'], tmp(), { programmeDeps: fx.deps() });
   fx.run = (argv, { as = ['--session', controller.session, '--controller'] } = {}) => {
@@ -402,14 +402,14 @@ test('a holder order carries for-pr: its fix round runs over the cap, and a new 
 // the third task's starts below were all assigned.
 test('lane cap, layer 1: past this computer\'s live lanes every role is refused; with no cap every unblocked task gets a lane', () => {
   const fx = fixture();
-  fx.lanes(3); // #423 landed with rows left: its lane holds it, so one lane is in use before any start
+  fx.lanes(2); // #423 landed with rows left, and nobody is on it: it takes no lane
   for (const issue of [OTHER, BUILDS[0]]) assert.equal(fx.assign('G0', `g0-${issue}`, { issue }).error, null, `#${issue} takes a lane`);
   const before = snapshotOf(fx);
   for (const role of ['G0', 'G1', 'G2']) {
     const run = fx.assign(role, `${role.toLowerCase()}-third`);
-    fx.refuses(run, 'LANE_CAP', `${role} on a third task with 3 lanes`);
-    assert.match(run.error.message, new RegExp(`^${role} not assigned: the lane cap comes first, and every lane is in use \\(3 of 3; G0, G1 and G2 sessions count together`));
-    assert.match(run.error.message, /--live-lanes <n or uncapped>\)\. Nothing was written\.$/);
+    fx.refuses(run, 'LANE_CAP', `${role} on a third task with 2 lanes`);
+    assert.match(run.error.message, new RegExp(`^${role} not assigned: the lane cap comes first, and every lane is in use \\(2 of 2: #${Math.min(OTHER, BUILDS[0])} G0, #${Math.max(OTHER, BUILDS[0])} G0\\)\\. A lane is one working gate chat \\(G0, G1 or G2\\), whichever task it is on; parked chats, chats waiting for the owner and the controller take none\\.`));
+    assert.match(run.error.message, /Nothing running is stopped: wait for a gate to end, or the owner raises the cap \(toolkit governance, Live lanes\)\. Nothing was written\.$/);
   }
   assert.equal(snapshotOf(fx), before, 'nothing written');
   // A repeated order adds no lane and is not refused.
@@ -419,33 +419,84 @@ test('lane cap, layer 1: past this computer\'s live lanes every role is refused;
   for (const issue of [OTHER, TASK, ...BUILDS]) assert.equal(fx.child(issue).gate.state, 'ASSIGNED', `#${issue}`);
 });
 
-// PR 1935 G2 L3: with no readable settings file the lane cap is Toolkit's default of 1 lane, never no cap:
-// none made yet, a file that cannot be read, or no place for one (the cloud sweep running a holder order,
-// a repository Toolkit cannot identify). Red on 2f3576b: each shape below assigned the start.
-test('PR 1935 G2 L3: with no readable settings file the lane cap is the default of 1 lane', () => {
+// INT-TK421-1738 point 4: the default is no cap: with no settings file, with one still holding Toolkit's old
+// default of 1 that the owner never said, and where no settings can be kept (the cloud sweep running a holder
+// order). A file that cannot be used is no default: the start is refused and says what to look at, never a guess
+// (PR 1935 G2 L3). Red on 8e3bcb7: the first three were held to 1 lane.
+test('the lane cap is no cap until the owner sets a number; a settings file that cannot be used refuses the start in plain words', () => {
   const settings = require('../scripts/toolkit-controller-settings.cjs');
-  assert.equal(settings.defaultSettings().live_lanes, 1);
-  const shapes = [
+  assert.equal(settings.defaultSettings().live_lanes, 'uncapped');
+  const file = fx => settings.localFile(fx.lanesHome.repositoryId, fx.lanesHome.registryOptions);
+  const open = [
     ['no settings file made yet', fx => { fx.lanesHome = { repositoryId: 'build-cap-none', registryOptions: { testOnly: true, stateDirectory: tmp() } }; }],
-    ['a settings file that cannot be read', fx => { fs.writeFileSync(settings.localFile(fx.lanesHome.repositoryId, fx.lanesHome.registryOptions), '{"schema": "toolkit.controller-settings.v1", "live_lanes": '); }],
-    ['a settings file naming another repository', fx => { fx.lanesHome = laneSettingsHome({ repository: 'acme/other', directory: tmp(), live: 'uncapped', repositoryId: 'build-cap-other' }); }],
+    ['Toolkit\'s old default of 1, which the owner never said', fx => {
+      const stored = JSON.parse(fs.readFileSync(file(fx), 'utf8'));
+      fs.writeFileSync(file(fx), `${JSON.stringify({ ...stored, live_lanes: 1, said: {}, changes: [] }, null, 2)}\n`);
+    }],
     ['no place for a settings file (cloud holder orders)', fx => { fx.lanesHome = null; }],
   ];
-  for (const [what, shape] of shapes) {
+  for (const [what, shape] of open) {
+    const fx = fixture();
+    shape(fx);
+    for (const issue of [TASK, OTHER, BUILDS[0]]) assert.equal(fx.assign('G0', `g0-${issue}`, { issue }).error, null, `${what}: #${issue}`);
+  }
+  const own = fixture();
+  own.lanes(1);
+  assert.equal(own.assign('G0', 'g0-first', { issue: OTHER }).error, null);
+  own.refuses(own.assign('G0', 'g0-second'), 'LANE_CAP', 'a 1 the owner said stays');
+  for (const [what, shape] of [
+    ['a settings file that cannot be read', fx => fs.writeFileSync(file(fx), '{"schema": "toolkit.controller-settings.v1", "live_lanes": ')],
+    ['a settings file naming another repository', fx => { fx.lanesHome = laneSettingsHome({ repository: 'acme/other', directory: tmp(), live: 'uncapped', repositoryId: 'build-cap-other' }); }],
+  ]) {
     const fx = fixture();
     shape(fx);
     const before = snapshotOf(fx);
-    // #423 landed with rows left: its lane holds it, so the one default lane is in use before any start.
     for (const role of ['G0', 'G1', 'G2']) {
       const run = fx.assign(role, `${role.toLowerCase()}-${what.length}`);
       fx.refuses(run, 'LANE_CAP', `${what}: ${role}`);
-      assert.match(run.error.message, /every lane is in use \(1 of 1;/, what);
+      assert.match(run.error.message, /this computer's controller settings file cannot be used, so how many gate chats may work at once is not known/, what);
     }
     assert.equal(snapshotOf(fx), before, `${what}: nothing written`);
   }
-  // Control: the owner's own word for no cap still holds nothing.
-  const open = fixture();
-  assert.equal(open.assign('G0', 'g0-open').error, null, 'uncapped');
+});
+
+// INT-TK421-1738 point 3: at the cap new gates wait and nothing running is stopped; a finished build's review
+// goes before a new plan or build. Red on 8e3bcb7: the G0 and G1 below took the last lane.
+test('a finished build\'s review takes the free lane before a new plan or build; a gate that returned or waits for the owner takes none', () => {
+  const fx = fixture();
+  fx.lanes(2);
+  fx.setGate(OTHER, { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-done', role: 'G1' } }, { pr: { ...fx.child(OTHER).pr, number: 140, state: 'OPEN', head: HEAD } });
+  fx.store.mutate('child', OTHER, { writer: controller, parentDoc: fx.parent(), change: doc => state.recordReturn(doc, { returnId: 'g1-done-r1', assignment: 'g1-done', atHead: HEAD }) });
+  fx.setGate(BUILDS[1], { role: 'G1', state: 'WAITING_OWNER', assignment: { id: 'g1-owner', role: 'G1' } });
+  assert.equal(fx.assign('G0', 'g0-a', { issue: BUILDS[0] }).error, null, 'one lane for a new plan, one left for the review');
+  const before = snapshotOf(fx);
+  for (const role of ['G0', 'G1']) {
+    const run = fx.assign(role, `${role.toLowerCase()}-new`);
+    fx.refuses(run, 'LANE_CAP', role);
+    assert.match(run.error.message, new RegExp(`the one free lane is for finished builds that wait for their review \\(1 of 2: #${BUILDS[0]} G0\\)\\. The review of #${OTHER} goes before a new plan or build\\.`));
+  }
+  assert.equal(snapshotOf(fx), before, 'nothing written, and nothing running is stopped');
+  assert.equal(fx.assign('G2', 'g2-review', { issue: OTHER, extra: ['--supersede', '--reason', 'the build returned'] }).error, null, 'the review itself starts');
+  fx.refuses(fx.assign('G0', 'g0-late'), 'LANE_CAP', 'both lanes in use');
+});
+
+// A builder chat with no gate record (a second builder on one task, which assign cannot record) cannot be
+// counted from the records, so the refusal names it as not counted. Red on 8e3bcb7: it was never said.
+test('a builder chat on this computer that no gate record names is said as not counted, never guessed into the count', () => {
+  const fx = fixture();
+  fx.lanes(1);
+  fx.userState = tmp();
+  const { GateChats, chatHash } = require('../scripts/toolkit-gate-chats.cjs');
+  const chats = new GateChats({ directory: fx.userState, now: () => fx.github.clock });
+  const record = (id, repo, branch) => ({ schema: 'toolkit.gate-chat.v1', hash: chatHash(id), id, name: null, host: 'claude-code', gate: 'G1', job: null, repo, state: 'open', opened_at: new Date(fx.github.clock).toISOString(), tie: { repo, branch } });
+  chats.write(record('slice-chat-two', 'github.com/acme/app', 'toolkit/second-slice'));
+  chats.write(record('other-repo-chat', 'github.com/acme/other', 'toolkit/elsewhere'));
+  assert.equal(chats.list().length, 2, 'both records read');
+  assert.equal(fx.assign('G0', 'g0-other', { issue: OTHER }).error, null);
+  const run = fx.assign('G0', 'g0-next');
+  fx.refuses(run, 'LANE_CAP', 'the cap');
+  assert.match(run.error.message, /every lane is in use \(1 of 1: /, 'the count holds only recorded gates');
+  assert.match(run.error.message, /Not counted, because no gate record names it: 1 builder chat on this computer \(toolkit\/second-slice\)\./);
 });
 
 // When the caps disagree the lane cap wins: a full lane cap refuses a G1 build with PR-cap room, and a fix
@@ -453,7 +504,7 @@ test('PR 1935 G2 L3: with no readable settings file the lane cap is the default 
 // A start that adds no lane (the successor of a live G1 on its own task) passes a full lane cap.
 test('the caps disagree: the lane cap always comes first, and the PR cap never gets around it', () => {
   const full = fixture();
-  full.lanes(2);
+  full.lanes(1);
   assert.equal(full.assign('G0', 'g0-other', { issue: OTHER }).error, null);
   full.refuses(full.assign('G1', 'g1-a1'), 'LANE_CAP', 'lane cap full, PR cap empty');
   full.github.addPr(150, { head: sha(150), contexts: GREEN, branch: 'task/424', body: `Refs #${TASK}` });
@@ -464,11 +515,11 @@ test('the caps disagree: the lane cap always comes first, and the PR cap never g
   pr.refuses(pr.assign('G1', 'g1-a1'), 'OPEN_PR_CAP', 'a free lane, the PR cap full');
   assert.equal(pr.assign('G0', 'g0-a1').error, null, 'G0 is outside the PR cap');
   const own = fixture();
-  own.lanes(2);
+  own.lanes(1);
   own.setGate(TASK, { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-lost', role: 'G1' } });
   const next = own.assign('G1', 'g1-next', { extra: ['--supersede', '--reason', 'session lost'] });
   assert.equal(next.error, null, `a successor on its own task adds no lane: ${next.error?.message}`);
-  own.refuses(own.assign('G0', 'g0-other', { issue: OTHER }), 'LANE_CAP', 'another task with both lanes in use');
+  own.refuses(own.assign('G0', 'g0-other', { issue: OTHER }), 'LANE_CAP', 'another task with the one lane in use');
 });
 
 // The merge train's `load` and `find` (INT-TK421-1643, G0 plan slice S2): the open-PR cap's load and

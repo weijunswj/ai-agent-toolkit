@@ -579,25 +579,26 @@ function refuseUnstartedAgentUat(context, parentDoc, role) {
 }
 
 // The one start check for a gate (INT-TK421-1673: one feature, two layers). Layer 1, the lane cap, holds
-// every start (G0, G1 and G2) and always comes first: the start must not take the lanes in use
-// (programme-state.cjs lanesInUse, which counts a task's builder and reviewer as one lane) past this
-// computer's live lanes (toolkit-controller-settings.cjs liveLanes). A start that adds no lane (a reviewer
-// beside its builder, a successor, a repeated order) passes; so does every start with no lane cap
-// (`uncapped`); with no readable settings file the cap is Toolkit's default (laneCapOf). Layer 2, the PR
-// cap, runs only once layer 1 passes and holds G1 builds (refuseNewBuild); its exceptions (fix rounds with --for-pr,
-// successors of a live G1) never get around layer 1, and it never frees or adds a lane. One refusal
-// names the layer that stopped the start. `next` turns the task's document into the one the start would
-// write, so the count is the real one; nothing is written here.
+// every start (G0, G1 and G2) and always comes first: the start must not take the gate chats working now
+// (programme-state.cjs lanesInUse: one lane each, whichever task it is on, INT-TK421-1738) past this
+// computer's lane cap (toolkit-controller-settings.cjs liveLanes). While a finished build waits for a review
+// nobody started, a new plan or build also leaves that review its lane. Nothing running is ever stopped. A
+// start that adds no lane (a successor, a repeated order) passes; so does every start with no lane cap, which
+// is the default. Layer 2, the PR cap, runs only once layer 1 passes and holds G1 builds (refuseNewBuild); its
+// exceptions (fix rounds with --for-pr, successors of a live G1) never get around layer 1, and it never frees or
+// adds a lane. One refusal names the layer that stopped the start. `next` turns the task's document into the
+// one the start would write, so the count is the real one; nothing is written here.
 // It returns what the start does to the task's borrow record (programme-lane-home.cjs startDecision).
 function refuseStart(context, parentDoc, { issue, role, forPr = null, successor = false, next }, deps) {
-  const lanes = laneCapRefusal(context, parentDoc, { issue, role, next }, deps);
+  const lanes = laneCapRefusal(context, parentDoc, { issue, role, newWork: role === 'G0' || (role === 'G1' && forPr === null && !successor), next }, deps);
   if (lanes?.code) throw new ProgrammeError(lanes.code, lanes.message);
   refuseNewBuild(context, parentDoc, { issue, role, forPr, successor }, deps);
   return lanes?.decision || null;
 }
 
-function laneCapRefusal(context, parentDoc, { issue, role, next }, deps) {
+function laneCapRefusal(context, parentDoc, { issue, role, newWork, next }, deps) {
   const live = laneCapOf(context);
+  if (live === null) return { code: 'LANE_CAP', message: `${role} not assigned: this computer's controller settings file cannot be used, so how many gate chats may work at once is not known. See what is wrong with toolkit-controller-settings.cjs show --here, and fix or remove the file on the owner's word. Nothing was written.` };
   // With no lane cap every start has its own lane, so a start never borrows and drops any borrow record.
   if (!Number.isSafeInteger(live)) return { decision: { clear: true } };
   const snapshot = context.store.readSnapshot();
@@ -612,19 +613,43 @@ function laneCapRefusal(context, parentDoc, { issue, role, next }, deps) {
   const total = state.lanesInUse(parentDoc, new Map(docs).set(issue, after), facts(new Map(docs).set(issue, after)));
   // A start that fits only on a blocked home's lent lane borrows it (INT-TK421-1707, -1708).
   const decision = laneHome.startDecision({ cap: live, before, after: total, issue, lanes: board.lanes, recorded: laneHome.borrowHome(docs.get(issue)) !== null });
-  if (total <= before || total <= live) return { decision };
-  return { code: 'LANE_CAP', message: `${role} not assigned: the lane cap comes first, and every lane is in use (${before} of ${live}; G0, G1 and G2 sessions count together, a builder and its reviewer on one task as one lane). The open-PR cap never frees a lane, and fix rounds and successors still need one. Finish or close a gate first, or the owner raises the lane cap (toolkit-controller-settings.cjs set --here --live-lanes <n or uncapped>). Nothing was written.` };
+  if (total <= before) return { decision };
+  const full = total > live;
+  const due = newWork ? state.reviewsDue(parentDoc, docs, nowText(deps)).filter(number => number !== issue) : [];
+  if (!full && total + due.length <= live) return { decision };
+  const refs = list => list.map(number => `#${number}`).join(', ');
+  const working = state.gatesWorking(parentDoc, docs, board);
+  const said = `${before} of ${live}${working.length ? `: ${working.map(gate => `#${gate.issue} ${gate.role}${gate.quiet ? ' (quiet for a day, so counted until you confirm or close it)' : ''}`).join(', ')}` : ''}`;
+  const reviews = due.length ? ` The review of ${refs(due)} goes before a new plan or build.` : '';
+  const why = full ? `every lane is in use (${said}).${reviews}` : `${live - before === 1 ? 'the one free lane is' : `the ${live - before} free lanes are`} for finished builds that wait for their review (${said}).${reviews}`;
+  return { code: 'LANE_CAP', message: `${role} not assigned: the lane cap comes first, and ${why} A lane is one working gate chat (G0, G1 or G2), whichever task it is on; parked chats, chats waiting for the owner and the controller take none.${unseenNote(context, docs, deps)} The open-PR cap never frees a lane, and fix rounds still need one. Nothing running is stopped: wait for a gate to end, or the owner raises the cap (toolkit governance, Live lanes). Nothing was written.` };
 }
 
-// The lane cap a start is held to: this computer's settings (a count, or `uncapped` for no cap), else
-// Toolkit's default (controller-settings-default.json, 1 lane) where there is no readable settings file:
-// none made yet, a file that cannot be read, or no place for one (the cloud sweep running holder orders,
-// a repository Toolkit cannot identify). The failure this prevents: a start with no readable settings
-// was held by nothing, though the default is 1 lane (PR 1935 G2 L3).
+// The lane cap a start is held to (toolkit-controller-settings.cjs liveLanes): the owner's count, 'uncapped'
+// for no cap, or null for a settings file that cannot be used, which holds the start with that reason. Where
+// there is no place for settings (the cloud sweep running holder orders, a repository Toolkit cannot identify)
+// the owner set no number, so there is no cap.
 function laneCapOf(context) {
   const settings = require('../../../repo/scripts/toolkit-controller-settings.cjs');
-  const live = context.settingsHome ? settings.liveLanes({ ...context.settingsHome, repository: context.repository }) : null;
-  return Number.isSafeInteger(live) || live === settings.UNCAPPED ? live : settings.defaultSettings().live_lanes;
+  return context.settingsHome ? settings.liveLanes({ ...context.settingsHome, repository: context.repository }) : settings.UNCAPPED;
+}
+
+// The builder chats at work on this computer that no gate record names (toolkit-gate-chats.cjs unrecorded),
+// such as a second builder on one task, which `assign` cannot record. The lane count cannot see them, so it is
+// said beside the count and never added to it. [] where this run reads no user-state folder.
+function unseenChats(context, docs, deps) {
+  if (context.cloud || deps.rehearsal || (deps.originUrl && !deps.userStateDir)) return [];
+  const recorded = new Set([...docs.values()].flatMap(doc => (doc?.private?.gate_sessions || []).filter(entry => entry.session).map(entry => attentionCache.gateSessionHash(entry.session))));
+  try {
+    const { GateChats } = require('../../../repo/scripts/toolkit-gate-chats.cjs');
+    return new GateChats({ directory: deps.userStateDir || require('../../../repo/scripts/toolkit-user-state.cjs').userStateDirectory(), now: () => Date.parse(nowText(deps)) })
+      .unrecorded({ repository: context.repository, recorded }).map(record => record.tie.branch);
+  } catch { return null; }
+}
+function unseenNote(context, docs, deps) {
+  const branches = unseenChats(context, docs, deps);
+  if (branches === null) return ' This computer\'s gate chat records could not be read, so a chat with no gate record may be working uncounted.';
+  return branches.length ? ` Not counted, because no gate record names ${branches.length === 1 ? 'it' : 'them'}: ${branches.length} builder ${branches.length === 1 ? 'chat' : 'chats'} on this computer (${branches.join(', ')}).` : '';
 }
 
 // Layer 2 of the start check. A ready PR holds its own task's next build, and at the open-PR cap new builds
@@ -724,9 +749,10 @@ function parentOf(issue) {
 // documents as they stand now, and the open pull requests' G2 verdicts read live, as the sweep's board
 // reads them (a PASS at a task's head that lists fixes is the builder's fix, not the controller's merge).
 // Read-only: nothing is written. Verdicts that could not be read leave a waiting task's merge as the
-// chore, and the result says so (`verdicts_unread`). `lanes` holds the tasks their lanes hold
-// (state.heldTasks) and this computer's live lanes (toolkit-controller-settings.cjs), or null where it
-// keeps none, for the lane-hop flag (laneHop).
+// chore, and the result says so (`verdicts_unread`). `lanes` holds the gate chats working now
+// (state.gatesWorking), this computer's lane cap (toolkit-controller-settings.cjs; null for a settings file
+// that cannot be used), the finished builds whose review goes first (state.reviewsDue) and what the count
+// cannot see (unseenNote).
 function queueOf(context, deps = {}) {
   const parentDoc = readParent(context);
   const snapshot = context.store.readSnapshot();
@@ -734,28 +760,14 @@ function queueOf(context, deps = {}) {
   const read = state.readBoardVerdicts({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), binding: context.binding, now: nowText(deps) });
   const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), verdicts: read.verdicts, verdictsUnread: read.unread }).facts(parentDoc, children);
   const queue = state.explainQueue(parentDoc, children, facts);
-  const held = state.heldTasks(parentDoc, children, facts);
-  const live = context.settingsHome ? require('../../../repo/scripts/toolkit-controller-settings.cjs').liveLanes({ ...context.settingsHome, repository: context.repository }) : null;
-  const lanes = { held, live: Number.isSafeInteger(live) || live === 'uncapped' ? live : null };
-  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue, lanes: { ...lanes, hop: laneHop(lanes, queue.next) },
+  const lanes = { working: state.gatesWorking(parentDoc, children, facts), live: laneCapOf(context), reviews: state.reviewsDue(parentDoc, children, nowText(deps)), unseen: unseenNote(context, children, deps).trim() };
+  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue, lanes,
     ...(read.unread ? { verdicts_unread: read.unread } : {}) };
-}
-
-// The lane-hop flag (INT-TK421-1603, -1604): a lane stays on its task until every row is done, so a new
-// task starts only while fewer tasks are held than there are live lanes. More held tasks than lanes means
-// a lane already left a task with open rows (`over`); as many means the next pick, if it is not a held
-// task, would (`next`). Null when nothing hops, the live lanes are unknown, or there is no lane cap
-// (`uncapped`, INT-TK421-1673).
-function laneHop({ held, live }, next) {
-  if (live === null || live === 'uncapped') return null;
-  if (held.length > live) return { kind: 'over', held: held.length, live };
-  if (held.length >= live && next !== null && next !== undefined && !held.includes(next)) return { kind: 'next', held: held.length, live, next };
-  return null;
 }
 
 function formatQueue(result) {
   const { rows, cycles } = result.queue;
-  const lines = [`Pick order of #${result.parent_issue} (state revision ${result.revision}): WORKING · IN PROGRESS tasks first in work order (a lane is at work on each, so the pick skips them), then a blocked home whose lent lane comes back, then the task that borrowed it, then WORKING · LANE HELD tasks (a lane stays on its task until every row is done, through BLOCKED too), then WORKING · PAUSED tasks (in each, prerequisites met first), then QUEUED tasks in work order (priority, then quick wins (size S), then other work, then tasks marked last; a task follows the tasks it waits for (after)); a task that waits keeps its place and is skipped. Next: ${result.queue.next ? `#${result.queue.next}` : 'none'}.`,
+  const lines = [`Pick order of #${result.parent_issue} (state revision ${result.revision}): WORKING · IN PROGRESS tasks first in work order (a lane is at work on each, so the pick skips them), then a blocked home whose lent lane comes back, then the task that borrowed it, then WORKING · LANE HELD tasks (started, with rows left and no chat on them now, so they come before a new task), then WORKING · PAUSED tasks (in each, prerequisites met first), then QUEUED tasks in work order (priority, then quick wins (size S), then other work, then tasks marked last; a task follows the tasks it waits for (after)); a task that waits keeps its place and is skipped. Next: ${result.queue.next ? `#${result.queue.next}` : 'none'}.`,
     ...(rows.length ? rows.map(row => `${row.place}. #${row.issue} · ${{ QUEUED: 'queued', [state.NOW_IN_PROGRESS]: 'working', [state.NOW_LANE_HELD]: 'held' }[row.band] || 'paused'} · ${row.step} · ${row.why}`) : ['No paused or queued tasks.']),
     ...cycles.map(loop => `Loop (after set aside, DEPENDENCY_CYCLE): ${loop.map(number => `#${number}`).join(', ')}`),
     ...(result.verdicts_unread ? [`G2 verdicts not read (${result.verdicts_unread}): a merge due here may be a builder's fix due.`] : []),
@@ -763,14 +775,14 @@ function formatQueue(result) {
   return `${lines.join('\n')}\n`;
 }
 
-// The held tasks and the lane-hop flag under the pick order.
+// The gate chats working now against the lane cap, under the pick order.
 function laneLines(lanes) {
   if (!lanes) return [];
-  const named = lanes.held.length ? lanes.held.map(number => `#${number}`).join(', ') : 'none';
-  const lines = [`Held by their lanes (open rows, no prerequisite block): ${named}; live lanes: ${lanes.live === null ? 'unknown on this computer, so lane-hops were not checked' : lanes.live === 'uncapped' ? 'no cap, so nothing is a lane-hop' : lanes.live}.`];
-  if (lanes.hop?.kind === 'over') lines.push(`Lane-hop: ${lanes.hop.held} tasks are held for ${lanes.hop.live} lanes, so a new task started while a lane's task still had open rows. Finish a held task before starting another.`);
-  if (lanes.hop?.kind === 'next') lines.push(`Lane-hop: every lane holds a task (${lanes.hop.held} of ${lanes.hop.live}), so starting #${lanes.hop.next} now would leave a task with open rows. Go back to a held task, or record its prerequisite block.`);
-  return lines;
+  const cap = lanes.live === null ? 'not known (the controller settings file on this computer cannot be used)' : lanes.live === 'uncapped' ? 'no cap' : `${lanes.live} at once`;
+  const working = lanes.working.map(gate => `#${gate.issue} ${gate.role}${gate.quiet ? ' (quiet for a day)' : ''}`).join(', ') || 'none';
+  return [`Gate chats working now: ${working} (${lanes.working.length}; cap: ${cap}).`,
+    ...(lanes.reviews.length ? [`Reviews that go first: ${lanes.reviews.map(number => `#${number}`).join(', ')} (a finished build waits).`] : []),
+    ...(lanes.unseen ? [lanes.unseen] : [])];
 }
 
 // The tasks waiting on the owner (state.ownerWaits), from the children's documents as they stand
@@ -920,8 +932,8 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   attentionCache.writeCache(context.repository, { complete, net, ...owner, holder, heldLandings }, deps);
 }
 
-// The lanes in use, the next tasks a free lane takes, the controller's chores, the held tasks and the builds, for the turn-end check's free-lane,
-// lane-hop, free build slot and working-chat halves (INT-TK421-1526): { lanes } or { lanes: null, lanesUnknown }. The board facts read the
+// The lanes in use, the reviews that go first, the next tasks a free lane takes, the controller's chores, the held tasks and the builds, for the
+// turn-end check's free-lane, free build slot and working-chat halves (INT-TK421-1526): { lanes } or { lanes: null, lanesUnknown }. The board facts read the
 // live gates' checkpoint journals from the store. Accepted gap: a native blocked-by is not read here (it needs a GitHub read per
 // task), so a pick blocked only that way is named; the controller's start reads the task first.
 function laneFacts(context, parentDoc, docs, deps) {
@@ -930,7 +942,7 @@ function laneFacts(context, parentDoc, docs, deps) {
     // The builds the open-PR cap counts, and the chats at work; a list past the cache's limit is unknown (null), never cut short.
     const { builds } = state.buildTasks(docs);
     const working = [...docs].flatMap(([issue, doc]) => workingChats(doc).map(session => ({ issue, session })));
-    return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks: takeoverWork.lanePicks(parentDoc, docs, board, attentionCache.LANE_PICKS), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
+    return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), reviews: state.reviewsDue(parentDoc, docs, nowText(deps)).slice(0, attentionCache.LANES_HELD_LIMIT), picks: takeoverWork.lanePicks(parentDoc, docs, board, attentionCache.LANE_PICKS), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
       held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT), builds: builds.length > attentionCache.BUILDER_LIMIT ? null : builds, working: working.length > attentionCache.BUILDER_LIMIT ? null : working } };
   } catch (error) {
     if (!error.code) throw error;

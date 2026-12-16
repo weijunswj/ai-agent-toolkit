@@ -335,7 +335,7 @@ function settingsOf(get, binding, local) {
       return { state: 'unreadable', text: `not readable: ${error.message.replace(/\.$/, '')}; it is never replaced: fix or remove it on the owner's word`, store: null };
     }
     if (!same(value.repository, binding.repository)) return { state: 'unreadable', text: `saved for ${value.repository}, not this repository, so not used`, store: null };
-    return { state: 'set', text: `${describe(value)} (this computer)${then(value)}`, store: null, lanes: value.live_lanes };
+    return { state: 'set', text: `${describe(value)} (this computer)${then(value)}`, store: null, lanes: settings.lanesFrom(value) };
   }
   // None on this computer yet: the takeover makes it, from the store's copy where an older Toolkit kept one.
   const store = binding.store || {};
@@ -373,7 +373,7 @@ function settleSettings(fact, { local, binding, transport }) {
   const said = settings.stated({ settings: made.settings, app: appOf(local) });
   const describe = said.text;
   const then = said.ask ? `; ${said.ask}` : '';
-  const lanes = made.settings.live_lanes;
+  const lanes = settings.lanesFrom(made.settings);
   // A file that appeared since the dry run (made is null) is used as it is; the store copy stays.
   if (made.made === null) return { lanes, state: 'set', text: `${describe} (this computer, already there${fact.store ? `; the evidence store's copy at ${settings.storePath(binding.repository)} was left in place` : ''})${then}`, store: null };
   if (made.made !== 'store') return { lanes, state: 'set', text: `${describe} (this computer, made from Toolkit's default)${then}`, store: null };

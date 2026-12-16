@@ -110,13 +110,15 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover })
   const waits = landing.ownerWait || [];
   let live = null;
   try { live = liveLanes(); } catch { live = null; }
-  const lanesFree = Number.isInteger(live) ? Math.max(0, live - cache.lanes.in_use) : Infinity;
+  // A finished build's review takes a free lane before a new build does (programme-state.cjs reviewsDue).
+  const reviews = cache.lanes.reviews || [];
+  const lanesFree = Number.isInteger(live) ? Math.max(0, live - cache.lanes.in_use - reviews.length) : Infinity;
   const chosen = cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr) && !held.has(entry.issue)).slice(0, Math.min(free, lanesFree)).map(entry => entry.issue);
   const waiting = chosen.filter(issue => cover?.build(issue));
   const picks = chosen.filter(issue => !waiting.includes(issue));
   if (!picks.length) return out;
   const already = waiting.length ? `; ${waiting.map(issue => `#${issue}`).join(', ')} already wait${waiting.length === 1 ? 's' : ''} to start at the owner's next message` : '';
-  const short = chosen.length < free ? `; ${lanesFree < free ? `only ${plural(lanesFree, 'lane')} free (${cache.lanes.in_use} of ${live} in use)` : 'the pick order names no more'}` : '';
+  const short = chosen.length < free ? `; ${lanesFree < free ? `only ${plural(lanesFree, 'lane')} free (${cache.lanes.in_use} of ${live} in use${reviews.length ? `, and the review of ${reviews.map(issue => `#${issue}`).join(', ')} goes first` : ''})` : 'the pick order names no more'}` : '';
   out.items.push({ key: `slots:${picks.join(',')}:${report.count}`, section: 'slots', daily: true, live: true,
     text: `${report.line}. ${plural(free, 'build slot')} free, one start each: the pick order's next ${picks.length === 1 ? 'task is' : 'tasks are'} ${picks.map(issue => `#${issue}`).join(', ')} (held, then paused work first, then the queue; a controller chore is never the pick${held.size ? `, nor a task whose own ready PR waits to land` : ''})${already}${short}; where your own rules rank or reserve slots differently, pick by those` });
   out.picked = true;
