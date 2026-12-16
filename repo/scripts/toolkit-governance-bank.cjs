@@ -38,6 +38,8 @@ const AFTER_MERGE = `After the merge, Toolkit also turns on, without asking agai
 const TICKETS_BASENAME = 'governance-bank-tickets.v1.json';
 const TICKETS_SCHEMA = 'toolkit.governance-bank-tickets.v1';
 const MAX_AGE_MS = 30 * 60 * 1000;
+// A note too old to answer is kept this long, only so a late reply is told why it did not count.
+const LATE_MS = 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 32;
 const TICKET = /^[0-9a-f]{32}$/;
 const EPOCH = /^[0-9a-f]{32}$/;
@@ -258,11 +260,15 @@ const MERGE_TICKET = Object.freeze({ summary: 'A change they ask for in words co
 // background, and shows the result, so the owner never types the command again to see it.
 const agentsWait = () => `Agents: this line is for you alone. Show the owner the lines above exactly as printed, leaving out this line. Then, in this same turn, run node "${script()}" setup --wait once, in the background where your app has one, and ask the owner nothing meanwhile: it waits for this step by itself, up to ${require('./toolkit-governance-journey.cjs').SWEEP_WAIT_MINUTES} minutes, and prints the result. Show that result as printed and follow its own Agents line. Never start a second wait for the same step, and never run a command shown to the owner.`;
 
+// A prompt check the host stopped or never started cannot say so itself, so the agent is told beforehand
+// what a reply that comes with nothing from Toolkit means.
+const unheard = () => `If their reply comes with no Toolkit line, Toolkit's check did not run for it: tell them in one line that it was not recorded, then run node "${script()}" setup and show its output again.`;
+
 // Under a setup step (toolkit-governance-journey.cjs).
-const agentsJourney = () => 'Agents: this line is for you alone. Put the step above in your closing message as printed, leaving out this line, and end your turn; how its question shows (text, a card or the end-of-turn box) is the app\'s choice. The reply, typed or tapped, comes back to you with a one-use ticket: send it as that ticket says. Never answer for them, and never show the step again after they reply.';
+const agentsJourney = () => `Agents: this line is for you alone. Put the step above in your closing message as printed, leaving out this line, and end your turn; how its question shows (text, a card or the end-of-turn box) is the app's choice. The reply, typed or tapped, comes back to you with a one-use ticket: send it as that ticket says. Never answer for them, and never show the step again after they reply, unless Toolkit says to. ${unheard()}`;
 
 // Under the governance summary (toolkit-governance-summary.cjs).
-const agentsSummary = () => `Agents: this line is for you alone. Show the owner the lines above exactly as printed, code blocks from Toolkit included, leaving out this line, then stop. Never run a command above yourself. When the owner says they have run them, run node "${script()}" setup again and show its output. A change they ask for in words comes back with a one-use ticket: send it as that ticket says.`;
+const agentsSummary = () => `Agents: this line is for you alone. Show the owner the lines above exactly as printed, code blocks from Toolkit included, leaving out this line, then stop. Never run a command above yourself. When the owner says they have run them, run node "${script()}" setup again and show its output. A change they ask for in words comes back with a one-use ticket: send it as that ticket says. ${unheard()}`;
 
 // ---- reply tickets ------------------------------------------------------------------------------
 
@@ -296,8 +302,9 @@ class BankTickets {
     this.#now = now;
   }
 
-  // Unreadable or damaged state holds: nothing is shown as answerable and no ticket is given. A file
-  // an older Toolkit wrote has no `agreed` record; it reads as none.
+  // Unreadable or damaged state holds: nothing is shown as answerable and no ticket is given, until the
+  // prompt check that found it damaged clears it (clearDamaged). A file an older Toolkit wrote has no
+  // `agreed` record; it reads as none.
   #read() {
     let text;
     try { text = fs.readFileSync(this.#file, 'utf8'); } catch (error) {
@@ -313,14 +320,14 @@ class BankTickets {
     return { ...parsed, agreed: parsed.agreed || {} };
   }
 
-  #fresh(entry) {
-    return Boolean(entry) && typeof entry === 'object' && Date.parse(entry.at) >= this.#now().getTime() - MAX_AGE_MS && EPOCH.test(String(entry.epoch));
+  #fresh(entry, age = MAX_AGE_MS) {
+    return Boolean(entry) && typeof entry === 'object' && Date.parse(entry.at) >= this.#now().getTime() - age && EPOCH.test(String(entry.epoch));
   }
 
   #save(data) {
-    const keep = record => Object.fromEntries(Object.entries(record).filter(([, entry]) => this.#fresh(entry))
+    const keep = (record, age) => Object.fromEntries(Object.entries(record).filter(([, entry]) => this.#fresh(entry, age))
       .sort((a, b) => String(b[1].at).localeCompare(String(a[1].at))).slice(0, MAX_SESSIONS));
-    const text = `${JSON.stringify({ schema: TICKETS_SCHEMA, shown: keep(data.shown), tickets: keep(data.tickets), agreed: keep(data.agreed || {}) })}\n`;
+    const text = `${JSON.stringify({ schema: TICKETS_SCHEMA, shown: keep(data.shown, LATE_MS), tickets: keep(data.tickets), agreed: keep(data.agreed || {}) })}\n`;
     fs.mkdirSync(path.dirname(this.#file), { recursive: true });
     const temp = `${this.#file}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
     try {
@@ -370,6 +377,25 @@ class BankTickets {
     const data = this.#read();
     const entry = typeof sessionId === 'string' && Object.hasOwn(data.shown, sessionId) ? data.shown[sessionId] : null;
     return this.#fresh(entry) && entry.epoch === epoch ? entry : null;
+  }
+
+  // What the owner's next reply in this session would meet: { state, entry }, state being 'waits' (it gets
+  // the ticket), 'reopened' (shown in an earlier run of the chat), 'late' (shown over half an hour ago),
+  // 'answered' (an earlier message got the ticket and it is not used yet) or 'none'. Read only; throws when
+  // the note cannot be read.
+  standing(sessionId, epoch) {
+    const data = this.#read();
+    const of = record => (typeof sessionId === 'string' && Object.hasOwn(record, sessionId) ? record[sessionId] : null);
+    const shown = of(data.shown), ticket = of(data.tickets);
+    if (this.#fresh(shown, LATE_MS)) return { state: shown.epoch !== epoch ? 'reopened' : this.#fresh(shown) ? 'waits' : 'late', entry: shown };
+    return this.#fresh(ticket) && ticket.epoch === epoch ? { state: 'answered', entry: ticket } : { state: 'none', entry: null };
+  }
+
+  // Removes a note file whose content is damaged, so the questions can be shown and answered again: it holds
+  // only half-hour notes and tickets, and losing them grants nothing. A file that only could not be read now
+  // is left as it is.
+  clearDamaged() {
+    try { this.#read(); } catch (error) { if (error.code === 'BANK_TICKETS_MALFORMED') fs.rmSync(this.#file, { force: true }); }
   }
 
   // Whether this run has questions waiting for the owner's reply or a live ticket.

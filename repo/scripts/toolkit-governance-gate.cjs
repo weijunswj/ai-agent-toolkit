@@ -41,8 +41,9 @@ const governance = require('./toolkit-governance-state.cjs');
 const bindingCache = require('./toolkit-governance-binding.cjs');
 const { normaliseHost } = governance;
 const { MAX_DELIVERIES, deliveryHash, currentReceipts, deliveryReceipt } = require('./toolkit-projects-delivery.cjs');
-const { BankTickets, REMOVE_TURN_OFF, bankTicketContext, bankTicketCommand, removeTicketCommand } = require('./toolkit-governance-bank.cjs');
-const { programmeCommand } = require('./toolkit-user-state.cjs');
+const { BankTickets, REMOVE_QUESTION, REMOVE_TURN_OFF, bankTicketContext, bankTicketCommand, removeTicketCommand } = require('./toolkit-governance-bank.cjs');
+const { UNHEARD, UnheardReply, unreadReason } = require('./toolkit-governance-unheard.cjs');
+const { managedScript, programmeCommand } = require('./toolkit-user-state.cjs');
 
 // Earlier versions kept held messages in this file. Nothing is held now; the session-start hook
 // removes the file, which is Toolkit's own, because its text is never delivered again.
@@ -132,8 +133,9 @@ function hasFrameMarkup(text) {
 }
 // Whether a message is the user's own words that a reply ticket may be given for: the trigger
 // message of a Projects envelope from the person the session works for, or bare text with no tags
-// (a coordinator's relay, a reminder or a scheduled task is never one).
-function ownTyped(message) { return message.text.trim() !== '' && (message.wrapped ? message.approvalEligible === true : !message.markup && !hasFrameMarkup(message.text)); }
+// (a coordinator's relay, a reminder or a scheduled task is never one). `other` is the host entry's own proof
+// that the app or another session sent it (PromptHold `author`), whatever its text.
+function ownTyped(message) { return message.other !== true && message.text.trim() !== '' && (message.wrapped ? message.approvalEligible === true : !message.markup && !hasFrameMarkup(message.text)); }
 function ownerMessage(prompt) {
   const text = String(prompt || '');
   const wake = WAKE.exec(text);
@@ -1072,8 +1074,7 @@ const REASK_LINE = 'Toolkit: your reply could not be matched to the confirmation
 const REPLY_LOST = 'Toolkit: the local reply state could not be read, so nothing can be recorded from this message. Restore its read/write access or an intact local copy and keep spent delivery receipts; `toolkit governance enable` or `toolkit governance disable` as a message still works.';
 // The note that this run was asked could not be saved, so no answer in chat can be matched to it.
 const UNSAVED_LINE = `Toolkit could not note that it asked (its user-state folder could not be written), so an answer in chat cannot be recorded and this question comes with each message until that works. To decide now, run ${terminalCommand('enable')} or ${terminalCommand('disable')} in your own terminal.`;
-const BANK_MOVED = 'Toolkit: this repository\'s session mark changed since Toolkit\'s governance questions were shown, so this reply cannot answer them. If it was meant as the answer, tell the user in one line that it was not recorded because another session started here, and that they can type toolkit governance to see the questions again. Do not show them yourself.';
-const BANK_LOST = 'Toolkit: the reply to Toolkit\'s governance questions could not be kept (its local state could not be written), so nothing can be recorded from it. If it was meant as the answer, tell the user in one line that it was not recorded, and that they can type toolkit governance to see the questions again. Do not show them yourself.';
+const UNHEARD_REPLY = new UnheardReply({ managedScript, removeQuestion: REMOVE_QUESTION, rule: NEVER_OWNER });
 const MOVED_LINE = 'Toolkit: another session started in this repository since Toolkit asked, so nothing was recorded and Toolkit asks again.';
 // A session the session-start hook never marked cannot be asked once or answer in chat.
 const BARE_LINE = `Toolkit governance: this repository has no governance decision yet, so it counts as off. This session started before Toolkit could note it, so the user decides in a new session or by running ${terminalCommand('enable')} or ${terminalCommand('disable')} in their own terminal. ${NEVER_OWNER}`;
@@ -1161,6 +1162,16 @@ class PickerNotes {
   }
 }
 
+// The line for the session start after a compaction while a question of Toolkit's waits for the owner in this
+// run, or ''. The compaction drops what the agent was told under the question, so it is said again.
+function waitingQuestionLine(input, { registryOptions = {}, now } = {}) {
+  try {
+    const sessionId = sessionIdOf(input);
+    const { state, entry } = new BankTickets({ registryOptions, now }).standing(sessionId, new SessionEpochs({ registryOptions, now }).get(sessionId));
+    return state === 'waits' ? UNHEARD_REPLY.waits(entry) : '';
+  } catch { return ''; }
+}
+
 // ---- prompt decision --------------------------------------------------------------------------
 
 // The host-neutral UserPromptSubmit decision: { action: 'pass' } | { action: 'pass', context } |
@@ -1213,9 +1224,12 @@ class PromptHold {
 
   // `card` is the owner's tap on a question card (carded): the reply in place of a typed message. It
   // is only ever read as a reply to a question that waits in this run; it never starts one.
-  #decide({ cwd, prompt, sessionId = null, card = null }) {
+  // `author` is the host entry's own reading of who sent the message: 'other' (the app or another session, by
+  // the app's records), 'owner', 'unsure' (it may be the owner's, and nothing shows it) or null (not known:
+  // the text alone decides).
+  #decide({ cwd, prompt, sessionId = null, card = null, author = null }) {
     // The owner's reply to Toolkit's governance questions shown in this run comes first, in any repository state.
-    const banked = this.#bankReply(prompt, sessionId, card);
+    const banked = this.#bankReply(prompt, sessionId, card, author);
     if (banked) return banked;
     const verdict = this.#gate.evaluate(cwd, { sessionId, refreshPending: !card });
     if (!verdict.open) {
@@ -1224,7 +1238,7 @@ class PromptHold {
       return verdict.reason === 'unavailable' ? { action: 'pass', context: unavailableText(verdict.state?.state === 'UNAVAILABLE' ? causeOf(verdict.state) : PROPOSAL_CAUSE) } : { action: 'pass' };
     }
     // Answers are read from the user's own reply; every other message is ordinary work.
-    const message = card ? { text: card, id: null, wrapped: false, markup: false, approvalEligible: false } : ownerMessage(String(prompt || ''));
+    const message = card ? { text: card, id: null, wrapped: false, markup: false, approvalEligible: false } : PromptHold.#sent(prompt, author);
     const answer = !card && ownTyped(message) ? ANSWER.exec(message.text) : null;
     // A session another session or a launcher started is never asked and never answers.
     if (this.#launched(sessionId)) return answer ? { action: 'block', reason: LAUNCHED_TEXT } : { action: 'pass' };
@@ -1261,7 +1275,8 @@ class PromptHold {
       try { this.#asked.closeWindow(id, sessionId); } catch { /* the next message gets a ticket that can record nothing new */ }
       return this.#afterAsked(cwd, answer, verdict, sessionId, marks);
     }
-    if (!card && !ownTyped(message)) return { action: 'pass' };
+    const unread = !card && !ownTyped(message) ? unreadReason(message, author) : null;
+    if (unread === 'ignore') return { action: 'pass' };
     // After the agent asked the user to confirm one answer, their next own reply is read only as
     // the reply to that question. Otherwise the next own reply after the question may be the
     // answer in any words, a bare yes included (without a hold, "yes" may also answer something the
@@ -1270,6 +1285,11 @@ class PromptHold {
     try { pending = this.#tickets.pending(sessionId, marks.session); } catch { lost = true; }
     try { open = this.#asked.window(id, sessionId); } catch { open = false; }
     if (!pending && !open) return { action: 'pass' };
+    // It may be the owner's reply and cannot be read as one: said so, with the question again; both stay open.
+    if (unread) {
+      if (pending) return PromptHold.#unclaimed({ reason: `Toolkit: ${UNHEARD[unread]}, so nothing was recorded. ${PromptHold.reask({ pending })}` });
+      return this.#ask(verdict, `Toolkit: if your last message was your answer to this, it was not recorded: ${UNHEARD[unread]}.`);
+    }
     // A session that started in the repository since the question may have been shown it instead,
     // so the reply is not read: the question goes out again with this message.
     if (open && this.#asked.repositoryMark(id, sessionId) !== marks.repository) {
@@ -1292,36 +1312,56 @@ class PromptHold {
   // (toolkit-governance.cjs setup) gets a one-use ticket; null when none waits in this run. A launched
   // session, a message that is not the user's own, a repeated Projects delivery or a reply after the
   // repository's session mark changed gets none, and they must be shown again. `card` is the owner's
-  // tap on a question card in place of a typed message.
-  #bankReply(prompt, sessionId, card = null) {
+  // tap on a question card in place of a typed message. A reply that cannot count never ends in silence: the
+  // agent is told why and shows the question again (toolkit-governance-unheard.cjs). A message the app or another session sent is
+  // no reply, so it changes nothing and the question waits on.
+  #bankReply(prompt, sessionId, card = null, author = null) {
     if (typeof sessionId !== 'string' || sessionId === '') return null;
+    if (!card && author === 'other') return null;
     const epoch = this.#epochs.get(sessionId);
-    if (!EPOCH.test(String(epoch))) return null;
-    let shown = null;
-    try { shown = this.#bank.pendingFor(sessionId, epoch); } catch { return null; }
-    if (!shown) return null;
-    const message = card ? { text: card, wrapped: false, markup: false } : ownerMessage(String(prompt || ''));
-    const drop = () => { try { this.#bank.drop(sessionId); } catch { /* the note lapses in half an hour */ } };
-    if (this.#launched(sessionId)) { drop(); return { action: 'pass' }; }
-    if (!card && !ownTyped(message)) return null;
+    const told = (why, entry) => ({ action: 'pass', context: UNHEARD_REPLY.told(why, entry) });
+    let standing = null;
+    try { standing = this.#bank.standing(sessionId, epoch); } catch {
+      try { this.#bank.clearDamaged(); } catch { /* left as it is; the next message says so again */ }
+      return told('unreadable');
+    }
+    const shown = standing.entry;
+    // A second tap is most often on a card of the agent's own, so nothing is said about it.
+    if (!shown || (card && standing.state === 'answered')) return null;
+    const message = card ? { text: card, wrapped: false, markup: false } : PromptHold.#sent(prompt, author);
+    const drop = () => { try { this.#bank.drop(sessionId); } catch { /* the note lapses by itself */ } };
+    if (this.#launched(sessionId)) { drop(); return told('launched'); }
+    if (!card && !ownTyped(message)) {
+      const unread = unreadReason(message, author);
+      return unread === 'ignore' ? null : told(unread, shown);
+    }
     // Typing toolkit governance (or another phrase for it) again asks for it afresh, so it never
     // answers what was shown: the note is dropped and the toolkit-setup skill shows it. As a reply it
     // got a ticket and was told never to show the questions.
     if (!card && require('./toolkit-commands.cjs').typedCommand(message.text)?.action === 'guide') { drop(); return null; }
+    if (standing.state !== 'waits') {
+      // Said once for a question that can no longer be answered; a ticket still out stays for the message it was given with.
+      if (standing.state !== 'answered') drop();
+      return told(standing.state, shown);
+    }
     if (this.#epochs.repository(shown.repository_id) !== shown.repository_mark) {
       drop();
-      return { action: 'pass', context: `${BANK_MOVED}
-${NEVER_OWNER}` };
+      return told('moved', shown);
     }
     if (message.wrapped) {
       let accepted = false;
       try { accepted = this.#tickets.acceptDelivery(message, Date.parse(shown.at)); } catch { accepted = false; }
-      if (!accepted) { drop(); return PromptHold.#unclaimed({ reason: REPEAT_TEXT }); }
+      if (!accepted) { drop(); return told('repeated', shown); }
     }
     let ticket = null;
     try { ticket = this.#bank.issue(sessionId, epoch); } catch { ticket = null; }
-    return { action: 'pass', context: ticket ? bankTicketContext(shown, ticket, card) : `${BANK_LOST}
-${NEVER_OWNER}` };
+    return ticket ? { action: 'pass', context: bankTicketContext(shown, ticket, card) } : told('lost', shown);
+  }
+
+  // The message with the host entry's proof that the owner did not send it, when it has one.
+  static #sent(prompt, author) {
+    const message = ownerMessage(String(prompt || ''));
+    return author === 'other' ? { ...message, other: true } : message;
   }
 
   // A Projects delivery that cannot count is still let through as ordinary work; the agent is told
@@ -1997,6 +2037,7 @@ module.exports = Object.freeze({
   ANSWER_SCRIPT,
   ownerMessage,
   ownTyped,
+  waitingQuestionLine,
   hasFrameMarkup,
   sessionIdOf,
   startSession,
