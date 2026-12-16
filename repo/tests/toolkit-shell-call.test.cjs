@@ -929,4 +929,3 @@ test('readDocuments takes no here-document from a << inside ${...} or arithmetic
   assert.equal(kept.source, 'cat  <<body1  | bash\necho done');
   assert.deepEqual([bodies, kept.nested], [['git status'], []]);
 });
-
