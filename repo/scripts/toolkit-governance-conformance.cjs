@@ -195,14 +195,15 @@ function summaryReads(state, options = {}, { keepsState = false } = {}) {
 }
 
 // The governance GitHub App: set up while governance is on, nothing left behind once it is off. Read
-// only (names of the repository's variables and secrets); a missing App never counts as drift.
+// only (names of the repository's variables and secrets, and what an App that is set up may do); a
+// missing App never counts as drift, but one GitHub would refuse to sign in does.
 function appFindings(state, options) {
   let slug = null;
   try { const identity = governance.readIdentity(state.root); slug = identity.valid ? governance.remoteSlug(identity.remote) : null; } catch { slug = null; }
   if (!slug) return [];
   const read = { reader: options.appReader || governanceApp.ghReader,
     offline: options.offline === true || (!options.appReader && (options.testOnly === true || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1')) };
-  const appState = governanceApp.presence(slug, read);
+  const appState = governanceApp.appState(slug, read);
   const others = governance.enabledRepositories(options).filter(name => name.toLowerCase() !== slug.toLowerCase());
   const found = governanceApp.appFinding(state.state, slug, governance.bindingStoreRepository(state.root, options), appState, others);
   return found ? [found] : [];

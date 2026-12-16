@@ -87,7 +87,7 @@
       "how": "A new App permission needs the owner's accept on GitHub; a missing or partly set up App is named at session start from the background read.",
       "workflows": [],
       "files": [],
-      "findings": ["GOVERNANCE_APP_SET", "GOVERNANCE_APP_NOT_SET_UP", "GOVERNANCE_APP_LEFT_OVER", "GOVERNANCE_APP_UNVERIFIED"]
+      "findings": ["GOVERNANCE_APP_SET", "GOVERNANCE_APP_BLOCKED", "GOVERNANCE_APP_NOT_SET_UP", "GOVERNANCE_APP_LEFT_OVER", "GOVERNANCE_APP_UNVERIFIED"]
     },
     {
       "id": "R9",
