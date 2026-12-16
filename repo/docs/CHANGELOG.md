@@ -1,5 +1,18 @@
 # Toolkit Changelog
 
+## 3.320.2
+
+### Changed
+
+- **Update reports open with what to do:** the top of a report now says in plain words what happened and the one thing to do. After a failure it gives a ready line to paste to your AI agent, which names the report file and has the agent ask before it removes any files or commits. A success says there is nothing to do. The technical details are below, under their own heading, and the session-start line gives the same cause.
+
+### Fixed
+
+- **An update report opens once per problem, not once per app:** Claude Code and Codex taking turns on one unresolved failure no longer open it again each time. A start closes a problem only when it really got to that step and found it passed, so a healthy start of the other app, or a start that was offline, busy or stopped early, no longer makes an unsolved problem open again. A solved problem that comes back opens again, and so does a different failure under the same words. A problem already open when this release arrives can open again until Codex has the new copy too, when Claude Code and Codex take turns.
+- **Merges Toolkit cannot read whole are refused:** a merge whose `gh`, `pr` or `merge` is spelled with quotes or escapes, filled in by a variable or a substitution, or fed by `xargs` used to pass with no approval when another program ran it (`find -exec`, `watch`, a git alias). One reader now refuses any landing the command's own text shows that the merge hold has not read, whatever runs it: pull request merges, API merges, default-branch writes, `gh repo sync` and gh aliases. That includes one split by a redirection, half held in an alias or function the command sets, or sent to the API with a filled-in method or path. Commands that only mention merging still pass; text that quotes such a command is refused, so put it in a file. A landing whose words are not in the text (built by a program, kept in a file or an earlier alias, a gh extension) is still not seen.
+- **A scheduled task's chat never merges on its own:** in the Claude desktop app, a chat a scheduled task started no longer counts as the owner's for task auto-merge, even after the owner carries it on. Their typed merge line and the merge card still approve there.
+- **A cut line approves nothing:** Toolkit reads a message's first 8,000 characters, and a merge line cut by that limit (`merge 53` read as `merge 5`) is no longer taken as an approval.
+
 ## 3.320.1
 
 ### Fixed

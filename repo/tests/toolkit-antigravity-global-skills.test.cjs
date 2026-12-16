@@ -146,7 +146,7 @@ test('a copy setup cannot read never hides the copies', (t) => {
 const { spawnSync } = require('node:child_process');
 const { ManagedSkillCopies } = require('../scripts/toolkit-skill-copies.cjs');
 const { OfficialN8nSkills } = require('../scripts/toolkit-n8n-official-skills.cjs');
-const { AntigravitySessionRefresh, refreshLock, sessionRefreshCheck } = require('../scripts/toolkit-antigravity-project-skills.cjs');
+const { AntigravitySessionRefresh, refreshLock, sessionRefreshCheck, sessionRefreshLooked } = require('../scripts/toolkit-antigravity-project-skills.cjs');
 
 const N8N_REL = ['repo', 'contracts', 'third-party', 'n8n-io-skills', 'skills'];
 
@@ -352,6 +352,9 @@ test('session start refreshes only Toolkit\'s recorded Antigravity copies, from 
 test('the session-start check reports only a change or a failure', () => {
   assert.equal(sessionRefreshCheck({ status: 'not-opted-in' }), null);
   for (const status of ['current', 'not-installed', 'busy', 'no-source']) assert.equal(sessionRefreshCheck({ status }), null, status);
+  // Silence is not the same as a look: a busy refresh, or one with nothing to compare with, settles nothing.
+  for (const status of ['not-opted-in', 'current', 'not-installed', 'updated', 'failed']) assert.equal(sessionRefreshLooked({ status }), true, status);
+  for (const status of ['busy', 'no-source']) assert.equal(sessionRefreshLooked({ status }), false, status);
   const updated = sessionRefreshCheck({ status: 'updated', copied: 2, pruned: 1, source: 'abc1234def567' });
   assert.equal(updated.status, 'passed');
   assert.equal(updated.updated, true);
