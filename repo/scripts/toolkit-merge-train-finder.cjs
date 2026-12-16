@@ -440,7 +440,7 @@ function resolutionProblem(comments, head, from, facts, depth = 0) {
   if (from === null || from === undefined) return null;
   const at = String(head).slice(0, 12);
   const full = `it needs a full delta review from its last full PASS`;
-  if (from === 'invalid') return `its PASS at ${at} has a merge-resolution class line that does not read (one \`Review class: merge-resolution from=<full PASS head>\`): ${full}`;
+  if (from === 'invalid') return `its PASS at ${at} has a merge-resolution class line that does not read (it takes one \`Review class: merge-resolution from=<full PASS head>\` in its header, and no other line that names that class): ${full}`;
   const answer = facts.resolution(from, head).verdict;
   if (answer !== 'CARRY' && answer !== 'SHORT') return `its PASS at ${at} is a short resolution review from ${from.slice(0, 12)}, but the commits since ${from.slice(0, 12)} ${answer === 'UNKNOWN' ? 'could not be read in full' : 'are more than main merges whose conflict fixes alone hold lines to check'}: ${full}`;
   const before = verdictFor(comments, from);
