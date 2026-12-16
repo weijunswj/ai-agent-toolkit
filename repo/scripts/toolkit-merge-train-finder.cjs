@@ -123,6 +123,7 @@ const { prClaims } = require('../../skills/github-program-reconciler/scripts/pro
 const reviewCap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
 const resolutionCheck = require('./toolkit-merge-resolution.cjs');
+const { KeptReads, OpenPullsRead } = require('./toolkit-landing-reads.cjs');
 const { OwnAccount, aboardProblems, readSignedIn } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 
 const { VERDICT } = g2;
@@ -134,30 +135,50 @@ const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
 const TIERS = Object.freeze(['LIGHT', 'NORMAL', 'RISKY']);
 
 // `spawn` starts gh: the merge hold passes one that names gh's full path and stops at its call's deadline.
+// `batch` reads what judging the open pull requests takes in one call (toolkit-landing-reads.cjs OpenPullsRead),
+// and what that call does not hold through REST; without it each fact is a read of its own. `keepIn` (the
+// registry options naming Toolkit's user-state) keeps the answers about exact commits for a retry (KeptReads).
 class GitHubFacts {
   #spawn;
+  #batch = null;
   // The first read GitHub did not answer (unanswered), in words, or null. Some facts read as unknown rather
   // than throw; LandingSurvey.unread tells such a skip from one GitHub's answers decided.
   failedRead = null;
-  constructor(repository, { spawn = spawnSync } = {}) {
+  // Whether a read was stopped at its time limit: this computer was too slow, and GitHub refused nothing.
+  outOfTime = false;
+  constructor(repository, { spawn = spawnSync, batch = false, keepIn = null } = {}) {
     this.repository = repository;
-    this.#spawn = (file, args, options) => {
-      const result = spawn(file, args, options);
-      const why = unanswered(result);
-      if (why) this.failedRead ??= `GitHub did not answer ${args.find(arg => arg === 'user' || String(arg).startsWith('repos/')) || 'a read'}: ${why}`;
-      return result;
-    };
+    const run = keepIn ? new KeptReads(keepIn).spawn(spawn) : spawn;
+    this.#spawn = (file, args, options) => this.#noted(args, run(file, args, options));
+    // A batched read GitHub refused is read again through REST, so only one that did not finish is a failed read.
+    if (batch) this.#batch = new OpenPullsRead({ repository, run: args => {
+      const result = run('gh', args, { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+      return result.error ? this.#noted(args, result) : result;
+    } });
+  }
+  #noted(args, result) {
+    const why = unanswered(result);
+    if (result.error?.code === 'ETIMEDOUT') this.outOfTime = true;
+    if (why) this.failedRead ??= `GitHub did not answer ${args.find(arg => arg === 'user' || String(arg).startsWith('repos/')) || 'a read'}: ${why}`;
+    return result;
   }
   #api(endpoint) { return ghPages(endpoint, '.[]?', this.#spawn); }
   defaultBranch() {
+    const open = this.#batch?.open();
+    if (open) return open.defaultBranch;
     const result = this.#spawn('gh', ['api', `repos/${this.repository}`, '--jq', '.default_branch'], { encoding: 'utf8', windowsHide: true });
-    if (result.error || result.status !== 0) throw new Error(`could not read ${this.repository}`);
+    if (result.error || result.status !== 0) throw new Error(`could not read ${this.repository}: ${result.error ? result.error.message : String(result.stderr || '').trim()}`);
     return result.stdout.trim();
   }
-  pulls() { return this.#once('pulls', () => this.#api(`repos/${this.repository}/pulls?state=open&per_page=100`)); }
-  comments(number) { return this.#api(`repos/${this.repository}/issues/${number}/comments?per_page=100`); }
+  pulls() { return this.#once('pulls', () => this.#batch?.open()?.pulls ?? this.#api(`repos/${this.repository}/pulls?state=open&per_page=100`)); }
+  comments(number) { return this.#once(`comments:${number}`, () => this.#batch?.comments(number) ?? this.#api(`repos/${this.repository}/issues/${number}/comments?per_page=100`)); }
   // The signed-in account (own-account.cjs), read once; unknown when `gh api user` does not answer.
-  viewer() { return this.#once('viewer', () => readSignedIn({ run: this.#spawn })); }
+  viewer() {
+    return this.#once('viewer', () => {
+      const batched = OwnAccount.of(this.#batch?.open()?.viewer);
+      return batched.known ? batched : readSignedIn({ run: this.#spawn });
+    });
+  }
   // Each head's check contexts and each pull request's files are read once a run (judging and the
   // lone-landing test both need them).
   #once(key, read) {
@@ -167,15 +188,17 @@ class GitHubFacts {
   #seen = new Map();
   // The check contexts at a full commit SHA (required-checks.cjs fromRest): every page of its check runs,
   // the workflow runs at that head and its combined status. A read that fails throws.
-  checks(sha) { return this.#once(`checks:${sha}`, () => readCommitChecks(this.repository, sha, this.#spawn)); }
+  checks(sha) { return this.#once(`checks:${sha}`, () => this.#batch?.checks(sha) ?? readCommitChecks(this.repository, sha, this.#spawn)); }
   // The default branch's head: { checks, committedAt }, its contexts and when it was committed.
   mainChecks(branch) {
+    const open = this.#batch?.open();
+    if (open?.defaultBranch === branch) return { checks: this.checks(open.main.head), committedAt: open.main.committedAt };
     const result = this.#spawn('gh', ['api', `repos/${this.repository}/commits/${encodeURIComponent(branch)}`, '--jq', '[.sha, .commit.committer.date] | @tsv'], { encoding: 'utf8', windowsHide: true });
     const [head, at] = String(result.stdout || '').trim().split('\t');
     if (result.error || result.status !== 0 || !SHA40.test(head || '') || !Number.isFinite(Date.parse(at))) throw new Error(`could not read ${branch}'s head and when it was committed`);
     return { checks: this.checks(head), committedAt: at };
   }
-  files(number) { return this.#once(`files:${number}`, () => this.#api(`repos/${this.repository}/pulls/${number}/files?per_page=100`).map(file => file.filename)); }
+  files(number) { return this.#once(`files:${number}`, () => this.#batch?.files(number) ?? this.#api(`repos/${this.repository}/pulls/${number}/files?per_page=100`).map(file => file.filename)); }
   mergeBase(base, head) {
     const result = this.#spawn('gh', ['api', `repos/${this.repository}/compare/${base}...${head}`, '--jq', '.merge_base_commit.sha'], { encoding: 'utf8', windowsHide: true });
     if (result.error || result.status !== 0) throw new Error(`could not compare ${base}...${head}`);
@@ -185,16 +208,32 @@ class GitHubFacts {
   // false or 'unknown'. A read that fails is 'unknown'. `resolution` gives the same answer as a class.
   carries(from, to) { return this.#reader()(from, to); }
   resolution(from, to) { return this.#reader().resolution(from, to); }
-  #reader() { return (this.#carries ??= carryReader({ repository: this.repository, transport: resolutionCheck.ghTransport(this.#spawn) })); }
+  #reader() { return (this.#carries ??= carryReader({ repository: this.repository, transport: this.#transport() })); }
+  // The carry reader's GitHub, with the default branch's name answered from the batched read.
+  #transport() {
+    const gh = resolutionCheck.ghTransport(this.#spawn);
+    const open = this.#batch?.open();
+    return open ? { request: (method, endpoint) => (endpoint === `repos/${this.repository}` ? { status: 200, json: { default_branch: open.defaultBranch } } : gh.request(method, endpoint)) } : gh;
+  }
   #carries = null;
   // A task page's text (review-cap.cjs taskPageText: an issue body, a pull request's empty), or null when it
-  // could not be read: the round cap reads the rows a verdict's findings need when they land as rows, one
-  // REST read per named task, once a run.
+  // could not be read: the round cap reads the rows a verdict's findings need when they land as rows. Batched,
+  // one call reads every task the open pull requests' verdicts need; else one REST read per task, once a run.
   issueBody(number) {
     return this.#once(`issue:${number}`, () => {
+      const batched = this.#batch?.task(number, () => this.#tasksNamed());
+      if (batched !== undefined) return batched;
       const result = this.#spawn('gh', ['api', `repos/${this.repository}/issues/${number}`], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
       if (result.error || result.status !== 0) return null;
       try { return reviewCap.taskPageText(JSON.parse(result.stdout)); } catch { return null; }
+    });
+  }
+  // The tasks each open pull request's newest verdict needs read (review-cap.cjs tasksToRead).
+  #tasksNamed() {
+    return this.pulls().flatMap(pull => {
+      const comments = this.#batch.comments(pull.number) || [];
+      const newest = g2.newestVerdict(comments);
+      return newest ? reviewCap.tasksToRead({ comments, verdict: verdictFor(comments, newest.head), body: pull.body, repository: this.repository }) : [];
     });
   }
   // A file's text at a commit, or null when it is not there.
@@ -805,7 +844,7 @@ class LandingSurvey {
 function find(cwd, options, maxMembers) {
   const repository = governance.remoteSlug(governance.readIdentity(cwd).remote);
   if (!repository) throw new Error('this folder has no github.com repository');
-  const survey = new LandingSurvey(cwd, { facts: options.live ? new LiveFacts(options.live, repository) : new GitHubFacts(repository), maxMembers, registryOptions: options.registryOptions });
+  const survey = new LandingSurvey(cwd, { facts: options.live ? new LiveFacts(options.live, repository) : new GitHubFacts(repository, { batch: true }), maxMembers, registryOptions: options.registryOptions });
   const { branch, foreign, others, pulls, tip } = survey;
   const ready = [];
   const skipped = [];

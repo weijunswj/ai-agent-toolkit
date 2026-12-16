@@ -40,15 +40,57 @@ function facts(f, { repository = 'example/repo', ready = [], lone = [], trains =
   return file;
 }
 
+// GitHub's GraphQL answer for the landing check's queries (toolkit-landing-reads.cjs) from the same facts, in
+// GitHub's own shapes: an App's login has no `[bot]` there, and a list is cut at 100 with its cursor. A check
+// list pages onward from its cursor; a longer comment or file list only says it was cut.
+function graphqlAnswer(given, repository, query, at) {
+  const author = user => (user ? { __typename: user.type === 'Bot' || /\[bot\]$/.test(user.login) ? 'Bot' : 'User', login: user.login.replace(/\[bot\]$/, '') } : null);
+  const upper = value => (value ? value.toUpperCase() : null);
+  const contexts = (commit, after = 0) => {
+    const runs = new Map(at('workflow_runs', commit).map(run => [run.check_suite_id, run]));
+    const all = [...at('checks', commit).map(run => {
+      const made = runs.get(run.check_suite?.id);
+      return { __typename: 'CheckRun', databaseId: run.id, name: run.name, status: upper(run.status), conclusion: upper(run.conclusion),
+        checkSuite: { app: run.app ? { databaseId: run.app.id } : null, workflowRun: made ? { event: made.event, file: { path: made.path } } : null } };
+    }), ...at('statuses', commit).map(entry => ({ __typename: 'StatusContext', context: entry.context, state: upper(entry.state) }))];
+    return all.length ? { contexts: { pageInfo: { hasNextPage: all.length > after + 100, endCursor: String(after + 100) }, nodes: all.slice(after, after + 100) } } : null;
+  };
+  const pages = [...query.matchAll(/(c\d+): object\(oid:"([0-9a-f]{40})"\).*?after:"(\d+)"/g)];
+  if (pages.length) return { data: { repository: Object.fromEntries(pages.map(([, key, commit, after]) => [key, { statusCheckRollup: contexts(commit, Number(after)) }])) } };
+  const tasks = [...query.matchAll(/(t(\d+)): issueOrPullRequest/g)];
+  if (tasks.length) {
+    const issue = number => (given.issues || {})[number];
+    const errors = tasks.filter(([, , number]) => !issue(number)).map(([, key]) => ({ type: 'NOT_FOUND', path: ['repository', key], message: 'Could not resolve to an issue or pull request.' }));
+    return { data: { repository: Object.fromEntries(tasks.map(([, key, number]) => [key, issue(number) ? { __typename: issue(number).pull_request ? 'PullRequest' : 'Issue', body: issue(number).body } : null])) }, ...(errors.length ? { errors } : {}) };
+  }
+  const main = given.main_head || sha(0);
+  const pulls = given.pulls || [];
+  const start = Number(/after:"(\d+)"/.exec(query)?.[1] || 0);
+  const size = Number(/pullRequests\(states:OPEN,first:(\d+)/.exec(query)[1]);
+  return { data: { viewer: given.viewer ? { login: given.viewer } : null, repository: { nameWithOwner: repository,
+    defaultBranchRef: { name: given.default_branch, target: { oid: main, committedDate: given.main_committed_at || '2026-11-30T00:00:00Z', statusCheckRollup: contexts(main) } },
+    pullRequests: { pageInfo: { hasNextPage: pulls.length > start + size, endCursor: String(start + size) }, nodes: pulls.slice(start, start + size).map(pull => {
+      const comments = (given.comments || {})[pull.number] || [];
+      const paths = (given.files || {})[pull.number] || [];
+      return { number: pull.number, title: pull.title || `Change ${pull.number}`, body: pull.body, isDraft: pull.draft === true, author: author(pull.user), baseRefName: pull.base.ref,
+        headRefName: pull.head.ref, headRefOid: pull.head.sha, headRepository: pull.head.repo ? { nameWithOwner: pull.head.repo.full_name } : null,
+        files: { pageInfo: { hasNextPage: paths.length > 100 }, nodes: paths.slice(0, 100).map(file => ({ path: file })) },
+        comments: { pageInfo: { hasPreviousPage: comments.length > 100 }, nodes: comments.slice(-100).map(comment => ({ body: comment.body, url: comment.html_url || `https://example.test/${pull.number}`, author: author(comment.user),
+          authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at || comment.created_at })) },
+        commits: { nodes: [{ commit: { oid: pull.head.sha, statusCheckRollup: contexts(pull.head.sha) } }] } };
+    }) } } } };
+}
+
 // What `gh api` prints for a read of `repository`, from the facts file `live`: a function from gh's arguments
 // to its output, or null for a read the facts do not hold.
 function pagedGh(live, repository = 'example/repo') {
   const given = JSON.parse(fs.readFileSync(live, 'utf8'));
-  const main = sha(0);
+  const main = given.main_head || sha(0);
   const at = (key, commit) => (commit === main ? given[`main_${key}`] : (given[key] || {})[commit]) || [];
   const answers = [
     [/^pulls\?/, () => given.pulls],
     [/^issues\/(\d+)\/comments/, number => (given.comments || {})[number] || []],
+    [/^issues\/(\d+)$/, number => ((given.issues || {})[number] ? [given.issues[number]] : null)],
     [/^pulls\/(\d+)\/files/, number => ((given.files || {})[number] || []).map(filename => ({ filename }))],
     [/^commits\/main$/, () => [`${main}\t2026-11-30T00:00:00Z`]],
     [/^commits\/([0-9a-f]{40})\/check-runs/, commit => at('checks', commit)],
@@ -66,23 +108,35 @@ function pagedGh(live, repository = 'example/repo') {
     return null;
   };
   return args => {
+    if (args[1] === 'graphql') return JSON.stringify(graphqlAnswer(given, repository, String(args.find(arg => String(arg).startsWith('query='))), at));
+    if (args[1] === '--method') return Object.hasOwn(given.api || {}, args[3]) ? JSON.stringify(given.api[args[3]]) : null;
     const items = args.slice(1).map(read).find(Boolean);
     return items ? items.map(item => (typeof item === 'string' ? item : JSON.stringify(item))).join('\n') : null;
   };
 }
 
 // NODE_OPTIONS for a child process in which `gh api` answers from the facts file `live` as GitHub would,
-// and every other gh call fails as a signed-out one does. Nothing reaches the network.
-function ghPreload(f, live) {
+// and every other gh call fails as a signed-out one does. Nothing reaches the network. With `slowMs`, each call takes that long on the process's own clock (performance.now, which the hook's
+// deadline reads) and stops at the timeout it was given, so a slow computer is tested without waiting or a
+// short limit; `log` gets each call's arguments, one line a call.
+function ghPreload(f, live, { slowMs = 0, log = null } = {}) {
   const file = path.join(f.root, `gh-${files += 1}.cjs`);
   fs.writeFileSync(file, `'use strict';
 const cp = require('node:child_process');
 const gh = require(${JSON.stringify(__filename)}).pagedGh(${JSON.stringify(live)});
 const real = cp.spawnSync;
+const clock = performance.now.bind(performance);
+let spent = 0;
+performance.now = () => clock() + spent;
 cp.spawnSync = (file, args, options) => {
   if (!/^gh(?:\\.exe)?$/i.test(require('node:path').basename(String(file)))) return real(file, args, options);
+  if (${JSON.stringify(log)}) require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
+  const limit = options?.timeout || Infinity;
+  spent += Math.min(limit, ${slowMs});
+  if (limit < ${slowMs}) return { status: null, stdout: '', stderr: '', error: Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' }) };
   const stdout = gh(args);
-  return stdout === null ? { status: 4, stdout: '', stderr: 'gh is signed out in this test' } : { status: 0, stdout, stderr: '' };
+  // gh prints an answer GitHub added errors to, and ends with 1.
+  return stdout === null ? { status: 4, stdout: '', stderr: 'gh is signed out in this test' } : { status: stdout.includes('"errors":[') ? 1 : 0, stdout, stderr: '' };
 };
 `);
   return `--require "${file.replace(/\\/g, '/')}"`;
@@ -110,7 +164,7 @@ function packGh(root, { repo, ready_pulls: ready }, { work, home, head }) {
     require('../toolkit-governed-fixture-support.cjs').recordMerged(work, { home, commit: first });
   }
   const live = facts({ root }, { repository, ready, heads: ready ? { [ready[0]]: head } : {} });
-  return `args => { const page = ${ready ? "args[1] !== '-i'" : "args[1] === '--paginate'"} ? require(${JSON.stringify(__filename)}).pagedGh(${JSON.stringify(live)}, ${JSON.stringify(repository)})(args) : null; return page === null ? null : { status: 0, stdout: page, stderr: '' }; }`;
+  return `args => { const page = ${ready ? "args[1] !== '-i'" : "['--paginate', 'graphql'].includes(args[1])"} ? require(${JSON.stringify(__filename)}).pagedGh(${JSON.stringify(live)}, ${JSON.stringify(repository)})(args) : null; return page === null ? null : { status: 0, stdout: page, stderr: '' }; }`;
 }
 
 module.exports = Object.freeze({ facts, pagedGh, packErrors, packGh, ghPreload, green, running, sha, VERSION_FILE });
