@@ -868,6 +868,7 @@ test('step 4 names whatever the required checks are called, quoted, and never st
 
 // ---- step 7 against an App made before a permission joined Toolkit's list -----------------------
 
+const { permissionText } = require(path.join(scripts, 'toolkit-governance-app.cjs'));
 const ACTIONS_LESS = Object.fromEntries(Object.entries(ALL_PERMISSIONS).filter(([name]) => name !== 'actions'));
 function sweepWorld(appReader) {
   const world = { starts: 0, seeds: 0, run: null, refused: false };
@@ -916,7 +917,8 @@ test('a personal account says its permissions were not checked, and a sweep GitH
   const world = sweepWorld(appOnGitHub({ type: 'User' }));
   const started = await setupRun(ctx, world.readers());
   assert.match(started.out, /^The App's permissions could not be checked: GitHub shows a personal account's App permissions only on its own pages\.$/m);
-  assert.match(started.out, /https:\/\/github\.com\/settings\/apps[^\n]*https:\/\/github\.com\/settings\/installations/);
+  assert.equal(started.out.split('\n').find(line => line.startsWith('To look yourself')),
+    `To look yourself, check that the App's own settings (https://github.com/settings/apps) and its installation (https://github.com/settings/installations) both list ${permissionText()}.`);
   assert.equal(world.starts, 1, 'the first sweep is the proof');
   assert.deepEqual(journey.ownerTextProblems(started.out), []);
   world.run = failedRun();

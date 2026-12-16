@@ -313,8 +313,9 @@ test('an online check that could not confirm a setting is unverified (exit 3) wi
 
 const { ALL_PERMISSIONS, appOnGitHub } = require('./support/governance-setup-fixture.cjs');
 const without = (...names) => Object.fromEntries(Object.entries(ALL_PERMISSIONS).filter(([name]) => !names.includes(name)));
-const OWN = 'https://github.com/organizations/example-owner/settings/apps/example-governance';
-const INSTALLED = 'https://github.com/organizations/example-owner/settings/installations/4242';
+// The owner's two steps, whole, as setup prints them for the fixture App.
+const addLine = label => `add it in the App's own settings (https://github.com/organizations/example-owner/settings/apps/example-governance): open Permissions & events, set ${label}, then select Save changes`;
+const ACCEPT_LINE = 'accept the new permissions on the App\'s installation page (https://github.com/organizations/example-owner/settings/installations/4242)';
 
 test('every permission on the one list is compared, so one added later is caught the same way', () => {
   assert.equal(app.access(SLUG, { reader: appOnGitHub() }).state, 'complete');
@@ -323,9 +324,7 @@ test('every permission on the one list is compared, so one added later is caught
     assert.deepEqual([gone.state, gone.add, gone.accept], ['missing', [name], []], name);
     const { problem, steps } = app.accessProblem(gone);
     assert.ok(problem.endsWith(`${app.permissionLabel(name, level)} is missing`), problem);
-    assert.equal(steps.length, 2);
-    assert.ok(steps[0].startsWith('add it') && steps[0].includes(OWN) && steps[0].includes(app.permissionLabel(name, level)), steps[0]);
-    assert.ok(steps[1].startsWith('accept') && steps[1].includes(INSTALLED), steps[1]);
+    assert.deepEqual(steps, [addLine(app.permissionLabel(name, level)), ACCEPT_LINE]);
     if (level !== 'write') continue;
     assert.deepEqual(app.access(SLUG, { reader: appOnGitHub({ granted: { ...ALL_PERMISSIONS, [name]: 'read' } }) }).add, [name], `${name} at a lower level`);
   }
@@ -335,8 +334,7 @@ test('a permission waiting to be accepted reads as that, and only its own step i
   const waiting = app.accessProblem(app.access(SLUG, { reader: appOnGitHub({ granted: without('actions'), own: ALL_PERMISSIONS }) }));
   assert.match(waiting.problem, /Actions read-only waits to be accepted$/);
   assert.doesNotMatch(waiting.problem, /missing/);
-  assert.equal(waiting.steps.length, 1);
-  assert.ok(waiting.steps[0].includes(INSTALLED));
+  assert.deepEqual(waiting.steps, [ACCEPT_LINE]);
   const mixed = app.accessProblem(app.access(SLUG, { reader: appOnGitHub({ granted: without('actions', 'checks'), own: without('checks') }) }));
   assert.match(mixed.problem, /Checks read-only is missing; Actions read-only waits to be accepted$/);
   assert.equal(mixed.steps.length, 2);
@@ -359,8 +357,8 @@ test('permissions that cannot be read say so with both pages, never complete; a 
   const personal = app.access(SLUG, { reader: appOnGitHub({ type: 'User', calls }) });
   assert.deepEqual([personal.state, personal.reason], ['unread', 'personal-account']);
   assert.deepEqual(calls, [[`repos/${SLUG}`]], 'nothing GitHub never answers is asked');
-  const said = app.accessUnread(personal).join('\n');
-  assert.ok(said.includes('https://github.com/settings/apps') && said.includes('https://github.com/settings/installations') && said.includes(app.permissionText()), said);
+  assert.deepEqual(app.accessUnread(personal), ['The App\'s permissions could not be checked: GitHub shows a personal account\'s App permissions only on its own pages',
+    `To look yourself, check that the App's own settings (https://github.com/settings/apps) and its installation (https://github.com/settings/installations) both list ${app.permissionText()}`]);
   const member = app.access(SLUG, { reader: appOnGitHub({ listed: false }) });
   assert.match(app.accessUnread(member)[0], /only an organisation owner can read them/);
   assert.equal(app.access(SLUG, { reader: () => { throw new Error('boom'); } }).state, 'unread');
