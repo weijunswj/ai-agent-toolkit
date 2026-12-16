@@ -99,8 +99,8 @@ function packErrors(fixture, landings) {
   return errors;
 }
 
-// The hook pack's landing reads (toolkit-hook-pack.cjs #githubFixture), as the source of a function like
-// pagedGh's: with `ready_pulls` those pull requests are open and ready, the first at the working folder's
+// The hook pack's landing reads (toolkit-hook-pack.cjs #githubFixture), as the source of a function that
+// gives gh's result for pagedGh's answer, or null: with `ready_pulls` those pull requests are open and ready, the first at the working folder's
 // `head`, and the merged binding is read at the folder's first commit, which holds the required check's
 // workflow file; without it no pull request is open and only that list is answered.
 function packGh(root, { repo, ready_pulls: ready }, { work, home, head }) {
@@ -110,7 +110,7 @@ function packGh(root, { repo, ready_pulls: ready }, { work, home, head }) {
     require('../toolkit-governed-fixture-support.cjs').recordMerged(work, { home, commit: first });
   }
   const live = facts({ root }, { repository, ready, heads: ready ? { [ready[0]]: head } : {} });
-  return `args => (${ready ? "args[1] !== '-i'" : "args[1] === '--paginate'"} ? require(${JSON.stringify(__filename)}).pagedGh(${JSON.stringify(live)}, ${JSON.stringify(repository)})(args) : null)`;
+  return `args => { const page = ${ready ? "args[1] !== '-i'" : "args[1] === '--paginate'"} ? require(${JSON.stringify(__filename)}).pagedGh(${JSON.stringify(live)}, ${JSON.stringify(repository)})(args) : null; return page === null ? null : { status: 0, stdout: page, stderr: '' }; }`;
 }
 
 module.exports = Object.freeze({ facts, pagedGh, packErrors, packGh, ghPreload, green, running, sha, VERSION_FILE });
