@@ -1397,6 +1397,7 @@ function slowCiItems(root, env, deps) {
 function evaluate(input, deps = {}) {
   const result = owedCheck(input, deps);
   const line = permissionsNote(input, deps);
+  // One fixed sentence, built in the tests from the real counts; if it ever could not be, the stop or list it joins stays.
   return line ? { ...result, output: addOwnerLines([{ step: 'set-permissions', text: line }], result.output).output } : result;
 }
 function check(input, deps = {}) {

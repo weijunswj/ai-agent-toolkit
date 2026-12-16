@@ -677,7 +677,7 @@ test('O-33 permission lines never set up here, where the setup hold applies, say
   assert.doesNotMatch(turnEnd({ permissions: never, minToolkit: '3.137.0' }), HELD);
 });
 
-test('O-34 a new chat\'s stamp removes stamps older than a month, and only stamps', t => {
+test('O-34 a new chat\'s stamp removes stamps and unfinished saves older than a month, and nothing else', t => {
   const fx = fixture(t).brief('Fix the typo.').writeTranscript();
   fx.deps.permissions = () => ({ checked: true, app: 'Claude Code', missing: 0, stale: 0 });
   const folder = path.join(fx.home, '.ai-agent-toolkit', 'user-state', 'owed-check');
@@ -687,11 +687,15 @@ test('O-34 a new chat\'s stamp removes stamps older than a month, and only stamp
   plant('old.permissions', 31);
   plant('recent.permissions', 29);
   plant('old.json', 90);
+  plant('old.json.1234.abcdef01.tmp', 31);
+  plant('recent.json.1234.abcdef02.tmp', 29);
   fx.run();
   const left = fs.readdirSync(folder);
   assert.equal(left.includes('old.permissions'), false, 'a month-old stamp is removed');
   assert.ok(left.includes('recent.permissions'));
   assert.ok(left.includes('old.json'), 'other files are left alone');
+  assert.equal(left.includes('old.json.1234.abcdef01.tmp'), false, 'a save a cut-off check left is removed after a month');
+  assert.ok(left.includes('recent.json.1234.abcdef02.tmp'));
   assert.equal(left.filter(name => name.endsWith('.permissions')).length, 2, 'this chat\'s own stamp and the recent one');
 });
 

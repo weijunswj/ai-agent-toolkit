@@ -12,6 +12,7 @@ const test = require('node:test');
 
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+const { profiles } = require('../contracts/controller-kernel/stack-registry-v3.json');
 const { CHILD, NOW, HOUR, iso, fixture, finished, GREEN_RUN, reads, ready, noMemory } = require('./support/owed-check-fixture.cjs');
 
 // The lanes part of the cache, naming the chats with live work: { chat number: task }, or a list none is in.
@@ -192,7 +193,7 @@ test('red-first: right after an update, the cache an older Toolkit wrote is call
     const fx = fixture(t).controller().writeTranscript().desktop();
     fx.github.mainContexts = GREEN_RUN;
     fx.github.addPr(2, { head: 'a'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR) });
-    fx.github.addComment(2, { body: `Toolkit-G2: FAIL ${'a'.repeat(40)} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 1`, association: 'OWNER' });
+    fx.github.addComment(2, { body: `Toolkit-G2: FAIL ${'a'.repeat(40)} tier=NORMAL\nRoute: host-verified ${profiles['owner-claude'].routes.BUILDER.model}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 1`, association: 'OWNER' });
     fx.net([]);
     const file = cache.cacheFile(fx.repository, fx.deps);
     fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), builders }));

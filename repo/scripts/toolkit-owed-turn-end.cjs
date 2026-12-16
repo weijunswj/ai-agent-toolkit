@@ -177,8 +177,8 @@ class TurnEnd {
   }
 
   // Whether the host cut off the last check of this chat: it ended a Stop hook on its time limit after this
-  // check last finished here, within the last two turns. The row does not say
-  // which Stop hook it was; a check that finished beside it left its own time.
+  // check last finished here, within the last two turns. The row does not say which Stop hook it was; a check that
+  // finished beside it left its own time.
   get cutOff() {
     if (this.#after) return false;
     const { kills = [], turns = [] } = this.#transcript || {};
