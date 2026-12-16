@@ -361,7 +361,7 @@ test('the attention work queue says main is red on a landing finding while MAIN_
   };
   const red = fx.parent().attention.find(row => row.code === 'MAIN_RED' && row.state === 'new');
   assert.ok(red, JSON.stringify(fx.parent().attention));
-  assert.ok(queueLine().endsWith(`LAND_DUE #8: Controller: main is red at 9999999 (${red.id} MAIN_RED): fix main first and land nothing on it until it is green; then land it this turn (\`node <Toolkit>/repo/scripts/toolkit-merge-train.cjs find --pr <n> --out <file>\`): one ready PR merges alone (auto-merge: once \`toolkit-auto-merge-eligible.cjs\` exits 0 at its head, else merge card), 2+ as one train. If it cannot land, dispose it with that reason`), queueLine());
+  assert.ok(queueLine().endsWith(`LAND_DUE #8: Controller: main is red at 9999999 (${red.id} MAIN_RED): fix main first and land nothing on it until it is green; then land it this turn (\`node <Toolkit>/repo/scripts/toolkit-merge-train.cjs find --pr <n> --out <file>\`): one alone (auto-merge: \`toolkit-auto-merge-eligible.cjs\` exit 0 at its head; on exit 2 fix it, run the check again; else merge card), 2+ as a train. If not, dispose it with that reason`), queueLine());
   // Green main: MAIN_RED clears and the step is the plain one.
   fx.github.mainContexts = GREEN;
   fx.now += 60000;

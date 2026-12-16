@@ -180,13 +180,14 @@ function governanceBankSpecs({ state, task = 'unset', train = 'off', merged = nu
   // While governance is on, or turns on with this answer, the result gives that command by default.
   // Its removal steps are in the governance row's explain text where there is one.
   // GitHub that could not be read leaves the App unknown, never missing (presence says unverified).
+  const appStopped = appSet ? require('./toolkit-governance-app.cjs').accessProblem(app.access) : null;
   const appUnknown = app && !appSet && (app.variable === 'unverified' || app.secret === 'unverified');
   const appPart = app && !appSet && !appUnknown && (app.variable === 'found' || app.secret === 'found');
   const appNone = app && app.variable === 'missing' && app.secret === 'missing';
   if (appSet || appPart) {
-    specs.push({ ...statusRow({ id: 'governance-app', section, title: 'Governance App', current: appSet ? 'Set up' : 'Partly set up',
+    specs.push({ ...statusRow({ id: 'governance-app', section, title: 'Governance App', current: appStopped ? `Set up, but ${appStopped.problem}` : appSet ? 'Set up' : 'Partly set up',
       text: !appSet ? 'the governance check shows how to finish or replace it' : decided ? `Say "explain ${GOVERNANCE_REF}" for how to stop using it` : appStop }),
-    required: appSet ? { ready: true } : { ready: false, step: 'finish it as the governance check shows' } });
+    required: appStopped ? { ready: false, step: `on GitHub, ${appStopped.steps.join('; then ')}` } : appSet ? { ready: true } : { ready: false, step: 'finish it as the governance check shows' } });
   } else if (governed && (appUnknown || !app)) {
     specs.push({ ...statusRow({ id: 'governance-app', section, title: 'Governance App', current: app ? `GitHub could not be read (${app.reason || 'no answer'})` : 'Not checked',
       text: 'Toolkit checks it again next time; nothing is set up from this answer' }), required: { ready: null } });

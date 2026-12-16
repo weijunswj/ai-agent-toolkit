@@ -11,6 +11,7 @@ const {
   run: runBridge,
   runRepoValidation,
   getRepoValidationLabels,
+  openReportPaths,
   openUpdateReport,
   cleanupUpdateReports,
   sanitizeOutputMessage,
@@ -2994,7 +2995,9 @@ test('legacy delegated repo sync writes an update report using stored repo updat
   assert.match(result.stdout, /Toolkit local bridge sync complete\./);
 
   const report = readLatestReport(fixture.hub);
-  assert.match(report.text, /## TL;DR/);
+  assert.match(report.text, /^What happened: Toolkit updated itself\.$/m);
+  assert.match(report.text, /^What to do: Nothing\.$/m);
+  assert.match(report.text, /^## Details for your AI agent$/m);
   assert.match(report.text, /Triggered from: manual or repo run \(`repo`\)\./);
   assert.match(report.text, new RegExp(`Toolkit updated to commit: \`${fixture.toCommit}\``));
   assert.match(report.text, new RegExp(`Previous commit: \`${fixture.fromCommit}\``));
@@ -3178,9 +3181,9 @@ test('legacy persisted all-report opening migrates while retention is preserved'
 
 test('central report classification opens only actionable reports', () => {
   const base = { repo: {}, nativePluginCache: {} };
-  assert.deepEqual(classifyUpdateReport(base), { meaningful: false, actionable: false, kind: 'no-op' });
-  assert.deepEqual(classifyUpdateReport({ ...base, repo: { status: 'updated' } }), { meaningful: true, actionable: false, kind: 'successful-activity' });
-  assert.deepEqual(classifyUpdateReport({ ...base, nativePluginCache: { status: 'refreshed' } }), { meaningful: true, actionable: false, kind: 'successful-activity' });
+  assert.deepEqual(classifyUpdateReport(base), { meaningful: false, actionable: false, successfulActivity: false, kind: 'no-op' });
+  assert.deepEqual(classifyUpdateReport({ ...base, repo: { status: 'updated' } }), { meaningful: true, actionable: false, successfulActivity: true, kind: 'successful-activity' });
+  assert.deepEqual(classifyUpdateReport({ ...base, nativePluginCache: { status: 'refreshed' } }), { meaningful: true, actionable: false, successfulActivity: true, kind: 'successful-activity' });
   assert.equal(classifyUpdateReport({ ...base, repo: { status: 'validation-failed' } }).actionable, true);
   assert.equal(classifyUpdateReport({ ...base, repo: { status: 'skipped', error: 'remote mismatch' } }).actionable, true);
   assert.equal(classifyUpdateReport({ ...base, nativePluginCache: { status: 'refresh-failed' } }).actionable, true);
@@ -3193,7 +3196,8 @@ test('central report classification opens only actionable reports', () => {
     state: { update_report_enabled: true, last_update_report_signature: '', last_update_report_cleanup: {}, bridge_versions_by_source: {}, hub_version: '', update_report_retention_days: 7 },
     checksum: 'fixture',
     context,
-    writeReport(markdown) { writes.push(markdown); return `fixture-${writes.length}.md`; },
+    nextReportPath: () => `fixture-${writes.length + 1}.md`,
+    writeReport(markdown) { writes.push(markdown); },
     openReport(reportPath) { opens.push(reportPath); return { ok: true }; },
   });
   invoke({ ...base, repo: { status: 'updated' } });
@@ -3218,7 +3222,8 @@ test('each restored hand edit gets its own report, even on the same Toolkit cont
     const result = maybeWriteUpdateReport({
       args: { hook: true, repoUpdateNow: false, openUpdateReport: false, suppressUpdateReport: false, syncSource: 'claude-plugin' },
       hubPath: 'unused', state, checksum: 'same-content', context,
-      writeReport(markdown) { writes.push(markdown); return `restore-${writes.length}.md`; },
+      nextReportPath: () => `restore-${writes.length + 1}.md`,
+      writeReport(markdown) { writes.push(markdown); },
       openReport() { return { ok: true }; },
     });
     state = result.state;
@@ -3247,7 +3252,8 @@ test('an action-required report stays open and is named at every session start u
     const result = maybeWriteUpdateReport({
       args: { hook: true, repoUpdateNow: false, openUpdateReport: false, suppressUpdateReport: false, syncSource: 'repo' },
       hubPath: 'unused', state, checksum: 'fixture', context: { ...context, timestamp: at },
-      writeReport(markdown) { const file = path.join(root, `toolkit-update-2026111${writes.length}-010101.md`); writes.push(markdown); fs.writeFileSync(file, markdown); return file; },
+      nextReportPath: () => path.join(root, `toolkit-update-2026111${writes.length}-010101.md`),
+      writeReport(markdown, file) { writes.push(markdown); fs.writeFileSync(file, markdown); },
       openReport() { return { ok: true }; },
     });
     state = result.state;
@@ -3256,7 +3262,7 @@ test('an action-required report stays open and is named at every session start u
   const first = invoke(failing, '2026-11-14T01:00:00.000Z');
   assert.equal(writes.length, 1);
   assert.deepEqual({ cause: first.actionRequired.cause, sessions: first.actionRequired.sessions, since: first.actionRequired.since },
-    { cause: 'check hook-light validation', sessions: 1, since: '2026-11-14T01:00:00.000Z' });
+    { cause: "Toolkit's checks on its own files did not pass, so it did not finish updating", sessions: 1, since: '2026-11-14T01:00:00.000Z' });
   const second = invoke(failing, '2026-11-14T02:00:00.000Z');
   assert.equal(writes.length, 1, 'the same result writes no second report');
   assert.equal(second.reportPath, '');
@@ -3266,11 +3272,11 @@ test('an action-required report stays open and is named at every session start u
   const log = console.log;
   console.log = (line) => lines.push(line);
   try { printUpdateReportLine({ hook: true }, second); } finally { console.log = log; }
-  assert.deepEqual(lines, ['Toolkit: action needed (2 session starts in a row since 2026-11-14): check hook-light validation. Update report: toolkit-update-20261110-010101.md in the Toolkit update-report folder. Tell the owner before other work.']);
+  assert.deepEqual(lines, ["Toolkit: action needed (2 session starts in a row since 2026-11-14): Toolkit's checks on its own files did not pass, so it did not finish updating. Update report: toolkit-update-20261110-010101.md in the Toolkit update-report folder. Tell the owner before other work."]);
 
-  const cleanup = cleanupUpdateReports({ reportDir: root, expectedDir: root, retentionDays: 1, nowMs: Date.now() + 30 * 24 * 60 * 60 * 1000, keepPaths: [state.open_action_report.path] });
+  const cleanup = cleanupUpdateReports({ reportDir: root, expectedDir: root, retentionDays: 1, nowMs: Date.now() + 30 * 24 * 60 * 60 * 1000, keepPaths: openReportPaths(state) });
   assert.equal(cleanup.deleted_count, 0, 'cleanup keeps the open action-required report');
-  assert.ok(fs.existsSync(state.open_action_report.path));
+  assert.ok(fs.existsSync(first.reportPath));
 
   const cleared = invoke(base, '2026-11-14T03:00:00.000Z');
   assert.equal(cleared.stateChanged, true);

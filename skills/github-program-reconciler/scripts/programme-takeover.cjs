@@ -47,6 +47,8 @@ const PAGE = 100;
 // Pages read back to find a source's last own write, and to find the record numbers in use.
 const OWN_PAGES = 3;
 const NUMBER_PAGES = 10;
+// Pages read at most to show that a repository holds no record at all; with more comments none is guessed.
+const ALL_PAGES = 300;
 const CLAIM_TRIES = 8;
 const RENUMBER_TRIES = 5;
 const TEXT_LIMIT = 300;
@@ -634,22 +636,49 @@ class TakeoverRun {
 
   // ---- the record ---------------------------------------------------------------------------
 
+  // The record numbers a comment names.
+  numbersIn(row) {
+    const pattern = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(this.prefix)}(\\d{1,9})(?!\\d)`, 'g');
+    return [...String(row.body || '').matchAll(pattern)].map(match => Number(match[1]));
+  }
+
   // The next free record number: one more than the highest the newest comments mention. Only accounts
   // that can write here count, so a stranger's comment never picks it.
   nextNumber(rows, exceptId = null) {
-    const pattern = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(this.prefix)}(\\d{1,9})(?!\\d)`, 'g');
-    const used = rows.filter(row => trusted(row) && row.id !== exceptId).flatMap(row => [...String(row.body || '').matchAll(pattern)].map(match => Number(match[1])));
+    const used = rows.filter(row => trusted(row) && row.id !== exceptId).flatMap(row => this.numbersIn(row));
     return used.length ? Math.max(...used) + 1 : null;
   }
 
   recordId(number) { return `${this.prefix}${String(number).padStart(3, '0')}`; }
 
-  // Read straight before posting.
-  freeNumber() {
-    const { rows, floor } = this.newestComments({ pages: NUMBER_PAGES, enough: found => this.nextNumber(found) !== null });
-    const number = this.nextNumber(rows) ?? (floor ? null : 1);
-    if (number === null) throw new ProgrammeError('RECORD_NUMBER_UNREADABLE', `No ${this.prefix} record is among the newest ${rows.length} comments of ${this.repository}, so the next record number is not known. Nothing was written.`);
-    return number;
+  // Whether the parent's own state shows that no controller ever held it: setup still holds it at the epoch
+  // it gave it, with no takeover and no retired holder noted.
+  neverHeld(doc) {
+    return doc.fence.holder_session === state.SETUP_HOLDER && doc.fence.epoch === 1 && !takeoversOf(doc).length && !(doc.private?.retired_holders || []).length;
+  }
+
+  // Read straight before posting. A parent a controller has held goes on from the newest comments alone. One
+  // that none ever held may still have records further back, from before the programme file or from an earlier
+  // time with governance on, so every comment is read before 001 is given, and a record named by any account
+  // stops the takeover: the account that wrote it may have lost its access since.
+  freeNumber({ doc }) {
+    const fresh = this.neverHeld(doc);
+    const near = NUMBER_PAGES * PAGE;
+    const { rows, floor } = this.newestComments({ pages: fresh ? ALL_PAGES : NUMBER_PAGES, enough: found => found.length <= near && this.nextNumber(found) !== null });
+    const number = this.nextNumber(rows.slice(0, near));
+    if (number !== null) return number;
+    const top = fresh ? rows.flatMap(row => this.numbersIn(row).map(used => ({ used, row }))).reduce((best, entry) => (!best || entry.used > best.used ? entry : best), null) : null;
+    if (!top && !floor) return 1;
+    const trace = require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand(`trace ${this.parent}`);
+    const none = `comment "No record yet: ${this.prefix}000" there instead`;
+    if (top) {
+      const id = this.recordId(top.used);
+      throw new ProgrammeError('RECORD_NUMBER_UNREADABLE', `No controller has held #${this.parent}, but a comment by ${top.row.user?.login || 'an account GitHub no longer names'} already names record ${id}${top.row.html_url ? ` (${top.row.html_url})` : ''}, so 001 could be a number used before. Nothing was written. `
+        + `Controller: read that comment and ${trace}. If it is a record, comment "Newest record: ${id}" on #${this.parent}, then run takeover again. If no comment holds a real record, ${none}.`);
+    }
+    throw new ProgrammeError('RECORD_NUMBER_UNREADABLE', `No ${this.prefix} record is among the newest ${rows.length} comments of ${this.repository}, and one may be further back, so the next record number is not known. Nothing was written. `
+      + `Controller: find the newest one with ${trace} and a search of the repository's comments for ${this.prefix}, comment "Newest record: ${this.prefix}<number>" on #${this.parent}, then run takeover again. `
+      + `If there is none, ${fresh ? none : 'stop and report that to the owner'}.`);
   }
 
   lineFor(facts, number) {
@@ -677,7 +706,7 @@ class TakeoverRun {
   }
 
   post(facts) {
-    const line = this.lineFor(facts, this.freeNumber());
+    const line = this.lineFor(facts, this.freeNumber(facts));
     const known = new Set(this.comments.map(row => row.id));
     let answer;
     try { answer = this.transport.request('POST', `repos/${this.repository}/issues/${this.parent}/comments`, { body: line }); }
@@ -918,7 +947,7 @@ class TakeoverRun {
       result.asks = this.asks(facts, work);
     }
     if (facts.holds.every(error => error.code === 'OLD_WRITER_ACTIVE')) {
-      try { result.record = { line: this.lineFor(facts, this.freeNumber()), ready: result.ready, carrier: `comment on #${this.parent}` }; }
+      try { result.record = { line: this.lineFor(facts, this.freeNumber(facts)), ready: result.ready, carrier: `comment on #${this.parent}` }; }
       catch (error) {
         if (!error.code) throw error;
         result.ready = false;

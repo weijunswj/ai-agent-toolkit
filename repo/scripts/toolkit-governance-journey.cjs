@@ -28,6 +28,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { ownerFormat } = require('./toolkit-owner-format.cjs');
+const governanceApp = require('./toolkit-governance-app.cjs');
 const { userStateDirectory } = require('./toolkit-user-state.cjs');
 
 const STEPS = Object.freeze([
@@ -275,12 +276,16 @@ function permissionsLines(permissions, { cloud = false, shown = false } = {}) {
     'Run this in PowerShell, check the changes, press Enter, then say done:', '```powershell', permissions.update, '```'] };
 }
 
-// Step 7 from the governance App's read (toolkit-governance-app.cjs presence): { done, lines } while the
-// App is not set up; `command` is the one App setup command.
+// Step 7 from the governance App's read (toolkit-governance-app.cjs appState): { done, lines } while the
+// App is not set up, or is set up but GitHub would refuse it (`blocked`); `command` is the one App setup
+// command.
 function appLines(app, { command, shown = false } = {}) {
   const head = heading(STEP.app);
   const found = part => app?.[part] === 'found';
-  if (found('variable') && found('secret')) return { done: true, lines: [] };
+  if (found('variable') && found('secret')) {
+    const stopped = governanceApp.accessProblem(app.access);
+    return stopped ? { done: false, blocked: true, lines: [head, ...githubSteps(stopped.problem, stopped.steps)] } : { done: true, lines: [] };
+  }
   if (!app || app.variable === 'unverified' || app.secret === 'unverified') return { done: false, lines: [head, stoppedLine('GitHub could not be read just now, so the App was not checked', 'say done again in a moment')] };
   if (shown) {
     const missing = ['variable', 'secret'].filter(part => !found(part)).map(part => `its ${part}`);
@@ -288,6 +293,20 @@ function appLines(app, { command, shown = false } = {}) {
   }
   return { done: false, lines: [head, 'Lets the cloud workflows keep the parent issue and records in step from GitHub, with no computer on.',
     'Run this in PowerShell, press Enter, click Create and Install on GitHub, then say done:', '```powershell', command, '```'] };
+}
+
+// A stop whose fix is the owner's own steps on GitHub's pages, in order.
+function githubSteps(problem, steps) {
+  return [stoppedLine(problem, `${steps.length === 1 ? 'do this step' : 'do these steps in order'} on GitHub, then say done`),
+    ...steps.map((step, index) => `${index + 1}. ${governanceApp.sentence(step)}`)];
+}
+
+// Why the App's permissions were not compared, and where to look; [] when they were.
+const unreadAccessLines = app => (governanceApp.accessUnread(app?.access) || []).map(governanceApp.sentence);
+
+// A first sweep GitHub refused because the App's installation lacks a permission (its run linked).
+function refusedLines(app, run) {
+  return githubSteps(`GitHub refused the first sweep's sign-in, because the App's installation has not accepted every permission Toolkit asks for${run?.url ? ` (${run.url})` : ''}`, governanceApp.refusedSteps(app?.access));
 }
 
 // Step 7 while the first sweep runs, and once a finished sweep left the parent undrawn (its run linked).
@@ -389,11 +408,11 @@ const RECORDS_BASENAME = 'governance-journey.v1.json';
 const RECORDS_SCHEMA = 'toolkit.governance-journey.v1';
 const MAX_RECORDS = 32;
 const VALUES = Object.freeze({ governance: ['yes'], task_auto_merge: ['on', 'off'], protection: ['done'] });
-const SHOWN = Object.freeze(['permissions', 'app']);
+const SHOWN = Object.freeze(['permissions', 'permissions-done', 'app']);
 
 // One record per repository id: { governance: 'yes', store: { repository, named, created }, task_auto_merge,
 // merged (the setup pull request's merge commit, read back), protection ('done' once step 5 read back),
-// tasks (the controller's CI tasks step 5 filed: { issue, first }), shown (steps 6 and 7 shown once),
+// tasks (the controller's CI tasks step 5 filed: { issue, first }), shown (step 6, step 6's done line and step 7, each shown once),
 // old_block (the status block on the parent page before step 7's first sweep, 'none' without one, 'unread' when the
 // page could not be read), old_run (GitHub's time of the newest sweep run before the one step 7 started),
 // sweep_started (when step 7 started the first sweep, an ISO time), at }. The record is forgotten once
@@ -510,5 +529,5 @@ function ownerTextProblems(text) {
 
 module.exports = Object.freeze({
   STEPS, STEP, TOTAL, STORE_NAME, AnswerError, JourneyRecords, RECORDS_BASENAME,
-  SWEEP_WAIT_MINUTES, appLines, cardLines, cardParts, choices, currentStep, doneLine, drawnBlock, drawnLine, heading, mergedLines, parentOutcomes, parentStopped, permissionsLines, ownerTextProblems, pageSettled, parseStep, protectionFacts, protectionLines, pullRequestLines, runningLine, stepReference, stoppedLine, sweepLines,
+  SWEEP_WAIT_MINUTES, appLines, cardLines, cardParts, choices, currentStep, doneLine, drawnBlock, drawnLine, heading, mergedLines, parentOutcomes, parentStopped, permissionsLines, ownerTextProblems, pageSettled, parseStep, protectionFacts, protectionLines, pullRequestLines, refusedLines, runningLine, stepReference, stoppedLine, sweepLines, unreadAccessLines,
 });

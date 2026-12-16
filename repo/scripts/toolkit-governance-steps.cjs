@@ -2,7 +2,7 @@
 
 // Governance setup step 7's effects on GitHub, through this computer's own sign-in: the parent's programme
 // state written once under setup's reserved holder (programme.cjs init-parent --apply --setup), the first
-// cloud sweep started, its newest run read, and the parent page read back. The setup CLI calls them only after the governance
+// cloud sweep started, its newest run read with GitHub's reason where it refused the App, and the parent page read back. The setup CLI calls them only after the governance
 // App reads back as set up; tests pass their own.
 
 const fs = require('node:fs');
@@ -50,6 +50,22 @@ function lastSweepRun(slug) {
   return { status: newest.status, conclusion: typeof newest.conclusion === 'string' ? newest.conclusion : '', url: typeof newest.url === 'string' ? newest.url : '', created_at: typeof newest.createdAt === 'string' ? newest.createdAt : '' };
 }
 
+// Whether GitHub refused that finished sweep's sign-in because the App's installation lacks a permission,
+// in GitHub's own words: the token step's error is an annotation on the run's job. False when it gave
+// another reason or could not be read.
+const PERMISSION_REFUSED = /The permissions requested are not granted to this installation/;
+function sweepRefusedPermission(slug, run, { reader = require('./toolkit-governance-app.cjs').ghReader } = {}) {
+  const id = /^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/(\d{1,20})$/.exec(String(run?.url || ''))?.[1];
+  if (!id || !SLUG.test(String(slug))) return false;
+  const jobs = reader([`repos/${slug}/actions/runs/${id}/jobs?per_page=20`]);
+  for (const job of jobs?.ok === true && Array.isArray(jobs.value?.jobs) ? jobs.value.jobs : []) {
+    if (job?.conclusion !== 'failure' || !Number.isSafeInteger(job.id)) continue;
+    const notes = reader([`repos/${slug}/check-runs/${job.id}/annotations?per_page=50`]);
+    if (notes?.ok === true && Array.isArray(notes.value) && notes.value.some(note => PERMISSION_REFUSED.test(String(note?.message)))) return true;
+  }
+  return false;
+}
+
 // The parent issue's body, or null when it could not be read.
 function parentBody(slug, issue) {
   if (!SLUG.test(String(slug)) || !Number.isSafeInteger(issue) || issue < 1) return null;
@@ -57,4 +73,4 @@ function parentBody(slug, issue) {
   return run.status === 0 ? String(run.stdout || '') : null;
 }
 
-module.exports = Object.freeze({ seedParent, startSweep, lastSweepRun, parentBody });
+module.exports = Object.freeze({ seedParent, startSweep, lastSweepRun, sweepRefusedPermission, parentBody });
