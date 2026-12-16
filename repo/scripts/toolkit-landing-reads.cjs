@@ -179,6 +179,9 @@ class KeptReads {
       this.#prune();
       const temp = `${file}.${process.pid}.tmp`;
       fs.writeFileSync(temp, JSON.stringify({ args, stdout }), { mode: 0o600 });
+      // Dated by this process's clock, which judges its age; a file server's clock may differ.
+      const now = new Date();
+      fs.utimesSync(temp, now, now);
       fs.renameSync(temp, file);
     } catch { /* read again next time */ }
   }

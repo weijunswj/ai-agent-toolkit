@@ -1062,7 +1062,7 @@ class Fixture {
     const slowStart = spec.start_delay_ms ? `if (/toolkit-governance-hook\\.cjs$/.test(process.argv[1] || '')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${spec.start_delay_ms});\n` : '';
     fs.writeFileSync(preload, `${slowStart}const cp = require('node:child_process');
 const original = cp.spawnSync;
-const responses = ${JSON.stringify(responses)};
+const responses = ${JSON.stringify(responses)}, landing = ${JSON.stringify(require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packGh(bin, spec, this))};
 cp.spawnSync = function(file, args, options) {
   if (!/^gh(?:\\.exe)?$/i.test(require('node:path').basename(file))) return original(file, args, options);
   if (${JSON.stringify(spec.closure_transport)} === 'signed-out') return { status: 4, stdout: '', stderr: 'isolated signed-out gh' };
@@ -1072,7 +1072,7 @@ cp.spawnSync = function(file, args, options) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
     if (delay < ${spec.closure_delay_ms || 0}) return { error: Object.assign(new Error('ETIMEDOUT'), {code:'ETIMEDOUT'}) };
   }
-  const given = (${slowProposal}) ? original(process.execPath, [${JSON.stringify(slow)}, ...args], options) : (${require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packGh(bin, spec, this)})(args, options); if (given) return given;
+  const given = (${slowProposal}) ? original(process.execPath, [${JSON.stringify(slow)}, ...args], options) : require(landing.support).packAnswer(landing, args, options); if (given) return given;
   let body = args[0] === 'api' && (args[3] === 'GET' || (args[3] === 'POST' && args[4] === 'graphql')) && responses[args[4]];
   // Authority-only rows have a PR without closing references. Explicit closure fixtures
   // override these safe PR facts; all unspecified issue and repository reads still fail.

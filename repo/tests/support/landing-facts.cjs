@@ -167,8 +167,7 @@ function packErrors(fixture, landings) {
   return errors;
 }
 
-// The hook pack's landing reads (toolkit-hook-pack.cjs #githubFixture), as the source of a function that
-// gives gh's result for pagedGh's answer, or null: with `ready_pulls` those pull requests are open and ready, the first at the working folder's
+// The hook pack's landing reads (toolkit-hook-pack.cjs #githubFixture), as the data packAnswer reads: with `ready_pulls` those pull requests are open and ready, the first at the working folder's
 // `head`, and the merged binding is read at the folder's first commit, which holds the required check's
 // workflow file, and with `landing_read_ms` each of these reads takes that long (slowRead); without
 // `ready_pulls` no pull request is open and only that list is answered.
@@ -179,7 +178,14 @@ function packGh(root, { repo, ready_pulls: ready, landing_read_ms: slowMs = 0 },
     require('../toolkit-governed-fixture-support.cjs').recordMerged(work, { home, commit: first });
   }
   const live = facts({ root }, { repository, ready, heads: ready ? { [ready[0]]: head } : {} });
-  return `(args, options) => { const support = require(${JSON.stringify(__filename)}); const page = ${ready ? "args[1] !== '-i'" : "['--paginate', 'graphql'].includes(args[1])"} ? support.pagedGh(${JSON.stringify(live)}, ${JSON.stringify(repository)})(args) : null; return page === null ? null : support.slowRead(${slowMs}, options) || { status: 0, stdout: page, stderr: '' }; }`;
+  return { support: __filename, live, repository, ready: Boolean(ready), slowMs };
 }
 
-module.exports = Object.freeze({ facts, pagedGh, packErrors, packGh, ghPreload, slowRead, green, running, sha, VERSION_FILE });
+// gh's result for one call under packGh's `landing`, or null for a call those reads do not make.
+function packAnswer({ live, repository, ready, slowMs }, args, options) {
+  if (ready ? args[1] === '-i' : !['--paginate', 'graphql'].includes(args[1])) return null;
+  const stdout = pagedGh(live, repository)(args);
+  return stdout === null ? null : slowRead(slowMs, options) || { status: 0, stdout, stderr: '' };
+}
+
+module.exports = Object.freeze({ facts, pagedGh, packAnswer, packErrors, packGh, ghPreload, slowRead, green, running, sha, VERSION_FILE });
