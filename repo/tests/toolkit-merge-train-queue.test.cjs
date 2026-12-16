@@ -14,7 +14,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
-const { fixture, built } = require('./support/merge-train-fixture.cjs');
+const { ADDED, fixture, built } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
 const TRAIN = new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().script('toolkit-merge-train.cjs');
 
@@ -103,12 +103,12 @@ test('find: a ready pull request joins the last train while it takes joiners, el
 test('join adds a ready pull request to an open train without rewriting it, re-bumps once, and drops a conflicting joiner', t => {
   const f = fixture(t);
   const one = f.branch('pr-1', { 'b.txt': 'b\n' });
-  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' }, ADDED);
   const clash = f.branch('pr-3', { 'b.txt': 'other\n' });
   const first = built(f, [f.member(1, one)]);
   assert.equal(first.result.ok, true);
   const start = first.result.head;
-  const add = f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: start }, members: [f.member(2, two, { bump: 'minor' }), f.member(3, clash)] }, 'add.json');
+  const add = f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: start }, members: [f.member(2, two), f.member(3, clash)] }, 'add.json');
   const joined = train.run(['join', '--manifest', first.out, '--add', add, '--main', 'main', '--live', f.noTrains], f.repo, f.opts);
   assert.equal(joined.ok, true, JSON.stringify(joined));
   assert.deepEqual(joined.joined, [2]);

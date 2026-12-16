@@ -109,9 +109,9 @@ test('find writes the manifest of ready pull requests, oldest first, that build 
   const manifest = JSON.parse(fs.readFileSync(out, 'utf8'));
   assert.equal(manifest.repository, 'example/repo');
   assert.deepEqual(manifest.members.map(member => member.pr), [2, 3]);
-  assert.deepEqual(manifest.members[0], { pr: 2, head: sha(2), g2: `https://example.test/c/${sha(2).slice(0, 4)}-1`, tier: 'RISKY', bump: 'patch', uat: 'UAT: NOT_REQUIRED (internal)', links: ['Refs #102'] });
+  assert.deepEqual(manifest.members[0], { pr: 2, head: sha(2), g2: `https://example.test/c/${sha(2).slice(0, 4)}-1`, tier: 'RISKY', uat: 'UAT: NOT_REQUIRED (internal)', links: ['Refs #102'] });
   assert.equal(manifest.members[0].owner_ok, undefined, 'a RISKY member keeps the owner gate');
-  assert.deepEqual([manifest.members[1].bump, manifest.members[1].uat, manifest.members[1].agent_uat, manifest.members[1].links, manifest.members[1].pack_changes], ['minor', 'UAT: OWNER_TEST_NEEDED (try it)', 'Agent UAT: PASSED (fresh chat on the branch)', ['Closes #30'], ['- row-9: changed']]);
+  assert.deepEqual([manifest.members[1].uat, manifest.members[1].agent_uat, manifest.members[1].links, manifest.members[1].pack_changes], ['UAT: OWNER_TEST_NEEDED (try it)', 'Agent UAT: PASSED (fresh chat on the branch)', ['Closes #30'], ['- row-9: changed']]);
   assert.deepEqual(train.checkManifest(manifest).members.length, 2, 'build accepts it');
 });
 
@@ -214,8 +214,7 @@ test('find skips each unready pull request with its reason', t => {
     ready(14, { comments: [verdict(sha(14), { who: 'CONTRIBUTOR' })] }),
     ready(15, { checks: [{ id: 1, name: 'validate', status: 'in_progress', conclusion: null }] }),
     ready(16, { checks: [] }),
-    ready(17, { pull: { body: 'No lines.\n\nUAT: NOT_REQUIRED (x)' } }),
-    ready(18, { pull: { body: 'Two.\n\nBump: patch\nBump: minor\nUAT: NOT_REQUIRED (x)' } }),
+    ready(17, { pull: { body: 'A repository with no versions.\n\nUAT: NOT_REQUIRED (x)' } }),
     ready(19, { pull: { body: 'No UAT.\n\nBump: patch' } }),
     ready(20, { files: ['repo/contracts/toolkit-local-bridge/version.json'] }),
     ready(21, { pull: { body: 'Free text.\n\nBump: patch\nUAT: laptop paste check done' } }),
@@ -225,7 +224,7 @@ test('find skips each unready pull request with its reason', t => {
     ready(24, { comments: [verdict(sha(24), { counts: 'Lows: 0\nMediums: 0\n' })] }),
   ]);
   const { result, out } = find(f, live);
-  assert.deepEqual(result.ready, ['#1', '#2', '#24']);
+  assert.deepEqual(result.ready, ['#1', '#2', '#17', '#24']);
   const reasons = Object.fromEntries(result.skipped.map(line => line.split(': ').map((part, index, all) => (index ? all.slice(1).join(': ') : part)).slice(0, 2)));
   assert.equal(reasons['#10'], 'a draft');
   assert.match(reasons['#11'], /based on toolkit-train\/one, not main/);
@@ -234,14 +233,12 @@ test('find skips each unready pull request with its reason', t => {
   assert.match(reasons['#14'], /no review verdict comment/);
   assert.match(reasons['#15'], /required checks not green: validate/);
   assert.match(reasons['#16'], /required checks not green: validate/);
-  assert.match(reasons['#17'], /exactly one Bump: line \(has 0\)/);
-  assert.match(reasons['#18'], /exactly one Bump: line \(has 2\)/);
   assert.match(reasons['#19'], /^no UAT: line the auto-merge check accepts \(missing\)$/);
   assert.match(reasons['#21'], /^no UAT: line the auto-merge check accepts \(invalid: the verdict must be NOT_REQUIRED, OWNER_TEST_NEEDED or PASSED, in capitals\)$/);
   assert.match(reasons['#20'], /carries its own version bump/);
   assert.match(reasons['#22'], /^its PASS for [0-9a-f]{12} lists 2 Lows: a fix is owed before it lands$/);
   assert.match(reasons['#23'], /^its PASS for [0-9a-f]{12} lists 1 open Medium: a fix is owed before it lands$/);
-  assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).members.map(member => member.pr), [1, 2, 24]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).members.map(member => member.pr), [1, 2, 17, 24]);
 });
 
 // Lows as rows (#1030 S3, INT-TK421-1643): a round-1 PASS whose Lows are all marked then=row boards once
