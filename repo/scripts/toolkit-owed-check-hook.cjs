@@ -132,6 +132,7 @@
 // Anything it cannot read is one visible note and never a block. A failed live GitHub read names its cause
 // (timed out, or the HTTP status): the agent reads it in any stop of that turn end, and the owner sees it once,
 // after LIVE_FAILS_SHOWN turn ends in a row (#1808: a slow computer showed the owner six such notes in three days).
+// A read that worked but ran out of time on a moved head's check names that pull request to the agent alone.
 //
 // Separately, any governed local chat (not only the controller's) gets one line to the owner at its first
 // turn end while this computer's Toolkit permission lines are out of date (permissionsNote); never a stop.
@@ -1074,14 +1075,17 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     }
   }
   // A moved head with no review running (#1808, INT-TK421-1703), after the ready lines it defers to.
+  let unfinished = null;
   if (transcript && transcript.controller && landing.moved?.length) {
     const covered = new Set(items.flatMap(item => item.covers || []));
-    items.push(...movedHeads({ landing, transcript, recorded, cache, covered, cover }));
+    const heads = movedHeads({ landing, transcript, recorded, cache, covered, cover });
+    items.push(...heads.items);
+    unfinished = heads.unfinished;
   }
   for (const item of items) delete item.covers;
   if (working.note) notes.push(working.note);
   // `read`: what the wind-down reads at this same turn end (the live landing read and the desktop app's sessions).
-  return { items, notes, failed, working, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), full: lanes.full, live: landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set(), waiting: waitingStarts,
+  return { items, notes, failed, unfinished, working, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), full: lanes.full, live: landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set(), waiting: waitingStarts,
     automated: (transcript?.turns || []).at(-1)?.owner === false,
     read: { landing, side } };
 }
@@ -1534,6 +1538,9 @@ function owedCheck(input, deps = {}) {
   // The live reads' GitHub failures: how many turn ends in a row had one, and whether the owner was told of
   // this run of them. One slow read is no news; the count starts again once the reads work.
   const failing = owed.failed || [];
+  // What an agent reads in any stop: those failures, and the checks a read that worked did not finish, which are
+  // never counted and never told to the owner.
+  const unreadHere = [...failing, ...(owed.unfinished ? [owed.unfinished] : [])];
   const before = previous?.live_fails;
   const fails = failing.length ? (Number.isSafeInteger(before?.count) && before.count > 0 ? before.count : 0) + 1 : 0;
   const tellFails = !stops && !reply && fails >= LIVE_FAILS_SHOWN && before?.told !== true;
@@ -1550,14 +1557,14 @@ function owedCheck(input, deps = {}) {
     // Findings read live just now carry no cache age.
     const ageMs = cache && !rechecked ? nowMs - Date.parse(cache.as_of) : 0;
     const cacheAge = ageMs > cacheModule.STALE_MS ? cacheModule.ageText(ageMs) : null;
-    return { outcome: 'BLOCK', output: { decision: 'block', reason: [reasonText(owed.items, [...owed.notes, ...failing], owed.command, cacheAge, owed.waiting || [], owed.landing, { automated: owed.automated === true }), reply?.note].filter(Boolean).join('\n\n') } };
+    return { outcome: 'BLOCK', output: { decision: 'block', reason: [reasonText(owed.items, [...owed.notes, ...unreadHere], owed.command, cacheAge, owed.waiting || [], owed.landing, { automated: owed.automated === true }), reply?.note].filter(Boolean).join('\n\n') } };
   }
   // The notes this turn end shows; a stop for the reply format alone carries them, since they are
   // remembered as told.
   const noteLines = notesChanged ? owed.notes.map(note => `Toolkit could not read everything for the owed check: ${note}.`) : [];
   if (reply) {
     // Every stop names a failed live read, as the owed list's own does: the agent reads it at each one.
-    const failLines = failing.map(note => `Toolkit could not read everything for the owed check: ${note}.`);
+    const failLines = unreadHere.map(note => `Toolkit could not read everything for the owed check: ${note}.`);
     return { outcome: reply.outcome, output: { decision: 'block', reason: [reply.note, ...noteLines, ...failLines].join('\n\n') } };
   }
   // Without its memory the count never grows, so each failure is told, as every other note then is.

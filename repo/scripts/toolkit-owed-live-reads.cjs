@@ -70,8 +70,16 @@ function landingRead({ root, repository, env, deps }) {
   const unread = failed => ({ read: false, items: [], verdicts: null, ownerWait: null, moved: null, open: null, note: null, failed });
   try {
     const transport = live.watch(deps.landingTransport || deadlineTransport(state, LANDING_DEADLINE_MS));
-    // The train finder's carry reader on the same deadline: a moved head it cannot read counts as needing a review.
-    const carries = require(path.join(SCRIPTS, 'programme-owner-steps.cjs')).carryReader({ transport, repository });
+    // The train finder's carry reader on the same deadline: a moved head whose commits GitHub cuts short needs a review.
+    const reading = require(path.join(SCRIPTS, 'programme-owner-steps.cjs')).carryReader({ transport, repository });
+    // Why a moved head's check got no answer, kept as it fails, since the reads after it may succeed: such a head
+    // is said as unread, never as owing a review (movedHeads).
+    const unchecked = new Map();
+    const carries = (from, to) => {
+      const answer = reading(from, to);
+      if (reading.resolution(from, to).unread && !unchecked.has(to)) unchecked.set(to, live.why());
+      return answer;
+    };
     // The open list once, for the landing rule and the free build slot count (slotsHere) alike.
     const reader = new state.ProgrammeGraphReader({ transport, repository });
     const open = reader.graphPullRequests('open', () => {}).filter(pr => pr.state === 'OPEN');
@@ -86,7 +94,7 @@ function landingRead({ root, repository, env, deps }) {
     // The landing in flight ('train #N', main's required checks or one landing alone), null with none: the
     // wind-down's quiet point waits for none (toolkit-owed-check-wind-down.cjs).
     return { read: true, note: null, open, account, inflight: typeof due.inflight === 'string' ? due.inflight : null, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.map(entry => entry.number) : [],
-      moved: Array.isArray(due.moved) ? due.moved : [], items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing',
+      moved: (Array.isArray(due.moved) ? due.moved : []).map(entry => (unchecked.has(entry.head) ? { ...entry, unread: unchecked.get(entry.head) } : entry)), items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing',
         restates: `${entry.code}:${entry.number}`, pr: entry.number, head: entry.head, ...(red ? { red } : {}), text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
   } catch (error) {
     return unread(`the live read of the open pull requests did not finish (${live.why(error)}), so ready pull requests left waiting were not checked here`);
