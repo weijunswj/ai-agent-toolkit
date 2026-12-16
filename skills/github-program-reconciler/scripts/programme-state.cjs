@@ -1738,17 +1738,19 @@ const CLAUDE_CODE_SESSION = /^local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 const HOST_SESSION = /^[A-Za-z0-9_-]{8,80}$/;
 const hostSessionValid = (host, session) => (host === 'claude-code' ? CLAUDE_CODE_SESSION : HOST_SESSION).test(String(session ?? ''));
 const timeText = value => isText(value) && DUE_TIME.test(value);
+// The computer a gate was launched on (INT-TK2070-1): { id, name? }, its short id (toolkit-computer-id.cjs) and the owner's name for it.
+const computerValid = value => isObject(value) && Object.keys(value).every(key => ['id', 'name'].includes(key)) && /^[0-9a-f]{12}$/.test(String(value.id)) && (value.name === undefined || /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(String(value.name)));
 function validateGateSessions(errors, list) {
   const keys = ['assignment', 'role', 'at', 'host', 'session', 'closed_at'];
   check(errors, Array.isArray(list) && list.length <= GATE_SESSIONS_LIMIT && new Set(list.map(entry => JSON.stringify([entry?.assignment, entry?.host, entry?.session]))).size === list.length
-    && list.every(entry => isObject(entry) && Object.keys(entry).every(key => [...keys, 'seen_at', 'reason'].includes(key)) && keys.every(key => Object.hasOwn(entry, key))
+    && list.every(entry => isObject(entry) && Object.keys(entry).every(key => [...keys, 'seen_at', 'reason', 'computer'].includes(key)) && keys.every(key => Object.hasOwn(entry, key))
       && ASSIGNMENT_ID.test(String(entry.assignment)) && GATE_ROLES.includes(entry.role) && timeText(entry.at)
       && optional(entry.host, host => GATE_SESSION_HOSTS.includes(host))
       && optional(entry.session, session => isText(entry.host) && hostSessionValid(entry.host, session))
       && optional(entry.closed_at, timeText)
-      && (entry.seen_at === undefined || timeText(entry.seen_at))
+      && (entry.seen_at === undefined || timeText(entry.seen_at)) && (entry.computer === undefined || (isText(entry.host) && computerValid(entry.computer)))
       && (entry.reason === undefined || (isText(entry.reason) && entry.reason.length <= JOURNAL_TEXT_LIMIT && !secretShaped(entry.reason)))),
-  `private.gate_sessions must list at most ${GATE_SESSIONS_LIMIT} different sessions, each with assignment, role, at, host (${GATE_SESSION_HOSTS.join(', ')} or null), session (that host's session ID or null), closed_at, an optional seen_at (a date and time) and an optional reason`);
+  `private.gate_sessions must list at most ${GATE_SESSIONS_LIMIT} different sessions, each with assignment, role, at, host (${GATE_SESSION_HOSTS.join(', ')} or null), session (that host's session ID or null), closed_at, an optional seen_at (a date and time), an optional computer (its short id, and the owner's name for it) and an optional reason`);
 }
 
 // Adds the entry for a newly issued assignment. Past the limit the oldest closed entries go first,
@@ -1792,7 +1794,7 @@ const workingUnder = (doc, isSession) => gateChatClose().workingUnder(doc, finis
 // min_toolkit reaches the release that reads it (`readersReady`, programme-readers.cjs). The controller's own
 // sessions (the parent's holder, its earlier holders and the calling session's own host ID,
 // `controllerSessions`) are never recorded as a gate's.
-function recordGateSession(doc, { assignment, host = null, session = null, closed = false, seen = false, readersReady: ready = false, replace = false, reason = null, now = null, controllerSessions = [] } = {}) {
+function recordGateSession(doc, { assignment, host = null, session = null, closed = false, seen = false, readersReady: ready = false, replace = false, reason = null, now = null, controllerSessions = [], computer = null } = {}) {
   if (!ASSIGNMENT_ID.test(String(assignment || ''))) throw new ProgrammeError('USAGE', 'gate-session needs --assignment <id>.');
   if ([Boolean(closed), Boolean(host), Boolean(seen)].filter(Boolean).length !== 1) throw new ProgrammeError('USAGE', 'gate-session needs exactly one of --host <host> (after the launch), --seen (after seeing it still working) or --closed (after the close).');
   if ((closed || seen) && (session || replace || reason)) throw new ProgrammeError('USAGE', `gate-session --${closed ? 'closed' : 'seen'} takes no --host-session, --replace or --reason.`);
@@ -1834,8 +1836,8 @@ function recordGateSession(doc, { assignment, host = null, session = null, close
   if (entry.host && !replace) {
     throw new ProgrammeError('GATE_SESSION_RECORDED', `Assignment ${assignment} on #${next.issue} already has its ${entry.host} session recorded${entry.session ? '' : ' (no session ID)'}. To change it: gate-session --issue ${next.issue} --assignment ${assignment} --host <host> [--host-session <id>] --replace --reason <why>.`);
   }
-  entry.host = host;
-  entry.session = wanted;
+  Object.assign(entry, { host, session: wanted });
+  if (computer) entry.computer = computer; else delete entry.computer;
   if (replace) entry.reason = String(reason).trim();
   return next;
 }
