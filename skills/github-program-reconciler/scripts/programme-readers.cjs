@@ -25,6 +25,11 @@ const CHILD_REOPEN_READERS_SINCE = '3.278.0';
 // bump sets it to the release that ships those readers.
 const RETURN_VERDICTS_READERS_SINCE = '3.282.0';
 
+// The first release whose readers accept a gate session's `computer` (programme-state.cjs
+// validateGateSessions, INT-TK2070-1). gate-session --host stores it only once the binding's min_toolkit is
+// at or above it; the merge bump sets it to the release that ships those readers.
+const GATE_COMPUTER_READERS_SINCE = '3.316.0';
+
 // True when every Toolkit copy the binding lets run here reads what `since` added: the binding's
 // min_toolkit is at or above it.
 function readersReady(binding, since = NEW_READERS_SINCE) {
@@ -32,4 +37,4 @@ function readersReady(binding, since = NEW_READERS_SINCE) {
   return Boolean(since && typeof binding?.min_toolkit === 'string' && /^\d+\.\d+\.\d+$/.test(binding.min_toolkit) && compareVersions(binding.min_toolkit, since) >= 0);
 }
 
-module.exports = Object.freeze({ NEW_READERS_SINCE, FREEZE_REASONS_READERS_SINCE, CHILD_REOPEN_READERS_SINCE, RETURN_VERDICTS_READERS_SINCE, readersReady });
+module.exports = Object.freeze({ NEW_READERS_SINCE, FREEZE_REASONS_READERS_SINCE, CHILD_REOPEN_READERS_SINCE, RETURN_VERDICTS_READERS_SINCE, GATE_COMPUTER_READERS_SINCE, readersReady });

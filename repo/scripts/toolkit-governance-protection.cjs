@@ -122,7 +122,9 @@ const TOOLKIT_CHECKOUT_INPUTS = Object.freeze(['repository', 'ref', 'path', 'per
 const PLAIN_SHELLS = Object.freeze(['bash', 'pwsh', 'sh']);
 // Environment that changes how node or the shell starts.
 const STARTUP_ENV = /^(?:PATH|BASH_ENV|ENV|NODE_[A-Z_]*)$/i;
-// The only job conditions that cannot skip the job on a pull request.
+// The only job conditions that cannot skip the job on a pull request while its run goes on. Toolkit's own
+// aggregates use always(), which a cancelled run cannot skip either. !cancelled() stays accepted: a job
+// GitHub cancels under it reports cancelled, which does not pass a required check.
 const SAFE_IF = /^(?:\$\{\{\s*)?(?:always\(\)|!\s*cancelled\(\))(?:\s*\}\})?$/;
 
 // ---- workflow files (P3, P4) ------------------------------------------------------------------

@@ -22,6 +22,8 @@ const TESTED = '2222222222222222222222222222222222222222';
 const OTHER = '3333333333333333333333333333333333333333';
 const BASE = '4444444444444444444444444444444444444444';
 const OLD_BASE = '5555555555555555555555555555555555555555';
+// The base the event names: GitHub may still name an older one after main moves, so no decision reads it.
+const EVENT_BASE = '6666666666666666666666666666666666666666';
 const REPO = 'example/toolkit';
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
@@ -31,7 +33,7 @@ function sink() {
 }
 
 function editEvent(changes = { body: { from: 'old' } }) {
-  return { action: 'edited', changes, pull_request: { head: { sha: HEAD, repo: { full_name: REPO } }, base: { sha: BASE } } };
+  return { action: 'edited', changes, pull_request: { head: { sha: HEAD, repo: { full_name: REPO } }, base: { sha: EVENT_BASE } } };
 }
 
 function env(extra = {}) {
@@ -53,9 +55,11 @@ function fullRun(id, { createdAt = '2026-11-13T10:00:00Z', tested = TESTED, prof
 }
 
 // A fake GitHub answering for the given runs; `calls` records every route asked. `testRuns` answers
-// the validate job's listing of Toolkit Tests runs (no status filter).
+// the validate job's listing of Toolkit Tests runs (no status filter). This run's own commit is the head
+// merged into BASE unless `commits` says otherwise.
 function github(runs, { fail = null, commits = {}, compares = {}, testRuns = [] } = {}) {
   const calls = [];
+  const known = { [TESTED]: { sha: TESTED, parents: [{ sha: BASE }, { sha: HEAD }] }, ...commits };
   const byId = new Map(runs.map((entry) => [String(entry.run.id), entry]));
   const fetchImpl = async (url, options) => {
     assert.equal(options.headers.authorization, 'Bearer token');
@@ -70,7 +74,7 @@ function github(runs, { fail = null, commits = {}, compares = {}, testRuns = [] 
     match = route.match(/^actions\/workflows\/toolkit-tests\.yml\/runs\?event=([a-z_]+)&head_sha=([0-9a-f]{40})&per_page=20$/);
     if (match) return answer({ workflow_runs: testRuns.map((entry) => entry.run).filter((run) => run.head_sha === match[2] && run.event === match[1]) });
     match = route.match(/^commits\/([0-9a-f]{40})$/);
-    if (match && commits[match[1]]) return answer(commits[match[1]]);
+    if (match && known[match[1]]) return answer(known[match[1]]);
     match = route.match(/^compare\/([0-9a-f]{40}\.\.\.[0-9a-f]{40})$/);
     if (match && compares[match[1]]) return answer(compares[match[1]]);
     match = route.match(/^actions\/runs\/(\d+)(\/jobs\?filter=latest&per_page=100|\/artifacts\?per_page=100)?$/);
@@ -194,6 +198,19 @@ test('after main moves, an edit reuses a run that tested this head on a base tod
   assert.ok(!sameGithub.calls.some((call) => call.startsWith('compare/')));
 });
 
+// The event can still name the base an earlier run tested after main moved on: the compare must use the
+// base this run's merge commit was built on, or a moved test file would reuse results it never ran.
+test('the base is the one this run\'s merge commit was built on, whatever the event names', async () => {
+  for (const [files, mode] of [[['repo/docs/CHANGELOG.md'], 'light'], [['repo/tests/new.test.cjs'], 'full']]) {
+    for (const named of [OLD_BASE, EVENT_BASE, BASE, undefined]) {
+      const event = editEvent();
+      event.pull_request.base = named && { sha: named };
+      const { entry, commits, compares } = olderBase({ files });
+      assert.equal((await decide(github([entry], { commits, compares }).fetchImpl, { event })).mode, mode, `${files} with the event naming ${named}`);
+    }
+  }
+});
+
 test('an older base that today\'s base does not contain, or a base move that changes what runs, runs in full', async () => {
   const cases = [
     ['not this head', { parents: [OLD_BASE, OTHER] }, /is not this head merged into a base commit/],
@@ -217,9 +234,10 @@ test('an older base that today\'s base does not contain, or a base move that cha
     assert.match(decision.reason, reason, label);
   }
   const { entry, commits, compares } = olderBase();
-  const noBase = editEvent();
-  delete noBase.pull_request.base;
-  assert.match((await decide(github([entry], { commits, compares }).fetchImpl, { event: noBase })).reason, /does not name the base commit/);
+  for (const parents of [[BASE], [HEAD, BASE], [BASE, OTHER]]) {
+    const own = { ...commits, [TESTED]: { sha: TESTED, parents: parents.map((sha) => ({ sha })) } };
+    assert.match((await decide(github([entry], { commits: own, compares }).fetchImpl)).reason, /this run's commit 222222222222 is not this head merged into a base commit/);
+  }
   // The merge commit can no longer be read: the route job chooses a full run, the job that checks fails.
   await withFiles(async (dir) => {
     const eventFile = path.join(dir, 'event.json');

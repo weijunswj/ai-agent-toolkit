@@ -1,5 +1,40 @@
 # Toolkit Changelog
 
+## 3.317.0
+
+### Added
+
+- **A change put off by the programme sweep's one-hour wait now gets its own catch-up start.** GitHub runs the hourly start many hours late, so such a change could wait most of a day. The sweep gate now asks for one start of itself, which waits on its runner until just over an hour after the last sweep and then decides as the hourly start does, so the change reaches the sweep in about 65 minutes at most. One waits at a time, it never asks for another, and it holds up no pull request's check. Governed repositories get it with their next Toolkit files refresh (cloud workflow layout 2); until then their gate keeps working and says so in a notice.
+
+### Changed
+
+- **Required checks that wait for other jobs always run, so a cancelled run cannot pass them.** GitHub counts a skipped required check as passed. The Validate workflow's `validate` job and the Toolkit Tests workflow's `tests` job now run with `if: ${{ always() }}`, check results only and have a 5-minute timeout. Waiting for the Toolkit Tests result moved from `validate` into a new `tests-result` job it needs, because cancelling a run does not stop a running `always()` job. That job names the jobs it needs in its own condition, so a title or body edit, whose run skips the test jobs, does not skip it as well. The sharding playbook, the secure CI/CD prompt, the CI check-up's advice and the governance check's fix all name this shape.
+- **The CI check-up says what a skipped required check really does.** Its `speed.edits` row said such a check never passes; GitHub counts it as passed. It also raises a job with no condition of its own anywhere after a job that an edit skips, not only right after it, and gives the condition to add.
+- **A new release on `main` no longer turns waiting pull requests red.** CI checks GitHub's merge of a pull request with today's `main`, but compared it with the base the event names, which can be an older commit, so a release that landed in between read as the pull request's own ("version X is set but the fragment is not folded"). Every check that compares with a base now uses the `main` commit that merge was built on, and so does the choice of a light run on a title or body edit.
+- **`actions/setup-node` is 7.2.0 in every workflow and workflow template.**
+- **The validation strategy lists the personal data guard, its push scan and sweep, and the plain-text check.**
+
+## 3.316.1 (key backup restore, lock and passphrase prompt fixes)
+
+### Fixed
+
+- **A key restore that restored nothing says so:** when every missing key's backup entry is damaged, or the backup holds no keys, `toolkit env restore` says nothing was restored and exits 1. Damaged entries of keys that are still stored are listed apart, with `backup sync` as the way to replace them.
+- **Only one command writes the key backup at a time:** two commands waiting on a left-over lock can no longer both take it, and a running command keeps its lock however long it takes. `backup setup`, `sync` and `reset` read the stored keys inside that lock, so a save made meanwhile waits and its key is not missed.
+- **The backup passphrase leaves nothing on screen:** a passphrase pasted over more than one row and then edited, a narrowed window, or a prompt stopped with Ctrl+C no longer leaves part of it in the window, and a paste that exactly fills a row no longer wipes the row above the prompt.
+
+## 3.316.0
+
+### Added
+
+- **A controller takeover asks before it waits.** The dry run prints the questions only the owner can answer, all at once: whether the old controller has stopped (with the exact apply line for a yes), whether gate chats this computer cannot reach still run, and whether finished gate chats may be archived without asking. The 10-minute quiet wait runs only when the owner does not say yes. The archive question appears only where Claude Code has no allow line for it.
+- **A takeover lists what the old controller left open.** The dry run and the done line name each open gate chat and each gate assigned but never started, with the whole command to run about it, read live from the evidence store in a fixed number of requests. What could not be read is said as not read, never as none or free.
+- **Free build slots are named at the takeover.** The done line counts the build slots in use and names the tasks to start now, within the live-lane setting.
+- **Gate records name their computer.** `gate-session --host` records a short id of the computer the gate runs on, made from a hash of its machine id, with the device name from the controller settings when the owner gave one.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** a gate session record gains the key `computer`, which older copies refuse. It is written only once the repository's min_toolkit reaches `GATE_COMPUTER_READERS_SINCE`.
+
 ## 3.315.2
 
 ### Fixed
