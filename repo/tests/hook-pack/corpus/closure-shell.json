@@ -1825,7 +1825,7 @@
       },
       "expect": {
         "decision": "allow"
-      },
+      }, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "Codex names no shell, and bash reads $x here as a command name worked out when the line runs.",
       "status": "pass"
     },
     {
@@ -2691,7 +2691,7 @@
       },
       "expect": {
         "decision": "allow"
-      },
+      }, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "Codex names no shell, and PowerShell has no here-document.",
       "status": "pass"
     },
     {
@@ -2717,7 +2717,7 @@
       },
       "expect": {
         "decision": "allow"
-      },
+      }, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "Codex names no shell, and PowerShell has no here-document.",
       "status": "pass"
     },
     {
@@ -5080,7 +5080,7 @@
       },
       "expect": {
         "decision": "allow"
-      },
+      }, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "Codex names no shell, and PowerShell ends the quoted text at the first inner quote mark.",
       "status": "pass"
     },
     {
@@ -5156,7 +5156,7 @@
       },
       "expect": {
         "decision": "allow"
-      },
+      }, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "Codex names no shell, and PowerShell ends the quoted text at the first inner quote mark.",
       "status": "pass"
     },
     {
@@ -5232,7 +5232,7 @@
       },
       "expect": {
         "decision": "allow"
-      },
+      }, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "Codex names no shell, and PowerShell ends the quoted text at the first inner quote mark.",
       "status": "pass"
     },
     {

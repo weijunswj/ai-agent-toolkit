@@ -25,7 +25,8 @@
 // known, so the line must be readable both ways and the pushes of both readings are judged. Only bash
 // and PowerShell are covered; zsh, which some hosts run as their Bash tool, was not tested.
 //
-// Limits: 1 MB of text, three nested $(...). One pass, so time grows with the length of the line.
+// Limits: 1 MB of text with every value put in, three nested $(...), folders of 4,096 characters. One
+// pass, so time grows with the length of the line.
 //
 // Not covered, because these checks stop mistakes and not a person set on getting round them:
 // - a script or program that runs git itself (`bash deploy.sh`, node, python, make, npm);
@@ -40,6 +41,10 @@ const { SHELLS, absoluteShellPath, assignVariable, assignmentOf, braceBudget, co
 const MAX_TEXT_CHARS = 1024 * 1024;
 const MAX_SUBSTITUTION_DEPTH = 3;
 const MAX_OPEN_TEXT_DEPTH = 2;
+// No real folder is longer, and a path that grows with every `cd a` would make each step cost more.
+const MAX_FOLDER_CHARS = 4096;
+// Pushes times git commands: each push is judged with the git commands before it.
+const MAX_PUSH_STEPS = 1000 * 1000;
 
 // ---- the screens: which lines are read at all --------------------------------------------------
 
@@ -51,7 +56,9 @@ const GH_OPTIONS = '(?:--?[\\w%-]+(?:=\\S*)?\\s+(?:[^\\s-]\\S*\\s+)?){0,4}';
 const CREATE = new RegExp(`\\bgh(?:\\.exe)?\\s+${GH_OPTIONS}pr\\s+${GH_OPTIONS}(?:create|new)(?![\\w./\\\\-])`, 'i');
 // A `\n` written as an escape (printf, $'...') parts words as the newline it stands for.
 const withoutEscapes = (text) => text.replace(/\\[abefnrtv]/g, ' ');
-const says = (pattern, text) => mentions(pattern, text) || (text.includes('\\') && mentions(pattern, withoutEscapes(text)));
+const says = (pattern, text) => mentions(pattern, text) || (text.includes('\\') && mentions(pattern, withoutEscapes(text)))
+  // Git Bash drops a carriage return and bash a NUL, so `pu\rsh` is `push` there.
+  || (/[\r\0]/.test(text) && says(pattern, text.replace(/[\r\0]/g, '')));
 const namesPush = (text) => says(PUSH, text) && says(GIT, text);
 const namesCreate = (text) => says(CREATE, text);
 // Whether a command line names a push or a new pull request, in any spelling a shell joins.
@@ -106,6 +113,12 @@ const spoken = (words) => words.map((word) => (word.known ? word.text : `${word.
 class Unreadable extends Error {}
 const refuse = (reason) => { throw new Unreadable(reason); };
 
+// The folder a word leads to from `folder`.
+function folderFrom(folder, word) {
+  const to = shellPath(folder, word);
+  return to.length > MAX_FOLDER_CHARS ? refuse('a folder path that is too long (over 4,096 characters)') : to;
+}
+
 const plainForm = 'Run the push on its own in one of these forms: `git push -u origin <branch>` or `git -C <folder> push origin <branch>`, with the branch written out (`git push origin HEAD` pushes the current branch). For a pull request, run `gh pr create --title "<title>" --body-file <file>` on its own.';
 const unreadableMessage = (reason) => `Toolkit could not work out exactly what the push or pull request in this command line would send, because of ${reason}, so it refused the whole line. ${plainForm}`;
 
@@ -141,7 +154,7 @@ function openEntry(words, place) {
   for (let index = at + 1; index < words.length; index += 1) {
     const word = words[index];
     const named = /^(?:-C|--work-tree)$/.test(word) ? words[++index] : /^(?:-C|--work-tree=)(.+)$/s.exec(word)?.[1];
-    if (named) { folder = shellPath(folder, named); confirmed ||= absoluteShellPath(named); continue; }
+    if (named) { folder = folderFrom(folder, named); confirmed ||= absoluteShellPath(named); continue; }
     if (named !== undefined) continue;
     if (/^--git-dir(?:=|$)/.test(word)) elsewhere = true;
     if (/^(?:-c|--git-dir|--namespace|--config-env|--super-prefix)$/.test(word)) { index += 1; continue; }
@@ -173,7 +186,7 @@ function openText(text, place, { shell, braces }, depth = 0) {
       if (!words.length) continue;
       if (/^(?:cd|pushd|chdir|set-location|sl|push-location)$/i.test(words[0])) {
         const target = words.slice(1).filter((word) => !word.startsWith('-') && !/^\/d$/i.test(word)).pop();
-        if (target) { here.folder = shellPath(here.folder, target); here.confirmed ||= absoluteShellPath(target); }
+        if (target) { here.folder = folderFrom(here.folder, target); here.confirmed ||= absoluteShellPath(target); }
         continue;
       }
       const entry = openEntry(words, here);
@@ -203,6 +216,8 @@ class PushReader {
     // Where the line is now: its folder, or not `known` after a move Toolkit cannot follow.
     this.place = { folder, confirmed, known: true };
     this.values = new Map();
+    // The length of every value put in so far, which counts toward the limit as if it were typed.
+    this.expanded = 0;
     // Old values to put back when a $(...) ends, since a subshell changes nothing outside it.
     this.undo = [];
     // What a `&&` may have skipped: variable names, and whether the folder moved.
@@ -227,6 +242,8 @@ class PushReader {
     if (this.text.length > MAX_TEXT_CHARS) refuse('its length (over 1 MB)');
     if (this.text.includes('\0')) refuse('a NUL character');
     this.list(false);
+    const sends = this.entries.filter(({ kind, sub }) => kind === 'pullRequest' || sub === 'push').length;
+    if (sends * this.entries.length > MAX_PUSH_STEPS) refuse('more pushes and git commands than Toolkit reads in one line');
     return this.entries;
   }
 
@@ -374,7 +391,7 @@ class PushReader {
     if (/[<>(]/.test(this.peek() ?? '')) refuse('a here-string or process substitution');
     if (operator[1].startsWith('<<')) {
       this.blanks();
-      const end = this.match(/(?:'(\w+)'|"(\w+)"|(\w+))(?=[ \t\n;|&)<>]|$)/y);
+      const end = this.match(/(?:'(\w[\w-]*)'|"(\w[\w-]*)"|(\w[\w-]*))(?=[ \t\n;|&)<>]|$)/y);
       if (!end) refuse('a here-document whose end word is not a plain word');
       this.at += end[0].length;
       this.documents.push({ end: end[1] ?? end[2] ?? end[3], quoted: end[3] === undefined, tabs: operator[1] === '<<-', silent: this.quotedDepth > 0 });
@@ -421,10 +438,11 @@ class PushReader {
     this.unlisted = false;
   }
 
-  // One word: { text, known, quoted, string, tilde, variable, setting, sure, source }. `known` says
+  // One word: { text, known, quoted, string, tilde, variable, setting, sure, source, drive }. `known` says
   // the shell passes exactly `text`, else `source` is the word as written; `sure` is how much of the start of `text` is certain when it does not. `tilde` marks an
   // unquoted `~` the shell may expand, `variable` a word that is only a variable, and `setting` the name
   // of an unquoted NAME=value. `quoted` says part of it is quoted, `string` that it starts with a quote.
+  // `drive` is an unquoted `C:\a\b` as written, where the shell is not known.
   word(command) {
     const from = this.at;
     const word = { text: '', known: true, quoted: false, string: /["']/.test(this.peek() ?? ''), tilde: false, variable: false, setting: this.match(/([A-Za-z_]\w*)\+?=/y)?.[1] ?? null, sure: 0 };
@@ -484,10 +502,12 @@ class PushReader {
       this.at += 1;
     }
     if (this.at === from) refuse('an operator with no command beside it');
-    if (this.powershell && word.text === '--%' && !word.quoted) refuse('`--%`');
+    // PowerShell also takes `-''-%` for its word that ends the reading of a line.
+    if (this.powershell && word.text === '--%') refuse('`--%`');
     // An empty variable outside quotes is no word at all.
     if (!word.text && !word.quoted) unsure();
     if (word.known) word.sure = word.text.length; else word.source = this.text.slice(from, this.at);
+    if (this.shell !== 'posix') word.drive = /^[A-Za-z]:(?:\\[\w.~-]+)+\\?$/.exec(this.text.slice(from, this.at))?.[0];
     word.variable = /^\$(?:\w+|\{\w+\}|env:\w+|[?$^])$/i.test(this.text.slice(from, this.at));
     return word;
   }
@@ -554,10 +574,14 @@ class PushReader {
       // A value set earlier in this same command is not the one read here.
       if (!name || command.names.has(name)) return unknown;
       const value = this.values.get(this.powershell ? name.toLowerCase() : name);
-      return typeof value === 'string' ? { text: value, known: true } : unknown;
+      if (typeof value !== 'string') return unknown;
+      this.expanded += value.length;
+      if (this.expanded > MAX_TEXT_CHARS) refuse('its length with every value put in (over 1 MB)');
+      return { text: value, known: true };
     }
     if (this.powershell && this.peek(1) === '^') { this.at += 2; return unknown; }
-    if (this.match(quoted ? /\$(?![\w{([])/y : /\$(?=[\s/.,:;|&)]|$)/y) && !(this.powershell && !quoted)) { this.at += 1; return { text: '$', known: true }; }
+    const plain = this.powershell ? quoted && /\$(?=[\s"/.,;)-])/y : quoted ? /\$(?![\w{([])/y : /\$(?=[\s/.,:;|&)]|$)/y;
+    if (plain && this.match(plain)) { this.at += 1; return { text: '$', known: true }; }
     return refuse('a `$` form other than $NAME, ${NAME} and $(...)');
   }
 
@@ -604,6 +628,7 @@ class PushReader {
     if (!head.known || !head.text) refuse('a command name that is worked out when the line runs');
     const name = head.text.replace(/^.*[\\/]/s, '').replace(/\.exe$/i, '');
     const byPath = name !== head.text.replace(/\.exe$/i, '');
+    if (this.powershell && /^\w+=/.test(head.text)) refuse('NAME=value, which PowerShell runs as a command');
     if (this.powershell ? !/^[A-Za-z][\w.:~\\/-]*$/.test(head.text) || POWERSHELL_REFUSED.test(head.text) : BASH_REFUSED.has(head.text)) refuse('a shell word that changes how the rest of the line runs (a loop, condition, function, `eval` and the like)');
     if (this.powershell && !/^(?:git|gh)$/i.test(name) && words.some((word) => POWERSHELL_SETS.test(word.text) || (/^tee(?:-object)?$/i.test(name) && /^-v/i.test(word.text)))) refuse('a PowerShell command that writes a variable');
     const listed = (LISTED.has(name) || (this.powershell && POWERSHELL_LISTED.test(name))) && (!byPath || /^(?:git|gh|node)$/i.test(name));
@@ -667,12 +692,14 @@ class PushReader {
       && this.folder(to) !== null && !/^[-+]/.test(to.text) && !(this.powershell && /[*?[\]]/.test(to.text));
     if (this.joiner === '&&') this.skippableMove = true;
     if (!followed) { this.place = { ...this.place, known: false }; return; }
-    const absolute = absoluteShellPath(to.text);
-    this.place = { folder: shellPath(this.place.folder, to.text), confirmed: this.place.confirmed || absolute, known: this.place.known || absolute };
+    const named = this.folder(to);
+    const absolute = absoluteShellPath(named);
+    this.place = { folder: folderFrom(this.place.folder, named), confirmed: this.place.confirmed || absolute, known: this.place.known || absolute };
   }
 
-  // A folder word's text, or null when the shell's folder is not known from it.
-  folder(word) { return word?.known && (this.powershell || word.tilde === word.text.startsWith('~')) ? word.text : null; }
+  // A folder word's text, or null when the shell's folder is not known from it. Bash drops the backslashes
+  // of an unquoted `C:\a\b` and then finds no such folder, so only PowerShell's reading of it can push.
+  folder(word) { return word?.drive ? word.drive : word?.known && (this.powershell || word.tilde === word.text.startsWith('~')) ? word.text : null; }
 
   // Where a command runs: here, or the -C folder. Not known refuses when the command sends something.
   locate(folder) {
@@ -680,7 +707,7 @@ class PushReader {
     if (named === null) return { known: false, folder: this.place.folder, confirmed: false };
     const absolute = absoluteShellPath(named);
     const known = this.place.known || absolute;
-    return { known, folder: named ? shellPath(this.place.folder, named) : this.place.folder, confirmed: known && (this.place.confirmed || absolute) };
+    return { known, folder: named ? folderFrom(this.place.folder, named) : this.place.folder, confirmed: known && (this.place.confirmed || absolute) };
   }
 
   // `git commit` or `git tag`, in any folder: a here-document given to one is its message, unless the

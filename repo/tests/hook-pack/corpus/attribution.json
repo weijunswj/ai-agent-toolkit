@@ -172,7 +172,7 @@
       "hosts": ["claude", "codex"],
       "payload": {"tool_name": "Bash", "tool_input": {"command": "gh --% pr create --repo toolkit-test-fixture/fixture --title T --body \"Adds the Claude Code settings question\""}},
       "fixture": {"repo": {"governance": "none", "remote_main": true}, "issue_closure": "open-child"},
-      "expect": {"decision": "allow"},
+      "expect": {"decision": "allow"}, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "The closed push reader refuses --%, which PowerShell may read here; Claude Code says the shell is bash.",
       "status": "pass"
     },
     {

@@ -9,6 +9,7 @@ const assert = require('node:assert/strict');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { outgoingChanges } = require('../scripts/toolkit-attribution-guard.cjs');
 const { readPushes } = require('../scripts/toolkit-push-reader.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const { hasPowerShell, parsePowerShellLines, runBashLines } = require('./support/push-lines.cjs');
@@ -315,6 +316,27 @@ test('a line that names no push is not judged, and one that spells a push in pie
   refused('git pu{sh,} origin feature', 'posix', 'a brace list');
 });
 
+test('a here-document may end at a word with a hyphen', () => {
+  for (const end of ['PR-BODY', "'PR-BODY'", '"PR-BODY"']) assert.deepEqual(pushes(`gh pr create --title t --body-file - <<${end}\nRefs #1\nPR-BODY\ngit push origin feature`, 'posix'), [['--title', 't', '--body-file', '-'], FEATURE]);
+});
+
+test('a push word with a character the shell drops is a push word', () => {
+  for (const line of ['git pu\rsh origin main', 'g\rit push origin main', 'git push origin other\ngit pu\rsh origin main', 'gh pr cre\rate --title t']) {
+    for (const shell of ['posix', null]) refused(line, shell, 'an unusual white-space character');
+  }
+  refused('git pu\0sh origin main', 'posix', 'a NUL character');
+  assert.deepEqual(read('git status\r\ngit log\r\n', 'posix'), { readings: [], refusal: '' }, 'Windows line ends alone are ordinary');
+});
+
+test('a dollar sign in a quoted PowerShell word is text only where no name can follow it', () => {
+  for (const word of ['"$:x"', '"a$:b"', '"$\u00e9"', '"$%"', '"$\'a"']) refused(`git push origin ${word}`, 'powershell', 'a `$` form other than');
+  assert.deepEqual(pushes('git push origin "a$" "$.b"', 'powershell'), [['origin', 'a$', '$.b']]);
+});
+
+test('the PowerShell word that ends the reading of a line is refused however it is quoted', () => {
+  for (const word of ['--%', "-''-%", '-"-%"', "--'%'"]) refused(`git push ${word} origin %B%`, 'powershell', '`--%`');
+});
+
 test('where the shell is not known the line must be readable both ways, and both readings are given', () => {
   assert.deepEqual(read('git push origin feature', null).readings.map((entries) => entries.map(({ args }) => args)), [[FEATURE], [FEATURE]]);
   // PowerShell ends the quoted text at `\"`, so the push runs there and is text in bash.
@@ -322,6 +344,18 @@ test('where the shell is not known the line must be readable both ways, and both
   assert.deepEqual(pushes(hidden, 'posix'), []);
   for (const shell of ['powershell', null]) assert.deepEqual(pushes(hidden, shell), [['origin', 'main']]);
   refused("git push origin $'feature'", null, 'a `$` form other than');
+});
+
+// Named failure: the bash reading dropped the backslashes, so the plain form on Codex was judged in a folder
+// that does not exist, and refused.
+test('where the shell is not known, an unquoted Windows path names the same folder in both readings', () => {
+  const folders = (line, shell) => read(line, shell).readings.map((entries) => entries.find(isPush).folder);
+  for (const line of ['git -C C:\\repos\\lane-1 push origin feature', 'cd C:\\repos\\lane-1; git push origin feature']) {
+    const [expected] = folders(line, 'powershell');
+    assert.match(expected, /repos[\\/]lane-1$/);
+    assert.deepEqual(folders(line, null), [expected, expected], line);
+    assert.doesNotMatch(folders(line, 'posix')[0], /repos[\\/]lane-1$/, 'bash drops the backslashes');
+  }
 });
 
 test('every entry says where it runs and whether the host confirmed that folder', () => {
@@ -356,6 +390,29 @@ test('reading time grows with the length of the line', () => {
   const steps = `${Array.from({ length: 2000 }, (_, at) => `git -C d${at} add x`).join('\n')}\ngit push origin feature`;
   const time = best(steps, 2001);
   assert.ok(time < 200, `2,000 steps took ${Math.round(time)} ms`);
+});
+
+// Named failure: 10,000 times `cd a; ` before a push took 9 seconds, because the folder grew with each.
+test('no repeated piece makes the reader or the push check slow', () => {
+  const PUSH = 'git push origin feature';
+  const many = (piece, count = 10000) => piece.repeat(count);
+  const lines = {
+    folders: `${many('cd a; ')}${PUSH}`, 'chained folders': `${many('cd a && ')}${PUSH}`, 'folders and no push': `${many('cd a; ')}git status`,
+    'folders in a document': document("cat > run.sh <<'EOF'", `${many('cd a\n')}${PUSH}`), 'folder options in printed text': `echo git ${many('-C a ')}push`,
+    'a value that grows': `x=a; ${many('x=${x}a; ')}git push origin $x`, 'a value that doubles': `x=a; ${many('x=$x$x; ', 60)}git push origin $x`,
+    'steps and pushes': many(`git add x; ${PUSH}; `), 'steps and printed pushes': many('git add x; echo git push; '),
+  };
+  for (const [name, line] of Object.entries(lines)) {
+    for (const shell of ['posix', null]) {
+      const from = performance.now();
+      outgoingChanges(line, HOME, { shell });
+      const time = performance.now() - from;
+      assert.ok(time < 3000, `${name} took ${Math.round(time)} ms`);
+    }
+  }
+  refused(`${many('cd a; ')}${PUSH}`, 'posix', 'a folder path that is too long (over 4,096 characters)');
+  refused(`x=a; ${many('x=$x$x; ', 60)}git push origin $x`, 'posix', 'its length with every value put in (over 1 MB)');
+  refused(many(`git add x; ${PUSH}; `), 'posix', 'more pushes and git commands than Toolkit reads in one line');
 });
 
 // Every shape bash runs a hidden push in (support/hostile-inputs.cjs): the push is never missed.

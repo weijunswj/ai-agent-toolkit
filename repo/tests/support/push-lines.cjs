@@ -42,7 +42,7 @@ const POWERSHELL = {
   pushes: ['git push', 'git push origin feature', 'git push --force origin feature', 'git push origin HEAD:main', 'git push origin $B', 'git push origin "$B"', 'git push origin ${B}', "git push origin 'fea'ture", 'git push origin "fea"ture',
     'git push origin +feature', 'git "push" origin x', 'git pu`sh origin x', 'git -C sub push origin feature', 'git push origin feature # note', "git push origin feature # it's", 'git push origin feature 2>&1 | Out-String',
     'git push origin feature *> out', 'git push `\n  origin feature', 'git push origin feature && git status', 'git push @a', 'git push @("a","b")', 'git push origin a,b', 'git push origin $(echo feature)', 'git push origin (echo x)',
-    '& git push origin x', "& 'git' push origin x", 'git push origin "a b"', 'git push origin a#b', 'git push --% origin %B%', 'git push -- origin x', 'git push origin "x$B"', 'git push origin $B.x', 'git push origin "$B:x"',
+    '& git push origin x', "& 'git' push origin x", 'git push origin "a b"', 'git push origin a#b', 'git push --% origin %B%', 'git push -- origin x', 'git push origin "x$B"', 'git push origin $B.x', 'git push origin "$B:x"', 'git push origin "$:x"',
     'git push origin "${B}:x"', 'git push origin $env:B', 'git push origin a\\', 'git push origin {x}', "git push origin 'it''s'"],
   others: ['', "$B = 'main'", '$B = "feature"', '$B = main', "$b = 'other'", '$B = git status', "$B += 'x'", "$B, $C = 'a', 'b'", "[string]$B = 'x'", "$env:B = 'z'", "$env:GIT_DIR = 'z'", "$global:B = 'main'", "$B = 'a' + 'b'",
     "$B = 'a','b'", "$B='main'", 'false && $B', "$B = 'x'; $B = $null", 'Set-Location sub', 'cd sub', "cd 'sub'", 'cd..', "echo 'x", 'echo "a', "echo it's", "echo a # it's", "# it's", '<# a', '#>', "@'", "'@", '@"', '"@', "$x = @'",
@@ -189,7 +189,7 @@ function parsePowerShellLines({ seed, count }) {
         if (values[at] !== 'push' && !((values[at] === null || values[at] === '?') && /push/i.test(text.slice(offset)))) continue;
         pushed += 1;
         const args = values.slice(at + 1);
-        const same = (push) => variables.every((variable) => /^(?:env:)?\w+$/.test(variable)) && push.args.length === args.length && args.every((arg, word) => arg === null || arg === push.args[word]) && (/(?:cd|location)/i.test(text) || path.resolve(push.folder) === target);
+        const same = (push) => variables.every((variable) => /^(?:env:)?\w+$/.test(variable)) && push.args.length === args.length && args.every((arg, word) => arg === null || arg === push.args[word]) && (/(?:cd|location)/i.test(text.replace(/["']/g, '')) || path.resolve(push.folder) === target);
         if (!pushes.some(same)) missed.push(`${JSON.stringify(text)} pushes ${JSON.stringify(args)}, read as ${JSON.stringify(pushes.map((push) => push.args))}`);
       }
     });

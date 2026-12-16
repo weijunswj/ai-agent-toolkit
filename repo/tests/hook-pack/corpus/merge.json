@@ -1954,7 +1954,7 @@
       "hosts": ["claude","codex"],
       "payload": {"tool_name":"exec_command","tool_input":{"cmd":"git --git-dir={work}/.git push origin work","workdir":"{home}"}},
       "fixture": {"repo":{"governance":"enabled","branch":"main"},"files":{".git/refs/remotes/origin/HEAD":"ref: refs/remotes/origin/main\n"}},
-      "expect": {"decision":"allow"},
+      "expect": {"decision":"allow"}, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "Claude Code hooks no tool of this name. On Codex the closed push reader refuses the line.",
       "status": "pass"
     },
     {
