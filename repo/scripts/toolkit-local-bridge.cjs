@@ -3018,7 +3018,7 @@ class RetiredUserState {
 // One bridge invocation: isolated project commands, hook no-ops, audit, the
 // repository auto-update path, active no-target bookkeeping and the locked target sync.
 class LocalBridgeRun {
-  #argv; #testHooks; #args = null; #hubPath = null; #codexGlobalRules = null; #installCheck; #checkoutCurrent = false;
+  #argv; #testHooks; #args = null; #hubPath = null; #codexGlobalRules = null; #installCheck; #checkoutCurrent = false; #withoutGit = false;
   constructor(argv, testHooks = {}) { this.#argv = argv; this.#testHooks = testHooks; }
 
   // The project-local Antigravity skill copy never touches hub state.
@@ -3035,7 +3035,9 @@ class LocalBridgeRun {
     const args = this.#args;
     return {
       repo: repoReportContextFromState(state, args),
-      nativePluginCache: nativePluginCacheStatusForReport(args, state, { repoPath: state.repo_path, validateRepo: true }),
+      // Refreshing the app's copy validates the checkout first, which can need Git; comparing does not.
+      nativePluginCache: this.#withoutGit ? nativePluginCacheStatus(args, state)
+        : nativePluginCacheStatusForReport(args, state, { repoPath: state.repo_path, validateRepo: true }),
       installCheck: this.#installCheck !== undefined ? this.#installCheck : sessionStartInstallCheck(args, this.#hubPath, this.#codexGlobalRules)
     };
   }
@@ -3194,10 +3196,12 @@ class LocalBridgeRun {
     if (args.hook) {
       const found = (this.#testHooks.gitBash || new GitBash({ named: namedBash() })).find();
       if (!found.bash) console.log(MISSING_LINE);
-      // The update below needs Git: without it, this one line stands in for a failure report.
-      if (!found.bash && !found.gitOnPath) return { status: 0, audit: null };
+      // Only the checkout update needs Git, and this one line stands in for its failure report. The rest
+      // of the start still runs: it puts edited global rules right and checks the install.
+      this.#withoutGit = !found.bash && !found.gitOnPath;
     }
-    if (shouldRunRepoAutoUpdate(args, existingState) && checkoutAlreadyCurrent(args, existingState)) {
+    const updateDue = shouldRunRepoAutoUpdate(args, existingState) && !this.#withoutGit;
+    if (updateDue && checkoutAlreadyCurrent(args, existingState)) {
       const unchanged = this.#unchangedStart(existingState);
       if (unchanged) return unchanged;
     }
@@ -3213,7 +3217,7 @@ class LocalBridgeRun {
     const audit = buildAudit({ args, hubPath, state, checksum });
     if (args.audit || !args.write) console.log(JSON.stringify(audit, null, 2));
     if (!args.write) return { status: 0, audit };
-    if (shouldRunRepoAutoUpdate(args, state) && !this.#checkoutCurrent) {
+    if (shouldRunRepoAutoUpdate(args, state) && !this.#checkoutCurrent && !this.#withoutGit) {
       return runRepoAutoUpdate({ args, hubPath, state, checksum, testHooks: this.#testHooks, codexGlobalRules: this.#codexGlobalRules });
     }
     const plainSync = args.syncEnabled && !args.enableAutoSync && !args.disableAutoSync;

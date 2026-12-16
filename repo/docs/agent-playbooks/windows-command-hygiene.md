@@ -33,7 +33,7 @@ tail -n 120 "log.txt"
 - Before restarting a localhost server, inspect the port; the last column is the owning PID:
 
 ```bash
-netstat -ano | grep ":3000 "
+netstat -ano | awk '$2 ~ /:3000$/ && $3 ~ /:0$/'
 tasklist -FI "PID eq <PID>"
 ```
 

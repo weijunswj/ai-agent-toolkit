@@ -82,7 +82,7 @@ Reuse an existing `.env` when present. If the project expects one and it is miss
 Adjust the port number to match the project.
 
 ```bash
-netstat -ano | grep ":3000 "
+netstat -ano | awk '$2 ~ /:3000$/ && $3 ~ /:0$/'
 tasklist -FI "PID eq <PID from the last column>"
 ```
 
@@ -401,7 +401,7 @@ On Windows, stopping a parent process does not stop its children, so a `node` te
 On Windows, start with bounded, read-only process and port checks:
 
 ```bash
-netstat -ano | grep ":3000 "
+netstat -ano | awk '$2 ~ /:3000$/ && $3 ~ /:0$/'
 tasklist | grep -iE '^(python|py|pip|node|bun)'
 ```
 

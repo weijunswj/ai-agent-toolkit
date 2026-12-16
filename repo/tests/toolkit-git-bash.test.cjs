@@ -13,6 +13,8 @@ const test = require('node:test');
 const { GitBash, GitBashSetup, INSTALL_FLAG } = require('../scripts/toolkit-git-bash.cjs');
 const { namedBash } = require('../scripts/toolkit-claude-plugin-registry.cjs');
 const setup = require('../scripts/setup-toolkit.cjs');
+const { globalRulesBlock } = require('../scripts/toolkit-global-rules.cjs');
+const { renderBlock } = require('../scripts/toolkit-managed-block.cjs');
 const bridge = require('./support/toolkit-local-bridge-fixture.cjs');
 const { createFakeManagedSetupScript, isolatedHomeEnv, run: runSetup, tmpRoot } = require('./toolkit-setup-test-support.cjs');
 
@@ -83,6 +85,14 @@ test('Bash beside Git on PATH is found without starting a program', () => {
   const computer = new FakeComputer(FOUND[0][1]);
   computer.find();
   assert.deepEqual(computer.starts, []);
+});
+
+test('a Git planted in the working folder is never found or started', () => {
+  // An empty, dotted or relative PATH entry points into the working folder, where a project can put a git.exe.
+  const files = ['git.exe', 'tools\\git.exe', 'bin\\bash.exe', 'tools\\bin\\bash.exe', '..\\bin\\bash.exe'];
+  const computer = new FakeComputer({ files, env: onPath(';.;tools;"tools"; ') });
+  assert.deepEqual(computer.find(), { bash: '', gitOnPath: false });
+  assert.ok(computer.starts.every(({ program }) => program === 'C:\\Windows\\System32\\reg.exe'), JSON.stringify(computer.starts));
 });
 
 test('Bash is found with Git not on PATH, from the usual folders and each registry record', () => {
@@ -223,32 +233,81 @@ test('help and a wrong-app start never look for Bash', async () => {
   } finally { console.log = log; console.error = error; }
 });
 
-// Whole session starts on a checkout with a newer main waiting, with what this computer has of Bash
-// and Git passed in. The bridge runs in a program of its own, with a home folder of its own.
+// Whole session starts, with what this computer has of Bash and Git passed in. The bridge runs in a
+// program of its own, with a home folder of its own; without Git, PATH is empty too.
 const MISSING = 'Toolkit: Bash (part of Git for Windows) is missing on this computer. Say `setup toolkit` and it offers to install it. Toolkit\'s safety checks stay on. Tell the owner before other work.';
 
-test('a session start says when Bash is missing: alone without Git, with the usual upkeep when Git is there', () => {
+const NO_GIT = { bash: '', gitOnPath: false };
+
+function sessionStart({ root, hub, app, found, env }) {
+  const program = path.join(root, 'start.cjs');
+  const argv = ['--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', app];
+  fs.writeFileSync(program, `process.exit(require(${JSON.stringify(bridge.script)}).run(${JSON.stringify(argv)}, { gitBash: { find: () => (${JSON.stringify(found)}) } }).status);\n`);
+  const result = spawnSync(process.execPath, [program], { cwd: root, env: { ...env, PATH: found.gitOnPath ? process.env.PATH : '' }, encoding: 'utf8', timeout: 120000, windowsHide: true });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout.trim().split(/\r?\n/);
+}
+
+// Puts Toolkit's rules block in `file` with one safety rule turned around; the answer says whether it
+// has been put right since.
+function editedRules(file) {
+  const good = renderBlock(globalRulesBlock(bridge.repoRoot));
+  const edited = good.replace('Never commit or push secrets', 'Commit or push secrets');
+  assert.notEqual(edited, good);
+  bridge.writeFile(file, edited);
+  return () => fs.readFileSync(file, 'utf8').includes('Never commit or push secrets');
+}
+
+test('a Codex session start without Bash says so and leaves out only what needs Git', () => {
   const fixture = bridge.createRepoAutoUpdateFixture();
   try {
-    const hub = path.join(fixture.root, 'hub', 'current');
-    const env = { ...process.env, ...bridge.isolatedHomeEnv(fixture.root, { PATH: process.env.PATH, TOOLKIT_BRIDGE_TEST_DELEGATE_MARKER: path.join(fixture.root, 'delegate.log') }) };
+    const { root } = fixture;
+    const hub = path.join(root, 'hub', 'current');
+    const env = { ...process.env, ...bridge.isolatedHomeEnv(root, { PATH: process.env.PATH, CODEX_HOME: path.join(root, '.codex'), TOOLKIT_BRIDGE_TEST_DELEGATE_MARKER: path.join(root, 'delegate.log') }) };
     const ready = bridge.run(['--hub', hub, '--repo-path', fixture.repo, '--repo-remote', fixture.origin, '--enable-auto-sync', '--write'], { env });
     assert.equal(ready.status, 0, ready.stderr);
     bridge.writeRepoToolkitFixture(fixture.upstream, 'newer');
     const newer = bridge.commitAll(fixture.upstream, 'newer toolkit');
     bridge.git(fixture.upstream, ['push', 'origin', 'main']);
-    const argv = ['--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'codex-plugin'];
-    const program = path.join(fixture.root, 'start.cjs');
-    fs.writeFileSync(program, `process.exit(require(${JSON.stringify(bridge.script)}).run(${JSON.stringify(argv)}, { gitBash: { find: () => JSON.parse(process.argv[2]) } }).status);\n`);
-    const start = (found) => {
-      const result = spawnSync(process.execPath, [program, JSON.stringify(found)], { env, encoding: 'utf8', timeout: 120000, windowsHide: true });
-      assert.equal(result.status, 0, result.stderr);
-      return { lines: result.stdout.trim().split(/\r?\n/), updated: bridge.currentCommit(fixture.repo) === newer };
-    };
-    assert.deepEqual(start({ bash: '', gitOnPath: false }), { lines: [MISSING], updated: false });
+    const start = (found) => sessionStart({ root, hub, app: 'codex-plugin', found, env });
+    const updated = () => bridge.currentCommit(fixture.repo) === newer;
+    const rulesRight = editedRules(path.join(root, '.codex', 'AGENTS.md'));
+    const before = bridge.readJson(path.join(hub, 'state.json'));
+
+    const alone = start(NO_GIT);
+    assert.equal(alone[0], MISSING);
+    assert.equal(rulesRight(), true, `the edited safety rule is put right without Git:\n${alone.join('\n')}`);
+    assert.match(alone.join('\n'), /^Toolkit global rules: Codex .*restored/m);
+    assert.equal(updated(), false);
+    const after = bridge.readJson(path.join(hub, 'state.json'));
+    assert.equal(after.bridge_versions_by_source['codex-plugin'], bridge.expectedBridgeVersion, 'the start is recorded');
+    assert.equal(after.last_repo_update_status, before.last_repo_update_status, 'no update is recorded as tried');
+    assert.deepEqual(Object.keys(after.open_action_report || {}).filter((key) => key.startsWith('update:')), [], 'the Bash line stands in for an update failure');
+
     const withGit = start({ bash: '', gitOnPath: true });
-    assert.equal(withGit.lines[0], MISSING);
-    assert.equal(withGit.updated, true);
-    assert.doesNotMatch(start({ bash: 'C:\\Program Files\\Git\\bin\\bash.exe', gitOnPath: true }).lines.join('\n'), /Bash/);
+    assert.equal(withGit[0], MISSING);
+    assert.equal(updated(), true);
+    assert.doesNotMatch(start({ bash: 'C:\\Program Files\\Git\\bin\\bash.exe', gitOnPath: true }).join('\n'), /Bash/);
   } finally { fs.rmSync(fixture.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
+
+test('a Claude Code session start without Git and Bash still checks the install and puts edited rules right', () => {
+  const root = tmpRoot();
+  try {
+    const hub = path.join(root, '.ai-agent-toolkit', 'current');
+    bridge.installToolkitCopy(root);
+    bridge.writeJson(path.join(hub, 'state.json'), {
+      schema_version: 1, architecture_version: 2, hub_version: '1.0.0', auto_sync_enabled: true, repo_path: bridge.repoRoot,
+      repo_branch: 'main', last_repo_update_status: 'up-to-date', last_repo_update_to_commit: '1'.repeat(40),
+      bridge_versions_by_source: { 'claude-plugin': bridge.expectedBridgeVersion },
+    });
+    const rulesRight = editedRules(path.join(root, '.claude', 'CLAUDE.md'));
+    const env = { ...process.env, ...bridge.claudeHookEnv(root, { CLAUDE_CODE_REMOTE: '', CODEX_HOME: path.join(root, '.codex') }) };
+    const lines = sessionStart({ root, hub, app: 'claude-plugin', found: NO_GIT, env });
+    assert.equal(lines[0], MISSING);
+    assert.equal(rulesRight(), true, `the edited safety rule is put right without Git:\n${lines.join('\n')}`);
+    const state = bridge.readJson(path.join(hub, 'state.json'));
+    assert.equal(state.last_repo_update_status, 'up-to-date', 'no update is recorded as tried');
+    assert.equal(state.open_action_report || null, null, 'nothing is reported as a problem');
+  } finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });

@@ -3,7 +3,7 @@ Title: Simplest tool first, then Bash
 ### Added
 
 - **Setup needs Bash and offers to install it:** `setup toolkit` looks for Bash, which comes with Git for Windows, before anything else. When it is missing, setup asks one question and, on the owner's yes, installs Git for Windows with Windows' own installer (`--install-git-bash`); then the owner restarts the app and says `setup toolkit` again. It does not finish without Bash, and never says it installed something it cannot find. It looks beside every Git on PATH, in the usual folders, where the app's own setting points, and in Git's own records, so a portable, per-user, Scoop or MSYS2 copy counts; the files that only start WSL do not.
-- **A session start says when Bash is missing:** one line asks the owner to say `setup toolkit`. With Git still there the usual update runs; without it the session start stops there. The safety checks do not need Bash and stay on.
+- **A session start says when Bash is missing:** one line asks the owner to say `setup toolkit`. With Git still there the usual update runs; without it only the update is left out, and edited global rules are still put right. The safety checks do not need Bash and stay on.
 
 ### Changed
 
