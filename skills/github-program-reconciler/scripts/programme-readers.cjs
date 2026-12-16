@@ -28,7 +28,7 @@ const RETURN_VERDICTS_READERS_SINCE = '3.282.0';
 // The first release whose readers accept a gate session's `computer` (programme-state.cjs
 // validateGateSessions, INT-TK2070-1). gate-session --host stores it only once the binding's min_toolkit is
 // at or above it; the merge bump sets it to the release that ships those readers.
-const GATE_COMPUTER_READERS_SINCE = '3.315.0';
+const GATE_COMPUTER_READERS_SINCE = '3.316.0';
 
 // True when every Toolkit copy the binding lets run here reads what `since` added: the binding's
 // min_toolkit is at or above it.
