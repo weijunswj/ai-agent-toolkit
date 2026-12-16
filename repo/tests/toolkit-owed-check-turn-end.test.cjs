@@ -15,13 +15,14 @@ const test = require('node:test');
 const ROOT = path.resolve(__dirname, '..', '..');
 const HOOK = path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-check-hook.cjs');
 const hook = require(HOOK);
+const { pinnedModel } = require('../scripts/toolkit-hook-pack.cjs');
 const { LAUNCHER_MARKERS } = require('../scripts/toolkit-governed-repo.cjs');
 const { SESSION, SELF, CHILD, NOW, HOUR, iso, fixture, finished, SIDE_CLI, turnRows, writeSide, PUSH, GREEN_RUN, READY_HEAD, returnText, reads, ready, noMemory, sectionOf } = require('./support/owed-check-fixture.cjs');
 
 const MINUTE = 60000;
 const idle = (n, ms = NOW) => ({ id: String(n).repeat(12), code: 'TASK_IDLE', issue: n, state: 'new', changed_at: iso(ms - 5 * HOUR) });
 const SIDES = 'Finished side sessions, not archived';
-const GATE_BRIEF = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nBuild it.';
+const GATE_BRIEF = `Gate: G1\nRoute: owner-claude BUILDER ${pinnedModel('owner-claude', 'BUILDER')}/high\nBuild it.`;
 
 // One controller chat moved along a clock: the rows the host writes, and the turn ends between them.
 class Chat {
