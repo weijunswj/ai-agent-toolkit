@@ -408,7 +408,10 @@ test('a held copy proof names --land-refresh first and keeps the merge card and 
 });
 
 // #827: the hold's GitHub reads, at about 0.9 s each as the SQAG controller measured them, after a
-// stored proof, finish within 7.5 seconds, well inside the hook's call.
+// stored proof, finish inside the hook's own call. What could spend that call is checked by itself, so a
+// slow computer cannot fail this: the copy proof never runs in full again, and the reads are these and no
+// more. Named failure: the old limit, 7.5 seconds for all of it, failed on a busy computer (7.5 to 8.2 s)
+// with the merge let through.
 test('with a stored proof the hook lets a proved refresh through within its call while each GitHub read takes 0.9 s', t => {
   const ctx = holdContext(t);
   assert.equal(landStored(ctx, ctx.head).route, 'land');
@@ -423,12 +426,16 @@ test('with a stored proof the hook lets a proved refresh through within its call
     return { status: 404 };
   } };
   const hook = require('../scripts/toolkit-governance-hook.cjs');
+  // A copy proof that runs in full and holds always stores its receipt.
+  const proofs = t.mock.method(require('../scripts/toolkit-copies-receipt.cjs').ProofReceipts.prototype, 'save');
   const started = globalThis.performance.now();
   const out = hook.respond('PreToolUse', ctx.input(`gh pr merge 7 --merge --match-head-commit ${ctx.head}`), { registryOptions: ctx.registryOptions, environment: {}, transport });
   const took = globalThis.performance.now() - started;
   assert.deepEqual(out, refreshAllow(ctx.head), `allowed (${Math.round(took)} ms, ${reads.length} reads): ${JSON.stringify(out)}`);
-  assert.ok(took < 7500, `${Math.round(took)} ms`);
-  assert.ok(reads.length >= 3, 'the pull request, its commits and the pull request again were read');
+  assert.equal(proofs.mock.callCount(), 0, 'the stored proof stands in for a second one');
+  const pull = `repos/${SLUG}/pulls/7`;
+  assert.deepEqual(reads.map(read => read.endpoint.replace(/\?.*$/, '')), [pull, `${pull}/commits`, pull], 'the pull request, its commits and the pull request again were read, and nothing else');
+  assert.ok(took < hook.PRE_TOOL_DEADLINE_MS, `${Math.round(took)} ms`);
 });
 
 test('the refresh body carries the UAT line the auto-merge check accepts and says who lands it', () => {
