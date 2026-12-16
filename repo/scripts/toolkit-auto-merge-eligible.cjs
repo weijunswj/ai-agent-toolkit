@@ -399,7 +399,7 @@ function commitOf(cwd, ref) {
 // Origin's default branch as this clone records it, read as the merge hold reads it: the branch origin/HEAD
 // names, else main or master; null when none is here.
 function defaultBranch(cwd) {
-  const named = (git(cwd, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']) || '').trim().replace(/^refs\/remotes\/origin\//, '');
+  const named = (git(cwd, ['rev-parse', '--verify', '--quiet', '--symbolic-full-name', 'refs/remotes/origin/HEAD']) || '').trim().replace(/^refs\/remotes\/origin\//, '');
   return named || ['main', 'master'].find(name => commitOf(cwd, `refs/remotes/origin/${name}`)) || null;
 }
 
