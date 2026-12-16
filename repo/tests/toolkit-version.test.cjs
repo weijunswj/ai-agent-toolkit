@@ -118,7 +118,7 @@ test('next versions count from the base', () => {
 // patch once shipped as one. A quick git copy of only the notes, since the level reads nothing more.
 test('the release level is read from a commit\'s own changelog notes', (t) => {
   const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-level-'));
-  t.after(() => removeTempFolder(copy));
+  t.after(() => fs.rmSync(copy, { recursive: true, force: true }));
   const run = (...args) => { const out = spawnSync('git', args, { cwd: copy, encoding: 'utf8' }); assert.equal(out.status, 0, out.stderr); return out.stdout.trim(); };
   run('init', '-q', '-b', 'main');
   const at = (files) => {
