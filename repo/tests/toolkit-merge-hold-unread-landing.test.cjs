@@ -191,7 +191,7 @@ test('the screens for a stalled or failed merge check catch every landing the ho
 // Red before: they missed `g"h" pr $V 5`, `gh "pr" $V 5`, `gh pr -R o/a $V 5` and their kin.
 test('the screens are never narrower than the reader on generated spellings', () => {
   const programs = ['gh', 'g"h"', 'g\\h', '$G', '${G}', 'gh.exe', '$(echo gh)', '`echo gh`', "$'\\x67h'", '%G%', '& $g', './hub'];
-  const nouns = ['pr', 'p"r"', '$P', '-R o/a pr', 'p\\r', "p$'\\x72'", 'pr -R o/a', 'pr >|f', 'api -X PUT', 'api -X $M', 'repo', 'alias set x'];
+  const nouns = ['pr', 'p"r"', '$P', '-R o/a pr', 'p\\r', "p$'\\x72'", 'pr -R o/a', 'pr >|f', 'pr <&0', 'pr &>f', 'api -X PUT', 'api -X $M', 'repo', 'alias set x'];
   const verbs = ['merge 5', 'mer"ge" 5', '$V 5', '"$v" 5', '$(echo merge) 5', 'repos/o/a/pulls/5/$W', 'repos/o/a/git/refs/$R -f sha=a', '$V o/a', '3>&- $V 5', '%i 5', '-', 'merge feature-x'];
   const around = [text => text, text => `watch '${text}'`, text => `echo ${text} | bash`, text => `V=merge; P=pr; G=gh; ${text}`, text => `echo merge | xargs -I% ${text}`];
   const missed = []; let refusals = 0;

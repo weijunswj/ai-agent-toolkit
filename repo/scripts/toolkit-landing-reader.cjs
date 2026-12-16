@@ -475,7 +475,7 @@ function landingWords(text) {
   const hidden = some(/[\u0001(%@!{<>]/) || FEEDS_WORDS.test(text);
   // A pr that a plainly written command does not follow: gh pr $V, gh pr -R o/r $V.
   if (some(/\bgh(?![a-z0-9])/i)) return named || (hidden && some(/\bpr\s+(?![a-z][a-z-]*(?:[\s;|&)]|$))/i));
-  return named && ((hidden && some(/\b(?:pr|repo|api|alias)\b/i)) || some(/\bpr\s[^;|&\n]{0,200}\bmerge\b/i));
+  return named && ((hidden && some(/\b(?:pr|repo|api|alias)\b/i)) || some(/\bpr\s(?:[<>][&|]|&>|[^;|&\n]){0,200}\bmerge\b/i));
 }
 
 module.exports = Object.freeze({ UNREAD_LANDING, alwaysRefusedApi, landingWords, mayHoldUnreadLanding });

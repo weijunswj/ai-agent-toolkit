@@ -302,7 +302,7 @@ const LANDING_WORD = /(?:\b|\\[nrt])(?:merge|sync|api|alias)(?![\w.-])/i;
 // fact is looked for in all of the text's readings.
 function filledLanding(readings) {
   const some = (pattern) => readings.some((reading) => pattern.test(reading));
-  return (/[$@(`%!]/.test(readings[0]) && (some(/\bgh\b/i) || (some(LANDING_WORD) && some(/\b(?:pr|repo|api|alias)(?![\w.-])/i)))) || some(/\bpr\s[^;|&\n]{0,200}\bmerge\b/i);
+  return (/[$@(`%!]/.test(readings[0]) && (some(/\bgh\b/i) || (some(LANDING_WORD) && some(/\b(?:pr|repo|api|alias)(?![\w.-])/i)))) || some(/\bpr\s(?:[<>][&|]|&>|[^;|&\n]){0,200}\bmerge\b/i);
 }
 const RUNNER_WORDS = /\b(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|iex|invoke-expression)\b/gi;
 const REREAD_WORDS = /\b(?:eval|iex|invoke-expression|pwsh|powershell|cmd)\b/gi;
