@@ -667,8 +667,9 @@ class TakeoverRun {
     if (number !== null) return number;
     const fresh = this.neverHeld(doc);
     if (!floor || (fresh && ms(floor) < this.governedSince(branch))) return 1;
+    const trace = require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand(`trace ${this.parent}`);
     throw new ProgrammeError('RECORD_NUMBER_UNREADABLE', `No ${this.prefix} record is among the newest ${rows.length} comments of ${this.repository}, and one may be further back, so the next record number is not known. Nothing was written. `
-      + `Controller: find the newest one with programme.cjs trace ${this.parent} and a search of the repository's comments for ${this.prefix}, comment "Newest record: ${this.prefix}<number>" on #${this.parent}, then run takeover again. `
+      + `Controller: find the newest one with ${trace} and a search of the repository's comments for ${this.prefix}, comment "Newest record: ${this.prefix}<number>" on #${this.parent}, then run takeover again. `
       + `If there is none, ${fresh ? `comment "No record yet: ${this.prefix}000" there instead` : 'stop and report that to the owner'}.`);
   }
 

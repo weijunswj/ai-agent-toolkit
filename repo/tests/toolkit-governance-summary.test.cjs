@@ -95,6 +95,8 @@ test('a governed repository shows its steps left, Toolkit permissions first with
 
 test('with every part in place the summary says on and ready, with no command and no step', async t => {
   const ctx = fixture(t, { quiet: true, taskPrs: { auto_merge: 'after-gates' }, dependencyUpdates: { auto_merge: 'patch-minor', github_actions: 'owner' } });
+  // In place means GitHub also shows the App's permissions; without that read the row says so (its own test below).
+  ctx.cli = { ...QUIET, appReader: require('./support/governance-setup-fixture.cjs').appOnGitHub({ slug: SLUG }) };
   const { out } = await run(ctx, ['setup']);
   assert.equal(out.split('\n')[0], '**Governance: on and ready.**');
   assert.doesNotMatch(out, /```|Say done/);
@@ -1967,5 +1969,5 @@ test('the GitHub App row is not ON while GitHub would refuse the App: the missin
   assert.match(lacks, /Actions read-only is missing\. On GitHub, add it in the App's own settings \(https:[^)]+\/settings\/apps\/example-governance\)[^\n]*; then accept the new permissions on the App's installation page \(https:[^)]+\/installations\/4242\)\./);
   assert.deepEqual(require(path.join(scripts, 'toolkit-governance-journey.cjs')).ownerTextProblems(lacks), []);
   assert.equal(row(shown({}))[2], 'ON');
-  assert.equal(row(shown({ type: 'User' }))[2], 'ON - its permissions could not be read');
+  for (const unread of [{ type: 'User' }, { listed: false }]) assert.equal(row(shown(unread))[2], 'ON - its permissions could not be read', 'set up, and never claimed as checked');
 });

@@ -535,7 +535,7 @@ test('a parent past 1,000 comments that may have an earlier record refuses and s
   chat(held);
   held.wait(11);
   const message = refuses(held, 'a controller holds the parent');
-  assert.match(message, /programme\.cjs trace 421/);
+  assert.match(message, /node "[^"]+\/programme\.cjs" trace 421 /);
   assert.ok(message.includes(`"Newest record: ${PREFIX}<number>"`), message);
   assert.match(message, /If there is none, stop and report that to the owner/);
   held.github.addComment(421, { body: `Newest record: ${PREFIX}007` });
