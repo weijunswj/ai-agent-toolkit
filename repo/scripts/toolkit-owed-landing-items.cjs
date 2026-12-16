@@ -18,9 +18,11 @@ function assignmentPrs(assignment) {
 // assignment recorded on this computer (an id starting g2) whose id names pr<N> or whose task is the one the
 // attention cache's builders give for it, or a G2 start for it that waits for the owner's next message (`cover`,
 // toolkit-claude-waiting-launches.cjs coverOf, #2069 S2). `covered` holds the `<pr>:<head>` pairs a ready line
-// already names, so one pull request is never named twice.
+// already names, so one pull request is never named twice. A head whose check got no answer (`unread`, the cause) is
+// not known to need one: `unfinished` is one line naming those, for the agent alone, and never in `items`.
 function movedHeads({ landing, transcript, recorded, cache, covered, cover }) {
   const items = [];
+  const unread = [];
   for (const entry of landing.moved || []) {
     if (covered.has(`${entry.number}:${entry.head}`)) continue;
     const since = Date.parse(entry.at);
@@ -29,11 +31,13 @@ function movedHeads({ landing, transcript, recorded, cache, covered, cover }) {
     const launched = transcript.launches.some(launch => launch.gate === 'G2' && launch.prs.includes(entry.number) && !transcript.archived.includes(launch.session) && after(launch.at));
     const assigned = (recorded || []).some(record => !record.closed && /^g2/i.test(record.assignment) && (assignmentPrs(record.assignment).includes(entry.number) || (task !== null && record.issue === task)) && after(Date.parse(record.at)));
     if (launched || assigned || cover?.review(entry.number, since)) continue;
+    if (entry.unread) { unread.push(entry); continue; }
     const why = entry.carried === false ? 'more than a clean main merge or a version-only bump' : 'the commits since could not be read in full';
     items.push({ key: `moved:${entry.number}:${entry.head}`, section: 'moved',
       text: `PR #${entry.number}${task ? ` (#${task})` : ''} moved from its G2 PASS at ${String(entry.from).slice(0, 7)} to ${String(entry.head).slice(0, 7)} (${why}), and no review of that head is assigned or running` });
   }
-  return items;
+  const unfinished = unread.length ? `${unread.map(entry => `PR #${entry.number}`).join(' and ')}: whether ${unread.length > 1 ? 'their' : 'its'} G2 PASS still stands was not checked (${[...new Set(unread.map(entry => entry.unread))].join('; ')})` : null;
+  return { items, unfinished };
 }
 
 // The round cap's holds (#1467 S2, #1030 S3, review-cap.cjs), from the live landing read: an open pull

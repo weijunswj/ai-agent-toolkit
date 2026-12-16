@@ -40,7 +40,6 @@ const KNOWN = Object.freeze({
   'repo/scripts/toolkit-merge-hold.cjs': 16,
   'repo/scripts/toolkit-merge-train-regen.cjs': 1,
   'repo/scripts/toolkit-merge-train.cjs': 1,
-  'repo/scripts/toolkit-owed-check-hook.cjs': 2,
   'repo/scripts/toolkit-permissions-apply.cjs': 5,
   'repo/scripts/toolkit-permissions-review.cjs': 15,
   'repo/scripts/toolkit-permissions.cjs': 1,
