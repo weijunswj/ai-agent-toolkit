@@ -19,16 +19,27 @@ const MEDIUMS = /^Mediums: (\d{1,3})[ \t]*$/;
 const CARRY = /^Carry: body-only uat=(NOT_REQUIRED|OWNER_TEST_NEEDED|PASSED)[ \t]*$/;
 // A short resolution review (gate rules, Fixes and delta reviews) names the PASS whose head it starts from.
 const RESOLUTION = /^Review class: merge-resolution from=([0-9a-f]{40})[ \t]*$/;
-const RESOLUTION_LIKE = /^[ \t]*review class:[ \t]*merge-resolution\b/i;
 
-// The PASS head a short resolution review starts from, read from a verdict's header lines: its SHA, null
-// when no line names that class, or 'invalid' when one does but not exactly once in that shape (never
-// read as a full review).
-function resolutionFrom(header) {
-  const like = header.filter(line => RESOLUTION_LIKE.test(String(line)));
-  if (!like.length) return null;
-  const found = like.map(line => RESOLUTION.exec(String(line))).filter(Boolean);
-  return like.length === 1 && found.length === 1 ? found[0][1] : 'invalid';
+const START = /from\s*=[\s`*_"']*[0-9a-f]{7}/i;
+
+// Whether a line names that class, however it is written: it holds the words "review class" and "merge
+// resolution" (only letters count, so markup, spacing, hyphens of any kind and hidden characters never hide
+// them), or a `from=<commit>`, which only that line has (cut in two, misspelt or under another label).
+function namesResolution(line) {
+  const letters = String(line).normalize('NFKC').toLowerCase().replace(/[^a-z]/g, '');
+  return (letters.includes('reviewclass') && letters.includes('mergeresolution')) || START.test(line);
+}
+
+// The PASS head a short resolution review starts from, read from a verdict's lines after its first: its
+// SHA, null when no line names that class, or 'invalid' when one does and is not the one exact line in the
+// header (the lines up to the first blank one). 'invalid' is never read as a full review: a short review
+// whose class line is misplaced would else cover lines nobody read.
+function resolutionFrom(lines) {
+  const named = lines.filter(namesResolution);
+  if (!named.length) return null;
+  const end = lines.findIndex(line => !String(line).trim());
+  const found = lines.slice(0, end < 0 ? lines.length : end).map(line => RESOLUTION.exec(String(line))).filter(Boolean);
+  return named.length === 1 && found.length === 1 ? found[0][1] : 'invalid';
 }
 
 // The UAT state a body-only carry names, from the verdict comment's lines after its first; null
@@ -43,7 +54,7 @@ function carryFloor(lines) {
 // what `carryFloor(lines after the second)` makes of the rest (null without one); `lows` is the first
 // `Lows: <n>` line after the second, or null, and `mediums` the same for `Mediums: <n>`; `at` is when the verdict was written or last edited,
 // `created` when it was first written; `line` is its first line and `header` its header lines (headerLines);
-// `resolution` is what resolutionFrom makes of the header.
+// `resolution` is what resolutionFrom makes of every line after the first.
 function verdictFor(comments, head, { carryFloor = () => null } = {}) {
   const found = (Array.isArray(comments) ? comments : [])
     .filter(comment => comment && WRITERS.includes(comment.author_association))
@@ -55,7 +66,7 @@ function verdictFor(comments, head, { carryFloor = () => null } = {}) {
   const last = found[found.length - 1];
   return last ? { verdict: last.match[1], tier: last.match[3], route: last.route, carry: last.carry, lows: last.lows, mediums: last.mediums,
     at: last.comment.updated_at || last.comment.created_at || null, link: last.comment.html_url || `verdict for ${head}`,
-    line: last.lines[0].replace(/[ \t]+$/, ''), header: headerOf(last.lines), created: last.comment.created_at || null, resolution: resolutionFrom(headerOf(last.lines)) } : null;
+    line: last.lines[0].replace(/[ \t]+$/, ''), header: headerOf(last.lines), created: last.comment.created_at || null, resolution: resolutionFrom(last.lines.slice(1)) } : null;
 }
 
 // Every head a verdict comment from an account that can write here names, PASS or FAIL, once each in

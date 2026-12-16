@@ -19,9 +19,12 @@ const train = require('../scripts/toolkit-merge-train.cjs');
 const resolutionCheck = require('../scripts/toolkit-merge-resolution.cjs');
 const { mergeLines } = require('../scripts/toolkit-review-carry.cjs');
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
-const { resolutionFrom } = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
+const { resolutionFrom, verdictFor } = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
 const { fixture } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
+const landing = require('./support/landing-facts.cjs');
+const { LoneLanding } = require('../scripts/toolkit-lone-landing.cjs');
+const { LiveFacts } = require('../scripts/toolkit-merge-train-finder.cjs');
 
 const REPOSITORY = 'example/repo';
 // The route stamps' model, read from the stack registry's owner-claude stack rather than copied here.
@@ -186,8 +189,37 @@ test('in-place merge: changes that only touch apply each at its own place; the s
   assert.deepEqual(mergeLines(base, ['a', 'c'], ['a', 'guard', 'b', 'c'], { inPlace: true }), ['a', 'guard', 'c'], 'a removal adds no line beside the insertion');
 });
 
-// The G2 probe shapes for PR 2101 M1 (real git merges): base `prepare(); doThing();`, one file per case
-// so all main changes sit on one main. Each fix is what an in-place merge that ignores the shared
+// PR 2101 G2 M2: the touching rule counted lines, so a change that adds a guard and drops or folds a
+// neighbour (as many lines as before) read as plain changed lines. Every pair of touching changes, by shape,
+// each side first: only a removal or one line changed for one line has a known place for each line it holds.
+test('in-place merge: touching changes meet by shape, unless one is a removal or one line changed for one line', () => {
+  const base = ['a', 'b', 'c', 'd', 'e', 'f'];
+  // What a side puts in place of the lines just before (`c`, or `b c`) or just after (`d`, or `d e`) the point
+  // between `c` and `d`; `settled` shapes never meet a change that only touches them.
+  const shapes = [
+    { shape: 'an insertion', takes: 0, gives: 1 },
+    { shape: 'a removal', takes: 1, gives: 0, settled: true },
+    { shape: 'two lines removed', takes: 2, gives: 0, settled: true },
+    { shape: 'one line for one', takes: 1, gives: 1, settled: true },
+    { shape: 'two lines for one', takes: 1, gives: 2 },
+    { shape: 'two lines for two', takes: 2, gives: 2 },
+    { shape: 'one line for two', takes: 2, gives: 1 },
+  ];
+  const lines = (name, count) => Array.from({ length: count }, (_, index) => `${name}${index}`);
+  for (const before of shapes) {
+    for (const after of shapes) {
+      const first = [...base.slice(0, 3 - before.takes), ...lines('x', before.gives), ...base.slice(3)];
+      const second = [...base.slice(0, 3), ...lines('y', after.gives), ...base.slice(3 + after.takes)];
+      const both = before.settled || after.settled
+        ? [...base.slice(0, 3 - before.takes), ...lines('x', before.gives), ...lines('y', after.gives), ...base.slice(3 + after.takes)] : null;
+      assert.deepEqual(mergeLines(base, first, second, { inPlace: true }), both, `${before.shape}, then ${after.shape}`);
+      assert.deepEqual(mergeLines(base, second, first, { inPlace: true }), both, `${before.shape}, then ${after.shape}, the other side first`);
+    }
+  }
+});
+
+// The G2 probe shapes for PR 2101 M1 and M2 (real git merges): base `prepare(); doThing();` or the case's
+// own, one file per case so all main changes sit on one main. Each fix is what an in-place merge that ignores the shared
 // insertion point would write.
 let fusedBuilt = null;
 test.after(() => fusedBuilt && fs.rmSync(fusedBuilt.dir, { recursive: true, force: true }));
@@ -197,6 +229,7 @@ function fusedScratch() {
   const { run, git, status, write, commit } = repo(dir);
   const act = body => ['function act(ok) {', ...body, '}'];
   const OK = '  if (!ok) return;';
+  const LOGGED = ['  prepare();', '  doThing();', '  log();', '  done();'];
   const cases = {
     // The PR inserts an effect before doThing(); main adds a guard there and changes the call.
     effectBeforeMainsGuard: { pr: ['  prepare();', '  sendEmail();', '  doThing();'], main: ['  prepare();', OK, '  doThing(ctx);'], fix: ['  prepare();', '  sendEmail();', OK, '  doThing(ctx);'] },
@@ -207,10 +240,22 @@ function fusedScratch() {
     // Controls: two plain insertions at one place; neighbouring one-for-one changes (the table shape).
     twoInsertions: { pr: ['  prepare();', '  sendEmail();', '  doThing();'], main: ['  prepare();', OK, '  doThing();'], fix: ['  prepare();', '  sendEmail();', OK, '  doThing();'] },
     neighbours: { pr: ['  prepare(true);', '  doThing();'], main: ['  prepare();', '  doThing(ctx);'], fix: ['  prepare(true);', '  doThing(ctx);'] },
+    // M2: as many lines as before on the side that also drops or folds a neighbour. Probe E: main adds a guard,
+    // changes the call and drops log(); the PR inserts an effect before that call.
+    mainsGuardAndDrop: { base: LOGGED, pr: ['  prepare();', '  sendEmail();', '  doThing();', '  log();', '  done();'], main: ['  prepare();', OK, '  doThing(ctx);', '  done();'], fix: ['  prepare();', '  sendEmail();', OK, '  doThing(ctx);', '  done();'] },
+    // Probe F: main folds two calls into one behind a guard.
+    mainsGuardAndFold: { base: ['  prepare();', '  doThing();', '  finish();'], pr: ['  prepare();', '  sendEmail();', '  doThing();', '  finish();'], main: ['  prepare();', OK, '  doAll(ctx);'], fix: ['  prepare();', '  sendEmail();', OK, '  doAll(ctx);'] },
+    // Probe G: the PR is the side that adds its effect and drops log(); main inserts the guard.
+    prEffectAndDrop: { base: LOGGED, pr: ['  prepare();', '  sendEmail();', '  doThing(true);', '  done();'], main: ['  prepare();', OK, '  doThing();', '  log();', '  done();'], fix: ['  prepare();', OK, '  sendEmail();', '  doThing(true);', '  done();'] },
+    // Main's change is shorter than what it replaces: its guard still sits at the PR's insertion.
+    mainsGuardForThree: { base: LOGGED, pr: ['  prepare();', '  sendEmail();', '  doThing();', '  log();', '  done();'], main: ['  prepare();', OK, '  finish(ctx);'], fix: ['  prepare();', '  sendEmail();', OK, '  finish(ctx);'] },
+    // Controls: a guard before a line main changes one for one, and an effect after a line main removes.
+    guardBeforeOneForOne: { pr: ['  prepare();', OK, '  doThing();'], main: ['  prepare();', '  doThing(ctx);'], fix: ['  prepare();', OK, '  doThing(ctx);'] },
+    besideRemoval: { base: ['  prepare();', '  log();', '  doThing();'], pr: ['  prepare();', '  log();', '  sendEmail();', '  doThing();'], main: ['  prepare();', '  doThing();'], fix: ['  prepare();', '  sendEmail();', '  doThing();'] },
   };
   const file = name => `src/${name}.js`;
   run(['init', '-q', '-b', 'main']);
-  for (const name of Object.keys(cases)) write(file(name), act(['  prepare();', '  doThing();']));
+  for (const [name, shape] of Object.entries(cases)) write(file(name), act(shape.base || ['  prepare();', '  doThing();']));
   const base = commit('base');
   for (const [name, shape] of Object.entries(cases)) write(file(name), act(shape.main));
   commit('main: every case');
@@ -225,15 +270,16 @@ function fusedScratch() {
     run(['commit', '-q', '--no-edit']);
     heads[name] = git(['rev-parse', 'HEAD']).out;
   }
-  fusedBuilt = { dir, reviewed, heads, transport: restTransport(dir, git).transport };
+  fusedBuilt = { dir, reviewed, heads, ...restTransport(dir, git) };
   return fusedBuilt;
 }
 
-test('a fix where both sides add lines at one place is never carried, though one side added them with a changed line', () => {
+test('a fix where both sides add lines at one place is never carried, though one side added them with a changed or dropped line', () => {
   const { reviewed, heads, transport } = fusedScratch();
   const reader = carryReader({ repository: REPOSITORY, transport });
   const verdicts = Object.fromEntries(Object.keys(heads).map(name => [name, reader.resolution(reviewed[name], heads[name]).verdict]));
-  assert.deepEqual(verdicts, { effectBeforeMainsGuard: 'SHORT', prTailFused: 'SHORT', mainTailFused: 'SHORT', twoInsertions: 'SHORT', neighbours: 'CARRY' });
+  assert.deepEqual(verdicts, { effectBeforeMainsGuard: 'SHORT', prTailFused: 'SHORT', mainTailFused: 'SHORT', twoInsertions: 'SHORT', neighbours: 'CARRY',
+    mainsGuardAndDrop: 'SHORT', mainsGuardAndFold: 'SHORT', prEffectAndDrop: 'SHORT', mainsGuardForThree: 'SHORT', guardBeforeOneForOne: 'CARRY', besideRemoval: 'CARRY' });
   // The short review is shown where the effect landed against main's guard.
   const [entry] = reader.resolution(reviewed.effectBeforeMainsGuard, heads.effectBeforeMainsGuard).files;
   assert.equal(entry.file, 'src/effectBeforeMainsGuard.js');
@@ -309,6 +355,42 @@ test('a short review names the PASS it starts from in one exact class line; anyt
   assert.equal(resolutionFrom(['Review class: wording-only']), null);
 });
 
+// PR 2101 G2 L2: a class line anywhere but the header, or spelled another way, read as a full PASS.
+test('a line that names the review class and merge resolution, but is not the exact header line, never reads as a full PASS', () => {
+  const head = 'b'.repeat(40), sha = 'a'.repeat(40);
+  const read = (...rest) => verdictFor([{ body: [`Toolkit-G2: PASS ${head} tier=RISKY`, G2_STAMP, ...rest].join('\n'), author_association: 'OWNER', created_at: '2026-12-14T00:00:00Z' }], head).resolution;
+  const EXACT = `Review class: merge-resolution from=${sha}`;
+  const COUNTS = ['Lows: 0', 'Mediums: 0'];
+  assert.equal(read(EXACT, ...COUNTS, '', 'Checked: the listed lines.'), sha, 'the exact header line');
+  assert.equal(read(...COUNTS, '', 'Checked: the whole diff. Review class: wording-only does not apply.', 'The merge resolution in src/act.js keeps both sides.'), null, 'a full review that only talks about a resolution');
+  assert.equal(read(...COUNTS, '', 'A message row with `from="human"` is the owner.'), null, 'another from=');
+  const [NBSP, NB_HYPHEN, ZERO_WIDTH, LOOK_ALIKE] = [0xa0, 0x2011, 0x200b, 0x0441].map(point => String.fromCodePoint(point));
+  const wrong = {
+    'after a blank line': [...COUNTS, '', EXACT],
+    'in bold': [`**Review class:** merge-resolution from=${sha}`, ...COUNTS],
+    'as a list item': [`- ${EXACT}`, ...COUNTS],
+    'with a space': [`Review class: merge resolution from=${sha}`, ...COUNTS],
+    'with an underscore': [`Review class: merge_resolution from=${sha}`, ...COUNTS],
+    'as one word': [`Review class: mergeresolution from=${sha}`, ...COUNTS],
+    'in backticks': [`\`${EXACT}\``, ...COUNTS],
+    'as a quote': [`> ${EXACT}`, ...COUNTS],
+    'in a table': [`| Review class | merge-resolution from=${sha} |`, ...COUNTS],
+    'with a hyphen in the label': [`Review-class: merge-resolution from=${sha}`, ...COUNTS],
+    'the words the other way round': [...COUNTS, '', `Merge-resolution review class, from ${sha}`],
+    'with a no-break space and hyphen': [`Review${NBSP}class: merge${NB_HYPHEN}resolution from=${sha}`, ...COUNTS],
+    'with a hidden character': [`Review class: merge-${ZERO_WIDTH}resolution from=${sha}`, ...COUNTS],
+    'behind a lone carriage return': [`Lows: 0\r${EXACT}`, 'Mediums: 0'],
+    'cut over two lines': ['Review class:', `merge-resolution from=${sha}`, ...COUNTS],
+    'with another label': [`Class: merge-resolution from=${sha}`, ...COUNTS],
+    'misspelt': [`Review class: merge-resolutoin from=${sha}`, ...COUNTS],
+    'with a look-alike letter': [`Review ${LOOK_ALIKE}lass: merge-resolution from=${sha}`, ...COUNTS],
+    'its commit in backticks': [`Merge resolution review, from=\`${sha.slice(0, 12)}\``, ...COUNTS],
+    'exact, and again below': [EXACT, ...COUNTS, '', EXACT],
+    'exact, and in prose below': [EXACT, ...COUNTS, '', 'This is a full review, not the merge-resolution review class.'],
+  };
+  for (const [where, rest] of Object.entries(wrong)) assert.equal(read(...rest), 'invalid', where);
+});
+
 test('the finder: an in-place fix boards on its carried PASS; a fix with lines to check asks for a short review; a short review stands only where it still holds', t => {
   const f = fixture(t);
   const { reviewed, heads, api } = scratch();
@@ -343,4 +425,34 @@ test('the finder: an in-place fix boards on its carried PASS; a fix with lines t
   assert.match(reasons['#5'] || '', new RegExp(`is a short resolution review from ${short}, but the commits since ${short} are more than main merges whose conflict fixes alone hold lines to check: it needs a full delta review from its last full PASS$`));
   assert.match(reasons['#6'] || '', /has a merge-resolution class line that does not read/);
   assert.match(reasons['#7'] || '', new RegExp(`is a short resolution review from ${short}, which has no PASS: it needs a full delta review`));
+});
+
+// PR 2101 G2 M2 and L2 where a landing is decided. Red before: `find` boarded #2, the merge hold sent #4 to a
+// train with it, and the bump called it ready.
+test('find, the merge hold\'s landing check and the merge-time bump all call a pull request with a misread review not ready', t => {
+  const f = fixture(t);
+  const { dir, reviewed, heads, transport, api } = fusedScratch();
+  const name = 'mainsGuardAndDrop';
+  carryReader({ repository: REPOSITORY, transport }).resolution(reviewed[name], heads[name]);
+  f.git('fetch', '--quiet', dir, `pr-${name}`);
+  f.git('switch', '--quiet', '--detach', 'FETCH_HEAD');
+  const pass = (head, rest) => `Toolkit-G2: PASS ${head} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0\n${rest}`;
+  const cases = [
+    ['main\'s guard added with a dropped neighbour', pass(reviewed[name], ''), /does not carry to it: a main merge since fixed a conflict in src\/mainsGuardAndDrop\.js with lines to check, so it needs a short resolution review/],
+    ['a class line below the header', pass(heads[name], `\nReview class: merge-resolution from=${reviewed[name]}\n`), /has a merge-resolution class line that does not read/],
+  ];
+  for (const [what, body, reason] of cases) {
+    const live = landing.facts(f, { ready: [2, 4], heads: { 2: heads[name] } });
+    const value = JSON.parse(fs.readFileSync(live, 'utf8'));
+    value.comments[2][0].body = body;
+    fs.writeFileSync(live, JSON.stringify({ ...value, api }));
+    const found = train.run(['find', '--out', path.join(f.root, 'found.json'), '--live', live], f.repo, f.opts);
+    assert.deepEqual(found.ready, ['#4'], what);
+    assert.match(found.skipped.find(line => line.startsWith('#2: ')), reason, what);
+    const lone = () => new LoneLanding({ cwd: f.repo, registryOptions: f.opts.registryOptions, facts: repository => new LiveFacts(live, repository) });
+    assert.equal(lone().merge(REPOSITORY, 4), null, `${what}: #4 is the only one ready, so it lands alone`);
+    const bump = lone().bump('main').refuse;
+    assert.match(bump, /^#2 is not ready to land \(/, what);
+    assert.match(bump, reason, what);
+  }
 });
