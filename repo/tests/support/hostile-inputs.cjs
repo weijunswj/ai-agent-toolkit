@@ -294,6 +294,41 @@ function timing(fn, build, { startSize = 1024, maxSize = 1 << 20, minMs = 20, ma
   return { ok, ratio, size, times: [small, large], message: `size ${size} took ${small.toFixed(1)} ms, size ${size * 4} took ${large.toFixed(1)} ms (growth ${ratio.toFixed(1)}x, limit ${maxRatio}x)` };
 }
 
+// The least a reader of a text does: one pass over its characters, collecting its words.
+function plainPass(text) {
+  const words = [];
+  let word = '';
+  for (let at = 0; at < text.length; at += 1) {
+    if (/\s/.test(text[at])) { words.push(word); word = ''; } else word += text[at];
+  }
+  words.push(word);
+  return words;
+}
+
+// How fast a reader is, whatever the machine: the time fn(text) takes as a number of plain passes over
+// the same text, timed in turn in the same run, so a slow or busy machine slows both alike and no limit
+// in milliseconds is needed. timing() finds a cost that grows too fast; this finds one that is too high.
+// Each sample of plain passes lasts about as long as the reader's (see timing), each side keeps its
+// best sample, and after two pairs it stops once the reader is within the limit.
+// Returns { ok, passes, times, message }.
+function pace(fn, text, { maxPasses, runs = 5, pass = plainPass, clock = () => process.hrtime.bigint() }) {
+  const sample = (work, calls) => {
+    const started = clock();
+    for (let call = 0; call < calls; call += 1) work(text);
+    return Number(clock() - started) / 1e6 / calls;
+  };
+  let plain = sample(pass, 1);
+  let reader = sample(fn, 1);
+  const calls = Math.max(1, Math.min(32, Math.round(reader / Math.max(plain, 0.5))));
+  plain = Infinity;
+  for (let run = 0; run < runs && (run < 2 || reader > plain * maxPasses); run += 1) {
+    plain = Math.min(plain, sample(pass, calls));
+    reader = Math.min(reader, sample(fn, 1));
+  }
+  const passes = reader / plain;
+  return { ok: passes <= maxPasses, passes, times: [plain, reader], message: `${text.length} characters took ${reader.toFixed(1)} ms, a plain pass ${plain.toFixed(1)} ms (${passes.toFixed(1)} passes, limit ${maxPasses})` };
+}
+
 // Asserts that `accepts(text, shape)` is false for every case except the ids in `allow`, and that
 // every allowed id is a real case the reader does accept, so the exception list stays honest. An
 // empty list fails: it would prove nothing.
@@ -317,6 +352,7 @@ module.exports = Object.freeze({
   variants,
   indent,
   timing,
+  pace,
   expectDefaultDeny,
   pointsOf,
 });

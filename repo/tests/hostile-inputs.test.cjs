@@ -174,6 +174,30 @@ test('H-04: timing fails on quadratic work and passes on linear work', () => {
   }
 });
 
+// H-07: the limit is a number of plain passes, so a machine ten times slower, or one that stalls for a
+// while, gives the same answer, and a reader over the limit fails on both.
+test('pace tells a slow reader from a slow machine', () => {
+  const measure = (passes, { slower = 1, stallAt = 0 } = {}) => {
+    let ticks = 0n; let calls = 0;
+    const work = cost => () => { calls += 1; ticks += BigInt(cost * slower + (calls === stallAt ? 5000 : 0)) * 1000000n; };
+    return { ...hostile.pace(work(passes * 10), 'a'.repeat(100), { maxPasses: 12, pass: work(10), clock: () => ticks }), calls };
+  };
+  for (const slower of [1, 10]) {
+    for (const passes of [1, 5, 12]) assert.equal(measure(passes, { slower }).ok, true, `${passes} passes`);
+    for (const passes of [13, 60]) assert.equal(measure(passes, { slower }).ok, false, `${passes} passes`);
+  }
+  assert.deepEqual(measure(4, { slower: 10 }).times, [100, 400]);
+  assert.match(measure(13).message, /100 characters took 130\.0 ms, a plain pass 10\.0 ms \(13\.0 passes, limit 12\)/);
+  // Two pairs within the limit, at most five over it, however slow the reader is.
+  assert.equal(measure(4).calls, 2 + 2 * 5);
+  assert.equal(measure(60).calls, 2 + 5 * 33);
+  // A stall in any one sample neither fails a quick reader nor passes a slow one.
+  for (let stallAt = 1; stallAt <= 12; stallAt += 1) {
+    assert.equal(measure(4, { stallAt }).ok, true, `stall at ${stallAt}`);
+    assert.equal(measure(13, { stallAt }).ok, false, `stall at ${stallAt}`);
+  }
+});
+
 // Red on the old timing (main CI, 26 and 27 Nov 2026: a linear closure scan read 11.5x and 10.7x on
 // a busy Linux runner): work moves the clock by its cost, and every 16 ticks of work the machine also
 // stalls for 40, as a busy runner preempts long samples. A lone 8-tick smaller run can fall between
