@@ -141,8 +141,9 @@ const MAX_KEPT = 100;
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 // The pinned answers this computer already read, in Toolkit's user-state (merge-train/landing-reads/, one file
-// an answer, dropped after a day or past the newest MAX_KEPT), so a landing check that ran out of time goes on
-// from there when it is retried. A file that cannot be read or written only costs its read again.
+// an answer, never used once a day old, and removed then or past the newest MAX_KEPT when the next one is
+// kept), so a landing check that ran out of time goes on from there when it is retried. A file that cannot be
+// read or written only costs its read again.
 class KeptReads {
   #folder;
   #pruned = false;
@@ -166,6 +167,7 @@ class KeptReads {
 
   #get(file, args) {
     try {
+      if (Date.now() - fs.statSync(file).mtimeMs > MAX_AGE_MS) return null;
       const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
       return JSON.stringify(entry.args) === JSON.stringify(args) && typeof entry.stdout === 'string' ? entry.stdout : null;
     } catch { return null; }

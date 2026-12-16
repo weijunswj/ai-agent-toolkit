@@ -115,25 +115,37 @@ function pagedGh(live, repository = 'example/repo') {
   };
 }
 
+// Makes one gh call take `ms` on this process's own clock (performance.now, which the hooks' deadlines read):
+// its timed-out result when the timeout it was given is shorter, else null. So a slow computer is tested
+// without waiting or a short limit.
+let spent = null;
+function slowRead(ms, options) {
+  if (!ms) return null;
+  if (spent === null) {
+    const clock = performance.now.bind(performance);
+    spent = 0;
+    performance.now = () => clock() + spent;
+  }
+  const limit = options?.timeout || Infinity;
+  spent += Math.min(limit, ms);
+  return limit < ms ? { status: null, stdout: '', stderr: '', error: Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' }) } : null;
+}
+
 // NODE_OPTIONS for a child process in which `gh api` answers from the facts file `live` as GitHub would,
-// and every other gh call fails as a signed-out one does. Nothing reaches the network. With `slowMs`, each call takes that long on the process's own clock (performance.now, which the hook's
-// deadline reads) and stops at the timeout it was given, so a slow computer is tested without waiting or a
-// short limit; `log` gets each call's arguments, one line a call.
+// and every other gh call fails as a signed-out one does. Nothing reaches the network. With `slowMs`, each
+// call takes that long (slowRead); `log` gets each call's arguments, one line a call.
 function ghPreload(f, live, { slowMs = 0, log = null } = {}) {
   const file = path.join(f.root, `gh-${files += 1}.cjs`);
   fs.writeFileSync(file, `'use strict';
 const cp = require('node:child_process');
-const gh = require(${JSON.stringify(__filename)}).pagedGh(${JSON.stringify(live)});
+const support = require(${JSON.stringify(__filename)});
+const gh = support.pagedGh(${JSON.stringify(live)});
 const real = cp.spawnSync;
-const clock = performance.now.bind(performance);
-let spent = 0;
-performance.now = () => clock() + spent;
 cp.spawnSync = (file, args, options) => {
   if (!/^gh(?:\\.exe)?$/i.test(require('node:path').basename(String(file)))) return real(file, args, options);
   if (${JSON.stringify(log)}) require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
-  const limit = options?.timeout || Infinity;
-  spent += Math.min(limit, ${slowMs});
-  if (limit < ${slowMs}) return { status: null, stdout: '', stderr: '', error: Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' }) };
+  const late = support.slowRead(${slowMs}, options);
+  if (late) return late;
   const stdout = gh(args);
   // gh prints an answer GitHub added errors to, and ends with 1.
   return stdout === null ? { status: 4, stdout: '', stderr: 'gh is signed out in this test' } : { status: stdout.includes('"errors":[') ? 1 : 0, stdout, stderr: '' };
@@ -150,21 +162,24 @@ function packErrors(fixture, landings) {
   if (fixture.landing !== undefined && (!landings.includes(fixture.landing) || !enabled || fixture.evidence_merge !== undefined)) errors.push(`fixture.landing is one of ${landings.join(', ')}, in an enabled repository: what the live landing read finds on GitHub`);
   const ready = fixture.ready_pulls;
   if (ready !== undefined && (!enabled || !Array.isArray(ready) || !ready.length || !ready.every(number => Number.isInteger(number) && number > 0))) errors.push('fixture.ready_pulls is a list of open pull request numbers, in an enabled repository');
+  const slow = fixture.landing_read_ms;
+  if (slow !== undefined && (!ready || !Number.isInteger(slow) || slow <= 0)) errors.push('fixture.landing_read_ms is a whole number of milliseconds, beside ready_pulls');
   return errors;
 }
 
 // The hook pack's landing reads (toolkit-hook-pack.cjs #githubFixture), as the source of a function that
 // gives gh's result for pagedGh's answer, or null: with `ready_pulls` those pull requests are open and ready, the first at the working folder's
 // `head`, and the merged binding is read at the folder's first commit, which holds the required check's
-// workflow file; without it no pull request is open and only that list is answered.
-function packGh(root, { repo, ready_pulls: ready }, { work, home, head }) {
+// workflow file, and with `landing_read_ms` each of these reads takes that long (slowRead); without
+// `ready_pulls` no pull request is open and only that list is answered.
+function packGh(root, { repo, ready_pulls: ready, landing_read_ms: slowMs = 0 }, { work, home, head }) {
   const repository = `toolkit-test-fixture/hook-pack-${repo?.name || 'fixture'}`;
   if (ready) {
     const first = require('node:child_process').execFileSync('git', ['-C', work, 'rev-list', '--max-parents=0', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
     require('../toolkit-governed-fixture-support.cjs').recordMerged(work, { home, commit: first });
   }
   const live = facts({ root }, { repository, ready, heads: ready ? { [ready[0]]: head } : {} });
-  return `args => { const page = ${ready ? "args[1] !== '-i'" : "['--paginate', 'graphql'].includes(args[1])"} ? require(${JSON.stringify(__filename)}).pagedGh(${JSON.stringify(live)}, ${JSON.stringify(repository)})(args) : null; return page === null ? null : { status: 0, stdout: page, stderr: '' }; }`;
+  return `(args, options) => { const support = require(${JSON.stringify(__filename)}); const page = ${ready ? "args[1] !== '-i'" : "['--paginate', 'graphql'].includes(args[1])"} ? support.pagedGh(${JSON.stringify(live)}, ${JSON.stringify(repository)})(args) : null; return page === null ? null : support.slowRead(${slowMs}, options) || { status: 0, stdout: page, stderr: '' }; }`;
 }
 
-module.exports = Object.freeze({ facts, pagedGh, packErrors, packGh, ghPreload, green, running, sha, VERSION_FILE });
+module.exports = Object.freeze({ facts, pagedGh, packErrors, packGh, ghPreload, slowRead, green, running, sha, VERSION_FILE });

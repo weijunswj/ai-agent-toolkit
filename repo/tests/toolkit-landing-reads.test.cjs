@@ -128,9 +128,8 @@ test('a kept answer that is damaged, another read\'s or over a day old is read a
   assert.match(again.answer, /^#4 is ready too/);
   assert.equal(again.calls.length, 4, 'the two, and the two that are never kept');
   for (const file of files) fs.utimesSync(file, new Date(0), new Date(0));
-  fs.rmSync(files[3]);
-  check(f, live);
-  assert.ok(fs.readdirSync(folder).every(name => fs.statSync(path.join(folder, name)).mtimeMs > 0), 'old answers are dropped when a new one is kept');
+  assert.equal(check(f, live).calls.length, 6, 'an old answer is never used');
+  assert.ok(fs.readdirSync(folder).every(name => fs.statSync(path.join(folder, name)).mtimeMs > 0), 'and is removed when a new one is kept');
 });
 
 // Every shape the one read can meet, answered as one read a fact answers it.
