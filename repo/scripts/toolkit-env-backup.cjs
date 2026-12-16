@@ -411,8 +411,8 @@ class EnvKeyBackup {
         else if (Date.now() > until) throw new BackupError(`Another toolkit env command is writing your key backup right now. Try again in a moment; if none is running, delete ${path.basename(lock)} next to your key backup.`, 'busy');
         else sleepSync(50);
       }
+      try { return work(); } finally { removeIfStill(mine); }
     } finally { fs.rmSync(temp, { force: true }); }
-    try { return work(); } finally { removeIfStill(mine); }
   }
 
   #holderRuns(text) {
