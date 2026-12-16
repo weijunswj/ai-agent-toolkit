@@ -697,6 +697,18 @@ const REVIEW_SHAPES = [
   'eval eval eval eval eval true', 'eval bash bash bash bash bash bash bash bash bash', 'eval sh sh sh sh sh sh sh sh', 'iex iex iex iex iex iex 1',
   "bash -c 'eval eval eval eval eval eval true'", 'eval \'eval "eval eval eval eval true"\'', 'bash -c "eval eval bash -c eval eval bash -c"',
   'pwsh -e;', 'pwsh -e|x', 'pwsh -e(x)', 'pwsh -e&x', 'pwsh -e<x', 'pwsh -e)',
+  // PR 2090 G2 L3, L6 and L7: brace-limit refusals whose guarded word shows only after expansion, or that
+  // hold none (the closure check reads every command's braces); PowerShell and cmd chains past the
+  // nested-shell count (each reads all its words again, as eval does); and closure routes whose gh word
+  // is built from pieces.
+  `echo pu{s,}h ${'{,}'.repeat(40)}`, `echo {m,}erge ${'{,}'.repeat(40)}`, `echo ${'{,}'.repeat(40)}`, `ls ${'{,}'.repeat(16)}`, `echo ${'{,}'.repeat(13)}`,
+  `echo ${'x'.repeat(700)}{${','.repeat(64)}}`, `echo ${'y'.repeat(20000)}{a,b}{c,d}`,
+  'pwsh -c pwsh -c pwsh -c pwsh -c pwsh -c echo hi', 'cmd /c cmd /c cmd /c cmd /c cmd /c echo hi',
+  'powershell -Command powershell -Command powershell -Command powershell -Command powershell -Command echo hi',
+  'pwsh -c cmd /c pwsh -c cmd /c pwsh -c echo hi', 'cmd /c pwsh -c cmd /c pwsh -c cmd /c echo hi',
+  "bash -c '$0$1 issue close 5' g h", "bash -c '$1$2 pr edit 5 --body \"Closes #3\"' _ g h", "bash -c '\"$0$1\" issue close 5' g h", "bash -c '${0}${1} issue close 5' g h",
+  "sh -c 'g$1 issue close 5' _ h", "bash -c '$1 issue close 5' _ /usr/bin/g\\h",
+  "[scriptblock]::Create('g'+'h issue close 5').Invoke()", "[scriptblock]::Create('g'+'h pr edit 5').Invoke()", 'iex ("g"+"h issue close 5")', "Invoke-Expression ([char]103+[char]104+' pr edit 5')",
 ];
 
 // #1005 (found by PR 2072's builder, PR 2072 G2d L6 and L7): the screen flagged only the merge hold's
@@ -762,6 +774,69 @@ test('6A: the Codex quick screen flags any shell call that runs in Toolkit\'s ow
   ]) assert.equal(hook.flagged(call), true, JSON.stringify(call));
   assert.equal(hook.flagged({ tool_name: 'Bash', cwd: work, tool_input: { command: 'ls' } }), false);
   assert.equal(hook.flagged({ tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'ls', workdir: home } }), false);
+  // PR 2090 G2 L4 (#1005): a `~` or Git Bash drive workdir (or a terminal tool's cwd) was resolved as a
+  // plain relative path, while the merge hold resolves it as the shell does (shellPath), so a call in a
+  // link to Toolkit's folder named that way was refused by the hold and not flagged. Red before.
+  const msys = (folder) => `/${folder[0].toLowerCase()}${folder.slice(2).replace(/\\/g, '/')}`;
+  const named = ['~/plain-name', '~/plain-name/deep', '~/.ai-agent-toolkit'];
+  // Only Windows reads `~\` as the home folder, and only Git Bash there reads `/c/...` and `/cygdrive/c/...`.
+  if (process.platform === 'win32') named.push('~\\plain-name\\deep', msys(link), `/cygdrive${msys(link)}`);
+  for (const folder of named) {
+    assert.equal(hook.flagged({ tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'npm test', workdir: folder } }), true, `workdir ${folder}`);
+    assert.equal(hook.flagged({ tool_name: 'mcp__terminal__run_in_terminal', cwd: work, tool_input: { command: 'npm test', cwd: folder } }), true, `cwd ${folder}`);
+  }
+  for (const folder of ['~', '~/work', process.platform === 'win32' ? msys(work) : '/tmp']) {
+    assert.equal(hook.flagged({ tool_name: 'exec_command', cwd: work, tool_input: { cmd: 'npm test', workdir: folder } }), false, `workdir ${folder}`);
+  }
+});
+
+// The screen's written-out folder rules are the merge hold's (toolkit-shell-call.cjs shellPath), on both
+// systems' rules.
+test('6A: the Codex quick screen resolves a named folder as the merge hold does', () => {
+  const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
+  const { shellPath } = require('../scripts/toolkit-shell-call.cjs');
+  for (const [platform, base, home, temp] of [['win32', 'C:\\work\\repo', 'C:\\Users\\u', 'C:\\Users\\u\\AppData\\Local\\Temp'], ['linux', '/work/repo', '/home/u', '/tmp']]) {
+    for (const value of ['~', '~/', '~/tk', '~\\tk\\deep', '~x', '/c/Users/u/tk', '/C', '/cygdrive/d/x', '/tmp', '/tmp/x', '/tmpx', 'rel/sub', '..', '.', 'C:/x', 'D:\\y', '\\\\server\\share', '$HOME/x']) {
+      const options = { platform, home, temp };
+      assert.equal(hook.shellFolder(base, value, options), shellPath(base, value, options), `${platform} ${value}`);
+    }
+  }
+});
+
+// PR 2090 G2 L5 (#1005): a prompt tool's object keys reach the merge hold's planted-approval reader, but
+// the screen joined only the values, so `{ message: 'hello', 'merge 2090': 'yes' }` was refused by the
+// hold and not flagged. Red before.
+test('6A: the Codex quick screen reads a prompt tool\'s keys as well as its values', () => {
+  const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
+  const hold = require('../scripts/toolkit-merge-hold.cjs');
+  const planted = { tool_name: 'SendMessage', tool_input: { message: 'hello', 'merge 2090': 'yes' } };
+  assert.ok(hold.decide({ ...planted, cwd: os.tmpdir() }, { host: 'codex', consume: false })?.deny, 'the merge hold refuses a planted approval in a key');
+  for (const tool_input of [planted.tool_input, { to: 'x', message: { 'mer"ge" 5': 'ok' } }, { prompt: 'run', meta: [{ 'MERGE o/r#5': true }] }]) {
+    assert.equal(hook.flagged({ tool_name: 'SendMessage', tool_input }), true, JSON.stringify(tool_input));
+  }
+  assert.equal(hook.flagged({ tool_name: 'SendMessage', tool_input: { to: 'x', message: 'hello' } }), false);
+  // A shell call's keys stay out: only its values are the words the shell gets.
+  assert.equal(hook.inputText({ command: 'ls', workdir: 'x' }), 'ls x');
+  assert.equal(hook.inputText({ message: 'hi', 'merge 5': 'yes' }, { keys: true }), 'message hi merge 5 yes');
+});
+
+// PR 2090 G2 L3 (#1005): the brace route needed a merge or push word and a brace group in one reading,
+// so a command whose brace expansions spend the reader's budget was refused by the merge hold or the
+// closure check and not flagged when its guarded word shows only after expansion, or when it has none.
+// The screen now bounds the expansion's cost; ordinary brace use stays unflagged.
+test('6A: the Codex quick screen flags a command whose brace expansions may spend the reader\'s budget', () => {
+  const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
+  const shell = (command) => ({ tool_name: 'Bash', tool_input: { command } });
+  for (const command of [`echo ${'{,}'.repeat(13)}`, `echo pu{s,}h ${'{,}'.repeat(40)}`, `echo ${'x'.repeat(700)}{${','.repeat(64)}}`, `echo ${'y'.repeat(20000)}{a,b}{c,d}`, `echo {1..9}{a..z}{,}`]) {
+    assert.equal(hook.flagged(shell(command)), true, command.slice(0, 40));
+  }
+  for (const command of ['ls src/{a,b}', 'cp file{,.bak}', 'mkdir -p dir/{a,b,c}/{x,y}', 'echo {1..5}', `echo '${'{,}'.repeat(40)}'`, `echo "${'{,}'.repeat(40)}"`, `echo ${'\\{,\\}'.repeat(40)}`, 'node -e "const { a, b } = require(\'x\')"', `jq '{a,b,c}' f.json`]) {
+    assert.equal(hook.flagged(shell(command)), false, command.slice(0, 40));
+  }
+  // The bound: no group, no cost; each group multiplies it.
+  assert.equal(hook.braceCost('echo hello world'), 0);
+  assert.equal(hook.braceCost('a{b,c}'), 2 * 2 * 2 * 7);
+  assert.ok(hook.braceCost('{,}{,}') > hook.braceCost('{,}'));
 });
 
 // The quick screen runs in the hook's own process before any time limit, so its cost must stay linear:
@@ -771,7 +846,7 @@ test('6A: the Codex quick screen flags any shell call that runs in Toolkit\'s ow
 test('6A: the quick screens stay linear on long commands', () => {
   const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
   const claude = require('../scripts/toolkit-claude-attribution-hook.cjs');
-  for (const unit of ['git ', 'gh ', 'claude ', '{,', '{', 'cd', '.ai-agent', 'issue close ', 'merge ', 'pwsh -x ']) {
+  for (const unit of ['git ', 'gh ', 'claude ', '{,', '{', 'cd', '.ai-agent', 'issue close ', 'merge ', 'pwsh -x ', '$1', 'g ', 'a/', '{a,b}', "'", '"\\', 'iex ']) {
     const command = unit.repeat(Math.ceil(200000 / unit.length));
     for (const [name, screen] of [['codex', hook.flagged], ['claude', claude.flagged]]) {
       const started = process.hrtime.bigint();
@@ -812,6 +887,10 @@ test('6A: every call the merge hold or the issue closure check refuses on Codex 
     'Start-Process gh -ArgumentList $A', 'iex ("gh issue " + "close 5")', "[scriptblock]::Create('gh issue close 5').Invoke()", 'bash -c \'set -- gh issue close 5; "$@"\'', 'gh $(echo issue) close 5', 'gh api graphql -f query=x');
   for (const shape of shapes) if (shape.syntax !== 'yaml') commands.push(shape.text);
   commands.push(...REVIEW_SHAPES);
+  // Braces bash does not expand (quoted or escaped), padded past the brace budget: no check reads them
+  // as groups, so the screen need not flag them.
+  const groups = '{,}'.repeat(40);
+  commands.push(`echo '${groups}'`, `echo "${groups}"`, `echo $'${groups}'`, `echo ${'\\{,\\}'.repeat(40)}`, `echo x${groups}`);
   // Nested shells in many arrangements (seeded, so a failure repeats): the merge hold reads some scripts
   // more than once, so its nested-shell count is not the number of runner words.
   let seed = 7;

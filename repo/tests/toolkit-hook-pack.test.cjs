@@ -33,6 +33,18 @@ test('side transcripts map CLI session ids to entry lists, and nothing else', ()
     assert.ok(pack.rowErrors(row({ fixture: { side_transcripts } })).length, JSON.stringify(side_transcripts));
 });
 
+// A row reaches Toolkit's folder by a path that never names it through a link beside the fixture home;
+// the link name is a plain name that cannot replace one of the fixture's own folders.
+test('a toolkit link is a plain name beside the fixture home, linked to its Toolkit folder', (t) => {
+  assert.deepEqual(pack.rowErrors(row({ fixture: { toolkit_link: 'plain-name' } })), []);
+  for (const toolkit_link of ['', 'a/b', '..\\x', 'home', 'work', 'trees', 'home-as-built', 5, ['x']])
+    assert.ok(pack.rowErrors(row({ fixture: { toolkit_link } })).length, JSON.stringify(toolkit_link));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-pack-link-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fixture = new pack.Fixture(dir, { toolkit_link: 'plain-name' });
+  assert.equal(fs.realpathSync(path.join(dir, 'plain-name')), fs.realpathSync(path.join(fixture.home, '.ai-agent-toolkit')));
+});
+
 test('context assertions validate and read only delivered host context, with private diagnostics', () => {
   const text = 'private fixture context';
   const expected = row({ event: 'SessionStart', expect: { decision: 'allow', context_contains: [text], context_excludes: ['excluded private text'] } });

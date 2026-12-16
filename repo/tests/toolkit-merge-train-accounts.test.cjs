@@ -423,6 +423,42 @@ test('cloud sweep: an organisation\'s sweep that holds the watermark raises one 
   assert.deepEqual([old.open('PR_SCAN_HELD'), watermark(old)], [[], old.seeded]);
 });
 
+// PR 2095 G2 L2: with the login unread, a merged merge train is judged (settled: it carried its members,
+// so it is never a task's own pull request) and so neither holds the watermark nor is named by
+// PR_SCAN_HELD; and PR_SCAN_HELD is raised only by a pass that read every list in full. Red on mutants
+// of programme-state.cjs that drop the train check from `settled`, or raise the finding on any pass.
+test('cloud sweep: PR_SCAN_HELD leaves out a merged train it can judge, and an incomplete pass raises none', () => {
+  const { NEW_READERS_SINCE } = require('../../skills/github-program-reconciler/scripts/programme-readers.cjs');
+  const watermark = fx => fx.parent().private?.graph_pr_watermark ?? null;
+  const world = () => {
+    const fx = sweep({ min_toolkit: NEW_READERS_SINCE });
+    fx.github.repos.get('acme/app').owner.type = 'Organization';
+    fx.github.login = 'acme';
+    fx.run();
+    fx.seeded = watermark(fx);
+    fx.github.clock += 60 * 60 * 1000;
+    const at = new Date(fx.github.clock).toISOString();
+    fx.pr(40, { by: 'acme', toolkit: false, merged: true, mergedAt: at });
+    fx.pr(41, { by: MATE, toolkit: false, merged: true, mergedAt: at });
+    fx.github.clock += 60 * 60 * 1000;
+    return { fx, at };
+  };
+  // A merged train carrying #40 and #41, opened by a person: the train is judged, its members are not.
+  const { fx, at } = world();
+  fx.pr(45, { by: 'acme', toolkit: false, merged: true, mergedAt: at, branch: 'toolkit-train/45', body: `## Merge train\n\n| Member | Reviewed head |\n|---|---|\n| #40 | \`${sha(40)}\` |\n| #41 | \`${sha(41)}\` |\n` });
+  const held = fx.run({ cloudOwner: 'acme' }).findings.filter(finding => finding.code === 'PR_SCAN_HELD');
+  assert.equal(held.length, 1);
+  assert.ok(held[0].detail.includes('whose pull requests #40, #41 are was not judged'), `the train is not named: ${held[0].detail}`);
+  // A pass whose open list failed keeps the watermark but raises no finding: it read nothing in full.
+  const partial = world().fx;
+  const request = partial.github.request;
+  partial.github.request = (method, endpoint, body) => (/\/pulls\?state=open/.test(endpoint) ? { status: 502, json: null } : request(method, endpoint, body));
+  const findings = partial.run({ cloudOwner: 'acme' }).findings.filter(finding => finding.code === 'PR_SCAN_HELD');
+  partial.github.request = request;
+  assert.deepEqual(findings, [], 'no PR_SCAN_HELD from an incomplete pass');
+  assert.deepEqual([partial.open('PR_SCAN_HELD'), watermark(partial)], [[], partial.seeded], 'and the watermark stays');
+});
+
 // PR 2058 G2 L2: find, the sweep and build share one rule for another account's landing in flight
 // (landing-route.cjs theirLandings): its train that is not a draft, on any base. Red on the parent: their
 // non-draft train stacked on their own draft train, or on any branch that is neither main nor a train, was
