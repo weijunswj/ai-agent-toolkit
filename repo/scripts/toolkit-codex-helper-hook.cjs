@@ -273,6 +273,9 @@ const HOLD_ROUTES = [
   // An encoded PowerShell command: pwsh or powershell, and an option PowerShell reads as -EncodedCommand,
   // ended as the shell ends a word (a space, a quote, `:` or one of `; | & ( ) < >`).
   (text) => /\b(?:pwsh|powershell)\b/i.test(text) && /(?:^|[\s'"])[\p{Pd}/](?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)(?=$|[\s'":;|&()<>])/iu.test(text),
+  // A landing whose gh is filled in (`$G pr merge`, `& ('g'+'h') pr merge`), or whose words are printed
+  // on lines of their own for it (`printf "pr\nmerge\n5" | xargs gh`).
+  (text) => /(?:\b|\\[nrt])(?:merge|sync|api)(?=$|[\s'"\\|;&)])/i.test(text) && (/\bgh\b/i.test(text) || (/[$`(%]/.test(text) && /\b(?:pr|repo|api)(?=$|[\s'"\\])/i.test(text))),
   // More nested shells than the merge hold reads (a brace group may repeat one), and a merge or push it
   // cannot read: nested in another shell, behind brace groups that may spend its brace budget, or too long.
   // The merge hold counts a runner's script again where the outer command also holds it (twice at most),

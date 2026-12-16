@@ -121,7 +121,7 @@
     }
   ],
   "modules": [
-    { "kind": "policy", "rules": ["merge-hold"], "reason": "The merge hold and the cloud merge-card taps it reads.", "paths": ["repo/scripts/toolkit-merge-hold.cjs", "repo/scripts/toolkit-projects-cloud.cjs"] },
+    { "kind": "policy", "rules": ["merge-hold"], "reason": "The merge hold, its reader for landings it cannot read whole and the cloud merge-card taps it reads.", "paths": ["repo/scripts/toolkit-merge-hold.cjs", "repo/scripts/toolkit-landing-reader.cjs","repo/scripts/toolkit-projects-cloud.cjs"] },
     { "kind": "policy", "rules": ["owner-only"], "reason": "Owner-only answers, user-state edits and the governance question.", "path": "repo/scripts/toolkit-governance-gate.cjs" },
     { "kind": "policy", "rules": ["issue-closure"], "reason": "Closing references and UAT before a close.", "paths": ["repo/scripts/toolkit-issue-closure.cjs", "skills/github-program-reconciler/scripts/issue-closure.cjs"] },
     { "kind": "policy", "rules": ["push-floor"], "reason": "Force push, evidence-store push and credential checks, and the credential formats they scan for.", "paths": ["repo/scripts/toolkit-attribution-guard.cjs", "repo/scripts/toolkit-push-check.cjs", "skills/secure-ci-cd/scripts/secret-patterns.cjs"] },

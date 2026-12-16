@@ -907,6 +907,27 @@ test('a typed approval is one line in the closed shape; a no, a doubt, a questio
 // only whether a line counts: every target a line approves is one it names, a bare number only when
 // the line names no repository, and a single fully named target reads as exactly that target.
 // Red before: the three mixed lines read [owner/b#5, here#6] and the merge of owner/a#6 was allowed.
+// #1807, PR 2096 G2 L5. Red before: 7,991 characters, a line break and `merge 618` recorded an
+// approval for pull request 61, the part of the line the 8,000-character limit left.
+test('a line the reader\'s length limit cuts approves nothing, and the chat is told', (t) => {
+  const ctx = context(t);
+  const session = userSession(ctx);
+  // `line` after filler, with `kept` characters of it inside the first 8,000.
+  const at = (line, kept, rest = '') => `${'x'.repeat(8000 - kept - 1)}\n${line}${rest}`;
+  const approved = text => hold.approvalsIn(text).map(({ repository, pr, sha }) => [repository, pr, sha]);
+  for (const [line, kept] of [['merge 618', 8], ['merge 618 at 62405ebd4c2', 20], ['merge 618 at 62405eb', 9], ['merge 601, 605 and 609', 9], ['merge 618 if CI is green', 9],
+    ['merge 618?', 9], ['merge owner/a#618', 16], ['yes, merge 618', 13], ['merge https://github.com/owner/a/pull/618', 40]]) {
+    for (const rest of ['', '\nThanks.', ` ${'y'.repeat(9000)}`]) assert.deepEqual(approved(at(line, kept, rest)), [], `${line} cut at ${kept}`);
+  }
+  const result = hold.recordPromptNote({ cwd: ctx.repo, prompt: at('merge 618', 8), session_id: session }, { environment: {}, host: 'claude', ...ctx.options });
+  assert.equal(result.count, 0);
+  assert.match(result.note, /recorded no merge approval from this message: .* whole within the message's first 8,000 characters/);
+  assert.equal(fs.existsSync(ctx.file), false, 'nothing is stored');
+  // Whole lines still count: one the limit ends exactly, with each line break after it, and earlier ones.
+  for (const next of ['', '\n', '\r\n', '\n more', ' more']) assert.deepEqual(approved(at('merge 618', 9, next)), [[null, 618, null]], JSON.stringify(next));
+  assert.deepEqual(approved(`merge 619\n${at('merge 618', 8)}`.slice(0, 8005)), [[null, 619, null]]);
+});
+
 test('a mixed list of named and bare targets approves nothing, and no target is ever widened', (t) => {
   const ctx = context(t);
   for (const text of ['merge owner/b#5 and 6', 'merge https://github.com/owner/b/pull/5 and 6', 'merge owner/b#5, 6']) {
@@ -1094,7 +1115,9 @@ test('a brief that only mentions merging starts at any length; a line that start
     for (const tool of Object.keys(PROMPT_CALLS)) assert.match(decide(ctx, prompted(ctx, tool, `Brief:\n${line}`))?.deny || '', PLANTED_REFUSAL, `${tool}: ${line}`);
     for (const text of [`${LONG_FILLER}${line}\nThanks.`, cutBrief(line, line.slice(5, 10))]) assert.match(decide(ctx, prompted(ctx, 'SendMessage', text))?.deny || '', PLANTED_REFUSAL, `long: ${line}`);
   }
-  assert.deepEqual(hold.approvalsIn(cutBrief(`merge 1409 ${'x'.repeat(400)}`, ' 1409')).map(item => item.pr), [1409], 'the cut line is an approval in the new session');
+  // The host may cut a brief before the new session gets it, and the line left then is an approval.
+  const cutLine = cutBrief(`merge 1409 ${'x'.repeat(400)}`, ' 1409');
+  assert.deepEqual(hold.approvalsIn(cutLine.slice(0, 8000)).map(item => item.pr), [1409], 'the line a host cut leaves is an approval in the new session');
   // Time: reading every line once keeps a brief of nearly 1 MB quick, and the time grows with its size only.
   const prose1mb = size => `Task #1409 merge-guard rules; merge 618 later, ${'x'.repeat(40)}\n`.repeat(Math.ceil(size / 89)).slice(0, size);
   const timed = hostile.timing(text => decide(ctx, prompted(ctx, 'SendMessage', text)), prose1mb, { maxSize: 1000000 });
@@ -1464,6 +1487,8 @@ test('a REST merge path after a quoted value with a newline, ; & or | is still h
   assert.match(decide(ctx, words).deny, /has no unused approval recorded/, 'a Codex word list is joined');
   const long = bash(ctx.repo, `echo ${'x'.repeat(hold.MAX_COMMAND_CHARS)} && gh pr merge 618`);
   assert.match(decide(ctx, long).deny, /too long to check/, 'merge after the first megabyte');
+  // #1005: a landing with no merge word in it is too long to check as well. Red before.
+  for (const landing of ['gh repo sync owner/a', 'V=mer; W=ge; gh pr $V$W 618']) assert.match(decide(ctx, bash(ctx.repo, `echo ${'x'.repeat(hold.MAX_COMMAND_CHARS)} && ${landing}`))?.deny || '', /too long to check/, landing);
   assert.equal(decide(ctx, bash(ctx.repo, `echo ${'x'.repeat(1024 * 1024)}`)), null, 'a long command with no merge or push');
   typed(ctx, 'merge 618');
   assert.equal(decide(ctx, bash(ctx.repo, held[0])), null, 'with an approval, the sha= field is read across the command');
