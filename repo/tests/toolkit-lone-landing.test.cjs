@@ -301,11 +301,15 @@ test('find --pr checks a lone answer against the other open pull requests', t =>
   const f = fixture(t);
   const find = (state, pr) => train.run(['find', '--out', path.join(f.root, 'found.json'), '--live', facts(f, state), '--pr', pr], f.repo, f.opts);
   // PR 2125 review L1. Red before: it wrote nothing and named plain find, which boards the one held back too.
-  const beside = find({ ready: [2, 4] }, '2');
+  const two = { heads: { 2: f.branch('pr-2', { 'f2.txt': 'two\n' }) }, ready: [2, 4] };
+  const beside = find(two, '2');
   assert.equal(beside.written, true);
   assert.match(beside.next.join('\n'), /^#4 is ready too, so #2 does not land alone\. To land both as one train, run node "[^"]+" find --out <file>, alone, and follow its next step; if #4 is being held back, build this train, which holds only #2$/);
   const manifest = JSON.parse(fs.readFileSync(beside.out, 'utf8'));
   assert.deepEqual([manifest.members.map(member => member.pr), manifest.onto, manifest.join], [[2], undefined, undefined]);
+  const boarded = train.run(['build', '--manifest', beside.out, '--branch', 'toolkit-train/named', '--main', 'main', '--live', facts(f, two), '--out', path.join(f.root, 'boarded.json')], f.repo, f.opts);
+  assert.equal(boarded.ok, true, 'and that train builds while #4 is ready: ' + JSON.stringify(boarded.problems));
+  assert.deepEqual(boarded.boarded.map(member => member.pr ?? member), [2]);
   assert.match(lone(f, facts(f, { ready: [2, 4] })).merge(SLUG, 2), /If #4 is being held back, run node "[^"]+" find --pr 2 --out <file> instead: it writes a train of only the pull requests it names\./);
   assert.match(find({ ready: [2], waiting: [4] }, '2').next.join('\n'), /^merge #2 alone at /);
   assert.equal(find({ ready: [2, 4] }, '2,4').written, true, 'both named board one train');
