@@ -32,7 +32,7 @@ const ROUTES = [
   { what: 'one ready, main\'s checks running', state: { ready: [2], main: running }, refused: /^main's required checks are still running after a merge, so #2 .*\(TRAIN_NEW\)\. / },
   { what: 'an open train that takes joiners', state: { ready: [2], trains: [FRONT], main: running }, refused: /^train #50 is open, so #2 .*\(JOIN\)\. / },
   { what: 'an open train closed to joiners', state: { ready: [2], trains: [FRONT] }, refused: /^train #50 is open, so #2 .*\(STACK_ONTO\)\. / },
-  { what: 'a lone landing in flight', state: { ready: [2], lone: [[3, running]] }, refused: /^#3 is landing now, so #2 waits for it \(WAIT_FOR\)\. Once #3 lands or closes, run node "[^"]+" find --pr 2 --out <file>/, wait: true },
+  { what: 'a lone landing in flight', state: { ready: [2], lone: [[3, running]] }, refused: /^#3 is landing now, so #2 waits for it \(WAIT_FOR\)\. Once #3 lands or closes, or its checks finish, run node "[^"]+" find --pr 2 --out <file>/, wait: true },
   { what: 'one ready', state: { ready: [2] }, refused: null },
   { what: 'one ready beside one still in review', state: { ready: [2], waiting: [4] }, refused: null },
   { what: 'one ready beside a lone landing past its checks', state: { ready: [2], lone: [[3, green]] }, refused: null },
@@ -59,6 +59,100 @@ test('the merge step leaves alone what never boards a train, another repository 
   assert.equal(lone(f, facts(f, busy)).merge('example/other', 2), null, 'another repository');
   f.governed(null, { merge_train: 'off' });
   assert.equal(lone(f, facts(f, busy)).merge(SLUG, 2), null, 'trains off');
+});
+
+// PR 2125 review M1. Red before: a member skipped as "already on an open train" read as not ready, so the
+// merge step let it through to the approval.
+test('a member of an open train is refused at both steps, naming its train and the way out', t => {
+  const f = fixture(t);
+  const heads = { 2: bumpLane(f) };
+  const aboard = { heads, trains: [{ pr: 50, branch: 'toolkit-train/one', members: [1, 2] }] };
+  const REFUSED = /^#2 is aboard open train #50, so it lands with that train, not alone\. Land the train, or take #2 off it first: run node "[^"]+\/toolkit-merge-train\.cjs" eject --manifest <train #50's manifest> --branch toolkit-train\/one --pr 2 --reason <why>, alone, and follow its next step\./;
+  for (const [what, state] of [['ready', { ready: [2, 4] }], ['not ready', { waiting: [2] }], ['carrying its own bump', { lone: [[2, green]] }]]) {
+    assert.match(lone(f, facts(f, { ...aboard, ...state })).merge(SLUG, 2), REFUSED, what);
+    assert.match(lone(f, facts(f, { ...aboard, ...state })).bump('main').refuse, REFUSED, what);
+  }
+  // With the login unknown no train reads as ours, yet the member still belongs to one.
+  const unknown = facts(f, { ...aboard, ready: [2] });
+  amend(unknown, value => { delete value.viewer; });
+  assert.match(lone(f, unknown).merge(SLUG, 2), REFUSED);
+});
+
+const amend = (file, change) => { const value = JSON.parse(fs.readFileSync(file, 'utf8')); change(value); fs.writeFileSync(file, JSON.stringify(value)); return file; };
+// The merge step through the finder's own gh reader: `answer(endpoint)` gives one read's answer (an object, or
+// gh's own failure), or null for the facts file's.
+function mergeThroughGh(f, live, number, answer, options = {}) {
+  const gh = pagedGh(live);
+  const run = (file, args) => {
+    const endpoint = args.find(arg => arg === 'user' || arg.startsWith('repos/'));
+    const given = answer(endpoint.replace('repos/example/repo/', ''));
+    if (given) return given.status === undefined ? { status: 0, stdout: JSON.stringify(given), stderr: '' } : { stdout: '', ...given };
+    const stdout = gh(args);
+    return stdout === null ? { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' } : { status: 0, stdout, stderr: '' };
+  };
+  const step = new LoneLanding({ cwd: f.repo, registryOptions: f.opts.registryOptions, facts: repository => new GitHubFacts(repository, { spawn: run }) });
+  return options.bump ? step.bump('main') : step.merge(SLUG, number);
+}
+const DOWN = { status: 1, stderr: 'gh: Server Error (HTTP 502)' };
+const LATE = { status: null, stdout: '', stderr: '', error: new Error('Toolkit ran out of its own time for reading GitHub') };
+const LIMITED = { status: 1, stderr: 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' };
+const OLD = 'e'.repeat(40);
+
+// PR 2125 review M2. Red before: each of these reads, when it failed, turned a ready pull request into an
+// ordinary "not ready" skip, so the merge went on to the approval although #2 and #4 were both ready.
+test('a read that fails or comes late never reads as not ready: the login, a task page and a carry compare refuse with the retry', t => {
+  const f = fixture(t);
+  const ready = () => facts(f, { ready: [2, 4] });
+  // Round-1 Lows that land as rows, so whether each is ready is on its task page.
+  const rows = () => amend(ready(), value => { for (const number of [2, 4]) value.comments[number][0].body = value.comments[number][0].body.replace('Lows: 0\nMediums: 0', 'Lows: 1\nMediums: 0\nFinding: L1 kind=real family=small then=row'); });
+  const page = endpoint => { const task = /^issues\/(\d+)$/.exec(endpoint); return task && { number: Number(task[1]), body: `# DONE WHEN\n\n- [ ] **PR ${task[1] - 100} G2 L1 (real, then=row):** a small thing\n` }; };
+  // A PASS at an earlier head of #2 or #4, so whether it stands is in GitHub's compare answer.
+  const carried = number => amend(ready(), value => { value.comments[number][0].body = value.comments[number][0].body.replace(sha(number), OLD); });
+  const compare = endpoint => endpoint.startsWith(`compare/${OLD}...`);
+  const cases = [
+    ['the signed-in login', ready, endpoint => endpoint === 'user', () => null],
+    ['#2\'s task page', rows, endpoint => endpoint === 'issues/102', page],
+    ['#4\'s task page', rows, endpoint => endpoint === 'issues/104', page],
+    ['#2\'s carry compare', () => carried(2), compare, () => null],
+    ['#4\'s carry compare', () => carried(4), compare, () => null],
+  ];
+  assert.match(mergeThroughGh(f, ready(), 2, () => null), /^#4 is ready too/, 'control');
+  assert.match(mergeThroughGh(f, rows(), 2, page), /^#4 is ready too/, 'control with rows');
+  for (const [what, live, hit, rest] of cases) {
+    for (const [how, failure, said] of [['502', DOWN, /HTTP 502/], ['late', LATE, /ran out of its own time/], ['rate limit', LIMITED, /rate limit/]]) {
+      const answer = mergeThroughGh(f, live(), 2, endpoint => (hit(endpoint) ? failure : rest(endpoint)));
+      assert.match(answer, /^whether #2 may land alone could not be read \(.*\), so this merge is refused\. Retry it;/, `${what}, ${how}`);
+      assert.match(answer, said, `${what}, ${how}`);
+    }
+  }
+  // A read shared by two pull requests is asked once: its failure still counts for the second.
+  const shared = amend(rows(), value => { for (const number of [2, 4]) value.pulls.find(pull => pull.number === number).body = value.pulls.find(pull => pull.number === number).body.replace(/Refs #\d+/, 'Refs #104'); value.pulls = value.pulls.filter(pull => pull.number !== 2).concat(value.pulls.filter(pull => pull.number === 2)); });
+  assert.match(mergeThroughGh(f, shared, 2, endpoint => (endpoint === 'issues/104' ? DOWN : null)), /could not be read/);
+  // The bump step answers alike.
+  const heads = { 2: bumpLane(f) };
+  assert.match(mergeThroughGh(f, facts(f, { heads, ready: [2, 4] }), 2, endpoint => (endpoint === 'user' ? DOWN : null), { bump: true }).refuse, /^whether #2 may land alone could not be read .*HTTP 502.*Retry it;/);
+});
+
+test('an answer GitHub gives the same way every time never blocks a lone landing: a list cut short, a missing page, a login it will not name', t => {
+  const f = fixture(t);
+  // #4's PASS is at an earlier head and GitHub lists only part of the commits since, on every try.
+  const cut = amend(facts(f, { ready: [2, 4] }), value => { value.comments[4][0].body = value.comments[4][0].body.replace(sha(4), OLD); });
+  const listed = { status: 0, stdout: JSON.stringify({ status: 'ahead', total_commits: 900, commits: [{ sha: sha(4), parents: [] }], files: [] }), stderr: '' };
+  assert.equal(mergeThroughGh(f, cut, 2, endpoint => (endpoint.startsWith('compare/') ? listed : null)), null, 'a list cut short');
+  assert.equal(mergeThroughGh(f, cut, 4, endpoint => (endpoint.startsWith('compare/') ? listed : null)), null, 'the same for its own merge, which keeps the approval flow');
+  assert.equal(mergeThroughGh(f, cut, 2, () => null), null, 'a compare GitHub answers with 404');
+  assert.equal(mergeThroughGh(f, facts(f, { ready: [2, 4] }), 2, endpoint => (endpoint === 'user' ? { status: 1, stderr: 'gh: Resource not accessible by integration (HTTP 403)' } : null)), null, 'an app token has no login');
+  const rowsOn = amend(facts(f, { ready: [2, 4] }), value => { value.comments[4][0].body = value.comments[4][0].body.replace('Lows: 0\nMediums: 0', 'Lows: 1\nMediums: 0\nFinding: L1 kind=real family=small then=row'); });
+  assert.equal(mergeThroughGh(f, rowsOn, 2, endpoint => (endpoint === 'issues/104' ? { status: 1, stderr: 'gh: This issue was deleted (HTTP 410)' } : null)), null, 'a deleted task page');
+});
+
+test('with the required checks\' workflow files unreadable here the merge is refused, naming the governance refresh', t => {
+  const f = fixture(t);
+  const governance = require('../scripts/toolkit-governance-state.cjs');
+  const read = require('../scripts/toolkit-governance-binding.cjs').cacheFileFor(governance.userStateDirectory(f.opts.registryOptions), governance.readIdentity(f.repo).repository_id);
+  amend(read, value => { value.commit = '0'.repeat(40); });
+  assert.match(lone(f, facts(f, { ready: [2, 4] })).merge(SLUG, 2), /could not be read \(.*run refresh governance, then .*\), so this merge is refused/);
+  assert.equal(lone(f, facts(f, { ready: [4], waiting: [2], changed: { 2: ['src/change.cjs'] } })).merge(SLUG, 2), null, 'one with no review yet keeps the approval flow');
 });
 
 test('a GitHub read that fails refuses the merge and the bump with its reason, and a bounded gh stops at its time', t => {
@@ -149,12 +243,41 @@ test('the bump step refuses unless the branch\'s pull request lands alone', t =>
   // A LIGHT change has no review to wait for, and one that carries its own bump lands alone already.
   assert.match(lone(f, facts(f, { heads, waiting: [2], ready: [4], changed: { 2: ['docs/notes.md'] } })).bump('main').note, /^#2 boards no merge train: no review verdict/);
   assert.match(lone(f, facts(f, { heads, waiting: [2], ready: [4], changed: { 2: [VERSION_FILE] } })).bump('main').note, /^#2 boards no merge train: carries its own version bump/);
-  assert.match(lone(f, facts(f, { ready: [2, 4] })).bump('main').note, /^No open pull request holds this branch's commits/);
+  assert.match(lone(f, facts(f, { ready: [4, 6] })).bump('main').note, /^No open pull request holds this branch's commits/);
   // Of two stacked pull requests this branch holds, it lands the upper one.
   f.write('f5.txt', 'five\n');
   f.git('add', '--all');
   f.git('commit', '--quiet', '-m', 'stacked');
   assert.match(lone(f, facts(f, { heads: { ...heads, 5: f.git('rev-parse', 'HEAD') }, ready: [2, 5] })).bump('main').refuse, /so #5 lands with a merge train/);
+});
+
+// PR 2125 review L2. Red before: a branch that lacked the pull request's newest commit matched none, so
+// --next printed a note and bumped it although two were ready.
+test('the bump stops when the branch is behind its pull request, matched by name', t => {
+  const f = fixture(t);
+  bumpLane(f);
+  const BEHIND = /^this branch is behind pull request #2: it does not hold its head [0-9a-f]{12} on GitHub, so what lands was not checked\. Pull that branch \(pr-2\), then run this again\.$/;
+  assert.match(lone(f, facts(f, { ready: [2, 4] })).bump('main').refuse, BEHIND);
+  assert.match(lone(f, facts(f, { ready: [2] })).bump('main').refuse, BEHIND, 'the only ready one too');
+  // A local branch of another name is matched by the branch it pulls from or pushes to.
+  f.git('switch', '--quiet', '-c', 'landing-2');
+  f.git('remote', 'add', 'elsewhere', f.repo);
+  f.git('config', 'branch.landing-2.remote', 'elsewhere');
+  f.git('config', 'branch.landing-2.merge', 'refs/heads/pr-2');
+  f.git('config', 'remote.elsewhere.fetch', '+refs/heads/*:refs/remotes/elsewhere/*');
+  f.git('update-ref', 'refs/remotes/elsewhere/pr-2', 'HEAD');
+  assert.match(lone(f, facts(f, { ready: [2, 4] })).bump('main').refuse, BEHIND);
+  // A checkout on no branch is matched by the pull request's last fetched branch.
+  f.git('switch', '--quiet', '--detach');
+  assert.match(lone(f, facts(f, { ready: [2, 4] })).bump('main').refuse, BEHIND);
+  // A fork's branch of the same name is not this one, and a pull request below this one that moved on does not stop it.
+  const fork = amend(facts(f, { ready: [2, 4] }), value => { value.pulls[0].head.repo.full_name = 'someone/repo'; });
+  assert.match(lone(f, fork).bump('main').note, /^No open pull request holds/);
+  f.git('switch', '--quiet', '-c', 'pr-5');
+  f.write('f5.txt', 'five\n');
+  f.git('add', '--all');
+  f.git('commit', '--quiet', '-m', 'stacked');
+  assert.equal(lone(f, facts(f, { heads: { 5: f.git('rev-parse', 'HEAD') }, ready: [5], waiting: [2], changed: { 2: ['src/change.cjs'] } })).bump('main'), null);
 });
 
 test('bump-version.cjs --next reads the route through gh: two ready are refused, one ready and a train\'s own bump go on', t => {
@@ -177,9 +300,13 @@ test('bump-version.cjs --next reads the route through gh: two ready are refused,
 test('find --pr checks a lone answer against the other open pull requests', t => {
   const f = fixture(t);
   const find = (state, pr) => train.run(['find', '--out', path.join(f.root, 'found.json'), '--live', facts(f, state), '--pr', pr], f.repo, f.opts);
+  // PR 2125 review L1. Red before: it wrote nothing and named plain find, which boards the one held back too.
   const beside = find({ ready: [2, 4] }, '2');
-  assert.equal(beside.written, false);
-  assert.match(beside.next.join('\n'), /^#4 is ready too, so #2 does not land alone: they go as one train\. Run node "[^"]+" find --out <file>, alone, and follow its next step$/);
+  assert.equal(beside.written, true);
+  assert.match(beside.next.join('\n'), /^#4 is ready too, so #2 does not land alone\. To land both as one train, run node "[^"]+" find --out <file>, alone, and follow its next step; if #4 is being held back, build this train, which holds only #2$/);
+  const manifest = JSON.parse(fs.readFileSync(beside.out, 'utf8'));
+  assert.deepEqual([manifest.members.map(member => member.pr), manifest.onto, manifest.join], [[2], undefined, undefined]);
+  assert.match(lone(f, facts(f, { ready: [2, 4] })).merge(SLUG, 2), /If #4 is being held back, run node "[^"]+" find --pr 2 --out <file> instead: it writes a train of only the pull requests it names\./);
   assert.match(find({ ready: [2], waiting: [4] }, '2').next.join('\n'), /^merge #2 alone at /);
   assert.equal(find({ ready: [2, 4] }, '2,4').written, true, 'both named board one train');
   assert.ok(fs.existsSync(path.join(f.root, 'found.json')));

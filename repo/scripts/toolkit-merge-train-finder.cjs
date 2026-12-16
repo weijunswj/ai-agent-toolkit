@@ -8,8 +8,10 @@
 //
 // --pr names the pull requests to consider (the owner-approved members): only those are judged,
 // with every check below, and the ready ones are written, oldest first up to the cap; a named one
-// that is not ready, or not open here, is listed with its reason and left out. Without it, every open
-// pull request is judged and the oldest ready ones board.
+// that is not ready, or not open here, is listed with its reason and left out. One that would land alone
+// is checked against the rest: with another ready, it gets a train of its own, so a pull request the owner
+// holds back never keeps another from landing. Without --pr, every open pull request is judged and the
+// oldest ready ones board.
 //
 // Ready means, at the pull request's current head:
 //   - it is open, not a draft, not a dependency update (its own workflow or the owner's merge card
@@ -73,7 +75,7 @@
 // start the next train stacked behind it (`onto`, as build reads it). With no open train while main's
 // checks run, even one ready pull request starts a train on main. With no open train while a pull
 // request carrying its own version bump has a required check running (a lone landing in flight),
-// nothing is written: the ready ones start the next train once it merges, so no train is built on the
+// nothing is written: the ready ones start the next train once it merges (or closes, or its checks end), so none is built on the
 // old main. With no open train and main free, two or more ready go as one train and one ready writes
 // nothing: merge it alone. `--next-train` starts the next train behind the last one instead of joining
 // it, for ready pull requests a full train has no room for. A joiner dropped for conflicting with a
@@ -134,7 +136,18 @@ const TIERS = Object.freeze(['LIGHT', 'NORMAL', 'RISKY']);
 // `spawn` starts gh: the merge hold passes one that names gh's full path and stops at its call's deadline.
 class GitHubFacts {
   #spawn;
-  constructor(repository, { spawn = spawnSync } = {}) { this.repository = repository; this.#spawn = spawn; }
+  // The first read GitHub did not answer (unanswered), in words, or null. Some facts read as unknown rather
+  // than throw; LandingSurvey.unread tells such a skip from one GitHub's answers decided.
+  failedRead = null;
+  constructor(repository, { spawn = spawnSync } = {}) {
+    this.repository = repository;
+    this.#spawn = (file, args, options) => {
+      const result = spawn(file, args, options);
+      const why = unanswered(result);
+      if (why) this.failedRead ??= `GitHub did not answer ${args.find(arg => arg === 'user' || String(arg).startsWith('repos/')) || 'a read'}: ${why}`;
+      return result;
+    };
+  }
   #api(endpoint) { return ghPages(endpoint, '.[]?', this.#spawn); }
   defaultBranch() {
     const result = this.#spawn('gh', ['api', `repos/${this.repository}`, '--jq', '.default_branch'], { encoding: 'utf8', windowsHide: true });
@@ -194,6 +207,19 @@ class GitHubFacts {
     }
     return result.stdout;
   }
+}
+
+// Why one `gh api` read went unanswered, so a retry may answer it, or null: gh did not run or ran out of
+// time, the network or GitHub's server failed, the sign-in lapsed, or GitHub limited the rate. Any other
+// refusal (404, a deleted page's 410, a token GitHub gives no login) is GitHub's answer and stays the same on
+// every try, so it never holds a landing back.
+function unanswered(result) {
+  if (result.error) return result.error.message;
+  if (result.status === 0) return null;
+  const said = String(result.stderr || '').trim();
+  const code = Number(/HTTP (\d{3})/.exec(said)?.[1]) || null;
+  const answered = code >= 400 && code < 500 && ![401, 408, 429].includes(code) && !/rate limit|abuse/i.test(said);
+  return answered ? null : said || `gh ended with ${result.status}`;
 }
 
 class LiveFacts {
@@ -318,7 +344,7 @@ function routeProblem(verdict, body, tier, registry, { scripted = false, wording
 }
 
 // Why the pull request cannot board (`skip`; `alone` when it never will, because it lands by itself whatever
-// else is ready), or a manifest member.
+// else is ready; `unread` when this computer could not read what decides it), or a manifest member.
 function judge(pull, facts, { required, producers, branch, held, tiers, registry, account }) {
   const head = pull.head && pull.head.sha;
   if (pull.draft) return { skip: 'a draft' };
@@ -347,7 +373,7 @@ function judge(pull, facts, { required, producers, branch, held, tiers, registry
   }
   // With no required check listed, nothing shows the pull request passes CI (train land refuses alike).
   if (!required.length) return { skip: 'the merged binding lists no required check, so nothing shows it passes CI: set the required checks (refresh governance)' };
-  if (!(producers instanceof Map)) return { skip: 'the default branch\'s workflow files could not be read here (git at the commit the merged binding was read from), so no required check reads passed: run refresh governance, then find again' };
+  if (!(producers instanceof Map)) return { unread: true, skip: 'the default branch\'s workflow files could not be read here (git at the commit the merged binding was read from), so no required check reads passed: run refresh governance, then find again' };
   const missing = missingChecks(facts.checks(head), required, producers);
   if (missing.length) return { skip: `required checks not green: ${missing.join(', ')}` };
   const body = String(pull.body || '');
@@ -731,6 +757,18 @@ class LandingSurvey {
     return this.#judged.get(pull.number);
   }
 
+  // Why a skip (judged) may not be what GitHub holds, or null: a read went unanswered, so the pull request
+  // may well be ready. The failure it prevents: a lone landing let through because a ready pull request read
+  // as "not ready" when GitHub was down or slow. Failures are kept for the whole survey, since an unanswered
+  // read two pull requests share is asked only once.
+  unread(outcome) { return outcome.skip ? (outcome.unread ? outcome.skip : this.facts.failedRead || null) : null; }
+
+  // The open train that carries pull request `number`, or null. With the login unknown every train counts.
+  carrier(number) {
+    const trains = this.account.known ? this.trains : openTrains(this.pulls, this.facts.repository);
+    return trains.find(entry => mergeTrainMembers(this.pulls.find(pull => pull.number === entry.pr).body).includes(number)) || null;
+  }
+
   get mainRunning() {
     if (this.#main === null) {
       const main = this.facts.mainChecks(this.branch);
@@ -747,10 +785,19 @@ class LandingSurvey {
     return landingRoute({ branch: this.branch, mainRunning: this.mainRunning, lone, trains: this.trains, ready, maxMembers: this.maxMembers, nextTrain });
   }
 
-  // The first other pull request ready to land beside `number`, or null.
+  // The first other pull request ready to land beside `number`, or null. Throws when none reads ready but
+  // whether one is could not be read.
   otherReady(number) {
-    const other = this.pulls.find(pull => pull.number !== number && !mergeTrainMembers(pull.body) && this.judged(pull).member);
-    return other ? other.number : null;
+    let unread = null;
+    for (const pull of this.pulls) {
+      if (pull.number === number || mergeTrainMembers(pull.body)) continue;
+      const outcome = this.judged(pull);
+      if (outcome.member) return pull.number;
+      const why = this.unread(outcome);
+      if (why) unread ??= `whether #${pull.number} is ready too is not known: ${why}`;
+    }
+    if (unread) throw new Error(unread);
+    return null;
   }
 }
 
@@ -782,16 +829,12 @@ function find(cwd, options, maxMembers) {
   if (plan.route === 'WAIT_FOR') {
     return { ok: true, written: false, ready: later, skipped, main_ci: mainCi, landing: `#${plan.wait_for}`,
       next: [foreign.has(plan.wait_for) ? `#${plan.wait_for} is another account's open train, never ours to join or stack onto: ${later.join(', ')} start${later.length === 1 ? 's' : ''} the next train once it lands or closes; run find again then`
-        : `#${plan.wait_for} is landing alone (it carries its own version bump and its CI is running): ${later.join(', ')} start${later.length === 1 ? 's' : ''} the next train once it merges; run find again then`] };
+        : `#${plan.wait_for} is landing alone (it carries its own version bump and its CI is running): ${later.join(', ')} start${later.length === 1 ? 's' : ''} the next train once it merges, closes or its checks finish; run find again then`] };
   }
-  // Only the named pull requests were judged, so one that would land alone is checked against the rest: two
-  // ready go as one train, and the lone landing check refuses the merge and the bump alike.
-  const beside = named && plan.route === 'LAND_ALONE' ? survey.otherReady(members[0].pr) : null;
-  if (beside) {
-    return { ok: true, written: false, ready: [`#${members[0].pr}`], skipped, main_ci: mainCi,
-      next: [`#${beside} is ready too, so #${members[0].pr} does not land alone: they go as one train. Run ${landing.train('find')}, alone, and follow its next step`] };
-  }
-  if (!members.length || plan.route === 'LAND_ALONE') {
+  // One that would land alone is checked against the rest: the lone landing check refuses the merge and the
+  // bump alike while another is ready, or while whether one is could not be read.
+  const beside = plan.route === 'LAND_ALONE' ? survey.otherReady(members[0].pr) : null;
+  if (!members.length || (plan.route === 'LAND_ALONE' && !beside)) {
     return { ok: true, written: false, ready: members.map(member => `#${member.pr}`), skipped, main_ci: mainCi,
       next: members.length ? [`${landing.alone({ pr: members[0].pr, head: members[0].head, base: `origin/${branch}` })}: one ready pull request makes no train while nothing is landing`]
         : later.length ? [`train #${tip.pr} is full: ${later.join(', ')} start${later.length === 1 ? 's' : ''} the next train behind it (find --next-train)`] : [] };
@@ -808,7 +851,8 @@ function find(cwd, options, maxMembers) {
   const onto = tip ? { pr: tip.pr, branch: tip.branch, head: tip.head } : undefined;
   fs.writeFileSync(options.out, `${JSON.stringify({ repository, ...(onto ? { onto } : {}), members }, null, 2)}\n`);
   const next = [];
-  if (!onto && members.length === 1) next.push(`#${members[0].pr} starts a train on main: ${state}, so it does not land alone; later ready pull requests join it until they finish`);
+  if (beside) next.push(`#${beside} is ready too, so #${members[0].pr} does not land alone. To land both as one train, run ${landing.train('find')}, alone, and follow its next step; if #${beside} is being held back, build this train, which holds only #${members[0].pr}`);
+  else if (!onto && members.length === 1) next.push(`#${members[0].pr} starts a train on main: ${state}, so it does not land alone; later ready pull requests join it until they finish`);
   if (onto) {
     if (tip.closed && !options.nextTrain) next.push(`train #${onto.pr} had a failed boarding (its body, or a comment on it, records an ejected or conflicting member), so it takes no more joiners and lands with the rest: this starts the next train behind it`);
     else if (!options.nextTrain) next.push(`train #${onto.pr} closed to joiners (${state}) and lands next: this starts the next train behind it`);

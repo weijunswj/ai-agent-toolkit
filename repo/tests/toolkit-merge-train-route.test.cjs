@@ -36,7 +36,7 @@ test('S1.1 a lone landing still in CI: one ready pull request waits for it inste
   assert.equal(result.written, false, JSON.stringify(result));
   assert.equal(result.landing, '#3');
   assert.deepEqual(result.ready, ['#2']);
-  assert.deepEqual(result.next, ['#3 is landing alone (it carries its own version bump and its CI is running): #2 starts the next train once it merges; run find again then']);
+  assert.deepEqual(result.next, ['#3 is landing alone (it carries its own version bump and its CI is running): #2 starts the next train once it merges, closes or its checks finish; run find again then']);
   assert.doesNotMatch(result.next.join('\n'), /merge #2 alone/);
 });
 
@@ -45,7 +45,7 @@ test('S1.2 a lone landing still in CI: two ready pull requests both wait, and no
   const { result } = find(f, facts(f, { ready: [2, 4], lone: [[3, running]] }));
   assert.equal(result.written, false, JSON.stringify(result));
   assert.deepEqual(result.ready, ['#2', '#4']);
-  assert.match(result.next[0], /^#3 is landing alone .*: #2, #4 start the next train once it merges; run find again then$/);
+  assert.match(result.next[0], /^#3 is landing alone .*: #2, #4 start the next train once it merges, closes or its checks finish; run find again then$/);
 });
 
 test('S1.3 a lone landing whose checks are done counts as main free: one ready pull request merges alone', t => {

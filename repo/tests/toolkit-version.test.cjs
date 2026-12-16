@@ -138,6 +138,30 @@ test('the release level is read from a commit\'s own changelog notes', (t) => {
   const unreleased = at({ [CHANGELOG_REL_PATH]: '# Toolkit Changelog\n\n## Unreleased\n\n### Added\n\n- New.\n\n## 1.0.0\n\n### Fixed\n\n- Old.\n' });
   assert.deepEqual([none, patch, minor, unreleased].map((commit) => levelAt(copy, commit)), ['none', 'patch', 'minor', 'minor'], 'each commit by its own notes, whatever is checked out');
   assert.throws(() => levelAt(copy, 'no-such-commit'), /could not be read/);
+  // PR 2125 review L3. Red before: each of these passed the fragment check and read as patch.
+  for (const heading of ['### added', '###  Added', '### Added ###', '\uFEFF### Added', '### **Added**', '### Added:', ' ### Added']) {
+    const commit = at({ [FRAGMENT]: `${heading}\n\n- New.\n` });
+    assert.equal(levelAt(copy, commit), 'minor', JSON.stringify(heading));
+    const problems = versionProblems({ workspace: copy });
+    if (heading === '\uFEFF### Added') assert.deepEqual(problems, [], 'a byte order mark is no fault of the notes');
+    else assert.match(problems.join('; '), /write it exactly as "### Added"/, JSON.stringify(heading));
+  }
+  at({ [FRAGMENT]: '### older copies must update\n\n- **Raise it:** it adds `X`.\n' });
+  assert.match(versionProblems({ workspace: copy }).join('; '), /write it exactly as "### Older copies must update"/);
+  for (const heading of ['### Added checks', '### Not added', '#### Added']) assert.equal(levelAt(copy, at({ [FRAGMENT]: `### Fixed\n\n${heading}\n\n- One.\n` })), 'patch', heading);
+});
+
+test('--next says so when the level typed is not the one the notes ask for', (t) => {
+  for (const [level, said] of [['patch', /^The notes ask for a minor release, and --next patch set a patch one instead\.$/m], ['minor', null]]) {
+    const lane = gitCopy(t);
+    lane.write(FRAGMENT, NOTES.replace('### Lane', '### Added'));
+    lane.commit('lane work');
+    const result = lane.bump('--next', level, '--base', 'base');
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.ok(result.stdout.includes(`Toolkit version is now ${nextVersion(TOOLKIT_VERSION, level)} `), result.stdout);
+    if (said) assert.match(result.stdout, said);
+    else assert.doesNotMatch(result.stdout, /The notes ask for/);
+  }
 });
 
 test('--next sets the base version plus one, folds the fragment and bumps a changed Projects skill', (t) => {

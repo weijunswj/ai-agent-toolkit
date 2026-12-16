@@ -130,7 +130,8 @@ function bumpNext({ level, base, workspace, today = new Date().toISOString().sli
   if (unreleased.notes) problems.push(...unreleasedProblems(unreleased.notes));
   if (problems.length) throw new Error(problems.join('; '));
 
-  const version = nextVersion(baseVersion, level === FROM_NOTES ? levelAt(workspace, 'HEAD') : level);
+  const noted = levelAt(workspace, 'HEAD');
+  const version = nextVersion(baseVersion, level === FROM_NOTES ? noted : level);
   if (changelogHeadings(changelog).some((heading) => topChangelogVersion(heading) === version)) {
     throw new Error(`the CHANGELOG already has a ${version} heading`);
   }
@@ -153,7 +154,7 @@ function bumpNext({ level, base, workspace, today = new Date().toISOString().sli
   fs.writeFileSync(changelogFile, folded);
   for (const rel of fragmentRels) fs.rmSync(path.join(workspace, ...rel.split('/')));
   const result = bumpVersion(version, workspace);
-  return { ...result, baseSha, baseVersion, folded: [...fragmentRels, ...(unreleased.notes ? [`the "${UNRELEASED_HEADING}" section`] : [])], skillVersion, gates,
+  return { ...result, baseSha, baseVersion, overrides: level === FROM_NOTES || level === noted ? '' : noted, folded: [...fragmentRels, ...(unreleased.notes ? [`the "${UNRELEASED_HEADING}" section`] : [])], skillVersion, gates,
     olderCopiesMustUpdate: require('./toolkit-readers-first.cjs').readersFirstRelease(folded) === version };
 }
 
@@ -167,6 +168,7 @@ function main() {
       const result = bumpNext({ level: args.next, base: args.base, workspace: args.workspace });
       console.log(`Toolkit version is now ${result.version} (${args.base} at ${result.baseSha} was ${result.baseVersion}). Wrote ${result.files.join(', ')}; refreshed ${result.refreshed.join(', ')}.`);
       console.log(`Folded ${result.folded.join(', ')} into ${CHANGELOG_REL_PATH}.${result.skillVersion ? ` Projects skill Version is now ${result.skillVersion}.` : ''}`);
+      if (result.overrides) console.log(`The notes ask for a ${result.overrides} release, and --next ${args.next} set a ${args.next} one instead.`);
       for (const gate of result.gates) console.log(`Set ${gate.name} in ${gate.rel} from ${gate.from} to ${result.version}, the release this branch becomes.`);
       if (result.olderCopiesMustUpdate) console.log(`This release carries an "Older copies must update" section: governed repositories raise min_toolkit to ${result.version}.`);
       console.log('Review the diff, commit it as the last commit, push and wait for green CI before the merge.');
