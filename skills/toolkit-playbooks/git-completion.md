@@ -35,7 +35,7 @@ Part of the builder's self-check before review, on what will ship rather than wh
 - **Swallowed errors:** a new catch that hides a failure, a wider catch-all or removed validation.
 - **Say what you checked:** "checked 6 files: no old references to `x`, no test changes". A bare "looks fine" is not a review.
 
-Before opening a PR or editing its body, run `node <Toolkit>/repo/scripts/toolkit-pr-body.cjs --body-file <draft> --title "<title>" --out <clean file>` from the repository's folder and write only a body it passed (exit 0). It removes AI footers, session links and attribution lines and checks the personal-data guard (a default config where the repository has none), the UAT line, the Bump line and, in a governed repository, the 3,000-character page budget, so a body it passed meets CI's body checks; it also notes, without failing, `Bump: patch` beside a changelog fragment with an Added section. In a cloud session write the body with the GitHub connector, never cloud `gh`, and read it back.
+Before opening a PR or editing its body, run `node <Toolkit>/repo/scripts/toolkit-pr-body.cjs --body-file <draft> --title "<title>" --out <clean file>` from the repository's folder and write only a body it passed (exit 0). It removes AI footers, session links and attribution lines and checks the personal-data guard (a default config where the repository has none), the UAT line and, in a governed repository, the 3,000-character page budget, so a body it passed meets CI's body checks; it also notes, without failing, a Toolkit branch with no changelog fragment. In a cloud session write the body with the GitHub connector, never cloud `gh`, and read it back.
 
 ## UAT Line
 

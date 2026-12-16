@@ -251,7 +251,7 @@ const gate = require('./toolkit-governance-gate.cjs');
 const mergeScope = require('./toolkit-auto-merge-eligible.cjs');
 const projectsCloud = require('./toolkit-projects-cloud.cjs');
 const bindingCache = require('./toolkit-governance-binding.cjs');
-const { UNREAD_LANDING, alwaysRefusedApi, landingWords, mayHoldUnreadLanding } = require('./toolkit-landing-reader.cjs');
+const { UNREAD_LANDING, alwaysRefusedApi, landingWords, mayHoldUnreadLanding, prMergeAt } = require('./toolkit-landing-reader.cjs');
 const { validateRemoteIdentity, repositoryIdForCanonicalRemote } = require('./toolkit-repository-identity.cjs');
 const { GitHubTransport, IssueClosureGuard, closureRows } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
@@ -1255,23 +1255,6 @@ function sharedSegment(command) {
   const lead = source.slice(0, at);
   if (lead.some(word => /^\$|^[+*/%?-]?=$/.test(word))) return source;
   return [...lead.filter(word => /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)), ...program];
-}
-
-// Where words run `gh pr merge`: { gh, at } (the gh word's and the merge word's places), or null. Each
-// word is read as the shell runs it (commandWord, runsProgram: g"h", g\h, $'\x67h', /usr/bin/g\h), so
-// a gh path counts too.
-function prMergeAt(words) {
-  const plain = at => commandWord(words[at] ?? '');
-  let index = 0;
-  while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index])) index += 1;
-  if (!runsProgram(words[index], 'gh')) return null;
-  const gh = index;
-  index += 1;
-  while (index < words.length && plain(index).startsWith('-')) index += /^(?:-R|--repo)$/.test(plain(index)) ? 2 : 1;
-  if (plain(index) !== 'pr') return null;
-  index += 1;
-  while (index < words.length && plain(index).startsWith('-')) index += /^(?:-R|--repo)$/.test(plain(index)) ? 2 : 1;
-  return plain(index) === 'merge' ? { gh, at: index } : null;
 }
 
 // The refusal for a `gh pr merge` the shell runs that the merge reader (GH_PR_MERGE, which reads raw
@@ -2600,7 +2583,7 @@ function unreadableMayGuard(call, registryOptions) {
   const tight = call.text.replace(/[\\^]\r?\n/g, '').replace(/`\r?\n/g, ' ').replace(STOP_PARSING, '$1');
   return mentions(/merge|push|\.ai-agent-toolkit\b/i, text) || landingWords(text) || landingWords(tight) || [text, tight].some(reading => stateWords(reading) || stateWords(unescaped(reading))) || MOVES_TARGET.test(text) || new ToolkitFolders(registryOptions).holds(call.folder);
 }
-function decideCall(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, startedBySession = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs, closureGuard, transport, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
+function decideCall(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, startedBySession = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs = new Map(), closureGuard, transport, loneLanding = null, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
   deadline ??= globalThis.performance.now() + (host ? HOOK_CALL_MS : deadlineMs);
   const tool = String(input && (input.tool_name || input.toolName) || '');
   let merges;
@@ -2673,7 +2656,15 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
   };
   for (const merge of merges) {
     // Preserve specific authority refusals; closure safety still precedes approval consumption.
-    const { refusal, approval, standing: byStanding } = judge(merge, approvals, standing, evidence);
+    const { refusal, approval, standing: byStanding, evidence: byEvidence } = judge(merge, approvals, standing, evidence);
+    // A merge an approval could land asks the landing route first, so one that lands with a train shows no card
+    // and uses no approval: `loneLanding` (toolkit-lone-landing.cjs hookCheck, passed in by each hook entry)
+    // gives the refusal, once for both passes. A proved refresh lands by its own route, never in a train.
+    if (loneLanding && !byEvidence && !(byStanding && standing.scope(merge.sha)?.proved_refresh) && (!refusal || refusal.deny.endsWith(ASK_TEXT) || cloudCard(refusal, merge, environment) !== refusal)) {
+      const key = `lone-landing:${merge.repository}#${merge.pr}`;
+      if (!scopeProofs.has(key)) scopeProofs.set(key, loneLanding(merge, { cwd: cwd || process.cwd(), registryOptions, environment, deadline: deadline - PROOF_RESERVE_MS }));
+      if (scopeProofs.get(key)) return refuse(scopeProofs.get(key));
+    }
     if (!refusal) routes.push(approval ? (approval.card ? 'card' : 'typed') : byStanding ? (standing.scope(merge.sha)?.proved_refresh ? 'refresh' : 'standing') : 'evidence');
     if (refusal) {
       // A Projects cloud thread gets its posted merge card; elsewhere Claude Code may offer the tap card.

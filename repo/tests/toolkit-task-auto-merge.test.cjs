@@ -810,7 +810,7 @@ for (const [kind, started] of [
     if (/\/pulls\/\d+\/commits\?/.test(endpoint)) return { status: 200, json: [] };
     return { status: 404 };
   });
-  const merge = session => hook.respond('PreToolUse', { ...bash(ctx, `gh pr merge 7 --merge --match-head-commit ${ctx.head}`, session), hook_event_name: 'PreToolUse' }, { registryOptions: ctx.registryOptions, environment, localAppData, transport });
+  const merge = session => hook.respond('PreToolUse', { ...bash(ctx, `gh pr merge 7 --merge --match-head-commit ${ctx.head}`, session), hook_event_name: 'PreToolUse' }, { registryOptions: ctx.registryOptions, environment, localAppData, transport, loneLanding: () => null });
   const denied = out => (out?.hookSpecificOutput?.permissionDecision === 'deny' ? out.hookSpecificOutput.permissionDecisionReason : null);
   const spawnedFrom = { sessionId: 'local_44444444-4444-4444-8444-444444444444', taskId: 'task_1', title: 'Fixture', sideSession: true, name: 'fixture' };
   // Controls: the owner's own chat (no spawnedFrom) and a side chat the user opened (userFork) merge on the standing answer.

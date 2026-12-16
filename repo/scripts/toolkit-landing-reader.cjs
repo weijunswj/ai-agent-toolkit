@@ -34,7 +34,7 @@
 // script, a GraphQL query, a git or gh alias kept by an earlier command), gh extensions, and a command
 // whose hidden words leave no landing word in the text (`gh repo $V`, `gh api -X POST "$URL"`).
 
-const { spellingReadings } = require('./toolkit-shell-call.cjs');
+const { commandWord, runsProgram, spellingReadings } = require('./toolkit-shell-call.cjs');
 
 const HOLE = '\u0001';
 // Stands where a landing the hold judges was: it ends a command, and is no word.
@@ -478,4 +478,21 @@ function landingWords(text) {
   return named && ((hidden && some(/\b(?:pr|repo|api|alias)\b/i)) || readings.some(reading => /\bpr\s[^;|&\n]{0,200}\bmerge\b/i.test(reading.replace(/[<>][&|]|&>/g, '>'))));
 }
 
-module.exports = Object.freeze({ UNREAD_LANDING, alwaysRefusedApi, landingWords, mayHoldUnreadLanding });
+// Where words run `gh pr merge`: { gh, at } (the gh word's and the merge word's places), or null. Each
+// word is read as the shell runs it (commandWord, runsProgram: g"h", g\h, $'\x67h', /usr/bin/g\h), so
+// a gh path counts too.
+function prMergeAt(words) {
+  const plain = at => commandWord(words[at] ?? '');
+  let index = 0;
+  while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index])) index += 1;
+  if (!runsProgram(words[index], 'gh')) return null;
+  const gh = index;
+  index += 1;
+  while (index < words.length && plain(index).startsWith('-')) index += /^(?:-R|--repo)$/.test(plain(index)) ? 2 : 1;
+  if (plain(index) !== 'pr') return null;
+  index += 1;
+  while (index < words.length && plain(index).startsWith('-')) index += /^(?:-R|--repo)$/.test(plain(index)) ? 2 : 1;
+  return plain(index) === 'merge' ? { gh, at: index } : null;
+}
+
+module.exports = Object.freeze({ UNREAD_LANDING, alwaysRefusedApi, landingWords, mayHoldUnreadLanding, prMergeAt });

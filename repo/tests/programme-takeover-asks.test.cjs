@@ -381,6 +381,27 @@ test('a chat kept for fix rounds that nothing here reaches is closed in the reco
   assert.equal(closed.error, null, closed.error?.message);
 });
 
+test('red-first (#1808 M1): a finished chat with two builder assignments is listed for archive under both, never messaged as kept', () => {
+  const chat = { host: 'claude-code', session: LOCAL(1), computer: { id: HERE }, active: true };
+  const fx = world({ 501: gate('g1-501', 'G1', chat) });
+  const [a, b, c] = ['a1', 'b2', 'c3'].map(digits => digits.repeat(20));
+  // Its second returned head was replaced before any pass saw it, and the pull request merged at a third.
+  const build = merged => doc => {
+    const second = state.assignGate(state.recordReturn(doc, { returnId: 'r1', assignment: 'g1-501', atHead: a }), { assignment: 'g1-501-b', role: 'G1', supersede: true, reason: 'fix round' });
+    Object.assign(second.private.gate_sessions.at(-1), { host: chat.host, session: chat.session, computer: chat.computer });
+    const next = state.assignGate(state.recordReturn(second, { returnId: 'r2', assignment: 'g1-501-b', atHead: b }), { assignment: 'g2-501', role: 'G2', supersede: true, reason: 'ready for review' });
+    return Object.assign(next, { pr: { ...next.pr, number: 61, state: merged, head: c }, private: { ...next.private, pr_heads: [{ pr: 61, head: a }, { pr: 61, head: c }] } });
+  };
+  const gates = work => plain(work.gates).filter(entry => entry.role === 'G1').map(entry => [entry.assignment, entry.kind, entry.route]);
+  fx.task(501, build('MERGED'));
+  fx.wait(60);
+  assert.deepEqual(gates(fx.dry([], { deps: placed }).result.work), [['g1-501', 'finished', 'archive'], ['g1-501-b', 'finished', 'archive']]);
+  // While that pull request is open the chat works on, so both are kept.
+  fx.task(501, doc => ({ ...doc, pr: { ...doc.pr, state: 'OPEN' } }));
+  fx.wait(60);
+  assert.deepEqual(gates(fx.dry([], { deps: placed }).result.work), [['g1-501', 'kept', 'message'], ['g1-501-b', 'kept', 'message']]);
+});
+
 test('the archive question appears only where this app has no allow line for it', () => {
   const home = temporary('takeover-home-');
   const settings = path.join(home, '.claude', 'settings.json');

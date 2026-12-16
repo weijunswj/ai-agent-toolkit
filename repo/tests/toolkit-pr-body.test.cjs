@@ -9,7 +9,7 @@ const test = require('node:test');
 const ROOT = path.resolve(__dirname, '..', '..');
 const prBody = require('../scripts/toolkit-pr-body.cjs');
 
-const GOOD = '## Summary\n\nDoes a thing.\n\nUAT: NOT_REQUIRED (no owner-facing change)\nBump: patch\n';
+const GOOD = '## Summary\n\nDoes a thing.\n\nUAT: NOT_REQUIRED (no owner-facing change)\n';
 // Built from pieces so this file never holds a whole footer, link or marker itself.
 const CLAUDE = ['Claude', 'Code'].join(' ');
 const SESSION = ['https://claude', 'ai/code/session_abc'].join('.');
@@ -45,7 +45,7 @@ function writeProgramme(dir, governance) {
   }, null, 2)}\n`);
 }
 
-// The Toolkit repository's marker file, which makes the pre-flight check the Bump line.
+// The Toolkit repository's marker file, which makes the pre-flight look for a changelog fragment.
 function markToolkit(dir) {
   fs.mkdirSync(path.join(dir, 'repo', 'contracts', 'agent-rules'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'repo', 'contracts', 'agent-rules', 'global-rules.md'), '# Rules\n');
@@ -65,13 +65,10 @@ test('a clean body is written back unchanged', () => {
   assert.deepEqual(result.report.removed, []);
 });
 
-test('a missing UAT line, an invalid one and a missing or doubled Bump line each block', () => {
+test('a missing UAT line and an invalid one each block', () => {
   const cases = [
     [GOOD.replace(/^UAT:.*\n/m, ''), /no UAT line/],
     [GOOD.replace('UAT: NOT_REQUIRED (no owner-facing change)', '- UAT: NOT_REQUIRED (bulleted)'), /UAT line is invalid/],
-    [GOOD.replace('Bump: patch\n', ''), /exactly one Bump: .*has 0/],
-    [`${GOOD}Bump: minor\n`, /exactly one Bump: .*has 2/],
-    [GOOD.replace('Bump: patch', 'Bump: tiny'), /exactly one Bump: .*has 0/],
   ];
   for (const [body, problem] of cases) {
     const result = run(body);
@@ -90,7 +87,7 @@ test('a body at or over the pull request page budget blocks in a governed reposi
   assert.ok(over.report.problems.some(line => /^the body is 3000 characters, at or over the 3000-character pull request page budget/.test(line)), over.report.problems.join('\n'));
   const under = run(pad(prBody.PR_PAGE_BUDGET - 1));
   assert.equal(under.code, 0, under.report.problems.join('\n'));
-  assert.deepEqual(prBody.lineProblems(pad(prBody.PR_PAGE_BUDGET), { toolkit: true }), [], 'an ungoverned repository has no page budget');
+  assert.deepEqual(prBody.lineProblems(pad(prBody.PR_PAGE_BUDGET), {}), [], 'an ungoverned repository has no page budget');
 });
 
 // The page budget applies only where the programme file turns governance on, read as the programme sweep
@@ -120,19 +117,16 @@ test('a programme file that turns governance off does not apply the page budget'
   assert.equal(bom.code, 1, bom.report.problems.join('\n'));
 });
 
-// The success line names only the checks that ran in this repository: the Bump line rule in the Toolkit
-// repository, the page budget and the rows lines in a governed one.
+// The success line names only the checks that ran in this repository: the page budget and the rows lines in
+// a governed one.
 test('the success line names only the checks that ran in this repository', (t) => {
   const cases = [
     [{}, 'the personal-data guard and the UAT line rule'],
-    [{ toolkit: true }, 'the personal-data guard, the UAT line rule and the Bump line rule'],
     [{ governed: true }, 'the personal-data guard, the UAT line rule, the page budget and the rows lines'],
-    [{ toolkit: true, governed: true }, 'the personal-data guard, the UAT line rule, the Bump line rule, the page budget and the rows lines'],
   ];
   for (const [setup, checks] of cases) {
     const dir = freshRepo();
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-    if (setup.toolkit) markToolkit(dir);
     if (setup.governed) writeProgramme(dir, 'enabled');
     const out = path.join(dir, 'clean.md');
     const lines = [];
@@ -141,51 +135,28 @@ test('the success line names only the checks that ran in this repository', (t) =
   }
 });
 
-// A feature once shipped as `Bump: patch`, though the changelog rule says minor, and was only caught at
-// merge. A patch line beside a fragment with an Added section is now noted, never blocked.
-test('Bump: patch beside a changelog fragment with an Added section is a note, not a problem', (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-body-bump-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const fragments = path.join(root, 'repo', 'docs', 'changelog.d');
+// The release level comes from the changelog fragments, so a branch that forgot its fragment would land
+// with no new version and reach no installed copy, with nothing said. The pre-flight says so, in the Toolkit
+// repository only, and still passes the body: a change nothing ships needs no fragment.
+test('the pre-flight notes a Toolkit branch with no changelog fragment and still passes the body', (t) => {
+  const dir = freshRepo();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const out = path.join(dir, 'clean.md');
+  const check = (...extra) => {
+    const lines = [];
+    assert.equal(prBody.main(['--body-file', '-', '--title', 'Fix a thing', '--out', out, ...extra], { cwd: dir, stdin: GOOD, stdout: { write: (text) => lines.push(text) }, stderr: { write() {} } }), 0, lines.join(''));
+    return lines.join('');
+  };
+  const notes = () => JSON.parse(check('--json')).notes;
+  assert.deepEqual(notes(), [], 'not the Toolkit repository: no note');
+  markToolkit(dir);
+  const fragments = path.join(dir, 'repo', 'docs', 'changelog.d');
   fs.mkdirSync(fragments, { recursive: true });
   fs.writeFileSync(path.join(fragments, 'README.md'), '### Added\n\n- not a fragment\n');
+  assert.equal(notes().length, 1);
+  assert.match(check(), /^Body ready: [^\n]*\nNote: this branch holds no changelog fragment, so it lands with no new version [^\n]*\.\n$/m);
   fs.writeFileSync(path.join(fragments, 'claude-fix.md'), '### Fixed\n\n- a fix\n');
-  assert.deepEqual(prBody.bumpNotes(GOOD, root), [], 'fixes only');
-  fs.writeFileSync(path.join(fragments, 'claude-feature.md'), 'Title: a thing\n\n### Added\n\n- a new command\n');
-  const [note, ...rest] = prBody.bumpNotes(GOOD, root);
-  assert.deepEqual(rest, []);
-  assert.match(note, /^Bump: patch, but the changelog fragment claude-feature\.md has an Added section; the changelog rule says minor/);
-  assert.deepEqual(prBody.bumpNotes(GOOD.replace('Bump: patch', 'Bump: minor'), root), [], 'minor already');
-});
-
-// The pre-flight itself prints the note, in the Toolkit repository only, and still exits 0; the first
-// test of it only checked that the report had a notes list.
-test('the pre-flight prints the Bump note in the Toolkit repository and still passes the body', () => {
-  const dir = freshRepo();
-  try {
-    const fragments = path.join(dir, 'repo', 'docs', 'changelog.d');
-    fs.mkdirSync(fragments, { recursive: true });
-    fs.writeFileSync(path.join(fragments, 'claude-feature.md'), '### Added\n\n- a new command\n');
-    const out = path.join(dir, 'clean.md');
-    const lines = [];
-    const quiet = { cwd: dir, stdin: GOOD, stdout: { write: (text) => lines.push(text) }, stderr: { write() {} } };
-    const args = ['--body-file', '-', '--title', 'Fix a thing', '--out', out];
-    assert.equal(prBody.main([...args, '--json'], quiet), 0, lines.join(''));
-    assert.deepEqual(JSON.parse(lines.join('')).notes, [], 'not the Toolkit repository: no note');
-    fs.mkdirSync(path.join(dir, 'repo', 'contracts', 'agent-rules'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'repo', 'contracts', 'agent-rules', 'global-rules.md'), '# Rules\n');
-    lines.length = 0;
-    assert.equal(prBody.main([...args, '--json'], quiet), 0, 'a note never blocks');
-    const report = JSON.parse(lines.join(''));
-    assert.equal(report.ok, true);
-    assert.equal(report.notes.length, 1);
-    assert.match(report.notes[0], /^Bump: patch, but the changelog fragment claude-feature\.md has an Added section/);
-    lines.length = 0;
-    assert.equal(prBody.main(args, quiet), 0);
-    assert.match(lines.join(''), /^Body ready: [^\n]*\nNote: Bump: patch, but the changelog fragment claude-feature\.md has an Added section; [^\n]*\.\n$/m);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  assert.deepEqual(notes(), []);
 });
 
 test('an owner UAT ask needs one visible Agent UAT: PASSED line with evidence first', () => {
@@ -223,10 +194,10 @@ test('an owner UAT ask needs one visible Agent UAT: PASSED line with evidence fi
   assert.equal(run(owner('Agent UAT: PASSED (A1 green, see <code>run-1</code>)')).code, 0);
   // A long line with no closing bracket is refused in linear time.
   const started = Date.now();
-  assert.equal(prBody.lineProblems(owner(`Agent UAT: PASSED (${'x '.repeat(100000)}`), { toolkit: true }).length, 1);
+  assert.equal(prBody.lineProblems(owner(`Agent UAT: PASSED (${'x '.repeat(100000)}`), {}).length, 1);
   // So is evidence of many unclosed tags, and a long run of quoted lines.
-  assert.equal(prBody.lineProblems(owner(`Agent UAT: PASSED (x${'<'.repeat(200000)})`), { toolkit: true }).length, 0);
-  assert.equal(prBody.lineProblems(owner(`${'> q\n'.repeat(50000)}Agent UAT: PASSED (A1)`), { toolkit: true }).length, 1);
+  assert.equal(prBody.lineProblems(owner(`Agent UAT: PASSED (x${'<'.repeat(200000)})`), {}).length, 0);
+  assert.equal(prBody.lineProblems(owner(`${'> q\n'.repeat(50000)}Agent UAT: PASSED (A1)`), {}).length, 1);
   assert.ok(Date.now() - started < 2000);
   // Bodies that ask the owner nothing are unaffected, with or without the line.
   assert.equal(run(GOOD).code, 0);
@@ -389,13 +360,13 @@ test('a guard that blocks without a readable report never reads as ready', () =>
 // Refs, other than the programme parent, needs one `Rows:` line, checked before the PR opens. The rows
 // themselves are not looked up here (no network); a wrong number is the sweep's business.
 test('red-first: a governed body that names a task with no rows line is refused; a rows line, Rows: none or naming only the parent passes', () => {
-  const problems = (body, parent = 421) => prBody.lineProblems(`${GOOD}${body}`, { toolkit: true, governed: true, parent });
+  const problems = (body, parent = 421) => prBody.lineProblems(`${GOOD}${body}`, { governed: true, parent });
   assert.deepEqual(problems('Refs #1599\n'), ['no rows line for #1599: add `Rows: <row ids>` naming the rows it settles, or `: none`']);
   assert.deepEqual(problems('Rows: 5, 6 (part)\n\nRefs #1599\n'), []);
   assert.deepEqual(problems('Rows: none\nCloses #1599\n'), []);
   assert.deepEqual(problems('Refs #421\n'), [], 'the programme parent needs no rows line');
-  assert.deepEqual(prBody.lineProblems(`${GOOD}Refs #1599\n`, { toolkit: true }), [], 'an ungoverned repository has no rows rule');
-  const here = body => prBody.lineProblems(`${GOOD}${body}`, { toolkit: true, governed: true, parent: 421, repository: 'example.test/app' });
+  assert.deepEqual(prBody.lineProblems(`${GOOD}Refs #1599\n`, {}), [], 'an ungoverned repository has no rows rule');
+  const here = body => prBody.lineProblems(`${GOOD}${body}`, { governed: true, parent: 421, repository: 'example.test/app' });
   for (const body of ['Fixed #1599\n', 'Resolved example.test/app#1599\n']) assert.equal(here(body).length, 1, `${body.trim()} closes the task on GitHub, so it needs a rows line`);
   assert.deepEqual(here('Fixes other.test/app#1599\n'), [], 'another repository\'s issue is no task here');
 });
@@ -403,8 +374,8 @@ test('red-first: a governed body that names a task with no rows line is refused;
 // A body of 2,908 characters passed the check, and the PR page the board drew was about 3,400: the
 // check counted only the body, not the PATH and STATUS blocks the board adds for each task it names.
 test('red-first: a governed body under 3,000 that the board blocks would push over the budget is refused; one with room passes', () => {
-  const problems = (body) => prBody.lineProblems(body, { toolkit: true, governed: true, parent: 421 });
-  const named = (length) => pad(length).replace('Bump: patch\n', 'Bump: patch\nRows: 1\n\nRefs #1599\n');
+  const problems = (body) => prBody.lineProblems(body, { governed: true, parent: 421 });
+  const named = (length) => `${pad(length)}Rows: 1\n\nRefs #1599\n`;
   const near = named(2900);
   assert.ok(near.length < prBody.PR_PAGE_BUDGET);
   assert.match(problems(near).join('\n'), /^the body is \d+ characters without the board's blocks, and with the PATH and STATUS blocks the programme board adds for the tasks it names the page is at least \d+, at or over the 3000-character pull request page budget/);
@@ -418,7 +389,7 @@ test('red-first: a governed body under 3,000 that the board blocks would push ov
 });
 
 test('two tasks need one line each; a bare line, a malformed line, a line in a list or code, or a line for an unnamed task is refused', () => {
-  const problems = body => prBody.lineProblems(`${GOOD}${body}`, { toolkit: true, governed: true, parent: 421 });
+  const problems = body => prBody.lineProblems(`${GOOD}${body}`, { governed: true, parent: 421 });
   assert.deepEqual(problems('Rows #1599: 2\nRows #1540: none\nRefs #1599, #1540\n'), []);
   assert.match(problems('Rows: 2\nRefs #1599, #1540\n').join('\n'), /a bare `Rows:` line needs one named task; this PR names #1599, #1540/);
   assert.match(problems('Rows: five\nRefs #1599\n').join('\n'), /`Rows: five` does not read as a rows line/);
