@@ -850,13 +850,15 @@ function ownerDoneWhenBackfill(root, { apply = false } = {}, deps = {}) {
 }
 
 // The parent document, for governance setup, the summary's Controller row and memory tidy: { holder,
-// epoch } with the holding session's name (null when unheld) and the fence epoch (null when absent),
-// or null when there is no parent document yet. Read only.
+// epoch, revision, too_long } with the holding session's name (null when unheld), the fence epoch (null
+// when absent) and whether the last pass held the page as too long to draw; null when there is no parent
+// document yet. Read only.
 function ownerParentHolder(root, deps = {}) {
   const context = openContext({ command: 'show', parent: true, 'repo-root': root }, deps);
   const { doc } = context.store.read('parent', context.binding.parent_issue);
   if (!doc) return null;
-  return { holder: doc.fence?.holder_session || null, epoch: Number.isSafeInteger(doc.fence?.epoch) ? doc.fence.epoch : null };
+  return { holder: doc.fence?.holder_session || null, epoch: Number.isSafeInteger(doc.fence?.epoch) ? doc.fence.epoch : null, revision: doc.revision,
+    too_long: (doc.attention || []).some(entry => entry.code === 'BODY_TOO_LARGE' && entry.issue === doc.parent_issue && ['new', 'acknowledged'].includes(entry.state)) };
 }
 
 function readParent(context) {

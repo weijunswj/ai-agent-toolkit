@@ -2233,6 +2233,7 @@ function newParent({ repository, parentIssue, outcomes = [], releasePlan = null 
   };
 }
 
+function newOutcome({ issue, parent, order, ...more }) { return { issue, class: 'COMMITTED', parent, order, ...more }; } // a task nobody has ordered yet: found by the sweep, or filed by governance setup
 function lifecycleForClass(cls) {
   if (cls === 'COMPLETED') return 'DONE';
   if (cls === 'RETIRED') return 'RETIRED';
@@ -8555,7 +8556,7 @@ class Reconciler {
         const issue = read(sub.number);
         if (!issue || issue.is_pull_request || issue.parent !== nativeParent) continue;
         known.add(sub.number);
-        const outcome = {issue:sub.number,label:issue.title,class:'COMMITTED',parent:nativeParent,order:++order};
+        const outcome = newOutcome({ issue: sub.number, label: issue.title, parent: nativeParent, order: ++order });
         additions.push(outcome); outcomes.push(outcome);
       }
     }
@@ -12747,7 +12748,7 @@ module.exports = Object.freeze({
   ProgrammeError, stopIfRunsRefused, GitHubTransport, StateStore, STORE_BACKENDS, ProgrammeGraphReader, GitHubMutator, Reconciler,
   canonical, canonicalText, contentDigest, sameState, validateParent, validateChild, validateBinding, bindingEnabled, assertValid, loadBinding,
   REFRESH_MARK,
-  SETUP_HOLDER, isSetupSession, newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
+  SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
   quietGate,
   recordReturn, consumeReturn, readyTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, byWork, queueOrder, pickOrder, lanesInUse, freeLanePick, heldTasks, laneHeld, laneHome, laneVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, PLACE_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   graphRow, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
