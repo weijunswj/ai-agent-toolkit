@@ -356,7 +356,7 @@ class GateChats {
 
   // The open builder chats of `repository` (owner/name) on this computer that no gate record names: tied to one
   // of its branches and at work in the last day, with a hash outside `recorded` (a Set). The lane count cannot
-  // see them, so whoever prints the count names them (programme.cjs unseenChats), never counts them.
+  // see them, so whoever prints the count names them (programme-takeover-work.cjs unseenChats), never counts them.
   unrecorded({ repository, recorded }) {
     const repo = repoKey(repository);
     return this.list().filter(record => record.gate === 'G1' && record.state === 'open' && record.tie?.repo === repo

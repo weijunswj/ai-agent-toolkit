@@ -3367,7 +3367,7 @@ const nextPick = row => !row.waits && !row.chore && !row.working;
 // task nobody is on (held, paused or blocked), an agent UAT, or the controller. `quiet` marks one with no sign
 // of work for a day (liveWork): nothing says it stopped, so it counts until the controller closes it, and every
 // reader that prints the count says so. Only recorded gates are seen here: a chat with no gate record is
-// counted by nobody and named where the count is shown (programme.cjs unseenChats).
+// counted by nobody and named where the count is shown (programme-takeover-work.cjs unseenChats).
 function gatesWorking(parent, docs, board) {
   return parent.outcomes.filter(outcome => {
     const doc = docs.get(outcome.issue);

@@ -10,6 +10,7 @@ const governance = require('./toolkit-governance-state.cjs');
 const ruleset = require('./toolkit-governance-ruleset.cjs');
 const protection = require('./toolkit-governance-protection.cjs');
 const security = require('./toolkit-governance-security.cjs');
+const workflows = require('./toolkit-governance-workflows.cjs');
 const { BY_HAND } = require('./toolkit-governance-first-sweep.cjs');
 const { userStateDirectory } = require('./toolkit-user-state.cjs');
 const RECORD_SCHEMA = 'toolkit.governance-migration.v1';
@@ -156,14 +157,14 @@ function protectionNotes(result) {
 // It never reads, copies, repairs or writes a historical local governance answer. Keep the command
 // name for existing operators until the explicit migration route separates inventory and maintenance.
 class GovernanceMaintenance {
-  #stdout; #confirm; #interactive; #registryOptions; #rulesetReader; #rulesetCreator; #dependabotExclusionWriter; #stateRulesetCreator; #protectionReader; #protectionWriter; #securityReader; #securityWriter; #securityFileWriter; #ownRulesetWriter; #firstSweep; #weaknessTasks; #now;
+  #stdout; #confirm; #interactive; #registryOptions; #rulesetReader; #rulesetCreator; #dependabotExclusionWriter; #stateRulesetCreator; #protectionReader; #protectionWriter; #securityReader; #securityWriter; #securityFileWriter; #ownRulesetWriter; #workflowReader; #workflowWriter; #firstSweep; #weaknessTasks; #now;
   // Every step line this run said, kept in its private run record. The owner never sees this log:
   // the finish's outcome is what they read (SQAG, 28 November 2026: about 20 raw lines after a yes,
   // the same CI line three times).
   #log = [];
 
   // `firstSweep` runs the first-install sweep (toolkit-governance-first-sweep.cjs), or null where it cannot run here.
-  constructor({ stdout, confirm, interactive, registryOptions = {}, rulesetReader = null, rulesetCreator = null, dependabotExclusionWriter = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, ownRulesetWriter = null, firstSweep = null, weaknessTasks = null, now = () => new Date() }) {
+  constructor({ stdout, confirm, interactive, registryOptions = {}, rulesetReader = null, rulesetCreator = null, dependabotExclusionWriter = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, ownRulesetWriter = null, workflowReader = null, workflowWriter = null, firstSweep = null, weaknessTasks = null, now = () => new Date() }) {
     this.#stdout = stdout;
     this.#confirm = confirm;
     this.#interactive = interactive === true;
@@ -178,6 +179,8 @@ class GovernanceMaintenance {
     this.#securityWriter = securityWriter || security.ghSecurityWriter;
     this.#securityFileWriter = securityFileWriter || security.writeSecurityFiles;
     this.#ownRulesetWriter = ownRulesetWriter || protection.ghOwnRulesetWriter;
+    this.#workflowReader = workflowReader || (slug => workflows.ghWorkflowReader(slug, { ghJson: ruleset.ghJson }));
+    this.#workflowWriter = workflowWriter || ((slug, file) => workflows.ghWorkflowWriter(slug, file, { ghJson: ruleset.ghJson }));
     this.#firstSweep = firstSweep;
     this.#weaknessTasks = weaknessTasks;
     this.#now = now;
@@ -217,9 +220,10 @@ class GovernanceMaintenance {
   // (toolkit-governance-summary.cjs settingsRows, owner decision INT-TK421-1398); a turn-on's finish
   // passes none, so it never touches a repository's own ruleset. `dependabotRulesets` is the same for
   // the repository's own old-shape force-push rulesets ({ id, name }) the owner was shown; Toolkit's
-  // own old-shape ruleset is repaired in every finish.
+  // own old-shape ruleset is repaired in every finish. `switchedOff` is Toolkit's workflows ({ name, file })
+  // the owner was shown as switched off on GitHub: each is switched on and read back.
   // { result: 'not-ready' } or { result: 'done' | 'failed', reason, on, unavailable, held, reports, files }.
-  async finish(root, { sweep = false, ownRulesets = null, dependabotRulesets = [] } = {}) {
+  async finish(root, { sweep = false, ownRulesets = null, dependabotRulesets = [], switchedOff = [] } = {}) {
     const state = governance.governanceState(root, this.#registryOptions);
     const slug = slugFor(root);
     if (state.state !== 'ENABLED' || state.programme_records_bind !== true || !slug) return { result: 'not-ready' };
@@ -269,11 +273,29 @@ class GovernanceMaintenance {
     if (forbidden(answered(protections))) held.push({ name: 'default-branch protection', step: admin });
     else if (protections.some(entry => ['failed', 'unverified'].includes(entry.result))) retry.push(`default-branch protection did not read back after the write${because(answered(protections))}`);
     else this.#protectionEnd(rows[0], { on, unavailable, held, retry, controller }, { rulesetsUnavailable: noForcePush.status === 'not-enforceable' });
-    this.#securityEnd(rows[0], securities, { on, unavailable, held, retry, because, controller });
+    const unmerged = [];
+    this.#securityEnd(rows[0], securities, { on, unavailable, held, retry, because, controller, unmerged });
+    if (switchedOff.length) this.#workflowsOn(slug, switchedOff, { changed, unconfirmed, on, held, retry, admin, forbidden, because });
     const owed = sweep ? this.#sweepEnd(slug, { held, reports }) : null;
-    // Security files written into this working tree still need a pull request; the result says so.
-    const files = securities.flatMap(entry => (entry.files || []).filter(file => file.result === 'written').map(file => file.file));
+    // Security files written into this working tree, by this run or an earlier one, still need a pull
+    // request; the result says so.
+    const files = [...new Set([...securities.flatMap(entry => (entry.files || []).filter(file => file.result === 'written').map(file => file.file)), ...unmerged])];
     return { result: retry.length ? 'failed' : 'done', reason: [...new Set(retry)].join('; '), changed, unconfirmed, on, unavailable, held, controller: this.fileWeaknesses(rows[0], controller), reports, files, ...(owed ? { sweep_owed: owed } : {}) };
+  }
+
+  // Toolkit's workflows switched on at GitHub, then read back once.
+  #workflowsOn(slug, entries, { changed, unconfirmed, on, held, retry, admin, forbidden, because }) {
+    const name = entry => `the ${entry.name} workflow`;
+    const written = entries.map(entry => { let done; try { done = this.#workflowWriter(slug, entry.file); } catch { done = null; } return { ...entry, ok: done?.ok === true, reason: done?.reason || 'no answer' }; });
+    const now = workflows.workflowState(slug, { reader: this.#workflowReader });
+    for (const entry of written) {
+      if (now.active?.has(entry.file)) { on.push(name(entry)); if (entry.ok) changed.push(`${name(entry)}, switched on`); }
+      else if (!entry.ok && forbidden([entry.reason])) held.push({ name: name(entry), step: admin });
+      else {
+        if (entry.ok) unconfirmed.push(`${name(entry)}: GitHub accepted it, but it was not read back as on`);
+        retry.push(`${name(entry)} was not read back as on${entry.ok ? '' : because([entry.reason])}`);
+      }
+    }
   }
 
   // Each workflow weakness for the controller, filed once as a child task under the programme parent
@@ -347,9 +369,10 @@ class GovernanceMaintenance {
   // step: reading again would show the same thing.
   // A file in the repository Toolkit did not write (a Dependabot file missing an ecosystem, a workflow at
   // Toolkit's auto-merge path) goes to the controller like a workflow weakness, never by hand.
-  #securityEnd(row, securities, { on, unavailable: notOnPlan = [], held, retry, because, controller = [] }) {
-    const result = this.#securityFor(row);
+  #securityEnd(row, securities, { on, unavailable: notOnPlan = [], held, retry, because, controller = [], unmerged = [] }) {
+    const result = this.#securityFor(row, { unmerged: true });
     if (result.status === 'not-applicable') return;
+    unmerged.push(...(result.unmerged_files || []));
     // Dependency auto-merge where GitHub Free cannot protect the default branch is named as not
     // available, as the summary says it (PR 1889 G2 round 2 L5).
     if (result.checks?.S7?.status === 'not-on-plan') notOnPlan.push('dependency auto-merge');
@@ -618,11 +641,11 @@ class GovernanceMaintenance {
     return this.#applyProtection(candidates);
   }
 
-  #securityFor(row) {
+  #securityFor(row, { unmerged = false } = {}) {
     const read = this.#protectionFor(row);
     return security.dependencySecurity(row.root, {
       protectionResult: read ? read.result : null,
-      commit: row.state.merged?.commit,
+      commit: row.state.merged?.commit, unmerged,
       ...(this.#securityReader ? { reader: this.#securityReader } : {}),
     });
   }

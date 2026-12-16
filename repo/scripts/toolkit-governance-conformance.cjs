@@ -185,13 +185,18 @@ function settingsReads(state, options = {}, toolkitRoot = ROOT) {
 // where the merged programme file keeps one (`keepsState`), and the default branch's own protection
 // read where the binding names no required check. The summary and the background read
 // (toolkit-governance-parts.cjs) both read them here, so the drift they save says whether the summary
-// asks its settings question. The failure this prevents (G2 round 1, g2-1546-s4 M1): the session-start
+// asks its settings question; and whether GitHub runs Toolkit's workflows here
+// (toolkit-governance-workflows.cjs). The failure this prevents (G2 round 1, g2-1546-s4 M1): the session-start
 // note promised the owner a yes that the summary then refused, since it asked nothing.
 function summaryReads(state, options = {}, { keepsState = false } = {}) {
   const reads = settingsReads(state, options);
   const online = options.offline !== true;
   reads.keepState = keepsState && online ? ruleset.keepStateRuleset(state.root, options.rulesetReader ? { reader: options.rulesetReader } : {}) : null;
   reads.branchRead = online && reads.protectionResult?.reason === 'binding-has-no-required-checks' && state.repository ? (options.protectionReader || protection.ghProtectionReader)(state.repository) : null;
+  reads.workflows = online && state.repository && (options.workflowReader || options.testOnly !== true)
+    ? require('./toolkit-governance-workflows.cjs').workflowState(state.repository, options.workflowReader ? { reader: options.workflowReader } : { ghJson: ruleset.ghJson }) : null;
+  if (reads.workflows?.unread) reads.findings.push(finding('WORKFLOWS_UNVERIFIED', 'unverified', `Whether GitHub runs Toolkit's workflows here could not be checked (${reads.workflows.unread}).`));
+  else if (reads.workflows && (!reads.workflows.actions || reads.workflows.off.length)) reads.findings.push(finding('WORKFLOWS_SWITCHED_OFF', 'drift', `GitHub has ${reads.workflows.actions ? reads.workflows.off.map(entry => entry.file).join(', ') : 'GitHub Actions'} switched off, so nothing runs there. Refresh governance asks one question for what Toolkit can fix now.`));
   return reads;
 }
 

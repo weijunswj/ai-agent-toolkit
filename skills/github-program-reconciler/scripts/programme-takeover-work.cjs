@@ -236,4 +236,22 @@ function owedLines(work, { controller, commands, seen }) {
     ...(work.slots?.start.length ? [`Start ${refs(work.slots.start)} now: ${plural(work.slots.free, 'build slot')} free, and a free slot never waits for an owner message.`] : [])];
 }
 
-module.exports = Object.freeze({ HOSTS, OpenGate, TakeoverWork, gatesLine, hereOf, lanePicks, launchComputer, owedLines, slotsLine });
+// The builder chats at work on this computer that no gate record names (toolkit-gate-chats.cjs unrecorded),
+// such as a second builder on one task, which `assign` cannot record. The lane count cannot see them, so it is
+// said beside the count and never added to it. [] where this run reads no user-state folder.
+function unseenChats(context, docs, { deps, now }) {
+  if (context.cloud || deps.rehearsal || (deps.originUrl && !deps.userStateDir)) return [];
+  const recorded = new Set([...docs.values()].flatMap(doc => (doc?.private?.gate_sessions || []).filter(entry => entry.session).map(entry => attentionCache.gateSessionHash(entry.session))));
+  try {
+    const { GateChats } = require('../../../repo/scripts/toolkit-gate-chats.cjs');
+    return new GateChats({ directory: deps.userStateDir || require('../../../repo/scripts/toolkit-user-state.cjs').userStateDirectory(), now: () => Date.parse(now) })
+      .unrecorded({ repository: context.repository, recorded }).map(record => record.tie.branch);
+  } catch { return null; }
+}
+function unseenNote(context, docs, options) {
+  const branches = unseenChats(context, docs, options);
+  if (branches === null) return ' This computer\'s gate chat records could not be read, so a chat with no gate record may be working uncounted.';
+  return branches.length ? ` Not counted, because no gate record names ${branches.length === 1 ? 'it' : 'them'}: ${branches.length} builder ${branches.length === 1 ? 'chat' : 'chats'} on this computer (${branches.join(', ')}).` : '';
+}
+
+module.exports = Object.freeze({ HOSTS, OpenGate, TakeoverWork, gatesLine, hereOf, lanePicks, launchComputer, owedLines, slotsLine, unseenNote });

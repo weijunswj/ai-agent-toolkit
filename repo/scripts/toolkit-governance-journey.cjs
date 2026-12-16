@@ -102,7 +102,7 @@ function choices(key, { disabled = false } = {}) {
 }
 
 // A card's question, in the owner's question shape (toolkit-owner-format.cjs): a numbered, bold
-// question, then one nested bullet per choice with its reason. The block is the card's last part.
+// question, then one nested bullet per choice with its reason.
 function choiceLine(question, list) {
   return ownerFormat.questionText({ text: question, choices: list });
 }
@@ -158,11 +158,11 @@ function storeAnswer(name, step) {
   return { value: 'another', store: name };
 }
 
-// The parts one card shows: its heading, at most one short line on what it is, its question block
-// (toolkit-owner-format.cjs), and, apart from the list by an empty line, at most one short rule that
-// holds whichever choice is made. `rule` is that line or null.
+// The parts one card shows: its heading, at most one short line on what it is, at most one short rule that
+// holds whichever choice is made (`rule`, or null), its question block (toolkit-owner-format.cjs), and last
+// what the owner does next (INT-TK421-1738 point 8).
 function cardParts(head, intro, question, list, rule = null) {
-  return [head, ...(intro ? [intro] : []), choiceLine(question, list), ...(rule ? ['', rule] : [])];
+  return [head, ...(intro ? [intro] : []), ...(rule ? [rule] : []), choiceLine(question, list), '', ownerFormat.nextLine(`answer ${[...LETTERS].slice(0, list.length - 1).join(', ')} or ${LETTERS[list.length - 1]}`)];
 }
 
 // The lines one card step shows (cardParts).
@@ -265,7 +265,7 @@ function permissionsLines(permissions, { cloud = false, shown = false } = {}) {
   const places = repo ? 'on this computer and in this repository' : 'on this computer';
   const left = (permissions.missing || 0) + (permissions.stale || 0);
   if (!left) return { done: true, lines: [head, `Done: ${shown ? '' : 'already '}up to date for ${app} ${places}.`] };
-  if (shown) return { done: false, lines: [head, `Not done yet: ${left} ${left === 1 ? 'line is' : 'lines are'} still missing or old. Run the command above, then say done.`] };
+  if (shown) return { done: false, lines: [head, `Not done yet: ${left} ${left === 1 ? 'line is' : 'lines are'} still missing or old.`, '', ownerFormat.nextLine('run the command above, then say done')] };
   const lines = count => `${count} ${count === 1 ? 'line' : 'lines'}`;
   // Where the lines go, each place named only when it has some.
   const here = repo ? (repo.missing || 0) + (repo.stale || 0) : 0;
@@ -273,7 +273,7 @@ function permissionsLines(permissions, { cloud = false, shown = false } = {}) {
   const what = !repo ? `on this computer without asking each time: ${lines(left)} for ${app}`
     : `without asking each time: ${lines(there || here)} for ${app} ${there ? 'on this computer' : 'in this repository'}${there && here ? ` and ${lines(here)} in this repository` : ''}`;
   return { done: false, lines: [head, `Lets agents run Toolkit's own commands ${what}; your own lines stay.`,
-    'Run this in PowerShell, check the changes, press Enter, then say done:', '```powershell', permissions.update, '```'] };
+    '```powershell', permissions.update, '```', '', ownerFormat.nextLine('run the command above in PowerShell, check the changes, press Enter, then say done')] };
 }
 
 // Step 7 from the governance App's read (toolkit-governance-app.cjs appState): { done, lines } while the
@@ -289,16 +289,16 @@ function appLines(app, { command, shown = false } = {}) {
   if (!app || app.variable === 'unverified' || app.secret === 'unverified') return { done: false, lines: [head, stoppedLine('GitHub could not be read just now, so the App was not checked', 'say done again in a moment')] };
   if (shown) {
     const missing = ['variable', 'secret'].filter(part => !found(part)).map(part => `its ${part}`);
-    return { done: false, lines: [head, `Not done yet: the App's setup is not finished on GitHub (${missing.join(' and ')} not found). Run the command above, then say done.`] };
+    return { done: false, lines: [head, `Not done yet: the App's setup is not finished on GitHub (${missing.join(' and ')} not found).`, '', ownerFormat.nextLine('run the command above, then say done')] };
   }
   return { done: false, lines: [head, 'Lets the cloud workflows keep the parent issue and records in step from GitHub, with no computer on.',
-    'Run this in PowerShell, press Enter, click Create and Install on GitHub, then say done:', '```powershell', command, '```'] };
+    '```powershell', command, '```', '', ownerFormat.nextLine('run the command above in PowerShell, press Enter, click Create and Install on GitHub, then say done')] };
 }
 
 // A stop whose fix is the owner's own steps on GitHub's pages, in order.
 function githubSteps(problem, steps) {
-  return [stoppedLine(problem, `${steps.length === 1 ? 'do this step' : 'do these steps in order'} on GitHub, then say done`),
-    ...steps.map((step, index) => `${index + 1}. ${governanceApp.sentence(step)}`)];
+  return [stopped(problem), ...steps.map((step, index) => `${index + 1}. ${governanceApp.sentence(step)}`),
+    '', ownerFormat.nextLine(`${steps.length === 1 ? 'do the step above' : 'do the steps above in order'} on GitHub, then say done`)];
 }
 
 // Why the App's permissions were not compared, and where to look; [] when they were.
@@ -390,10 +390,9 @@ function doneLine(step, answer, facts = {}) {
   throw new Error(`Step ${step.number} has no done line.`);
 }
 
-// The one line for a step that stopped: the one failing thing and the one fix.
-function stoppedLine(thing, fix) {
-  return `Stopped: ${String(thing).replace(/\.$/, '')}. Fix: ${String(fix).replace(/\.$/, '')}.`;
-}
+// A step that stopped: the one failing thing, then, last and bold, the one fix.
+const stopped = thing => `Stopped: ${String(thing).replace(/\.$/, '')}.`;
+function stoppedLine(thing, fix) { return [stopped(thing), '', ownerFormat.nextLine(fix)].join('\n'); }
 
 // What binds an answer to the step it answers: the repository, the step and the exact text shown.
 // An answer to a step that was shown differently, or to another step, never applies.
@@ -522,7 +521,7 @@ function ownerTextProblems(text) {
     if (/It holds: |(?:\.github\/[^\s,]+,\s*){2,}/.test(line)) problems.push(`file list: ${line}`);
   }
   for (const line of ownerFormat.longLines(lines.join('\n'))) problems.push(`long text: ${line}`);
-  const tables = lines.filter(line => /^\|\s*What\s*\|\s*Description\s*\|/.test(line)).length;
+  const tables = lines.filter(line => /^\|\s*#\s*\|\s*What\s*\|/.test(line)).length;
   if (tables > 1) problems.push(`${tables} tables`);
   return problems;
 }

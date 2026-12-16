@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { formatTakeover } = require('../../skills/github-program-reconciler/scripts/programme-takeover.cjs');
 const { state, FakeGitHub, fixture, wroteNothing, REPO, STORE_PATH, PARENT_FILE, PREFIX, MINUTE, controller, NEW, WORDS, PAGE, POSTS, READS_RECORD, CLAIMS } = require('./programme-takeover-fixture.cjs');
 
 test('1 an unheld parent does not move without a record; a takeover appoints with one', () => {
@@ -846,7 +847,7 @@ test('9 M1: the record must read back as posted, on the parent and by the accoun
 });
 
 test('9 M1: governance off, undecided or unreadable: the dry run says so and prints the record line for the evidence store', () => {
-  const { openTakeover, takeover, formatTakeover } = require('../../skills/github-program-reconciler/scripts/programme-takeover.cjs');
+  const { openTakeover, takeover } = require('../../skills/github-program-reconciler/scripts/programme-takeover.cjs');
   const args = { command: 'takeover', session: NEW, surface: 'test harness', next: 'read the map' };
   for (const [code, governance] of [['GITHUB_GOVERNANCE_OFF', 'DISABLED'], ['GITHUB_GOVERNANCE_OFF', 'UNDECIDED'], ['GOVERNANCE_STATE_UNAVAILABLE', undefined]]) {
     const github = new FakeGitHub();
@@ -861,6 +862,39 @@ test('9 M1: governance off, undecided or unreadable: the dry run says so and pri
   }
   // Any other failure to open is not softened.
   assert.throws(() => openTakeover(args, {}, () => { throw new state.ProgrammeError('REPO_IDENTITY_MISMATCH', 'x'); }), { code: 'REPO_IDENTITY_MISMATCH' });
+});
+
+// INT-TK421-1739: on 16 December 2026 GitHub did not allow auto-merge, and the takeover said nothing.
+test('10 once it has claimed, the takeover reads the governance table: its own rows are owed, the owner\'s question comes last, and an in-order table is one line', () => {
+  const ON = { state: 'on', in_order: false, controller: ['1.9 Required checks: your controller, in a pull request'], text: '| # | What |\n\n1. **Question: Fix the drifted GitHub settings?**\n\n**Next: answer question 1 above with 1A or 1B.**', agents: 'Agents: wait for the reply.' };
+  for (const [label, table, owed, shown] of [
+    ['outdated', ON, ['Governance table, 1.9 Required checks: your controller, in a pull request'], new RegExp(`---\\n${ON.text.replace(/[|*?()]/g, '\\$&')}\\n---\\nAgents: wait for the reply\\.\\n$`)],
+    ['in order', { state: 'on', in_order: true, controller: [], text: 'Governance table: every row was read live just now, and nothing is outdated.' }, [], /\nGovernance table: every row was read live just now, and nothing is outdated\.\n$/],
+    ['not read', { state: 'not-read', in_order: false, controller: [], text: 'Governance table: not read, because offline.' }, [], /\nGovernance table: not read, because offline\.\n$/],
+  ]) {
+    const fx = fixture();
+    const epochs = [];
+    const took = fx.takeover(['--owner-stop', 'the old chat is closed'], { deps: { governanceCheck: () => { epochs.push(fx.fence().epoch); return table; } } });
+    assert.equal(took.error, null, took.error?.message);
+    assert.deepEqual(epochs, [2], `${label}: read once, after the claim`);
+    assert.deepEqual(took.result.table, table, label);
+    assert.deepEqual(took.result.owed.filter(line => line.startsWith('Governance table')), owed, label);
+    assert.match(formatTakeover(took.result), shown, label);
+  }
+  // A dry run reads no row: it has claimed nothing.
+  fixture().dry([], { deps: { governanceCheck: () => assert.fail('read before the claim') } });
+});
+
+test('11 where governance is off the dry run checks only that off is real, in the folder it runs for', () => {
+  const { openTakeover, takeover } = require('../../skills/github-program-reconciler/scripts/programme-takeover.cjs');
+  const args = { command: 'takeover', session: NEW, surface: 'test harness', next: 'read the map', 'repo-root': __dirname };
+  for (const [code, asked] of [['GITHUB_GOVERNANCE_OFF', [__dirname]], ['GOVERNANCE_STATE_UNAVAILABLE', []]]) {
+    const roots = [];
+    const context = openTakeover(args, { transport: new FakeGitHub() }, () => { throw new state.ProgrammeError(code, 'off', { governance: 'DISABLED' }); });
+    const result = takeover(args, context, { governance: root => { roots.push(root); return { state: 'conflict', in_order: false, controller: [], text: 'Is it on or off?' }; } });
+    assert.deepEqual(roots, asked, code);
+    assert.equal(formatTakeover(result).includes('---\nIs it on or off?\n---\n'), asked.length === 1, code);
+  }
 });
 
 test('2 the takeover\'s and the lane claim\'s options are refused on every other command', () => {

@@ -232,4 +232,4 @@ function sessionLines(state, registryOptions = {}, deps = {}) {
   } catch { return []; }
 }
 
-module.exports = Object.freeze({ BASENAME, FINISH_GAP_MS, SCHEMA, WHAT, claim, controllerLine, heldLine, filedWords, clear, entryFor, markPending, record, recordSweep, sessionLines, startFinish, touch });
+module.exports = Object.freeze({ BASENAME, listed, FINISH_GAP_MS, SCHEMA, WHAT, claim, controllerLine, heldLine, filedWords, clear, entryFor, markPending, record, recordSweep, sessionLines, startFinish, touch });

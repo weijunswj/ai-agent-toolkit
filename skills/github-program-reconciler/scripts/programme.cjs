@@ -622,7 +622,7 @@ function laneCapRefusal(context, parentDoc, { issue, role, newWork, next }, deps
   const said = `${before} of ${live}${working.length ? `: ${working.map(gate => `#${gate.issue} ${gate.role}${gate.quiet ? ' (quiet for a day, so counted until you confirm or close it)' : ''}`).join(', ')}` : ''}`;
   const reviews = due.length ? ` The review of ${refs(due)} goes before a new plan or build.` : '';
   const why = full ? `every lane is in use (${said}).${reviews}` : `${live - before === 1 ? 'the one free lane is' : `the ${live - before} free lanes are`} for finished builds that wait for their review (${said}).${reviews}`;
-  return { code: 'LANE_CAP', message: `${role} not assigned: the lane cap comes first, and ${why} A lane is one working gate chat (G0, G1 or G2), whichever task it is on; parked chats, chats waiting for the owner and the controller take none.${unseenNote(context, docs, deps)} The open-PR cap never frees a lane, and fix rounds still need one. Nothing running is stopped: wait for a gate to end, or the owner raises the cap (toolkit governance, Live lanes). Nothing was written.` };
+  return { code: 'LANE_CAP', message: `${role} not assigned: the lane cap comes first, and ${why} A lane is one working gate chat (G0, G1 or G2), whichever task it is on; parked chats, chats waiting for the owner and the controller take none.${takeoverWork.unseenNote(context, docs, { deps, now: nowText(deps) })} The open-PR cap never frees a lane, and fix rounds still need one. Nothing running is stopped: wait for a gate to end, or the owner raises the cap (toolkit governance, Live lanes). Nothing was written.` };
 }
 
 // The lane cap a start is held to (toolkit-controller-settings.cjs liveLanes): the owner's count, 'uncapped'
@@ -632,24 +632,6 @@ function laneCapRefusal(context, parentDoc, { issue, role, newWork, next }, deps
 function laneCapOf(context) {
   const settings = require('../../../repo/scripts/toolkit-controller-settings.cjs');
   return context.settingsHome ? settings.liveLanes({ ...context.settingsHome, repository: context.repository }) : settings.UNCAPPED;
-}
-
-// The builder chats at work on this computer that no gate record names (toolkit-gate-chats.cjs unrecorded),
-// such as a second builder on one task, which `assign` cannot record. The lane count cannot see them, so it is
-// said beside the count and never added to it. [] where this run reads no user-state folder.
-function unseenChats(context, docs, deps) {
-  if (context.cloud || deps.rehearsal || (deps.originUrl && !deps.userStateDir)) return [];
-  const recorded = new Set([...docs.values()].flatMap(doc => (doc?.private?.gate_sessions || []).filter(entry => entry.session).map(entry => attentionCache.gateSessionHash(entry.session))));
-  try {
-    const { GateChats } = require('../../../repo/scripts/toolkit-gate-chats.cjs');
-    return new GateChats({ directory: deps.userStateDir || require('../../../repo/scripts/toolkit-user-state.cjs').userStateDirectory(), now: () => Date.parse(nowText(deps)) })
-      .unrecorded({ repository: context.repository, recorded }).map(record => record.tie.branch);
-  } catch { return null; }
-}
-function unseenNote(context, docs, deps) {
-  const branches = unseenChats(context, docs, deps);
-  if (branches === null) return ' This computer\'s gate chat records could not be read, so a chat with no gate record may be working uncounted.';
-  return branches.length ? ` Not counted, because no gate record names ${branches.length === 1 ? 'it' : 'them'}: ${branches.length} builder ${branches.length === 1 ? 'chat' : 'chats'} on this computer (${branches.join(', ')}).` : '';
 }
 
 // Layer 2 of the start check. A ready PR holds its own task's next build, and at the open-PR cap new builds
@@ -752,7 +734,7 @@ function parentOf(issue) {
 // chore, and the result says so (`verdicts_unread`). `lanes` holds the gate chats working now
 // (state.gatesWorking), this computer's lane cap (toolkit-controller-settings.cjs; null for a settings file
 // that cannot be used), the finished builds whose review goes first (state.reviewsDue) and what the count
-// cannot see (unseenNote).
+// cannot see (programme-takeover-work.cjs unseenNote).
 function queueOf(context, deps = {}) {
   const parentDoc = readParent(context);
   const snapshot = context.store.readSnapshot();
@@ -760,7 +742,7 @@ function queueOf(context, deps = {}) {
   const read = state.readBoardVerdicts({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), binding: context.binding, now: nowText(deps) });
   const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), verdicts: read.verdicts, verdictsUnread: read.unread }).facts(parentDoc, children);
   const queue = state.explainQueue(parentDoc, children, facts);
-  const lanes = { working: state.gatesWorking(parentDoc, children, facts), live: laneCapOf(context), reviews: state.reviewsDue(parentDoc, children, nowText(deps)), unseen: unseenNote(context, children, deps).trim() };
+  const lanes = { working: state.gatesWorking(parentDoc, children, facts), live: laneCapOf(context), reviews: state.reviewsDue(parentDoc, children, nowText(deps)), unseen: takeoverWork.unseenNote(context, children, { deps, now: nowText(deps) }).trim() };
   return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue, lanes,
     ...(read.unread ? { verdicts_unread: read.unread } : {}) };
 }
@@ -870,6 +852,11 @@ function ownerParentHolder(root, deps = {}) {
   if (!doc) return null;
   return { holder: doc.fence?.holder_session || null, epoch: Number.isSafeInteger(doc.fence?.epoch) ? doc.fence.epoch : null, revision: doc.revision,
     too_long: (doc.attention || []).some(entry => entry.code === 'BODY_TOO_LARGE' && entry.issue === doc.parent_issue && ['new', 'acknowledged'].includes(entry.state)) };
+}
+
+// programme-takeover.cjs ownerSettings for the governed checkout at root.
+function ownerSettings(root, deps = {}) {
+  return require('./programme-takeover.cjs').ownerSettings(openContext({ command: 'show', parent: true, 'repo-root': root }, deps));
 }
 
 function readParent(context) {
@@ -1766,7 +1753,8 @@ const commands = {
 
   // One controller takeover of the parent (programme-takeover.cjs); its context is opened there too.
   takeover(args, context, deps = {}) {
-    return takeoverRun.takeover(args, context, { attention: doc => showAttention(doc, args, deps), git: deps.toolkitGit, here: takeoverWork.hereOf(context, deps),
+    return takeoverRun.takeover(args, context, { attention: doc => showAttention(doc, args, deps), git: deps.toolkitGit,
+      governance: deps.governanceCheck || (deps.transport ? null : takeoverRun.governanceCheck), here: takeoverWork.hereOf(context, deps),
       gateRecords: deps.originUrl && !deps.attentionDir ? [] : attentionCache.readGateSessions(context.repository, deps) });
   },
 
@@ -2560,4 +2548,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = Object.freeze({ queueOf, buildLoadOf, ownerDoneWhenBackfill, ownerParentHolder, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });
+module.exports = Object.freeze({ queueOf, buildLoadOf, ownerDoneWhenBackfill, ownerParentHolder, ownerSettings, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });

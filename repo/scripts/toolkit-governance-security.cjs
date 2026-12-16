@@ -49,7 +49,7 @@ const MAX_OUTPUT = 1024 * 1024;
 const MAX_FILE_BYTES = 256 * 1024;
 const ROOT = path.resolve(__dirname, '..', '..');
 const WORKFLOW_TEMPLATE_REL = 'skills/secure-ci-cd/templates/github-actions/dependency-auto-merge.yml';
-const WORKFLOW_REL = '.github/workflows/dependency-auto-merge.yml';
+const WORKFLOW_REL = require('./toolkit-governance-workflows.cjs').FILES.dependencyAutoMerge;
 const DEPENDABOT_REL = '.github/dependabot.yml';
 // GitHub reads either name; Toolkit writes the first.
 const DEPENDABOT_NAMES = Object.freeze([DEPENDABOT_REL, '.github/dependabot.yaml']);
@@ -123,6 +123,19 @@ function committedFiles(root, commit, { runGit = require('./toolkit-governance-b
     folders: [...new Set([...names].filter(name => name.includes('/')).map(name => name.slice(0, name.indexOf('/'))))],
     workflows: [...names].some(name => /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(name)),
   };
+}
+// The files Toolkit writes for this (the Dependabot file, the auto-merge workflow) that this working tree holds
+// and `merged` does not yet: they wait for the controller's pull request.
+function unmergedFiles(root, merged, toolkitRoot) {
+  const working = workingFiles(root);
+  const dependabot = dependabotFile(merged) === null ? dependabotFile(working) : null;
+  const workflow = workflowState(working, toolkitRoot) === 'current' && workflowState(merged, toolkitRoot) !== 'current' ? WORKFLOW_REL : null;
+  return [dependabot, workflow].filter(Boolean);
+}
+// `files` with those named in `names` read from this working tree instead.
+function withWorking(files, root, names) {
+  const working = workingFiles(root);
+  return { ...files, has: rel => names.includes(rel) || files.has(rel), read: rel => (names.includes(rel) ? working : files).read(rel), workflows: files.workflows || names.includes(WORKFLOW_REL) };
 }
 // A folder's path stands for its working tree.
 const filesOf = source => (typeof source === 'string' ? workingFiles(source) : source);
@@ -832,14 +845,18 @@ function sameValues(a, b) {
 // read, or null) } for the repository at
 // `root`. Options: `offline`, `reader(slug)` (tests), `protectionResult` (the default-branch
 // verdict, for S7), `commit` (the merged commit its files are read at; this working tree's where git
-// cannot read one), `toolkitRoot`.
-function dependencySecurity(root, { offline = false, reader = ghSecurityReader, protectionResult = null, commit = null, toolkitRoot = ROOT } = {}) {
+// cannot read one), `unmerged` (count the files Toolkit already wrote in this working tree as done, named in
+// the verdict's `unmerged_files`: the finish hands them to the controller's pull request, so they are never a
+// step for the owner by hand), `toolkitRoot`.
+function dependencySecurity(root, { offline = false, reader = ghSecurityReader, protectionResult = null, commit = null, unmerged = false, toolkitRoot = ROOT } = {}) {
   let identity;
   try { identity = governance.readIdentity(root); } catch { return verdict('unverified', 'identity-unreadable'); }
   if (governance.UNREADABLE_REPOSITORY.includes(identity.reason)) return verdict('unverified', 'identity-unreadable');
   const slug = identity.valid ? governance.remoteSlug(identity.remote) : null;
   if (!identity.valid || identity.remote.host !== 'github.com' || !slug) return verdict('not-applicable', 'not-a-github-repository');
-  const tree = committedFiles(root, commit) || workingFiles(root);
+  const merged = committedFiles(root, commit) || workingFiles(root);
+  const unmergedNames = unmerged ? unmergedFiles(root, merged, toolkitRoot) : [];
+  const tree = unmergedNames.length ? withWorking(merged, root, unmergedNames) : merged;
   const detected = detectEcosystems(tree);
   const config = readDependabotConfig(tree);
   const missingEcosystems = uncoveredEcosystems(detected, config);
@@ -955,7 +972,7 @@ function dependencySecurity(root, { offline = false, reader = ghSecurityReader, 
   const settings = online ? Object.fromEntries(SNAPSHOT_KEYS.map(key => [key, read[key]])) : null;
   return verdict(status, null, checks, {
     slug, policy, policy_source: source, pending_policy: pendingPolicy, visibility: online ? read.visibility : null,
-    settings, missing_ecosystems: missingEcosystems, workflow, fixes, files, unread: offline || online ? null : (read && read.reason) || 'reader-failed',
+    settings, missing_ecosystems: missingEcosystems, workflow, fixes, files, unmerged_files: unmergedNames, unread: offline || online ? null : (read && read.reason) || 'reader-failed',
   });
 }
 

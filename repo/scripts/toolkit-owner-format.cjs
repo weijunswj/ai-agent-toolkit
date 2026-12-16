@@ -100,6 +100,12 @@ class OwnerFormat {
     })];
   }
 
+  // What the owner does next (INT-TK421-1738 point 8): one bold line, the last thing a setup or governance
+  // screen says, with every side note above it.
+  nextLine(text) {
+    return `**Next: ${plainLine(text, 'The next step').replace(/\.$/, '')}.**`;
+  }
+
   // The lines of owner text that break the short-text rule: more than two sentences in a line of prose,
   // a bullet, a numbered item or a question's choice, counted after any list mark and bold label (a
   // bold-led paragraph is checked too). Headings, lines bold as a whole, table rows and code are

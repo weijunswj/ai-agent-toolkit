@@ -87,7 +87,7 @@ for (const [name, tasks] of [
   const done = await w.setup();
   assert.equal(done.code, 0, done.out);
   assert.match(done.out, /^Done: the App is set up and the first sweep drew parent issue #3\.$/m);
-  assert.match(done.out, /^\*\*Governance is set up for example-owner\/example-repo\.\*\*$/m);
+  assert.match(done.out, /^\*\*Governance is on for example-owner\/example-repo, but setup is not finished: 4 steps left\.\*\*$/m);
   const [sweep] = w.sweeps;
   assert.equal(w.sweeps.length, 1);
   assert.equal(sweep.status, 0, sweep.stdout + sweep.stderr);
@@ -213,7 +213,7 @@ test('a refused parent record is said with its failing check, never as something
   const w = world(t, [{ issue: 42, first: false }, { issue: 41, first: true }], { refuse });
   const stopped = await w.setup();
   assert.equal(stopped.code, 2, stopped.out);
-  assert.match(stopped.out, /^Stopped: the parent's programme state could not be written: Toolkit's own check refused the record, because task 1 in its list is missing parent \(STATE_INVALID\)\. Fix: say setup toolkit to update Toolkit, then say toolkit governance; if it stops here again, report this line as a Toolkit fault, since trying again will not help\.$/m);
+  assert.match(stopped.out, /^Stopped: the parent's programme state could not be written: Toolkit's own check refused the record, because task 1 in its list is missing parent \(STATE_INVALID\)\.\n\n\*\*Next: say setup toolkit to update Toolkit, then say toolkit governance; if it stops here again, report this line as a Toolkit fault, since trying again will not help\.\*\*$/m);
   assert.doesNotMatch(stopped.out, /in a moment/);
   assert.deepEqual(journey.ownerTextProblems(stopped.out), []);
   assert.equal(w.parent(), null, 'nothing was written');
@@ -227,7 +227,7 @@ test('a refused parent record is said with its failing check, never as something
 test('step 7 says to try again only for what can pass by itself, and never repeats a private name', () => {
   const invalid = check => ({ code: 'STATE_INVALID', message: `The parent state document for #3 is invalid: ${check}. If a newer Toolkit wrote it, refresh Toolkit` });
   const said = (action, answer) => journey.stoppedLine(...journey.parentStopped(action, answer));
-  for (const answer of [{}, { code: 'PASS_RUNNING', message: 'lock C:/Users/example/x.lock' }, { code: 'STATE_CONFLICT' }, { code: 'STATE_READBACK_MISMATCH' }, { code: 'GH_FAILED', message: `reading ${STORE} failed` }]) assert.match(said('write', answer), /Fix: say toolkit governance again in a moment\.$/, JSON.stringify(answer));
+  for (const answer of [{}, { code: 'PASS_RUNNING', message: 'lock C:/Users/example/x.lock' }, { code: 'STATE_CONFLICT' }, { code: 'STATE_READBACK_MISMATCH' }, { code: 'GH_FAILED', message: `reading ${STORE} failed` }]) assert.match(said('write', answer), /\*\*Next: say toolkit governance again in a moment\.\*\*$/, JSON.stringify(answer));
   for (const answer of [invalid('outcomes[1].issue 41 is listed twice'), { code: 'GH_AUTH' }, { code: 'STATE_STORE_UNVERIFIED', message: `The state store ${STORE} was not used` }, { code: 'STORE_NOT_PRIVATE', message: STORE }, { code: 'GOVERNANCE_NOT_READY' }, { code: 'BINDING_INVALID', message: STORE }, { code: 'ROLE_REFUSED' }]) {
     for (const action of ['write', 'read']) assert.doesNotMatch(said(action, answer), /again in a moment/, `${action} ${JSON.stringify(answer)}`);
   }
@@ -235,7 +235,7 @@ test('step 7 says to try again only for what can pass by itself, and never repea
   assert.match(said('write', invalid('outcome 41: parent 9 is not the programme parent or a catalogued outcome')), /because task #41: parent 9 is not /);
   // A check holding anything but plain words (a repository, an address, a folder, markup) is left out.
   for (const check of [`${STORE} is odd`, 'owner@example.com is odd', 'C:\\Users\\example is odd', '`x` is odd', '<b>x</b>', 'a\nb', 'a'.repeat(400)]) {
-    assert.match(said('write', invalid(check)), /^Stopped: the parent's programme state could not be written: Toolkit's own check refused the record \(STATE_INVALID\)\. /, check);
+    assert.match(said('write', invalid(check)), /^Stopped: the parent's programme state could not be written: Toolkit's own check refused the record \(STATE_INVALID\)\.\n/, check);
   }
   for (const answer of [invalid('x'), { code: 'STATE_STORE_UNVERIFIED', message: STORE }, { code: 'PASS_RUNNING', message: 'lock C:/Users/example/x.lock' }, { code: `x ${STORE}`, message: STORE }]) assert.doesNotMatch(said('write', answer), /example/);
 });

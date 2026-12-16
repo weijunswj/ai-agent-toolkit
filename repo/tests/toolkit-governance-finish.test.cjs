@@ -304,6 +304,15 @@ test('dependency auto-merge waiting on a workflow fix for the controller waits w
   // The wait is the controller's, so it is never "Waiting for you" (PR 1584 G2 L5).
   assert.match(line, /Held for your controller's fix, some dependency and security settings: dependency auto-merge waits until your controller's workflow fix above has landed\./);
   assert.doesNotMatch(line, /change by hand|default-branch protection: |Waiting for you/, 'the workflow is not the owner\'s by hand');
+  // The files Toolkit wrote here wait for the controller's pull request, also when a later run finds them
+  // already written: never "change by hand" because the default branch does not hold them yet.
+  const WROTE = /Your controller commits \.github\/dependabot\.yml, \.github\/workflows\/dependency-auto-merge\.yml through a pull request: Toolkit wrote them in this working tree\./;
+  assert.match(line, WROTE);
+  finishing.markPending(ctx.registryOptions, state.repository_id, { proposal: 1 });
+  assert.equal(await cli(ctx, [], [], { protectionReader: protectedRead, securityReader: () => ({ ...publicSecurity(ctx)(), allow_auto_merge: true }) }).run(), 0);
+  const later = finishing.entryFor(ctx.registryOptions, state.repository_id).line;
+  assert.match(later, WROTE);
+  assert.doesNotMatch(later, /change by hand|Waiting for you/);
 });
 
 test('a security read or write GitHub did not confirm is retried, never held as a by-hand step', async t => {

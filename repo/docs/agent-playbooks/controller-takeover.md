@@ -130,6 +130,9 @@ Only with a fresh merged ENABLED binding, on the bound repository:
 - **9c Sharding:** with a test-shard manifest, confirm its Shard Timings workflow and state ("no shards yet" is acceptable), and queue an open shard-refresh pull request.
 - **9d Memory tidy:** after done, run `toolkit memory tidy` once and show the owner its list; the predecessor's takeover note, flagged as naming an earlier controller, is offered there: removed, or rewritten to the current holder and epoch with its MEMORY.md line; nothing changes without their yes to the exact preview.
 
+- **9e Governance table:** once it has claimed, the command reads every row of the `toolkit governance` table live (a row not read is read once more) and prints the result. Everything in order is one line. Rows the controller fixes are in its owed lines: do them as your own work. Where it prints the table between two rules, a change needs the owner's yes: put that text at the very end of your takeover message, exactly as printed, and change nothing until they answer; their reply counts as a reply to `toolkit governance`. A row it names as not read is never reported as fine.
+- **9f Governance off:** the dry run, or the typed `controller takeover` line's one check, says whether off is real: no programme file that says on, and none of Toolkit's cloud workflows, guards or rulesets left on GitHub. Show no other row and offer no setup. Where something disagrees it prints one question naming it; show it as printed and change nothing. GitHub not answering is neither off nor a disagreement.
+
 For other states: "governance off: no programme, sharding or cloud sweep checks" (say unreadable or undecided when applicable). Every other generic step still runs.
 
 ### 10. Goal and done line
