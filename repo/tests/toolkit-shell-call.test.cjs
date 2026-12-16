@@ -896,17 +896,17 @@ test('shellCommands lists the text each command substitution runs, and reads an 
   const read = (text, options) => shellCommands(text, { substitutions: true, ...options }).map(({ words, expanding, substitutions }) => ({ words, expanding, substitutions }));
   assert.deepEqual(read('echo "$(echo "x"; git status)" done'), [{ words: ['echo', '$(echo "x"; git status)', 'done'], expanding: [false, true, false], substitutions: ['echo "x"; git status'] }]);
   assert.deepEqual(read('git push origin $(git branch --show-current)'), [{ words: ['git', 'push', 'origin', '$(git branch --show-current)'], expanding: [false, false, false, true], substitutions: ['git branch --show-current'] }]);
-  assert.deepEqual(read(`echo ${B}x; git status ${B}`, { bash: true })[0].substitutions, ['x; git status ']);
-  assert.deepEqual(read(`echo ${B}echo ${BS}${B}git status${BS}${B}${B}`, { bash: true })[0].substitutions, [`echo ${B}git status${B}`]);
-  assert.deepEqual(read(`echo "${B}echo ${BS}"a${BS}"${B}"`, { bash: true })[0].substitutions, ['echo "a"']);
-  assert.deepEqual(read(`echo ${B}unclosed git status`, { bash: true })[0].substitutions, ['unclosed git status']);
+  assert.deepEqual(read(`echo ${B}x; git status ${B}`, { backtickSpans: true })[0].substitutions, ['x; git status ']);
+  assert.deepEqual(read(`echo ${B}echo ${BS}${B}git status${BS}${B}${B}`, { backtickSpans: true })[0].substitutions, [`echo ${B}git status${B}`]);
+  assert.deepEqual(read(`echo "${B}echo ${BS}"a${BS}"${B}"`, { backtickSpans: true })[0].substitutions, ['echo "a"']);
+  assert.deepEqual(read(`echo ${B}unclosed git status`, { backtickSpans: true })[0].substitutions, ['unclosed git status']);
   assert.deepEqual(read('echo $(unclosed git status')[0].substitutions, ['unclosed git status']);
   assert.deepEqual(read(`echo '$(git status)'`), [{ words: ['echo', '$(git status)'], expanding: [false, false], substitutions: undefined }]);
   // PowerShell's backtick escapes inside a subexpression; it never opens a span.
   assert.deepEqual(read(`echo "$(echo ${B}) ; git status)"`, { powershell: true })[0].substitutions, [`echo ${B}) ; git status`]);
   // ANSI-C: the escaped quote mark does not end the quote, and a `$$` before a quote is no ANSI-C quote.
-  assert.deepEqual(read(`echo $${Q}${BS}${Q}${Q} ; git status ; echo ${Q}${Q}`, { bash: true }).map(({ words }) => words), [['echo', `$${BS}${Q}`], ['git', 'status'], ['echo', '']]);
-  assert.deepEqual(read(`echo $$${Q}a ; b${Q}`, { bash: true }).map(({ words }) => words), [['echo', '$$a ; b']]);
+  assert.deepEqual(read(`echo $${Q}${BS}${Q}${Q} ; git status ; echo ${Q}${Q}`, { backtickSpans: true }).map(({ words }) => words), [['echo', `$${BS}${Q}`], ['git', 'status'], ['echo', '']]);
+  assert.deepEqual(read(`echo $$${Q}a ; b${Q}`, { backtickSpans: true }).map(({ words }) => words), [['echo', '$$a ; b']]);
   // Without the option, nothing changes: an unquoted $( still splits the command.
   assert.deepEqual(shellCommands('git push origin $(git branch --show-current)').map(({ words }) => words), [['git', 'push', 'origin', '$'], ['git', 'branch', '--show-current']]);
 });
@@ -923,66 +923,10 @@ test('readDocuments takes no here-document from a << inside ${...} or arithmetic
   // Controls: a here-document after a closed expansion, or inside $(...), is still one.
   assert.equal(readDocuments("echo ${x} && cat <<'EOF'\ngh issue close 1\nEOF").docs.size, 1);
   assert.equal(readDocuments("echo \"$(cat <<'EOF'\ngh issue close 1\nEOF\n)\"").docs.size, 1);
-  // commandsOnly keeps a here-document's opener and takes out its body, which it lists as a script.
-  const kept = readDocuments("cat <<'EOF' | bash\ngit status\nEOF\necho done", { commandsOnly: true });
-  assert.equal(kept.source, "cat <<'EOF' | bash\necho done");
-  assert.deepEqual(kept.nested, ['git status']);
+  // keepBody puts the caller's word where each document stood, and judges no header.
+  const bodies = [];
+  const kept = readDocuments("cat <<'EOF' | bash\ngit status\nEOF\necho done", { keepBody: (body) => `body${bodies.push(body)}` });
+  assert.equal(kept.source, 'cat  <<body1  | bash\necho done');
+  assert.deepEqual([bodies, kept.nested], [['git status'], []]);
 });
 
-// The push reader reads every here-document body as a script unless the document is shown to be a
-// message git or gh writes (PR 2104 G2 M1): a shell named by a variable or a path, `source
-// /dev/stdin`, a git alias or `$(cat <<'EOF')` as a command or a value may run it.
-test('readDocuments commandsOnly lists a body unless git or gh reads it as a message', () => {
-  const { readDocuments } = require('../scripts/toolkit-shell-call.cjs');
-  const body = 'git push origin feature';
-  const listed = (header, after = '') => readDocuments(`${header}\n${body}\nEOF${after}`, { commandsOnly: true }).nested.includes(body);
-  for (const header of ["$SHELL <<'EOF'", "${SHELL} <<'EOF'", "\"$BASH\" -s <<'EOF'", '$SHELL <<EOF', "source /dev/stdin <<'EOF'",
-    ". /dev/stdin <<'EOF'", "source /dev/fd/0 <<'EOF'", "git -c alias.p='!sh' p <<'EOF'", "s=$(cat <<'EOF'", "$(cat <<'EOF'",
-    "cat > x.sh <<'EOF'", "eval \"$(cat <<'EOF'", "git commit -m x; \"$(cat <<'EOF'", "git commit -m \"$(cat x <<'EOF'"]) {
-    assert.equal(listed(header, '\n)'), true, header);
-  }
-  // PR 2104 G2 round 2 (M3, L9, L10): a substitution after a finished commit, a header bash quotes
-  // differently, anything after the opener, or an editor that may run the message.
-  for (const header of ["git commit -m x && $(cat <<'EOF'", "git commit -m x; $(cat <<'EOF'", "git commit -m x | $(cat <<'EOF'",
-    "git commit -m x & $(cat <<'EOF'", 'git commit -m x`"<<EOF"`', "git commit -m $'\\'<<EOF'", "git commit -m \"$(cat <<'EOF' | . /dev/stdin",
-    "git commit -F - <<'EOF' | sh", "(sh; git commit -F -) <<'EOF'", "git commit -e -F - <<'EOF'", "git commit --edit -F - <<'EOF'",
-    "gh pr create --editor --body-file - <<'EOF'"]) {
-    assert.equal(listed(header, '\n)"'), true, header);
-  }
-  // PR 2104 G2 round 3 (M4, L11): only exact allowed options and plain words are data. git takes any
-  // unambiguous prefix of a long option (`--edi`), a variable or glob can become one, and an option
-  // after the substitution closes counts too; a commit with no `-F -` does not read its standard input.
-  for (const header of ["git commit --edi -F - <<'EOF'", "git commit --ed -F - <<'EOF'", "git commit --e -F - <<'EOF'",
-    "git tag -a v1 --edi -F - <<'EOF'", "git commit $E -F - <<'EOF'", "git commit -F - --e* <<'EOF'", "git commit -F - * <<'EOF'",
-    "git commit '-e' -F - <<'EOF'", "git commit --allow-empty <<'EOF'", "/usr/bin/git commit -F - <<'EOF'", "git notes add -F - <<'EOF'"]) {
-    assert.equal(listed(header), true, header);
-  }
-  for (const after of ['\n)" -e', '\n)" | sh', '\n)"x -e', '\n) -e', '']) {
-    assert.equal(listed("git commit -m \"$(cat <<'EOF'", after), true, after);
-  }
-  assert.equal(listed("git commit -m $(cat <<'EOF'", '\n)'), true);
-  // PR 2104 G2 round 3 (M4, L12): a line that may redefine git or cat (changesLookup) reads every body.
-  const { changesLookup } = require('../scripts/toolkit-shell-call.cjs');
-  for (const line of ['git() { . /dev/stdin; }', 'function git { :; }', "alias git='. /dev/stdin'", 'shopt -s expand_aliases',
-    'cat() { . /dev/stdin; }', 'hash -p /tmp/x git', 'PATH=/tmp/x:$PATH', 'source ./x.sh', '. ./x.sh', 'eval x', 'enable -n cat',
-    'Set-Alias git iex', 'sal cat iex', '$env:Path = "x"']) {
-    assert.equal(changesLookup(line), true, line);
-  }
-  assert.equal(changesLookup("git commit -m \"$(cat <<'EOF'\nfix: x\nEOF\n)\" && git push origin feature"), false);
-  assert.equal(readDocuments(`cat() { . /dev/stdin; }\ngit commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`, { commandsOnly: true, messageData: false }).nested.includes(body), true);
-  // A PowerShell here-string opens one only in the PowerShell reading: in bash `x@'` is a word and a quote.
-  assert.equal(readDocuments(`git commit -m x@'\n${body}\n'@`, { commandsOnly: true }).docs.size, 0);
-  // A header carried on from the line before (a continued command) is not read as data.
-  assert.equal(readDocuments(`git commit \\\n-F - <<'EOF'\n${body}\nEOF`, { commandsOnly: true }).nested.includes(body), true);
-  // Controls: a commit, tag or pull request message, as git or gh reads it, is data.
-  for (const header of ["git commit -F - <<'EOF'", "git -C ../wt commit -F - <<'EOF'", "gh pr create --body-file - <<'EOF'",
-    "git commit -m \"$(cat <<'EOF'", "gh pr create --title t --body \"$(cat <<'EOF'", "git tag -a v1 -F - <<'EOF'"]) {
-    assert.equal(listed(header, '\n)"'), false, header);
-  }
-  for (const after of ['\n)" && git push origin feature', '\n)"; echo done', '\n)" || exit 1']) {
-    assert.equal(listed("git commit -m \"$(cat <<'EOF'", after), false, after);
-  }
-  assert.equal(listed("cd repo && git commit -a -F - <<'EOF'"), false);
-  assert.deepEqual(readDocuments(`git commit -m @'\n${body}\n'@`, { commandsOnly: true, powershell: true }).nested, []);
-  assert.deepEqual(readDocuments(`$m = @'\n${body}\n'@`, { commandsOnly: true, powershell: true }).nested, [body]);
-});

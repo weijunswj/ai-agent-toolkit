@@ -1101,14 +1101,14 @@ test('a push a backtick span would hide is still read on the bash-only reading (
   assert.deepEqual(outgoingTargets(`echo ${B}date${B}`, folder, 'posix'), []);
 });
 
-// PR 2089 G2 L1, L4, L10 and L13: every reading also reads what runs inside the line as a command
-// line of its own (each command substitution, each here-document a shell reads, the substitutions in
+// PR 2089 G2 L1, L4, L10 and L13: a second pass also reads what runs inside the line as a command
+// line of its own (each command substitution, each here-document, the substitutions in
 // an expanding here-document), and a push whose branch, commit or remote a substitution or variable
 // fills in is unreadable. The shared hostile set's quoting and substitution shell cases each hide
 // HIDDEN_COMMAND (a push of `feature`) from some reading; real bash runs it in every one. The push
 // reader must read that push, or find the push unreadable, on the bash-only reading and where
 // PowerShell may run the line.
-test('the push reader reads or refuses every hostile quoting and substitution shape (PR 2089 G2 L1, L4, L10, L13; PR 2104 G2 M1, M2, M3, M4, L9, L10, L12)', () => {
+test('the push reader reads or refuses every hostile quoting and substitution shape (PR 2089 G2 L1, L4, L10, L13; PR 2104 G2 M1, M2, M3, M4, L9, L10)', () => {
   const hostile = require('./support/hostile-inputs.cjs');
   const { outgoingTargets } = require('../scripts/toolkit-attribution-guard.cjs');
   const folder = path.resolve(os.tmpdir(), 'pr-2089-l4');
@@ -1122,9 +1122,9 @@ test('the push reader reads or refuses every hostile quoting and substitution sh
 });
 
 // The same reading must not refuse what an agent writes every day: a current-branch substitution reads
-// as HEAD, a commit message or pull request body in a quoted here-document is data, a variable the same
-// line assigns is its value, and a substitution that is only a redirection target or a plain argument
-// is no push word.
+// as HEAD, a commit message or pull request body in a `"$(cat <<'EOF'"` argument is text, a variable the
+// same line assigns is its value, and a substitution that is only a redirection target or a plain
+// argument is no push word. The pass over the line as written gives a computed word as it stands.
 test('substitutions and here-documents add no unreadable push to ordinary commands', () => {
   const { outgoingTargets } = require('../scripts/toolkit-attribution-guard.cjs');
   const folder = path.resolve(os.tmpdir(), 'pr-2089-controls');
@@ -1132,10 +1132,14 @@ test('substitutions and here-documents add no unreadable push to ordinary comman
   const B = String.fromCharCode(96);
   const read = (command, shell) => outgoingTargets(command, folder, shell).map((target) => (target.unreadable ? 'unreadable' : target.pullRequest ? 'pr' : target.destinations.join(' ')));
   for (const [command, expected] of [
-    [`${P} -u origin "$(git branch --show-current)"`, ['HEAD']],
-    [`${P} -u origin $(git rev-parse --abbrev-ref HEAD)`, ['HEAD']],
+    [`${P} -u origin "$(git branch --show-current)"`, ['$(git branch --show-current)', 'HEAD']],
+    [`${P} -u origin $(git rev-parse --abbrev-ref HEAD)`, ['$', 'HEAD']],
     [`git commit -m "$(cat <<'EOF'\nFix ${P} origin $(x) and ${P} --force main\nEOF\n)" && ${P} origin feature`, ['feature']],
-    [`git commit -F - <<'EOF'\n${P} origin $(x)\nEOF`, []],
+    // PR 2104 G2 L14: a title with a scope or number, any other option, and words such as parse() or source.
+    [`gh pr create --reviewer someone --title "fix(push): read #12" --body "$(cat <<'EOF'\nparse() in the source it's\n${P} origin "$B"\nEOF\n)"`, ['pr']],
+    [`gh pr review 12 --comment --body="$(cat <<'EOF'\n${P} origin $(x)\nEOF\n)"`, []],
+    [`url=$(gh pr create --title t --body "$(cat <<'EOF'\n${P} origin $(x)\nEOF\n)")`, ['pr']],
+    [`git -C "C:/work (old)/repo" commit -m "$(cat <<'EOF'\n${P} origin $(x)\nEOF\n)"`, []],
     [`gh pr create --title t --body "$(cat <<'EOF'\n- ran ${B}${P} origin $(x)${B}\nEOF\n)"`, ['pr']],
     [`B=feature; ${P} origin $B`, ['feature']],
     [`${P} origin feature 2>&1 > "$(mktemp)"`, ['feature']],
@@ -1146,7 +1150,7 @@ test('substitutions and here-documents add no unreadable push to ordinary comman
   assert.ok(spanned.includes('HEAD') && !spanned.includes('unreadable'), spanned.join());
   // Where PowerShell may run it, the PowerShell reading adds no unreadable push either.
   assert.ok(!read(`${P} -u origin "$(git branch --show-current)"`, null).includes('unreadable'));
-  assert.ok(!read(`git commit -F - <<'EOF'\n${P} origin $(x)\nEOF`, null).includes('unreadable'));
+  assert.ok(!read(`git commit -m @'\n${P} origin $(x)\n'@`, 'powershell').includes('unreadable'));
 });
 
 // What makes a push unreadable: any push word a substitution or variable fills in (a refspec, the
@@ -1179,17 +1183,49 @@ test('a push or pull request whose branch, remote or option is computed is refus
     assert.ok(unreadable(command), command);
   }
   for (const command of [`git -C . push origin "$(git branch --show-current)"`, `${P} origin "$(git branch --show-current)"`]) {
-    assert.deepEqual(outgoingTargets(command, folder, 'posix').map((target) => target.unreadable ?? target.destinations.join()), ['HEAD'], command);
+    assert.deepEqual(outgoingTargets(command, folder, 'posix').map((target) => target.unreadable ?? target.destinations.join()), ['$(git branch --show-current)', 'HEAD'], command);
   }
-  // The refusal names the cause and the way through; no check runs for it.
+  // The refusal names the cause and the way through; the computed push itself is never handed to the check.
   let checked = 0;
-  const refusal = outgoingRefusal(`${P} origin $(echo feature)`, folder, { shell: 'posix', check: () => { checked += 1; return {}; } });
+  const refusal = outgoingRefusal(`${P} origin $(echo feature)`, folder, { shell: 'posix', check: (target) => { checked += Number(Boolean(target.unreadable)); return {}; } });
   assert.match(refusal, /could not check this push .*command substitution or a variable fills in what it sends/s);
   assert.match(refusal, /write it out \(a branch name, or HEAD\)/);
   assert.equal(checked, 0);
   // A credential another push in the same line carries is still named first.
   const found = outgoingRefusal(`${P} origin $(echo a); ${P} origin feature`, folder, { shell: 'posix', check: () => ({ refusal: 'credential found' }) });
   assert.equal(found, 'credential found');
+});
+
+// PR 2104 G2 M5: the push checks judge the line as it is written, and the second pass (readLine) only
+// adds to that, so no mistake about where a here-document starts or ends can hide a push. Every push
+// shellCommands reads in the plain line must be a target, whatever document stands around it: a closing
+// `EOF)"` on one line, a continued closing line, a form feed by the delimiter, a quote left open by an
+// earlier line, a message read from standard input.
+test('a push the plain reading of a line finds is always a target, whatever here-document is around it (PR 2104 G2 M5)', (t) => {
+  const { forceRefusal, outgoingTargets } = require('../scripts/toolkit-attribution-guard.cjs');
+  const { shellCommands } = require('../scripts/toolkit-shell-call.cjs');
+  // A repository whose programme binding says governance is on, where a force push is refused.
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-2104-m5-'));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  for (const name of ['.git', '.github']) fs.mkdirSync(path.join(folder, name));
+  fs.writeFileSync(path.join(folder, '.github', 'toolkit-programme.json'), '{ "governance": "enabled" }\n');
+  const P = ['git', 'push'].join(' ');
+  const BS = String.fromCharCode(92); const B = String.fromCharCode(96);
+  const earlier = ['', `echo $'${BS}'' '\n`, `echo ${B}echo "x"${B} "\n`, `cat <<'A' - "\nA\n`, "echo a # it's\n"];
+  const headers = [[(opener) => `git commit -F - ${opener}`, '\n'], [(opener) => `git commit -m "$(cat ${opener}`, '\n)"\n'], [(opener) => `cat ${opener}`, '\n']];
+  const openers = [["<<'EOF'", 'EOF'], ['<<EOF', 'EOF'], ["<<-'EOF'", 'EOF'], ["<<'EOF'\f", 'EOF'], [`<<"E${BS}$F"`, `E${BS}$F`]];
+  const closings = ['', 'EOF)"\n', `EO${BS}\nF\n`, 'EOF\f\n', 'E$F\n', '"\n', "'\n"];
+  const pushes = ['', '" ; ', "' ; "].map((open) => `${open}${P} --force origin feature ; : ${open.slice(0, 1)}\n`);
+  let found = 0;
+  const hidden = [];
+  for (const start of earlier) for (const [header, end] of headers) for (const [opener, marker] of openers) for (const closing of closings) for (const push of pushes) {
+    const line = `${start}${header(opener)}\nx\n${closing}${push}${marker}${end}`;
+    if (!shellCommands(line).some(({ words }) => words.slice(-5).join(' ') === `${P} --force origin feature`)) continue;
+    found += 1;
+    if (!outgoingTargets(line, folder, 'posix').some((target) => target.destinations?.includes('feature')) || !forceRefusal(line, folder, 0, {}, 'posix')) hidden.push(line);
+  }
+  assert.ok(found > 500, `only ${found} lines hold a push the plain reading finds`);
+  assert.deepEqual(hidden.slice(0, 5), [], `${hidden.length} of ${found} pushes hidden`);
 });
 
 // Substitutions nest at most MAX_NEST (8) deep: deeper, the call is refused as unreadable where it

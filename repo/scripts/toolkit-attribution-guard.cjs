@@ -36,18 +36,18 @@
 // span kept whole as bash runs it and the backtick as an escape (quotings). Where PowerShell may run
 // the command (Claude Code's PowerShell tool, any Codex shell call), they also read a line with a
 // backslash or a backtick as PowerShell quotes it, and PowerShell's unquoted stop-parsing word `--%`
-// is dropped first. Every reading also reads what runs inside the line as a command line of its own
-// (readLine): each command substitution (`$(...)`, quoted or not, and in the bash reading each
-// backtick span), each here-document body unless git or gh reads it as a message (readDocuments
-// commandsOnly), and the substitutions in a here-document that expands. A push or new pull request
-// whose branch, commit or remote a substitution, a variable or a PowerShell group fills in cannot be
-// checked, so it is refused, except a substitution that prints the current branch
-// (CURRENT_BRANCH_COMMAND) where git runs in the shell's own folder.
+// is dropped first. Those readings take the line as it is written, here-document bodies included, so
+// a push anywhere outside quotes is judged. A second pass (readLine) can only add refusals: it reads
+// what runs inside the line as a command line of its own (each command substitution, quoted or not,
+// each backtick span, each here-document), and refuses a push or new pull request whose branch, commit
+// or remote a substitution, a variable or a PowerShell group fills in, since it cannot be checked,
+// except a substitution that prints the current branch (CURRENT_BRANCH_COMMAND) where git runs in the
+// shell's own folder.
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { STORE_PUSH_MESSAGE, SHELLS, ShellCall, braceBudget, absoluteShellPath, githubSlug, assignVariable, assignmentOf, folderWord, changesLookup, commandWord, mentions, plainGitLine, readDocuments, runsProgram, shellCommands, shellOf, shellPath, shellReadings, spellingReadings, substitutionEnd } = require('./toolkit-shell-call.cjs');
+const { STORE_PUSH_MESSAGE, SHELLS, ShellCall, braceBudget, absoluteShellPath, githubSlug, assignVariable, assignmentOf, folderWord, commandWord, mentions, plainGitLine, readDocuments, runsProgram, shellCommands, shellOf, shellPath, shellReadings, spellingReadings, substitutionEnd } = require('./toolkit-shell-call.cjs');
 
 const MESSAGE = 'Remove the AI attribution trailers, session links and generated footers, then retry.';
 const ATTRIBUTION_PATTERNS = Object.freeze([
@@ -94,7 +94,7 @@ function withoutStopParsing(current, text) {
 
 // A word as written at `start` in `text`: its raw text up to the first separator outside quotes, the
 // way shellCommands ends it, and where its first unquoted `<` or `>` is (-1 for none).
-function rawWord(text, start, powershell, spans = !powershell) {
+function rawWord(text, start, powershell, spans = !powershell, substitutions = false) {
   let quote = '';
   let cut = -1;
   let index = start;
@@ -102,13 +102,13 @@ function rawWord(text, start, powershell, spans = !powershell) {
   for (; index < text.length; index += 1) {
     const char = text[index];
     const next = text[index + 1];
-    // The bash reading keeps a backtick span whole (shellCommands bash), and every reading a `$(...)`
-    // (shellCommands substitutions).
+    // The bash reading keeps a backtick span whole (shellCommands backtickSpans), and the second
+    // pass a `$(...)` (shellCommands substitutions).
     if (spans && quote !== "'" && char === '`') {
       for (index += 1; index < text.length && text[index] !== '`'; index += 1) if (text[index] === '\\') index += 1;
       continue;
     }
-    if (quote !== "'" && char === '$' && next === '(') {
+    if (substitutions && quote !== "'" && char === '$' && next === '(') {
       const end = substitutionEnd(text, index, powershell);
       index = end < 0 ? text.length : end;
       continue;
@@ -138,7 +138,7 @@ const REDIRECT = /^(?:>>?|<<<|<<-?|<>?|>\|)(?:&(?:\d+|-)?)?/;
 // the credential and store checks read nothing). shellCommands has already ended the command at a lone
 // `&` and split a glued `&>` into its own word. Only unquoted operators count: `'2>&1'` is the
 // program's own word. Returns the command, or none when only redirections were left, as a list.
-function withoutRedirections(current, text, powershell, spans = !powershell) {
+function withoutRedirections(current, text, powershell, spans = !powershell, substitutions = false) {
   const words = []; const offsets = []; const expanding = [];
   let target = false;
   // A brace expansion gives several words one offset: a redirection, or its target, read there is
@@ -148,7 +148,7 @@ function withoutRedirections(current, text, powershell, spans = !powershell) {
   current.words.forEach((word, index) => {
     const at = current.offsets[index];
     if (at === readAt) return;
-    const { raw, cut } = rawWord(text, at, powershell, spans);
+    const { raw, cut } = rawWord(text, at, powershell, spans, substitutions);
     if (target) { target = false; readAt = at; return; }
     const operator = cut === -1 ? null : REDIRECT.exec(raw.slice(cut));
     if (!operator) { keep(word, at, index); return; }
@@ -159,7 +159,7 @@ function withoutRedirections(current, text, powershell, spans = !powershell) {
     if (!before || /^(?:\d+|&|\*)$/.test(before)) return;
     // The words written right before the redirection (`feat>out.log`), read as the shell reads them;
     // their substitutions are already on `current`.
-    for (const own of shellCommands(before, { powershell, bash: spans, substitutions: true })) for (const piece of own.words) keep(piece, at, index);
+    for (const own of shellCommands(before, { powershell, backtickSpans: spans, substitutions })) for (const piece of own.words) keep(piece, at, index);
   });
   // A command of redirections alone still runs its substitutions (`>$(git push)`).
   if (!words.length && !current.substitutions) return [];
@@ -184,10 +184,21 @@ const READ_LIMITS = new Set(['SHELL_BRACE_LIMIT', 'SHELL_NEST_LIMIT']);
 // lists get equal numbers, read on from where it last read that list, since a list only grows.
 class NestedReads {
   #results = new Map(); #children = new Map(); #lists = new WeakMap(); #next = 1;
-  // Whether a message here-document may be data anywhere in this command line: false when any word of
-  // the outermost line may change what git or cat runs (changesLookup), which no nested read can see.
-  #messageData;
-  messageData(text) { this.#messageData ??= !changesLookup(text); return this.#messageData; }
+  // Each here-document body stands in the text around it as a word of its own (`keeper`), the same word
+  // for the same body at the same place among its like in a line, so each reading of that line gives
+  // the same text to read further.
+  #words = new Map(); #bodies = new Map();
+  keeper() {
+    const seen = new Map();
+    return (body) => {
+      const nth = (seen.get(body) || 0) + 1; seen.set(body, nth);
+      const key = `${nth}\0${body}`;
+      if (!this.#words.has(key)) { const word = `__toolkit_body_${this.#words.size}__`; this.#words.set(key, word); this.#bodies.set(word, body); }
+      return this.#words.get(key);
+    };
+  }
+  bodyWords(text) { return (text.match(/__toolkit_body_\d+__/g) || []).filter((word) => this.#bodies.has(word)); }
+  body(word) { return this.#bodies.get(word); }
   get(key) { return this.#results.get(key); }
   set(key, value) { this.#results.set(key, value); return value; }
   stepsId(steps) {
@@ -203,24 +214,47 @@ class NestedReads {
   }
 }
 
+// The second pass, beside the line as it is written: `read` gets a NestedReads and can only add to what
+// the first pass found. A failure of its own takes nothing from that, except a read limit, which refuses.
+function secondPass(read, none) {
+  try { return read(new NestedReads()); } catch (error) { if (READ_LIMITS.has(error?.code)) throw error; return none; }
+}
+
+// A word of a git or gh command that is only a document's text, after an option name or not:
+// `"$(cat <<'EOF' ...)"`, `--body="$(cat <<'EOF' ...)"` or a PowerShell here-string.
+const DOCUMENT_TEXT = /^[\w-]*=?\$\((\s*cat\s+<<(__toolkit_body_\d+__)\s*)\)$|^(__toolkit_body_\d+__)$/;
+const runsGitOrGh = ({ words }) => { const program = words.find((word) => !/^\w+=/.test(word)) ?? ''; return runsProgram(program, 'git') || runsProgram(program, 'gh'); };
+
 // One reading of a command line as the push checks read it: `commands`, its commands with their
-// redirections dropped, each with the text of its own command substitutions (`substitutions`), and
-// `scripts`, the command lines its here-documents may run (every body but a message git or gh reads,
-// and the substitutions in a body that expands). Each body is taken out of the line, so a commit
-// message or pull request body is not read as commands, unless `messageData` is false.
-function readLine(text, powershell, spans, budget, messageData) {
-  const { source, nested } = readDocuments(text, { powershell, braces: budget, commandsOnly: true, messageData });
-  const commands = shellCommands(source, { powershell, bash: spans, substitutions: true, braces: budget }).flatMap((command) => withoutRedirections(command, source, powershell, spans));
-  return { commands, scripts: nested.map((script) => (typeof script === 'string' ? script : script.text)) };
+// redirections dropped, and `scripts`, the command lines found inside it. The first pass (`reads` null)
+// reads the line as it is written and finds no scripts. The second takes each here-document's body out,
+// lists on each command the text of its own command substitutions (`substitutions`), and gives as
+// scripts the bodies outside those and the substitutions in a body that expands. The text of a git or
+// gh argument (DOCUMENT_TEXT) is not read again: the first pass has it inside its quotes.
+function readLine(text, powershell, spans, budget, reads) {
+  const { source, nested } = reads ? readDocuments(text, { powershell, braces: budget, keepBody: reads.keeper() }) : { source: text, nested: [] };
+  const substitutions = Boolean(reads);
+  const commands = shellCommands(source, { powershell, backtickSpans: spans, substitutions, braces: budget }).flatMap((command) => withoutRedirections(command, source, powershell, spans, substitutions));
+  if (!reads) return { commands, scripts: [] };
+  const left = new Set(reads.bodyWords(source));
+  for (const command of commands) {
+    for (const found of runsGitOrGh(command) ? command.words.map((word) => DOCUMENT_TEXT.exec(word)).filter(Boolean) : []) {
+      left.delete(found[2] ?? found[3]);
+      if (found[1]) command.substitutions = command.substitutions.filter((inner) => inner !== found[1]);
+    }
+    for (const inner of command.substitutions || []) for (const word of reads.bodyWords(inner)) left.delete(word);
+  }
+  return { commands, scripts: [...nested.map((script) => (typeof script === 'string' ? script : script.text)), ...[...left].map((word) => reads.body(word))] };
 }
 
 // The readings a command line is read with: 'bash', 'bash-plain' or 'powershell'. Bash and PowerShell
 // split words the same way except at a backslash, which escapes the next character in bash and is plain
 // text in PowerShell, so `echo "a\" ; git push --force` hides the push from bash but runs it in
 // PowerShell. The 'bash' reading keeps a backtick span whole as one word, as bash runs it (so
-// `> \`echo push.log\`` is one redirection target, #1467 row 112) and reads each span's text as its own
-// command line (readLine); a line with a backtick is also read 'bash-plain', the backtick escaping the
-// next character, as a second reading of what a span holds. `quoting` 'posix' (Claude Code's Bash tool, or a script a POSIX shell runs) reads it as bash
+// `> \`echo push.log\`` is one redirection target, #1467 row 112); a line with a backtick is also read
+// 'bash-plain', the backtick escaping the next character, because the span reading cannot see a command
+// inside the span or tell an ANSI-C `$'...'` quote apart, so a push it would hide is still read (PR 2089
+// G2 M1). `quoting` 'posix' (Claude Code's Bash tool, or a script a POSIX shell runs) reads it as bash
 // only; 'powershell' as PowerShell only; null, where PowerShell may run it (Claude Code's PowerShell
 // tool, a Codex call), reads a line with a backslash or a backtick as PowerShell too. A check refuses
 // when any reading does. A single reading's own name reads it that way alone.
@@ -572,17 +606,21 @@ function forceRefusal(command, cwd, depth = 0, registryOptions = {}, shell = nul
 // returns the first refusal (a git -C limit refusal included), or ''. A cd earlier in the same line
 // moves the folder; a quoted command handed to a shell is read too, up to two levels deep. The line is
 // read with each of its quotings (quotings). `braces` is the brace budget a nested read shares with the
-// line around it (braceBudget); each top-level reading has its own. What runs inside the line
-// (readLine) is read the same way, in the folder it runs in: a here-document's script first, then each
-// command's substitutions before the command; `nest` counts those levels (MAX_NEST).
-function eachGitCommand(command, cwd, depth, shell, quoting, judge, braces, nest = 0, reads = new NestedReads()) {
+// line around it (braceBudget); each top-level reading has its own. The second pass (`reads`) also reads
+// what runs inside the line (readLine) the same way, in the folder it runs in: a here-document's script
+// first, then each command's substitutions before the command; `nest` counts those levels (MAX_NEST).
+function eachGitCommand(command, cwd, depth, shell, quoting, judge) {
+  const read = (reads) => gitCommandsIn(command, cwd, depth, shell, quoting, judge, null, 0, reads);
+  return read(null) || secondPass(read, '');
+}
+function gitCommandsIn(command, cwd, depth, shell, quoting, judge, braces, nest, reads) {
   const text = String(command || '');
-  if (text.length > MAX_COMMAND_CHARS || !mentions(/\bgit\b/i, text)) return '';
+  if (text.length > MAX_COMMAND_CHARS || !(mentions(/\bgit\b/i, text) || reads?.bodyWords(text).length)) return '';
   if (nest > MAX_NEST) throw nestLimit();
   const readings = quotings(text, quoting);
   if (readings.length > 1) {
     for (const reading of readings) {
-      const refused = eachGitCommand(text, cwd, depth, shell, reading, judge, braces, nest, reads);
+      const refused = gitCommandsIn(text, cwd, depth, shell, reading, judge, braces, nest, reads);
       if (refused) return refused;
     }
     return '';
@@ -591,10 +629,10 @@ function eachGitCommand(command, cwd, depth, shell, quoting, judge, braces, nest
   const spans = readings[0] === 'bash';
   const budget = braces || braceBudget(text);
   let root = cwd || process.cwd();
-  const { commands, scripts } = readLine(text, powershell, spans, budget, reads.messageData(text));
+  const { commands, scripts } = readLine(text, powershell, spans, budget, reads);
   const inner = (script, innerShell, innerQuoting) => {
     const key = [nest, depth, root, innerShell, innerQuoting, script].join('\0');
-    return reads.get(key) ?? reads.set(key, eachGitCommand(script, root, depth, innerShell, innerQuoting, judge, budget, nest + 1, reads));
+    return reads.get(key) ?? reads.set(key, gitCommandsIn(script, root, depth, innerShell, innerQuoting, judge, budget, nest + 1, reads));
   };
   for (const script of scripts) {
     const refused = inner(script, null, null);
@@ -617,7 +655,7 @@ function eachGitCommand(command, cwd, depth, shell, quoting, judge, braces, nest
     if (depth < 2 && SHELLS.test(current.words[0])) {
       for (const word of current.words.slice(1)) {
         if (/\s/.test(word) && mentions(/\bgit\b/i, word)) {
-          const nested = eachGitCommand(word, root, depth + 1, null, nestedQuoting(current.words[0], powershell), judge, budget, nest, reads);
+          const nested = gitCommandsIn(word, root, depth + 1, null, nestedQuoting(current.words[0], powershell), judge, budget, nest, reads);
           if (nested) return nested;
         }
       }
@@ -832,12 +870,19 @@ function branchCreated(sub, args) {
 // `quoting` is the quotings to read the line with (quotings; bash only by default). With two, each
 // reading starts from its own copy of `preceding`, and the steps either adds go on for the rest of the
 // line around it. `detail` adds each target's destinations and named repository (pushTarget,
-// pullRequestCreate). What runs inside the line (readLine) is read the same way and in order, so its
-// commits count for a push after it; `nest` counts those levels (MAX_NEST).
-function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = true, shell = null, quoting = 'posix', detail = false, braces = null, nest = 0, reads = new NestedReads()) {
+// pullRequestCreate). The second pass (`reads`) also reads what runs inside the line (readLine) the same
+// way and in order, so its commits count for a push after it; `nest` counts those levels (MAX_NEST).
+// Only the second pass marks a target `unreadable`; a target both passes find is given once.
+function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = true, shell = null, quoting = 'posix', detail = false) {
+  const read = (reads) => outgoingIn(command, cwd, depth, preceding.slice(), confirmed, shell, quoting, detail, null, 0, reads);
+  const found = read(null);
+  const seen = new Set(found.map((target) => JSON.stringify(target)));
+  return [...found, ...secondPass(read, []).filter((target) => !seen.has(JSON.stringify(target)))];
+}
+function outgoingIn(command, cwd, depth, preceding, confirmed, shell, quoting, detail, braces, nest, reads) {
   const text = String(command || '');
   const found = [];
-  if (text.length > MAX_COMMAND_CHARS || !mentions(/\b(?:git|gh)\b/i, text)) return found;
+  if (text.length > MAX_COMMAND_CHARS || !(mentions(/\b(?:git|gh)\b/i, text) || reads?.bodyWords(text).length)) return found;
   if (nest > MAX_NEST) throw nestLimit();
   const readings = quotings(text, quoting);
   if (readings.length > 1) {
@@ -846,7 +891,7 @@ function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = tr
     const added = new Map();
     for (const reading of readings) {
       const own = preceding.slice();
-      found.push(...outgoingChanges(text, cwd, depth, own, confirmed, shell, reading, detail, braces, nest, reads));
+      found.push(...outgoingIn(text, cwd, depth, own, confirmed, shell, reading, detail, braces, nest, reads));
       for (const step of own.slice(preceding.length)) {
         const key = JSON.stringify(step);
         if (!added.has(key)) added.set(key, step);
@@ -862,14 +907,14 @@ function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = tr
   let root = cwd || process.cwd();
   const withPreceding = (target) => (preceding.length ? { ...target, preceding: preceding.slice() } : target);
   const marked = (entry, known) => (known ? entry : { ...entry, folderConfirmed: false });
-  const { commands, scripts } = readLine(text, powershell, spans, budget, reads.messageData(text));
+  const { commands, scripts } = readLine(text, powershell, spans, budget, reads);
   // A script read before with the same earlier steps adds the same targets and steps again.
   const inner = (script, innerShell, innerQuoting) => {
     const key = [nest, depth, root, confirmed, detail, innerShell, innerQuoting, reads.stepsId(preceding), script].join('\0');
     let cached = reads.get(key);
     if (!cached) {
       const before = preceding.length;
-      cached = reads.set(key, { found: outgoingChanges(script, root, depth, preceding, confirmed, innerShell, innerQuoting, detail, budget, nest + 1, reads), steps: preceding.slice(before) });
+      cached = reads.set(key, { found: outgoingIn(script, root, depth, preceding, confirmed, innerShell, innerQuoting, detail, budget, nest + 1, reads), steps: preceding.slice(before) });
     } else preceding.push(...cached.steps);
     found.push(...cached.found);
   };
@@ -884,11 +929,11 @@ function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = tr
     }
     const git = gitCommand(current, root);
     const known = confirmed || Boolean(git?.absolute);
-    const push = git && !git.refusal && git.sub === 'push' ? pushTarget(git.args, git.base, detail, git.expanding, git.base === root && !git.gitDir) : null;
+    const push = git && !git.refusal && git.sub === 'push' ? pushTarget(git.args, git.base, detail, reads ? git.expanding : [], git.base === root && !git.gitDir) : null;
     // A push or new pull request cut by an opening parenthesis takes the group's value as its next
     // argument in PowerShell (`git push origin (echo other)`, `@(...)`), which is not read; in bash it
     // does not run at all.
-    if (push && current.opensGroup) push.unreadable = true;
+    if (reads && push && current.opensGroup) push.unreadable = true;
     if (push) found.push(withPreceding(marked(known ? push : { ...push, plainGit }, known)));
     if (git && !git.refusal && COMMIT_STEPS.has(git.sub)) preceding.push(marked({ folder: git.base, sub: git.sub }, known));
     if (git && !git.refusal && BRANCH_STEPS.has(git.sub)) {
@@ -898,12 +943,12 @@ function outgoingChanges(command, cwd, depth = 0, preceding = [], confirmed = tr
     if (git && !git.refusal && !COMMIT_STEPS.has(git.sub) && !BRANCH_STEPS.has(git.sub) && !readStep(git)) {
       preceding.push(marked({ folder: git.base, sub: 'other' }, known));
     }
-    const pullRequest = pullRequestCreate(current, root, detail);
-    if (pullRequest && current.opensGroup) pullRequest.unreadable = true;
+    const pullRequest = pullRequestCreate(reads ? current : { words: current.words }, root, detail);
+    if (reads && pullRequest && current.opensGroup) pullRequest.unreadable = true;
     if (pullRequest) found.push(withPreceding(marked(pullRequest, confirmed)));
     if (depth < 2 && SHELLS.test(current.words[0])) {
       for (const word of current.words.slice(1)) {
-        if (/\s/.test(word) && mentions(/\b(?:git|gh)\b/i, word)) found.push(...outgoingChanges(word, root, depth + 1, preceding, confirmed, null, nestedQuoting(current.words[0], powershell), detail, budget, nest, reads));
+        if (/\s/.test(word) && mentions(/\b(?:git|gh)\b/i, word)) found.push(...outgoingIn(word, root, depth + 1, preceding, confirmed, null, nestedQuoting(current.words[0], powershell), detail, budget, nest, reads));
       }
     }
   }

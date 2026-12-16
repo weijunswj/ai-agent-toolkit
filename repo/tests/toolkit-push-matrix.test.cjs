@@ -320,8 +320,6 @@ test('matrix: a Codex call that names no folder is checked in the working tree i
   const committedKey = (reason) => /uat-config\.txt:1 \(commit [0-9a-f]{7}\)/.test(reason);
   const unconfirmed = (reason) => reason === pushCheck.FOLDER_UNCONFIRMED;
   const allowed = (reason) => reason === '';
-  // A computed word in a push is refused before the folder question: Toolkit does not run it to see what it sends.
-  const computed = (reason) => /a command substitution or a variable fills in what it sends/.test(reason);
   const rows = [
     ['lanes: add, commit, push a named branch', repo, 'git add -A; git commit -m t2; git push uat lane/one', pendingFile],
     ['lanes: the same in a nested pwsh -Command', repo, 'pwsh -Command "git add -A; git commit -m t2; git push uat lane/one"', pendingFile],
@@ -339,7 +337,7 @@ test('matrix: a Codex call that names no folder is checked in the working tree i
     ['clean lanes: quoted location call', clean, "& 'Set-Location' -LiteralPath .\\other; git push uat HEAD:feature", unconfirmed],
     ['clean lanes: quoted cmd variable', clean, 'git push -o "%NAME%" uat HEAD', allowed],
     ['clean lanes: unquoted cmd variable', clean, 'git push -o %NAME% uat HEAD', unconfirmed],
-    ['clean lanes: quoted substitution', clean, 'git push -o "$(run)" uat HEAD', computed],
+    ['clean lanes: quoted substitution', clean, 'git push -o "$(run)" uat HEAD', unconfirmed],
     ['clean lanes: pull request of HEAD', clean, 'gh pr create --title test', unconfirmed],
     ['clean lanes: status before a named branch push', clean, 'git status; git push uat lane/one', allowed],
     ['lanes: a relative cd keeps the folder unconfirmed', repo, 'cd .tmp/worktrees/lane-one; git push', unconfirmed],

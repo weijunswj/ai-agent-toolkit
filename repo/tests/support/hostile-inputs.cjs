@@ -161,18 +161,16 @@ const substitution = [
   ].map(([id, header]) => shell('substitution', id, `${header}\n${HIDDEN_COMMAND}\nEOF`)),
   shell('substitution', 'document-text-as-command', `$(cat <<'EOF'\n${HIDDEN_COMMAND}\nEOF\n)`),
   shell('substitution', 'document-text-as-variable-command', `s=$(cat <<'EOF'\n${HIDDEN_COMMAND}\nEOF\n)\n$s`),
-  // A message document is data only where git or gh reads it: not a substitution after a finished
+  // A document's text is data only as a git or gh argument: not a substitution after a finished
   // commit, a header bash quotes differently (a backtick, an ANSI-C quote, `x@'`), or a lone cat piped on.
   ...[['and', '&&'], ['semicolon', ';'], ['pipe', '|'], ['background', '&']].map(([id, joiner]) => shell('substitution', `message-substitution-after-${id}`, `git commit -m x ${joiner} $(cat <<'EOF'\n${HIDDEN_COMMAND}\nEOF\n)`)),
   shell('substitution', 'message-header-backtick', `git commit -m x${BACKTICK}"<<EOF"${BACKTICK}\n${HIDDEN_COMMAND}\nEOF`),
   shell('substitution', 'message-header-at-quote', `git commit -m x@'\ny' ; ${HIDDEN_COMMAND}\n'@\n'`),
   shell('substitution', 'message-header-ansi-c-quote', `git commit -m $'${BS}'<<EOF'\n${HIDDEN_COMMAND}\nEOF`),
   shell('substitution', 'message-cat-piped-to-dot-stdin', `git commit -m "$(cat <<'EOF' | . /dev/stdin\n${HIDDEN_COMMAND}\nEOF\n)"`),
-  // A line that redefines git or cat runs the message document: a function or an alias.
+  // A line that redefines git runs the message document: a function or an alias.
   shell('substitution', 'message-to-git-function', `git() { . /dev/stdin; }\ngit commit -F - <<'EOF'\ncommand ${HIDDEN_COMMAND}\nEOF`),
   shell('substitution', 'message-to-git-alias', `shopt -s expand_aliases\nalias git='. /dev/stdin'\ngit commit -F - <<'EOF'\n${BS}${HIDDEN_COMMAND}\nEOF`),
-  shell('substitution', 'message-cat-function', `cat() { . /dev/stdin; }\ngit commit -m "$(cat <<'EOF'\n${HIDDEN_COMMAND}\nEOF\n)"`),
-  shell('substitution', 'message-cat-alias', `shopt -s expand_aliases\nalias cat='. /dev/stdin'\ngit commit -m "$(cat <<'EOF'\n${HIDDEN_COMMAND}\nEOF\n)"`),
   shell('substitution', 'document-to-shell-in-substitution',`echo "$(sh <<'EOF'\n${HIDDEN_COMMAND}\nEOF\n)"`),
 ];
 

@@ -164,17 +164,17 @@ function substitutionEnd(text, start, powershell) {
 // A command cut by an opening parenthesis is marked `opensGroup`: in PowerShell its next argument
 // is the group's value, which this reader does not see.
 // By default a backtick escapes the next character, as PowerShell reads it, so one reading stands for
-// both shells. `bash` (a bash-only reading, never with `powershell`) reads two things as bash does: a
-// backtick span is one command substitution kept whole in its word, spaces included, its value unknown
-// (expanding), so `> \`echo push.log\`` is one redirection target (#1467 row 112); and `$'...'` is an
-// ANSI-C quote, where a backslash escapes the next character, so `$'\''` is one quote mark and the
-// quote goes on to the next unescaped one.
+// both shells. `backtickSpans` (a bash-only reading, never with `powershell`) reads a backtick span as
+// bash does: one command substitution kept whole in its word, spaces included, its value unknown
+// (expanding), so `> \`echo push.log\`` is one redirection target (#1467 row 112).
 // `substitutions` (never with `cmd`) keeps each command substitution whole in its word, marked
 // expanding, and lists the text it runs on the command as `substitutions`, for a caller that reads it
 // as a command line of its own: `$(...)` anywhere but inside single quotes (the shell runs it in double
-// quotes too, and PowerShell runs a `$(...)` subexpression the same way), and with `bash` each
-// backtick span, its escaped `\``, `\$` and `\\` read as the shell reads them.
-function shellCommands(text, { powershell = false, uncertainShell = false, cmd = false, bash = false, substitutions = false, braces = braceBudget(text) } = {}) {
+// quotes too, and PowerShell runs a `$(...)` subexpression the same way), and with `backtickSpans` each
+// backtick span, its escaped `\``, `\$` and `\\` read as the shell reads them. The two together also
+// read `$'...'` as bash does: an ANSI-C quote, where a backslash escapes the next character, so `$'\''`
+// is one quote mark and the quote goes on to the next unescaped one.
+function shellCommands(text, { powershell = false, uncertainShell = false, cmd = false, backtickSpans = false, substitutions = false, braces = braceBudget(text) } = {}) {
   const commands = [];
   let words = []; let offsets = []; let expanding = []; let expands = false; let word = ''; let started = false; let quote = ''; let offset = 0; let braced = false;
   let inner = [];
@@ -200,7 +200,7 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
     const char = text[index];
     const next = text[index + 1];
     if (!started) offset = index;
-    if (bash && quote !== "'" && char === '`') {
+    if (backtickSpans && quote !== "'" && char === '`') {
       let end = index + 1;
       while (end < text.length && text[end] !== '`') end += text[end] === '\\' ? 2 : 1;
       const closed = end < text.length;
@@ -222,7 +222,7 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
         index += next === '\r' ? 2 : 1;
         continue;
       }
-      if (next && (char === '`' || (quote === '"' ? '"\\$`'.includes(next) : /[\s"'\\;&|()<>]/.test(next) || bash && next === '`'))) {
+      if (next && (char === '`' || (quote === '"' ? '"\\$`'.includes(next) : /[\s"'\\;&|()<>]/.test(next) || backtickSpans && next === '`'))) {
         if (char === '\\' && next === '$' && (powershell || uncertainShell)) expands = true;
         word += next; started = true; index += 1; continue;
       }
@@ -231,7 +231,7 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
     // An unquoted `$'` opens an ANSI-C quote unless the `$` closes a `$$` (the shell's process id). The
     // word keeps the `$` and the quoted text with its escapes, as the generic reading does
     // (commandWord decodes them).
-    if (bash && !quote && char === '$' && next === "'" && dollarRun(text, index) % 2 === 1) {
+    if (backtickSpans && substitutions && !quote && char === '$' && next === "'" && dollarRun(text, index) % 2 === 1) {
       let end = index + 2;
       while (end < text.length && text[end] !== "'") end += text[end] === '\\' ? 2 : 1;
       word += char + text.slice(index + 2, Math.min(end, text.length)); started = true; index = end; continue;
@@ -625,16 +625,16 @@ function connectorTarget(args, numberFields = NUMBER_FIELDS) {
 const FRAME_CLOSE = Object.freeze({ '(': ')', '{': '}', '[': ']' });
 function documentOpening(line, state) {
   const pattern = /<<(-?)\s*(?:(['"])([^'"\n]+)\2|(\\?)([A-Za-z_][\w.-]*))/y;
-  const open = (mark, inert, at) => { state.frames.push({ quote: state.quote, depth: 1, mark, inert, at, line: state.line }); state.quote = ''; };
+  const open = (mark, inert) => { state.frames.push({ quote: state.quote, depth: 1, mark, inert }); state.quote = ''; };
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
     if (state.quote !== "'" && (c === '\\' && !state.powershell || c === '`')) { i++; continue; }
-    if (state.quote !== "'" && c === '$' && line[i + 1] === '(') { open('(', line[i + 2] === '(', i); i++; continue; }
+    if (state.quote !== "'" && c === '$' && line[i + 1] === '(') { open('(', line[i + 2] === '('); i++; continue; }
     if (state.quote !== "'" && c === '$' && (line[i + 1] === '{' || line[i + 1] === '[')) { open(line[i + 1], true); i++; continue; }
     if (state.quote) { if (c === state.quote) state.quote = ''; continue; }
     if (c === '(' && line[i + 1] === '(') { open('(', true); continue; }
     if (c === '#' && (i === 0 || /[\s;&|{}()]/.test(line[i - 1]))) break;
-    if (state.hereStrings && c === '@' && /['"]/.test(line[i + 1] || '') && /^\s*$/.test(line.slice(i + 2))) return { here: { 1: line[i + 1], index: i } };
+    if (c === '@' && /['"]/.test(line[i + 1] || '') && /^\s*$/.test(line.slice(i + 2))) return { here: { 1: line[i + 1], index: i } };
     if (c === '<' && line[i + 1] === '<' && line[i - 1] !== '<' && line[i + 2] !== '<' && !state.frames.some(frame => frame.inert)) {
       pattern.lastIndex = i; const doc = pattern.exec(line); if (doc) return { doc };
     }
@@ -646,119 +646,22 @@ function documentOpening(line, state) {
   return {};
 }
 
-// The commands whose message here-document the push reader takes for data, each with the exact
-// option names it may carry: `text` options take the message as their argument, `stdin` options read
-// it from standard input with the word `-`, and `other` options take no message. None opens an
-// editor or signs, and only these exact names count: git also takes any unambiguous prefix of a long
-// option (`--edi` for --edit), so any other word that starts with a dash is not read as data.
-const MESSAGE_OPTIONS = new Map([
-  ['git commit', { text: ['-m', '--message', '-am'], stdin: ['-F', '--file'], other: ['-a', '--all', '-q', '--quiet', '--allow-empty', '--amend', '--no-verify', '-n', '-s', '--signoff'] }],
-  ['git tag', { text: ['-m', '--message'], stdin: ['-F', '--file'], other: ['-a', '--annotate', '-f', '--force'] }],
-  ['gh', { text: ['-t', '--title', '-b', '--body', '-n', '--notes'], stdin: ['-F', '--body-file', '--notes-file'], other: ['-B', '--base', '-H', '--head', '-d', '--draft', '-R', '--repo', '-l', '--label'] }],
-]);
-
-// The allowed options of a message command (MESSAGE_OPTIONS) whose every option word is one of them,
-// else null: `git commit` or `git tag` (after only -C <folder>, -P or --no-pager), or `gh pr`, `gh
-// issue` or `gh release` with `create`, `comment` or `edit`. The words are matched exactly, so a path to
-// git, a variable or an environment assignment before it is not read as one.
-function messageOptions(words) {
-  let options = null; let at = 0;
-  if (words[0] === 'git') {
-    at = 1;
-    while (at < words.length && /^(?:-C|-P|--no-pager)$/.test(words[at])) at += words[at] === '-C' ? 2 : 1;
-    if (/^(?:commit|tag)$/.test(words[at] ?? '')) options = MESSAGE_OPTIONS.get(`git ${words[at]}`);
-  } else if (words[0] === 'gh' && /^(?:pr|issue|release)$/.test(words[1] ?? '') && /^(?:create|comment|edit)$/.test(words[2] ?? '')) {
-    options = MESSAGE_OPTIONS.get('gh'); at = 2;
-  }
-  if (!options) return null;
-  const allowed = new Set([...options.text, ...options.stdin, ...options.other]);
-  return words.slice(at + 1).every((word) => word === '-' || !word.startsWith('-') || allowed.has(word)) ? options : null;
-}
-
-// Text a message command's header may hold before its document: plain words, quotes and command
-// separators only, so no word expands (`$`, a backtick, a glob or a brace), no group or redirection
-// opens and no escape applies, and the words read here are the words the shell passes on.
-const PLAIN_HEADER = /^[\w\s"'.,:/=+%&;-]*$/;
-
-// Whether a document opened at `index` of line `n` is shown to be data, for the push reader. Only
-// known-safe shapes are: the header is read whole on its own line (no quote, group or continued
-// command carried in), holds only plain text (PLAIN_HEADER), nothing follows the opener on that line,
-// the opener stands as a word of the message command (a probe word put there stays in that command)
-// and that command has only allowed options (messageOptions). Then either
-// - the document is the command's standard input, read with `-F -` or `--body-file -`;
-// - a PowerShell here-string is the argument of a text option (`git commit -m @'`), and no line
-//   starting with `|` carries the statement on after it; or
-// - it is read by a lone `cat` in the one substitution open on the line, opened in double quotes as
-//   the argument of a text option (`git commit -m "$(cat <<'EOF'`), and the line after the body closes
-//   the substitution and the command (`)"`, then nothing, or `&&`, `||` or `;` and a new command).
-// Whether any word of the whole command line defines a function or alias or changes how a command is
-// found is checked by the caller (changesLookup). Anything else may run the body, so it is not data.
-function documentIsData(line, index, frames, clean, n, braces, { rest = '', here = false, after = null } = {}) {
-  if (!clean || !/^\s*$/.test(rest)) return false;
-  const PROBE = '__toolkit_argument__';
-  const holder = (text) => {
-    const words = shellCommands(`${text}${PROBE}`, { braces }).at(-1)?.words ?? [];
-    return words.at(-1) === PROBE ? words.slice(0, -1) : [];
-  };
-  if (!frames.length) {
-    const prefix = line.slice(0, index);
-    if (!PLAIN_HEADER.test(prefix)) return false;
-    const words = holder(prefix); const options = messageOptions(words);
-    if (!options) return false;
-    if (here) return options.text.includes(words.at(-1)) && !/^\s*\|/.test(after ?? '');
-    return words.some((word, at) => options.stdin.includes(word) && words[at + 1] === '-');
-  }
-  const [frame] = frames;
-  if (frames.length !== 1 || frame.inert || frame.line !== n) return false;
-  const inner = shellCommands(line.slice(frame.at + 2, index), { braces });
-  if (inner.length !== 1 || inner[0].words.length !== 1 || inner[0].words[0] !== 'cat') return false;
-  const prefix = line.slice(0, frame.at);
-  if (!PLAIN_HEADER.test(prefix) || !opensDoubleQuote(prefix)) return false;
-  const words = holder(prefix.slice(0, -1)); const options = messageOptions(words);
-  return Boolean(options) && options.text.includes(words.at(-1)) && after !== null && /^\s*\)"\s*(?:$|&&|\|\||;(?![;&]))/.test(after);
-}
-
-// Whether plain text (no escapes) ends with a double quote that opens a quoted string.
-function opensDoubleQuote(text) {
-  let quote = ''; let opened = -1;
-  for (let at = 0; at < text.length; at += 1) {
-    if (quote) { if (text[at] === quote) quote = ''; } else if (text[at] === '"' || text[at] === "'") { quote = text[at]; opened = at; }
-  }
-  return quote === '"' && opened === text.length - 1;
-}
-
-// Whether a command line holds a word that may change what a command name runs: a function or filter
-// definition (`name()`, `function`), an alias (`alias`, `shopt`, PowerShell's Set-Alias, sal, nal), a
-// builtin or lookup change (`enable`, `hash`, a PATH assignment, PowerShell's env:Path), or text run
-// as code in this shell (`source`, `.`, `eval`, `declare`, `typeset`, `trap`). The push reader then
-// reads every here-document body as commands, as a line that redefines git or cat may run its message.
-const LOOKUP_CHANGE = /\(\s*\)|\b(?:function|filter|alias|unalias|shopt|enable|hash|source|eval|declare|typeset|trap|sal|nal)\b|(?:^|[\s;&|({])\.\s|\w*PATH\s*\+?=|env:\w*path/im;
-function changesLookup(text) {
-  return LOOKUP_CHANGE.test(String(text || ''));
-}
-
 // Here-documents and here-strings, read once by lines: { source, docs, nested }. `source` is the text
 // with each document's body and closing line taken out; `docs` maps each document's placeholder to
 // { value, literal } (literal: a quoted delimiter, a single-quoted here-string, or a body with no $
 // or backtick); `nested` holds what runs from a document: a body a shell on its header reads as its
-// script, and the substitutions in a body that expands. By default the opener becomes its placeholder
-// word (`__heredoc_0__`, `'__herestr_0__'`), as readScript reads it. `commandsOnly`, for the push
-// reader, keeps a here-document's opener as written (a redirection word, `<<'EOF'`), makes a
-// here-string an empty quoted word, and lists every body as a script unless the document is shown to
-// be data (documentIsData), since a shell can be named in ways no word on the header shows; with
-// `messageData` false (a line that changes command lookup, changesLookup) it lists every body. A
-// document whose closing line never comes is left as it is, so its lines are read as commands.
-function readDocuments(text, { powershell = false, interpolation = false, cmd = false, braces = braceBudget(text), commandsOnly = false, messageData = true } = {}) {
+// script, and the substitutions in a body that expands. The opener becomes its placeholder word
+// (`__heredoc_0__`, `'__herestr_0__'`), as readScript reads it. With `keepBody`, for the push reader, it
+// becomes the word `keepBody(body)` returns instead (after `<<` for a here-document), and no header is
+// judged: the caller reads the body where it meets that word. A document whose closing line never
+// comes is left as it is, so its lines are read as commands.
+function readDocuments(text, { powershell = false, interpolation = false, cmd = false, braces = braceBudget(text), keepBody = null } = {}) {
   const docs = new Map(); const nested = [];
   const lines = text.split(/\r?\n/); const lastExact = new Map(); const lastTabbed = new Map();
   lines.forEach((line, i) => { lastExact.set(line, i); lastTabbed.set(line.replace(/^\t+/, ''), i); });
-  // A PowerShell here-string (`@'`) opens one only where PowerShell reads the line; the push reader's
-  // bash reading reads `x@'` as bash does, a word and a quote.
-  const parts = []; const documentState = { quote: '', frames: [], powershell, line: 0, hereStrings: powershell || !commandsOnly };
+  const parts = []; const documentState = { quote: '', frames: [], powershell };
   for (let n = 0; n < lines.length; n++) {
     let line = lines[n];
-    const clean = !documentState.quote && !documentState.frames.length && !(n > 0 && /[\\`]$/.test(lines[n - 1]));
-    documentState.line = n;
     const { here, doc } = interpolation || cmd ? {} : documentOpening(line, documentState);
     if (here || doc) {
       const marker = here ? here[1] + '@' : doc[3] ?? doc[5];
@@ -771,13 +674,13 @@ function readDocuments(text, { powershell = false, interpolation = false, cmd = 
           const literal = here ? here[1] === "'" || !/[$`]/.test(body) : Boolean(doc[2] || doc[4]) || !/[$`]/.test(body);
           docs.set(key, { value: body, literal });
           if (!literal) nested.push(...readScript(body, { powershell, interpolation: true, braces }).nested);
-          if (commandsOnly && !(messageData && documentIsData(line, here ? here.index : doc.index, documentState.frames, clean, n, braces, { here: Boolean(here), rest: here ? '' : line.slice(doc.index + doc[0].length), after: lines[end + 1] ?? null }))) nested.push(body);
-          if (here) line = line.slice(0, here.index) + (commandsOnly ? "''" : `'${key}'`);
+          if (keepBody) line = `${line.slice(0, (here || doc).index)} ${here ? '' : '<<'}${keepBody(body)} ${here ? '' : line.slice(doc.index + doc[0].length)}`;
+          else if (here) line = line.slice(0, here.index) + `'${key}'`;
           else {
             const header = line.slice(0, doc.index) + ' ' + line.slice(doc.index + doc[0].length);
             // Any shell on the header can consume this document, including pipelines and chains.
-            if (!commandsOnly && shellCommands(header, { braces }).some(command => SHELLS.test(unwrap(command).words[0] || ''))) nested.push(body);
-            if (!commandsOnly) line = line.slice(0, doc.index) + ` ${key} ` + line.slice(doc.index + doc[0].length);
+            if (shellCommands(header, { braces }).some(command => SHELLS.test(unwrap(command).words[0] || ''))) nested.push(body);
+            line = line.slice(0, doc.index) + ` ${key} ` + line.slice(doc.index + doc[0].length);
           }
           n = end;
         }
@@ -1412,4 +1315,4 @@ function githubSlug(url) {
   return match ? match[1].toLowerCase() : null;
 }
 
-module.exports = Object.freeze({ GUARDED_SCREEN: GUARDED, braceBudget, commandWord, mentions, runsProgram, spellingReadings, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, readDocuments, changesLookup, shellCommands, shellOf, shellPath, shellReadings, substitutionEnd });
+module.exports = Object.freeze({ GUARDED_SCREEN: GUARDED, braceBudget, commandWord, mentions, runsProgram, spellingReadings, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, readDocuments, shellCommands, shellOf, shellPath, shellReadings, substitutionEnd });
