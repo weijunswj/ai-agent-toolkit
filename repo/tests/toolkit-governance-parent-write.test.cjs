@@ -26,21 +26,27 @@ const CLOUD = Object.freeze({ GITHUB_ACTIONS: 'true', TOOLKIT_PROGRAMME_CLOUD_SW
 const HAND = `# Automation programme\n\nKept by hand.\n\n## DECISIONS\n\n${Array.from({ length: 160 }, (_, i) => `- Decision ${i + 1}: ${'the reason for it, in words. '.repeat(7)}`).join('\n')}\n\n## Children\n\n- [x] #11\n- [ ] #12\n`;
 const TASK = '## What\n\nA check that always passes.\n\n## DONE WHEN\n\n- [ ] The check can fail.\n';
 
+const OLDER = [
+  [11, { title: 'Older finished task', body: 'Done long ago.', state: 'closed' }],
+  [12, { title: 'Older open task', body: `${TASK}\nOpened by hand.\n` }],
+  [13, { title: 'Task of the earlier governance period', body: TASK }],
+  [14, { title: 'Nested under an older task', body: 'A detail.', parent: 12 }],
+  [41, { title: 'The tests check never fails', body: `${TASK}\n<!-- toolkit-weakness:0123456789ab -->\n` }],
+  [42, { title: 'The lint check skips files', body: `${TASK}\n<!-- toolkit-weakness:ba9876543210 -->\n` }],
+];
+const DONE = /^Done: the App is set up and the first sweep drew parent issue #3\.$/m;
+const RUNNING = /^Running: the first sweep is drawing parent issue #3\./m;
+
 // The live case: a parent issue with a long hand-written page and older children, governed once before
 // and turned off since, so the store still holds that period's task files but no parent record.
-function world(t, tasks, { page = HAND, refuse = catalogue => catalogue, sweepLater = false } = {}) {
+function world(t, tasks, { page = HAND, refuse = catalogue => catalogue, sweepLater = false, children = OLDER } = {}) {
   const ctx = merged(t);
   const binding = state.validateBinding(JSON.parse(fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8')));
   const github = new FakeGitHub({ repository: REPOSITORY, store: STORE });
   github.addIssue(PARENT, { title: 'Programme: automation', body: page });
-  github.addIssue(11, { title: 'Older finished task', body: 'Done long ago.', state: 'closed', parent: PARENT });
-  github.addIssue(12, { title: 'Older open task', body: `${TASK}\nOpened by hand.\n`, parent: PARENT });
-  github.addIssue(13, { title: 'Task of the earlier governance period', body: TASK, parent: PARENT });
-  github.addIssue(14, { title: 'Nested under an older task', body: 'A detail.', parent: 12 });
-  github.addIssue(41, { title: 'The tests check never fails', body: `${TASK}\n<!-- toolkit-weakness:0123456789ab -->\n`, parent: PARENT });
-  github.addIssue(42, { title: 'The lint check skips files', body: `${TASK}\n<!-- toolkit-weakness:ba9876543210 -->\n`, parent: PARENT });
+  for (const [number, issue] of children) github.addIssue(number, { parent: PARENT, ...issue });
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => '2026-11-01T00:00:00.000Z', toolkitVersion: '3.200.0' });
-  store.write('child', 13, state.newChild({ repository: REPOSITORY, outcome: { issue: 13, class: 'COMMITTED', parent: PARENT, order: 1 } }), { sha: null, previous: null });
+  if (children === OLDER) store.write('child', 13, state.newChild({ repository: REPOSITORY, outcome: { issue: 13, class: 'COMMITTED', parent: PARENT, order: 1 } }), { sha: null, previous: null });
   new journey.JourneyRecords({ registryOptions: ctx.registryOptions }).keep(ctx.id, { merged: ctx.commit, protection: 'done', shown: ['permissions', 'app'], tasks });
 
   const deps = (environment = {}) => ({ transport: github, binding, originUrl: `https://github.com/${REPOSITORY}.git`, repoRoot: ctx.repo, toolkitVersion: '3.316.0', lockFile: null, leasePause: () => {}, environment });
@@ -52,6 +58,7 @@ function world(t, tasks, { page = HAND, refuse = catalogue => catalogue, sweepLa
     catch (error) { return { status: 2, stdout, stderr: `${stderr}${error.code || 'FAIL'}: ${error.message}\n` }; }
   };
   const sweeps = [];
+  let starts = 0;
   const sweep = () => { github.login = BOT; sweeps.push(programme(['refresh', '--scheduled', '--json'])); github.login = 'owner'; };
   const readers = {
     appReader: appAnswer(true),
@@ -60,11 +67,15 @@ function world(t, tasks, { page = HAND, refuse = catalogue => catalogue, sweepLa
       assert.equal(path.basename(script), 'programme.cjs');
       return programme(args);
     } }),
-    sweepStarter: slug => { assert.equal(slug, REPOSITORY); if (!sweepLater) sweep(); return true; },
+    sweepStarter: slug => { assert.equal(slug, REPOSITORY); starts += 1; if (!sweepLater) sweep(); return true; },
     sweepRunReader: () => null,
     parentPageReader: (slug, issue) => github.issues.get(issue).body,
   };
-  return { ctx, github, sweeps, sweep, setup: (more = {}) => setupRun(ctx, { ...readers, ...more }), parent: () => store.read('parent', PARENT).doc, records: () => new journey.JourneyRecords({ registryOptions: ctx.registryOptions }).answers(ctx.id) };
+  // GitHub's list of sweep runs: the setup merge's own run, then one finished run per sweep setup started.
+  // `ahead` is how far this computer's clock runs ahead of GitHub's.
+  const finishedRuns = ({ ahead = 0 } = {}) => () => ({ status: 'completed', conclusion: 'success', url: `https://github.com/${REPOSITORY}/actions/runs/${starts + 1}`,
+    created_at: new Date(Date.now() - ahead - (starts ? 0 : 5 * 60000)).toISOString() });
+  return { ctx, github, store, seed: readers.parentSeed, sweeps, finishedRuns, sweep, setup: (more = {}) => setupRun(ctx, { ...readers, ...more }), parent: () => store.read('parent', PARENT).doc, records: () => new journey.JourneyRecords({ registryOptions: ctx.registryOptions }).answers(ctx.id) };
 }
 
 for (const [name, tasks] of [
@@ -93,6 +104,91 @@ for (const [name, tasks] of [
   assert.ok(page.includes('- Decision 160: '), 'the hand-written page stays');
   for (const issue of [12, 13, 41, 42]) assert.ok(page.includes(`#${issue}`), `#${issue} is on the page`);
   assert.deepEqual(w.records(), {}, 'finished: the setup answers are forgotten');
+});
+
+// What an earlier governance period left, drawn by its own setup and settled by its own sweeps: { page, record }.
+async function earlier(t, options = {}) {
+  const old = world(t, [], options);
+  await old.setup();
+  old.sweep();
+  return { page: old.github.issues.get(PARENT).body, record: old.parent() };
+}
+
+// Step 7's wait always has an input that ends it: governance off and on again with nothing changed on the
+// tasks draws the very same status block, so this setup's own finished sweep ends the wait, not the block.
+const open = numbers => numbers.map(number => [number, { title: `Open task ${number}`, body: TASK }]);
+for (const [name, children] of [['no', []], ['one', open([12])], ['three', open([12, 13, 14])]]) test(`governance turned off and on again with nothing changed finishes once this setup's sweep ends: ${name} open tasks`, async t => {
+  const { page: left } = await earlier(t, { children });
+  const w = world(t, [], { page: left, children });
+  const sweepRunReader = w.finishedRuns();
+  assert.match((await w.setup({ sweepRunReader })).out, RUNNING);
+  const done = await w.setup({ sweepRunReader });
+  assert.match(done.out, DONE, done.out);
+  assert.equal(journey.drawnBlock(w.github.issues.get(PARENT).body), journey.drawnBlock(left), 'the same tasks draw the same block');
+  assert.equal(w.sweeps.length, 1);
+});
+
+test('this setup\'s sweep run is told from older runs by GitHub\'s times, so a wrong clock here never keeps step 7 waiting', async t => {
+  const children = open([12]);
+  const w = world(t, [], { page: (await earlier(t, { children })).page, children });
+  const sweepRunReader = w.finishedRuns({ ahead: 3 * 60000 });
+  assert.match((await w.setup({ sweepRunReader })).out, RUNNING);
+  const done = await w.setup({ sweepRunReader });
+  assert.match(done.out, DONE, done.out);
+});
+
+test('a page that grew too long to draw since the earlier period still stops, though its old block is there', async t => {
+  const children = open([12]);
+  const { page: left } = await earlier(t, { children });
+  const page = left.replace('## DECISIONS\n', `## DECISIONS\n\n${'More words kept by hand. '.repeat(1060)}\n`);
+  assert.ok(page.length > 60000 && page.length < 65536, String(page.length));
+  const w = world(t, [], { page, children });
+  const sweepRunReader = w.finishedRuns();
+  for (let round = 0; round < 3; round += 1) {
+    assert.match((await w.setup({ sweepRunReader })).out, RUNNING);
+    const stopped = await w.setup({ sweepRunReader });
+    assert.match(stopped.out, /^Stopped: the first sweep finished \(success\) without drawing parent issue #3 /m, stopped.out);
+  }
+  // Shortened, the next run finishes: the hold ends with the sweep that draws the page.
+  w.github.issues.get(PARENT).body = left;
+  let last = await w.setup({ sweepRunReader });
+  if (RUNNING.test(last.out)) last = await w.setup({ sweepRunReader });
+  assert.match(last.out, DONE, last.out);
+});
+
+test('a run that finished with success but swept nothing is no drawing of an unchanged page', async t => {
+  const children = open([12]);
+  const w = world(t, [], { page: (await earlier(t, { children })).page, children, sweepLater: true });
+  const sweepRunReader = w.finishedRuns();
+  assert.match((await w.setup({ sweepRunReader })).out, RUNNING);
+  assert.match((await w.setup({ sweepRunReader })).out, /^Stopped: the first sweep finished \(success\) without drawing parent issue #3 /m);
+});
+
+// The page is noted before this setup starts its sweep, whatever happened to the parent record first.
+test('an earlier page is never read as this setup\'s drawing before its sweep ran: a kept record, an unreadable page, a lost answer', async t => {
+  const { page: left, record } = await earlier(t);
+  const tasks = [{ issue: 41, first: true }];
+  const finish = async (name, w, more = {}) => {
+    const sweepRunReader = () => null;
+    const waiting = await w.setup({ sweepRunReader, ...more });
+    assert.match(waiting.out, RUNNING, `${name}: ${waiting.out}`);
+    assert.match((await w.setup({ sweepRunReader })).out, RUNNING, `${name}: a later run still waits`);
+    w.sweep();
+    const done = await w.setup({ sweepRunReader: w.finishedRuns() });
+    assert.match(done.out, DONE, `${name}: ${done.out}`);
+  };
+  const keptRecord = world(t, tasks, { page: left, sweepLater: true });
+  keptRecord.store.write('parent', PARENT, record, { sha: null, previous: null });
+  await finish('the store kept the parent record', keptRecord);
+
+  const unreadable = world(t, tasks, { page: left, sweepLater: true });
+  let reads = 0;
+  await finish('the page could not be read', unreadable, { parentPageReader: () => (reads++ ? left : null) });
+
+  const lost = world(t, tasks, { page: left, sweepLater: true });
+  const stopped = await lost.setup({ parentSeed: (root, catalogue) => { assert.equal(lost.seed(root, catalogue).ok, true); return { ok: false, code: null, message: '' }; } });
+  assert.match(stopped.out, /^Stopped: the parent's programme state could not be written: the programme command gave no answer\./m, stopped.out);
+  await finish('the write landed but its answer was lost', lost);
 });
 
 // A page an earlier governance period drew still shows its status block: it is not this setup's drawing.

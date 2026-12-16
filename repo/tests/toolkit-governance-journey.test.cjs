@@ -764,14 +764,14 @@ function waitClock(start = Date.now()) {
 test('setup --wait waits on a running sweep by itself, prints nothing meanwhile, then shows the drawn result once', async t => {
   const ctx = pastStep5(t);
   const clock = waitClock();
-  let reads = 0;
+  let reads = 0, started = false;
   const run = { status: 'in_progress', conclusion: '', url: 'https://github.com/example-owner/example-repo/actions/runs/9', created_at: new Date().toISOString() };
   const readers = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(true), parentHolder: () => ({ holder: 'toolkit-setup' }),
-    parentSeed: () => ({ ok: true }), sweepStarter: () => true, sweepRunReader: () => run,
-    // The start read it once and each pass reads it once: drawn on the wait's third pass.
-    parentPageReader: () => (++reads > 3 ? DRAWN : 'Programme parent.'), waitClock: clock };
-  const started = await setupRun(ctx, readers);
-  assert.match(started.out, /^Running: the first sweep is drawing parent issue #3\./m);
+    parentSeed: () => ({ ok: true }), sweepStarter: () => { started = true; return true; }, sweepRunReader: () => (started ? run : null),
+    // The start read it twice (before its sweep and after) and each pass reads it once: drawn on the wait's third pass.
+    parentPageReader: () => (++reads > 4 ? DRAWN : 'Programme parent.'), waitClock: clock };
+  const start = await setupRun(ctx, readers);
+  assert.match(start.out, /^Running: the first sweep is drawing parent issue #3\./m);
   const waited = await setupRun(ctx, readers, ['setup', '--wait']);
   assert.equal(waited.code, 0, waited.out);
   assert.equal(clock.sleeps.length, 2, 'one look a minute while it ran');
@@ -785,9 +785,10 @@ test('setup --wait waits on a running sweep by itself, prints nothing meanwhile,
 test('setup --wait ends at its limit with the stop line and the run link, never a second wait', async t => {
   const ctx = pastStep5(t);
   const clock = waitClock();
+  let started = false;
   const run = { status: 'in_progress', conclusion: '', url: 'https://github.com/example-owner/example-repo/actions/runs/9', created_at: new Date().toISOString() };
   const readers = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(true), parentHolder: () => ({ holder: 'toolkit-setup' }),
-    parentSeed: () => ({ ok: true }), sweepStarter: () => true, sweepRunReader: () => run, parentPageReader: () => 'Programme parent.', waitClock: clock };
+    parentSeed: () => ({ ok: true }), sweepStarter: () => { started = true; return true; }, sweepRunReader: () => (started ? run : null), parentPageReader: () => 'Programme parent.', waitClock: clock };
   await setupRun(ctx, readers);
   const waited = await setupRun(ctx, readers, ['setup', '--wait']);
   assert.equal(waited.code, 2, waited.out);

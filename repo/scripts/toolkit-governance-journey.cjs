@@ -317,6 +317,14 @@ function parentOutcomes(tasks, parent) {
 // The mark of the status block on a parent page (its digest), or null when the page has none.
 function drawnBlock(body) { return /<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE [^>]*sha256=([0-9a-f]{12}) -->/.exec(String(body || ''))?.[1] || null; }
 
+// Whether a page whose status block did not change is up to date all the same, once this setup's sweep
+// finished with success: it shows no newer parent revision than the stored record (`stored`, programme.cjs
+// ownerParentHolder), and the sweep did not hold the page as too long to draw.
+function pageSettled(body, parent, stored) {
+  const shown = require('../../skills/github-program-reconciler/scripts/programme-state.cjs').shownRevisions(body).parent;
+  return Boolean(shown && stored && shown.issue === parent && shown.revision <= stored.revision && stored.too_long === false);
+}
+
 // Step 7 stopped at the parent's programme state: [the failing thing, the fix], from the programme
 // command's code and error text. Only what can pass on its own later says to try again. The text is
 // never shown, since it can name the evidence store or a folder on this computer: only a refused
@@ -386,9 +394,10 @@ const SHOWN = Object.freeze(['permissions', 'app']);
 // One record per repository id: { governance: 'yes', store: { repository, named, created }, task_auto_merge,
 // merged (the setup pull request's merge commit, read back), protection ('done' once step 5 read back),
 // tasks (the controller's CI tasks step 5 filed: { issue, first }), shown (steps 6 and 7 shown once),
-// old_block (the status block an earlier governance period left on the parent page, when step 7 wrote the
-// parent), sweep_started (when step 7 started the first sweep, an ISO time), at }. The record is forgotten once
-// the parent reads back drawn, when governance is turned off, and when it reads off after the merge. Never a token, a path outside user state, or anything GitHub returned. An unreadable or
+// old_block (the status block on the parent page before step 7's first sweep, 'none' without one, 'unread' when the
+// page could not be read), old_run (GitHub's time of the newest sweep run before the one step 7 started),
+// sweep_started (when step 7 started the first sweep, an ISO time), at }. The record is forgotten once
+// the parent reads back drawn, when governance is turned off, and when it reads off after the merge. Never a token, a path outside user state, or any text GitHub returned. An unreadable or
 // damaged file reads as no answers, so the steps are asked again rather than guessed.
 class JourneyRecords {
   #file; #now;
@@ -427,8 +436,8 @@ class JourneyRecords {
     if (VALUES.protection.includes(entry.protection)) out.protection = entry.protection;
     if (Array.isArray(entry.shown)) out.shown = SHOWN.filter(step => entry.shown.includes(step));
     if (Array.isArray(entry.tasks)) out.tasks = entry.tasks.filter(task => task && Number.isSafeInteger(task.issue) && task.issue > 0).slice(0, 50).map(task => ({ issue: task.issue, first: task.first === true }));
-    if (/^[0-9a-f]{12}$/.test(String(entry.old_block || ''))) out.old_block = entry.old_block;
-    if (typeof entry.sweep_started === 'string' && Number.isFinite(Date.parse(entry.sweep_started))) out.sweep_started = entry.sweep_started;
+    if (/^(?:[0-9a-f]{12}|none|unread)$/.test(String(entry.old_block || ''))) out.old_block = entry.old_block;
+    for (const time of ['old_run', 'sweep_started']) if (typeof entry[time] === 'string' && Number.isFinite(Date.parse(entry[time]))) out[time] = entry[time];
     return out;
   }
 
@@ -501,5 +510,5 @@ function ownerTextProblems(text) {
 
 module.exports = Object.freeze({
   STEPS, STEP, TOTAL, STORE_NAME, AnswerError, JourneyRecords, RECORDS_BASENAME,
-  SWEEP_WAIT_MINUTES, appLines, cardLines, cardParts, choices, currentStep, doneLine, drawnBlock, drawnLine, heading, mergedLines, parentOutcomes, parentStopped, permissionsLines, ownerTextProblems, parseStep, protectionFacts, protectionLines, pullRequestLines, runningLine, stepReference, stoppedLine, sweepLines,
+  SWEEP_WAIT_MINUTES, appLines, cardLines, cardParts, choices, currentStep, doneLine, drawnBlock, drawnLine, heading, mergedLines, parentOutcomes, parentStopped, permissionsLines, ownerTextProblems, pageSettled, parseStep, protectionFacts, protectionLines, pullRequestLines, runningLine, stepReference, stoppedLine, sweepLines,
 });
