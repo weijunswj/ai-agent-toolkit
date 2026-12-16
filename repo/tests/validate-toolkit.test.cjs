@@ -738,7 +738,7 @@ test('the Toolkit runs the plain-text check and the personal data guard only fro
 });
 
 const VALIDATION_WORKFLOWS = [
-  { relPath: '.github/workflows/validate.yml', required: 'validate', jobs: ['route', 'tests-clock-ahead', 'hook-pack', 'hook-pack-windows', 'issue-closure', 'gate', 'validate'] },
+  { relPath: '.github/workflows/validate.yml', required: 'validate', jobs: ['route', 'tests-clock-ahead', 'hook-pack', 'hook-pack-windows', 'issue-closure', 'gate', 'tests-result', 'validate'] },
   { relPath: '.github/workflows/toolkit-tests.yml', required: 'tests', jobs: ['route', 'tests-linux', 'tests-windows', 'tests-gate', 'tests'] },
 ];
 
@@ -758,10 +758,10 @@ test('every validation job fetches full history before its own validation floor'
 
 test('validation workflow checkout regressions reject missing, shallow, misplaced, overridden, or bypassed acquisition', () => {
   // Each mutation covers, in Validate, the route job, the first test job, the closure backstop, the
-  // gate and the aggregate validator, and in Toolkit Tests, its route job, a leg, the tests-gate and
+  // gate, the wait for the Toolkit Tests result and the aggregate validator, and in Toolkit Tests, its route job, a leg, the tests-gate and
   // the required tests job.
   const targets = [];
-  const jobsToMutate = { validate: ['tests-clock-ahead', 'issue-closure', 'gate', 'validate'], tests: ['tests-linux', 'tests-gate', 'tests'] };
+  const jobsToMutate = { validate: ['tests-clock-ahead', 'issue-closure', 'gate', 'tests-result', 'validate'], tests: ['tests-linux', 'tests-gate', 'tests'] };
   for (const { relPath, required } of VALIDATION_WORKFLOWS) {
     const full = readText(relPath);
     targets.push([`${relPath} first job`, '', full, required]);
