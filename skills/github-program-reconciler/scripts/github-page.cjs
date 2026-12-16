@@ -28,15 +28,17 @@ const MAX_WORK = 40e6;
 const BLOCK_TAGS = 'address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|source|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul';
 const ATTRIBUTE = '[ \\t\\n\\r\\f\\v]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \\t\\n\\r\\f\\v]*=[ \\t\\n\\r\\f\\v]*(?:[^ \\t\\n\\r\\f\\v"\'=<>`]+|\'[^\']*\'|"[^"]*"))?';
 const TAG = `<(?:[A-Za-z][A-Za-z0-9-]*(?:${ATTRIBUTE})*[ \\t\\n\\r\\f\\v]*\\/?|\\/[A-Za-z][A-Za-z0-9-]*[ \\t\\n\\r\\f\\v]*)>`;
-// The HTML block kinds: how each starts and the line that ends it (null: a blank line ends it).
+// The HTML block kinds: how each starts and what a line that ends it holds, in any letter case (null: a blank line
+// ends it). A `--!>` does not end the block, though the comment it holds ends there (see What shows).
 const HTML_BLOCKS = Object.freeze([
-  [/^<(?:script|pre|style|textarea)(?:[ \t>]|$)/i, /<\/(?:script|pre|style|textarea)>/i],
-  [/^<!--/, /-->/],
-  [/^<\?/, /\?>/],
-  [/^<![A-Za-z]/, />/],
-  [/^<!\[CDATA\[/, /\]\]>/],
+  [/^<(?:script|pre|style|textarea)(?:[ \t>]|$)/i, ['</script>', '</pre>', '</style>', '</textarea>']],
+  [/^<!--/, ['-->']],
+  [/^<\?/, ['?>']],
+  [/^<![A-Za-z]/, ['>']],
+  [/^<!\[CDATA\[/, [']]>']],
   [new RegExp(`^<\\/?(?:${BLOCK_TAGS})(?:[ \\t]|\\/?>|$)`, 'i'), null],
 ]);
+const endsBlock = (until, text) => Boolean(until?.some(end => text.toLowerCase().includes(end)));
 const HTML_ALONE = new RegExp(`^${TAG}[ \\t]*$`);
 const FENCE = /^(`{3,}(?=[^`]*$)|~{3,})/;
 const FENCE_END = /^(`{3,}|~{3,})[ \t]*$/;
@@ -156,7 +158,7 @@ class BlockReader {
       leaf = null;
     }
     if (leaf?.type === 'html') {
-      if (leaf.until || !this.blank) { this.#add(leaf); if (leaf.until?.test(this.text.slice(this.at))) this.leaf = null; return; }
+      if (leaf.until || !this.blank) { this.#add(leaf); if (endsBlock(leaf.until, this.text.slice(this.at))) this.leaf = null; return; }
       leaf = null;
     }
     if (this.blank && leaf) leaf = null;
@@ -214,7 +216,7 @@ class BlockReader {
         if (until) {
           const html = start('html', { until: until[1], comment: rest.startsWith('<!--') });
           this.#add(html, this.text.slice(this.at));
-          if (html.until?.test(rest)) this.leaf = null;
+          if (endsBlock(html.until, rest)) this.leaf = null;
           return;
         }
       }
@@ -346,6 +348,20 @@ function inlineCommentEnd(text, at) {
     else i += 3;
   }
   return -1;
+}
+
+// A line's text less the comments that begin and end on it. One that GitHub's Markdown and the page it draws end at
+// different places (`--->`) stays, as words inside it show.
+function withoutComments(text) {
+  let out = '', from = 0;
+  for (let at = text.indexOf('<!--'); at >= 0; at = text.indexOf('<!--', from)) {
+    const end = inlineCommentEnd(text, at);
+    if (end < 0) break;
+    const whole = end <= at + 6 || !/--!?>/.test(text.slice(at + 4, end - 1));
+    out += text.slice(from, whole ? at : end);
+    from = end;
+  }
+  return out + text.slice(from);
 }
 
 // The tags GitHub writes out as text, the ones whose content it drops or moves, the ones that hold nothing, and
@@ -667,4 +683,4 @@ function readPage(text) {
   return found;
 }
 
-module.exports = Object.freeze({ GitHubPage, readPage, MAX_DEPTH });
+module.exports = Object.freeze({ GitHubPage, readPage, withoutComments, MAX_DEPTH });

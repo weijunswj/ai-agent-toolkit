@@ -81,7 +81,10 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         // hook load graph through the graph reader, which loads only Node's own modules, starts only git
         // with read-only subcommands, and only reads files.
         const scope = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-auto-merge-eligible.cjs'), 'utf8');
-        assert.deepEqual([...scope.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-hook-graph.cjs'", "'./toolkit-governance-ready.cjs'"]);
+        assert.deepEqual([...scope.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'../../skills/github-program-reconciler/scripts/github-page.cjs'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-hook-graph.cjs'", "'./toolkit-governance-ready.cjs'"]);
+        // The page reader it reads a pull request body with loads nothing, reads no files and starts nothing.
+        const pageReader = fs.readFileSync(path.join(root, 'skills', 'github-program-reconciler', 'scripts', 'github-page.cjs'), 'utf8');
+        assert.doesNotMatch(pageReader, /\brequire\b|\bimport\b|\bprocess\b|\bfetch\b|\bfs\.|spawn|\bexec(?:Sync|File|FileSync)?\s*\(\s*['"`]/);
         const hookGraph = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-hook-graph.cjs'), 'utf8');
         // Its own loads are its top-level requires, and the only `require(` texts in it (its finding
         // messages name the call from the token they read): Node's own modules and its tokenizer.

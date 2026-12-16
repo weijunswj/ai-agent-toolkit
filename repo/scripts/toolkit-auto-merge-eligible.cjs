@@ -74,7 +74,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { readPage } = require('../../skills/github-program-reconciler/scripts/github-page.cjs');
+const { readPage, withoutComments } = require('../../skills/github-program-reconciler/scripts/github-page.cjs');
 
 // Any repository.
 const GENERAL = Object.freeze([
@@ -626,7 +626,7 @@ function agentUatVerdict(body) {
   if (count !== 1) return refused(count ? String(count) : 'none');
   const [{ line, state: dressed }] = found;
   // The line as written, less a comment that begins and ends on it.
-  const written = AGENT_UAT.exec(line.text.replace(/<!--.*?-->/g, ''));
+  const written = AGENT_UAT.exec(withoutComments(line.text));
   if (!written || line.odd || line.code || line.kind === 'table') return refused(`Agent UAT: ${dressed.replace(/[*_~`]+$/, '').slice(0, 40)}, not on a plain line as Agent UAT: PASSED (<evidence>)`, dressed);
   const [, state, bracket] = written;
   // Whether any text shows (a test, not a clean-up: the line keeps its text as written).

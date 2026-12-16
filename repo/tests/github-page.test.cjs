@@ -141,12 +141,18 @@ test('a failed Agent UAT line the page shows is always counted', () => {
     ['a table cell', ['| run | result |', '|---|---|', `| 1 | ${FAILED} |`, '', LINE]],
     ['after a comment ended by `--!>`', ['<!-- a note --!>', FAILED, '-->', '', LINE]],
     ['in a list item whose fence ended', ['- item', `  ${FENCE}`, FAILED, '', LINE]],
+    // GitHub takes `<!-->` and `<!--->` as whole comments, so the words after them show.
+    ['after a comment that is whole at once', ['Agent UAT: <!--> FAILED -->PASSED (the run)']],
+    ['after the longer comment that is whole at once', ['Agent UAT: <!---> FAILED -->PASSED (the run)']],
+    // Markdown takes these as one comment, and the page drawn from it ends the comment at the first mark.
+    ['after a comment the page ends early', ['Agent UAT: <!-- a ---> FAILED -->PASSED (the run)']],
+    ['after a comment the page ends early at `--!>`', ['Agent UAT: PASSED <!-- a --!> FAILED -->(the run)']],
   ]) for (const [ending, body] of shapes(`Refs #1\n\n${lines.join('\n')}\n`)) {
     const read = uat.agentUatVerdict(body);
     assert.equal(read.passed, false, `${what} (${ending}): ${read.has}`);
   }
   // Control: a failed line the page shows only as code or hides in a comment does not count.
-  for (const lines of [[FENCE, FAILED, FENCE, '', LINE], ['<!--', FAILED, '-->', '', LINE]]) assert.equal(uat.agentUatVerdict(`${lines.join('\n')}\n`).passed, true, lines[0]);
+  for (const lines of [['Agent UAT: <!-- FAILED --><!-- -->PASSED (the run)'], [FENCE, FAILED, FENCE, '', LINE], ['<!--', FAILED, '-->', '', LINE]]) assert.equal(uat.agentUatVerdict(`${lines.join('\n')}\n`).passed, true, lines[0]);
 });
 
 test('the owner UAT line is read only where GitHub draws it as the body\'s own text', () => {
