@@ -6,14 +6,14 @@ const path = require('node:path');
 const test = require('node:test');
 const { spawnSync } = require('node:child_process');
 const train = require('../scripts/toolkit-merge-train.cjs');
-const { fixture, built, MEMBER_BODY } = require('./support/merge-train-fixture.cjs');
+const { ADDED, fixture, built, MEMBER_BODY } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
 
-test('a clean train boards each member at its reviewed head, bumps once at the highest level and verifies', t => {
+test('a clean train boards each member at its reviewed head, bumps once at the level of its changelog notes and verifies', t => {
   const f = fixture(t);
   const one = f.branch('pr-1', { 'b.txt': 'b\n' });
-  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
-  const { result, out } = built(f, [f.member(1, one), f.member(2, two, { bump: 'minor' })]);
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' }, ADDED);
+  const { result, out } = built(f, [f.member(1, one), f.member(2, two)]);
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.deepEqual(result.boarded, [1, 2]);
   assert.deepEqual(result.ejected, []);
@@ -198,10 +198,10 @@ test('a train stacked on a running train combines early, takes no bump and canno
 test('once the running train lands, catchup merges main into the stacked train, adds the bump and it lands', t => {
   const f = fixture(t);
   const one = f.branch('pr-1', { 'b.txt': 'b\n' });
-  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' }, ADDED);
   const first = built(f, [f.member(1, one)]);
   const out = path.join(f.root, 'next.json');
-  const next = train.run(['build', '--manifest', f.manifestFile({ members: [f.member(2, two, { bump: 'minor' })] }, 'next-in.json'), '--branch', 'toolkit-train/two', '--main', 'main', '--onto', first.result.head, '--live', first.open, '--out', out], f.repo, f.opts);
+  const next = train.run(['build', '--manifest', f.manifestFile({ members: [f.member(2, two)] }, 'next-in.json'), '--branch', 'toolkit-train/two', '--main', 'main', '--onto', first.result.head, '--live', first.open, '--out', out], f.repo, f.opts);
   assert.equal(next.stacked, true);
   const manifest = JSON.parse(fs.readFileSync(out, 'utf8'));
   // Main moving under the stacked train refuses catch-up until the running train is in.
@@ -230,6 +230,23 @@ test('once the running train lands, catchup merges main into the stacked train, 
   f.git('add', 'e.txt');
   f.git('commit', '--quiet', '-m', 'main moves again');
   assert.throws(() => train.catchup(f.repo, manifest, { main: 'main', branch: 'toolkit-train/two' }), /already carries its bump: only a stacked train/);
+});
+
+// The release level comes from the notes alone, so a member with none needs no bump, and a major release is
+// the owner's choice at the build (--major), kept in the manifest for every later check.
+test('a train with no changelog notes takes no bump commit, and build --major makes the one bump major', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' }, null);
+  const quiet = built(f, [f.member(1, one)]);
+  assert.deepEqual([quiet.result.ok, quiet.result.level, quiet.result.bump], [true, 'none', null], JSON.stringify(quiet.result));
+  assert.equal(train.run(['verify', '--manifest', quiet.out, '--head', quiet.result.head, '--main', 'main'], f.repo, f.opts).ok, true);
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const out = path.join(f.root, 'major.json');
+  const major = train.run(['build', '--manifest', f.manifestFile({ members: [f.member(2, two)] }, 'major-in.json'), '--branch', 'toolkit-train/two', '--major', '--main', 'main', '--live', f.noTrains, '--out', out], f.repo, f.opts);
+  assert.equal(major.level, 'major', JSON.stringify(major));
+  assert.equal(f.git('show', `${major.head}:VERSION`), '2.0.0');
+  const checked = train.run(['verify', '--manifest', out, '--head', major.head, '--main', 'main'], f.repo, f.opts);
+  assert.deepEqual([checked.ok, checked.level], [true, 'major'], checked.problems.join('\n'));
 });
 
 test('a failed catch-up bump leaves the train at its pre-merge head, and verify refuses a train with no bump', t => {
@@ -313,29 +330,27 @@ test('land checks live heads, main and RISKY owner OKs before it names the one m
   assert.ok(JSON.parse(cli.stdout).problems.some(problem => /main moved since the train was built/.test(problem)));
 });
 
-test('body lists every member with one Bump line, the strictest UAT line and every closing line', t => {
+test('body lists every member, the strictest UAT line and every closing line', t => {
   const f = fixture(t);
   const manifest = train.checkManifest({ members: [
     f.member(1, '1'.repeat(40)),
-    f.member(2, '2'.repeat(40), { bump: 'minor', tier: 'RISKY', uat: 'UAT: OWNER_TEST_NEEDED (try it)', agent_uat: 'Agent UAT: PASSED (fresh chat on the branch)', links: ['Closes #7'] }),
+    f.member(2, '2'.repeat(40), { tier: 'RISKY', uat: 'UAT: OWNER_TEST_NEEDED (try it)', agent_uat: 'Agent UAT: PASSED (fresh chat on the branch)', links: ['Closes #7'] }),
   ] });
   const text = train.body(manifest);
-  assert.match(text, /^\| #1 \| `1{40}` \| NORMAL \| patch \| G2 PASS report for 1 \|$/m);
+  assert.match(text, /^\| #1 \| `1{40}` \| NORMAL \| G2 PASS report for 1 \|$/m);
   assert.match(text, /^Tier: RISKY$/m);
-  assert.match(text, /^Bump: minor$/m);
   assert.match(text, /^UAT: OWNER_TEST_NEEDED \(each member's own test after the merge: #2\)$/m);
   assert.equal(text.match(/^UAT: /gm).length, 1);
   // The body check's agent UAT rule holds for a train with an owner-test member, and only there: the
   // line names each such member with its own evidence (it once said PASSED with none read).
   assert.match(text, /^Agent UAT: PASSED \(#2: fresh chat on the branch\)$/m);
-  assert.deepEqual(require('../scripts/toolkit-pr-body.cjs').lineProblems(text, { toolkit: true }), []);
+  assert.deepEqual(require('../scripts/toolkit-pr-body.cjs').lineProblems(text, {}), []);
   assert.match(text, /^Refs #101 \(member #1, UAT: NOT_REQUIRED\)$/m, 'each link line names its member and that member\'s own UAT state');
   assert.doesNotMatch(text, /^(Closes|Fixes|Resolves) /m, 'no closing line on a train that waits on an owner test');
   assert.match(text, /^Refs #7 \(member #2, UAT: OWNER_TEST_NEEDED; closed by #2's own closing line when the train lands\)$/m);
   assert.doesNotMatch(text, /Generated with|Co-Authored-By/);
   assert.doesNotMatch(text, /Ejected/, 'no section when nothing was ejected');
-  const quiet = train.body(train.checkManifest({ members: [f.member(3, '3'.repeat(40), { bump: 'none', uat: 'UAT: PASSED (owner OK)' })] }));
-  assert.match(quiet, /^Bump: none$/m);
+  const quiet = train.body(train.checkManifest({ members: [f.member(3, '3'.repeat(40), { uat: 'UAT: PASSED (owner OK)' })] }));
   assert.match(quiet, /^UAT: NOT_REQUIRED \(no member needs an owner test: #3\)$/m);
   assert.doesNotMatch(quiet, /^Agent UAT:/m);
   const closing = train.body(train.checkManifest({ members: [f.member(4, '4'.repeat(40), { links: ['Closes #8'] })] }));
@@ -466,7 +481,7 @@ test('the controller, the changelog guide and the repo map describe the train th
   const read = rel => fs.readFileSync(path.join(root, rel), 'utf8');
   const finish = read('repo/controller/evidence-and-finish.md');
   // The owner's landing rule (INT-TK421-1443, -1444, -1446 answer A), as find runs it (landing-route.cjs).
-  assert.match(finish, /\*\*Merge trains:\*\* ready means G2 PASS at an exact head and green CI\. If main can merge, merge; if not, make or board a train; if a train fails, split \(`find` decides\)\./);
+  assert.match(finish, /\*\*Merge trains:\*\* ready means G2 PASS at an exact head and green CI\. If main can merge, merge; if not, make or board a train; if a train fails, split \(`find` decides: run it before any landing; the merge hold and the version bump refuse a lone one it would train\)\./);
   assert.match(finish, /Main free: one ready PR merges alone; two or more land as one train unasked \(`build`\)\./);
   assert.match(finish, /Main busy \(checks running\): a ready PR starts a train and later ready PRs board it \(`join`\); a lone landing in CI holds ready PRs until it merges\./);
   assert.match(finish, /When main frees: `catchup` \(merge main, bump once\), .*; the next ready PR starts the next train\./);
@@ -507,7 +522,7 @@ test('the controller, the changelog guide and the repo map describe the train th
   assert.match(read('repo/CONTROLLER.md'), /\[Roles and routes\]\(controller\/roles-and-routes\.md\) `[0-9a-f]{12}`: before resolving a route or launching, relaying or reviewing a gate, helper or merge-train lane\./);
   assert.match(read('skills/agent-cost-control/SKILL.md'), /\*\*A batch-merge lane is on the ladder\.\*\* Building, verifying and landing a batch merge is mechanical and needs no planning or build session: step 1 \(small, medium\)\. It never resolves a conflict or edits code/);
   assert.match(read('repo/CONTROLLER.md'), /\[Evidence, progress and finish\]\(controller\/evidence-and-finish\.md\) `[0-9a-f]{12}`: before merging,/);
-  assert.match(read('repo/contracts/claude-projects/web-controller-projects/SKILL.md'), /Toolkit PRs hold main's version\. Ready PRs ride rolling merge trains unasked \(cheap, no gates: `CONTROLLER\.md`\); a lone one: the merge thread, before the check and any card, merges `main` in/);
+  assert.match(read('repo/contracts/claude-projects/web-controller-projects/SKILL.md'), /Toolkit PRs hold main's version\. Ready PRs ride rolling merge trains unasked \(cheap, no gates: `CONTROLLER\.md`\); only one `find` says merges alone: the merge thread, before the check and any card, merges `main` in/);
   assert.match(read('repo/contracts/claude-projects/web-controller-projects/tasks/hourly-nudge.md'), /Flag `train due: <PR numbers>` when two or more PRs each have green CI and a G2 PASS at their current head, carry no bump of their own and no merge train holds them/);
 });
 

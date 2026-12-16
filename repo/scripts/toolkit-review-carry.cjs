@@ -20,7 +20,7 @@
 //                    repository) and the sync code is this Toolkit's own, which proves the generated
 //                    text matches its sources.
 //
-// The finder still asks for green required checks, one `Bump:` line, an accepted `UAT:` line and no
+// The finder still asks for green required checks, an accepted `UAT:` line and no
 // footer or other personal data in the title or body (attribution rules on). A RISKY member keeps
 // the owner's merge card: the finder never fills the owner's OK.
 //

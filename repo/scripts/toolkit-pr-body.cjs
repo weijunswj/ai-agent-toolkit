@@ -2,7 +2,7 @@
 'use strict';
 
 // Pull request body pre-flight: the failure it prevents is a pull request that opens, or is edited,
-// with a body CI or the merge check refuses (an AI footer or session link, no UAT line, no Bump
+// with a body CI or the merge check refuses (an AI footer or session link, no UAT
 // line), which costs a full CI run and often a whole review round. Builders run it on the body
 // before every pull request open or body edit, and write the body it prints, so a body that reaches
 // GitHub already passes the body checks (a cloud create still gets the route's footer; the playbook's
@@ -22,15 +22,13 @@
 //     it has none, a default with pull request text and AI attribution on (the output says which), exactly one UAT line the auto-merge check
 //     accepts (toolkit-auto-merge-eligible.cjs, uatVerdict), with `UAT: OWNER_TEST_NEEDED` also
 //     exactly one visible `Agent UAT: PASSED (<evidence>)` line (agent UAT runs every step a tool
-//     reaches before the owner is asked; the merge check does not read this line), and, in the
-//     Toolkit repository, exactly one `Bump: patch|minor|major|none` line (the merge train finder's
-//     rule), and, where the repository is governed (its .github/toolkit-programme.json turns governance
+//     reaches before the owner is asked; the merge check does not read this line), and, where the repository is governed (its .github/toolkit-programme.json turns governance
 //     on, read as the programme sweep reads it), a body under the programme board's pull request page
 //     budget (PR_PAGE_BUDGET characters; the board raises BODY_OVER_BUDGET on a page at or over it,
 //     after adding its own blocks). The success line names only the checks that ran.
-// In the Toolkit repository it also prints a note, never a problem, when the body says `Bump: patch`
-// while one of the branch's changelog fragments has an `### Added` section: the changelog rule says
-// `minor` for a feature, a skill, a command or a new rule, and a wrong level is corrected at merge.
+// In the Toolkit repository it also prints a note, never a problem, when the branch holds no changelog
+// fragment: the release level comes from the fragments, so a forgotten one lands the change with no new
+// version, and installed copies never get it.
 // It writes nothing to GitHub and reads no network. The merge scope (whether the pull request
 // waits for the owner's typed merge) is not a body problem: toolkit-auto-merge-eligible.cjs
 // answers that at merge time.
@@ -49,11 +47,11 @@ const { detectPrText } = require('../../skills/secure-ci-cd/scripts/personal-dat
 const { agentUatVerdict, uatVerdict } = require('./toolkit-auto-merge-eligible.cjs');
 const { validateBinding, bindingEnabled, renderBlock, renderPrNavBlockBody, renderPrStatusBlockBody, NAV_BLOCK_NAME } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { prClaims, namedTasks } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
+const { fragmentFiles } = require('./toolkit-version-at-merge.cjs');
 const { withoutBlocks } = require('../../skills/github-program-reconciler/scripts/programme-page-layout.cjs');
 
 const GUARD = path.join(__dirname, '..', '..', 'skills', 'secure-ci-cd', 'scripts', 'personal-data-guard.cjs');
 const ATTRIBUTION = Object.freeze(['PDG-AI-FOOTER', 'PDG-AI-SESSION-LINK', 'PDG-AI-MARKER']);
-const BUMP = /^Bump: (patch|minor|major|none)[ \t]*$/gm;
 const RULE_LINE = /^ {0,3}(?:-{3,}|\*{3,}|_{3,})[ \t]*$/;
 const TOOLKIT_MARKER = path.join('repo', 'contracts', 'agent-rules', 'global-rules.md');
 const MAX_BODY_BYTES = 512 * 1024;
@@ -61,7 +59,6 @@ const MAX_BODY_BYTES = 512 * 1024;
 // programme-state.cjs; a test keeps the two equal). Bodies once opened over it and were trimmed later.
 const PR_PAGE_BUDGET = 3000;
 const PROGRAMME_FILE = path.join('.github', 'toolkit-programme.json');
-const FRAGMENTS = path.join('repo', 'docs', 'changelog.d');
 const REPO_CONFIG = path.join('.github', 'personal-data-guard.json');
 // The guard config used where the repository has none: pull request text and AI attribution
 // checked, nothing allowed. Only `pr` mode reads it, so the other scopes do not matter here.
@@ -110,7 +107,7 @@ function cleanBody(text) {
 // The hand-fix problems in a cleaned body, apart from the personal-data guard's own findings. Where the
 // repository is governed, every task the body names with Closes or Refs, other than the programme parent
 // (`parent`), needs its one `Rows:` line (programme-rows.cjs); the rows are not looked up here.
-function lineProblems(body, { toolkit, governed = false, parent = null, repository = null }) {
+function lineProblems(body, { governed = false, parent = null, repository = null }) {
   const problems = [];
   if (governed) problems.push(...prClaims(body, { parent, repository }).problems);
   // A body copied from the live page already holds the board's blocks; they are counted once, as redrawn.
@@ -132,10 +129,6 @@ function lineProblems(body, { toolkit, governed = false, parent = null, reposito
     if (agent.count !== 1) problems.push(`${why} (has ${agent.count})`);
     else if (!agent.passed) problems.push(`${why} (has ${agent.has})`);
   }
-  if (toolkit) {
-    const bumps = [...body.matchAll(BUMP)].length;
-    if (bumps !== 1) problems.push(`needs exactly one Bump: patch|minor|major|none line at the start of a line (has ${bumps})`);
-  }
   return problems;
 }
 
@@ -151,18 +144,7 @@ function boardBlocks(body, parent, repository = null) {
   return nav.length + status.length + 4;
 }
 
-// Notes that never block: a `Bump: patch` line beside a changelog fragment with an `### Added` section,
-// which the changelog rule makes `minor` (a patch release once shipped a feature that way).
-function bumpNotes(body, root) {
-  const levels = [...body.matchAll(BUMP)].map(match => match[1]);
-  if (levels.length !== 1 || levels[0] !== 'patch') return [];
-  let names = [];
-  try { names = fs.readdirSync(path.join(root, FRAGMENTS)).filter(name => name.endsWith('.md') && name !== 'README.md').sort(); } catch { return []; }
-  const added = names.filter(name => {
-    try { return /^### Added[ \t]*$/m.test(fs.readFileSync(path.join(root, FRAGMENTS, name), 'utf8')); } catch { return false; }
-  });
-  return added.length ? [`Bump: patch, but the changelog fragment ${added.join(', ')} has an Added section; the changelog rule says minor for a feature, a skill, a command or a new rule, so use Bump: minor unless those items are fixes or wording`] : [];
-}
+const NO_FRAGMENT = 'this branch holds no changelog fragment, so it lands with no new version and installed copies do not get it: add one (repo/docs/changelog.d/README.md) if it changes anything the plugin ships';
 
 function gitRoot(cwd) {
   const run = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', windowsHide: true });
@@ -222,10 +204,10 @@ function readBody(file, cwd, stdin) {
 
 const USAGE = 'Usage: node repo/scripts/toolkit-pr-body.cjs --body-file <file|-> --title <text> --out <file> [--json]\n'
   + 'Removes AI footers, session links and attribution lines, writes the cleaned body to --out, then checks it\n'
-  + 'with the personal-data guard, the UAT line rule, (in the Toolkit repository) the one-Bump-line rule and (in a\n'
+  + 'with the personal-data guard, the UAT line rule, (in a\n'
   + 'governed repository) the 3,000-character pull request page budget, counting the blocks the board adds for\n'
   + 'the tasks the body names. In the Toolkit repository it also notes\n'
-  + 'Bump: patch beside a changelog fragment with an Added section; a note never fails the body.\n';
+  + 'a branch with no changelog fragment; a note never fails the body.\n';
 
 function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = process.stderr, stdin, guard: guardScript = GUARD } = {}) {
   const value = (name) => { const at = argv.indexOf(name); return at >= 0 && at + 1 < argv.length ? argv[at + 1] : undefined; };
@@ -245,13 +227,13 @@ function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = pro
   const toolkit = fs.existsSync(path.join(root, TOOLKIT_MARKER));
   const { governed, parent, repository } = programmeGoverned(root);
   const problems = [
-    ...lineProblems(body, { toolkit, governed, parent, repository }),
+    ...lineProblems(body, { governed, parent, repository }),
     ...guard.findings.map(finding => `the personal-data guard blocks ${finding} (place, class, rule): edit that line`),
     ...(guard.unread ? ['the personal-data guard blocked the title or body, but its report could not be read: run its pr mode directly to see why'] : []),
   ];
   const ok = problems.length === 0;
-  const notes = toolkit ? bumpNotes(body, root) : [];
-  const checked = ['the personal-data guard', 'the UAT line rule', ...(toolkit ? ['the Bump line rule'] : []), ...(governed ? ['the page budget', 'the rows lines'] : [])];
+  const notes = toolkit && !fragmentFiles(root).length ? [NO_FRAGMENT] : [];
+  const checked = ['the personal-data guard', 'the UAT line rule', ...(governed ? ['the page budget', 'the rows lines'] : [])];
   if (json) {
     stdout.write(`${JSON.stringify({ ok, out, removed, problems, notes, guard_config: guard.config }, null, 2)}\n`);
   } else {
@@ -269,4 +251,4 @@ function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = pro
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = Object.freeze({ cleanBody, lineProblems, bumpNotes, main, PR_PAGE_BUDGET });
+module.exports = Object.freeze({ cleanBody, lineProblems, main, PR_PAGE_BUDGET });
