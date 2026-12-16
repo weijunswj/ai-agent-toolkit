@@ -273,9 +273,8 @@ const HOLD_ROUTES = [
   // An encoded PowerShell command: pwsh or powershell, and an option PowerShell reads as -EncodedCommand,
   // ended as the shell ends a word (a space, a quote, `:` or one of `; | & ( ) < >`).
   (text) => /\b(?:pwsh|powershell)\b/i.test(text) && /(?:^|[\s'"])[\p{Pd}/](?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)(?=$|[\s'":;|&()<>])/iu.test(text),
-  // A landing whose gh is filled in (`$G pr merge`, `& ('g'+'h') pr merge`), or whose words are printed
-  // on lines of their own for it (`printf "pr\nmerge\n5" | xargs gh`).
-  (text) => /(?:\b|\\[nrt])(?:merge|sync|api)(?=$|[\s'"\\|;&)])/i.test(text) && (/\bgh\b/i.test(text) || (/[$`(%]/.test(text) && /\b(?:pr|repo|api)(?=$|[\s'"\\])/i.test(text))),
+  // A landing whose words are printed on lines of their own (`printf "pr\nmerge\n5" | xargs gh`).
+  (text) => LANDING_WORD.test(text) && /\bgh\b/i.test(text),
   // More nested shells than the merge hold reads (a brace group may repeat one), and a merge or push it
   // cannot read: nested in another shell, behind brace groups that may spend its brace budget, or too long.
   // The merge hold counts a runner's script again where the outer command also holds it (twice at most),
@@ -297,6 +296,14 @@ const HOLD_ROUTES = [
   (text) => (SCRIPT_FROM_TEXT.test(text) || /\b(?:iex|invoke-expression)\b/i.test(text)) && GH_PIECES.test(text),
   (text) => POSITIONAL.test(text) && (/g\$|\$\{?[0-9@*]\}?h/i.test(text) || GH_PIECE_WORD.test(text)),
 ];
+const LANDING_WORD = /(?:\b|\\[nrt])(?:merge|sync|api|alias)(?![\w.-])/i;
+// A landing with a word filled in (`gh pr $V`, `$G pr merge`, `& ('g'+'h') pr merge`) or another name for gh
+// (`hub pr merge 5`). One spelling may show a word and another keep the mark beside it (`g"h" pr $V`), so each
+// fact is looked for in all of the text's readings.
+function filledLanding(readings) {
+  const some = (pattern) => readings.some((reading) => pattern.test(reading));
+  return (/[$@(`%!]/.test(readings[0]) && (some(/\bgh\b/i) || (some(LANDING_WORD) && some(/\b(?:pr|repo|api|alias)(?![\w.-])/i)))) || some(/\bpr\s[^;|&\n]{0,200}\bmerge\b/i);
+}
 const RUNNER_WORDS = /\b(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|iex|invoke-expression)\b/gi;
 const REREAD_WORDS = /\b(?:eval|iex|invoke-expression|pwsh|powershell|cmd)\b/gi;
 const GH_PIECES = /\bgh\b|\b(?:issue|pr|api)\b|\[char\]|['"]g['"]/i;
@@ -433,7 +440,7 @@ function flagged(input) {
   // As written, as the shell may spell its words, and with cmd.exe's carets dropped (`.ai^-agent-toolkit`).
   const readings = [text, ...spellingReadings(text)];
   if (text.includes('^')) readings.push(text.replace(/\^/g, ''));
-  return readings.some((reading) => FLAGGED.some((screen) => screen(reading)) || HOLD_ROUTES.some((route) => route(reading)));
+  return filledLanding(readings) || readings.some((reading) => FLAGGED.some((screen) => screen(reading)) || HOLD_ROUTES.some((route) => route(reading)));
 }
 const stalledReason = (cause) => `Toolkit could not check this call (${cause}), so it refused it: its checks guard commits, pushes, pull requests, merges, issue closes, Toolkit's own folder and new coding-agent sessions. Retry it; if this repeats, open Codex in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;
 

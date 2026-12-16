@@ -15,6 +15,8 @@ const test = require('node:test');
 const gate = require('../scripts/toolkit-governance-gate.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 const codex = require('../scripts/toolkit-codex-helper-hook.cjs');
+const landing = require('../scripts/toolkit-landing-reader.cjs');
+const { scriptCommands } = require('../scripts/toolkit-shell-call.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const closureGuard = { checkPullRequest: () => ({ status: 'allowed' }) };
 
@@ -132,6 +134,41 @@ const ROUTES = [
   `g"h" alias set lp 'pr merge'`, `gh alias set lp 'pr me'"rge"`, 'gh alias set lp "pr $V"', 'gh alias import aliases.yml',
 ];
 
+// The same landings in the spellings the PR 2134 review found still passing, by the rule that reads each.
+const RULES = {
+  // A name the command itself defines: half a landing in an alias or a function, the rest after its name.
+  defined: [
+    "git -c alias.m='!gh pr' m merge 5 --merge", "git config --global alias.m '!gh pr'; git m merge 5", "git config alias.g '!gh'; git g pr merge feature-x",
+    "alias p='gh pr'\np merge 5", "alias g=gh p='gh pr'; p merge 5", 'g() { gh "$@"; }; g pr merge feature-x', 'gh alias set p pr; gh p merge 5 --merge', 'gh alias set --clobber p pr && gh -R owner/a p merge 5',
+    'gh alias set a api; gh a -X PUT repos/owner/a/pulls/5/merge',
+  ],
+  // What xargs, parallel or a cmd loop puts its input in, whatever it is called.
+  fed: [
+    'echo merge | xargs -I% gh pr % 5', 'echo merge | xargs -n 1 -I % gh pr % 5', 'echo merge | xargs -0I@ gh pr @ 5', 'echo merge | xargs -iX gh pr X 5', 'echo merge | xargs --replace=R gh pr R 5', 'echo pr | xargs -I% gh % merge 5',
+    "echo merge | xargs -I% sh -c 'echo a; gh pr % 5'", 'echo ge | xargs -I% gh pr mer% 5', 'echo merge | xargs -I% gh api -X PUT repos/owner/a/pulls/5/%', 'parallel gh {1} {2} 5 ::: pr ::: merge',
+    'cmd /c "for %i in (merge) do gh pr %i 5"', 'cmd /v:on /c "set V=merge& gh pr !V! 5"', 'cmd /c "set V=merge& call gh pr %V:~0% 5"',
+  ],
+  // A redirection of any form between the words.
+  redirected: ['>|/dev/null', '3>&-', '<&0', '3<&-', '{fd}>/dev/null', '<<< x', '< <(true)', '2>"a b"', '&>>/dev/null'].flatMap(form => [`gh pr ${form} merge 5`, `gh ${form} pr merge 5`]),
+  // Another name for gh with a branch as the target, and a program's argument list.
+  renamed: ['./hub pr merge feature-x --merge', 'hub pr -R owner/a merge feature-x', 'sudo hub pr merge feature-x', 'Set-Alias g gh; g pr merge feature-x', `node -e "require('child_process').spawnSync('gh',['pr','merge','5'])"`, "mapfile -t A <<< $'pr\\nmerge\\n5'; gh \"${A[@]}\""],
+  // An API write whose method or path is filled in, or written as GitHub also reads it.
+  api: [
+    'W=merges; gh api -X POST repos/owner/a/$W -f base=main -f head=x', 'P=repos/owner/a/merges; gh api $P -f base=main', 'M=PUT; W=merge; gh api -X $M repos/owner/a/pulls/5/$W', 'O="-X PUT"; W=merge; gh api $O repos/owner/a/pulls/5/$W', 'O="-X PUT"; W=merge; gh api repos/owner/a/pulls/5/$W $O',
+    'gh api -X PUT repos/owner/a/pulls/5/${X}ge', 'gh api -X PUT "repos/owner/a/pulls/5/${W}?x=1"', 'gh api -X PUT repos/owner/a/p$X/5/merge', 'gh api -X PUT repos/owner/a/pulls/5/%6Derge', 'gh api -X PUT repos/owner/a/pulls//5/merge',
+    'R=heads/main; gh api -X PATCH repos/owner/a/git/refs/$R -f sha=a', 'R=refs/heads/main; gh api -X PATCH repos/owner/a/git/$R -f sha=a', 'gh api -X PATCH repos/owner/a/git/refs/heads/ma$X -f sha=a', 'gh api -X PATCH repos/owner/a/git/refs/heads%2Fmain -f sha=a',
+    'M=mergePull; gh api graphql -f query="mutation { m: ${M}Request(input:{pullRequestId:\\"x\\"}){clientMutationId}}"',
+  ],
+  // A gh alias whose expansion is filled in or read from stdin, or that names merge anywhere.
+  alias: ['gh alias set x "$MERGE"', 'gh alias set x $(cat merge.txt)', 'gh alias set x $(echo merge)', 'gh alias set x "$(cat f)"', 'gh alias set x `cat f`', "echo 'pr merge' | gh alias set x -", "gh alias set x - <<'E'\npr merge\nE", 'cat f | gh alias set x - --clobber', 'gh alias set x < f', 'gh alias set merge-notes "issue list"'],
+};
+// Red before: 64 of these 71 commands passed on main. Main refused four of the aliases (the first three and
+// the last), which this reader's first version let through.
+test('a landing is refused whatever names it, feeds it, redirects it or fills it in', t => {
+  const ctx = context(t);
+  for (const [rule, commands] of Object.entries(RULES)) assert.deepEqual(passing(ctx, [BASH[0], BASH[2], POWERSHELL[0]], commands), [], rule);
+});
+
 // Red before: 84 of these 87 commands passed with no approval (the brace form and the two `sh -c` forms
 // were already refused), and so did the four beside an approved merge in the next test.
 test('a landing the hold cannot read whole is refused, whatever runs it: a pull request or API merge, a default-branch write, a repository sync or a gh alias', t => {
@@ -148,6 +185,25 @@ test('the screens for a stalled or failed merge check catch every landing the ho
     return [...(codex.flagged(call) ? [] : [`flagged: ${command}`]), ...(hold.mayMerge(call) ? [] : [`mayMerge: ${command}`])];
   });
   assert.deepEqual(missed, []);
+});
+
+// Every spelling of each word of a landing, put together: what the reader refuses, both screens refuse.
+// Red before: they missed `g"h" pr $V 5`, `gh "pr" $V 5`, `gh pr -R o/a $V 5` and their kin.
+test('the screens are never narrower than the reader on generated spellings', () => {
+  const programs = ['gh', 'g"h"', 'g\\h', '$G', '${G}', 'gh.exe', '$(echo gh)', '`echo gh`', "$'\\x67h'", '%G%', '& $g', './hub'];
+  const nouns = ['pr', 'p"r"', '$P', '-R o/a pr', 'p\\r', "p$'\\x72'", 'pr -R o/a', 'pr >|f', 'api -X PUT', 'api -X $M', 'repo', 'alias set x'];
+  const verbs = ['merge 5', 'mer"ge" 5', '$V 5', '"$v" 5', '$(echo merge) 5', 'repos/o/a/pulls/5/$W', 'repos/o/a/git/refs/$R -f sha=a', '$V o/a', '3>&- $V 5', '%i 5', '-', 'merge feature-x'];
+  const around = [text => text, text => `watch '${text}'`, text => `echo ${text} | bash`, text => `V=merge; P=pr; G=gh; ${text}`, text => `echo merge | xargs -I% ${text}`];
+  const missed = []; let refusals = 0;
+  for (const wrap of around) for (const program of programs) for (const noun of nouns) for (const verb of verbs) {
+    const command = wrap(`${program} ${noun} ${verb}`);
+    if (!landing.mayHoldUnreadLanding(command, { commands: scriptCommands(command, { powershell: false, uncertainShell: false }) || [], alwaysRefused: landing.alwaysRefusedApi(() => 'main') })) continue;
+    refusals += 1;
+    if (!landing.landingWords(command)) missed.push(`landingWords: ${command}`);
+    if (!codex.flagged({ tool_name: 'Bash', tool_input: { command } })) missed.push(`flagged: ${command}`);
+  }
+  assert.deepEqual(missed, []);
+  assert.ok(refusals > 3000, `only ${refusals} of the generated commands are landings`);
 });
 
 test('an approval for one merge lets no unread landing beside it through, and the plain approved merge still passes', t => {
@@ -178,6 +234,12 @@ test('an ordinary command that only mentions merging passes', t => {
     "cat > notes.md <<'EOF'\nThe pr merge card approves one merge.\nEOF", `gh pr create --title "Merge hold" --body "$(cat <<'EOF'\nThe pr merge hold reads more forms.\nEOF\n)"`,
     'alias g=git; g merge main', 'g() { git "$@"; }; g merge main', 'gh "$@"; echo done', 'gh alias list', "gh alias set co 'pr checkout $1'", 'gh repo view owner/merge-tools',
     'gh pr comment 5 --body "$BODY"; echo merge', 'V=view; gh repo $V owner/a; echo merge',
+    // The rules of the test above, each beside its near miss.
+    'alias g=git; g merge main; gh pr view 5', "git config alias.m 'merge --no-ff'; git m feature; gh pr checks 5", 'view() { less "$1"; }; gh pr view 5; view merge.md', 'gh alias set v "pr view"; gh v 5', 'gh alias set co "pr checkout"',
+    'cat prs | xargs -I% gh pr view % --json mergeable', 'cat f | xargs -I% git merge %; gh pr view 5', 'ls | xargs grep -li merge; gh pr list', 'gh pr view 5 >|out.txt; git merge main', 'gh pr diff 5 > "merge notes.diff"', 'gh pr comment 5 --body "a -> b, <!-- merge -->"',
+    'for s in pr merge sync; do echo $s; done', "node -e \"spawnSync('git',['merge','main'])\"; gh pr view 5", 'cmd /c "for %i in (5 6) do gh pr view %i"',
+    'gh api -X PATCH "repos/owner/a/git/refs/heads/feature-$X" -f sha=abc', 'gh api -X PATCH "repos/owner/a/git/refs/tags/$T" -f sha=abc', 'gh api repos/owner/a/git/refs -f ref="refs/heads/$B" -f sha=abc', 'gh api "repos/$O/$R/git/ref/heads/$B"',
+    'W=comments; gh api -X POST repos/owner/a/issues/5/$W -f body=merge', 'gh api -X PATCH "repos/$R/pulls/$N" -f body="merge this next"', 'gh api -X PUT "repos/$O/$R/contents/$P" -f message="merge note"', 'gh api -X "$M" "repos/$R/labels/$L"', 'gh api "$URL"; git merge main', 'gh api "repos/$R/pulls/$N" $OPTS',
   ]), []);
   assert.deepEqual(refused(ctx, POWERSHELL, [
     'git merge origin/main', '$n = 619; gh pr view $n --json mergeable', 'Get-ChildItem *merge* | % { & $node $_ }', "Select-String -Path a.md -Pattern 'pr merge'",
@@ -192,7 +254,10 @@ test('hostile shapes beside an unread landing never let it through, and the read
   const shapes = hostile.cases(hostile.FAMILIES).filter(shape => typeof shape.text === 'string' && shape.text.length < 4096);
   hostile.expectDefaultDeny(assert, text => !decide(ctx, BASH[0], `${text}\nG=gh; $G ${MERGE}`), shapes.filter(shape => shape.syntax !== 'yaml'));
   for (const piece of ['$(', '`', '${x', '$a ', 'gh pr ', 'gh $a ', '$a $b pr ', 'gh api pulls/', 'mutation{', '(', 'a.$b/', "'x', ",
-    '*', 'gh alias set ', 'gh api ', '--repo=gh ', '>gh ', '$a --repo=x ', 'x pr merge 5 ']) {
+    '*', 'gh alias set ', 'gh api ', '--repo=gh ', '>gh ', '$a --repo=x ', 'x pr merge 5 ',
+    // Red before: a run of digits, and an option or a redirection beside many gh words, took four times as
+    // long for twice the text.
+    '1', '-R gh ', '-R $a ', '> gh ', '< gh ', '--repo gh ', '> ', '>"', '<(', 'alias a=gh ', 'f() gh f ', 'alias.a=gh a ', 'xargs -I% ', 'gh api repos/$a/$b ', 'gh pr -x ']) {
     const result = hostile.timing(text => decide(ctx, BASH[0], text), size => piece.repeat(Math.floor(size / piece.length)), { maxSize: 1 << 17, runs: 1 });
     assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
   }
