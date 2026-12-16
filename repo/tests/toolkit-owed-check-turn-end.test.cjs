@@ -217,6 +217,16 @@ test('red-first: a clock that moves back in a turn lifts no limit and hides no w
   assert.match(cut.end().output.reason, /The last check was cut off by the host's time limit/);
 });
 
+test('red-first: a memory that already holds the last stop is not behind when the host\'s row for it has not landed', t => {
+  // An earlier stop of this turn is on file; the row of the next one lands late.
+  const chat = Chat.make(t).open().sides(1).stopped();
+  assert.equal(chat.fx.raw({ last_assistant_message: '.', stop_hook_active: false }).outcome, 'BLOCK');
+  chat.wait(1000);
+  const back = chat.fx.raw({ last_assistant_message: '.', stop_hook_active: true });
+  assert.equal(back.outcome, 'SENT_BACK', 'the list passed over still goes back');
+  assert.doesNotMatch(back.output.reason, /could not be saved/);
+});
+
 test('red-first: two hooks that stop the same turn end are one stop of that turn', t => {
   // The host writes one row per hook with the id of that turn end (1,867 of 1,867 rows on one computer, 17 Dec 2026).
   const chat = Chat.make(t).open().sides(1);

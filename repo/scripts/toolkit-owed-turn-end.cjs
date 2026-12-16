@@ -70,12 +70,12 @@ const turnName = turn => (turn ? `${turn.index}:${turn.at}` : null);
 const waitable = item => !OWNERS.has(item.section) && !ANSWERED.has(item.section) && !TOLD_ONCE.has(item.section);
 
 // Another check of this chat, or a virus scan, can hold the file for a moment on Windows: `work` is tried again
-// for up to about a sixth of a second.
+// for up to about a second: at full CPU a sixth of a second was too short for 5 of 6,400 saves (17 Dec 2026).
 const BUSY = new Set(['EPERM', 'EACCES', 'EBUSY']);
 function patiently(work) {
   for (let tries = 1; ; tries += 1) {
     try { return work(); } catch (error) {
-      if (tries >= 5 || !BUSY.has(error.code)) throw error;
+      if (tries >= 25 || !BUSY.has(error.code)) throw error;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40);
     }
   }
@@ -169,7 +169,7 @@ class TurnEnd {
   get behind() {
     const { turns = [], stops = [] } = this.#transcript || {};
     const { mark } = this.#memory;
-    if (this.#after) return !(mark && mark.turn === turnName(turns.at(-1)) && mark.stops === this.#stops - 1);
+    if (this.#after) return !(mark && mark.turn === turnName(turns.at(-1)) && mark.stops >= this.#stops - 1);
     if (this.cutOff) return false;
     const last = stops.findLastIndex(count => count > 0);
     const marked = turns.findIndex(turn => turnName(turn) === mark?.turn) + 1;
