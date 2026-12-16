@@ -1094,7 +1094,7 @@ test('a brief that only mentions merging starts at any length; a line that start
     for (const tool of Object.keys(PROMPT_CALLS)) assert.match(decide(ctx, prompted(ctx, tool, `Brief:\n${line}`))?.deny || '', PLANTED_REFUSAL, `${tool}: ${line}`);
     for (const text of [`${LONG_FILLER}${line}\nThanks.`, cutBrief(line, line.slice(5, 10))]) assert.match(decide(ctx, prompted(ctx, 'SendMessage', text))?.deny || '', PLANTED_REFUSAL, `long: ${line}`);
   }
-  assert.deepEqual(hold.approvalsIn(cutBrief(`merge 1409 ${'x'.repeat(400)}`, ' 1409')).map(item => item.pr), [1409], 'the cut line is an approval in the new session');
+  assert.deepEqual(hold.approvalsIn(cutBrief(`merge 1409 ${'x'.repeat(400)}`, ' 1409').slice(0, 8000)).map(item => item.pr), [1409], 'the line a host\'s cut leaves is an approval in the new session');
   // Time: reading every line once keeps a brief of nearly 1 MB quick, and the time grows with its size only.
   const prose1mb = size => `Task #1409 merge-guard rules; merge 618 later, ${'x'.repeat(40)}\n`.repeat(Math.ceil(size / 89)).slice(0, size);
   const timed = hostile.timing(text => decide(ctx, prompted(ctx, 'SendMessage', text)), prose1mb, { maxSize: 1000000 });

@@ -215,8 +215,7 @@ function removeApp(slug, { run = null, reader = null } = {}) {
 
 // Where the owner uninstalls the App: their own installations page, or the organisation's.
 function installationsUrl(slug, ownerType) {
-  const owner = String(slug).split('/')[0];
-  return ownerType === 'Organization' ? `https://github.com/organizations/${owner}/settings/installations` : 'https://github.com/settings/installations';
+  return require('./toolkit-governance-app.cjs').accountPages(slug, ownerType).installationPage;
 }
 
 // ---- by repository name, with no clone (remove toolkit) -------------------------------------------

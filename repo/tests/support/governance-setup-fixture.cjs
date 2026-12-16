@@ -148,4 +148,28 @@ const appAnswer = found => args => {
   return { ok: true, value: { total_count: found ? 1 : 0, [kind]: found ? [{ name: kind === 'variables' ? governanceApp.APP.variable : governanceApp.APP.secret }] : [] } };
 };
 
-module.exports = Object.freeze({ OWNER, SLUG, STORE, SESSION, PROPOSAL, fixture, fakeGitHub, writePlainText, run, merged, setupRun, appAnswer });
+// GitHub's answers about an App already set up on `slug`, as the API gives them: `type` is the account's,
+// `granted` what its installation holds, `own` what the App's own settings list (null: not readable),
+// `installation` other fields of it (null: none listed), `listed` false for a sign-in GitHub refuses the list.
+const CLIENT_ID = 'Iv23fixtureClientId0';
+const ALL_PERMISSIONS = Object.freeze({ ...governanceApp.APP.permissions, metadata: 'read' });
+function appOnGitHub({ slug = 'example-owner/example-repo', type = 'Organization', granted = ALL_PERMISSIONS, own = granted, installation = {}, listed = true, calls = [] } = {}) {
+  const org = slug.split('/')[0];
+  return (args) => {
+    calls.push(args);
+    const url = args[0];
+    if (/\/actions\/(?:variables|secrets)\?/.test(url)) return appAnswer(true)(args);
+    if (url === `repos/${slug}`) return { ok: true, value: { private: true, permissions: { push: true }, owner: { login: org, type } } };
+    if (url === `repos/${slug}/actions/variables/${governanceApp.APP.variable}`) return { ok: true, value: { name: governanceApp.APP.variable, value: CLIENT_ID } };
+    if (url === `orgs/${org}/installations?per_page=100` && type === 'Organization' && listed) {
+      const other = { id: 11, app_id: 1, client_id: 'Iv23other', app_slug: 'other', permissions: ALL_PERMISSIONS, suspended_at: null };
+      const ours = installation && { id: 4242, app_id: 99, client_id: CLIENT_ID, app_slug: 'example-governance', permissions: granted, suspended_at: null, ...installation };
+      const installations = [other, ...(ours ? [ours] : [])];
+      return { ok: true, value: { total_count: installations.length, installations } };
+    }
+    if (url === 'apps/example-governance' && own) return { ok: true, value: { slug: 'example-governance', owner: { login: org, type }, permissions: own } };
+    return { ok: false, reason: 'repository-not-visible' };
+  };
+}
+
+module.exports = Object.freeze({ CLIENT_ID, ALL_PERMISSIONS, appOnGitHub, OWNER, SLUG, STORE, SESSION, PROPOSAL, fixture, fakeGitHub, writePlainText, run, merged, setupRun, appAnswer });

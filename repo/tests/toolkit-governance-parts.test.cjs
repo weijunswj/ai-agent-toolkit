@@ -145,7 +145,6 @@ test('P-9 a missing App or an unusable store is checked again after an hour, so 
 
 test('P-10 once the governance summary reads the App as set up and the store as usable, the next session start says nothing about them', async t => {
   const support = require('./toolkit-governed-fixture-support.cjs');
-  const { APP } = require('../scripts/toolkit-governance-app.cjs');
   const { ToolkitGovernanceCli } = require('../scripts/toolkit-governance.cjs');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'governance-parts-bank-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -159,9 +158,8 @@ test('P-10 once the governance summary reads the App as set up and the store as 
   const lines = () => parts.sessionLines(state, registryOptions, { startCheck: () => {} });
   assert.equal(lines().length, 2, 'precondition: both lines from the saved result');
   // The owner fixes both and opens the bank: its own reads find them set up.
-  const reader = ([url]) => url.includes('/variables') ? { ok: true, value: { total_count: 1, variables: [{ name: APP.variable }] } }
-    : url.includes('/secrets') ? { ok: true, value: { total_count: 1, secrets: [{ name: APP.secret }] } }
-      : url === 'repos/toolkit-test-fixture/store' ? { ok: true, value: { private: true, permissions: { push: true } } } : { ok: false, reason: 'gh-unavailable' };
+  const app = require('./support/governance-setup-fixture.cjs').appOnGitHub({ slug: 'toolkit-test-fixture/parts' });
+  const reader = args => args[0] === 'repos/toolkit-test-fixture/store' ? { ok: true, value: { private: true, permissions: { push: true } } } : app(args);
   let out = '';
   const cli = new ToolkitGovernanceCli({ stdout: { write: s => { out += s; return true; } }, stderr: { write: () => true }, cwd: repo, interactive: false,
     registryOptions, ask: async () => '', refresh: () => ({ refreshed: true }), hookReader: () => null, queueReader: () => null, appReader: reader,

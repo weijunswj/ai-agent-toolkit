@@ -293,10 +293,6 @@
         "count": 2
       },
       {
-        "path": "repo/tests/toolkit-merge-train-route.test.cjs",
-        "count": 2
-      },
-      {
         "path": "repo/tests/toolkit-owed-check-hook.test.cjs",
         "count": 26
       },

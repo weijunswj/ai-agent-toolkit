@@ -102,14 +102,14 @@ test('land names only the bad member and lists its UAT problem with every other 
 // owner-test member's own line: #n)" for #1767 and #1748, whose own bodies have no Agent UAT line. The
 // manifest each member had is rebuilt from the real train table and member body. body now refuses an
 // owner-test member with no line in the manifest, and with one it names that member's own evidence; the
-// rest of the body is the train body GitHub holds. Red on main (1eb40a2): both bodies came out PASSED.
+// rest of the body, from its Tier line on, is the train body GitHub holds. Red on main (1eb40a2): both bodies came out PASSED.
 const REAL = require('./fixtures/merge-train-agent-uat-2026-12.json');
 const ROW = /^\| #(\d+) \| `([0-9a-f]{40})` \| (LIGHT|NORMAL|RISKY) \| (none|patch|minor|major) \| (\S+) \|$/gm;
 const realManifest = real => ({
   repository: 'weijunswj/ai-agent-toolkit',
-  members: [...real.body.matchAll(ROW)].map(([, pr, head, tier, bump, g2]) => {
+  members: [...real.body.matchAll(ROW)].map(([, pr, head, tier, , g2]) => {
     const own = real.members.find(member => member.pr === Number(pr)).body;
-    return { pr: Number(pr), head, g2, tier, bump, uat: /^UAT: .*$/m.exec(own)[0].trim(), links: own.split('\n').map(line => line.trim()).filter(line => /^(?:Closes|Refs) #\d+$/.test(line)) };
+    return { pr: Number(pr), head, g2, tier, uat: /^UAT: .*$/m.exec(own)[0].trim(), links: own.split('\n').map(line => line.trim()).filter(line => /^(?:Closes|Refs) #\d+$/.test(line)) };
   }),
 });
 const EVIDENCE = { 1767: 'fresh Claude Code chat in a clone of the branch: /memory lists AGENTS.md, no CLAUDE.md', 1748: 'refresh governance in a scratch governed repository: Still left list and merge card shown' };
@@ -129,11 +129,13 @@ test('body says Agent UAT: PASSED only from each owner-test member\'s own line (
     const text = train.body(train.checkManifest(manifest));
     const agentLine = `Agent UAT: PASSED (#${owners[0]}: ${EVIDENCE[owners[0]]})`;
     assert.equal(text.match(/^Agent UAT:.*$/gm).join('\n'), agentLine);
-    // Only the Agent UAT line differs from the body the train pull request holds.
+    // From the Tier line on, only the Agent UAT line and the Bump line trains of that day wrote differ from
+    // the body the train pull request holds.
     const real4Dec = real.body.replace(/\r\n/g, '\n').trimEnd();
     assert.match(real4Dec, /^Agent UAT: PASSED \(each owner-test member's own line: #\d+\)$/m);
-    assert.equal(text.trimEnd(), real4Dec.replace(/^Agent UAT: .*$/m, agentLine));
-    assert.deepEqual(require('../scripts/toolkit-pr-body.cjs').lineProblems(text, { toolkit: true }), [], 'the pull request body check passes the train body');
+    const fromTier = body => body.trimEnd().slice(body.indexOf('\nTier: ') + 1);
+    assert.equal(fromTier(text), fromTier(real4Dec).replace(/^Bump: .*\n/m, '').replace(/^Agent UAT: .*$/m, agentLine));
+    assert.deepEqual(require('../scripts/toolkit-pr-body.cjs').lineProblems(text, {}), [], 'the pull request body check passes the train body');
   }
 });
 

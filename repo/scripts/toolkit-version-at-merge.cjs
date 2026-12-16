@@ -18,6 +18,17 @@ const LEVELS = Object.freeze(['patch', 'minor', 'major']);
 // The notes section that says a change adds something older Toolkit copies cannot read, so governed
 // repositories raise min_toolkit to its release (toolkit-readers-first.cjs reads it).
 const OLDER_COPIES_HEADING = '### Older copies must update';
+// The notes section that makes a release minor; notes without one make it a patch.
+const ADDED_HEADING = '### Added';
+
+// The known heading a notes line means, or null: the same words in any case, with odd spacing, closing
+// `#`s, bold marks or a colon, which read as that heading to a person. levelAt reads it as that heading, so a
+// release never comes out a level too low, and fragmentProblems has it written exactly, since the fold and
+// the readers-first check match it to the letter.
+function meantHeading(line) {
+  const words = /^\uFEFF? {0,3}###[ \t]*([^#].*)$/.exec(line)?.[1].replace(/[ \t]+#+[ \t]*$/, '').replace(/[*_:]/g, '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return [ADDED_HEADING, OLDER_COPIES_HEADING].find((heading) => heading.slice(4).toLowerCase() === words) || null;
+}
 
 function nextVersion(version, level) {
   if (!SEMVER.test(version) || !LEVELS.includes(level)) throw new Error('expected a semver version and patch, minor or major');
@@ -181,6 +192,19 @@ function fragmentFiles(workspace) {
     .map((name) => `${FRAGMENT_DIR_REL_PATH}/${name}`);
 }
 
+// The release level a commit's own notes ask for, the one source of it: its fragments and any
+// "## Unreleased" notes, 'minor' where one has an "### Added" section, else 'patch', and 'none' where
+// the commit holds no notes. A major release is the owner's choice at merge, never read from notes.
+function levelAt(workspace, commit) {
+  const listed = git(workspace, ['ls-tree', '-z', '--name-only', commit, `${FRAGMENT_DIR_REL_PATH}/`]);
+  const rels = listed.status === 0 ? listed.stdout.split('\0').filter((rel) => rel.endsWith('.md') && path.posix.basename(rel) !== 'README.md') : null;
+  const texts = rels && filesAtCommit(workspace, commit, [...rels, CHANGELOG_REL_PATH]);
+  if (!texts) throw new Error(`the changelog notes at ${commit} could not be read`);
+  const notes = [...rels.map((rel) => texts.get(rel) || ''), takeUnreleased(texts.get(CHANGELOG_REL_PATH)).notes].filter((text) => text.trim());
+  if (!notes.length) return 'none';
+  return notes.some((text) => text.split(/\r?\n/).some((line) => meantHeading(line) === ADDED_HEADING)) ? 'minor' : 'patch';
+}
+
 // A fragment holds "### Section" headings and bullets, as a CHANGELOG version entry does, with an
 // optional first line "Title: <words>" for the version heading. Returns its problems, if any.
 function fragmentProblems(rel, text) {
@@ -193,6 +217,10 @@ function fragmentProblems(rel, text) {
   const first = body.findIndex((line) => line.startsWith('### '));
   if (first === -1) problems.push(`${rel} has no "###" section heading`);
   else if (body.slice(0, first).some((line) => line.trim())) problems.push(`${rel} has text before its first "###" section heading`);
+  for (const line of body) {
+    const meant = meantHeading(line);
+    if (meant && line.trimEnd() !== meant) problems.push(`${rel} has the heading "${line.trim()}"; write it exactly as "${meant}"`);
+  }
   // An empty flag would name nothing, so it never stands in for one (toolkit-readers-first.cjs).
   const flags = body.map((line, index) => (line.trimEnd() === OLDER_COPIES_HEADING ? index : -1)).filter((index) => index !== -1);
   const empty = flags.some((start) => {
@@ -327,6 +355,6 @@ function versionProblems({ workspace, base }) {
 module.exports = {
   CHANGELOG_REL_PATH, FRAGMENT_DIR_REL_PATH, LEVELS, OLDER_COPIES_HEADING, PROJECTS_SKILL_DIR_REL_PATH, PROJECTS_SKILL_REL_PATH, UNRELEASED_HEADING,
   changelogAt, changelogHeadings, droppedUnreleasedProblem, filesAtCommit, headingOf, mergeSections, foldFragments, fragmentFiles, fragmentProblems, git, heldHeadingsProblem,
-  nextSkillVersion, nextVersion, parseFragment, skillVersionOf, takeUnreleased, topChangelogVersion, unreleasedProblems, versionAt,
+  levelAt, nextSkillVersion, nextVersion, parseFragment, skillVersionOf, takeUnreleased, topChangelogVersion, unreleasedProblems, versionAt,
   versionProblems,
 };

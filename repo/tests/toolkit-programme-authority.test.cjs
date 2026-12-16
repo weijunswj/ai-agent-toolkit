@@ -713,7 +713,7 @@ test('a G2 return made on a merge train PR is consumed on the task whose PR the 
   // Train bodies as the merge train tool writes them (its own body()), so the rows it writes under
   // `### Ejected` for PRs that never boarded are read exactly as they appear on a live train.
   const mergeTrain = require('../scripts/toolkit-merge-train.cjs');
-  const boarded = (pr, head) => ({ pr, head, g2: `https://github.com/acme/app/pull/${pr}#issuecomment-1`, tier: 'RISKY', bump: 'patch', uat: 'UAT: NOT_REQUIRED (internal)', links: ['Refs #423'] });
+  const boarded = (pr, head) => ({ pr, head, g2: `https://github.com/acme/app/pull/${pr}#issuecomment-1`, tier: 'RISKY', uat: 'UAT: NOT_REQUIRED (internal)', links: ['Refs #423'] });
   const realBody = ({ members, ejected = [] }) => mergeTrain.body(mergeTrain.checkManifest({ repository: 'acme/app', members: members.map(([pr, head]) => boarded(pr, head)), ejected }));
   const openTrain = (w, body) => {
     w.pr(MEMBER, { head: MEMBER_HEAD, state: 'OPEN' });
@@ -750,7 +750,7 @@ test('a G2 return made on a merge train PR is consumed on the task whose PR the 
   await t.test('T4 the task\'s PR boarded and was ejected again ("Ejected:" line, its boarding reverted): not counted', () => {
     const w = world({ prs: [[MEMBER, 'OPEN']] });
     const merge = sha('e1e1e1e'), revert = sha('f2f2f2f');
-    const body = realBody({ members: [[OTHER_TASK, OTHER_HEAD]], ejected: [{ pr: MEMBER, head: MEMBER_HEAD, reason: 'failed CI on the train', merge, bump: 'patch', reverts: [{ commit: revert, of: merge }] }] });
+    const body = realBody({ members: [[OTHER_TASK, OTHER_HEAD]], ejected: [{ pr: MEMBER, head: MEMBER_HEAD, reason: 'failed CI on the train', merge, reverts: [{ commit: revert, of: merge }] }] });
     assert.match(body, new RegExp(`^Ejected: #${MEMBER} at`, 'm'));
     openTrain(w, body);
     w.record('G2', TRAIN_HEAD);

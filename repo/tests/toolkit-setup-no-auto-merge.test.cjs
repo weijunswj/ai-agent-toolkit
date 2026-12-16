@@ -48,7 +48,7 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         const source = fs.readFileSync(full, 'utf8');
         const loads = [...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim());
         // Repository identity already loads through governance state; its direct import normalises the target identity.
-        assert.deepEqual(loads.sort(), ["'../../skills/github-program-reconciler/scripts/own-account.cjs'", "'../../skills/github-program-reconciler/scripts/programme-state.cjs'", "'../../skills/github-program-reconciler/scripts/resolve-executable.cjs'", "'./toolkit-auto-merge-eligible.cjs'", "'./toolkit-copies-proof.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-governance-gate.cjs'", "'./toolkit-governance-ready.cjs'", "'./toolkit-governance-state.cjs'", "'./toolkit-projects-cloud.cjs'", "'./toolkit-projects-delivery.cjs'", "'./toolkit-repository-identity.cjs'", "'./toolkit-shell-call.cjs'", "'node:crypto'", "'node:fs'", "'node:path'"]);
+        assert.deepEqual(loads.sort(), ["'../../skills/github-program-reconciler/scripts/own-account.cjs'", "'../../skills/github-program-reconciler/scripts/programme-state.cjs'", "'../../skills/github-program-reconciler/scripts/resolve-executable.cjs'", "'./toolkit-auto-merge-eligible.cjs'", "'./toolkit-copies-proof.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-governance-gate.cjs'", "'./toolkit-governance-ready.cjs'", "'./toolkit-governance-state.cjs'", "'./toolkit-landing-reader.cjs'", "'./toolkit-projects-cloud.cjs'", "'./toolkit-projects-delivery.cjs'", "'./toolkit-repository-identity.cjs'", "'./toolkit-shell-call.cjs'", "'node:crypto'", "'node:fs'", "'node:path'"]);
         // The readiness hold it reads for standing task auto-merge only reads local files: it runs no
         // process and no GitHub request of its own.
         const ready = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-governance-ready.cjs'), 'utf8');
@@ -131,6 +131,14 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.doesNotMatch(diagnostic, /\brequire\b|\bimport\b/);
         continue;
       }
+      // The landing reader names merge commands only to find them in a command's text. Proof: it loads
+      // only the shell-call reader (checked above), reads no file, and starts and asks for nothing.
+      if (path.relative(root, full).split(path.sep).join('/') === 'repo/scripts/toolkit-landing-reader.cjs') {
+        const source = fs.readFileSync(full, 'utf8');
+        assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'./toolkit-shell-call.cjs'"]);
+        assert.doesNotMatch(source, /\bimport\s*\(|\bprocess\.|child_process|(?<![.\w])(?:spawn|exec|execFile|fork)(?:Sync)?\s*\(|\bfs\b|\bfetch\s*\(|node:https?\b|node:net\b|\.request\(/);
+        continue;
+      }
       // The merge train's land prints the merge command for the agent to run (merge_step), so the merge
       // guard asks the owner, or after their yes; the script itself never runs a merge. Proof:
       // the command text appears once, as mergeStep's printed template, the script starts only git,
@@ -152,7 +160,7 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         const readChecks = finderSource.slice(finderSource.indexOf('function readCommitChecks('), finderSource.indexOf('\n}\n', finderSource.indexOf('function readCommitChecks(')));
         assert.deepEqual([...readChecks.matchAll(/\b(spawnSync|ghPages)\(/g)].map(match => match[1]), ['ghPages', 'ghPages', 'ghPages'], 'readCommitChecks starts nothing but ghPages');
         const pages = finderSource.slice(finderSource.indexOf('function ghPages('), finderSource.indexOf('\n}\n', finderSource.indexOf('function ghPages(')));
-        assert.deepEqual([...pages.matchAll(/\bspawnSync\(([^)]*\])/g)].map(match => match[1]), ["'gh', ['api', '--paginate', '--jq', jq, endpoint]"], 'ghPages runs one gh api GET');
+        assert.deepEqual([...pages.matchAll(/\bspawn(?:Sync)?\(([^)]*\])/g)].map(match => match[1]), ["'gh', ['api', '--paginate', '--jq', jq, endpoint]"], 'ghPages runs one gh api GET');
         assert.doesNotMatch(source, /(?<![.\w])(?:spawn|exec|execFile|fork|execSync|execFileSync)\s*\(|\bimport\s*\(|\bfetch\s*\(|node:https?\b|enablePullRequestAutoMerge|merge\s+--auto\b|--auto-merge\b/i);
         continue;
       }

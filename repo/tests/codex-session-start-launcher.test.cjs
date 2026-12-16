@@ -73,6 +73,7 @@ function createRealBridgePluginFixture(root) {
     'repo/scripts/toolkit-update-marker.cjs',
     'repo/scripts/toolkit-update-lock.cjs',
     'repo/scripts/toolkit-update-notice.cjs',
+    'repo/scripts/toolkit-update-report-causes.cjs',
     'repo/scripts/toolkit-memory-tidy-tombstones.cjs',
     'repo/scripts/toolkit-canonical-path.cjs',
     'repo/scripts/toolkit-global-rules.cjs',

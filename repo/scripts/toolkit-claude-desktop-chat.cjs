@@ -3,8 +3,8 @@
 // The Claude desktop app's own record of a chat, read for Claude Code's hooks only (no Codex entry
 // loads this file). Four readers:
 //
-//   - startedBySession says whether another session started this chat (a side session), so standing
-//     task auto-merge is refused there.
+//   - startedBySession says whether another session (a side session) or a scheduled task started this
+//     chat, so standing task auto-merge is refused there.
 //   - sessionFiles lists the app's session files:
 //     <LOCALAPPDATA>/Claude-Data/claude_<account>/claude-code-sessions/<a>/<b>/local_<id>.json.
 //   - rewindAncestors says whether the app's own record proves that this Claude Code session is the
@@ -170,16 +170,18 @@ function recordMoved(record, chat) {
   return Boolean(parentOf && parentOf.size > 0);
 }
 
-// Whether the app's own record shows that another session started the chat this environment names
-// (owner decision of 13 Dec 2026): standing task auto-merge is refused in such a side session, while
-// the user's typed line and the merge card still count there. 'spawned' when the record holds a
-// spawnedFrom object without userFork: true (a side chat the user opens with /btw is the user's
-// own); null when the environment names no app chat, or the record holds no spawnedFrom; and
-// 'unreadable' when the environment names a chat whose record is missing, is not one plain file of
-// at most 4 MB, does not parse, is not this chat's own or has a spawnedFrom that is not an object.
+// Whether the app's own record shows that the user did not start the chat this environment names:
+// another session did (owner decision of 13 Dec 2026), or a scheduled task did. Standing task
+// auto-merge is refused in such a chat, while the user's typed line and the merge card still count
+// there. 'spawned' when the record holds a scheduledTaskId (a run the user later carried on
+// included: the task started it), or a spawnedFrom object without userFork: true (a side chat the
+// user opens with /btw is the user's own); null when the environment names no app chat, or the
+// record holds neither; and 'unreadable' when the environment names a chat whose record is missing,
+// is not one plain file of at most 4 MB, does not parse, is not this chat's own or holds either
+// field in another form (a scheduledTaskId that is no text, a spawnedFrom that is no object).
 // Default deny: nothing then shows the user started the chat. A reader failure is 'unreadable' too.
-// The record is read at each call, not only at session start: spawnedFrom is written when the app
-// creates the chat and never removed, and the session mark keeps the answer too.
+// The record is read at each call, not only at session start: both fields are written when the app
+// creates the chat, and the session mark keeps the answer too.
 function startedBySession(environment = process.env, deps = {}) {
   try {
     const env = environment || {};
@@ -193,6 +195,7 @@ function startedBySession(environment = process.env, deps = {}) {
 // The startedBySession answer one parsed record gives for chat `chat`.
 function recordStartedBy(record, chat) {
   if (typeof chat !== 'string' || !CHAT_ID.test(chat) || !plainObject(record) || record.sessionId !== chat) return 'unreadable';
+  if (Object.hasOwn(record, 'scheduledTaskId')) return typeof record.scheduledTaskId === 'string' && record.scheduledTaskId !== '' ? 'spawned' : 'unreadable';
   if (!Object.hasOwn(record, 'spawnedFrom')) return null;
   if (!plainObject(record.spawnedFrom)) return 'unreadable';
   return record.spawnedFrom.userFork === true ? null : 'spawned';
