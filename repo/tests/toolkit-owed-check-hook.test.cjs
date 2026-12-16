@@ -682,7 +682,9 @@ test('O-34 a new chat\'s stamp removes stamps and unfinished saves older than a 
   fx.deps.permissions = () => ({ checked: true, app: 'Claude Code', missing: 0, stale: 0 });
   const folder = path.join(fx.home, '.ai-agent-toolkit', 'user-state', 'owed-check');
   fs.mkdirSync(folder, { recursive: true });
-  const nowMs = fx.deps.nowMs ?? Date.now();
+  // Ages are measured from the stamp's own file time, so these are planted by the file system's clock too.
+  fs.writeFileSync(path.join(folder, 'clock'), '');
+  const nowMs = fs.statSync(path.join(folder, 'clock')).mtimeMs;
   const plant = (name, daysAgo) => { const file = path.join(folder, name); fs.writeFileSync(file, ''); const at = new Date(nowMs - daysAgo * 24 * HOUR); fs.utimesSync(file, at, at); };
   plant('old.permissions', 31);
   plant('recent.permissions', 29);

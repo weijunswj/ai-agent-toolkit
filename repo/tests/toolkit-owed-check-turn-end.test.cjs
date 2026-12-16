@@ -217,6 +217,14 @@ test('red-first: a clock that moves back in a turn lifts no limit and hides no w
   assert.match(cut.end().output.reason, /The last check was cut off by the host's time limit/);
 });
 
+test('red-first: a computer clock far ahead of its file times never costs the check its own save', t => {
+  // The first turn end of a chat also clears month-old leftovers; by that clock the save being made looked a year old.
+  const chat = Chat.make(t, Date.now() + 400 * 24 * HOUR).open().sides(1);
+  assert.equal(chat.end().outcome, 'BLOCK');
+  chat.open({ owner: false });
+  assert.deepEqual(chat.end(), SILENT, 'what it told is remembered');
+});
+
 test('red-first: a memory that already holds the last stop is not behind when the host\'s row for it has not landed', t => {
   // An earlier stop of this turn is on file; the row of the next one lands late.
   const chat = Chat.make(t).open().sides(1).stopped();

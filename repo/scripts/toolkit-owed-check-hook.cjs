@@ -1314,7 +1314,7 @@ function permissionsNote(input, deps = {}) {
     if (!root || !require(path.join(SCRIPTS, 'programme-checkpoint.cjs')).githubGovernanceOn(root, deps)) return null;
     fs.mkdirSync(path.dirname(stamp), { recursive: true });
     fs.writeFileSync(stamp, '', { flag: 'wx', mode: 0o600 });
-    pruneOld(path.dirname(stamp), deps.nowMs ?? Date.now());
+    pruneOld(stamp);
     const found = (deps.permissions || (where => require('./toolkit-permissions.cjs').permissionsState(where, { host: 'claude' })))(root);
     if (!found || found.checked !== true || !(found.missing > 0 || found.stale > 0)) return null;
     // Where the lines go: this computer, this repository or both (the count covers both).
@@ -1342,14 +1342,18 @@ function permissionsHold(root, found, deps = {}) {
 }
 
 // Stamps of chats older than a month, and saves a check that was cut off left beside a memory file, are removed
-// when a new chat writes its stamp, so they never pile up; a month-old chat that resumes gets the line once more.
+// when a new chat writes its stamp, so they never pile up; a month-old chat that resumes gets the line once more. Ages
+// are measured from the new stamp's file time, never the computer's clock: this check's own save is in the folder
+// then, and a clock ahead of the file times would make it look old.
 const STAMP_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
-function pruneOld(folder, nowMs) {
+function pruneOld(stamp) {
+  const folder = path.dirname(stamp);
   try {
+    const newest = fs.statSync(stamp).mtimeMs;
     for (const name of fs.readdirSync(folder)) {
       if (!/\.(?:permissions|tmp)$/.test(name)) continue;
       const file = path.join(folder, name);
-      try { if (nowMs - fs.statSync(file).mtimeMs > STAMP_KEEP_MS) fs.rmSync(file, { force: true }); } catch { /* the next new chat tries again */ }
+      try { if (newest - fs.statSync(file).mtimeMs > STAMP_KEEP_MS) fs.rmSync(file, { force: true }); } catch { /* the next new chat tries again */ }
     }
   } catch { /* nothing to prune */ }
 }
