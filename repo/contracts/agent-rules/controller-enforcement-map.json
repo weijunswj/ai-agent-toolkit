@@ -289,7 +289,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Gates](controller/gates.md)",
-      "rule_sha": "e5835b8d8f48",
+      "rule_sha": "d51e288e45f5",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -724,7 +724,7 @@
     {
       "file": "repo/controller/gates.md",
       "rule": "G2 tests scope, execution, security and evidence",
-      "rule_sha": "565646728818",
+      "rule_sha": "b2efd377399b",
       "covers": "The verdict comment's format: the review hook refuses a verdict whose header lacks valid Lows:, Mediums: and Finding: lines, or has a Low with no then=row|fix|text mark. Its rounds are counted per pull request (review-cap.cjs); a round-1 PASS with a Medium or a then=fix Low is a fix owed (FIX_DUE), and one whose Lows are all then=row or then=text lands, like any later one, only once each finding is a tagged task row (a then=text row ticked), in the train finder, the landing sweep and the turn-end owed check. Rating findings and fixing then=text wording stay the reviewer's and controller's judgement.",
       "enforced_by": [
         {
@@ -950,16 +950,16 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**G0 Discovery** runs for every new task",
-      "rule_sha": "7eb144c3e39e",
+      "rule_sha": "b88fb91f9651",
       "instruction_only": {
         "basis": "judgement",
-        "why": "Whether a task is new or a fix inside an already-discovered task, and how short discovery may be, is a planning judgement."
+        "why": "Whether a task is new or a fix inside an already-discovered task is a planning judgement."
       }
     },
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**G1 Builder** starts in a fresh session",
-      "rule_sha": "7dbf265dc2f9",
+      "rule_sha": "3cdf29c725e4",
       "instruction_only": {
         "basis": "judgement",
         "why": "Whether a fix is in scope and the builder's own diff self-check happen inside the builder's session; the one-chat-per-pull-request part is mapped on the fresh-contexts rule."
@@ -1174,11 +1174,11 @@
     },
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
-      "rule": "Before the first fix of a security finding",
-      "rule_sha": "00bc77a3fdd2",
+      "rule": "**Sibling check:** after a review owing fixes",
+      "rule_sha": "cd2c49aa72a3",
       "instruction_only": {
         "basis": "judgement",
-        "why": "Listing every route to one invariant is a reviewer and builder analysis."
+        "why": "Which rule a finding broke, whether the rest of the pull request was checked against it, and listing every route to one invariant are builder and reviewer analysis."
       }
     },
     {

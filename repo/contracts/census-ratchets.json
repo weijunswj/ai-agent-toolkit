@@ -294,7 +294,7 @@
       },
       {
         "path": "repo/tests/toolkit-owed-check-hook.test.cjs",
-        "count": 27
+        "count": 26
       },
       {
         "path": "repo/tests/toolkit-owner-lines.test.cjs",

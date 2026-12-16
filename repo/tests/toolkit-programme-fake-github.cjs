@@ -615,6 +615,8 @@ class FakeGitHub {
       }
       return ok(200, { data: { repository } });
     }
+    // The login the boarding read asks for with the pull requests; viewerUnread answers without one.
+    const viewer = body.query.includes('viewer{login}') ? { viewer: this.viewerUnread ? null : { login: this.login } } : {};
     if (/p\d+: pullRequest/.test(body.query) && body.query.includes('toolkitMarker')) {
       const repository = { defaultBranchRef: { name: 'main', target: { oid: this.mainHead || 'f'.repeat(40), committedDate: this.mainCommittedAt || '2026-01-01T00:00:00Z', statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: this.mainContexts || [] } } } },
         // The repository's risk-tier list at its default branch (riskTiersText), if a test sets one.
@@ -626,7 +628,7 @@ class FakeGitHub {
           comments: { nodes: this.commentsOf(pr.number).slice(-100).map(comment => ({ body: comment.body, author: comment.user.login === 'ghost' ? null : { login: comment.user.login.replace(/\[bot\]$/, '') }, authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at })) },
           commits: { nodes: [{ commit: { oid: pr.rollupOid, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: pr.contexts } } } }] } } : null;
       }
-      return ok(200, { data: { repository } });
+      return ok(200, { data: { ...viewer, repository } });
     }
     if (/p\d+: pullRequest/.test(body.query)) {
       const repository = { defaultBranchRef: { name: 'main' }, ...folder };

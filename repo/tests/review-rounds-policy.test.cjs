@@ -58,6 +58,17 @@ test('correction rechecks review the fix, and post-PASS deltas are unchanged', (
   assert.match(GATE, /rechecks target corrected boundary families rather than restarting discovery/);
 });
 
+// INT-TK421-1727: a fix round often left a second case of the same fault for the next review to find.
+test('a fix round carries the sibling check: the rule each finding broke, checked over the rest of the pull request', () => {
+  assert.match(GATE, /\*\*Sibling check:\*\* after a review owing fixes, the builder writes in the PR the rule each finding broke and checks the rest of the PR against it before returning; the fix brief says so\./);
+  assert.match(GATE, /First list every route to a security finding's invariant and fix them together, with positive and negative controls\./);
+  // Each place that briefs a fix round asks for it: the controller's rules, the Projects briefs, the turn-end step.
+  assert.match(CONTROLLER, /return the coherent blocker set to the builder, asking for the gate rules' sibling check\./);
+  assert.match(SKILL, /every fix brief asks for the sibling check/);
+  const { reasonText } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-check-hook.cjs'));
+  assert.match(reasonText([{ key: 'fixdue:1:a:b', section: 'fixdue', text: 'PR #1' }], [], 'node programme.cjs'), /Send each builder its findings this turn [^\n]*ask for the sibling check \(gate rules\)/);
+});
+
 test('CONTROLLER maps severities, scopes rechecks and batches small fixes', () => {
   assert.match(CONTROLLER, /Round 1 Mediums and `then=fix` Lows owe a fix; other Lows are rows\./);
   assert.match(CONTROLLER, /ship blocker \(High or Medium, gate rules\), follow-up \(Low or `POST_SHIP`: fixed in the PR, a row on its task, an accepted risk or a new task; delivery contract, Follow-ups\)/);

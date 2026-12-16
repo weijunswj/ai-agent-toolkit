@@ -11,7 +11,10 @@
 // only; the controller marks a chat lost when it cannot reuse or find it, which frees its job for one
 // successor; an unreadable record when a G2 may post a second verdict refuses. Closing a builder's gate
 // record (`programme.cjs gate-session --closed`, INT-TK421-1705) marks its chat closed, which frees its branch
-// for one successor as lost does, so a fix round's new builder can push without a hand `lost`.
+// for one successor as lost does, so a fix round's new builder can push without a hand `lost`. A chat that
+// works on under a newer live assignment is not closed with its old one, and binding a live assignment to a
+// closed chat opens it again while no successor holds its branch (INT-TK421-1727: on 16 December 2026 three
+// builders were locked out of their own pull requests by the close of their old assignment).
 //
 // The record: one file per gate chat in `<user state>/gate-chats/<32-hex hash of the chat id>.json`,
 // schema toolkit.gate-chat.v1, written only by Toolkit (agents' edits of the user-state folder are
@@ -296,7 +299,7 @@ class GateChats {
     }
     const record = read.record || null;
     if (record && record.state === 'lost') return { deny: `${PREFIX}this ${record.gate} chat was marked lost${record.lost_reason ? ` (${record.lost_reason})` : ''}, so its job went to a successor chat. Stop here and report to the controller.`, notes };
-    if (record && record.state === 'closed') return { deny: `${PREFIX}this ${record.gate} chat's gate record was closed by the controller${record.closed_reason ? ` (${record.closed_reason})` : ''}, so its branch is free for a successor builder. Stop here and report to the controller.`, notes };
+    if (record && record.state === 'closed') return { deny: `${PREFIX}this ${record.gate} chat's gate record was closed by the controller${record.closed_reason ? ` (${record.closed_reason})` : ''}, so its branch is free for a successor builder. Stop here and report to the controller: if this chat is to carry on, recording its live assignment for it again (gate-session --host-session) opens it.`, notes };
     const own = record && record.tie ? record.tie : null;
     if (record && record.state === 'done' && !own) return { deny: `${PREFIX}this ${record.gate} chat's job is marked done, so it takes no new work. Stop here and report to the controller.`, notes };
     const job = (record && record.job) || (chat.job ? chat.job.text : null);
@@ -316,7 +319,7 @@ class GateChats {
     if (expected && !sameTie(expected, tie)) return { deny: PREFIX + briefMismatch(chat.gate, job, expected, tie), notes };
     let successor = null;
     if (chat.gate !== 'G2') {
-      const holders = this.list().filter(other => other.hash !== hash && other.gate === chat.gate && other.tie && sameTie(other.tie, tie));
+      const holders = this.holders(hash, chat.gate, tie);
       // A done chat still holds its job: only a chat marked lost, or a builder whose gate record was closed, frees
       // it for one successor.
       const open = holders.find(other => !FREED.includes(other.state));
@@ -335,6 +338,16 @@ class GateChats {
       return { notes: [...notes, `${PREFIX}this chat's tie to ${describe(chat.gate, tie)} could not be saved (${error.code || error.message}), so later calls are not checked against it.`] };
     }
     return { notes };
+  }
+
+  // The other chats of `gate` tied to the same job, freed ones included.
+  holders(hash, gate, tie) { return this.list().filter(other => other.hash !== hash && other.gate === gate && other.tie && sameTie(other.tie, tie)); }
+
+  // The builder (G1) record under `hash`, or null; throws when it cannot be read.
+  builder(hash) {
+    const read = this.read(hash);
+    if (read.unreadable || read.broken) throw Object.assign(new Error(`this computer's gate chat record could not be read (${read.unreadable || read.broken})`), { code: 'UNREADABLE' });
+    return read.record?.gate === 'G1' ? read.record : null;
   }
 
   // Marks a chat lost (`lost`) or done (`done`). Done keeps the job held; a lost or closed chat stays as it is.
@@ -359,12 +372,21 @@ class GateChats {
   // G2 is done at its verdict, and a G0's plan is not handed on. Returns { record, unchanged }, or null when this
   // computer keeps no G1 record under that hash; throws when the record cannot be read or written.
   release(hash, reason) {
-    const read = this.read(hash);
-    if (read.unreadable || read.broken) throw Object.assign(new Error(`this computer's gate chat record could not be read (${read.unreadable || read.broken})`), { code: 'UNREADABLE' });
-    const record = read.record;
-    if (!record || record.gate !== 'G1') return null;
+    const record = this.builder(hash);
+    if (!record) return null;
     if (FREED.includes(record.state)) return { record, unchanged: true };
     return { record: this.write({ ...record, state: 'closed', closed_reason: reason, closed_at: new Date(this.now()).toISOString() }), unchanged: false };
+  }
+
+  // Opens a builder chat release() closed, when the controller binds a live assignment to it: { record }, or
+  // { held } (the other builder chat that holds its branch now, so this one stays closed), or null when the
+  // chat is not a closed builder. Throws when the record cannot be read or written.
+  reopen(hash) {
+    const record = this.builder(hash);
+    if (!record || record.state !== 'closed') return null;
+    const held = record.tie && this.holders(hash, 'G1', record.tie).find(other => !FREED.includes(other.state));
+    if (held) return { held };
+    return { record: this.write({ ...record, state: 'open', closed_reason: null, closed_at: null, reopened_at: new Date(this.now()).toISOString() }) };
   }
 }
 
@@ -376,6 +398,17 @@ function releaseClosed({ directory, hashes, reason, now }) {
     const chats = new GateChats({ directory: directory || require('./toolkit-user-state.cjs').userStateDirectory(), ...(now ? { now } : {}) });
     return `released ${hashes.map(hash => chats.release(hash, reason)).filter(result => result && !result.unchanged).length}`;
   } catch (error) { return `not released (${error.code || error.message})`; }
+}
+
+// The controller's binding of a live assignment to the builder chat with `hash`, on this computer: opens it
+// again where it was closed (reopen). Returns `reopened 1`, `not reopened (<why>)`, or null with nothing to
+// open; never throws, since the binding itself is already recorded.
+function reopenClosed({ directory, hash }) {
+  try {
+    const result = new GateChats({ directory: directory || require('./toolkit-user-state.cjs').userStateDirectory() }).reopen(hash);
+    if (!result) return null;
+    return result.held ? `not reopened (${result.held.name || result.held.id} holds ${describe('G1', result.held.tie)}, and a branch has one builder)` : 'reopened 1';
+  } catch (error) { return `not reopened (${error.code || error.message})`; }
 }
 
 // The ties a call wants for this chat's gate, from its effects: { ties } or { error }.
@@ -498,5 +531,5 @@ function main(argv = process.argv.slice(2), { directory, now, write = text => pr
   } catch (problem) { error(`Toolkit gate chats: ${problem.message}\n`); return 1; }
 }
 
-module.exports = Object.freeze({ SCHEMA, GATES, STATES, GateChats, branchTarget, chatHash, main, parseJob, planOf, releaseClosed, repoKey });
+module.exports = Object.freeze({ SCHEMA, GATES, STATES, GateChats, branchTarget, chatHash, main, parseJob, planOf, releaseClosed, reopenClosed, repoKey });
 if (require.main === module) process.exitCode = main();

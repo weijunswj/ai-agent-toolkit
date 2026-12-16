@@ -33,7 +33,7 @@ const FIX_FILES = [{ filename: 'repo/scripts/toolkit-owed-check-hook.cjs', statu
 const BUMP_FILES = [{ filename: 'repo/contracts/toolkit-local-bridge/version.json', status: 'modified', patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "3.282.0",\n+  "version": "3.282.1",\n   "schema": 1' }];
 // One controller chat with PR #21 (task #11) passed at PASSED_AT 6 hours ago and now at MOVED_TO by one
 // commit changing `files`; `then(fx)` adds launches or records before the transcript is written.
-function movedCase(t, { files = FIX_FILES, then = fx => fx, builders = [], unread = false } = {}) {
+function movedCase(t, { files = FIX_FILES, then = fx => fx, builders = [], cut = false } = {}) {
   const fx = fixture(t).controller();
   then(fx).writeTranscript().desktop();
   fx.builders = builders;
@@ -43,7 +43,7 @@ function movedCase(t, { files = FIX_FILES, then = fx => fx, builders = [], unrea
   fx.github.addComment(21, { body: `Toolkit-G2: PASS ${PASSED_AT} tier=RISKY\n${ROUTE}\nLows: 3\nMediums: 0`, association: 'OWNER', createdAt: iso(NOW - 6 * HOUR) });
   fx.github.intercept(call => {
     if (call.method !== 'GET') return undefined;
-    if (call.path.endsWith(`/compare/${PASSED_AT}...${MOVED_TO}`)) return unread ? { status: 502, json: {} } : { status: 200, json: { status: 'ahead', total_commits: 1, commits: [{ sha: MOVED_TO, parents: [{ sha: PASSED_AT }] }] } };
+    if (call.path.endsWith(`/compare/${PASSED_AT}...${MOVED_TO}`)) return { status: 200, json: { status: 'ahead', total_commits: cut ? 300 : 1, commits: [{ sha: MOVED_TO, parents: [{ sha: PASSED_AT }] }] } };
     if (call.path.endsWith(`/commits/${MOVED_TO}`)) return { status: 200, json: { sha: MOVED_TO, files } };
     return undefined;
   });
@@ -74,9 +74,9 @@ test('red-first (#1808 row 38): a fix-round head with no return and no review is
   ]) assert.match(movedOf(movedCase(t, { then })), /- PR #21 moved from its G2 PASS at ddddddd to eeeeeee/, why);
 });
 
-test('#1808 row 38: a head moved only by a version-only bump is carried, never named; one the read cannot follow is named', t => {
+test('#1808 row 38: a head moved only by a version-only bump is carried, never named; one GitHub cuts short is named', t => {
   assert.equal(movedOf(movedCase(t, { files: BUMP_FILES })), '', 'a version-only bump: the PASS still stands, as `find` reads it');
-  assert.match(movedOf(movedCase(t, { unread: true })), /- PR #21 moved from its G2 PASS at ddddddd to eeeeeee \(the commits since could not be read in full\)/);
+  assert.match(movedOf(movedCase(t, { cut: true })), /- PR #21 moved from its G2 PASS at ddddddd to eeeeeee \(the commits since could not be read in full\)/);
 });
 
 test('#1808 row 38: a ready line for the same pull request and head names it once, as ready', t => {
@@ -92,4 +92,107 @@ test('#1808 row 38: a ready line for the same pull request and head names it onc
   const run = fx.run();
   assert.match(readyOf(run), /- PR #21 \(#11\) is ready for review at eeeeeee; its review has not started/);
   assert.equal(movedOf(run), '', 'not named twice');
+});
+
+// #1808 row "PR 2130 G2 L6": the landing read asked GitHub for the same comparison again and again and ran out
+// of its 8 seconds, and a moved head it had not finished checking was then listed as owing a review.
+const MAIN = '5'.repeat(40);
+const BASE = '6'.repeat(40);
+const pass = n => `${n}`.repeat(40);
+const merged = n => `${n}a`.repeat(20);
+// A controller chat with one open pull request per digit in `prs`, each passed at pass(n) and then updated with
+// one clean merge of the same main commit. `answer(path)` may answer a read first. Returns the run with every
+// comparison asked for. `list()` may answer the open list first.
+function mergedCase(t, prs, answer = () => undefined, list = () => undefined) {
+  const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+  const [own, theirs] = [FIX_FILES, [{ filename: 'README.md', status: 'modified', patch: '@@ -1,1 +1,1 @@\n-a\n+b' }]];
+  const asked = [];
+  const compare = (status, files, commits = []) => ({ status: 200, json: { status, files, commits, total_commits: commits.length, merge_base_commit: { sha: BASE } } });
+  fx.github.mainContexts = GREEN_RUN;
+  const paths = new Map([[`${MAIN}...main?per_page=1`, compare('identical', [])]]);
+  for (const n of prs) {
+    fx.github.addPr(n, { head: merged(n), contexts: GREEN_RUN, createdAt: iso(NOW - 8 * HOUR), body: 'Refs #11' });
+    fx.github.addComment(n, { body: `Toolkit-G2: PASS ${pass(n)} tier=RISKY\n${ROUTE}\nLows: 0\nMediums: 0`, association: 'OWNER', createdAt: iso(NOW - 6 * HOUR) });
+    paths.set(`${pass(n)}...${merged(n)}`, compare('ahead', theirs, [{ sha: merged(n), parents: [{ sha: pass(n) }, { sha: MAIN }] }]));
+    paths.set(`${MAIN}...${pass(n)}`, compare('diverged', own));
+    paths.set(`${pass(n)}...${MAIN}`, compare('diverged', theirs));
+    paths.set(`${MAIN}...${merged(n)}`, compare('ahead', own));
+  }
+  fx.github.intercept(call => {
+    if (call.method === 'GET' && call.path === `repos/${fx.repository}`) return { status: 200, json: { default_branch: 'main' } };
+    if (call.method === 'GET' && /\/pulls\?state=open/.test(call.path)) return list();
+    const path = call.method === 'GET' ? /\/compare\/(.+)$/.exec(call.path)?.[1] : null;
+    if (!path) return undefined;
+    asked.push(path);
+    return answer(path, asked) || paths.get(path);
+  });
+  return { run: input => fx.run(input), github: fx.github, asked, paths };
+}
+const repeated = asked => asked.filter((path, index) => asked.indexOf(path) !== index);
+
+test('red-first (#1808 PR 2130 L6): the turn-end read asks for each comparison once, and the PASS still carries', t => {
+  const one = mergedCase(t, [7]);
+  assert.equal(movedOf(one.run()), '', 'a clean main merge: the PASS stands');
+  assert.deepEqual(repeated(one.asked), []);
+  assert.deepEqual([...one.asked].sort(), [...one.paths.keys()].sort(), 'every comparison the judgement needs, once each');
+  // Two pull requests that merged the same main commit share its comparison with main.
+  const two = mergedCase(t, [7, 8]);
+  assert.equal(movedOf(two.run()), '');
+  assert.deepEqual(repeated(two.asked), []);
+  assert.equal(two.asked.length, 9);
+  // Nothing is kept for the next turn end.
+  two.run();
+  assert.equal(two.asked.length, 18);
+});
+
+test('red-first (#1808 PR 2130 L6): a moved head whose check did not finish is said as unread with its cause to the agent alone, never as owing a review or as carried', t => {
+  const shared = `${MAIN}...main?per_page=1`;
+  // The shared comparison fails for the first pull request only: the failure is not kept, so the second still carries.
+  const once = mergedCase(t, [7, 8], (path, asked) => (path === shared && asked.filter(other => other === shared).length === 1 ? { status: 502, json: {} } : undefined));
+  const run = once.run();
+  assert.equal(movedOf(run), '', 'not owed');
+  assert.equal(once.asked.filter(path => path === shared).length, 2);
+  // The owner hears nothing of it, however often it happens; the agent reads one line in a stop.
+  const told = mergedCase(t, [7], path => (path === shared ? { status: 502, json: {} } : undefined));
+  for (let turn = 1; turn <= 4; turn += 1) assert.equal(told.run().output, null, `turn end ${turn}`);
+  const stop = told.run({ last_assistant_message: 'Merged.\n\n.' }).output;
+  assert.equal(stop.decision, 'block');
+  assert.match(stop.reason, /PR #7: whether its G2 PASS still stands was not checked \(GitHub answered HTTP 502\)/);
+  // An answer that does not read is no answer either, and is asked for again.
+  const blank = mergedCase(t, [7, 8], (path, asked) => (path === shared && asked.filter(other => other === shared).length === 1 ? { status: 200, json: null } : undefined));
+  assert.equal(movedOf(blank.run()), '');
+  assert.equal(blank.asked.filter(path => path === shared).length, 2);
+});
+
+// The limit of the read's shared deadline: from the first call it stops, every later one is stopped too.
+const pastLimit = (from, asked = { late: false }) => path => {
+  asked.late ||= path.startsWith(from);
+  if (asked.late) throw Object.assign(new Error('x'), { code: 'GH_FAILED', details: { timed_out: true } });
+};
+
+test('red-first (#1808 PR 2130 L6): the limit passing on a comparison keeps what was read and leaves only the unfinished pull requests unread', t => {
+  const late = mergedCase(t, [7, 8], pastLimit(pass(7)));
+  // PR 8 is judged first, as the open list gives it (the newest first).
+  // A third pull request, passed at its own head with green checks: ready from the reads that came first.
+  late.github.addPr(9, { head: '9'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 8 * HOUR), body: 'Refs #11' });
+  late.github.addComment(9, { body: `Toolkit-G2: PASS ${'9'.repeat(40)} tier=RISKY\n${ROUTE}\nLows: 0\nMediums: 0`, association: 'OWNER', createdAt: iso(NOW - 6 * HOUR) });
+  const run = late.run();
+  assert.equal(run.output.decision, 'block', JSON.stringify(run));
+  assert.match(run.output.reason, /LAND_DUE on PR #9: ready at 9999999/);
+  assert.doesNotMatch(run.output.reason, /_DUE on PR #[78]/, 'never ready on an unread check');
+  assert.equal(movedOf(run), '', 'never owing a review');
+  assert.match(run.output.reason, /PR #7: whether its G2 PASS still stands was not checked \(timed out: its gh calls share 8 seconds\)/);
+  assert.doesNotMatch(run.output.reason, /PR #8|GH_FAILED|did not finish/, 'PR 8 finished, and the read did not fail whole');
+  // Both unfinished: one line.
+  const both = mergedCase(t, [7, 8], pastLimit(pass(8)));
+  assert.equal(both.run().output, null);
+  assert.match(both.run({ last_assistant_message: 'Merged.\n\n.' }).output.reason, /PR #7 and PR #8: whether their G2 PASS still stands was not checked \(timed out: its gh calls share 8 seconds\)/);
+});
+
+test('#1808 PR 2130 L6: the limit passing on the open list is still a whole failed read, told to the owner after three in a row', t => {
+  const whole = mergedCase(t, [7], () => undefined, () => { throw Object.assign(new Error('x'), { code: 'GH_FAILED', details: { timed_out: true } }); });
+  assert.equal(whole.run().output, null);
+  assert.equal(whole.run().output, null);
+  assert.match(whole.run().output.systemMessage, /3 turn ends in a row: the live read of the open pull requests did not finish \(timed out: its gh calls share 8 seconds\)/);
+  assert.deepEqual(whole.asked, []);
 });

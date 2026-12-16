@@ -95,6 +95,7 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const state = require('./programme-state.cjs');
 const laneHome = require('./programme-lane-home.cjs');
+const { GateChatClose } = require('./gate-chat-close.cjs');
 const { RowPainter } = require('./programme-row-paint.cjs');
 const checkpoint = require('./programme-checkpoint.cjs');
 const attentionCache = require('./programme-attention-cache.cjs');
@@ -848,10 +849,9 @@ function ownerDoneWhenBackfill(root, { apply = false } = {}, deps = {}) {
   return runDoneWhenBackfill(openContext({ command: 'done-when-rows', 'repo-root': root, ...(apply ? { apply: true } : {}) }, deps), { apply });
 }
 
-// The parent document, for governance setup, the summary's Controller row and memory tidy: { holder,
-// epoch, revision, too_long } with the holding session's name (null when unheld), the fence epoch (null
-// when absent) and whether the last pass held the page as too long to draw; null when there is no parent
-// document yet. Read only.
+// The parent document, for governance setup, the summary's Controller row and memory tidy: { holder (the holding session's
+// name, null when unheld), epoch (the fence epoch, null when absent), revision, too_long (whether the last pass held the page
+// as too long to draw) }; null when there is no parent document yet. Read only.
 function ownerParentHolder(root, deps = {}) {
   const context = openContext({ command: 'show', parent: true, 'repo-root': root }, deps);
   const { doc } = context.store.read('parent', context.binding.parent_issue);
@@ -921,19 +921,17 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
 }
 
 // The lanes in use, the next tasks a free lane takes, the controller's chores, the held tasks and the builds, for the turn-end check's free-lane,
-// lane-hop and free build slot halves (INT-TK421-1526): { lanes } or { lanes: null, lanesUnknown }. The board facts read the live gates'
-// checkpoint journals from the store. Accepted gap: a native blocked-by is not read here (it needs a
-// GitHub read per task), so a pick blocked only that way is named; the controller's start reads the
-// task first.
+// lane-hop, free build slot and working-chat halves (INT-TK421-1526): { lanes } or { lanes: null, lanesUnknown }. The board facts read the
+// live gates' checkpoint journals from the store. Accepted gap: a native blocked-by is not read here (it needs a GitHub read per
+// task), so a pick blocked only that way is named; the controller's start reads the task first.
 function laneFacts(context, parentDoc, docs, deps) {
   try {
     const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs);
-    const picks = takeoverWork.lanePicks(parentDoc, docs, board, attentionCache.LANE_PICKS);
-    // The builds the open-PR cap counts (buildTasks, as assign counts them); a list past the cache's limit
-    // is unknown (null), never cut short, since a short list would free slots that are taken.
+    // The builds the open-PR cap counts, and the chats at work; a list past the cache's limit is unknown (null), never cut short.
     const { builds } = state.buildTasks(docs);
-    return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks, chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
-      held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT), builds: builds.length > attentionCache.BUILDER_LIMIT ? null : builds } };
+    const working = [...docs].flatMap(([issue, doc]) => workingChats(doc).map(session => ({ issue, session })));
+    return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks: takeoverWork.lanePicks(parentDoc, docs, board, attentionCache.LANE_PICKS), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
+      held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT), builds: builds.length > attentionCache.BUILDER_LIMIT ? null : builds, working: working.length > attentionCache.BUILDER_LIMIT ? null : working } };
   } catch (error) {
     if (!error.code) throw error;
     return { lanes: null, lanesUnknown: /^[A-Z][A-Z0-9_]{0,39}$/.test(String(error.code)) ? error.code : 'LANES_UNREAD' };
@@ -966,18 +964,21 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
   if (cached?.builders) attentionCache.patchBuilders(context.repository, issue, hashedBuilders(parentDoc, docs), deps);
   // Its prerequisite waits too, so a blocker the controller removed or rewrote is not read as cleared.
   if (cached?.waits) attentionCache.patchWaits(context.repository, issue, state.prerequisiteWaits(parentDoc, docs, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }), deps);
-  // Its build and pick too, so a gate assigned this turn takes its build slot and is named no more.
-  if (cached?.lanes?.builds) attentionCache.patchLanes(context.repository, Number(issue), { build: state.buildTasks(new Map([[Number(issue), result.doc]])).builds[0] || null, started: state.LIVE_GATE_STATES.includes(result.doc.gate?.state) }, deps);
+  cacheLanes(context, Number(issue), result.doc, deps);
   if (!cached?.owner_steps) return;
   const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs, ...stepReaders(context, deps) });
   attentionCache.patchOwnerSteps(context.repository, issue, steps, deps);
 }
 
-// The gate session entry an accepted gate-session, assign or reopen left, kept for the turn-end owed check
-// as above, with its host: null until the launch is recorded, so the check sees an assignment never
-// launched (#1467).
+// Its build, pick and chats at work, so a gate given this turn takes its build slot and no list asks to close a chat bound again.
+const workingChats = doc => [...new Set(state.workingGates(doc).map(entry => attentionCache.gateSessionHash(entry.session)))];
+const cacheLanes = (context, issue, doc, deps) => attentionCache.patchLanes(context.repository, issue, { build: state.buildTasks(new Map([[issue, doc]])).builds[0] || null, started: state.LIVE_GATE_STATES.includes(doc.gate?.state), working: workingChats(doc) }, deps);
+
+// The gate session entry an accepted gate-session, assign or reopen left, kept for the turn-end owed check as above, with its
+// host: null until the launch is recorded, so the check sees an assignment never launched (#1467).
 function cacheGateSession(context, args, doc, deps = {}) {
   if (deps.rehearsal || (deps.originUrl && !deps.attentionDir)) return;
+  if (doc) cacheLanes(context, Number(args.issue), doc, deps);
   const entry = (doc?.private?.gate_sessions || []).find(item => item.assignment === args.assignment);
   if (entry) attentionCache.writeGateSession(context.repository, { issue: args.issue, assignment: entry.assignment, host: entry.host, session: entry.session, closed: Boolean(entry.closed_at) }, deps);
 }
@@ -989,16 +990,15 @@ function closeOwnGateRecord(context, args, deps = {}) {
   try {
     const record = (attentionCache.readGateSessions(context.repository, deps) || []).find(item => item.issue === Number(args.issue) && item.assignment === args.assignment);
     if (!record || record.closed) return false;
-    releaseGateChats(args, record.sessions, deps);
+    gateChats(context, args, deps).release(record.sessions, context.store.read('child', args.issue).doc);
     return attentionCache.writeGateSession(context.repository, { issue: record.issue, assignment: record.assignment, ...(record.host !== undefined ? { host: record.host } : {}), closed: true }, deps);
   } catch { return false; }
 }
 
-// A builder's gate record closed releases its branch (INT-TK421-1705, gate-chats releaseClosed); null: nothing to release.
-function releaseGateChats(args, hashes, deps = {}) {
-  if (!hashes.length || deps.rehearsal || (deps.originUrl && !deps.userStateDir)) return null;
-  return require('../../../repo/scripts/toolkit-gate-chats.cjs').releaseClosed({ directory: deps.userStateDir, hashes, reason: `gate record closed: #${args.issue} ${args.assignment}` });
-}
+// This computer's gate chats behind one task's gate records (gate-chat-close.cjs).
+const gateChats = (context, args, deps = {}) => new GateChatClose({ repository: context.repository, issue: Number(args.issue), assignment: args.assignment, deps,
+  gates: { working: state.workingGates, unseen: state.unseenReturns }, records: attentionCache, readChild: issue => context.store.read('child', issue).doc, gateChats: () => require('../../../repo/scripts/toolkit-gate-chats.cjs'),
+  openPullAt: head => new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }).commitPullRequests(head, { open: true }).length > 0 });
 
 // After an accepted controller write on one task: each assignment of that task this computer keeps with no
 // launch recorded that is no longer the task's live gate (interrupted, a successor assigned over it,
@@ -1848,9 +1848,10 @@ const commands = {
       throw error;
     }
     cacheGateSession(context, args, result.doc, deps);
-    const released = args.closed ? releaseGateChats(args, (result.doc?.private?.gate_sessions || []).filter(entry => entry.assignment === args.assignment && entry.role === 'G1' && entry.closed_at && entry.session).map(entry => attentionCache.gateSessionHash(entry.session)), deps) : null;
-    return { ...writeResult('child', args.issue, result, writer), ...painted(paintTask(context, deps, args.issue, result, parentDoc)), ...(released ? { gate_chats: released } : {}),
-      next_action: args.closed ? 'Controller: the next pass resolves its CLOSE_DUE finding'
+    const chats = args.closed ? gateChats(context, args, deps).release((result.doc?.private?.gate_sessions || []).filter(entry => entry.assignment === args.assignment && entry.role === 'G1' && entry.closed_at && entry.session).map(entry => attentionCache.gateSessionHash(entry.session)), result.doc)
+      : args.host ? gateChats(context, args, deps).reopen(result.doc) : null;
+    return { ...writeResult('child', args.issue, result, writer), ...painted(paintTask(context, deps, args.issue, result, parentDoc)), ...(chats ? { gate_chats: chats.said } : {}),
+      next_action: args.closed ? `Controller: the next pass resolves its CLOSE_DUE finding${chats?.next || ''}`
         : args.seen ? `Controller: the task reads IN PROGRESS for another ${state.LIVE_WINDOW_HOURS} hours; the next pass resolves its TASK_IDLE`
           : 'Controller: once the gate is finished and its report stored, archive its session and run gate-session --closed' };
   },
