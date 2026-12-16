@@ -1000,7 +1000,7 @@ function closeOwnGateRecord(context, args, deps = {}) {
 
 // This computer's gate chats behind one task's gate records (gate-chat-close.cjs).
 const gateChats = (context, args, deps = {}) => new GateChatClose({ repository: context.repository, issue: Number(args.issue), assignment: args.assignment, deps,
-  workingUnder: state.workingUnder, records: attentionCache, readChild: issue => context.store.read('child', issue).doc });
+  workingUnder: state.workingUnder, records: attentionCache, readChild: issue => context.store.read('child', issue).doc, gateChats: () => require('../../../repo/scripts/toolkit-gate-chats.cjs') });
 
 // After an accepted controller write on one task: each assignment of that task this computer keeps with no
 // launch recorded that is no longer the task's live gate (interrupted, a successor assigned over it,

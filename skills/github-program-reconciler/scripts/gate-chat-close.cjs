@@ -9,19 +9,19 @@ const isText = value => typeof value === 'string' && value.trim() !== '';
 const isSha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
 const entriesOf = doc => (Array.isArray(doc?.private?.gate_sessions) ? doc.private.gate_sessions : []);
 
-// The open gate entries of a task whose assignment is finished: each entry with no close recorded, not a
-// `codex-exec` run. Finished: it is not the live assignment (the slot holds another one, or holds it RETIRED or
-// INTERRUPTED); for a G1 also every PR its returns name is
-// merged or closed, or a later G1 on the task has an entry (it owns those PRs now), and no UAT is owed
-// at those PRs' heads unless the agent's UAT there is handed on (PASSED or OWNER_ONLY). A return whose
-// head names no PR the task knows keeps its G1 open. `prs` and `headPr` are
-// the task's PRs and their heads (programme-state.cjs taskPrHeads). Returns [{ entry, why }].
-function finishedGatesOf(doc, { prs, headPr, uatOwedAt }) {
+// The open gate entries of a task whose assignment is finished: each entry with no close recorded, not a run
+// that records none (`recordsNoClose`). Finished: it is not the live assignment (the slot holds another one,
+// or holds it RETIRED or INTERRUPTED); for a G1 also every PR its returns name is merged or closed, or a
+// later G1 on the task has an entry (it owns those PRs now), and no UAT is owed at those PRs' heads unless
+// the agent's UAT there is handed on (PASSED or OWNER_ONLY). A return whose head names no PR the task knows
+// keeps its G1 open. `prs` and `headPr` are the task's PRs and their heads (programme-state.cjs taskPrHeads).
+// Returns [{ entry, why }].
+function finishedGatesOf(doc, { prs, headPr, uatOwedAt, recordsNoClose }) {
   const list = entriesOf(doc);
   const gate = doc?.gate || {};
   const due = [];
   list.forEach((entry, index) => {
-    if (entry.closed_at || entry.host === 'codex-exec') return;
+    if (entry.closed_at || recordsNoClose(entry)) return;
     const current = gate.assignment?.id === entry.assignment;
     if (current && !['RETIRED', 'INTERRUPTED'].includes(gate.state)) return;
     let why = !current ? 'no longer the live assignment' : gate.state === 'RETIRED' ? 'accepted' : 'interrupted';
@@ -58,12 +58,13 @@ function closeDueOf(doc, finished) {
 
 // One assignment's chat on this computer, as the controller closes or records it. `records` is this
 // computer's gate session records (programme-attention-cache.cjs), `readChild` a task's live document and
-// `workingUnder(doc, isSession)` the programme's own.
+// `workingUnder(doc, isSession)` the programme's own. `gateChats()` gives the gate chat store module, passed in
+// so this file requires nothing back.
 class GateChatClose {
   static KEPT_OPEN = 'kept open';
   #at;
-  constructor({ repository, issue, assignment, deps, workingUnder: under, records, readChild }) {
-    this.#at = { repository, issue, assignment, deps, under, records, readChild };
+  constructor({ repository, issue, assignment, deps, workingUnder: under, records, readChild, gateChats }) {
+    this.#at = { repository, issue, assignment, deps, under, records, readChild, gateChats };
     Object.freeze(this);
   }
 
@@ -92,9 +93,9 @@ class GateChatClose {
   // closes. Returns the answer's words, or null with nothing to release.
   release(hashes, doc) {
     if (!hashes.length || this.#off) return null;
-    const { issue, assignment, deps } = this.#at;
+    const { issue, assignment, deps, gateChats } = this.#at;
     const working = new Map(hashes.map(hash => [hash, this.#worksUnder(hash, doc)]).filter(([, under]) => under));
-    const released = require('../../../repo/scripts/toolkit-gate-chats.cjs').releaseClosed({ directory: deps.userStateDir, hashes: hashes.filter(hash => !working.has(hash)), reason: `gate record closed: #${issue} ${assignment}` });
+    const released = gateChats().releaseClosed({ directory: deps.userStateDir, hashes: hashes.filter(hash => !working.has(hash)), reason: `gate record closed: #${issue} ${assignment}` });
     return working.size ? `${released}; ${working.size} ${GateChatClose.KEPT_OPEN} (works on under ${[...new Set(working.values())].join(', ')})` : released;
   }
 
@@ -102,10 +103,10 @@ class GateChatClose {
   // (gate-chats reopenClosed). Returns the answer's words, or null with nothing to open: no builder, no session
   // recorded, or an assignment that is no longer live.
   reopen(doc) {
-    const { assignment, deps, under, records } = this.#at;
+    const { assignment, deps, under, records, gateChats } = this.#at;
     const entry = entriesOf(doc).find(item => item.assignment === assignment);
     if (this.#off || entry?.role !== 'G1' || !entry.session || !under(doc, session => session === entry.session)) return null;
-    return require('../../../repo/scripts/toolkit-gate-chats.cjs').reopenClosed({ directory: deps.userStateDir, hash: records.gateSessionHash(entry.session) });
+    return gateChats().reopenClosed({ directory: deps.userStateDir, hash: records.gateSessionHash(entry.session) });
   }
 }
 

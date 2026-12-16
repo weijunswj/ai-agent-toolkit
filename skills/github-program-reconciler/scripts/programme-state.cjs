@@ -1780,7 +1780,7 @@ const uatOwedAt = (doc, heads) => OWED_UAT_STATES.includes(doc.uat?.state) && he
 function gateChatClose() {
   return require('./gate-chat-close.cjs');
 }
-const finishedGatesOf = doc => gateChatClose().finishedGatesOf(doc, { ...taskPrHeads(doc), uatOwedAt });
+const finishedGatesOf = doc => gateChatClose().finishedGatesOf(doc, { ...taskPrHeads(doc), uatOwedAt, recordsNoClose: entry => entry.host === 'codex-exec' });
 const closeDueOf = doc => gateChatClose().closeDueOf(doc, finishedGatesOf(doc));
 const workingUnder = (doc, isSession) => gateChatClose().workingUnder(doc, finishedGatesOf(doc), isSession);
 
