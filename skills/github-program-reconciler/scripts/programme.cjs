@@ -849,10 +849,9 @@ function ownerDoneWhenBackfill(root, { apply = false } = {}, deps = {}) {
   return runDoneWhenBackfill(openContext({ command: 'done-when-rows', 'repo-root': root, ...(apply ? { apply: true } : {}) }, deps), { apply });
 }
 
-// The parent document, for governance setup, the summary's Controller row and memory tidy: { holder,
-// epoch, revision, too_long } with the holding session's name (null when unheld), the fence epoch (null
-// when absent) and whether the last pass held the page as too long to draw; null when there is no parent
-// document yet. Read only.
+// The parent document, for governance setup, the summary's Controller row and memory tidy: { holder (the holding session's
+// name, null when unheld), epoch (the fence epoch, null when absent), revision, too_long (whether the last pass held the page
+// as too long to draw) }; null when there is no parent document yet. Read only.
 function ownerParentHolder(root, deps = {}) {
   const context = openContext({ command: 'show', parent: true, 'repo-root': root }, deps);
   const { doc } = context.store.read('parent', context.binding.parent_issue);
@@ -975,9 +974,8 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
 const workingChats = doc => [...new Set(state.workingGates(doc).map(entry => attentionCache.gateSessionHash(entry.session)))];
 const cacheLanes = (context, issue, doc, deps) => attentionCache.patchLanes(context.repository, issue, { build: state.buildTasks(new Map([[issue, doc]])).builds[0] || null, started: state.LIVE_GATE_STATES.includes(doc.gate?.state), working: workingChats(doc) }, deps);
 
-// The gate session entry an accepted gate-session, assign or reopen left, kept for the turn-end owed check
-// as above, with its host: null until the launch is recorded, so the check sees an assignment never
-// launched (#1467).
+// The gate session entry an accepted gate-session, assign or reopen left, kept for the turn-end owed check as above, with its
+// host: null until the launch is recorded, so the check sees an assignment never launched (#1467).
 function cacheGateSession(context, args, doc, deps = {}) {
   if (deps.rehearsal || (deps.originUrl && !deps.attentionDir)) return;
   if (doc) cacheLanes(context, Number(args.issue), doc, deps);
