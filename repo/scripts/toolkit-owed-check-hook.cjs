@@ -20,13 +20,13 @@
 // - acknowledged findings whose next step is the owner's (ack --owner), within their due time: each ack
 //   listed once, for that turn's Needs-you list, with a check of the evidence before naming an owner test;
 // - gate sessions due: open CLOSE_DUE findings (a finished gate whose session close is not recorded), except
-//   one whose chat this computer recorded at work under another open assignment (chatWorksOn, INT-TK421-1727).
+//   one whose chat has live work under another assignment (WorkingChats, INT-TK421-1727).
 //   Before a stop that would show either from the cache, the parent document is read once live
 //   (parentRecheck, within 8 seconds): an entry the parent shows answered since the cache was written
 //   drops, and one the parent does not hold at all stays; a failed read keeps the cached ones, with a note;
 // - finished side sessions: sessions this one started in the Claude desktop app that are not archived,
 //   not running, have every pull request merged or closed and no step waiting on the owner, except one at
-//   work under a newer assignment (chatWorksOn);
+//   work under a newer assignment (WorkingChats);
 // - archives the app refused: a finished side session whose archive_session call this chat's own rows
 //   show refused twice (the call, then the one retry: with the input the refusal quotes, or, for live
 //   work, after the session was asked to stop its background tasks). It leaves the
@@ -163,6 +163,8 @@ const TOLD_LIMIT = 500;
 const LIVE_FAILS_SHOWN = 3;
 // An entry not yet answered stops the controller's turn again this long after the last stop.
 const DAY_MS = 24 * 60 * 60 * 1000;
+// The most prerequisites the turn-end prerequisite read asks GitHub for in its one request.
+const PREREQUISITE_LIMIT = 100;
 // A launch record is owed right after the launch, so launches older than LAUNCH_WINDOW_MS are not
 // checked (an older one predates the check or was settled long ago); archives are checked for a week.
 const LAUNCH_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -835,9 +837,9 @@ function readyWork({ repository, transcript, side, cache, cacheModule, landing, 
 
 // The findings due and the assignment closes owed, from a list of open net findings in the attention
 // cache's shape (the cache's own, or the parent's as read live before a stop). `live` names the landing
-// codes the live landing read restates; `recorded` the gate sessions recorded on this computer. A close due
-// is left out while its chat works on (worksOn).
-function netItems(net, { cache, cacheModule, live, nowMs, full = null, recorded = null }) {
+// codes the live landing read restates; `working` the chats with live work (WorkingChats). A close due is
+// left out while its chat works on.
+function netItems(net, { cache, cacheModule, live, nowMs, full = null, working = null }) {
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   const items = [];
   const callout = state.netCallout(net.filter(entry => entry.code !== 'CLOSE_DUE' && !(live.has(entry.code) && entry.state === 'new')
@@ -857,26 +859,52 @@ function netItems(net, { cache, cacheModule, live, nowMs, full = null, recorded 
     const called = state.netCallout([entry], nowMs).entries[0] || null;
     const overdue = entry.state === 'acknowledged' && Boolean(called);
     if (entry.state !== 'new' && !overdue) continue;
-    if (worksOn(entry, net, recorded)) continue;
+    if (working?.named(entry)) continue;
     items.push({ key: `close:${entry.id}`, section: 'close', daily: entry.state === 'new', every: Boolean(called) && every(called),
       text: `assignment ${entry.kind || '(unknown)'} on #${entry.issue} (finding ${entry.id})` });
   }
   return items;
 }
 
-// A chat this computer recorded under more than one assignment works on while one of them is open and not due
-// to close itself, so no list asks to archive it: the failure it prevents is the controller archiving a builder
-// that went on under a newer assignment (INT-TK421-1727). `session` is the hash the records keep. Accepted
-// gap: an assignment closed from another computer keeps its record open here, so its chat's older close is
-// listed by `attention` alone.
-function chatWorksOn(session, net, recorded) {
-  const own = (recorded || []).filter(record => session && record.sessions.at(-1) === session);
-  const due = new Set((net || []).filter(entry => entry.code === 'CLOSE_DUE').map(entry => `${entry.issue}:${entry.kind}`));
-  return own.length > 1 && own.some(record => !record.closed && !due.has(`${record.issue}:${record.assignment}`));
+// The chats this computer recorded under more than one assignment that still have live work, so no list asks to
+// close or archive a builder that went on under a newer assignment (INT-TK421-1727). Which chats work is the
+// cache's own list (`lanes.working`, programme-state.cjs workingGates), patched on every accepted controller
+// write: an open record alone proves nothing, and read as work it hid a finished chat for good (G2 M1 on PR 2130).
+// Where the cache does not say, such a chat is left out while a record of it is open (any chat while the records
+// cannot be read, `recorded` null), and `note` says so.
+class WorkingChats {
+  #recorded;
+  #working;
+  #why;
+  #unsure = new Set();
+  constructor(cache, recorded) {
+    this.#recorded = recorded;
+    this.#working = cache?.lanes?.working ?? null;
+    this.#why = cache?.lanes ? 'NOT_RECORDED' : cache?.lanes_unknown || 'NO_CACHE';
+  }
+  // Whether the chat with this session hash works on.
+  has(session) {
+    const own = this.#recorded?.filter(record => session && record.sessions.at(-1) === session);
+    if (own && own.length < 2) return false;
+    if (this.#working) return this.#working.some(entry => entry.session === session);
+    const open = own ? own.some(record => !record.closed) : true;
+    if (open) this.#unsure.add(session);
+    return open;
+  }
+  // The same for the chat of the assignment a close due names. The sweep leaves such a close out on the
+  // assignment's own task (programme-state.cjs closeDueOf), but not one whose chat went on under another task, and
+  // the cache can hold one raised before the chat was bound again.
+  // That assignment is finished itself, so any live work of its chat is another's, recorded here or not.
+  named(close) {
+    const session = this.#recorded?.find(record => record.issue === close.issue && record.assignment === close.kind)?.sessions.at(-1);
+    if (!session) return false;
+    return this.#working ? this.#working.some(entry => entry.session === session) : this.has(session);
+  }
+  get note() {
+    const count = this.#unsure.size;
+    return count ? `the attention cache does not say which chats are at work (${this.#why}), so ${count} chat${count === 1 ? '' : 's'} that may have a newer assignment ${count === 1 ? 'was' : 'were'} left out of the closes and archives` : null;
+  }
 }
-// The same for the chat of the assignment a close due names. The sweep leaves such a close out
-// (programme-state.cjs closeDueOf), but the cache can hold one raised before the chat was bound again.
-const worksOn = (close, net, recorded) => chatWorksOn((recorded || []).find(record => record.issue === close.issue && record.assignment === close.kind)?.sessions.at(-1), net, recorded);
 
 // A landing or agent-UAT item restates a cached finding (netItems leaves that finding to it). When the
 // finding it restates (same code and pull request or task) is unanswered for CATCH_ALL_HOURS or more, the
@@ -895,8 +923,6 @@ function markRestated(items, net, nowMs) {
 // deadline it shares with the unblock read (recheckTransport): a cached entry the parent shows answered drops, and one the parent does
 // not hold at all (a read behind the cache) stays. Returns { net, held } or { note }; where governance reads are off (a test run) it reads nothing unless a
 // transport is given, and returns null.
-// The most prerequisites the turn-end prerequisite read asks GitHub for in its one request.
-const PREREQUISITE_LIMIT = 100;
 function parentRecheck({ root, env, deps }) {
   if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return null;
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
@@ -933,6 +959,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   // The gate sessions recorded on this computer: read before the waiting starts, which a session recorded for
   // the same assignment clears (#2069), and for the gate records owed below.
   const recorded = transcript ? cacheModule.readGateSessions(repository, deps) : [];
+  const working = new WorkingChats(cache, recorded);
   // Read first: a start item a waiting launch already covers is not owed (#2069 S2, coverOf).
   const waitingRead = require('./toolkit-claude-waiting-launches.cjs').turnEnd({ transcript, side, recorded, nowMs });
   const waitingStarts = waitingRead.entries;
@@ -979,7 +1006,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     } else {
       notes.push(`the attention cache for ${repository} does not hold the owed agent UATs (${cache.agent_uats_unknown || 'NOT_RECORDED'}), so landed tasks whose agent UAT has not started were not checked (run ${attention} to refresh it)`);
     }
-    items.push(...netItems(cache.net, { cache, cacheModule, live, nowMs, full: lanes.full, recorded }));
+    items.push(...netItems(cache.net, { cache, cacheModule, live, nowMs, full: lanes.full, working }));
     markRestated(items, cache.net, nowMs);
     // An ack whose next step is the owner's (ack --owner), still within its due time: listed once per ack
     // for this turn's Needs-you list (#1390 waited three days behind acks on an owner UAT nobody asked for).
@@ -1004,7 +1031,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     ({ archived, movedOn } = side);
     if (side.note) notes.push(side.note);
     for (const entry of side.due) {
-      if (chatWorksOn(cacheModule.gateSessionHash(entry.session), cache?.net, recorded)) continue;
+      if (working.has(cacheModule.gateSessionHash(entry.session))) continue;
       // Refused twice: the call and its one retry. It is the owner's to archive now, listed once.
       if ((transcript?.refused?.get(entry.session) || 0) >= 2) {
         items.push({ key: `refused:${entry.session}`, section: 'refused', daily: false, text: `${entry.title || '(no title)'}: session_id ${entry.session}` });
@@ -1052,8 +1079,9 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     items.push(...movedHeads({ landing, transcript, recorded, cache, covered, cover }));
   }
   for (const item of items) delete item.covers;
+  if (working.note) notes.push(working.note);
   // `read`: what the wind-down reads at this same turn end (the live landing read and the desktop app's sessions).
-  return { items, notes, failed, recorded, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), full: lanes.full, live: landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set(), waiting: waitingStarts,
+  return { items, notes, failed, working, command, landing: new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {}), full: lanes.full, live: landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set(), waiting: waitingStarts,
     automated: (transcript?.turns || []).at(-1)?.owner === false,
     read: { landing, side } };
 }
@@ -1484,7 +1512,7 @@ function owedCheck(input, deps = {}) {
     if (fresh?.note) owed.notes.push(fresh.note);
     else if (fresh) {
       const kept = cache.net.filter(entry => !fresh.held.has(entry.id));
-      owed.items = [...owed.items.filter(item => item.section !== 'findings' && item.section !== 'close'), ...netItems([...fresh.net, ...kept], { cache, cacheModule, live: owed.live, nowMs, full: owed.full, recorded: owed.recorded })];
+      owed.items = [...owed.items.filter(item => item.section !== 'findings' && item.section !== 'close'), ...netItems([...fresh.net, ...kept], { cache, cacheModule, live: owed.live, nowMs, full: owed.full, working: owed.working })];
       markRestated(owed.items, [...fresh.net, ...kept], nowMs);
       // Only a list read wholly live carries no cache age.
       rechecked = kept.length === 0;
@@ -1527,7 +1555,11 @@ function owedCheck(input, deps = {}) {
   // The notes this turn end shows; a stop for the reply format alone carries them, since they are
   // remembered as told.
   const noteLines = notesChanged ? owed.notes.map(note => `Toolkit could not read everything for the owed check: ${note}.`) : [];
-  if (reply) return { outcome: reply.outcome, output: { decision: 'block', reason: [reply.note, ...noteLines].join('\n\n') } };
+  if (reply) {
+    // Every stop names a failed live read, as the owed list's own does: the agent reads it at each one.
+    const failLines = failing.map(note => `Toolkit could not read everything for the owed check: ${note}.`);
+    return { outcome: reply.outcome, output: { decision: 'block', reason: [reply.note, ...noteLines, ...failLines].join('\n\n') } };
+  }
   // Without its memory the count never grows, so each failure is told, as every other note then is.
   if (tellFails || (failing.length && !remembered)) noteLines.push(...failing.map(note => `Toolkit could not read everything for the owed check${fails > 1 ? `, ${fails} turn ends in a row` : ''}: ${note}.`));
   if (noteLines.length) return { outcome: 'NOTE', output: { systemMessage: withOwner(noteLines.join('\n')) } };

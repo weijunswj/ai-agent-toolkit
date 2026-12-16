@@ -11,26 +11,39 @@ const path = require('node:path');
 const test = require('node:test');
 
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-const { NOW, HOUR, iso, fixture, finished, GREEN_RUN, ready, noMemory } = require('./support/owed-check-fixture.cjs');
+const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+const { CHILD, NOW, HOUR, iso, fixture, finished, GREEN_RUN, ready, noMemory } = require('./support/owed-check-fixture.cjs');
 
+// The lanes part of the cache, naming the chats with live work: { chat number: task }, or a list none is in.
+const lanesWith = working => ({ in_use: 1, picks: [], chores: { items: [], count: 0 }, working: Object.entries(working).map(([n, issue]) => ({ issue, session: cache.gateSessionHash(CHILD(Number(n))) })) });
 // INT-TK421-1727: on 16 December 2026 the controller was asked to archive builders still at work under a newer assignment.
 test('1727: a close due for an old assignment is left out while its chat works on under a newer one, and listed once that one ends', t => {
   const OLD = { id: 'dddddddddddd', code: 'CLOSE_DUE', state: 'new', kind: 'g1-7-one', changed_at: iso(NOW - HOUR) };
   const NEW = { ...OLD, id: 'eeeeeeeeeeee', kind: 'g1-7-two' };
-  const at = (records, net = [OLD]) => {
-    const fx = fixture(t).controller().launch(1).writeTranscript().desktop().net(net);
+  const at = (records, net = [OLD], working = {}) => {
+    const fx = fixture(t).controller().launch(1).writeTranscript().desktop();
+    if (working) fx.lanes = lanesWith(working);
+    fx.net(net);
     for (const [n, assignment, options] of records) fx.record(n, assignment, { issue: 7, ...options });
     return fx.run();
   };
   const listed = result => [...(result.output?.reason || '').matchAll(/- assignment (\S+) on #7/g)].map(match => match[1]);
-  assert.deepEqual(listed(at([[1, 'g1-7-one'], [1, 'g1-7-two']])), [], 'the chat works on');
-  assert.deepEqual(listed(at([[1, 'g1-7-one'], [1, 'g1-9-b', { issue: 9 }]])), [], 'on another task too');
+  assert.deepEqual(listed(at([[1, 'g1-7-one'], [1, 'g1-7-two']], [OLD], { 1: 7 })), [], 'the chat works on');
+  assert.deepEqual(listed(at([[1, 'g1-7-one'], [1, 'g1-7-two']])), ['g1-7-one'], 'red-first (M1): the newer one is open on record but nothing works on there');
+  assert.deepEqual(listed(at([[1, 'g1-7-one'], [1, 'g1-9-b', { issue: 9 }]], [OLD], { 1: 9 })), [], 'on another task too');
   assert.deepEqual(listed(at([[1, 'g1-7-one']])), ['g1-7-one'], 'nothing newer');
+  assert.deepEqual(listed(at([[1, 'g1-7-one']], [OLD], { 1: 7 })), [], 'the newer one was recorded on another computer');
   assert.deepEqual(listed(at([[1, 'g1-7-one'], [2, 'g1-7-two']])), ['g1-7-one'], 'another chat has the newer one');
   assert.deepEqual(listed(at([[1, 'g1-7-one'], [1, 'g1-7-two', { closed: true }]])), ['g1-7-one'], 'the newer one is closed');
   assert.deepEqual(listed(at([[1, 'g1-7-one'], [1, 'g1-7-two']], [OLD, NEW])), ['g1-7-one', 'g1-7-two'], 'both are finished');
+  // Which chats work is not known: never listed on a guess, and never left out without a word.
+  const unknown = at([[1, 'g1-7-one'], [1, 'g1-7-two']], [OLD], null);
+  assert.deepEqual(listed(unknown), []);
+  assert.match(unknown.output.systemMessage, /does not say which chats are at work \(NOT_RECORDED\), so 1 chat that may have a newer assignment was left out of the closes and archives/);
   // The live re-check before a stop leaves it out as well.
-  const fx = fixture(t).controller().launch(1).writeTranscript().desktop().net([OLD, { id: 'aaaaaaaaaaaa', code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }])
+  const fx = fixture(t).controller().launch(1).writeTranscript().desktop();
+  fx.lanes = lanesWith({ 1: 7 });
+  fx.net([OLD, { id: 'aaaaaaaaaaaa', code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }])
     .parent([{ code: 'CLOSE_DUE', kind: 'g1-7-one', changed_at: OLD.changed_at }, { code: 'TASK_IDLE', changed_at: iso(NOW - 5 * HOUR) }]);
   fx.record(1, 'g1-7-one', { issue: 7 }).record(1, 'g1-7-two', { issue: 7 });
   const stop = fx.run();
@@ -39,17 +52,20 @@ test('1727: a close due for an old assignment is left out while its chat works o
 });
 
 test('1727: a side session whose pull requests all landed is not asked to be archived while it works on under a newer assignment', t => {
-  const DUE = { id: 'dddddddddddd', code: 'CLOSE_DUE', state: 'new', kind: 'g1-7-two', changed_at: iso(NOW - HOUR) };
-  const listed = (records, net = []) => {
-    const fx = fixture(t).controller().launch(100).writeTranscript().desktop({}, [finished()]).net(net);
+  const listed = (records, working = {}) => {
+    const fx = fixture(t).controller().launch(100).writeTranscript().desktop({}, [finished()]);
+    if (working) fx.lanes = lanesWith(working);
+    fx.net([]);
     for (const [assignment, options] of records) fx.record(100, assignment, { issue: 7, ...options });
     return /Finished side sessions, not archived \(1\)/.test(fx.run().output?.reason || '');
   };
-  assert.equal(listed([['g1-7-one', { closed: true }], ['g1-7-two']]), false, 'its old assignment closed, the newer one open');
-  assert.equal(listed([['g1-7-one'], ['g1-7-two']]), false, 'both still open');
+  assert.equal(listed([['g1-7-one', { closed: true }], ['g1-7-two']], { 100: 7 }), false, 'its old assignment closed, the newer one live');
+  assert.equal(listed([['g1-7-one'], ['g1-7-two']], { 100: 7 }), false, 'both still open, the newer one live');
+  assert.equal(listed([['g1-7-one'], ['g1-7-two']]), true, 'red-first (M1): both still open on record and no live work');
+  assert.equal(listed([['g1-7-one'], ['g1-7-two']], null), false, 'which chats work is not known');
   assert.equal(listed([['g1-7-one']]), true, 'one assignment, its pull requests landed');
   assert.equal(listed([['g1-7-one', { closed: true }], ['g1-7-two', { closed: true }]]), true, 'both closed');
-  assert.equal(listed([['g1-7-one', { closed: true }], ['g1-7-two']], [DUE]), true, 'the newer one is finished too');
+  assert.equal(listed([['g1-7-one', { closed: true }], ['g1-7-two']]), true, 'the newer one is finished too');
 });
 
 // gh's own transport over a run of its process that ends as given: a real one stopped at its time limit, or one
@@ -149,4 +165,35 @@ test('O-38 an unread GitHub login is a failed live read: a held landing finding 
   assert.equal(stop.outcome, 'BLOCK', JSON.stringify(stop));
   assert.match(stop.output.reason, /LAND_DUE on PR #2 \(aaaaaaaaaaaa\)/);
   assert.match(stop.output.reason, /your GitHub login could not be read \(reading the signed-in user failed \(502\)\), so ready pull requests left waiting were not checked here/);
+});
+
+test('red-first (#1808 L1): a stop for the reply format alone names the failed read, at every such stop', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+  fx.deps.landingTransport = answering(502);
+  for (let turn = 1; turn <= 4; turn += 1) {
+    const stop = fx.run({ last_assistant_message: 'Merged.\n\n.' });
+    assert.equal(stop.output?.decision, 'block', JSON.stringify(stop));
+    assert.match(stop.output.reason, /could not read everything for the owed check: .*did not finish \(GitHub answered HTTP 502\)/, `stop ${turn}`);
+  }
+  // The owner still hears of it once, at the next turn end that does not stop.
+  assert.match(fx.run().output.systemMessage, /5 turn ends in a row: .*HTTP 502/);
+  // Reads that work leave the stop as it was.
+  const fine = fixture(t).controller().writeTranscript().desktop().net([]).run({ last_assistant_message: 'Merged.\n\n.' });
+  assert.equal(fine.output?.decision, 'block');
+  assert.doesNotMatch(fine.output.reason, /could not read/);
+});
+
+test('red-first (#1808 L3): with this computer\'s gate records unreadable, a side session at work is still not asked to be archived', t => {
+  const run = working => {
+    const fx = fixture(t).controller().launch(100).writeTranscript().desktop({}, [finished()]);
+    if (working) fx.lanes = lanesWith(working);
+    fx.net([]);
+    fs.writeFileSync(cache.cacheFile(fx.repository, fx.deps).replace(/\.json$/, '.gates'), 'not a folder');
+    const text = JSON.stringify(fx.run().output);
+    assert.match(text, /the gate sessions recorded on this computer could not be read/);
+    return [/Finished side sessions, not archived \(1\)/.test(text), /does not say which chats are at work/.test(text)];
+  };
+  assert.deepEqual(run({ 100: 7 }), [false, false], 'the cache names it at work');
+  assert.deepEqual(run({}), [true, false], 'the cache names none at work');
+  assert.deepEqual(run(null), [false, true], 'nothing says whether it works');
 });

@@ -3761,6 +3761,17 @@
             "kind": "g1-9-a1"
           }
         ],
+        "lanes": {
+          "in_use": 1,
+          "picks": [],
+          "builds": [],
+          "working": [
+            {
+              "issue": 9,
+              "session": "local_00000000-0000-4000-8000-000000000011"
+            }
+          ]
+        },
         "gate_records": [
           {
             "issue": 9,
@@ -3784,7 +3795,7 @@
     },
     {
       "id": "GOV.owed-check-close-due-finished-chat-stops",
-      "source": "#1808 (INT-TK421-1727): the turn end never asks to close and archive a chat still at work under a newer assignment; once its newer assignment closed too, the old one is due",
+      "source": "#1808 (INT-TK421-1727): the turn end never asks to close and archive a chat still at work under a newer assignment; with no live work left, the old one is due though its newer record is still open",
       "hosts": [
         "claude"
       ],
@@ -3826,6 +3837,12 @@
             "kind": "g1-9-a1"
           }
         ],
+        "lanes": {
+          "in_use": 1,
+          "picks": [],
+          "builds": [],
+          "working": []
+        },
         "gate_records": [
           {
             "issue": 9,
@@ -3835,8 +3852,7 @@
           {
             "issue": 9,
             "assignment": "g1-9-a2",
-            "session": "local_00000000-0000-4000-8000-000000000011",
-            "closed": true
+            "session": "local_00000000-0000-4000-8000-000000000011"
           }
         ]
       },

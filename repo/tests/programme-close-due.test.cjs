@@ -619,7 +619,11 @@ test('red-first (#1808, INT-TK421-1727): closing the old assignment of a chat bo
   b.bind('g1-30-a', chat);
   assert.equal(b.push(chat), null, 'the builder ties feat-a');
   b.assign('g1-30-b', { over: true });
+  assert.equal(b.fx.run(['attention'], { writer: false }).error, null);
+  const working = () => attentionCache.readCache('acme/app', { attentionDir: b.fx.attentionDir }).lanes.working;
+  assert.deepEqual(working(), []);
   b.bind('g1-30-b', chat);
+  assert.deepEqual(working(), [{ issue: 30, session: attentionCache.gateSessionHash(chat) }], 'the turn end knows at once that it works on');
   const out = b.close('g1-30-a');
   assert.equal(b.push(chat), null, 'the builder still pushes');
   assert.equal(out.gate_chats, 'released 0; 1 kept open (works on under g1-30-b)');
@@ -721,4 +725,162 @@ test('red-first (#1808, INT-TK421-1727): the sweep never asks to close a chat th
   const parent = { ...fx.parent(), outcomes: fx.parent().outcomes.filter(outcome => outcome.issue === 30) };
   const docs = new Map([[30, fx.child(30)]]);
   assert.equal(state.lanesInUse(parent, docs, new state.BoardFactsReader({ store: fx.store, now: new Date(fx.github.clock).toISOString() }).facts(parent, docs)), 1, 'one chat is one lane');
+});
+
+// M1 (review of #1808): an assignment whose returned head no pass ever saw never counts as finished, so "not
+// finished" is no proof of work. Only live work keeps a chat out of the closes: the task's live assignment, an
+// open pull request that could be its own, or a UAT still owed at its pull requests.
+// One chat's two builder assignments on PR `pr`, the last returned at a head no pass noted, a G2 in the slot.
+const X = { a: sha('a1'), b: sha('b2'), c: sha('c3') };
+const unseenReturn = ({ chat, pr, prState = 'MERGED', seen = false, uat = null }) => doc => {
+  Object.assign(doc, { pr: { number: pr, state: prState, head: X.c, checks: CHECKS }, ...(uat ? { uat } : {}),
+    private: { ...doc.private, pr_heads: [{ pr, head: X.a }, ...(seen ? [{ pr, head: X.b }] : []), { pr, head: X.c }] } });
+  const first = withReturn(launch(assign(doc, 'g1-a', 'G1'), 'g1-a', 'claude-code', chat), 'a.r1', X.a);
+  return assign(withReturn(launch(assign(first, 'g1-b', 'G1', true), 'g1-b', 'claude-code', chat), 'b.r1', X.b), 'g2-b', 'G2', true);
+};
+
+test('red-first (#1808 M1): a finished chat is asked for though its last returned head was never seen, and one with live work never is', () => {
+  const rows = [
+    { issue: 30, pr: 40 }, { issue: 31, pr: 41, seen: true },
+    { issue: 32, pr: 42, prState: 'OPEN' }, { issue: 33, pr: 43, uat: { state: 'PENDING', at_head: X.c } },
+  ];
+  const fx = fixture(rows.map(({ issue, ...row }, i) => ({ issue, build: unseenReturn({ chat: localId(i + 1), ...row }) })), rows.map(row => ({ number: row.pr, head: X.c, state: row.prState || 'MERGED', issue: row.issue })));
+  fx.attentionDir = tmp();
+  fx.pass();
+  assert.deepEqual(fx.due(), ['#30 g1-a', '#31 g1-a', '#31 g1-b'], 'merged: due; an open pull request or an owed UAT: not yet');
+  // What this computer's turn end reads names the chats at work, and the answer to the close agrees.
+  assert.equal(fx.run(['attention'], { writer: false }).error, null);
+  const working = () => attentionCache.readCache('acme/app', { attentionDir: fx.attentionDir }).lanes?.working;
+  assert.deepEqual(working(), [3, 4].map(n => ({ issue: 29 + n, session: attentionCache.gateSessionHash(localId(n)) })));
+  const closed = fx.run(['gate-session', '--issue', '30', '--assignment', 'g1-a', '--closed']);
+  assert.equal(closed.error, null, closed.error?.message);
+  assert.equal(closed.result.gate_chats, 'released 0');
+  assert.doesNotMatch(closed.result.next_action, /never archive/);
+  assert.match(fx.run(['gate-session', '--issue', '32', '--assignment', 'g1-a', '--closed']).result.gate_chats, /1 kept open \(works on under g1-b\)/);
+  assert.match(fx.run(['gate-session', '--issue', '33', '--assignment', 'g1-a', '--closed']).result.gate_chats, /1 kept open \(works on under g1-b\)/);
+});
+
+test('red-first (#1808 M1): the two recorded tasks whose finished chat no list asked for (#1602, #1671) are asked for', () => {
+  const h = short => short.padEnd(40, '0');
+  const record = ({ lifecycle, gate, gates, returns, prs, heads }) => {
+    const doc = state.newChild({ repository: 'acme/app', outcome: { issue: 30, class: 'COMMITTED', parent: 421, order: 1 } });
+    const [latest] = prs;
+    return Object.assign(doc, { lifecycle, pr: { number: latest[0], state: latest[1], head: h(heads.at(-1)[1]), checks: CHECKS }, prs: prs.map(([number, at]) => ({ number, state: at, merge_sha: null })),
+      gate: { ...doc.gate, role: 'G2', state: gate[1], assignment: { id: gate[0], role: 'G2' }, returns: returns.map(([assignment, head], i) => ({ return_id: `r${i}`, verdict: null, consumed: true, epoch: 1, assignment, at_head: h(head) })) },
+      private: { ...doc.private, pr_heads: heads.map(([pr, head]) => ({ pr, head: h(head) })),
+        gate_sessions: gates.map(([assignment, role, chat, open]) => ({ assignment, role, at: NOW, host: 'claude-code', session: localId(chat), closed_at: open ? null : NOW })) } });
+  };
+  const t1602 = record({ lifecycle: 'DONE', gate: ['g2-1602-r3', 'ASSIGNED'], prs: [[1625, 'MERGED'], [1613, 'MERGED'], [1612, 'MERGED'], [1661, 'CLOSED'], [1649, 'CLOSED'], [1610, 'CLOSED'], [1609, 'CLOSED']],
+    gates: [['g1-1602-remind', 'G1', 2, true], ['g2-1602-r1', 'G2', 3], ['g1-1602-fix1', 'G1', 2, true], ['g2-1602-recheck1', 'G2', 4], ['g2-1602-r3', 'G2', 5]],
+    returns: [['g1-1602-remind', '2bfdf5d'], ['g2-1602-r1', '4b754f7'], ['g1-1602-fix1', '4f7ec63'], ['g2-1602-recheck1', '4f7ec63']],
+    heads: [[1613, '16c34dc'], [1625, 'a2c6f5c'], [1649, '40ae2c8'], [1609, '5c422dd'], [1610, '2bfdf5d'], [1625, 'd045c96'], [1612, 'cec6661'], [1625, '4704a3e'], [1661, 'ccaf86d'], [1625, 'b040189'], [1625, '26fd2bc'], [1625, '322e21c'], [1625, 'b21fb5a']] });
+  const t1671 = record({ lifecycle: 'RETIRED', gate: ['g2-1671-delta-c061f68', 'RETIRED'], prs: [[1791, 'MERGED'], [1717, 'MERGED'], [1716, 'MERGED'], [1713, 'MERGED']],
+    gates: [['g1-1671-board-truth', 'G1', 2], ['g1-1671-aged-wait-kept', 'G1', 4, true], ['g2-1671-aged-wait-kept', 'G2', 5], ['g1-1671-g2-lows', 'G1', 4, true], ['g2-1671-delta-c061f68', 'G2', 6]],
+    returns: [['g1-1671-board-truth', '6c6c611'], ['g1-1671-aged-wait-kept', 'c6cdfb2'], ['g1-1671-g2-lows', 'c061f68'], ['g2-1671-delta-c061f68', 'c061f68']],
+    heads: [[1713, '6c6c611'], [1716, '99c46f0'], [1717, 'd50568d'], [1713, '4fd5ab2'], [1716, '21d1d6b'], [1717, '771df2b'], [1791, 'c6cdfb2'], [1791, '50a554f']] });
+  assert.deepEqual(state.closeDueOf(t1602).map(({ entry }) => entry.assignment), ['g1-1602-remind']);
+  assert.deepEqual(state.closeDueOf(t1671).map(({ entry }) => entry.assignment), ['g1-1671-aged-wait-kept']);
+  // The same task with one pull request still open: that could be the chat's own, so it works on.
+  t1671.pr.state = 'OPEN';
+  t1671.prs[0].state = 'OPEN';
+  assert.deepEqual(state.closeDueOf(t1671), []);
+});
+
+test('red-first (#1808 M1): a close by hand asks GitHub about a returned head no pass saw, so a builder whose new pull request is not on record yet keeps its push right', () => {
+  // The assignment before merged its own pull request; the newer one just returned a second, and its review holds the slot.
+  const b = builders();
+  const chat = localId(1);
+  b.assign('g1-30-a');
+  b.bind('g1-30-a', chat);
+  assert.equal(b.push(chat), null);
+  b.assign('g1-30-b', { over: true });
+  b.bind('g1-30-b', chat);
+  const { doc, sha: revision } = b.fx.store.read('child', 30);
+  const next = withReturn(structuredClone(doc), 'b.r1', X.b);
+  b.fx.store.write('child', 30, assign(next, 'g2-30', 'G2', true), { sha: revision, previous: doc });
+  b.fx.github.addPr(44, { head: X.b, state: 'OPEN', body: 'No task named yet' });
+  b.fx.github.commitPulls.set(X.b, [44]);
+  assert.equal(b.close('g1-30-a').gate_chats, 'released 0; 1 kept open (works on under g1-30-b)');
+  assert.equal(b.push(chat), null, 'it still pushes');
+  // GitHub does not answer: kept, and said as not known.
+  const request = b.fx.github.request.bind(b.fx.github);
+  b.fx.github.request = (method, at, ...rest) => (/\/commits\/[0-9a-f]{40}\/pulls/.test(at) ? { status: 502, json: { message: 'x' } } : request(method, at, ...rest));
+  const unread = b.close('g1-30-a');
+  assert.equal(unread.gate_chats, `released 0; 1 kept open (the pull requests of ${X.b.slice(0, 7)}, which g1-30-b returned, could not be read, so whether it still works is not known)`);
+  assert.match(unread.next_action, /run this close again/);
+  assert.equal(b.push(chat), null);
+  // That pull request merged: nothing is left, so the close holds.
+  b.fx.github.request = request;
+  Object.assign(b.fx.github.prs.get(44), { state: 'MERGED', merged: true });
+  assert.equal(b.close('g1-30-a').gate_chats, 'released 1');
+  assert.match(String(b.push(chat)), /gate record was closed/);
+});
+
+test('red-first (#1808 L3): another task that cannot be read keeps the chat open and is said as unread, never as live work', () => {
+  const b = builders();
+  const chat = localId(1);
+  b.assign('g1-30-a');
+  b.bind('g1-30-a', chat);
+  assert.equal(b.push(chat), null);
+  b.assign('g1-31-a', { issue: 31 });
+  b.bind('g1-31-a', chat, { issue: 31 });
+  b.ok(['interrupt', '--issue', '30', '--reason', 'moved to #31']);
+  const request = b.fx.github.request.bind(b.fx.github);
+  b.fx.github.request = (method, at, ...rest) => (/issue-31\.json|child-31\.json/.test(at) ? { status: 502, json: { message: 'x' } } : request(method, at, ...rest));
+  const out = b.close('g1-30-a');
+  assert.equal(b.push(chat), null, 'a task that cannot be read never locks a builder');
+  assert.equal(out.gate_chats, 'released 0; 1 kept open (#31 could not be read, so whether it still works there under g1-31-a is not known)');
+  assert.match(out.next_action, /run this close again/);
+  assert.doesNotMatch(out.next_action, /works on/);
+  // It reads again: the live assignment is named as before.
+  b.fx.github.request = request;
+  assert.equal(b.close('g1-30-a').gate_chats, 'released 0; 1 kept open (works on under g1-31-a)');
+});
+
+test('red-first (#1808 L3): this computer\'s gate records that cannot be read keep the chat open, said as unread', () => {
+  const b = builders();
+  const chat = localId(1);
+  b.assign('g1-30-a');
+  b.bind('g1-30-a', chat);
+  assert.equal(b.push(chat), null);
+  b.assign('g1-31-a', { issue: 31 });
+  b.bind('g1-31-a', chat, { issue: 31 });
+  b.ok(['interrupt', '--issue', '30', '--reason', 'moved to #31']);
+  const gates = attentionCache.cacheFile('acme/app', { attentionDir: b.fx.attentionDir }).replace(/\.json$/, '.gates');
+  fs.renameSync(gates, `${gates}.away`);
+  fs.writeFileSync(gates, 'not a folder');
+  const out = b.close('g1-30-a');
+  assert.equal(b.push(chat), null, 'its work on #31 is not read as none');
+  assert.equal(out.gate_chats, 'released 0; 1 kept open (the gate records on this computer could not be read, so whether it works on another task is not known)');
+});
+
+test('red-first (#1808 M1): a builder at work on a task its closed issue marks done is never asked to close', () => {
+  // A correction on a closed task: assigning makes it active, and the next sweep reads the closed issue and marks it done again.
+  const live = doc => { const next = launch(assign(withReturn(launch(assign(doc, 'g1-a', 'G1'), 'g1-a', 'claude-code', localId(1)), 'a.r1', X.a), 'g1-b', 'G1', true), 'g1-b', 'claude-code', localId(1));
+    return Object.assign(next, { lifecycle: 'DONE', pr: { number: 40, state: 'MERGED', head: X.a, checks: CHECKS }, private: { ...next.private, pr_heads: [{ pr: 40, head: X.a }] } }); };
+  const doc = live(state.newChild({ repository: 'acme/app', outcome: { issue: 30, class: 'COMMITTED', parent: 421, order: 1 } }));
+  assert.deepEqual(state.workingGates(doc).map(entry => entry.assignment), ['g1-b']);
+  assert.deepEqual(state.closeDueOf(doc), []);
+});
+
+test('red-first (#1808 M1): recording a chat late, after it returned a pull request no pass has read, opens it again', () => {
+  const b = builders();
+  const chat = localId(1);
+  b.assign('g1-30-a');
+  b.bind('g1-30-a', chat);
+  assert.equal(b.push(chat), null);
+  b.ok(['interrupt', '--issue', '30', '--reason', 'fix round']);
+  assert.equal(b.close('g1-30-a').gate_chats, 'released 1');
+  b.assign('g1-30-b', { over: false });
+  const { doc, sha: revision } = b.fx.store.read('child', 30);
+  b.fx.store.write('child', 30, assign(withReturn(structuredClone(doc), 'b.r1', X.b), 'g2-30', 'G2', true), { sha: revision, previous: doc });
+  const request = b.fx.github.request.bind(b.fx.github);
+  b.fx.github.request = (method, at, ...rest) => (/\/commits\/[0-9a-f]{40}\/pulls/.test(at) ? { status: 502, json: { message: 'x' } } : request(method, at, ...rest));
+  assert.equal(b.bind('g1-30-b', chat).gate_chats, `not reopened (the pull requests of ${X.b.slice(0, 7)}, which g1-30-b returned, could not be read, so whether it still works is not known)`);
+  assert.notEqual(b.push(chat), null);
+  b.fx.github.request = request;
+  b.fx.github.addPr(44, { head: X.b, state: 'OPEN', body: 'No task named yet' });
+  b.fx.github.commitPulls.set(X.b, [44]);
+  assert.equal(b.bind('g1-30-b', chat).gate_chats, 'reopened 1');
+  assert.equal(b.push(chat), null, 'it pushes again');
 });

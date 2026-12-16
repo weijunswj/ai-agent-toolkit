@@ -2048,11 +2048,15 @@ test('O-48b the cache lanes part holds numbers only and is refused whole when ma
   const write = lanes => { cache.writeCache(fx.repository, { complete: true, net: [], lanes }, deps); const read = cache.readCache(fx.repository, deps); return [read.lanes, read.lanes_unknown]; };
   const none = { items: [], count: 0 };
   const good = { in_use: 2, picks: [{ issue: 9, pr: null }, { issue: 6, pr: 60 }], chores: { items: [{ issue: 3, kind: 'merge' }], count: 4 } };
-  // A lanes part with no held list or builds (an older writer) reads them as unknown, never as none.
-  assert.deepEqual(write(good), [{ ...good, held: null, builds: null }, null]);
+  // A lanes part with no held list, builds or working chats (an older writer) reads them as unknown, never as none.
+  assert.deepEqual(write(good), [{ ...good, held: null, builds: null, working: null }, null]);
   const held = { ...good, held: [3, 9] };
-  assert.deepEqual(write(held), [{ ...held, builds: null }, null]);
-  assert.deepEqual(write({ ...good, held: null }), [{ ...good, held: null, builds: null }, null]);
+  assert.deepEqual(write(held), [{ ...held, builds: null, working: null }, null]);
+  assert.deepEqual(write({ ...good, held: null }), [{ ...good, held: null, builds: null, working: null }, null]);
+  // The chats at work: a task and a session hash each, once, never a session's own ID.
+  const chat = { issue: 3, session: cache.gateSessionHash('a') };
+  assert.deepEqual(write({ ...good, working: [chat] }), [{ ...good, held: null, builds: null, working: [chat] }, null]);
+  for (const bad of [chat, [chat, chat], [{ ...chat, session: CHILD(1) }], [{ session: chat.session }]]) assert.deepEqual(write({ ...good, working: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
   // The held list is issue numbers only, lowest first, each once, at most LANES_HELD_LIMIT.
   for (const bad of [[9, 3], [3, 3], ['3'], [0], 3, Array.from({ length: cache.LANES_HELD_LIMIT + 1 }, (_, i) => i + 1)]) {
     assert.deepEqual(write({ ...good, held: bad }), [null, 'MALFORMED'], JSON.stringify(bad));

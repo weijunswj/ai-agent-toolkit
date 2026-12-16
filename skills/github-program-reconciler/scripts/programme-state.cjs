@@ -1776,15 +1776,17 @@ function taskPrHeads(doc) {
   return { prs, headPr };
 }
 
-// The gate entries whose assignment is finished, those due to close, and the assignment a session still works
-// under (gate-chat-close.cjs). A UAT owed at one of a builder's heads keeps its gate open.
+// The gate entries whose assignment is finished, those due to close, those whose chat still has live work and
+// the returned heads no pass saw (gate-chat-close.cjs). A UAT owed at one of a builder's heads keeps its gate open.
 const uatOwedAt = (doc, heads) => OWED_UAT_STATES.includes(doc.uat?.state) && heads.has(doc.uat.at_head) && !AGENT_UAT_HANDED.includes(agentUatAt(doc, doc.uat.at_head));
-function gateChatClose() {
-  return require('./gate-chat-close.cjs');
+function gateChatRule(name, doc) {
+  const live = LIVE_GATE_STATES.includes(doc?.gate?.state) ? doc.gate.assignment?.id ?? null : null;
+  return require('./gate-chat-close.cjs')[name](doc, { ...taskPrHeads(doc), uatOwedAt, recordsNoClose: entry => entry.host === 'codex-exec', live, over: TERMINAL_LIFECYCLES.includes(doc?.lifecycle) });
 }
-const finishedGatesOf = doc => gateChatClose().finishedGatesOf(doc, { ...taskPrHeads(doc), uatOwedAt, recordsNoClose: entry => entry.host === 'codex-exec' });
-const closeDueOf = doc => gateChatClose().closeDueOf(doc, finishedGatesOf(doc));
-const workingUnder = (doc, isSession) => gateChatClose().workingUnder(doc, finishedGatesOf(doc), isSession);
+const finishedGatesOf = doc => gateChatRule('finishedGatesOf', doc);
+const closeDueOf = doc => gateChatRule('closeDueOf', doc);
+const workingGates = doc => gateChatRule('workingGates', doc);
+const unseenReturns = doc => gateChatRule('unseenReturns', doc);
 
 // The controller records a gate's host session after launching it (host, and session when the host
 // gives one), that it saw the session still working (`seen`, INT-TK421-1520: the open sessions of the
@@ -7056,12 +7058,13 @@ class ProgrammeGraphReader {
   // caller checks each PR it names live. A commit GitHub does not hold (it answers 422 "No commit found
   // for SHA: <this sha>") has none, so a REOPEN of a return at a lost head still sends the gate back;
   // every other failed read throws.
-  commitPullRequests(sha) {
+  // `open`: only the open ones.
+  commitPullRequests(sha, { open = false } = {}) {
     if (!/^[0-9a-f]{40}$/.test(String(sha || ''))) throw new ProgrammeError('GH_FAILED', 'A commit\'s pull requests are read only for a full commit SHA.');
     const response = this.transport.request('GET', `repos/${this.repository}/commits/${sha}/pulls?per_page=100`);
     if (response.status === 422 && response.json?.message === `No commit found for SHA: ${sha}`) return [];
     if (response.status !== 200 || !Array.isArray(response.json)) throw ghFailure(response, `Reading the pull requests of commit ${sha.slice(0, 7)}`);
-    return [...new Set(response.json.map(pr => pr?.number).filter(number => Number.isSafeInteger(number) && number > 0))];
+    return [...new Set(response.json.filter(pr => !open || pr?.state === 'open').map(pr => pr?.number).filter(number => Number.isSafeInteger(number) && number > 0))];
   }
 
   // Open pull requests with their bodies, for PRs that reference an outcome the state does not track.
@@ -12755,7 +12758,7 @@ module.exports = Object.freeze({
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
-  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, findingNextAction, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, workingUnder, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, buildTasks, buildLoad, BuildCapReader, reviewDueOf, fixDueOf, prBuilders,
+  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, findingNextAction, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, workingGates, unseenReturns, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, buildTasks, buildLoad, BuildCapReader, reviewDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
   DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText, publicText, holdingWaits, laneParked, nextPick, ownerAsk,
 });
