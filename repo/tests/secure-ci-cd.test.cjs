@@ -180,7 +180,7 @@ test('Secure CI/CD runs reversible Git steps without asking and keeps the ask fo
 // repository how to write that job says the same.
 test('every place that prescribes the required final job gives it always() and no long work', () => {
   const places = {
-    'skills/secure-ci-cd/templates/cicd/secure-cicd-prompt.md': /one final job .*? fails unless every shard succeeded/,
+    'skills/secure-ci-cd/templates/cicd/secure-cicd-prompt.md': /one final job .*? Make that final job the required check/,
     'skills/toolkit-playbooks/fast-tests-and-sharding.md': /^5\. \*\*Prove completeness:\*\*.*$/m
   };
   for (const [relPath, where] of Object.entries(places)) {
@@ -189,5 +189,8 @@ test('every place that prescribes the required final job gives it always() and n
     assert.doesNotMatch(passage, /`if: \$\{\{ !cancelled\(\) \}\}`/, relPath);
     assert.match(passage, /skipped required check as passed/, relPath);
     assert.match(passage, /only checks? results/, relPath);
+    // Work or waiting moved into a job before it needs its own condition, or a light run skips that job.
+    assert.match(passage, /`if: \$\{\{ !cancelled\(\) && needs\.<job>\.result == 'success' \}\}`/, relPath);
+    assert.match(passage, /skips every later job/, relPath);
   }
 });

@@ -299,12 +299,14 @@ function gateJobText(commands) {
 
 // The exact text of the job that waits for the Toolkit Tests run on this commit. Until the owner adds
 // `tests` to the required checks, this cross-workflow read keeps a failed test failing the required
-// validate check too. It can wait for 40 minutes, so it is a job of its own under the default
-// condition: a cancelled run stops it at once, where GitHub would leave a running always() job to
-// finish and hold the next run of the pull request behind it.
+// validate check too. It can wait for 40 minutes, so it is a job of its own that a cancelled run stops
+// at once, where GitHub would leave a running always() job to finish and hold the next run of the pull
+// request behind it. It needs a condition of its own: GitHub passes a skip down the whole needs chain,
+// so without one the test jobs a light run skips would skip this job too and fail validate.
 const TESTS_RESULT_JOB = [
   '  tests-result:',
   '    needs: [gate, issue-closure]',
+  "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.issue-closure.result == 'success' }}",
   '    runs-on: ubuntu-latest',
   '    timeout-minutes: 45',
   '    permissions:',
@@ -409,7 +411,8 @@ const WORKFLOW_HEADER = [
   '# clears it without a new commit. Personal data and plain text are checked by the copied personal',
   '# data guard and plain-text workflows, each its own required check. The tests-result job waits for',
   '# the Toolkit Tests run on this commit and fails unless its tests job passed, so a failed test fails',
-  '# the required check too until the tests check is required on its own. The required validate job needs',
+  '# the required check too until the tests check is required on its own. Its condition names the jobs it',
+  '# needs, so the test jobs a light run skips do not skip it as well. The required validate job needs',
   '# the gate, issue-closure and tests-result jobs and fails unless all three passed. It runs always(),',
   '# so a cancelled run fails it: GitHub counts a skipped required check as passed. It only checks those',
   '# results, because GitHub lets a running always() job finish after a cancel and the next run waits.',

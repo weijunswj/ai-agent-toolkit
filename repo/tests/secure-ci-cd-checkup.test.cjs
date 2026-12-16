@@ -948,9 +948,35 @@ test('speed: a route that gates fewer jobs than it leaves running is raised; a g
   assert.deepEqual(edits(extra(chained)), [], 'a route-gated job that needs a skipped leg skips on purpose');
 });
 
+// GitHub passes a skip down the whole needs chain: a job that waits after an aggregate is skipped with
+// the legs before it unless its own condition has a status function, and the required check after it fails.
+test('speed: a job with the default condition anywhere after a gated one is raised, with a condition that names the jobs it needs', () => {
+  const edits = (text) => hits(report({ '.github/workflows/ci.yml': text, 'route.js': '', 'body.js': '', 'verify.js': '' }), 'speed.edits');
+  const job = (id, needs, ifLine = '') => `  ${id}:\n    needs: [${needs}]\n${ifLine && `    if: ${ifLine}\n`}    runs-on: ubuntu-latest\n    steps:\n      - run: node verify.js\n`;
+  const after = (ifLine, text = ROUTED()) => text + job('wait-result', 'validate, body', ifLine) + job('required', 'wait-result', '${{ always() }}');
+  for (const ifLine of ['', 'success()', "${{ needs.validate.result == 'success' }}"]) {
+    const found = edits(after(ifLine));
+    assert.equal(found.length, 1, `raised: ${ifLine || 'no condition'}`);
+    assert.match(found[0].message, /job wait-result comes after a job that an edit skips/);
+    assert.match(found[0].message, /a check that needs it fails/);
+    assert.ok(found[0].fix.includes("if: ${{ !cancelled() && needs.validate.result == 'success' && needs.body.result == 'success' }}"), found[0].fix);
+  }
+  const fixed = "${{ !cancelled() && needs.validate.result == 'success' && needs.body.result == 'success' }}";
+  assert.deepEqual(edits(after(fixed)), [], 'the advised condition clears it');
+  for (const ifLine of ['failure()', "github.ref == 'refs/heads/main'"]) assert.ok(!edits(after(ifLine)).some((e) => /comes after a job/.test(e.message)), `skipped on purpose: ${ifLine}`);
+  const further = edits(after('', ROUTED()) + job('later', 'required'));
+  assert.deepEqual(further.map((e) => /job ([\w-]+) comes/.exec(e.message)[1]), ['wait-result', 'later'], 'each one down the chain');
+  // The same chain where the legs read the event themselves instead of a route job's output.
+  const direct = (ifLine) => after(ifLine, ROUTED({ legIf: "${{ github.event.action != 'edited' }}" })).replace(/^  route:[\s\S]*?(?=^  tests:)/m, '').replace('    needs: [route]\n', '');
+  assert.ok(edits(direct('')).some((e) => /job wait-result comes after a job that an edit skips/.test(e.message)), 'raised without a route job');
+  assert.ok(!edits(direct(fixed)).some((e) => /comes after a job/.test(e.message)));
+});
+
 test('speed: the Toolkit Validate workflow passes the edit check', () => {
   const text = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'validate.yml'), 'utf8');
   assert.deepEqual(hits(report({ '.github/workflows/validate.yml': text }), 'speed.edits'), []);
+  const unconditioned = text.replace(/(\n {2}tests-result:\r?\n {4}needs: .*\r?\n) {4}if: .*\r?\n/, '$1');
+  assert.match(hits(report({ '.github/workflows/validate.yml': unconditioned }), 'speed.edits')[0]?.message || '', /job tests-result comes after/, 'without its condition the waiting job is raised');
 });
 
 test('speed: concurrency that keeps stale runs or cancels useful ones is raised', () => {
