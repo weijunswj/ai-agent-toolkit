@@ -1,10 +1,13 @@
 Title: Hook notes reach whoever can act on them
 
+### Added
+
+- **Waits can be recorded:** `toolkit-owed-check-hook.cjs wait <ref> --because "<reason>"` holds a listed entry back for 24 hours, or until it changes.
+
 ### Changed
 
 - **Only your own steps reach you (Claude Code):** every other note a Toolkit hook makes (a check that could not run, a failed read, slow CI) now goes to the agent or the controller chat with the step to take. A note never loosens a refusal.
 - **A list passed over goes back:** when the controller's turn-end list shows something for the first time and the reply does nothing about it and records no wait, the reply is sent back once. One turn is stopped at most three times, and passed-over entries go back at most once an hour.
-- **Waits can be recorded:** `toolkit-owed-check-hook.cjs wait <ref> --because "<reason>"` holds a listed entry back for 24 hours, or until it changes.
 
 ### Fixed
 
