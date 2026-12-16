@@ -184,6 +184,24 @@ test('a command whose brace expansions spend the reader budget is refused where 
   assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
 });
 
+// PR 2072 G2 L2 (#1005): `gh pr new` is gh's own alias of `gh pr create`, but the attribution reader
+// and the credential check's pull request reader read only `create`, so a Co-Authored-By trailer or a
+// generated footer on `gh pr new` got no decision. Red before: each one passed.
+test('gh pr new, the alias of gh pr create, is read as gh pr create', () => {
+  const reason = command => attributionDecision({ tool_name: 'Bash', cwd: os.tmpdir(), tool_input: { command } }).hookSpecificOutput?.permissionDecisionReason || '';
+  for (const command of [
+    'gh pr new --title x --body "Co-Authored-By: Claude <noreply@anthropic.com>"',
+    'gh pr new --title x --body "Generated with [Claude Code](https://claude.com/claude-code)"',
+    'g\\h pr n\\ew --title x --body "Co-Authored-By: Claude <noreply@anthropic.com>"',
+    'gh --% pr new --title x --body "Co-Authored-By: Claude <noreply@anthropic.com>"',
+  ]) assert.match(reason(command), /attribution|Co-Authored-By|Generated/i, command);
+  assert.equal(reason('gh pr new --title x --body "Adds the Claude Code settings question"'), '');
+  const { outgoingTargets } = require('../scripts/toolkit-attribution-guard.cjs');
+  const [target] = outgoingTargets('gh pr new --base main --head topic --title x --body y', os.tmpdir(), 'bash');
+  assert.deepEqual([target?.pullRequest, target?.base, target?.sources], [true, 'main', ['topic']]);
+  assert.deepEqual(outgoingTargets('gh pr view --head topic', os.tmpdir(), 'bash'), []);
+});
+
 // Named failure (PR 1967 G2d L5): each quoted script a shell runs (bash -c '...') was read with a
 // fresh brace budget, so 10,000 of them, each with twelve empty groups, took many seconds to read.
 // They now share the line's one budget, so spending it refuses the call in time.

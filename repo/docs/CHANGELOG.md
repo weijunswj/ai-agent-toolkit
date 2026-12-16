@@ -1,5 +1,20 @@
 # Toolkit Changelog
 
+## 3.315.1
+
+### Fixed
+
+- **`gh pr new` is read as `gh pr create`:** gh's own alias of `gh pr create` now gets the attribution check, the credential check on what a new pull request proposes, the gate chat check, the builder route stamp check, the footer read-back note and the programme refresh start, as `gh pr create` does. Before, a Co-Authored-By trailer or a generated footer on `gh pr new` got no decision.
+- **The gate chat check reads `bind`, `save`, `--assignment` and `--path` as bash runs them:** `programme.cjs bi\nd` and `--assign\ment`, which bash runs as `bind --assignment`, no longer skip the check, so a planning or build chat cannot bind or save under another job's plan that way. PowerShell keeps a backslash, so its reading keeps these words as written.
+- **The Codex quick screen flags more of what the merge hold and the issue closure check refuse:** a command whose brace expansions may spend the shell reader's brace budget (judged by a bound on what bash would expand), a chain of PowerShell or cmd scripts past the nested shells the merge hold reads, a `gh` command built from pieces (a script's positional parameters, a script block or `Invoke-Expression` text), a folder named from `~` or a Git Bash drive path in Toolkit's folder, and a prompt tool's input that mentions merging in a key. With the check that refuses them stalled, these calls are now refused in time instead of running at Codex's 120-second hook timeout.
+
+## 3.315.0 (task auto-merge and re-bumps stay on the signed-in account's own pull requests)
+
+### Changed
+
+- **Task auto-merge lands only the signed-in account's own pull requests:** with task auto-merge on, the merge hold now reads which GitHub account is signed in and merges with no card only a pull request that account (or a bot) opened. A pull request another account opened, or any while the signed-in login cannot be read, needs the user's typed approval or a tap on Toolkit's merge card, and the refusal names both accounts. A proved Toolkit refresh lands as before, and repositories without governance are judged as before with no login read.
+- **Re-bumps touch only the signed-in account's pull requests:** `toolkit-rebump-prs.cjs` now re-bumps only pull requests the signed-in account opened unless `--authors` lists others, and refuses, re-bumping nothing, when the signed-in login cannot be read.
+
 ## 3.314.1
 
 ### Fixed
