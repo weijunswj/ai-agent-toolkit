@@ -302,7 +302,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Evidence, progress and finish](controller/evidence-and-finish.md)",
-      "rule_sha": "862f9604ca1d",
+      "rule_sha": "12c297a297ee",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -959,7 +959,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**G1 Builder** starts in a fresh session",
-      "rule_sha": "3aba06004ecd",
+      "rule_sha": "7dbf265dc2f9",
       "instruction_only": {
         "basis": "judgement",
         "why": "Whether a fix is in scope and the builder's own diff self-check happen inside the builder's session; the one-chat-per-pull-request part is mapped on the fresh-contexts rule."
@@ -1050,7 +1050,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Deployment branches:**",
-      "rule_sha": "a817e68bec80",
+      "rule_sha": "23e8f20e1bba",
       "instruction_only": {
         "basis": "judgement",
         "why": "Whether a repository has its own convention is read from that repository, and a branch name grants nothing, so a wrong name costs only a rename."
@@ -1077,7 +1077,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "owed agent UAT starts at once",
-      "rule_sha": "3e5598cc0c85",
+      "rule_sha": "9b479145c630",
       "covers": "The pull request body pre-flight refuses an OWNER_TEST_NEEDED body without one `Agent UAT: PASSED (<evidence>)` line; starting agent UAT at once, in parallel with the lane, stays the controller's.",
       "enforced_by": [
         {
@@ -1126,7 +1126,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "G2 starts after the working result",
-      "rule_sha": "f4337d74e1b8",
+      "rule_sha": "8938626caec1",
       "covers": "Lows as rows: the review hook refuses a verdict with a Low that has no then=row|fix|text mark or a Medium that has one, and the landing reads (review-cap.cjs, read by the train finder, the landing sweep and the turn-end owed check) hold a pull request until every round's then=row Lows are task rows and its then=text rows are ticked, also after a fix round, and until round 1's then=fix Lows and Mediums are fixed. Coverage, adversarial depth, rating findings and choosing each Low's mark stay the reviewers' judgement.",
       "enforced_by": [
         {
@@ -1314,7 +1314,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Route proof:**",
-      "rule_sha": "42541c64db18",
+      "rule_sha": "4a5a24a078c2",
       "covers": "The gate route check reads the host's launch record and refuses a gate session whose model or effort is inherited, missing or off its pin, and refuses a verdict or builder body with the wrong Route stamp.",
       "enforced_by": [
         {
@@ -1336,7 +1336,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "`task_prs.auto_merge` is the only switch",
-      "rule_sha": "141ee758d08d",
+      "rule_sha": "d564c4d1a91d",
       "covers": "The merge hold reads task auto-merge only from a fresh, enabled, merged binding, and honours no label or per-app answer the binding does not hold.",
       "enforced_by": [
         {
@@ -1349,8 +1349,8 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "With On, the controller, in a session the owner started, merges when",
-      "rule_sha": "835b862c7a58",
-      "covers": "The auto-merge eligibility check exits non-zero for a head whose scope or UAT line does not qualify, and the merge hold checks the scope before a standing merge; recording G2 PASS, the other conditions and the notice after it stay the controller's.",
+      "rule_sha": "f8468f95247b",
+      "covers": "The auto-merge eligibility check exits non-zero for a head whose scope or UAT line does not qualify, and the merge hold checks the scope before a standing merge, and that the signed-in GitHub account (or a bot) opened the pull request (a proved Toolkit refresh, rendered from Toolkit main, is exempt): another account's, or any while the login is unread, waits for the owner's card or typed merge, the refusal naming that account; recording G2 PASS, the other conditions and the notice after it stay the controller's.",
       "enforced_by": [
         {
           "kind": "script",
@@ -1361,6 +1361,11 @@
           "kind": "hook",
           "path": "repo/scripts/toolkit-merge-hold.cjs",
           "test": "repo/tests/toolkit-merge-hold.test.cjs"
+        },
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-merge-hold.cjs",
+          "test": "repo/tests/toolkit-task-auto-merge.test.cjs"
         }
       ]
     },

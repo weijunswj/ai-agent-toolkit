@@ -18,8 +18,10 @@ const hook = require('../scripts/toolkit-governance-hook.cjs');
 const gate = require('../scripts/toolkit-governance-gate.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const { SLUG, context, git } = require('./support/refresh-proof-fixture.cjs');
+const { allowedFor, signedIn } = require('./support/own-account-github.cjs');
 
-const allowed = { checkPullRequest: () => ({ status: 'allowed' }) };
+// The closure check allows, and the signed-in account opened the pull request (own-account-github.cjs).
+const allowed = allowedFor();
 const OTHER = 'c'.repeat(40);
 
 // One governed fixture for the file (task auto-merge on), with an owner-started session and a pull
@@ -41,7 +43,7 @@ function setup() {
   ctx.call = (command, { tool = 'Bash', extra = {} } = {}) => ({ cwd: ctx.repo, session_id: ctx.session, hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command, ...extra } });
   // What the Claude Code hook tells the host: { allow }, { deny } or null (it says nothing).
   ctx.hook = (input, options = {}) => {
-    const out = hook.respond('PreToolUse', input, { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed, loneLanding: () => null, ...options }).hookSpecificOutput || {};
+    const out = hook.respond('PreToolUse', input, { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed, transport: signedIn(), loneLanding: () => null, ...options }).hookSpecificOutput || {};
     return out.permissionDecision ? { [out.permissionDecision]: out.permissionDecisionReason } : null;
   };
   ctx.typed = prompt => hold.recordPrompt({ cwd: ctx.repo, prompt, session_id: ctx.session }, { environment: {}, registryOptions: ctx.registryOptions });
@@ -106,7 +108,7 @@ test('closure matrix: every other call shape, pass, host or route gets no host a
   }
   // The merge hold names a checked merge only on a final pass that asks for it: never the pre-pass,
   // never the Codex hook (which does not ask), never by default.
-  const options = { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed };
+  const options = { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed, transport: signedIn() };
   assert.equal(hold.decide(ctx.call(exact(5, sha)), { ...options, host: 'claude', consume: false, checked: true }), null, 'pre-pass');
   assert.equal(hold.decide(ctx.call(exact(5, sha)), { ...options, host: 'codex' }), null, 'Codex');
   assert.equal(hold.decide(ctx.call(exact(5, sha)), { ...options, host: 'claude' }), null, 'by default');
@@ -119,6 +121,23 @@ test('closure matrix: every other call shape, pass, host or route gets no host a
   // An approval for another head is refused as before.
   assert.equal(ctx.typed(`merge ${SLUG}#11 at 62405eb`), 1);
   assert.match(ctx.hook(ctx.call(exact(11, 'd'.repeat(40))))?.deny || '', /approved .* but this merge names/);
+});
+
+// #1934 S2: through the Claude Code hook, task auto-merge of another account's pull request gets no
+// allow: the refusal shows the merge card first and names the account that opened it, and the user's
+// tap on that card lands it, once. Red on the parent: the hook allowed it on the standing answer.
+test('another account\'s pull request: the hook offers the merge card naming that account, and the tap lands it', () => {
+  const ctx = setup();
+  const theirs = { closureGuard: allowedFor('teammate-2') };
+  const sha = ctx.head;
+  const refused = ctx.hook(ctx.call(exact(12, sha)), theirs);
+  assert.equal(refused?.allow, undefined, JSON.stringify(refused));
+  assert.match(refused?.deny || '', /^Toolkit: Toolkit's merge card is how the user approves this merge/, 'the card leads');
+  assert.match(refused.deny, /was opened by teammate-2, not fixture-owner/, 'and the reason names the account');
+  assert.match(refused.deny, /Say in the merge summary that teammate-2 opened it/);
+  ctx.tapped(12, sha);
+  assert.match(ctx.hook(ctx.call(exact(12, sha)), theirs)?.allow || '', /the user tapped Merge on Toolkit's merge card/, 'the tap lands it');
+  assert.match(ctx.hook(ctx.call(exact(12, sha)), theirs)?.deny || '', /opened by teammate-2/, 'once');
 });
 
 test('the host-allow shape reader is default-deny', () => {

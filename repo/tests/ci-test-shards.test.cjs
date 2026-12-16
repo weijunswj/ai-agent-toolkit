@@ -210,7 +210,7 @@ test('each job that checks needs its own job set, and the tests-gate job every s
   assert.deepEqual(shards.LEG_SETS.legs, ['tests-linux', 'tests-windows']);
   assert.deepEqual(shards.LEG_SETS.tests, ['tests-gate']);
   assert.deepEqual(shards.LEG_SETS.gate, ['tests-clock-ahead', 'hook-pack', 'hook-pack-windows']);
-  assert.deepEqual(shards.LEG_SETS.validate, ['gate', 'issue-closure']);
+  assert.deepEqual(shards.LEG_SETS.validate, ['gate', 'issue-closure', 'tests-result']);
   const jobs = (set, mutate = () => {}) => {
     const needs = legsFor(set);
     mutate(needs);
@@ -228,6 +228,8 @@ test('each job that checks needs its own job set, and the tests-gate job every s
     ['validate', 'the gate missing', (n) => { delete n.gate; }, /required job gate is missing/],
     ['validate', 'issue-closure failed (a bad body)', (n) => { n['issue-closure'].result = 'failure'; }, /issue-closure finished as failure/],
     ['validate', 'issue-closure missing', (n) => { delete n['issue-closure']; }, /required job issue-closure is missing/],
+    ['validate', 'a cancelled run: the wait for Toolkit Tests never ran', (n) => { n['tests-result'].result = 'skipped'; }, /tests-result finished as skipped/],
+    ['validate', 'the wait for Toolkit Tests cancelled', (n) => { n['tests-result'].result = 'cancelled'; }, /tests-result finished as cancelled/],
     ['tests', 'the tests-gate failed (a failed leg or summary check)', (n) => { n['tests-gate'].result = 'failure'; }, /test job tests-gate finished as failure/],
     ['tests', 'the tests-gate skipped', (n) => { n['tests-gate'].result = 'skipped'; }, /tests-gate finished as skipped/],
     ['tests', 'the tests-gate cancelled', (n) => { n['tests-gate'].result = 'cancelled'; }, /tests-gate finished as cancelled/],
@@ -253,6 +255,21 @@ test('each job that checks needs its own job set, and the tests-gate job every s
   assert.equal(check(() => {}, { requiredJobs: undefined }), '', 'the default set is the legs');
   assert.match(check(() => {}, { requiredJobs: [] }), /not named/, 'an empty set passes nothing');
   assert.match(check((f) => { f.needs = legsFor('gate'); }), /required job tests-linux is missing/);
+});
+
+// GitHub counts a skipped required check as passed and promises a run in a cancelled workflow only under
+// always(), so a required check that waits for other jobs runs always(). GitHub also leaves a running
+// always() job to finish after a cancel, so the same job holds nothing but the check of the jobs it
+// needs, within 5 minutes: the next run of the pull request waits behind it.
+test('a required check that waits for other jobs always runs and only checks their results, in both workflows and the copy a governed repository gets', () => {
+  const governed = testsWorkflow.render(TESTS_TEMPLATE, TEST_CONFIG, { commit: 'a'.repeat(40), pinned: true });
+  const cases = [['validate', WORKFLOW, 'node repo/', []], ['tests', TESTS_WORKFLOW, 'node repo/', []], ['tests', governed, 'node .toolkit/repo/', ['Check out the Toolkit']]];
+  for (const [id, text, run, checkout] of cases) {
+    const job = shards.workflowJobs(text).get(id);
+    assert.match(job, /^ {4}needs: \[[a-z-]+(?:, [a-z-]+)*\]\n {4}if: \$\{\{ always\(\) \}\}\n {4}runs-on: ubuntu-latest\n {4}timeout-minutes: 5\n/m);
+    assert.deepEqual([...job.matchAll(/^ {8}run: (.+)$/gm)].map((match) => match[1]), [`${run}scripts/run-tests.cjs --verify-jobs ${id}`]);
+    assert.deepEqual([...job.matchAll(/^ {6}- name: (.+)$/gm)].map((match) => match[1]), ['Checkout', ...checkout, 'Set up Node', 'Check every job passed']);
+  }
 });
 
 test('in GitHub Actions a shard summary records the tested commit and --verify-jobs picks the job set', () => {
@@ -374,8 +391,8 @@ test('the hook pack groups of each system cover every corpus host case exactly o
   assert.deepEqual(corpus.errors, []);
   const bySystem = { linux: packGroups(WORKFLOW, 'linux'), windows: packGroups(WORKFLOW, 'windows') };
   assert.deepEqual(bySystem, { linux: [...shards.HOOK_PACK_LINUX_GROUPS], windows: [...shards.HOOK_PACK_WINDOWS_GROUPS] }, 'the workflow runs the groups the shard script names');
-  assert.equal(bySystem.linux.length, 3, 'three Linux jobs');
-  assert.equal(bySystem.windows.length, 8, 'eight Windows jobs');
+  assert.equal(bySystem.linux.length, 4, 'four Linux jobs');
+  assert.equal(bySystem.windows.length, 9, 'nine Windows jobs');
   const families = [...new Set(corpus.rows.map(row => row.family))].sort();
   assert.deepEqual(packGroupProblems(bySystem, families, hookPackTexts()), []);
   const cases = rows => rows.flatMap(row => row.hosts.map(host => `${row.id}:${host}`)).sort();
@@ -440,6 +457,9 @@ const GUARDS = Object.freeze({
   tests: (text) => testsWorkflow.workflowErrors(text, TESTS_TEMPLATE, TEST_CONFIG),
 });
 
+// How a required check that waits for other jobs starts: it always runs, so a cancelled run fails it.
+const REQUIRED_TESTS_HEAD = '    needs: [tests-gate]\n    if: ${{ always() }}\n';
+
 // The drift cases of the Toolkit Tests workflow, run against the live copy and copies with updated pins.
 function assertTestsGuard(WORKFLOW) {
   const errorsOf = GUARDS.tests;
@@ -467,9 +487,11 @@ function assertTestsGuard(WORKFLOW) {
     ['the leg list no longer passed out of the route job', WORKFLOW.replace('      windows: ${{ steps.route.outputs.windows }}\n', '')],
     ['fail-fast turned on', WORKFLOW.replace('fail-fast: false', 'fail-fast: true')],
     ['the leg timeout removed', WORKFLOW.replace('    timeout-minutes: 30\n', '')],
-    ['the tests check condition removed (a failed leg would skip it)', WORKFLOW.replace(`${testsNeeds}\n    if: \${{ !cancelled() }}\n`, `${testsNeeds}\n`)],
-    ['the tests check skipped on failure', WORKFLOW.replace(`${testsNeeds}\n    if: \${{ !cancelled() }}\n`, `${testsNeeds}\n    if: \${{ success() }}\n`)],
-    ['the tests check run in a cancelled run (a false failure)', WORKFLOW.replace(`${testsNeeds}\n    if: \${{ !cancelled() }}\n`, `${testsNeeds}\n    if: \${{ always() }}\n`)],
+    ['the tests-gate condition removed (a failed leg would skip it)', WORKFLOW.replace(`${testsNeeds}\n    if: \${{ !cancelled() }}\n`, `${testsNeeds}\n`)],
+    ['the tests-gate job skipped on failure', WORKFLOW.replace(`${testsNeeds}\n    if: \${{ !cancelled() }}\n`, `${testsNeeds}\n    if: \${{ success() }}\n`)],
+    ['the tests-gate job kept running after a cancel', WORKFLOW.replace(`${testsNeeds}\n    if: \${{ !cancelled() }}\n`, `${testsNeeds}\n    if: \${{ always() }}\n`)],
+    ['the required tests check condition removed (a failed tests-gate would skip it)', WORKFLOW.replace(REQUIRED_TESTS_HEAD, '    needs: [tests-gate]\n')],
+    ['the required tests check left to GitHub in a cancelled run', WORKFLOW.replace(REQUIRED_TESTS_HEAD, '    needs: [tests-gate]\n    if: ${{ !cancelled() }}\n')],
     ['the tests check not waiting for Windows', WORKFLOW.replace(testsNeeds, 'needs: [route, tests-linux]')],
     ['a title or body edit cancels the run in progress', WORKFLOW.replace("  cancel-in-progress: ${{ github.event.action != 'edited' }}\n", '  cancel-in-progress: true\n')],
     ['a body edit no longer runs the tests check', WORKFLOW.replace('types: [opened, edited, reopened, synchronize]', 'types: [opened, reopened, synchronize]')],
@@ -532,7 +554,8 @@ function assertValidateGuard(WORKFLOW) {
   const verify = `          ${shards.GATE_VERIFY_COMMAND}`;
   const heavyIf = "    if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}\n";
   const gateNeeds = 'needs: [route, tests-clock-ahead, hook-pack, hook-pack-windows]';
-  const validateNeeds = 'needs: [gate, issue-closure]';
+  const validateNeeds = 'needs: [gate, issue-closure, tests-result]';
+  const resultNeeds = '  tests-result:\n    needs: [gate, issue-closure]\n';
   const testsResult = `        run: ${shards.TESTS_RESULT_COMMAND}\n`;
   const mutations = [
     ['a title or body edit cancels the run in progress', WORKFLOW.replace("  cancel-in-progress: ${{ github.event.action != 'edited' }}\n", '  cancel-in-progress: true\n')],
@@ -540,10 +563,14 @@ function assertValidateGuard(WORKFLOW) {
     ['a body edit no longer runs the checks', WORKFLOW.replace('types: [opened, edited, reopened, synchronize]', 'types: [opened, reopened, synchronize]')],
     ['edit runs in their own group, racing the code run', WORKFLOW.replace("github.event_name == 'pull_request' && github.ref ||", "github.event_name == 'pull_request' && format('{0}-{1}', github.ref, github.event.action) ||")],
     ['the gate not waiting for the clock-ahead run', WORKFLOW.replace(gateNeeds, 'needs: [route, hook-pack, hook-pack-windows]')],
-    ['the aggregate not waiting for the gate', WORKFLOW.replace(validateNeeds, 'needs: [issue-closure]')],
-    ['the aggregate needing the test jobs directly (a light run would skip them)', WORKFLOW.replace(validateNeeds, 'needs: [gate, hook-pack, issue-closure]')],
-    ['the aggregate condition removed', WORKFLOW.replace(`${validateNeeds}\n    if: \${{ !cancelled() }}\n`, `${validateNeeds}\n`)],
-    ['the aggregate run in a cancelled run', WORKFLOW.replace(`${validateNeeds}\n    if: \${{ !cancelled() }}\n`, `${validateNeeds}\n    if: \${{ always() }}\n`)],
+    ['the aggregate not waiting for the gate', WORKFLOW.replace(validateNeeds, 'needs: [issue-closure, tests-result]')],
+    ['the aggregate needing the test jobs directly (a light run would skip them)', WORKFLOW.replace(validateNeeds, 'needs: [gate, hook-pack, issue-closure, tests-result]')],
+    ['the aggregate condition removed', WORKFLOW.replace(`${validateNeeds}\n    if: \${{ always() }}\n`, `${validateNeeds}\n`)],
+    ['the aggregate left to GitHub in a cancelled run', WORKFLOW.replace(`${validateNeeds}\n    if: \${{ always() }}\n`, `${validateNeeds}\n    if: \${{ !cancelled() }}\n`)],
+    ['the aggregate not waiting for the Toolkit Tests result', WORKFLOW.replace(validateNeeds, 'needs: [gate, issue-closure]')],
+    ['the wait for Toolkit Tests kept running after a cancel', WORKFLOW.replace(resultNeeds, `${resultNeeds}    if: \${{ always() }}\n`)],
+    ['the wait for Toolkit Tests starting before the gate', WORKFLOW.replace(resultNeeds, '  tests-result:\n')],
+    ['the Toolkit Tests result job removed', WORKFLOW.replace(/\n  tests-result:\n[\s\S]*?(?=\n  validate:\n)/, '')],
     ['the gate condition removed (a failed pack would skip it)', WORKFLOW.replace(`${gateNeeds}\n    if: \${{ !cancelled() }}\n`, `${gateNeeds}\n`)],
     ['the test jobs run only on a light run', WORKFLOW.split(heavyIf).join(heavyIf.replace("!= 'light'", "== 'light'"))],
     ['one test job skipped on light runs no longer', WORKFLOW.replace(`  hook-pack-windows:\n    needs: [route]\n${heavyIf}`, '  hook-pack-windows:\n')],
@@ -558,19 +585,20 @@ function assertValidateGuard(WORKFLOW) {
     ['the clock-ahead summary no longer naming the tested commit', WORKFLOW.split('-attempt-${{ github.run_attempt }}-${{ github.sha }}\n').join('-attempt-${{ github.run_attempt }}\n')],
     ['the clock-ahead summary not uploaded', WORKFLOW.replace(/\n {6}- name: Upload the clock-ahead summary\n[\s\S]*?retention-days: 7\n/, '\n')],
     ['the clock-ahead summary not written', WORKFLOW.replace(' --summary "${{ runner.temp }}/summary/clock-ahead-summary-attempt-${{ github.run_attempt }}.json"', '')],
-    ['the validate jobs check removed', WORKFLOW.replace(/\n {6}- name: Check every job passed\n[\s\S]*?(?=\n {6}- name: Check the Toolkit Tests result\n)/, '\n')],
+    ['the validate jobs check removed', WORKFLOW.replace(/\n {6}- name: Check every job passed\n[\s\S]*$/, '\n')],
     ['the validate jobs check given the gate set', WORKFLOW.replace('run-tests.cjs --verify-jobs validate', 'run-tests.cjs --verify-jobs gate')],
     ['the Toolkit Tests result not read', WORKFLOW.replace(testsResult, '        run: echo skipped\n')],
     ['the Toolkit Tests result read for another commit', WORKFLOW.replace('          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}\n', '          HEAD_SHA: ${{ github.event.pull_request.base.sha }}\n')],
     ['the Toolkit Tests result read without the read token', WORKFLOW.replace(/(\n {6}- name: Check the Toolkit Tests result\n {8}env:\n) {10}GH_TOKEN: \$\{\{ github\.token \}\}\n/, '$1')],
-    ['the validate job given less time than the tests take', WORKFLOW.replace(/(\n  validate:\n[\s\S]*?)timeout-minutes: 45/, '$1timeout-minutes: 10')],
+    ['the Toolkit Tests result job given less time than the tests take', WORKFLOW.replace(/(\n  tests-result:\n[\s\S]*?)timeout-minutes: 45/, '$1timeout-minutes: 10')],
+    ['the validate job given time for a long wait', WORKFLOW.replace(/(\n  validate:\n[\s\S]*?)timeout-minutes: 5\n/, '$1timeout-minutes: 45\n')],
     ['a condition on the Toolkit Tests result step', WORKFLOW.replace('      - name: Check the Toolkit Tests result\n', "      - name: Check the Toolkit Tests result\n        if: ${{ github.event_name == 'push' }}\n")],
     ['a condition on the validate step', WORKFLOW.replace('      - name: Check every job passed\n', "      - name: Check every job passed\n        if: ${{ github.event_name == 'push' }}\n")],
     ['the clock-ahead job removed', WORKFLOW.replace(/\n  tests-clock-ahead:\n[\s\S]*?(?=\n  hook-pack:\n)/, '')],
     ['the clock-ahead run narrowed to one file', WORKFLOW.replace('--clock-ahead --clock-offset-days 400', 'repo/tests/skill-routing.test.cjs --clock-offset-days 400')],
     ['the clock-ahead run moved one day only', WORKFLOW.replace('--clock-ahead --clock-offset-days 400', '--clock-ahead --clock-offset-days 1')],
     ['the closure check removed', WORKFLOW.replace(/\n  issue-closure:\n[\s\S]*?(?=\n  gate:\n)/, '')],
-    ['the aggregate not waiting for closure safety', WORKFLOW.replace(validateNeeds, 'needs: [gate]')],
+    ['the aggregate not waiting for closure safety', WORKFLOW.replace(validateNeeds, 'needs: [gate, tests-result]')],
     ['the closure check given write permissions', WORKFLOW.replace('      issues: read', '      issues: write')],
     ['the closure check skipped on PRs', WORKFLOW.replace("        if: ${{ github.event_name == 'pull_request' }}", "        if: ${{ github.event_name == 'push' }}")],
     ['the personal data guard run from source again', WORKFLOW.replace('\n  issue-closure:\n', '\n  personal-data-source:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node skills/secure-ci-cd/scripts/personal-data-guard.cjs ci\n\n  issue-closure:\n')],
@@ -613,7 +641,8 @@ function assertValidateGuard(WORKFLOW) {
     ['a gate command that is not a repository script', WORKFLOW.replace('          node repo/scripts/audit-fallback-risk.cjs\n', '          npx some-tool\n')],
     ['a gate command with a shell expansion', WORKFLOW.replace('          node repo/scripts/audit-fallback-risk.cjs\n', '          node repo/scripts/audit-fallback-risk.cjs $(echo --skip)\n')],
     ['an unnamed step before Run validation', WORKFLOW.replace('      # The one gate list', '      - run: echo hi\n\n      # The one gate list')],
-    ['the diff base removed', WORKFLOW.replace('          DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}\n', '')],
+    ['the diff base removed', WORKFLOW.replace(/ {10}DIFF_BASE: .*\n/, '')],
+    ['the diff base read from the event', WORKFLOW.replace(/( {10}DIFF_BASE: ).*\n/, '$1${{ github.event.pull_request.base.sha || github.event.before }}\n')],
     ['a shallow checkout in validate', WORKFLOW.replace(/(\n  validate:\n[\s\S]*?)fetch-depth: 0/, '$1fetch-depth: 1')],
     ['an extra env value on the gate step', WORKFLOW.replace('          TEST_LEGS: ${{ steps.legs.outputs.legs }}\n', '          TEST_LEGS: ${{ steps.legs.outputs.legs }}\n          NODE_OPTIONS: --require ./x.cjs\n')],
     // A column-0 comment does not end a job in YAML, so lines after it still belong to the step or job.

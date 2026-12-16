@@ -145,6 +145,29 @@ test('the one Enter covers only the changes that need something', async t => {
   assert.deepEqual(withState.github.writes, ['no-force-push', 'keep-state']);
 });
 
+// The older ruleset that stops Dependabot: `migrate` names each one it would repair in its one question,
+// writes only on a yes, and adds no second ruleset beside it.
+test('migrate repairs the ruleset that stops Dependabot under its one question, and never adds a second one', async t => {
+  const { oldShape, rulesetGitHub } = require('./support/ruleset-github.cjs');
+  for (const answer of [false, true]) {
+    const options = fixture(t), registryOptions = { registryPath: path.join(options.stateDirectory, 'repository-governance.v1.json'), testOnly: true };
+    const root = governedRepo(options, registryOptions, { state: false });
+    const github = rulesetGitHub([oldShape(), oldShape({ id: 6, name: 'protect all branches' })]);
+    const asked = [], out = [];
+    await new runtime.GovernanceMaintenance({
+      stdout: { write: text => out.push(String(text)) }, interactive: true, registryOptions, confirm: async question => { asked.push(question); return answer; },
+      rulesetReader: github.reader, rulesetCreator: github.creator, dependabotExclusionWriter: github.exclusionWriter,
+      protectionReader: () => CONFORMANT_PROTECTION, protectionWriter() { throw Error('not expected'); },
+      securityReader: () => ({ ok: false, reason: 'offline' }), securityWriter() { throw Error('not expected'); }, securityFileWriter() { throw Error('not expected'); },
+    }).run([root]);
+    assert.equal(asked.length, 1);
+    assert.match(asked[0], /"Toolkit: no force pushes", "protect all branches"/);
+    assert.match(out.join(''), /^- Leave Dependabot's own branches out of the ruleset that blocks force pushes, [^\n]+\n {2}- example-owner\/example-repo \([^\n]+\): "Toolkit: no force pushes", "protect all branches"$/m);
+    assert.deepEqual(github.writes.map(([method, endpoint]) => `${method} ${endpoint.split('/').pop()}`), answer ? ['PUT 5', 'PUT 6'] : []);
+    assert.equal(ruleset.rulesetVerdict(github.rulesets).status, answer ? 'present' : 'old-shape');
+  }
+});
+
 // G2 of PR 1582 round 2, L9: when dependency auto-merge (S7) has both a workflow at Toolkit's path
 // that is not Toolkit's (the controller's file finding) and the unprotected default branch, and
 // protection waits only for the controller's workflow fix, the protection line waits too: it is never

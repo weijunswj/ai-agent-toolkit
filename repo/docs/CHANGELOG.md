@@ -1,5 +1,75 @@
 # Toolkit Changelog
 
+## 3.317.0
+
+### Added
+
+- **A change put off by the programme sweep's one-hour wait now gets its own catch-up start.** GitHub runs the hourly start many hours late, so such a change could wait most of a day. The sweep gate now asks for one start of itself, which waits on its runner until just over an hour after the last sweep and then decides as the hourly start does, so the change reaches the sweep in about 65 minutes at most. One waits at a time, it never asks for another, and it holds up no pull request's check. Governed repositories get it with their next Toolkit files refresh (cloud workflow layout 2); until then their gate keeps working and says so in a notice.
+
+### Changed
+
+- **Required checks that wait for other jobs always run, so a cancelled run cannot pass them.** GitHub counts a skipped required check as passed. The Validate workflow's `validate` job and the Toolkit Tests workflow's `tests` job now run with `if: ${{ always() }}`, check results only and have a 5-minute timeout. Waiting for the Toolkit Tests result moved from `validate` into a new `tests-result` job it needs, because cancelling a run does not stop a running `always()` job. That job names the jobs it needs in its own condition, so a title or body edit, whose run skips the test jobs, does not skip it as well. The sharding playbook, the secure CI/CD prompt, the CI check-up's advice and the governance check's fix all name this shape.
+- **The CI check-up says what a skipped required check really does.** Its `speed.edits` row said such a check never passes; GitHub counts it as passed. It also raises a job with no condition of its own anywhere after a job that an edit skips, not only right after it, and gives the condition to add.
+- **A new release on `main` no longer turns waiting pull requests red.** CI checks GitHub's merge of a pull request with today's `main`, but compared it with the base the event names, which can be an older commit, so a release that landed in between read as the pull request's own ("version X is set but the fragment is not folded"). Every check that compares with a base now uses the `main` commit that merge was built on, and so does the choice of a light run on a title or body edit.
+- **`actions/setup-node` is 7.2.0 in every workflow and workflow template.**
+- **The validation strategy lists the personal data guard, its push scan and sweep, and the plain-text check.**
+
+## 3.316.1 (key backup restore, lock and passphrase prompt fixes)
+
+### Fixed
+
+- **A key restore that restored nothing says so:** when every missing key's backup entry is damaged, or the backup holds no keys, `toolkit env restore` says nothing was restored and exits 1. Damaged entries of keys that are still stored are listed apart, with `backup sync` as the way to replace them.
+- **Only one command writes the key backup at a time:** two commands waiting on a left-over lock can no longer both take it, and a running command keeps its lock however long it takes. `backup setup`, `sync` and `reset` read the stored keys inside that lock, so a save made meanwhile waits and its key is not missed.
+- **The backup passphrase leaves nothing on screen:** a passphrase pasted over more than one row and then edited, a narrowed window, or a prompt stopped with Ctrl+C no longer leaves part of it in the window, and a paste that exactly fills a row no longer wipes the row above the prompt.
+
+## 3.316.0
+
+### Added
+
+- **A controller takeover asks before it waits.** The dry run prints the questions only the owner can answer, all at once: whether the old controller has stopped (with the exact apply line for a yes), whether gate chats this computer cannot reach still run, and whether finished gate chats may be archived without asking. The 10-minute quiet wait runs only when the owner does not say yes. The archive question appears only where Claude Code has no allow line for it.
+- **A takeover lists what the old controller left open.** The dry run and the done line name each open gate chat and each gate assigned but never started, with the whole command to run about it, read live from the evidence store in a fixed number of requests. What could not be read is said as not read, never as none or free.
+- **Free build slots are named at the takeover.** The done line counts the build slots in use and names the tasks to start now, within the live-lane setting.
+- **Gate records name their computer.** `gate-session --host` records a short id of the computer the gate runs on, made from a hash of its machine id, with the device name from the controller settings when the owner gave one.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** a gate session record gains the key `computer`, which older copies refuse. It is written only once the repository's min_toolkit reaches `GATE_COMPUTER_READERS_SINCE`.
+
+## 3.315.2
+
+### Fixed
+
+- **Dependabot can update its own pull requests again:** the "Toolkit: no force pushes" ruleset now leaves out Dependabot's own branches, which it force-pushes to rebase or recreate a pull request. Every other branch stays covered, and nobody can bypass it.
+- **An older ruleset that stops Dependabot is repaired:** the governance check and the governance table show it as drift, and the settings question offers to leave Dependabot's branches out. Toolkit's own ruleset is also repaired when a turn-on finishes. The repository's own ruleset changes only after the question names it and you say yes. Only the list of branches is written, and everything else is read back unchanged.
+- **Governance can be turned back on after a turn-off that left a programme file:** a merged programme file that turns governance off is now treated like a fresh repository. Setup asks for the evidence store, makes the parent issue and prepares one pull request that replaces the file.
+- **A part-installed plain-text check no longer blocks a turn-on:** when the checkout has the check's settings but not its script or workflow, the setup pull request adds the missing files.
+- **The "not ready" line names the cause:** when a turn-on pull request cannot be prepared, the line says which file or read stopped it and how to fix that, and no longer sends the agent back into the same step.
+- **A gate outside a programme no longer clears another one's waiting start:** `Assignment: none` was read as an assignment id, so when one such gate started, every other refused start marked `none` stopped waiting and nothing named it again. `none` (any case) now counts as no id, as the launch check already reads it, and only the same title clears such a start.
+- **The advice on being woken for a gate says what a refused idle notice means:** the app's answer "no idle subscription was made" names Remote Control among other cases, and was read as Remote Control stopping the notice. It comes from asking by the session's `local_` id. The line after a gate start now says the notice works with Remote Control on or off, to ask by the exact listed name (with its `[ref]` when two share the name), and to send the call again to the name after that answer.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** the "Toolkit: no force pushes" ruleset now excludes `refs/heads/dependabot/**/*`. An older copy reads that as no ruleset and would add the old one back, which stops Dependabot again. It also adds the finding code `RULESET_BLOCKS_DEPENDABOT`, which older copies do not know.
+
+### Changed
+
+- **The turn-end check no longer says the app refuses every start outside the owner's turns:** it says the app may refuse them and names the one case the app allows, a side-sessions-event turn right after the owner's own turn (or after another such turn) for a step the owner asked for. The host contract says the same, and describes a waiting start as matched by its assignment id rather than by the whole line.
+
+## 3.315.1
+
+### Fixed
+
+- **`gh pr new` is read as `gh pr create`:** gh's own alias of `gh pr create` now gets the attribution check, the credential check on what a new pull request proposes, the gate chat check, the builder route stamp check, the footer read-back note and the programme refresh start, as `gh pr create` does. Before, a Co-Authored-By trailer or a generated footer on `gh pr new` got no decision.
+- **The gate chat check reads `bind`, `save`, `--assignment` and `--path` as bash runs them:** `programme.cjs bi\nd` and `--assign\ment`, which bash runs as `bind --assignment`, no longer skip the check, so a planning or build chat cannot bind or save under another job's plan that way. PowerShell keeps a backslash, so its reading keeps these words as written.
+- **The Codex quick screen flags more of what the merge hold and the issue closure check refuse:** a command whose brace expansions may spend the shell reader's brace budget (judged by a bound on what bash would expand), a chain of PowerShell or cmd scripts past the nested shells the merge hold reads, a `gh` command built from pieces (a script's positional parameters, a script block or `Invoke-Expression` text), a folder named from `~` or a Git Bash drive path in Toolkit's folder, and a prompt tool's input that mentions merging in a key. With the check that refuses them stalled, these calls are now refused in time instead of running at Codex's 120-second hook timeout.
+
+## 3.315.0 (task auto-merge and re-bumps stay on the signed-in account's own pull requests)
+
+### Changed
+
+- **Task auto-merge lands only the signed-in account's own pull requests:** with task auto-merge on, the merge hold now reads which GitHub account is signed in and merges with no card only a pull request that account (or a bot) opened. A pull request another account opened, or any while the signed-in login cannot be read, needs the user's typed approval or a tap on Toolkit's merge card, and the refusal names both accounts. A proved Toolkit refresh lands as before, and repositories without governance are judged as before with no login read.
+- **Re-bumps touch only the signed-in account's pull requests:** `toolkit-rebump-prs.cjs` now re-bumps only pull requests the signed-in account opened unless `--authors` lists others, and refuses, re-bumping nothing, when the signed-in login cannot be read.
+
 ## 3.314.1
 
 ### Fixed

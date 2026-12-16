@@ -1889,15 +1889,15 @@ test('binding checks name one workflow job each, and one beside test jobs always
   }
   const needsOf = (body) => /^    needs:\s*\[([^\]]*)\]/m.exec(body)?.[1].split(',').map(value => value.trim().replace(/^['"]|['"]$/g, ''))
     || [...(body.match(/^    needs:\s*\r?\n((?:      - [\w-]+\r?\n)+)/m)?.[1] || '').matchAll(/- ([\w-]+)/g)].map(match => match[1]);
-  // The required check runs after failed tests too; only a cancelled run skips it, and that run
-  // reports cancelled. It may wait for a test job through another job that also always runs.
-  const alwaysRuns = (name, body) => assert.match(body, /^    if: \$\{\{\s*(?:always\(\)|!cancelled\(\))\s*\}\}\s*$/m, `${name} must run even after failed tests`);
+  // The required check always runs: GitHub counts a skipped one as passed, also in a cancelled run. It
+  // may wait for a test job through another job that still runs after a failed test.
+  const runsAfterFailure = body => /^    if: \$\{\{\s*(?:always\(\)|!cancelled\(\))\s*\}\}\s*$/m.test(body);
   for (const name of binding.required_checks) {
     const { jobs } = workflows.find(entry => entry.jobs.has(name));
     const tests = testsOf(jobs);
     if (!tests.length) continue;
     const body = jobs.get(name);
-    alwaysRuns(name, body);
+    assert.match(body, /^    if: \$\{\{ always\(\) \}\}\s*$/m, `${name} must run whatever happened to the tests or the run`);
     const waited = new Set();
     const queue = [...needsOf(body)];
     while (queue.length) {
@@ -1907,9 +1907,9 @@ test('binding checks name one workflow job each, and one beside test jobs always
       const jobBody = jobs.get(job);
       assert.ok(jobBody, `${name} needs ${job}, which must be a workflow job`);
       const further = needsOf(jobBody);
-      // A job between the required check and a test job must not be skipped when a test job failed.
-      if (further.some(next => tests.includes(next))) alwaysRuns(job, jobBody);
-      queue.push(...further);
+      // A job a failed test skips says nothing about that test, so a wait through it does not count: the
+      // required check must reach every test job another way.
+      if (runsAfterFailure(jobBody)) queue.push(...further);
     }
     for (const testJob of tests.filter(job => job !== name)) assert.ok(waited.has(testJob), `${name} must need ${testJob}`);
   }

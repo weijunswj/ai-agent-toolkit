@@ -19,7 +19,10 @@ const hostile = require('./support/hostile-inputs.cjs');
 
 const SHA = '62405ebd4c27859d66036e18f13c856c645d366d';
 const NEXT = '7384901397e63407783c60f6656499db9edf6b12';
-const closureGuard = { checkPullRequest: () => ({ status: 'allowed' }) };
+const { allowedFor, signedIn } = require('./support/own-account-github.cjs');
+// The closure check allows, and the signed-in account opened the pull request (own-account-github.cjs).
+const closureGuard = allowedFor();
+const transport = signedIn();
 
 function git(cwd, args) {
   const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
@@ -705,7 +708,7 @@ function standingContext(t, autoMerge) {
   fs.writeFileSync(file, JSON.stringify({ schema: bindingCache.CACHE_SCHEMA, repository_id: identity.repository_id, remote: identity.remote.canonical, default_branch: 'main', commit: main,
     fetched_at: new Date().toISOString(), status: 'present', bytes_sha256: require('node:crypto').createHash('sha256').update(text, 'utf8').digest('hex'), text, problem: null }));
   gate.startSession({ session_id: 'user', source: 'startup', cwd: repo }, { registryOptions, environment: {} });
-  return { repo, head, options: { registryOptions, environment: {}, closureGuard, loneLanding: () => null } };
+  return { repo, head, options: { registryOptions, environment: {}, closureGuard, transport, loneLanding: () => null } };
 }
 
 test('where task auto-merge would take the merge with no card, an agent\'s merge question is shown', t => {
