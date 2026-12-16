@@ -991,8 +991,8 @@ test('the Security settings row never lists by hand what the same yes fixes by a
 // G2 round 1 (g2-1546-s4) L1, kept as a test: dependency auto-merge waiting on protection names the
 // real cause. Red before (b12c3cd): "Waiting for you: ... until default-branch protection is in place"
 // on GitHub Free (where it never can be), with protection unread (nothing is the owner's) and with
-// protection on but the required checks not merged (it is in place).
-test('dependency auto-merge waiting on protection names why: GitHub Free, protection unread, or required checks not merged', () => {
+// protection on but checked against required checks that changed since.
+test('dependency auto-merge waiting on protection names why: GitHub Free, protection unread, or required checks that changed', () => {
   const security = require(path.join(scripts, 'toolkit-governance-security.cjs'));
   const [noAutoMerge, unprotected] = security.PROTECTION_WAITS;
   const fixesOff = { alerts: false, security_updates: false, secret_scanning: false, code_scanning: false, private_reporting: false, allow_auto_merge: false, delete_branch_on_merge: false };
@@ -1003,8 +1003,8 @@ test('dependency auto-merge waiting on protection names why: GitHub Free, protec
       ['On: the free dependency and security settings', 'Not available on GitHub Free: dependency auto-merge, which needs default-branch protection']],
     ['protection unread', { rulesetResult: { status: 'present' }, protectionResult: unread, securityResult: sec([noAutoMerge]) },
       ['Not checked here yet: dependency auto-merge, which waits on default-branch protection']],
-    ['required checks not merged', { rulesetResult: { status: 'present' }, protectionResult: { status: 'conformant', checks: {} }, securityResult: sec([noAutoMerge]) },
-      ['Held for your controller\'s fix: dependency auto-merge waits until the required checks in this working tree\'s programme file are merged, then Toolkit turns on allow auto-merge']],
+    ['required checks changed', { rulesetResult: { status: 'present' }, protectionResult: { status: 'conformant', checks: {} }, securityResult: sec([noAutoMerge]) },
+      [`Not checked here yet: dependency auto-merge (${security.CHECKS_CHANGED})`]],
   ]) {
     const rows = summary.settingsRows({ keepState: null, ...reads });
     assert.deepEqual(rows.details.security, expected, name);
@@ -1393,34 +1393,48 @@ test('INT-TK421-1574: protection waiting only on the controller\'s CI fix holds 
   assert.doesNotMatch(yes.out, /not read as a change|Not confirmed yet|by hand/, yes.out);
 });
 
-// PR 1889 G2 round 2 L4: the yes ran the finish while protection was on but this working tree's
-// required checks were not merged yet, so allow auto-merge could not be turned on. Red before: the
-// finish put that wait in its retry list, so the reply said "Not confirmed yet: allow auto-merge waits
-// until ... Say refresh governance to try again", a failed run for something only the merge fixes. Now
-// it is held for the controller, as the summary already says, and nothing is retried.
-test('allow auto-merge waiting for this working tree\'s required checks to merge is held for the controller after the yes, never a failed run', async t => {
-  const unmerged = sqagAutoMergeGitHub(t, { ci: CI });
-  // The merged programme file requires only plain-text; this working tree's adds validate, not merged yet.
-  const merged = JSON.parse(fs.readFileSync(path.join(unmerged.ctx.repo, '.github', 'toolkit-programme.json'), 'utf8'));
+// INT-TK421-1738 point 9 (automation, 16 December 2026): right after the setup pull request merged, the
+// checkout setup ran in did not hold the merged programme file yet, so its required checks were compared as
+// "not merged": protection was on and read back, yet step 5 left allow auto-merge off and said done. The
+// file on GitHub is the one that counts. Red on 8901718: allow auto-merge was never written.
+test('red-first: allow auto-merge is turned on while this working tree does not hold the merged required checks yet', async t => {
+  const behind = sqagAutoMergeGitHub(t, { ci: CI });
+  const file = path.join(behind.ctx.repo, '.github', 'toolkit-programme.json');
+  const merged = fs.readFileSync(file, 'utf8');
+  const binding = { status: 'ok', text: merged };
+  const read = behind.ctx.cli.securityReader;
+  behind.ctx.cli = { ...behind.ctx.cli, securityReader: slug => ({ ...read(slug), binding }) };
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(merged), required_checks: ['plain-text'] }));
+  const shown = await run(behind.ctx, ['setup']);
+  assert.equal(shown.code, 0, shown.err || shown.out);
+  assert.match(shown.out, /Toolkit turns on allow auto-merge, then reads each one back/, shown.out);
+  const yes = await reply(behind.ctx, 'yes');
+  assert.equal(yes.code, 0, yes.err || yes.out);
+  assert.deepEqual(behind.github.writes, [['security', 'allow_auto_merge']]);
+});
+
+// The other way round: the programme file on GitHub names other required checks than the ones protection
+// was checked against, so it changed since this computer read it. Nothing is turned on, and it is said as
+// not checked, never as the owner's step or done.
+test('allow auto-merge is not turned on over required checks that changed on GitHub since they were read', async t => {
+  const changed = sqagAutoMergeGitHub(t, { ci: CI });
+  const merged = JSON.parse(fs.readFileSync(path.join(changed.ctx.repo, '.github', 'toolkit-programme.json'), 'utf8'));
   const binding = { status: 'ok', text: JSON.stringify({ ...merged, required_checks: ['plain-text'] }) };
-  const settings = { ...unmerged.settings, alerts: 'disabled' };
-  const read = unmerged.ctx.cli.securityReader;
-  unmerged.ctx.cli = { ...unmerged.ctx.cli,
+  const settings = { ...changed.settings, alerts: 'disabled' };
+  const read = changed.ctx.cli.securityReader;
+  changed.ctx.cli = { ...changed.ctx.cli,
     securityReader: slug => ({ ...read(slug), ...settings, binding }),
     securityWriter: (slug, plan) => Object.keys(plan).filter(key => plan[key]).map(setting => {
-      unmerged.github.writes.push(['security', setting]);
+      changed.github.writes.push(['security', setting]);
       if (setting === 'alerts') settings.alerts = 'enabled';
       return { setting, ok: setting === 'alerts', reason: setting === 'alerts' ? null : 'not-expected' };
     }) };
-  const shown = await run(unmerged.ctx, ['setup']);
+  const shown = await run(changed.ctx, ['setup']);
   assert.equal(shown.code, 0, shown.err || shown.out);
-  assert.ok(shown.out.includes('Held for your controller\'s fix: dependency auto-merge waits until the required checks in this working tree\'s programme file are merged, then Toolkit turns on allow auto-merge'), shown.out);
-  assert.match(shown.out, /Question: Fix the drifted GitHub settings/, 'the alerts are asked');
-  const yes = await reply(unmerged.ctx, 'yes');
-  assert.equal(yes.code, 0, yes.err || yes.out);
-  assert.deepEqual(unmerged.github.writes, [['security', 'alerts']], 'only what was asked is written');
-  assert.doesNotMatch(yes.out, /Not confirmed yet|try again/, yes.out);
-  assert.match(yes.out, /Held for your controller's fix, some dependency and security settings: allow auto-merge waits until the required checks in this working tree's programme file are merged; then Toolkit turns it on\./, yes.out);
+  assert.match(shown.out, /Not checked here yet: dependency auto-merge \(the programme file's required checks changed on GitHub since this computer read them/, shown.out);
+  const yes = await reply(changed.ctx, 'yes');
+  assert.deepEqual(changed.github.writes, [['security', 'alerts']], 'only what was asked is written');
+  assert.match(yes.out, /Not confirmed yet: allow auto-merge is still off: the programme file's required checks changed/, yes.out);
   assert.doesNotMatch(yes.out, /Waiting for you|by hand/, 'nothing here is the owner\'s');
 });
 

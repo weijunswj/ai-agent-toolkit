@@ -1260,7 +1260,7 @@ function defaultBranchProtection(root, { requiredChecks = [], commit = null, off
     }
     ownAfter = settingsVerdict(requiredChecks, { ...read, rules });
   }
-  return verdict(status, null, checks, { toolkit_ruleset: read.toolkit_ruleset, toolkit_ruleset_left: toolkitRulesetLeft(read, requiredChecks), slug, own_rulesets: own, own_after: ownAfter });
+  return verdict(status, null, checks, { toolkit_ruleset: read.toolkit_ruleset, toolkit_ruleset_left: toolkitRulesetLeft(read, requiredChecks), slug, own_rulesets: own, own_after: ownAfter, required_checks: [...requiredChecks] });
 }
 
 module.exports = Object.freeze({

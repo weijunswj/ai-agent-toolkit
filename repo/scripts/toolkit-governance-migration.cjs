@@ -117,7 +117,7 @@ function workflowFindings(result) {
 // since Toolkit turns it on once protection reads back.
 // Where GitHub Free cannot enforce protection (`protectionFree`), its S7 lines are no step and `free`
 // says dependency auto-merge is not available; where protection is on (`protectionOn`) and only allow
-// auto-merge is off, `unmerged` says it waits for this working tree's required checks to be merged.
+// auto-merge is off, `changed` says the required checks changed on GitHub since they were read.
 // The failure this prevents: a workflow at Toolkit's auto-merge path that was not Toolkit's, beside the
 // unprotected branch, sent the protection line to the owner by hand while protection only waited for
 // the controller's fix (governance review, 28 November 2026); and allow auto-merge off beside it was
@@ -129,18 +129,18 @@ function securityLeft(checks, { fileDetails, waitsOnProtection, protectionHeld, 
   const onlyProtection = check => ownLines(check).length > 0 && ownLines(check).every(detail => security.PROTECTION_WAITS.includes(detail));
   const stepsOf = (id, check) => ownLines(check).filter(detail => (protectionFree ? !protectionLine(id, detail) : id !== 'S7' || detail !== security.PROTECTION_WAITS[0]));
   const steps = [], waits = [];
-  let free = false, unmerged = false;
+  let free = false, changed = false;
   for (const [id, check] of Object.entries(checks || {})) {
     // On GitHub Free any S7 drift means dependency auto-merge is not available, a workflow line alone
     // included (PR 1966 G2 round 1 L1, the summary's same family).
     if (id === 'S7' && check.status === 'drift' && protectionFree) free = true;
-    if (id === 'S7' && check.status === 'drift' && protectionOn && !waitsOnProtection && ownLines(check).length === 1 && ownLines(check)[0] === security.PROTECTION_WAITS[0]) unmerged = true;
+    if (id === 'S7' && check.status === 'drift' && protectionOn && !waitsOnProtection && ownLines(check).length === 1 && ownLines(check)[0] === security.PROTECTION_WAITS[0]) changed = true;
     if (id === 'S7' && waitsOnProtection && !protectionFree && check.status === 'drift' && onlyProtection(check)) waits.push(wait);
     else if (check.status === 'drift' || (check.status === 'unverified' && check.by_hand === true)) steps.push(...stepsOf(id, check));
     else if (check.status === 'unverified' && id === 'S7' && waitsOnProtection) (protectionHeld ? steps : waits).push(wait);
     else if (check.status === 'unverified') return { unread: true };
   }
-  return { steps, waits, ...(free ? { free } : {}), ...(unmerged ? { unmerged } : {}) };
+  return { steps, waits, ...(free ? { free } : {}), ...(changed ? { changed } : {}) };
 }
 
 // What a protection candidate needs changed, for the run's own log: the settings that drift, then the
@@ -382,9 +382,8 @@ class GovernanceMaintenance {
     if (left.free) notOnPlan.push('dependency auto-merge');
     if (!steps.length && !waits.length) {
       if (left.free) { if (!files.length) on.push('the free dependency and security settings'); }
-      // Only merging this working tree's required checks ends the wait, as the summary says; a retry
-      // would read the same (PR 1889 G2 round 2 L4: the finish failed and said "try again").
-      else if (left.unmerged) held.push({ name: 'some dependency and security settings', step: 'allow auto-merge waits until the required checks in this working tree\'s programme file are merged; then Toolkit turns it on.', controller: true });
+      // The next run reads the programme file again, so trying again is what ends this.
+      else if (left.changed) retry.push(`allow auto-merge is still off: ${security.CHECKS_CHANGED}`);
       else if (!files.length || !result.fixes) retry.push('the security settings could not be read back');
       return;
     }

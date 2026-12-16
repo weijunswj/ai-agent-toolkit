@@ -738,6 +738,9 @@ function describeOutcome(slug, root, result, outcome) {
 // protection line points nowhere: the reader of it is not always shown the protection findings (owner
 // decision INT-TK421-1574).
 const PROTECTION_WAITS = Object.freeze(['the repository does not allow auto-merge', 'the default branch is not protected the way auto-merge needs']);
+// Why protection that is on still does not count for auto-merge: the programme file on GitHub names other
+// required checks than the ones it was checked against, so it changed since this computer read it.
+const CHECKS_CHANGED = 'the programme file\'s required checks changed on GitHub since this computer read them, so the protection check does not count for auto-merge yet';
 // S7's one line where GitHub does not enforce default-branch protection, so auto-merge is not on the plan.
 const AUTO_MERGE_NOT_ON_PLAN = 'GitHub Free does not enforce default-branch protection on a private repository';
 
@@ -812,10 +815,12 @@ function dependencySecurity(root, { offline = false, reader = ghSecurityReader, 
   const working = governance.workingBindingPolicy(root);
   const pendingPolicy = working && known && !sameValues(working, policy) ? working : null;
   const advanced = online ? read.advanced_codeql || null : null;
-  // Default-branch protection is checked against the working tree's required checks; it counts for
-  // auto-merge only when those are the merged binding's.
-  const workingChecks = governance.workingBindingRequiredChecks(root);
-  const checksMerged = Boolean(mergedChecks && workingChecks && [...mergedChecks].sort().join('\n') === [...workingChecks].sort().join('\n'));
+  // Default-branch protection counts for auto-merge only when it was checked against the required checks
+  // the programme file on GitHub's default branch names now. The working tree is never asked: right after
+  // the setup pull request merges it does not hold that file yet, so setup's step 5 left allow auto-merge
+  // off while protection was on (INT-TK421-1738 point 9).
+  const protectedChecks = protectionResult?.required_checks;
+  const checksMerged = Boolean(mergedChecks && protectedChecks && [...mergedChecks].sort().join('\n') === [...protectedChecks].sort().join('\n'));
   const protectedForAutoMerge = Boolean(protectionResult && protectionResult.status === 'conformant' && checksMerged);
   const value = key => (offline ? 'not-checked' : online ? read[key] : 'unreadable');
   const checks = {
@@ -877,7 +882,7 @@ function dependencySecurity(root, { offline = false, reader = ghSecurityReader, 
       else if (branch !== 'conformant' || read.allow_auto_merge === 'unreadable') s7Status = 'unverified';
       else if (!checksMerged) {
         s7Status = 'unverified';
-        s7Unverified = 'the working tree\'s required checks differ from the merged binding\'s, so the protection check does not count for auto-merge until they are merged';
+        s7Unverified = CHECKS_CHANGED;
       }
     }
     if (s7.length) s7Status = 'drift';
@@ -934,7 +939,7 @@ module.exports = Object.freeze({
   ghSecurityWriter,
   writeSecurityFiles,
   applySecurity,
-  byHandNotes, PROTECTION_WAITS, AUTO_MERGE_NOT_ON_PLAN, repositoryFileFindings,
+  byHandNotes, PROTECTION_WAITS, AUTO_MERGE_NOT_ON_PLAN, CHECKS_CHANGED, repositoryFileFindings,
   describeOutcome,
   SETTING_LABELS,
   dependencySecurity,

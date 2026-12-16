@@ -311,7 +311,7 @@ function settingsRows(reads) {
   // Whether protection waits on a step of the owner's, listed above the security settings.
   let protectionForOwner = false;
   // Why else dependency auto-merge waits on protection: GitHub Free cannot enforce it, it was not read,
-  // or it is on and only this working tree's required checks are not merged yet.
+  // or it is on but was checked against required checks that have changed on GitHub since.
   let protectionCause = null;
   if (!branch) { rules.unread.push({ name, why: 'the programme file\'s required checks could not be read' }); protectionCause = 'unread'; }
   else if (branch.status === 'not-applicable') { /* not a github.com repository: nothing to show */ }
@@ -415,7 +415,7 @@ function settingsRows(reads) {
       const then = protectionWaits.includes(noAutoMerge) ? ', then Toolkit turns on allow auto-merge' : '';
       if (protectionCause === 'free') { /* named above */ }
       else if (protectionCause === 'unread') secure.unread.push({ name: 'dependency auto-merge, which waits on default-branch protection', why: null });
-      else if (protectionCause === 'on') secure.held.push(`dependency auto-merge waits until the required checks in this working tree's programme file are merged${then}`);
+      else if (protectionCause === 'on') secure.unread.push({ name: `dependency auto-merge (${security.CHECKS_CHANGED})`, why: null });
       else if (protectionForController && protectionWaits.includes(unprotected)) secure.held.push(`dependency auto-merge: ${unprotected}; it waits until your controller's workflow fix above has landed${then}`);
       else secure.waiting.push(`dependency auto-merge waits until default-branch protection is ${protectionForOwner ? 'set (its step is above)' : 'in place'}${then}`);
     }

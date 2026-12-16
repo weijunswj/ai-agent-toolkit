@@ -434,17 +434,6 @@ function workingBindingStoreRepository(root) {
   } catch { return null; }
 }
 
-// The check names the working tree's binding requires, or null. Compared with the merged binding's
-// only; it never decides anything on its own.
-function workingBindingRequiredChecks(root) {
-  try {
-    const bytes = readSmallFile(path.join(root, ...BINDING_FILE), BINDING_READ_LIMIT, 'BINDING_TOO_LARGE');
-    if (!bytes) return null;
-    const result = committedBindingPolicy(bytes.toString('utf8'), readIdentity(root));
-    return result.valid ? result.required_checks : null;
-  } catch { return null; }
-}
-
 // The check names the merged binding requires at the head ("CI green"), or null.
 function bindingRequiredChecks(root, options = {}) {
   const binding = mergedBinding(root, options);
@@ -1032,7 +1021,6 @@ module.exports = Object.freeze({
   bindingStoreRepository,
   workingBindingStoreRepository,
   bindingRequiredChecks,
-  workingBindingRequiredChecks,
   taskAutoMerge,
   mergeTrain,
   mergedSwitches,
