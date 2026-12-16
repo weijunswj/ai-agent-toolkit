@@ -124,6 +124,12 @@ test('1726: a failed live read names its cause: the HTTP status, gh not signed i
   assert.match(reads(signedOut.run()), /Run `gh auth status` and try another saved login \(`toolkit env status` names them\); only when none works is signing in the owner's step, for the Needs you list\n/);
   assert.equal(why(overGh(() => ({ status: 4, stdout: '', stderr: '' }))), 'gh is not signed in');
   assert.equal(why(overGh(() => ({ status: 1, stdout: '', stderr: 'error connecting to api.github.com' }))), 'gh gave no answer (GH_FAILED)');
+  // A new cause is said at once, inside the 4 hours the one before it stays quiet.
+  const changing = fixture(t).controller().writeTranscript().desktop().net([]);
+  const turn = (minutes, transport) => { changing.deps.nowMs = NOW + minutes * 60000; changing.deps.landingTransport = transport; return changing.run(); };
+  assert.match(reads(turn(0, answering(502))), /GitHub answered HTTP 502/);
+  assert.equal(turn(5, answering(503)).output, null, 'the same cause again');
+  assert.match(reads(turn(10, answering(401))), /GitHub answered HTTP 401/);
   // A read GitHub answered with 200 and refused in its body keeps the reader's own code.
   assert.equal(why(overGh(() => ({ status: 0, stdout: 'HTTP/2.0 200 OK\r\n\r\n{"data":null,"errors":[{"type":"FORBIDDEN"}]}', stderr: '' }))), 'PR_DISCOVERY_INCOMPLETE');
 });

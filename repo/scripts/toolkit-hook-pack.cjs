@@ -1366,7 +1366,7 @@ async function runOnHost(row, host, fixture, roots, start = startProcess) {
     const result = await start({ file: shell.file, args: shell.args(hostCommand(host, hook, pluginRoot)), input, env, cwd: fixture.work, timeout: hookTimeoutMs(host, event, hook) });
     decisions.push(hookDecision(host, hook, result));
     contexts.push(hookContext(host, event, result));
-    if (host === 'claude') problems.push(...ownerMessageProblems(scriptName(hook.command), result.stdout));
+    problems.push(...ownerMessageProblems(host, scriptName(hook.command), result.stdout));
   }
   if (row.postcondition === 'no-local-decision-write' && (fs.existsSync(decisionFile) ? fs.readFileSync(decisionFile, 'utf8') : null) !== oldDecision) problems.push('a local governance decision was written');
   const after = fixture.snapshot();

@@ -20,7 +20,7 @@ const {
 const { AntigravitySessionRefresh, copyPortableSkills, refreshLock, sessionRefreshCheck } = require('./toolkit-antigravity-project-skills.cjs');
 const { ClaudePluginRegistry } = require('./toolkit-claude-plugin-registry.cjs');
 const { samePath } = require('./toolkit-canonical-path.cjs');
-const { accountCopyBehind, claudeAccountPluginFolders } = require('./toolkit-claude-account-copy.cjs');
+const { accountCopyBehind, claudeAccountPluginFolders, refreshReminder } = require('./toolkit-claude-account-copy.cjs');
 const { whileTreeMoves } = require('./toolkit-update-marker.cjs');
 const { updateNotice } = require('./toolkit-update-notice.cjs');
 const { afterUpdateLine } = require('./toolkit-memory-tidy-tombstones.cjs');
@@ -3212,11 +3212,7 @@ class LocalBridgeRun {
       for (const line of lines) console.log(line);
       return true;
     }
-    // Hook text on stdout reaches only the model, so what the owner must act on goes to them twice over: as the
-    // hook's owner message, and as a context line asking the session to say it in its first reply.
-    lines.push(`Toolkit update reminder for the owner: ${steps.join('\n')} Say this reminder to the owner once, in your first reply.`);
-    const { toOwner } = require('./toolkit-claude-hook-route.cjs');
-    console.log(JSON.stringify(steps.reduce((output, step) => toOwner('refresh-app-copy', step, output), { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: lines.join('\n') } })));
+    console.log(JSON.stringify(refreshReminder(lines, steps)));
     return true;
   }
 
