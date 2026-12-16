@@ -18,9 +18,9 @@ const { resolvePathExecutable } = require('./claude-process-launch.cjs');
 // token to a part of it (a test holds the workflows to it), and the cloud jobs contract names only
 // which of these each token takes. Actions (read) lets a token read the workflow runs at a head, which
 // the required-check readers need on a private repository (required-checks.cjs); the sweep's governed
-// token asks for it, so an App made before it was listed signs in there only after two owner steps:
-// add Actions (read-only) in the App's own settings (Permissions, then save), then accept the new
-// permission on the App's installation.
+// token asks for it. A permission added here reaches an App made earlier only after its owner adds it in
+// the App's own settings and accepts it on the installation; until then GitHub refuses the sweep's
+// sign-in, so setup and the governance check compare an existing App with this list (access).
 const APP = Object.freeze({
   variable: 'TOOLKIT_GOVERNANCE_APP_CLIENT_ID',
   secret: 'TOOLKIT_GOVERNANCE_APP_PRIVATE_KEY',
@@ -52,6 +52,8 @@ function ownerType(slug, { reader = ghReader, offline = false } = {}) {
   const type = read && read.ok === true ? read.value?.owner?.type : null;
   return type === 'Organization' || type === 'User' ? type : null;
 }
+
+const sentence = text => `${text[0].toUpperCase()}${text.slice(1)}.`;
 
 // How a permission reads in GitHub's App settings: "Issues read and write".
 const permissionLabel = (name, level) => `${LABELS[name]} ${LEVELS[level]}`;
@@ -89,6 +91,104 @@ function presence(slug, { reader = ghReader, offline = false } = {}) {
     result[key] = list.some(item => item && item.name === name) ? 'found' : 'missing';
   }
   return reason ? { ...result, reason } : result;
+}
+
+// Where an account's Apps and App installations are listed on GitHub.
+function accountPages(slug, type) {
+  const base = `https://github.com/${type === 'Organization' ? `organizations/${String(slug).split('/')[0]}/` : ''}settings`;
+  return { settingsPage: `${base}/apps`, installationPage: `${base}/installations` };
+}
+
+const RANK = Object.freeze({ read: 1, write: 2 });
+// The names on the App's one list that `granted` does not hold at the listed level.
+const lacking = granted => Object.entries(APP.permissions).filter(([name, level]) => !(RANK[granted?.[name]] >= RANK[level])).map(([name]) => name);
+
+// An account or App name as GitHub writes it in its page addresses.
+const isName = value => typeof value === 'string' && /^[A-Za-z0-9-]{1,100}$/.test(value);
+
+// What an existing App may do for `slug`, compared with the one permission list, so a permission the
+// list gained after the App was made is caught before a sweep needs it. Read only. { state, ... }:
+//   complete       the installation holds every permission
+//   missing        `add` is not in the App's own settings yet; `accept` is there but not accepted
+//   waiting        everything in `accept` only waits to be accepted on the installation
+//   unsettled      `add` is not accepted, and the App's own settings could not be read
+//   suspended      the installation is suspended, so GitHub refuses every sign-in
+//   not-installed  the organisation has no installation of this App
+//   unread         `reason`: personal-account, not-shown, too-many, client-id, unread-owner or offline
+// with `settingsPage` and `installationPage`, the two GitHub pages the owner's steps are on. Only an
+// organisation's owner can read its installations (orgs/<org>/installations). For a personal account
+// GitHub gives them only to the App itself or a token made for it, never to the gh sign-in, so there the
+// first sweep is the proof (toolkit-governance-steps.cjs sweepRefusedPermission).
+function access(slug, { reader = ghReader, offline = false } = {}) {
+  if (offline) return { state: 'unread', reason: 'offline' };
+  const ask = url => { try { const got = reader([url]); return got && got.ok === true && got.value ? got.value : null; } catch { return null; } };
+  const type = ownerType(slug, { reader });
+  if (!type) return { state: 'unread', reason: 'unread-owner' };
+  const pages = accountPages(slug, type);
+  const unread = reason => ({ state: 'unread', reason, ...pages });
+  if (type === 'User') return unread('personal-account');
+  const clientId = ask(`repos/${slug}/actions/variables/${APP.variable}`)?.value;
+  if (typeof clientId !== 'string' || !clientId.trim()) return unread('client-id');
+  const org = slug.split('/')[0];
+  const list = ask(`orgs/${org}/installations?per_page=${PAGE}`);
+  if (!Array.isArray(list?.installations)) return unread('not-shown');
+  // GitHub signs an App in by its Client ID or its App ID, so either may be saved.
+  const found = list.installations.find(item => item && [item.client_id, String(item.app_id)].includes(clientId.trim()));
+  if (!found) return list.total_count > list.installations.length ? unread('too-many') : { state: 'not-installed', ...pages };
+  const at = { ...pages, ...(Number.isSafeInteger(found.id) ? { installationPage: `${pages.installationPage}/${found.id}` } : {}) };
+  if (found.suspended_at) return { state: 'suspended', ...at };
+  const lacks = lacking(found.permissions);
+  if (!lacks.length) return { state: 'complete', ...at };
+  // The App's own settings tell a permission nobody added from one that waits to be accepted.
+  const appSlug = isName(found.app_slug) ? found.app_slug : null;
+  const own = appSlug ? ask(`apps/${appSlug}`) : null;
+  // An App can belong to another account than the one it is installed on: its settings are there.
+  const madeBy = isName(own?.owner?.login) ? own.owner : { login: org, type };
+  if (appSlug) at.settingsPage = `${accountPages(madeBy.login, madeBy.type).settingsPage}/${appSlug}`;
+  if (!own?.permissions || typeof own.permissions !== 'object') return { state: 'unsettled', add: lacks, accept: [], ...at };
+  const add = lacking(own.permissions).filter(name => lacks.includes(name));
+  return { state: add.length ? 'missing' : 'waiting', add, accept: lacks.filter(name => !add.includes(name)), ...at };
+}
+
+// presence, plus what the App may do (access) once both its names are there.
+function appState(slug, options = {}) {
+  const state = presence(slug, options);
+  return set(state) ? { ...state, access: access(slug, options) } : state;
+}
+
+const named = names => names.map(name => permissionLabel(name, APP.permissions[name])).join(', ');
+const pageOf = page => (page ? ` (${page})` : '');
+
+// The two owner steps for permissions, as phrases: add in the App's own settings, then accept.
+const addStep = (what, names, page) => `${what} in the App's own settings${pageOf(page)}: open Permissions & events, set ${names}, then select Save changes`;
+const acceptStep = page => `accept the new permissions on the App's installation page${pageOf(page)}`;
+
+// What stops an App from signing in, and the owner's steps on GitHub's pages in order, as phrases with no
+// full stop: { problem, steps }, or null when nothing is known to stop it (complete, unread or not read).
+function accessProblem(state) {
+  if (!state || state.state === 'complete' || state.state === 'unread') return null;
+  if (state.state === 'suspended') return { problem: 'the App\'s installation is suspended, so GitHub refuses its sign-in', steps: [`unsuspend it on the App's installation page${pageOf(state.installationPage)}`] };
+  if (state.state === 'not-installed') return { problem: 'the App saved here is not installed on this organisation', steps: [`install it from its own settings${pageOf(state.settingsPage)}: open the App, then Install App, and pick this repository and its evidence store`] };
+  const waiting = state.accept.length ? `${named(state.accept)} ${state.accept.length === 1 ? 'waits' : 'wait'} to be accepted` : '';
+  if (state.state === 'waiting') return { problem: `the App cannot use every permission Toolkit asks for: ${waiting}`, steps: [acceptStep(state.installationPage)] };
+  const missing = `${named(state.add)} ${state.add.length === 1 ? 'is' : 'are'} missing`;
+  return { problem: `the App cannot use every permission Toolkit asks for: ${[missing, waiting].filter(Boolean).join('; ')}`,
+    steps: [addStep(`${state.state === 'unsettled' ? 'unless already there, ' : ''}add ${state.add.length === 1 ? 'it' : 'them'}`, named(state.add), state.settingsPage), acceptStep(state.installationPage)] };
+}
+
+// The steps after GitHub refused a sign-in for a permission it did not name: every one on the list.
+const refusedSteps = state => [addStep('add any that are not there', permissionText(), state?.settingsPage), acceptStep(state?.installationPage)];
+
+// Why an App's permissions could not be read, and where the owner sees them: [why, look], or null when
+// they were read (or this run reads nothing from GitHub).
+function accessUnread(state) {
+  if (state?.state !== 'unread' || state.reason === 'offline') return null;
+  const why = { 'personal-account': 'GitHub shows a personal account\'s App permissions only on its own pages',
+    'not-shown': 'GitHub did not show this organisation\'s Apps to this sign-in, and only an organisation owner can read them',
+    'too-many': `the organisation has more than ${PAGE} Apps installed`,
+    'client-id': `the ${APP.variable} variable could not be read` }[state.reason] || 'GitHub could not be read just now';
+  return [`The App's permissions could not be checked: ${why}`,
+    `To look yourself, check that the App's own settings${pageOf(state.settingsPage)} and its installation${pageOf(state.installationPage)} both list ${permissionText()}`];
 }
 
 const set = state => state.variable === 'found' && state.secret === 'found';
@@ -140,7 +240,13 @@ function setupCommand(slug, store = null) {
 const SETUP_STEPS = 'It asks for Enter before it opens GitHub and again before it checks the installation; on GitHub you click Create, then Install. It runs only outside an agent, so the App\'s private key never passes through one.';
 
 function setupLines(slug, store, state) {
-  if (set(state)) return [`Governance GitHub App: the variable and the secret are set on ${slug}. Reuse that App: do not set it up again. The first governance job run proves the App is installed.`];
+  if (set(state)) {
+    const reuse = `Governance GitHub App: the variable and the secret are set on ${slug}. Reuse that App: do not set it up again.`;
+    const stopped = accessProblem(state.access);
+    if (stopped) return [`${reuse} The governance jobs on GitHub cannot sign in: ${stopped.problem}. The owner does this on GitHub:`, ...stopped.steps.map((step, index) => `${index + 1}. ${sentence(step)}`)];
+    if (state.access?.state === 'complete') return [`${reuse} Its installation has every permission Toolkit asks for.`];
+    return [`${reuse} The first governance job run proves the App is installed.`, ...(accessUnread(state.access) || []).map(sentence)];
+  }
   if (found(state)) return [
     `Governance GitHub App: ${slug} already has part of an App setup (variable ${state.variable}, secret ${state.secret}). Reuse that App: set only what is missing, from the same App (the same Client ID and a private key generated for it). Toolkit never overwrites it for you.`,
     ...(state.variable === 'found' && state.secret === 'found' ? [] : state.variable === 'found'
@@ -181,11 +287,17 @@ function removalLines(slug, state, others) {
 function appFinding(stateName, slug, store, state, others) {
   const finding = (id, severity, lines) => Object.freeze({ id, severity, message: lines.join('\n  ') });
   if (stateName === 'ENABLED') {
-    if (set(state)) return finding('GOVERNANCE_APP_SET', 'info', setupLines(slug, store, state));
+    if (set(state)) {
+      const lines = setupLines(slug, store, state);
+      if (accessProblem(state.access)) return finding('GOVERNANCE_APP_BLOCKED', 'drift', lines);
+      // A personal account's permissions can never be read here, so that is said but never asks for a rerun.
+      if (accessUnread(state.access) && state.access.reason !== 'personal-account') return finding('GOVERNANCE_APP_UNVERIFIED', 'unverified', lines);
+      return finding('GOVERNANCE_APP_SET', 'info', lines);
+    }
     return finding(unknown(state) ? 'GOVERNANCE_APP_UNVERIFIED' : 'GOVERNANCE_APP_NOT_SET_UP', unknown(state) ? 'unverified' : 'info', setupLines(slug, store, state));
   }
   if (state.variable === 'found' || state.secret === 'found') return finding('GOVERNANCE_APP_LEFT_OVER', 'info', removalLines(slug, state, others));
   return null;
 }
 
-module.exports = Object.freeze({ APP, NAME_LIMIT, appName, permissionLabel, permissionText, ownerType, manualSteps, saveCommands, setupCommand, SETUP_STEPS, ghReader, presence, setupLines, removalLines, appFinding });
+module.exports = Object.freeze({ APP, NAME_LIMIT, appName, permissionLabel, permissionText, ownerType, manualSteps, saveCommands, setupCommand, SETUP_STEPS, ghReader, presence, access, accessProblem, accessUnread, accountPages, appState, refusedSteps, sentence, setupLines, removalLines, appFinding });

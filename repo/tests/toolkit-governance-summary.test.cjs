@@ -1954,3 +1954,17 @@ test('an offline setup run leaves the saved unread rows in place', async t => {
   assert.equal(shown.code, 0, shown.err);
   assert.deepEqual(parts.unreadOf(ctx.registryOptions, SLUG)?.unread, [{ key: 'protection', why: 'the GitHub CLI could not run' }]);
 });
+
+test('the GitHub App row is not ON while GitHub would refuse the App: the missing permission and both pages are its step', () => {
+  const { access } = require(path.join(scripts, 'toolkit-governance-app.cjs'));
+  const { ALL_PERMISSIONS, appOnGitHub } = require('./support/governance-setup-fixture.cjs');
+  const { actions: _actions, ...older } = ALL_PERMISSIONS;
+  const shown = world => summary.renderSummary({ ...COMPLETE, app: { variable: 'found', secret: 'found', access: access('example-owner/example-repo', { reader: appOnGitHub(world) }) } });
+  const row = text => cellsOf(tableOf(text).find(line => line.startsWith('| GitHub App |')));
+  const lacks = shown({ granted: older });
+  assert.equal(row(lacks)[2], 'OUT OF DATE - GitHub refuses its sign-in');
+  assert.match(lacks, /Actions read-only is missing\. On GitHub, add it in the App's own settings \(https:[^)]+\/settings\/apps\/example-governance\)[^\n]*; then accept the new permissions on the App's installation page \(https:[^)]+\/installations\/4242\)\./);
+  assert.deepEqual(require(path.join(scripts, 'toolkit-governance-journey.cjs')).ownerTextProblems(lacks), []);
+  assert.equal(row(shown({}))[2], 'ON');
+  assert.equal(row(shown({ type: 'User' }))[2], 'ON - its permissions could not be read');
+});

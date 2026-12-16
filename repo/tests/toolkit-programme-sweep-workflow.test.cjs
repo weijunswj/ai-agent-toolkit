@@ -194,7 +194,7 @@ test('action: no App configured gives a warning naming the repository, the varia
 });
 
 for (const [label, env, refresh] of [
-  ['the governed mint failed', { MINT_OUTCOME: 'failure/success' }, null],
+  ['both mints failed', { MINT_OUTCOME: 'failure/failure' }, null],
   ['the store mint failed', { MINT_OUTCOME: 'success/failure' }, null],
   // Both mints said success, yet a token or the App's login is missing: the guard checks each on its
   // own, never trusting the outcome alone.
@@ -220,7 +220,7 @@ for (const [label, env, refresh] of [
 // pinned token action hands it on (fixture). The refresh step's environment is built from the
 // workflow's own lines, so the action sees what a real run gives it: outcome failure, no token, no App
 // slug in the login. The rows above set only the outcome and keep both tokens.
-test('action: a mint GitHub refuses for a permission the installation lacks fails with the sign-in message, through the workflow\'s own wiring', () => {
+test('action: a mint GitHub refuses for a permission the installation lacks fails with the permission first, through the workflow\'s own wiring', () => {
   const fixture = JSON.parse(fs.readFileSync(path.join(ROOT, 'repo/tests/fixtures/programme-sweep/refused-mint.json'), 'utf8'));
   assert.equal(fixture.response.status, 422);
   assert.ok(workflow().includes(`uses: ${fixture.action} `), 'the fixture records the token action the workflow pins');
@@ -236,7 +236,12 @@ test('action: a mint GitHub refuses for a permission the installation lacks fail
   assert.deepEqual([env.MINT_OUTCOME, env.GOVERNED_TOKEN, env.STORE_TOKEN, env.SWEEP_LOGIN], ['failure/success', '', storeToken, '[bot]']);
   const result = runAction('run', { env });
   assert.equal(result.code, 1);
-  assert.deepEqual(result.failures, [action().SIGN_IN_FAILURE]);
+  // The same App signed in for the store, so the key and Client ID are right: the permission leads, with
+  // every one on the App's list and both owner steps in order, and the install check comes last.
+  assert.deepEqual(result.failures, [action().PERMISSION_FAILURE]);
+  assert.match(result.failures[0], /^Programme Sweep failed: the governance GitHub App most likely lacks a permission this sweep asks for\./);
+  assert.ok(result.failures[0].includes(require('../scripts/toolkit-governance-app.cjs').permissionText()));
+  assert.match(result.failures[0], /First add any .*Permissions & events, then Save changes.*, then accept the new permissions on the App's installation page .*check that the App is installed on this repository\.$/);
   assert.equal(result.refreshes.length, 0, 'no pass runs on a refused mint');
   assert.ok(!result.failures[0].includes(fixture.response.message) && !result.failures[0].includes(storeToken), 'no provider text and no token in the failure');
 });

@@ -1,0 +1,6 @@
+### Fixed
+
+- **Setup checks the Governance App's permissions before its first sweep:** an App made before a permission joined Toolkit's list (Actions read-only was the last one) let setup reach step 7, where GitHub refused the first sweep. Setup and the governance check now compare the App's installation with Toolkit's one permission list. Each missing one is named with its two steps on GitHub, in order and with both links: add it in the App's own settings, then accept it on the installation page. One that only waits to be accepted reads as that, and an App that is suspended or not installed is named too. Say done afterwards and setup carries on from step 7 with a fresh sweep.
+- **The GitHub App row is no longer plain ON for such an App:** `toolkit governance` shows it as OUT OF DATE with the same steps.
+- **Permissions that cannot be read say so:** GitHub shows an organisation's App permissions only to its owners, and a personal account's only on GitHub's own pages. There setup names both pages to look at and goes on to the first sweep, and if GitHub refuses that sweep for a permission, setup reads GitHub's reason and gives the two steps.
+- **The sweep's own failure leads with the permission:** when GitHub accepts the App for the evidence store but refuses it on the repository, the message names the permissions Toolkit asks for and the two steps first.

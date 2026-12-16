@@ -16,7 +16,7 @@ const gate = require(path.join(scripts, 'toolkit-governance-gate.cjs'));
 const governance = require(path.join(scripts, 'toolkit-governance-state.cjs'));
 const { BankTickets } = require(path.join(scripts, 'toolkit-governance-bank.cjs'));
 const hostile = require('./support/hostile-inputs.cjs');
-const { SLUG, STORE, SESSION, OWNER, fixture, fakeGitHub, run, merged, setupRun, appAnswer } = require('./support/governance-setup-fixture.cjs');
+const { SLUG, STORE, SESSION, OWNER, fixture, fakeGitHub, run, merged, setupRun, appAnswer, appOnGitHub, ALL_PERMISSIONS } = require('./support/governance-setup-fixture.cjs');
 
 const { STEP } = journey;
 const repositoryId = ctx => governance.governanceState(ctx.repo, ctx.registryOptions).repository_id;
@@ -864,4 +864,89 @@ test('step 4 names whatever the required checks are called, quoted, and never st
     assert.deepEqual(journey.ownerTextProblems(text), [], checks.join(', '));
     assert.match(text, /^Running: waiting for its checks, then Toolkit's merge card asks you\.$/m, 'the step reaches its Running line');
   }
+});
+
+// ---- step 7 against an App made before a permission joined Toolkit's list -----------------------
+
+const ACTIONS_LESS = Object.fromEntries(Object.entries(ALL_PERMISSIONS).filter(([name]) => name !== 'actions'));
+function sweepWorld(appReader) {
+  const world = { starts: 0, seeds: 0, run: null, refused: false };
+  world.readers = reader => ({ permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: reader || appReader, parentHolder: () => (world.seeds ? { holder: 'toolkit-setup' } : null),
+    parentSeed: () => { world.seeds += 1; return { ok: true }; }, sweepStarter: () => { world.starts += 1; return true; }, sweepRunReader: () => world.run,
+    sweepRefusal: () => world.refused, parentPageReader: () => 'Programme parent.' });
+  return world;
+}
+const failedRun = () => ({ status: 'completed', conclusion: 'failure', url: 'https://github.com/example-owner/example-repo/actions/runs/7', created_at: new Date().toISOString() });
+
+for (const [label, own, said, steps] of [
+  ['lacks a permission', ACTIONS_LESS, /Actions read-only is missing/, 2],
+  ['has a permission waiting to be accepted', ALL_PERMISSIONS, /Actions read-only waits to be accepted/, 1],
+]) test(`step 7 stops before the parent and the first sweep when the App ${label}, then carries on from there once it is accepted`, async t => {
+  const ctx = pastStep5(t);
+  const world = sweepWorld(appOnGitHub({ granted: ACTIONS_LESS, own }));
+  const stopped = await setupRun(ctx, world.readers());
+  assert.match(stopped.out, said);
+  assert.match(stopped.out, /^\*\*Step 7 of 7: Governance App\*\*\nStopped: [^\n]+, then say done\.$/m);
+  assert.equal((stopped.out.match(/^\d\. /gm) || []).length, steps, stopped.out);
+  assert.deepEqual([world.seeds, world.starts], [0, 0], 'nothing is written or started for an App GitHub would refuse');
+  assert.deepEqual(journey.ownerTextProblems(stopped.out), []);
+  const accepted = await setupRun(ctx, world.readers(appOnGitHub()));
+  assert.match(accepted.out, /^Running: the first sweep is drawing parent issue #3\./m);
+  assert.doesNotMatch(accepted.out, /could not be checked/);
+  assert.deepEqual([world.seeds, world.starts], [1, 1]);
+  assert.deepEqual(headings(accepted.out).filter(step => step < 6), [], 'no earlier step runs again');
+});
+
+test('a setup whose first sweep already failed for the permission starts a fresh sweep as soon as it is accepted', async t => {
+  const ctx = pastStep5(t);
+  const world = sweepWorld();
+  await setupRun(ctx, world.readers(appOnGitHub()));
+  assert.equal(world.starts, 1);
+  world.run = failedRun();
+  const stopped = await setupRun(ctx, world.readers(appOnGitHub({ granted: ACTIONS_LESS })));
+  assert.match(stopped.out, /Actions read-only is missing/);
+  const accepted = await setupRun(ctx, world.readers(appOnGitHub()));
+  assert.match(accepted.out, /^Running: the first sweep is drawing parent issue #3\./m);
+  assert.equal(world.starts, 2, 'the failed run is not shown again: a fresh sweep starts at once');
+  assert.equal(world.seeds, 1, 'the parent state is written once');
+});
+
+test('a personal account says its permissions were not checked, and a sweep GitHub refuses for one gives the two steps', async t => {
+  const ctx = pastStep5(t);
+  const world = sweepWorld(appOnGitHub({ type: 'User' }));
+  const started = await setupRun(ctx, world.readers());
+  assert.match(started.out, /^The App's permissions could not be checked: GitHub shows a personal account's App permissions only on its own pages\.$/m);
+  assert.match(started.out, /https:\/\/github\.com\/settings\/apps[^\n]*https:\/\/github\.com\/settings\/installations/);
+  assert.equal(world.starts, 1, 'the first sweep is the proof');
+  assert.deepEqual(journey.ownerTextProblems(started.out), []);
+  world.run = failedRun();
+  world.refused = true;
+  const refused = await setupRun(ctx, world.readers());
+  assert.equal(refused.code, 2);
+  assert.match(refused.out, /^Stopped: GitHub refused the first sweep's sign-in, because the App's installation has not accepted every permission Toolkit asks for \(https:[^)]+\/runs\/7\)\./m);
+  assert.match(refused.out, /^1\. Add any that are not there [^\n]*Actions read-only[^\n]*\n2\. Accept the new permissions/m);
+  assert.deepEqual(journey.ownerTextProblems(refused.out), []);
+  await setupRun(ctx, world.readers());
+  assert.equal(world.starts, 2, 'done starts a fresh sweep');
+  // Another failure keeps its own line, and still says the permissions were not checked.
+  world.run = failedRun();
+  world.refused = false;
+  const other = await setupRun(ctx, world.readers());
+  assert.match(other.out, /^Stopped: the first sweep finished \(failure\) without drawing parent issue #3/m);
+  assert.match(other.out, /could not be checked/);
+});
+
+test('GitHub\'s own refusal is read from the failed run\'s annotations, and nothing else counts as one', () => {
+  const { sweepRefusedPermission } = require(path.join(scripts, 'toolkit-governance-steps.cjs'));
+  const slug = 'example-owner/example-repo';
+  const { response } = require('./fixtures/programme-sweep/refused-mint.json');
+  const github = message => ([url]) => {
+    if (url.startsWith(`repos/${slug}/actions/runs/7/jobs`)) return { ok: true, value: { jobs: [{ id: 5, conclusion: 'failure' }, { id: 6, conclusion: 'skipped' }] } };
+    if (url.startsWith(`repos/${slug}/check-runs/5/annotations`)) return { ok: true, value: [{ message: 'Process completed with exit code 1.' }, { message }] };
+    return assert.fail(url);
+  };
+  assert.equal(sweepRefusedPermission(slug, failedRun(), { reader: github(`${response.message} - https://docs.github.com/rest`) }), true);
+  assert.equal(sweepRefusedPermission(slug, failedRun(), { reader: github('A JSON web token could not be decoded') }), false);
+  assert.equal(sweepRefusedPermission(slug, failedRun(), { reader: () => ({ ok: false, reason: 'gh-request-failed' }) }), false);
+  assert.equal(sweepRefusedPermission(slug, { url: 'https://example.com/x' }, { reader: () => assert.fail('no read') }), false);
 });

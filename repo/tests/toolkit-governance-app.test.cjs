@@ -133,8 +133,10 @@ function home(t) {
 }
 const governed = (ctx, name) => makeGoverned(path.join(ctx.root, name), name, { home: ctx.root });
 const sink = () => { const chunks = []; return { write: text => { chunks.push(String(text)); return true; }, text: () => chunks.join('') }; };
+// The App's two names as `state` says; every other read is the fixture organisation's complete App.
 const answering = state => args => {
-  const kind = /\/actions\/(variables|secrets)\?/.exec(args[0])[1];
+  const kind = /\/actions\/(variables|secrets)\?/.exec(args[0])?.[1];
+  if (!kind) return appOnGitHub({ slug: 'toolkit-test-fixture/checked' })(args);
   const name = kind === 'variables' ? app.APP.variable : app.APP.secret;
   const present = state[kind === 'variables' ? 'variable' : 'secret'] === 'found';
   return { ok: true, value: { total_count: present ? 1 : 0, [kind]: present ? [{ name }] : [] } };
@@ -303,4 +305,87 @@ test('an online check that could not confirm a setting is unverified (exit 3) wi
   assert.match(result.next_step, /repository admin signs in with `gh auth login` and runs the governance check \(`toolkit-governance\.cjs check`\) again/);
   const drift = conformance.report(1, null, [...unverified, { id: 'D', severity: 'drift', message: 'd' }], path.resolve(__dirname, '..', '..'));
   assert.deepEqual([drift.exit_code, drift.status, drift.next_step], [1, 'drift', undefined], 'drift still wins');
+});
+
+// ---- an existing App against the one permission list --------------------------------------------
+// An App made before a permission joined the list cannot sign in for a sweep that asks for it, until the
+// owner adds it in the App's settings and accepts it on the installation (x-boundaries/automation, 16 Dec 2026).
+
+const { ALL_PERMISSIONS, appOnGitHub } = require('./support/governance-setup-fixture.cjs');
+const without = (...names) => Object.fromEntries(Object.entries(ALL_PERMISSIONS).filter(([name]) => !names.includes(name)));
+const OWN = 'https://github.com/organizations/example-owner/settings/apps/example-governance';
+const INSTALLED = 'https://github.com/organizations/example-owner/settings/installations/4242';
+
+test('every permission on the one list is compared, so one added later is caught the same way', () => {
+  assert.equal(app.access(SLUG, { reader: appOnGitHub() }).state, 'complete');
+  for (const [name, level] of Object.entries(app.APP.permissions)) {
+    const gone = app.access(SLUG, { reader: appOnGitHub({ granted: without(name) }) });
+    assert.deepEqual([gone.state, gone.add, gone.accept], ['missing', [name], []], name);
+    const { problem, steps } = app.accessProblem(gone);
+    assert.ok(problem.endsWith(`${app.permissionLabel(name, level)} is missing`), problem);
+    assert.equal(steps.length, 2);
+    assert.ok(steps[0].startsWith('add it') && steps[0].includes(OWN) && steps[0].includes(app.permissionLabel(name, level)), steps[0]);
+    assert.ok(steps[1].startsWith('accept') && steps[1].includes(INSTALLED), steps[1]);
+    if (level !== 'write') continue;
+    assert.deepEqual(app.access(SLUG, { reader: appOnGitHub({ granted: { ...ALL_PERMISSIONS, [name]: 'read' } }) }).add, [name], `${name} at a lower level`);
+  }
+});
+
+test('a permission waiting to be accepted reads as that, and only its own step is asked; a mix names each', () => {
+  const waiting = app.accessProblem(app.access(SLUG, { reader: appOnGitHub({ granted: without('actions'), own: ALL_PERMISSIONS }) }));
+  assert.match(waiting.problem, /Actions read-only waits to be accepted$/);
+  assert.doesNotMatch(waiting.problem, /missing/);
+  assert.equal(waiting.steps.length, 1);
+  assert.ok(waiting.steps[0].includes(INSTALLED));
+  const mixed = app.accessProblem(app.access(SLUG, { reader: appOnGitHub({ granted: without('actions', 'checks'), own: without('checks') }) }));
+  assert.match(mixed.problem, /Checks read-only is missing; Actions read-only waits to be accepted$/);
+  assert.equal(mixed.steps.length, 2);
+  // The App's own settings not readable: never called missing outright, both steps given.
+  const unsettled = app.access(SLUG, { reader: appOnGitHub({ granted: without('actions'), own: null }) });
+  assert.equal(unsettled.state, 'unsettled');
+  assert.match(app.accessProblem(unsettled).steps[0], /^unless already there, add it/);
+});
+
+test('a suspended or uninstalled App stops setup too; the App is found by Client ID or App ID', () => {
+  assert.match(app.accessProblem(app.access(SLUG, { reader: appOnGitHub({ installation: { suspended_at: '2026-12-01T00:00:00Z' } }) })).problem, /suspended/);
+  assert.match(app.accessProblem(app.access(SLUG, { reader: appOnGitHub({ installation: null }) })).problem, /not installed/);
+  const byAppId = appOnGitHub({ installation: { client_id: undefined } });
+  const reader = args => (/variables\/TOOLKIT/.test(args[0]) ? { ok: true, value: { value: '99' } } : byAppId(args));
+  assert.equal(app.access(SLUG, { reader }).state, 'complete');
+});
+
+test('permissions that cannot be read say so with both pages, never complete; a personal account is not asked for a rerun', () => {
+  const calls = [];
+  const personal = app.access(SLUG, { reader: appOnGitHub({ type: 'User', calls }) });
+  assert.deepEqual([personal.state, personal.reason], ['unread', 'personal-account']);
+  assert.deepEqual(calls, [[`repos/${SLUG}`]], 'nothing GitHub never answers is asked');
+  const said = app.accessUnread(personal).join('\n');
+  assert.ok(said.includes('https://github.com/settings/apps') && said.includes('https://github.com/settings/installations') && said.includes(app.permissionText()), said);
+  const member = app.access(SLUG, { reader: appOnGitHub({ listed: false }) });
+  assert.match(app.accessUnread(member)[0], /only an organisation owner can read them/);
+  assert.equal(app.access(SLUG, { reader: () => { throw new Error('boom'); } }).state, 'unread');
+  const crowded = appOnGitHub({ installation: null });
+  const many = args => { const got = crowded(args); return /^orgs\//.test(args[0]) ? { ok: true, value: { ...got.value, total_count: 101 } } : got; };
+  assert.equal(app.access(SLUG, { reader: many }).reason, 'too-many', 'an App that may be on another page is never called uninstalled');
+  for (const state of [personal, member]) assert.equal(app.accessProblem(state), null);
+});
+
+test('the governance check reports an App GitHub would refuse, one it cannot read, and one that is complete', t => {
+  const ctx = home(t), repo = governed(ctx, 'allowed');
+  const slug = 'toolkit-test-fixture/allowed';
+  const finding = world => conformance.checkConformance(repo, { registryPath: ctx.registryPath, testOnly: true, appReader: appOnGitHub({ slug, ...world }),
+    rulesetReader: () => ({ ok: false, reason: 'offline' }), protectionReader: () => ({ ok: false, reason: 'offline' }), securityReader: () => ({ ok: false, reason: 'offline' }) })
+    .findings.filter(entry => entry.id.startsWith('GOVERNANCE_APP'));
+  const [lacks, ...more] = finding({ granted: without('actions') });
+  assert.deepEqual([lacks.id, lacks.severity, more.length], ['GOVERNANCE_APP_BLOCKED', 'drift', 0]);
+  assert.match(lacks.message, /Actions read-only is missing[\s\S]*\n {2}1\. Add it [\s\S]*\n {2}2\. Accept the new permissions/);
+  assert.match(finding({ granted: without('actions'), own: ALL_PERMISSIONS })[0].message, /waits to be accepted/);
+  const unread = finding({ listed: false })[0];
+  assert.deepEqual([unread.id, unread.severity], ['GOVERNANCE_APP_UNVERIFIED', 'unverified']);
+  const personal = finding({ type: 'User' })[0];
+  assert.equal(personal.severity, 'info');
+  assert.match(personal.message, /permissions could not be checked/);
+  const complete = finding({})[0];
+  assert.deepEqual([complete.id, complete.severity], ['GOVERNANCE_APP_SET', 'info']);
+  assert.match(complete.message, /has every permission Toolkit asks for/);
 });
