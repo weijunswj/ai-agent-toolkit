@@ -30,6 +30,9 @@ const tmp = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'close-due
 test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
 
 const NOW = '2026-11-23T10:00:00.000Z';
+// The builder's pinned model, as a brief names it and as the app records it.
+const PIN = require('../scripts/toolkit-gate-route.cjs').loadRegistry().profiles['owner-claude'].routes.BUILDER.model;
+const BUILDER = { model: PIN, recorded: `claude-${PIN.replace('.', '-')}` };
 // Pure document steps, as the commands run them.
 const assign = (doc, assignment, role, supersede = false) => state.assignGate(doc, { assignment, role, supersede, reason: supersede ? 'next gate' : null, now: NOW });
 const launch = (doc, assignment, host = 'claude-code', session = host === 'claude-code' ? localId(assignment.length) : null) => state.recordGateSession(doc, { assignment, host, session, now: NOW });
@@ -593,10 +596,10 @@ function builders() {
   const store = new chats.GateChats({ directory: fx.userStateDir });
   const { folder } = featurePush();
   const transcript = path.join(tmp(), 'builder.jsonl');
-  const brief = 'Build it.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-30-a';
+  const brief = `Build it.\nGate: G1\nRoute: owner-claude BUILDER ${BUILDER.model}/high\nAssignment: g1-30-a`;
   fs.writeFileSync(transcript, [
     { type: 'user', isMeta: true, message: { role: 'user', content: `<relay from="coordinator" session="s" current-time="2026-12-04T07:40:25Z" reason="spawn">\n  Started for you by the coordinator.\n  <note>\n${brief}\n  </note>\n</relay>` } },
-    { type: 'assistant', message: { model: 'claude-opus-5-5' }, effort: 'high' }].map(row => JSON.stringify(row)).join('\n') + '\n');
+    { type: 'assistant', message: { model: BUILDER.recorded }, effort: 'high' }].map(row => JSON.stringify(row)).join('\n') + '\n');
   const ok = argv => { const out = fx.run(argv); assert.equal(out.error, null, `${argv.join(' ')}: ${out.error?.message}`); return out.result; };
   return {
     fx, ok,

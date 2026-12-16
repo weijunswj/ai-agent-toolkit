@@ -1774,55 +1774,15 @@ function taskPrHeads(doc) {
   return { prs, headPr };
 }
 
-// The open gate entries of a task whose assignment is finished: each entry with no close recorded, not a
-// `codex-exec` run. Finished: it is not the live assignment (the slot
-// holds another one, or holds it RETIRED or INTERRUPTED); for a G1 also every PR its returns name is
-// merged or closed, or a later G1 on the task has an entry (it owns those PRs now), and no UAT is owed
-// at those PRs' heads unless the agent's UAT there is handed on (PASSED or OWNER_ONLY). A return whose
-// head names no PR the task knows keeps its G1 open. Returns [{ entry, why }].
-function finishedGatesOf(doc) {
-  const list = Array.isArray(doc?.private?.gate_sessions) ? doc.private.gate_sessions : [];
-  const gate = doc?.gate || {};
-  const { prs, headPr } = taskPrHeads(doc);
-  const due = [];
-  list.forEach((entry, index) => {
-    if (entry.closed_at || entry.host === 'codex-exec') return;
-    const current = gate.assignment?.id === entry.assignment;
-    if (current && !['RETIRED', 'INTERRUPTED'].includes(gate.state)) return;
-    let why = !current ? 'no longer the live assignment' : gate.state === 'RETIRED' ? 'accepted' : 'interrupted';
-    if (entry.role === 'G1') {
-      const later = list.slice(index + 1).some(other => other.role === 'G1');
-      if (!later) {
-        const heads = (gate.returns || []).filter(item => item.assignment === entry.assignment && isSha(item.at_head)).map(item => item.at_head);
-        const numbers = heads.map(head => headPr.get(head));
-        if (numbers.some(number => !number)) return;
-        if (numbers.some(number => !['MERGED', 'CLOSED'].includes(prs.get(number)?.state))) return;
-        const prHeads = new Set([...heads, ...[...headPr].filter(([, number]) => numbers.includes(number)).map(([head]) => head)]);
-        const owed = OWED_UAT_STATES.includes(doc.uat?.state) && prHeads.has(doc.uat.at_head) && !AGENT_UAT_HANDED.includes(agentUatAt(doc, doc.uat.at_head));
-        if (owed) return;
-        if (numbers.length) why += `; PR ${[...new Set(numbers)].map(number => `#${number}`).join(', ')} merged or closed`;
-      } else why += '; a later G1 took over its PRs';
-    }
-    due.push({ entry, why });
-  });
-  return due;
+// The gate entries whose assignment is finished, those due to close, and the assignment a session still works
+// under (gate-chat-close.cjs). A UAT owed at one of a builder's heads keeps its gate open.
+const uatOwedAt = (doc, heads) => OWED_UAT_STATES.includes(doc.uat?.state) && heads.has(doc.uat.at_head) && !AGENT_UAT_HANDED.includes(agentUatAt(doc, doc.uat.at_head));
+function gateChatClose() {
+  return require('./gate-chat-close.cjs');
 }
-
-// The assignment a host session still works under on this task, or null: an open gate entry of that session
-// whose assignment is not finished (finishedGatesOf). `isSession` tells the session by its recorded ID, so a
-// caller that holds only its hash can ask. One chat may carry on under a newer assignment (a fix round, #1808).
-function workingUnder(doc, isSession) {
-  const finished = new Set(finishedGatesOf(doc).map(({ entry }) => entry));
-  const list = Array.isArray(doc?.private?.gate_sessions) ? doc.private.gate_sessions : [];
-  return list.find(entry => isText(entry.session) && !entry.closed_at && !finished.has(entry) && isSession(entry.session))?.assignment ?? null;
-}
-
-// The gate sessions of a task that are due to close: each finished entry (finishedGatesOf) whose session is
-// not still at work under another assignment. The failure it prevents: on 16 Dec 2026 the controller was asked
-// to close the old assignment of three builders that were still building under a new one (INT-TK421-1727).
-function closeDueOf(doc) {
-  return finishedGatesOf(doc).filter(({ entry }) => !workingUnder(doc, session => session === entry.session));
-}
+const finishedGatesOf = doc => gateChatClose().finishedGatesOf(doc, { ...taskPrHeads(doc), uatOwedAt });
+const closeDueOf = doc => gateChatClose().closeDueOf(doc, finishedGatesOf(doc));
+const workingUnder = (doc, isSession) => gateChatClose().workingUnder(doc, finishedGatesOf(doc), isSession);
 
 // The controller records a gate's host session after launching it (host, and session when the host
 // gives one), that it saw the session still working (`seen`, INT-TK421-1520: the open sessions of the

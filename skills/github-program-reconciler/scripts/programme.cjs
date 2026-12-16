@@ -95,6 +95,7 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const state = require('./programme-state.cjs');
 const laneHome = require('./programme-lane-home.cjs');
+const { GateChatClose } = require('./gate-chat-close.cjs');
 const { RowPainter } = require('./programme-row-paint.cjs');
 const checkpoint = require('./programme-checkpoint.cjs');
 const attentionCache = require('./programme-attention-cache.cjs');
@@ -992,47 +993,14 @@ function closeOwnGateRecord(context, args, deps = {}) {
   try {
     const record = (attentionCache.readGateSessions(context.repository, deps) || []).find(item => item.issue === Number(args.issue) && item.assignment === args.assignment);
     if (!record || record.closed) return false;
-    releaseGateChats(context, args, record.sessions, context.store.read('child', args.issue).doc, deps);
+    gateChats(context, args, deps).release(record.sessions, context.store.read('child', args.issue).doc);
     return attentionCache.writeGateSession(context.repository, { issue: record.issue, assignment: record.assignment, ...(record.host !== undefined ? { host: record.host } : {}), closed: true }, deps);
   } catch { return false; }
 }
 
-// The assignment the host session with `hash` (attentionCache gateSessionHash) still works under, or null: on
-// this task's document `doc`, else on another task this computer recorded it open for, read live; a task that
-// cannot be read counts as work, so an unread one never locks a builder.
-function chatWorksUnder(context, args, hash, doc, deps = {}) {
-  const same = session => attentionCache.gateSessionHash(session) === hash;
-  const here = state.workingUnder(doc, same);
-  if (here) return here;
-  for (const record of attentionCache.readGateSessions(context.repository, deps) || []) {
-    if (record.issue === Number(args.issue) || record.closed || record.sessions.at(-1) !== hash) continue;
-    let under;
-    try { under = state.workingUnder(context.store.read('child', record.issue).doc, same); } catch { under = record.assignment; }
-    if (under) return under;
-  }
-  return null;
-}
-
-// A builder's gate record closed releases its branch (INT-TK421-1705, gate-chats releaseClosed), except where
-// its chat works on under another live assignment (INT-TK421-1727): that chat keeps its push right until that
-// assignment closes. Returns the answer's words, or null with nothing to release.
-function releaseGateChats(context, args, hashes, doc, deps = {}) {
-  if (!hashes.length || deps.rehearsal || (deps.originUrl && !deps.userStateDir)) return null;
-  const working = new Map(hashes.map(hash => [hash, chatWorksUnder(context, args, hash, doc, deps)]).filter(([, under]) => under));
-  const released = require('../../../repo/scripts/toolkit-gate-chats.cjs').releaseClosed({ directory: deps.userStateDir, hashes: hashes.filter(hash => !working.has(hash)), reason: `gate record closed: #${args.issue} ${args.assignment}` });
-  return working.size ? `${released}; ${working.size} ${KEPT_OPEN} (works on under ${[...new Set(working.values())].join(', ')})` : released;
-}
-const KEPT_OPEN = 'kept open';
-
-// A live assignment bound to a builder chat whose earlier gate record was closed opens that chat again
-// (INT-TK421-1727, gate-chats reopenClosed). Returns the answer's words, or null with nothing to open: no
-// builder, no session recorded, or an assignment that is no longer live.
-function reopenGateChat(args, doc, deps = {}) {
-  if (deps.rehearsal || (deps.originUrl && !deps.userStateDir)) return null;
-  const entry = (doc?.private?.gate_sessions || []).find(item => item.assignment === args.assignment);
-  if (entry?.role !== 'G1' || !entry.session || !state.workingUnder(doc, session => session === entry.session)) return null;
-  return require('../../../repo/scripts/toolkit-gate-chats.cjs').reopenClosed({ directory: deps.userStateDir, hash: attentionCache.gateSessionHash(entry.session) });
-}
+// This computer's gate chats behind one task's gate records (gate-chat-close.cjs).
+const gateChats = (context, args, deps = {}) => new GateChatClose({ repository: context.repository, issue: Number(args.issue), assignment: args.assignment, deps,
+  workingUnder: state.workingUnder, records: attentionCache, readChild: issue => context.store.read('child', issue).doc });
 
 // After an accepted controller write on one task: each assignment of that task this computer keeps with no
 // launch recorded that is no longer the task's live gate (interrupted, a successor assigned over it,
@@ -1880,10 +1848,10 @@ const commands = {
       throw error;
     }
     cacheGateSession(context, args, result.doc, deps);
-    const chats = args.closed ? releaseGateChats(context, args, (result.doc?.private?.gate_sessions || []).filter(entry => entry.assignment === args.assignment && entry.role === 'G1' && entry.closed_at && entry.session).map(entry => attentionCache.gateSessionHash(entry.session)), result.doc, deps)
-      : args.host ? reopenGateChat(args, result.doc, deps) : null;
+    const chats = args.closed ? gateChats(context, args, deps).release((result.doc?.private?.gate_sessions || []).filter(entry => entry.assignment === args.assignment && entry.role === 'G1' && entry.closed_at && entry.session).map(entry => attentionCache.gateSessionHash(entry.session)), result.doc)
+      : args.host ? gateChats(context, args, deps).reopen(result.doc) : null;
     return { ...writeResult('child', args.issue, result, writer), ...painted(paintTask(context, deps, args.issue, result, parentDoc)), ...(chats ? { gate_chats: chats } : {}),
-      next_action: args.closed ? `Controller: the next pass resolves its CLOSE_DUE finding${chats?.includes(KEPT_OPEN) ? '; its chat works on under its newer assignment, so never archive that chat yet' : ''}`
+      next_action: args.closed ? `Controller: the next pass resolves its CLOSE_DUE finding${chats?.includes(GateChatClose.KEPT_OPEN) ? '; its chat works on under its newer assignment, so never archive that chat yet' : ''}`
         : args.seen ? `Controller: the task reads IN PROGRESS for another ${state.LIVE_WINDOW_HOURS} hours; the next pass resolves its TASK_IDLE`
           : 'Controller: once the gate is finished and its report stored, archive its session and run gate-session --closed' };
   },
