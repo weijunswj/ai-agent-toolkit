@@ -16,16 +16,17 @@ const TIMEOUT_MS = 120000;
 const SWEEP_WORKFLOW = 'toolkit-programme-sweep.yml';
 const SLUG = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
 
-// { ok: true } once written, else { ok: false, code } (STATE_EXISTS when a parent document is already there).
-function seedParent(root, catalogue) {
+// { ok: true } once written, else { ok: false, code, message } from the command's error line, `CODE: text`
+// (STATE_EXISTS when a parent document is already there; code null when it gave none, such as a timeout).
+function seedParent(root, catalogue, { spawn = spawnSync } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-setup-parent-'));
   try {
     const file = path.join(dir, 'catalogue.json');
     fs.writeFileSync(file, `${JSON.stringify(catalogue)}\n`, { mode: 0o600 });
-    const run = spawnSync(process.execPath, [PROGRAMME, 'init-parent', '--catalogue', file, '--apply', '--setup', '--repo-root', root], { cwd: root, encoding: 'utf8', timeout: TIMEOUT_MS, windowsHide: true });
+    const run = spawn(process.execPath, [PROGRAMME, 'init-parent', '--catalogue', file, '--apply', '--setup', '--repo-root', root], { cwd: root, encoding: 'utf8', timeout: TIMEOUT_MS, windowsHide: true });
     if (run.status === 0) return { ok: true };
-    const code = /\b(STATE_EXISTS|STATE_CONFLICT|PASS_RUNNING|ROLE_REFUSED|[A-Z][A-Z_]{5,})\b/.exec(`${run.stderr || ''}${run.stdout || ''}`)?.[1] || 'unknown';
-    return { ok: false, code };
+    const [, code = null, message = ''] = /^([A-Z][A-Z_]{2,40}): (.*)$/m.exec(String(run.stderr || '')) || [];
+    return { ok: false, code, message };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
