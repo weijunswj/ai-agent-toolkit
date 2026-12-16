@@ -305,6 +305,14 @@ function liveLanes({ repositoryId, repository, registryOptions = {} }) {
   } catch { return null; }
 }
 
+// The name the owner gave this computer (--device), or null when there is none to read. Never throws.
+function deviceName({ repositoryId, repository, registryOptions = {} }) {
+  try {
+    const value = readSettings(fs.readFileSync(localFile(repositoryId, registryOptions)), null);
+    return value.repository.toLowerCase() === String(repository || '').toLowerCase() ? value.placement?.device || null : null;
+  } catch { return null; }
+}
+
 class ControllerSettings {
   #file; #now; #environment; #profiles;
 
@@ -493,5 +501,5 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
   }
 }
 
-module.exports = Object.freeze({ APP_PROFILES, MAX_LANES, UNCAPPED, ControllerSettings, DEFAULT_REL, defaultSettings, gatePin, liveLanes, localFile, localSettings, profileFor, readSettings, refusedSession, renderLines, replaceFile, stated, storePath, main });
+module.exports = Object.freeze({ APP_PROFILES, MAX_LANES, UNCAPPED, ControllerSettings, DEFAULT_REL, defaultSettings, deviceName, gatePin, liveLanes, localFile, localSettings, profileFor, readSettings, refusedSession, renderLines, replaceFile, stated, storePath, main });
 if (require.main === module) process.exitCode = main();
