@@ -2,8 +2,8 @@
 
 // Refuses shell commands that would put AI attribution into a commit or a pull request: a
 // Co-Authored-By trailer naming Claude or Anthropic, a Claude-Session trailer (: or =), a claude.ai session
-// link, or a "Generated with Claude Code" footer. It looks only at `git commit` and `gh pr create` /
-// `gh pr edit` / `gh pr merge`, in the command text and in a message or body file the command names. Ordinary text
+// link, or a "Generated with Claude Code" footer. It looks only at `git commit` and `gh pr create` (or
+// its alias `gh pr new`) / `gh pr edit` / `gh pr merge`, in the command text and in a message or body file the command names. Ordinary text
 // that merely mentions Claude passes. Used by the Claude Code PreToolUse hook and the Codex helper hook.
 //
 // It also refuses force pushes (--force, -f, --force-with-lease, --mirror or a +refspec) in a
@@ -73,7 +73,7 @@ function rawCommitOrPr(text) {
     else if (word === 'commit') { if (git) return true; }
     else git = false;
   }
-  return /\bgh\s+(?:--%\s+)*pr\s+(?:create|edit|merge)\b/.test(text);
+  return /\bgh\s+(?:--%\s+)*pr\s+(?:create|new|edit|merge)\b/.test(text);
 }
 
 // PowerShell's stop-parsing word, `--%` unquoted, hands the rest of the line to the program as it is,
@@ -225,11 +225,13 @@ function locationTarget(words) {
 // Find the relevant subcommand after git's global options. Each -C is relative to the previous
 // folder, while gh always uses the base folder. Option values cannot be mistaken for subcommands.
 // The program and subcommand words are read as the shell runs them (runsProgram, commandWord).
+// gh's pull request verbs that carry a title or body; `new` is gh's own alias of `create`.
+const PR_MESSAGE_VERBS = ['create', 'new', 'edit', 'merge'];
 function messageCommand({ words, offsets }, root) {
   const start = words.findIndex((word) => runsProgram(word, 'git') || runsProgram(word, 'gh'));
   if (start === -1) return null;
   if (runsProgram(words[start], 'gh')) {
-    return commandWord(words[start + 1] ?? '') === 'pr' && ['create', 'edit', 'merge'].includes(commandWord(words[start + 2] ?? ''))
+    return commandWord(words[start + 1] ?? '') === 'pr' && PR_MESSAGE_VERBS.includes(commandWord(words[start + 2] ?? ''))
       ? { base: root, git: false, words: words.slice(start + 3), offsets: offsets.slice(start + 3) } : null;
   }
   let base = root;
@@ -616,11 +618,12 @@ function ghOption(words, long, short) {
   return value;
 }
 
-// `gh pr create` with its base branch (--base or -B) and the branch it proposes (--head or -H,
-// `owner:branch` read as `branch`), or null. `detail` adds the repository it names (--repo or -R).
+// `gh pr create` (or its alias `gh pr new`) with its base branch (--base or -B) and the branch it
+// proposes (--head or -H, `owner:branch` read as `branch`), or null. `detail` adds the repository it
+// names (--repo or -R).
 function pullRequestCreate({ words }, root, detail = false) {
   const start = words.findIndex((word) => runsProgram(word, 'gh'));
-  if (start === -1 || commandWord(words[start + 1] ?? '') !== 'pr' || commandWord(words[start + 2] ?? '') !== 'create') return null;
+  if (start === -1 || commandWord(words[start + 1] ?? '') !== 'pr' || !['create', 'new'].includes(commandWord(words[start + 2] ?? ''))) return null;
   const rest = words.slice(start + 3);
   if (rest.includes('--dry-run')) return null;
   const head = ghOption(rest, '--head', '-H').replace(/^[^:]*:/, '');

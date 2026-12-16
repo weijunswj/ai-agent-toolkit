@@ -246,6 +246,8 @@ for (const governance of ['enabled', 'disabled', 'none']) {
     assert.equal(g1.call(bash('git push https://github.com/acme/TRANSPORT-app.git evidence-branch')).deny, null, 'R-4 another repository');
     assert.equal(g1.call(bash('git push store evidence-branch')).deny, null, 'R-4 the store remote');
     assert.match(String(g1.call(bash(`gh pr create --head feat-b --title next ${G1_BODY}`)).deny), /next pull request \(here feat-b\)/, 'R-5');
+    // PR 2072 G2 L2 (#1005): `gh pr new` is gh's alias of `gh pr create`; it was read as no effect.
+    assert.match(String(g1.call(bash(`gh pr new --head feat-b --title next ${G1_BODY}`)).deny), /next pull request \(here feat-b\)/, 'R-5 gh pr new');
     assert.equal(g1.call(bash(`gh pr create --head feat-a --title x ${G1_BODY}`)).deny, null, 'R-5 own branch');
     assert.equal(g1.call(bash(`gh pr create -R acme/other --head feat-b --title x ${G1_BODY}`)).deny, null, 'R-5 another repository');
 
@@ -415,6 +417,29 @@ test('a G0 call that spells its script name is still read for a plan bind or evi
   assert.match(String(g0.call(bash(`node repo/scripts/toolkit-store."cjs" save --store ../t --path evidence/other/PLAN.md --message plan ${'{,}'.repeat(40)}`)).deny), /brace expansions/);
   // Its own plan spelled the same way still passes.
   assert.equal(g0.call(bash('node repo/scripts/toolkit-store."cjs" save --store ../t --path evidence/g0-1790-plan/PLAN.md --message plan')).deny, null);
+});
+
+// PR 2072 G2 L4 (#1005): the check compared `bind`, `save`, `--assignment` and `--path` as written, and
+// the reader keeps a backslash inside a bare word, so `bi\nd` or `--assign\ment`, which bash runs as
+// `bind --assignment`, gave no plan effect and a planning chat bound or saved under another plan. Red
+// before: each passed. PowerShell keeps the backslash, so there the words stay as written.
+test('a G0 call that spells bind, save or their options as the shell joins them is still read', t => {
+  const dir = scratch(t);
+  const work = checkout(dir);
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(home);
+  const g0 = session(t, { gate: 'G0', folder: work, home });
+  assert.equal(g0.call(bash('node skills/github-program-reconciler/scripts/programme.cjs bi\\nd --issue 1790 --assign\\ment g0-1790-plan --session s')).deny, null, 'own plan, spelled');
+  for (const command of [
+    'node skills/github-program-reconciler/scripts/programme.cjs bi\\nd --issue 1790 --assignment other-id --session s',
+    'node skills/github-program-reconciler/scripts/programme.cjs bind --issue 1790 --assign\\ment other-id --session s',
+    'node skills/github-program-reconciler/scripts/programme.cjs b"in"d --issue 1790 --assign\\ment=other-id --session s',
+    'node repo/scripts/toolkit-store.cjs sa\\ve --store ../t --path evidence/other/PLAN.md --message plan',
+    'node repo/scripts/toolkit-store.cjs save --store ../t --pa\\th evidence/other/PLAN.md --message plan',
+    'node repo/scripts/toolkit-store.cjs save --store ../t --pa\\th=evidence/other/PLAN.md --message plan',
+  ]) assert.match(String(g0.call(bash(command)).deny), /plans g0-1790-plan/, command);
+  // Its own plan spelled the same way still passes.
+  assert.equal(g0.call(bash('node repo/scripts/toolkit-store.cjs sa\\ve --store ../t --pa\\th evidence/g0-1790-plan/PLAN.md --message plan')).deny, null);
 });
 
 // PR 2055 G2 L3 (#1005): the script names were matched in lower case only, so an upper-case name,

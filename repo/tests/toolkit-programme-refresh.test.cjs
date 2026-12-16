@@ -433,6 +433,9 @@ test('GitHub writes are recognised; reads and other repositories are not', () =>
     post('mcp__github__merge_pull_request', { owner: 'acme', repo: 'app' }),
     post('mcp__plugin_engineering_github__push_files', { owner: 'acme', repo: 'app' }),
     post('Bash', { command: 'gh pr create --fill' }),
+    // `new` is gh's own alias of `create` (PR 2072 G2 L2, #1005).
+    post('Bash', { command: 'gh pr new --fill' }),
+    post('Bash', { command: 'gh issue new --title t --body b' }),
     post('Bash', { command: 'gh issue comment 421 --body-file x.md' }),
     post('PowerShell', { command: 'gh.exe pr merge 12 --merge' }),
     post('Bash', { command: 'gh api repos/acme/app/issues/1 -X PATCH -f body=x' }),
