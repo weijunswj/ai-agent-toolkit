@@ -22,7 +22,8 @@ Claude Code and future OpenCode support, including native CLI commands that chan
    verified, or, unless the current copy already verifies, when the host lists
    no installed copy or one without a plain `x.y.z` version, the copy is older
    than the step asked for, the record names another source or no plain version
-   or cannot be read, or the copy still fails after the repair. A refusal makes
+   or cannot be read, or the copy still fails after the repair; and, whatever the
+   copy says, when a record that cannot be read cannot be moved aside. A refusal makes
    no native or record change;
    the repair's own Toolkit-side writes may remain.
    `repo/tests/setup-interrupted-update.test.cjs` checks
