@@ -343,7 +343,7 @@ function continued(inherit, current) {
 // (origin automation, movedChatShell, kept on later starts), and so is any resume of a carried mark.
 //
 // The host's entry can also pass `startedBySession`, a function that returns 'spawned' when the
-// host's own record shows another session started this chat (a side session). The mark then notes
+// host's own record shows another session or a scheduled task started this chat. The mark then notes
 // `spawned`, kept on every later start and carried by a continuation; the merge hold refuses
 // standing task auto-merge there, while typed lines and the merge card still count.
 class SessionEpochs {
@@ -391,7 +391,7 @@ class SessionEpochs {
       && mark.spawned !== true;
   }
 
-  // Whether the host's own record says another session started this chat (see the class note). A
+  // Whether the host's own record says the user did not start this chat (see the class note). A
   // failing input proves nothing here; the merge hold reads the record again and refuses standing
   // when it cannot.
   #spawnedNow() {
@@ -474,7 +474,7 @@ class SessionEpochs {
         // say exactly why the reopened chat cannot approve. A fresh startup or fork has no mark yet.
         const startRecord = previous ? (previous.startRecord === 'missing' || previous.startRecord === 'unreadable' ? previous.startRecord : null)
           : existing ? 'unreadable' : ['resume', 'compact', 'clear'].includes(source) ? 'missing' : null;
-        // A side session another session started (the host's record), kept on later starts.
+        // A chat another session or a scheduled task started (the host's record), kept on later starts.
         const spawned = previous?.spawned === true || this.#spawnedNow();
         provenance = inherit ? continued(inherit, { resumeHostSessionPresent, resumedFromSessionShell, resumeNeedsTypedMerge, automation: launched || mismatch, forked: source === 'fork', spawned })
           : { origin, resumeHostSessionPresent, resumedFromSessionShell, resumeNeedsTypedMerge,

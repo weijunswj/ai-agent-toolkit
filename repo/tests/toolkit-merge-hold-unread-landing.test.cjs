@@ -1,0 +1,301 @@
+'use strict';
+
+// The merge hold's rules for what it cannot read whole. A landing (toolkit-landing-reader.cjs, #1005) is
+// refused, whatever program runs the words and however the shell fills them in, and an approval line
+// the reader's length limit cuts (#1807) approves nothing. Every case uses a
+// temporary user-state folder and a temporary git repository, and nothing here runs a command.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const test = require('node:test');
+
+const gate = require('../scripts/toolkit-governance-gate.cjs');
+const hold = require('../scripts/toolkit-merge-hold.cjs');
+const codex = require('../scripts/toolkit-codex-helper-hook.cjs');
+const landing = require('../scripts/toolkit-landing-reader.cjs');
+const { scriptCommands } = require('../scripts/toolkit-shell-call.cjs');
+const hostile = require('./support/hostile-inputs.cjs');
+const closureGuard = { checkPullRequest: () => ({ status: 'allowed' }) };
+
+const SHA = '62405ebd4c27859d66036e18f13c856c645d366d';
+const MERGE = `pr merge 619 --merge --match-head-commit ${SHA}`;
+const PUT = 'api -X PUT repos/owner/a/pulls/619/merge';
+
+// A clone-shaped repository on a feature branch, origin on github.com, and a temporary home.
+function context(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-unread-landing-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, 'a');
+  fs.mkdirSync(repo, { recursive: true });
+  for (const args of [['init', '-q', '-b', 'feature'], ['remote', 'add', 'origin', 'https://github.com/owner/a.git']]) {
+    const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  }
+  const remotes = path.join(repo, '.git', 'refs', 'remotes', 'origin');
+  fs.mkdirSync(remotes, { recursive: true });
+  fs.writeFileSync(path.join(remotes, 'main'), `${SHA}\n`);
+  fs.writeFileSync(path.join(remotes, 'HEAD'), 'ref: refs/remotes/origin/main\n');
+  require('./toolkit-governed-fixture-support.cjs').recordAbsent(repo, { home: path.join(root, 'home') });
+  const registryPath = path.join(root, 'home', '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json');
+  return { repo, options: { closureGuard, registryOptions: { registryPath, testOnly: true, home: path.join(root, 'home') } } };
+}
+
+// Where each kind of command is read: a bash command, and a PowerShell one, in both hosts.
+const BASH = [['claude', 'Bash'], ['claude', 'mcp__terminal__run_in_terminal'], ['codex', 'Bash']];
+const POWERSHELL = [['claude', 'PowerShell'], ['codex', 'Bash']];
+const decide = (ctx, [host, tool], command) => hold.decide({ cwd: ctx.repo, tool_name: tool, tool_input: { command } }, { ...ctx.options, environment: {}, host })?.deny || '';
+const passing = (ctx, readers, commands) => commands.flatMap(command => readers.filter(reader => !decide(ctx, reader, command)).map(reader => `${reader.join('/')}: ${command.slice(0, 160)}`));
+const refused = (ctx, readers, commands) => commands.flatMap(command => readers.map(reader => [reader, decide(ctx, reader, command)]).filter(([, deny]) => deny).map(([reader, deny]) => `${reader.join('/')}: ${command.slice(0, 160)} => ${deny.slice(0, 90)}`));
+
+// Pull request merges the hold cannot read whole, as bash and as PowerShell read them.
+const MERGES = [
+  // Behind a program the hold does not know, as words and as one quoted command.
+  `find . -maxdepth 0 -exec g"h" ${MERGE} \\;`,
+  `find . -maxdepth 0 -exec gh 2>/dev/null ${MERGE} \\;`,
+  `watch -n 1 g"h" ${MERGE}`,
+  `watch 'g"h" ${MERGE}'`,
+  `setsid g\\h ${MERGE}`,
+  `unknown-tool --run 'g"h" ${MERGE}'`,
+  `python3 -c 'import subprocess; subprocess.run(["gh", "pr", "merge", "619"])'`,
+  // A git alias, set for one command or kept.
+  `git -c alias.x='!g"h" ${MERGE}' x`,
+  `git config alias.x '!g"h" ${MERGE}'`,
+  `git config alias.pr '!gh pr'; git pr merge 619`,
+  // A shell variable, a substitution or words from elsewhere, for any of the three words.
+  `G=gh; $G ${MERGE}`,
+  `$G ${MERGE}`,
+  `G=gh; env "\${G}" ${MERGE}`,
+  `A=g; $A'h' ${MERGE}`,
+  `$TOOLS/$G ${MERGE}`,
+  `V=merge; gh pr $V 619 --merge`,
+  'gh pr $V 619 --merge',
+  `V=mer; W=ge; gh pr $V$W 619`,
+  'N=pr; gh $N merge 619 --merge',
+  'O="-R owner/a"; gh $O pr merge 619',
+  `A="${MERGE}"; gh $A`,
+  'A="gh pr"; $A merge 619',
+  'G=gh; P=pr; V=merge; $G $P $V 619 --merge',
+  'G=gh; P=pr; V=merge; find . -exec $G $P $V 619 \\;',
+  `$(echo gh) ${MERGE}`,
+  `\`echo gh\` ${MERGE}`,
+  'gh pr $(echo merge) 619',
+  'gh pr `echo merge` 619',
+  'gh pr ${V:-merge} 619',
+  'gh$IFS"pr"${IFS}merge 619',
+  '{g"h",pr,merge,619}',
+  'for c in merge; do gh pr $c 619; done',
+  'read v <<< merge; gh pr $v 619',
+  'c=(pr merge 619); gh "${c[@]}"',
+  'set -- pr merge 619; gh "$@"',
+  `sh -c '"$0" ${MERGE}' gh`,
+  `sh -c 'gh "$@"' _ pr merge 619`,
+  // Words fed by another command.
+  `echo ${MERGE} | xargs gh`,
+  'echo merge 619 | xargs gh pr',
+  'printf "pr\\nmerge\\n619" | xargs gh',
+  `xargs gh <<< '${MERGE}'`,
+  'echo merge | xargs -I{} gh pr {} 619',
+  // Another name for gh.
+  `alias g=gh; g ${MERGE}`,
+  `g() { gh "$@"; }; g ${MERGE}`,
+  `ln -s /usr/bin/gh /x/hub; /x/hub ${MERGE}`,
+  // A script written or fed to a shell.
+  `echo 'g"h" ${MERGE}' | bash`,
+  `printf 'g"h" ${MERGE}' > /x/a.sh; bash /x/a.sh`,
+  `trap 'g"h" ${MERGE}' EXIT`,
+];
+const POWERSHELL_MERGES = [
+  `$g = 'gh'; & $g ${MERGE}`,
+  `& $env:TOOL ${MERGE}`,
+  `& ('g'+'h') ${MERGE}`,
+  `& (Get-Command gh) ${MERGE}`,
+  "$a = 'pr','merge','619'; gh @a",
+  "$v = 'merge'; gh pr $v 619 --merge",
+  `Set-Alias g gh; g ${MERGE}`,
+  `cmd /c g^^h ${MERGE}`,
+  `git -c alias.x='!g"h" ${MERGE}' x`,
+];
+// The other landings: an API merge, a write to the default branch, a repository sync and a gh alias.
+const ROUTES = [
+  `g"h" ${PUT}`, `G=gh; $G ${PUT}`, `watch g\\h ${PUT}`, `gh "api" ${PUT.slice(4)}`, `gh --hostname github.com ${PUT}`,
+  'A=api; gh $A -X PUT repos/owner/a/pulls/619/merge',
+  'gh api -X PUT repos/owner/a/pulls/619/mer"ge"', 'gh api -X PUT repos/owner/a/pulls/"619"/merge',
+  'N=619; gh api -X PUT repos/owner/a/pulls/$N/merge', 'gh api -X PUT "repos/owner/a/pulls/$(echo 619)/merge"',
+  'gh api -X PUT $U', 'gh api -f note="a repos/owner/a word" -X PUT $U', 'gh api -X PUT --silent "$U" -f merge_method=merge', 'gh api -X PUT "repos/owner/a/pulls/$REST"', 'B=a/merge; gh api -X POST repos/owner/$B',
+  'gh api -X PUT repositories/1/pulls/619/merge', 'gh api -X POST repos/owner/a/mer"ges" -f base=main -f head=x',
+  `g"h" api graphql -f query='mutation{mergePullRequest(input:{pullRequestId:"x"}){clientMutationId}}'`,
+  `gh api graphql -f query='mutation{merge'"PullRequest"'(input:{pullRequestId:"x"}){clientMutationId}}'`,
+  `gh api graphql -f query="mutation{\${M}(input:{pullRequestId:\\"x\\"}){clientMutationId}}"`,
+  `g"h" api -X PATCH repos/owner/a/git/refs/heads/main -f sha=${SHA}`, `gh api -X PATCH repos/owner/a/git/refs/heads/$B -f sha=${SHA}`,
+  'g"h" repo sync owner/a', 'gh repo "sync" owner/a', 'G=gh; $G repo sync owner/a', 'V=sync; gh repo $V owner/a',
+  `g"h" alias set lp 'pr merge'`, `gh alias set lp 'pr me'"rge"`, 'gh alias set lp "pr $V"', 'gh alias import aliases.yml',
+];
+
+// The same landings in the spellings the PR 2134 review found still passing, by the rule that reads each.
+const RULES = {
+  // A name the command itself defines: half a landing in an alias or a function, the rest after its name.
+  defined: [
+    "git -c alias.m='!gh pr' m merge 5 --merge", "git config --global alias.m '!gh pr'; git m merge 5", "git config alias.g '!gh'; git g pr merge feature-x",
+    "alias p='gh pr'\np merge 5", "alias g=gh p='gh pr'; p merge 5", 'g() { gh "$@"; }; g pr merge feature-x', 'gh alias set p pr; gh p merge 5 --merge', 'gh alias set --clobber p pr && gh -R owner/a p merge 5',
+    'gh alias set a api; gh a -X PUT repos/owner/a/pulls/5/merge',
+  ],
+  // What xargs, parallel or a cmd loop puts its input in, whatever it is called.
+  fed: [
+    'echo merge | xargs -I% gh pr % 5', 'echo merge | xargs -n 1 -I % gh pr % 5', 'echo merge | xargs -0I@ gh pr @ 5', 'echo merge | xargs -iX gh pr X 5', 'echo merge | xargs --replace=R gh pr R 5', 'echo pr | xargs -I% gh % merge 5',
+    "echo merge | xargs -I% sh -c 'echo a; gh pr % 5'", 'echo ge | xargs -I% gh pr mer% 5', 'echo merge | xargs -I% gh api -X PUT repos/owner/a/pulls/5/%', 'parallel gh {1} {2} 5 ::: pr ::: merge',
+    'cmd /c "for %i in (merge) do gh pr %i 5"', 'cmd /v:on /c "set V=merge& gh pr !V! 5"', 'cmd /c "set V=merge& call gh pr %V:~0% 5"',
+  ],
+  // A redirection of any form between the words.
+  redirected: ['>|/dev/null', '3>&-', '<&0', '3<&-', '{fd}>/dev/null', '<<< x', '< <(true)', '2>"a b"', '&>>/dev/null'].flatMap(form => [`gh pr ${form} merge 5`, `gh ${form} pr merge 5`]),
+  // Another name for gh with a branch as the target, and a program's argument list.
+  renamed: ['./hub pr merge feature-x --merge', 'hub pr -R owner/a merge feature-x', 'sudo hub pr merge feature-x', 'Set-Alias g gh; g pr merge feature-x', `node -e "require('child_process').spawnSync('gh',['pr','merge','5'])"`, "mapfile -t A <<< $'pr\\nmerge\\n5'; gh \"${A[@]}\""],
+  // An API write whose method or path is filled in, or written as GitHub also reads it.
+  api: [
+    'W=merges; gh api -X POST repos/owner/a/$W -f base=main -f head=x', 'P=repos/owner/a/merges; gh api $P -f base=main', 'M=PUT; W=merge; gh api -X $M repos/owner/a/pulls/5/$W', 'O="-X PUT"; W=merge; gh api $O repos/owner/a/pulls/5/$W', 'O="-X PUT"; W=merge; gh api repos/owner/a/pulls/5/$W $O',
+    'gh api -X PUT repos/owner/a/pulls/5/${X}ge', 'gh api -X PUT "repos/owner/a/pulls/5/${W}?x=1"', 'gh api -X PUT repos/owner/a/p$X/5/merge', 'gh api -X PUT repos/owner/a/pulls/5/%6Derge', 'gh api -X PUT repos/owner/a/pulls//5/merge',
+    'R=heads/main; gh api -X PATCH repos/owner/a/git/refs/$R -f sha=a', 'R=refs/heads/main; gh api -X PATCH repos/owner/a/git/$R -f sha=a', 'gh api -X PATCH repos/owner/a/git/refs/heads/ma$X -f sha=a', 'gh api -X PATCH repos/owner/a/git/refs/heads%2Fmain -f sha=a',
+    'M=mergePull; gh api graphql -f query="mutation { m: ${M}Request(input:{pullRequestId:\\"x\\"}){clientMutationId}}"',
+  ],
+  // A gh alias whose expansion is filled in or read from stdin, or that names merge anywhere.
+  alias: ['gh alias set x "$MERGE"', 'gh alias set x $(cat merge.txt)', 'gh alias set x $(echo merge)', 'gh alias set x "$(cat f)"', 'gh alias set x `cat f`', "echo 'pr merge' | gh alias set x -", "gh alias set x - <<'E'\npr merge\nE", 'cat f | gh alias set x - --clobber', 'gh alias set x < f', 'gh alias set merge-notes "issue list"'],
+};
+// Red before: 64 of these 71 commands passed on main. Main refused four of the aliases (the first three and
+// the last), which this reader's first version let through.
+test('a landing is refused whatever names it, feeds it, redirects it or fills it in', t => {
+  const ctx = context(t);
+  for (const [rule, commands] of Object.entries(RULES)) assert.deepEqual(passing(ctx, [BASH[0], BASH[2], POWERSHELL[0]], commands), [], rule);
+});
+
+// Red before: 84 of these 87 commands passed with no approval (the brace form and the two `sh -c` forms
+// were already refused), and so did the four beside an approved merge in the next test.
+test('a landing the hold cannot read whole is refused, whatever runs it: a pull request or API merge, a default-branch write, a repository sync or a gh alias', t => {
+  const ctx = context(t);
+  assert.deepEqual(passing(ctx, BASH, [...MERGES, ...ROUTES]), []);
+  assert.deepEqual(passing(ctx, POWERSHELL, POWERSHELL_MERGES), []);
+});
+
+// Codex's quick screen decides which calls are refused when a check stalls, and mayMerge which are when
+// it fails, so neither may be narrower than the hold.
+test('the screens for a stalled or failed merge check catch every landing the hold cannot read whole', () => {
+  const missed = [...MERGES, ...POWERSHELL_MERGES, ...ROUTES].flatMap(command => {
+    const call = { tool_name: 'Bash', tool_input: { command } };
+    return [...(codex.flagged(call) ? [] : [`flagged: ${command}`]), ...(hold.mayMerge(call) ? [] : [`mayMerge: ${command}`])];
+  });
+  assert.deepEqual(missed, []);
+});
+
+// Every spelling of each word of a landing, put together: what the reader refuses, both screens refuse.
+// Red before: they missed `g"h" pr $V 5`, `gh "pr" $V 5`, `gh pr -R o/a $V 5` and their kin.
+test('the screens are never narrower than the reader on generated spellings', () => {
+  const programs = ['gh', 'g"h"', 'g\\h', '$G', '${G}', 'gh.exe', '$(echo gh)', '`echo gh`', "$'\\x67h'", '%G%', '& $g', './hub'];
+  const nouns = ['pr', 'p"r"', '$P', '-R o/a pr', 'p\\r', "p$'\\x72'", 'pr -R o/a', 'pr >|f', 'pr <&0', 'pr &>f', 'api -X PUT', 'api -X $M', 'repo', 'alias set x'];
+  const verbs = ['merge 5', 'mer"ge" 5', '$V 5', '"$v" 5', '$(echo merge) 5', 'repos/o/a/pulls/5/$W', 'repos/o/a/git/refs/$R -f sha=a', '$V o/a', '3>&- $V 5', '%i 5', '-', 'merge feature-x'];
+  const around = [text => text, text => `watch '${text}'`, text => `echo ${text} | bash`, text => `V=merge; P=pr; G=gh; ${text}`, text => `echo merge | xargs -I% ${text}`];
+  const missed = []; let refusals = 0;
+  for (const wrap of around) for (const program of programs) for (const noun of nouns) for (const verb of verbs) {
+    const command = wrap(`${program} ${noun} ${verb}`);
+    if (!landing.mayHoldUnreadLanding(command, { commands: scriptCommands(command, { powershell: false, uncertainShell: false }) || [], alwaysRefused: landing.alwaysRefusedApi(() => 'main') })) continue;
+    refusals += 1;
+    if (!landing.landingWords(command)) missed.push(`landingWords: ${command}`);
+    if (!codex.flagged({ tool_name: 'Bash', tool_input: { command } })) missed.push(`flagged: ${command}`);
+  }
+  assert.deepEqual(missed, []);
+  assert.ok(refusals > 3000, `only ${refusals} of the generated commands are landings`);
+});
+
+test('an approval for one merge lets no unread landing beside it through, and the plain approved merge still passes', t => {
+  const ctx = context(t);
+  const plain = `gh pr merge 618 --merge --match-head-commit ${SHA}`;
+  new hold.MergeApprovals({ registryOptions: ctx.options.registryOptions }).add([{ repository: 'owner/a', pr: 618, sha: null, session: 'fixture' }]);
+  assert.deepEqual(passing(ctx, [BASH[0], BASH[2]], [`${plain}; G=gh; $G ${MERGE}`, `${plain} --body "$(g"h" ${MERGE})"`, `find . -exec g"h" ${MERGE} \\; # ${plain}`, `${plain}; g"h" ${PUT}`]), []);
+  assert.equal(decide(ctx, BASH[0], plain), '', 'the approval was not used up by the refusals');
+  assert.match(decide(ctx, BASH[0], plain), /approval/i, 'and it lands one merge only');
+});
+
+test('an ordinary command that only mentions merging passes', t => {
+  const ctx = context(t);
+  assert.deepEqual(refused(ctx, BASH, [
+    'git merge origin/main', 'git merge --no-ff feature && git status', 'git merge "$BRANCH"', '$GIT merge main && gh pr view 5', 'git log --merges --oneline -5',
+    'git commit -m "Explain the pr merge hold"', 'git commit -m "The PR merge card: a gh, pr or merge word"', "git config alias.m 'merge --no-ff'",
+    "git commit -F - <<'EOF'\nRefuse a pr merge the reader cannot see whole\n\ngh behind find -exec, watch or a variable.\nEOF",
+    'rg -n "pr merge" repo/docs', "grep -rn 'pr merge' repo/docs | head", 'command -v gh && grep -rn "pr merge" repo', 'echo pr merge notes', 'echo "pr merge done"', `echo 'write it plainly, not g"h" pr merge 619'`,
+    'gh pr view "$PR" --json mergeable,mergeStateStatus', 'for n in 1 2 3; do gh pr view $n --json mergeable; done', 'gh pr list --search "pr merge"',
+    'gh pr checks 619 --watch --interval 60', 'watch -n 60 gh pr checks 619', "watch -n 5 'git log --merges -1'",
+    'gh issue comment 5 --body "The pr merge card shows next"', "gh issue view 5 --json body -q '.body' | grep -n merge",
+    'gh api "repos/$R/pulls/$N" --jq .merged', "gh api repos/owner/a/pulls/$N --jq '.merge_commit_sha'", 'gh api -X PUT "repos/$R/contents/$P" --input merge.json',
+    `gh api -X PUT "repos/owner/a/contents/notes/$F.md" -f message="Archive $F" -f content="$(base64 -w0 $F.md)" --jq '.commit.sha[0:7]'`, 'gh api "repos/$R/rulesets/5" -X PUT --input "$D/rules.json" > "$D/after"',
+    "node -e 'console.log(`live ${a} repo ${b}`)'; echo sync", 'gh api -X DELETE "repos/owner/a/git/refs/heads/$B"', 'gh api graphql -f query="{ repository(owner: \\"$O\\", name: \\"$R\\") { mergeCommitAllowed } }"',
+    'node repo/scripts/toolkit-merge-train.cjs find --pr 619', '"$NODE" repo/scripts/toolkit-hook-pack.cjs run --family merge',
+    `node /x/programme.cjs return $C --note 'pr merge ready'`, 'find . -name "*merge*" -exec grep -l pr {} \\;', 'find . -name "*.md" -exec grep -l "pr merge" {} +',
+    'F=$(ls *.json | head -1); cat "$F" | grep pr | grep merge; gh pr view 5', 'for f in merge pr; do $CMD $f; done', 'ls | grep -E "merge|pr" | xargs -I{} node --test {}',
+    "cat > notes.md <<'EOF'\nThe pr merge card approves one merge.\nEOF", `gh pr create --title "Merge hold" --body "$(cat <<'EOF'\nThe pr merge hold reads more forms.\nEOF\n)"`,
+    'alias g=git; g merge main', 'g() { git "$@"; }; g merge main', 'gh "$@"; echo done', 'gh alias list', "gh alias set co 'pr checkout $1'", 'gh repo view owner/merge-tools',
+    'gh pr comment 5 --body "$BODY"; echo merge', 'V=view; gh repo $V owner/a; echo merge',
+    // The rules of the test above, each beside its near miss.
+    'alias g=git; g merge main; gh pr view 5', "git config alias.m 'merge --no-ff'; git m feature; gh pr checks 5", 'view() { less "$1"; }; gh pr view 5; view merge.md', 'gh alias set v "pr view"; gh v 5', 'gh alias set co "pr checkout"',
+    'cat prs | xargs -I% gh pr view % --json mergeable', 'cat f | xargs -I% git merge %; gh pr view 5', 'ls | xargs grep -li merge; gh pr list', 'gh pr view 5 >|out.txt; git merge main', 'gh pr diff 5 > "merge notes.diff"', 'gh pr comment 5 --body "a -> b, <!-- merge -->"',
+    'echo "gh checks, pr side, merge base"; comm -12 <(git diff --name-only a b | sort) <(git diff --name-only a c | sort)', 'gh api graphql -F p=$p -f query="query(\$p:Int!){ x }"; cat mutation-proof.json',
+    'for s in pr merge sync; do echo $s; done', "node -e \"spawnSync('git',['merge','main'])\"; gh pr view 5", 'cmd /c "for %i in (5 6) do gh pr view %i"',
+    'gh api -X PATCH "repos/owner/a/git/refs/heads/feature-$X" -f sha=abc', 'gh api -X PATCH "repos/owner/a/git/refs/tags/$T" -f sha=abc', 'gh api repos/owner/a/git/refs -f ref="refs/heads/$B" -f sha=abc', 'gh api "repos/$O/$R/git/ref/heads/$B"',
+    'W=comments; gh api -X POST repos/owner/a/issues/5/$W -f body=merge', 'gh api -X PATCH "repos/$R/pulls/$N" -f body="merge this next"', 'gh api -X PUT "repos/$O/$R/contents/$P" -f message="merge note"', 'gh api -X "$M" "repos/$R/labels/$L"', 'gh api "$URL"; git merge main', 'gh api "repos/$R/pulls/$N" $OPTS',
+    `N=$(date +%s)(1); gh api graphql -f query='{repository(owner:"o",name:"a"){pullRequest(number:5){mergeable}}}'`, `gh api graphql -f query="query{repository(owner:\\"o\\",name:\\"a\\"){pullRequest(number:$N){merged}}}"; echo "$(date) (merge)"`,
+  ]), []);
+  assert.deepEqual(refused(ctx, POWERSHELL, [
+    'git merge origin/main', '$n = 619; gh pr view $n --json mergeable', 'Get-ChildItem *merge* | % { & $node $_ }', "Select-String -Path a.md -Pattern 'pr merge'",
+    "$body = @'\nThe pr merge card\n'@; Set-Content body.md $body", '& "C:\\Program Files\\nodejs\\node.exe" a.cjs --note \'pr merge\'',
+  ]), []);
+});
+
+// Invisible, look-alike and broken-line shapes put inside a merge whose gh is a variable never make it
+// pass: the shape may stop it being a merge at all, but the plain form around it is refused as ever.
+test('hostile shapes beside an unread landing never let it through, and the read stays linear', t => {
+  const ctx = context(t);
+  const shapes = hostile.cases(hostile.FAMILIES).filter(shape => typeof shape.text === 'string' && shape.text.length < 4096);
+  hostile.expectDefaultDeny(assert, text => !decide(ctx, BASH[0], `${text}\nG=gh; $G ${MERGE}`), shapes.filter(shape => shape.syntax !== 'yaml'));
+  for (const piece of ['$(', '`', '${x', '$a ', 'gh pr ', 'gh $a ', '$a $b pr ', 'gh api pulls/', 'mutation{', '(', 'a.$b/', "'x', ",
+    '*', 'gh alias set ', 'gh api ', '--repo=gh ', '>gh ', '$a --repo=x ', 'x pr merge 5 ',
+    // Red before: a run of digits, and an option or a redirection beside many gh words, took four times as
+    // long for twice the text.
+    '1', '-R gh ', '-R $a ', '> gh ', '< gh ', '--repo gh ', '> ', '>"', '<(', 'alias a=gh ', 'f() gh f ', 'alias.a=gh a ', 'xargs -I% ', 'gh api repos/$a/$b ', 'gh pr -x ']) {
+    const result = hostile.timing(text => decide(ctx, BASH[0], text), size => piece.repeat(Math.floor(size / piece.length)), { maxSize: 1 << 17, runs: 1 });
+    assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
+  }
+  // The screens read it too. Red before: a run of redirections after pr took twice as long for each one more.
+  for (const screen of [landing.landingWords, command => codex.flagged({ tool_name: 'Bash', tool_input: { command } })]) for (const piece of ['<&>', '>|', 'pr ', 'pr >&1 ', '1']) {
+    const result = hostile.timing(screen, size => `merge pr ${piece.repeat(Math.floor(size / piece.length))}`, { maxSize: 1 << 17, runs: 1 });
+    assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
+  }
+});
+
+// Red before: with no merge word in it, such a landing passed once the command was too long to read.
+test('a landing in a command too long to check is refused', t => {
+  const ctx = context(t);
+  for (const landing of ['gh repo sync owner/a', 'V=mer; W=ge; gh pr $V$W 619']) assert.match(decide(ctx, BASH[0], `echo ${'x'.repeat(hold.MAX_COMMAND_CHARS)} && ${landing}`), /too long to check/, landing);
+  assert.equal(decide(ctx, BASH[0], `echo ${'x'.repeat(hold.MAX_COMMAND_CHARS)} && gh pr view 619`), '');
+});
+
+// ---- an approval read only in part ----------------------------------------------------------
+
+// #1807, PR 2096 G2 L5. Red before: 7,991 characters, a line break and `merge 618` recorded an
+// approval for pull request 61, the part of the line the 8,000-character limit left.
+test('a line the reader\'s length limit cuts approves nothing, and the chat is told', (t) => {
+  const ctx = context(t);
+  gate.startSession({ session_id: 'user', source: 'startup', cwd: ctx.repo }, { ...ctx.options, environment: {} });
+  // `line` after filler, with `kept` characters of it inside the first 8,000.
+  const at = (line, kept, rest = '') => `${'x'.repeat(8000 - kept - 1)}\n${line}${rest}`;
+  const approved = text => hold.approvalsIn(text).map(({ repository, pr, sha }) => [repository, pr, sha]);
+  for (const [line, kept] of [['merge 618', 8], ['merge 618 at 62405ebd4c2', 20], ['merge 618 at 62405eb', 9], ['merge 601, 605 and 609', 9], ['merge 618 if CI is green', 9],
+    ['merge 618?', 9], ['merge owner/a#618', 16], ['yes, merge 618', 13], ['merge https://github.com/owner/a/pull/618', 40]]) {
+    for (const rest of ['', '\nThanks.', ` ${'y'.repeat(9000)}`]) assert.deepEqual(approved(at(line, kept, rest)), [], `${line} cut at ${kept}`);
+  }
+  const result = hold.recordPromptNote({ cwd: ctx.repo, prompt: at('merge 618', 8), session_id: 'user' }, { environment: {}, host: 'claude', ...ctx.options });
+  assert.equal(result.count, 0);
+  assert.match(result.note, /recorded no merge approval from this message: .* whole within the message's first 8,000 characters/);
+  assert.equal(fs.existsSync(path.join(path.dirname(ctx.options.registryOptions.registryPath), hold.APPROVALS_BASENAME)), false, 'nothing is stored');
+  // Whole lines still count: one the limit ends exactly, with each line break after it, and earlier ones.
+  for (const next of ['', '\n', '\r\n', '\n more', '\u2028more']) assert.deepEqual(approved(at('merge 618', 9, next)), [[null, 618, null]], JSON.stringify(next));
+  assert.deepEqual(approved(`merge 619\n${at('merge 618', 8)}`.slice(0, 8005)), [[null, 619, null]]);
+});
