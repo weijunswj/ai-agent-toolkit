@@ -209,34 +209,9 @@ function stated({ settings = null, app, root } = {}) {
   const { profile, source } = profileFor({ settings, app });
   const profileText = source === 'saved' ? `stack profile ${profile} (saved for ${appLabel(app)})`
     : source === 'app' ? `stack profile ${profile} (from ${appLabel(app)})` : `no stack profile yet for ${appLabel(app)}`;
-  // `text` holds the values; `ask` what is left to settle (lanes the owner's words give otherwise, no
-  // profile for this app), else null.
+  // `text` holds the values; `ask` the one step left where this app has no profile, else null.
   const lanesText = lanes === UNCAPPED ? 'no live-lane cap' : `${lanes} live lane${lanes === 1 ? '' : 's'}`;
-  return { live_lanes: lanes, stack_profile: profile, source, text: `${lanesText} (${lanesFrom}), ${profileText}`, ask: [lanesMismatch(settings), source ? null : askProfile(app)].filter(Boolean).join('; ') || null };
-}
-
-// The lanes one statement of the owner gives: a count, UNCAPPED, or null where it names none or more than one.
-const LANE_WORDS = Object.freeze({ one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 });
-function lanesIn(words) {
-  const text = String(words).toLowerCase();
-  if (!/\blanes?\b/.test(text) && !/\buncapped\b/.test(text)) return null;
-  const counts = new Set([...text.matchAll(/\b([1-9]|one|two|three|four|five|six|seven|eight|nine)(?: (?:live|open|parallel))? lanes?\b/g), ...text.matchAll(/\blanes?(?: cap| limit| count)?(?: to| at| of|:| =)? ([1-9])\b(?![.\d])/g)]
-    .map(match => LANE_WORDS[match[1]] || Number(match[1])));
-  const uncapped = /\b(?:uncapped|unlimited)\b|\b(?:no|without(?: an?| any)?|remove(?: the)?|drop(?: the)?|lift(?: the)?) (?:live[- ])?(?:lanes? )?(?:cap|limit)s?\b/.test(text);
-  if (counts.size + (uncapped ? 1 : 0) !== 1) return null;
-  return uncapped ? UNCAPPED : [...counts][0];
-}
-
-// The step owed when the owner's newest recorded words on lanes give another value than the setting holds
-// (INT-TK421-1696: the setting still held 9 after the owner said uncapped), or null. The words are the
-// ones kept with each change, whatever setting it changed, from the newest change of the lanes on (a plain
-// yes to a later change never lets older words count again); they are never repeated in the text.
-function lanesMismatch(settings) {
-  const held = settings?.said.live_lanes;
-  const entries = settings ? [...(held ? [held] : []), ...settings.changes.filter(entry => !held || entry.at >= held.at)] : [];
-  const said = entries.map(entry => ({ at: entry.at, lanes: lanesIn(entry.owner_said) })).filter(entry => entry.lanes !== null).sort((a, b) => a.at.localeCompare(b.at)).at(-1);
-  if (!said || said.lanes === settings.live_lanes) return null;
-  return `the owner's newest words on lanes (${said.at.slice(0, 10)}) say ${said.lanes}, and the setting holds ${settings.live_lanes}: save what they said with toolkit-controller-settings.cjs set --here --live-lanes ${said.lanes} --owner-said "<their words>"`;
+  return { live_lanes: lanes, stack_profile: profile, source, text: `${lanesText} (${lanesFrom}), ${profileText}`, ask: source ? null : askProfile(app) };
 }
 
 // The lines rendered from the settings: the project instructions' lines and the GATE ROUTE memory line.

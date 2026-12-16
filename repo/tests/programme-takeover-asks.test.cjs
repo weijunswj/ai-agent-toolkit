@@ -26,7 +26,7 @@ function world(tasks, options = {}) {
     const store = fx.other();
     const outcome = { issue, class: 'COMMITTED', parent: 421, order: 1 };
     const before = fx.aside(() => store.read('child', issue));
-    const doc = change(before.doc || state.newChild({ repository: REPO, outcome }));
+    const doc = change(before.doc ? structuredClone(before.doc) : state.newChild({ repository: REPO, outcome }));
     fx.aside(() => store.write('child', issue, doc, { sha: before.sha, previous: before.doc, writer: controller, parentDoc: fx.parentDoc() }));
   };
   for (const [issue, change] of Object.entries(tasks)) fx.task(Number(issue), change);
@@ -34,15 +34,27 @@ function world(tasks, options = {}) {
   return fx;
 }
 // One gate, assigned an hour or more ago and, with `host`, recorded as launched there.
-const gate = (assignment, role, { host = null, session = null, computer = null, active = false, done = false } = {}) => doc => {
+const gate = (assignment, role, { host = null, session = null, computer = null, active = false, done = false, closed = false } = {}) => doc => {
   let next = state.assignGate(doc, { assignment, role, now: '2026-11-01T00:00:00.000Z' });
   if (host) next = state.recordGateSession(next, { assignment, host, session, computer });
   if (active) next.gate.state = 'ACTIVE';
   if (done) { next.gate.state = 'INTERRUPTED'; }
+  if (closed) next = state.recordGateSession(next, { assignment, closed: true });
   return next;
 };
 const plain = value => JSON.parse(JSON.stringify(value));
 const ask = (run, id) => run.result.asks.find(entry => entry.id === id);
+// The commands a line prints, each as the arguments a shell would pass, its placeholders filled from `fill`.
+const printed = (line, fill = {}) => wholeCommands(line).map(text => [...text.matchAll(/"([^"]*)"|'([^']*)'|(<[^>]*>|[^\s"']+)/g)]
+  .map(([, double, single, bare]) => double ?? single ?? bare).map(word => fill[word] ?? word));
+// A fragment such as "gate-session --issue 501" is no command a chat can run.
+function wholeCommands(line) {
+  const commands = [...line.matchAll(/`node "[^"]*programme\.cjs" ([^`]+)`/g)].map(([, text]) => text);
+  assert.ok(commands.length, `no whole command in: ${line}`);
+  for (const command of commands) assert.match(command, / --repo-root ["'](?:\/|[A-Za-z]:\/)/, `names no repository folder: ${command}`);
+  return commands;
+}
+const placed = { here: { id: HERE, home: null, environment: {} } };
 
 test('a dry run whose only hold is the quiet wait asks the owner first; their yes takes over at once, their words kept', () => {
   const fx = fixture();
@@ -55,16 +67,39 @@ test('a dry run whose only hold is the quiet wait asks the owner first; their ye
   const { question, options } = dry.result.asks[0];
   assert.equal(question, `Has the old controller (last write ${dry.result.stop.last_write.at}) stopped?`);
   assert.deepEqual(options.map(option => option.label), ['Yes, it has stopped: take over now', `No, or not sure: wait until ${dry.result.stop.quiet_at}`]);
-  assert.match(options[0].then, /^run node ".*programme\.cjs" takeover --session desk-controller-2 --surface "test harness \(host evidence read\)" --next "read the repository map" --owner-stop "<the owner's answer, in their words>" --apply --controller$/);
+  assert.match(options[0].then, /^run `node ".*programme\.cjs" takeover --surface "test harness \(host evidence read\)" --next "read the repository map" --owner-stop "<the owner's answer, in their words>" --apply --repo-root "[^"]+" --controller --session desk-controller-2`$/);
   wroteNothing(fx, dry, 'the dry run');
   // The text form puts the question before any wait.
   const text = fx.run(['takeover', '--session', NEW, '--surface', 'test harness', '--next', 'read the map']).result;
-  assert.match(text, /\nAsk the owner now, one card, before any wait:\n1\. Has the old controller \(last write [^)]+\) stopped\?\n {3}A\. Yes, it has stopped: take over now -> run node /);
+  assert.match(text, /\nAsk the owner now, one card, before any wait:\n1\. Has the old controller \(last write [^)]+\) stopped\?\n {3}A\. Yes, it has stopped: take over now -> run `node /);
   // The answer, one minute after the old controller's write.
   const done = fx.takeover(['--owner-stop', 'yes it stopped']);
   assert.equal(done.error, null, done.error?.message);
   assert.equal(done.result.parent.epoch, 2);
   assert.match(fx.records()[0].body, /old writer stopped: the owner said "yes it stopped"; its last own write is state commit/);
+});
+
+test('the printed takeover line works from any folder: it names the repository, the copy and the prefix the dry run had', () => {
+  const fx = fixture();
+  fx.oldWrites();
+  fx.wait(2);
+  const target = temporary('takeover target ');
+  const copy = path.resolve(__dirname, '..', '..');
+  const argv = ['--repo-root', target, '--session-copy', path.relative(process.cwd(), copy) || '.', '--prefix', 'INT-TK421-'];
+  const dry = fx.dry(argv);
+  assert.equal(dry.error, null, dry.error?.message);
+  assert.match(dry.result.asks[0].options[0].then, / --repo-root /, 'the repository the dry run read');
+  const [words] = printed(dry.result.asks[0].options[0].then, { "<the owner's answer, in their words>": 'yes it stopped' });
+  const value = flag => words[words.indexOf(flag) + 1];
+  assert.equal(path.resolve(value('--repo-root')), path.resolve(target), 'the folder the dry run was given, spaces and all');
+  assert.equal(path.normalize(value('--session-copy')), copy, 'a whole path, though it was given from this folder');
+  assert.equal(value('--prefix'), 'INT-TK421-');
+  // With no --repo-root given, the line still names the repository the dry run read.
+  const [own] = printed(fx.dry().result.asks[0].options[0].then);
+  assert.ok(path.isAbsolute(own[own.indexOf('--repo-root') + 1]));
+  const done = fx.run([...words, '--json']);
+  assert.equal(done.error, null, done.error?.message);
+  assert.equal(done.result.parent.epoch, 2, 'and it runs as printed');
 });
 
 test('the owner is asked once: not after the quiet time, not with their words given, not where a takeover cannot go on', () => {
@@ -135,7 +170,7 @@ test('the dry run lists every open gate chat and launch never started, with its 
   // One card for both gates out of reach; none for what the records settle.
   const away = ask(dry, 'gates-elsewhere');
   assert.equal(away.question, 'This computer cannot reach these gate chats: #503 G2 (claude-code on the computer desk-two), #504 G1 (claude-code on a computer no record names). Still running there?');
-  assert.match(away.options[1].then, /#503: assign --issue 503 --role G2 --assignment <new id> --supersede --reason "lost at the takeover: the owner said <their words>", then start it here; #504: /);
+  assert.match(away.options[1].then, /#503: `node "[^"]+" assign --issue 503 --role G2 --assignment <new id> --supersede --reason "lost at the takeover: the owner said <their words>" --repo-root "[^"]+" --controller --session desk-controller-2`, then start it here; #504: /);
   const text = fx.run(['takeover', '--session', NEW, '--surface', 'test harness', '--next', 'read the map'], { here: { id: HERE, home: null, environment: {} } }).result;
   assert.match(text, /\nOpen gate chats the old controller leaves: 6\n- #501 G1 g1-501: ASSIGNED, assigned, never started\n- #502 G1 g1-502: ACTIVE, claude-code on this computer, last seen 2026-/);
 });
@@ -145,8 +180,14 @@ test('a gate with no computer in its record is here when this computer recorded 
   const attentionDir = temporary('takeover-cache-');
   const fx = world({ 501: gate('g1-501', 'G1', { host: 'claude-code', session: LOCAL(1), active: true }), 502: gate('g1-502', 'G1', { host: 'claude-code', session: LOCAL(2), active: true }) });
   assert.equal(cache.writeGateSession(REPO, { issue: 501, assignment: 'g1-501', host: 'claude-code', session: LOCAL(1) }, { attentionDir }), true);
-  const { gates } = fx.dry([], { deps: { attentionDir } }).result.work;
-  assert.deepEqual(gates.map(entry => [entry.issue, entry.place, entry.route]), [[501, 'here', 'message'], [502, 'unknown', 'ask']]);
+  const places = () => fx.dry([], { deps: { attentionDir } }).result.work.gates.map(entry => [entry.issue, entry.place, entry.route]);
+  assert.deepEqual(places(), [[501, 'here', 'message'], [502, 'unknown', 'ask']]);
+  // This computer's record of another host, or of a chat it closed, places nothing here.
+  const other = { issue: 502, assignment: 'g1-502', session: LOCAL(2) };
+  assert.equal(cache.writeGateSession(REPO, { ...other, host: 'codex-desktop' }, { attentionDir }), true);
+  assert.deepEqual(places()[1], [502, 'unknown', 'ask']);
+  assert.equal(cache.writeGateSession(REPO, { ...other, host: 'claude-code', closed: true }, { attentionDir }), true);
+  assert.deepEqual(places()[1], [502, 'unknown', 'ask']);
 });
 
 test('a gate that has checkpointed was started, whatever its launch record says', () => {
@@ -163,6 +204,7 @@ test('the done line names each gate and the free build slots with the tasks to s
   const tasks = { 501: gate('g1-501', 'G1'), 502: gate('g1-502', 'G1', { host: 'claude-code', session: LOCAL(2), computer: { id: HERE }, active: true }), 503: gate('g2-503', 'G2', { host: 'claude-code', session: LOCAL(3), computer: { id: AWAY, name: 'desk-two' }, active: true }) };
   for (let issue = 510; issue < 520; issue += 1) tasks[issue] = doc => doc;
   const fx = world(tasks);
+  fx.binding.min_toolkit = readers.NEW_READERS_SINCE;
   fx.github.addPr(900, { head: 'c'.repeat(40), body: 'Refs #510' });
   const before = fx.dry().result.work.slots;
   assert.deepEqual([before.cap, before.in_use, before.free], [9, 3, 6], 'one open PR and two builds with no PR');
@@ -175,36 +217,168 @@ test('the done line names each gate and the free build slots with the tasks to s
   assert.ok(line.includes('; open gate chats: #501 g1-501 (never started), #502 g1-502 (message it), #503 g2-503 (not reachable here), #511 g1-511 (never started); '), line);
   assert.ok(line.includes('; build slots: 4 of 9 in use, 5 free: start #512, #513, #514, #515, #516 now; '), line);
   assert.doesNotMatch(line, /desk-two|bbbbbbbbbbbb|local_/);
-  assert.ok(done.result.owed.some(entry => entry === '#501 G1 g1-501: ASSIGNED, assigned, never started: start it now with this same assignment, then gate-session --issue 501 --assignment g1-501 --host <host> --host-session <id>.'), done.result.owed.join('\n'));
-  assert.ok(done.result.owed.some(entry => entry.endsWith(`: message it (session ${LOCAL(2)}) that ${NEW} is now its controller and that it detaches itself from the old controller's chat; once it answers, gate-session --issue 502 --assignment g1-502 --seen.`)), 'the records name the chat to message');
+  const first = done.result.owed.find(entry => entry.startsWith('#501 G1 g1-501: ASSIGNED, assigned, never started: start it now with this same assignment, then run `node "'));
+  assert.ok(first, done.result.owed.join('\n'));
+  const launched = fx.run([...printed(first, { '<host>': 'claude-code', '<id>': LOCAL(1) })[0], '--json'], placed);
+  assert.equal(launched.error, null, launched.error?.message);
+  const known = done.result.owed.find(entry => entry.startsWith('#502 '));
+  assert.ok(known.includes(`: message it (session ${LOCAL(2)}) that ${NEW} is now its controller and that it detaches itself from the old controller's chat; once it answers, run \`node "`), 'the records name the chat to message');
+  const answered = fx.run([...printed(known)[0], '--json'], { ...placed, toolkitVersion: readers.GATE_COMPUTER_READERS_SINCE });
+  assert.equal(answered.error, null, answered.error?.message);
   assert.ok(done.result.owed.includes('#510: its PR #900 is open: land it or give it its next gate before a new build.'), 'a PR that claims its task counts before any pass records it');
   assert.ok(done.result.owed.at(-1).startsWith('Start #512, #513, #514, #515, #516 now: 5 build slots free'));
 });
 
 test('a numeric lane setting limits the starts, a full cap names none, and a ready pull request is landed, not rebuilt', () => {
-  const { TakeoverWork, slotsLine } = require('../../skills/github-program-reconciler/scripts/programme-takeover-work.cjs');
+  const { TakeoverWork, slotsLine: lineOf } = require('../../skills/github-program-reconciler/scripts/programme-takeover-work.cjs');
   const tasks = {};
   for (let issue = 510; issue < 516; issue += 1) tasks[issue] = doc => doc;
   tasks[510] = doc => ({ ...doc, pr: { ...doc.pr, number: 900, state: 'OPEN', head: 'c'.repeat(40) } });
   const fx = world(tasks);
   fx.github.addPr(900, { head: 'c'.repeat(40), body: 'Refs #510' });
   const read = lanes => new TakeoverWork({ store: fx.other(), transport: fx.github, repository: REPO, now: fx.now() }).read(fx.parentDoc(), { lanes }).slots;
+  const slotsLine = slots => lineOf({ slots, unread: {} });
   const two = read(3);
   assert.deepEqual([two.lanes_free, two.start.length, two.start.includes(510)], [2, 2, false]);
   assert.match(slotsLine(two), /^build slots: 1 of 9 in use, 8 free \(2 live lanes free\): start #51\d, #51\d now$/);
   assert.deepEqual(two.land, [{ issue: 510, pr: 900 }]);
   assert.equal(read('uncapped').lanes_free, null);
+  // Their own draft is still being built: nothing to land yet.
+  fx.github.prs.get(900).isDraft = true;
+  assert.deepEqual(read('uncapped').land, []);
+  fx.github.prs.get(900).isDraft = false;
   for (let number = 901; number < 910; number += 1) fx.github.addPr(number, { head: 'd'.repeat(40), body: 'Refs #511', branch: `b-${number}` });
   assert.equal(slotsLine(read('uncapped')), 'build slots: 10 of 9 in use');
 });
 
-test('records that cannot be read stop no takeover: the done line says what was not read', () => {
+test('a failed pull request read hides no gate, and the takeover says the slots were not read', () => {
   const fx = world({ 501: gate('g1-501', 'G1') });
-  fx.github.intercept(call => (call.path.includes(`repos/${REPO}/pulls?state=open`) ? { status: 502, json: {} } : undefined));
+  let failing = true;
+  fx.github.intercept(call => (failing && call.path.includes(`repos/${REPO}/pulls?state=open`) ? { status: 502, json: {} } : undefined));
   const done = fx.takeover();
   assert.equal(done.error, null, done.error?.message);
-  assert.match(done.result.done_line, /; open gate chats and build slots: not read \([A-Z_]+\); /);
-  assert.match(done.result.owed[0], /^The old controller's open gates and the free build slots were not read/);
+  assert.match(done.result.done_line, /; open gate chats: #501 g1-501 \(never started\); build slots: not read \([A-Z_]+\); /);
+  assert.match(done.result.owed[0], /^#501 G1 g1-501: /);
+  // The way back it names works once the claim stands, where a dry run only says this chat is the holder.
+  const way = done.result.owed.find(entry => entry.startsWith('The free build slots were not read'));
+  failing = false;
+  const [queue] = printed(way);
+  const shown = fx.run(queue);
+  assert.equal(shown.error, null, shown.error?.message);
+  assert.match(shown.result, /#501/);
+});
+
+test('gates that could not be read are said as not read, never as none, and the owed line names commands that show them', () => {
+  const fx = world({ 501: gate('g1-501', 'G1', { host: 'claude-code', session: LOCAL(1), computer: { id: HERE }, active: true }) });
+  const { BoardFactsReader } = state;
+  const facts = BoardFactsReader.prototype.facts;
+  // The checkpoint times are read with the board: one refused read there fails both halves.
+  const broken = effect => { BoardFactsReader.prototype.facts = () => { throw new state.ProgrammeError('GH_FAILED', 'refused'); }; try { return effect(); } finally { BoardFactsReader.prototype.facts = facts; } };
+  const text = broken(() => fx.run(['takeover', '--session', NEW, '--surface', 'test harness', '--next', 'read the map'], placed)).result;
+  assert.match(text, /\nOpen gate chats: not read \(GH_FAILED\): run this dry run again before you ask the owner or apply\nBuild slots: not read \(GH_FAILED\)/);
+  const done = broken(() => fx.takeover([], { deps: placed }));
+  assert.equal(done.error, null, done.error?.message);
+  assert.match(done.result.done_line, /; open gate chats: not read \(GH_FAILED\); build slots: not read \(GH_FAILED\); /);
+  const [list, one] = printed(done.result.owed[0], { '<n>': '501' }).map(words => fx.run(words));
+  for (const run of [list, one]) assert.equal(run.error, null, run.error?.message);
+  assert.match(list.result, /#501/);
+  assert.ok(JSON.stringify(one.result).includes(LOCAL(1)), 'the gate and its session');
+});
+
+test('a task whose document cannot be read is named everywhere, counted as in use and never started', () => {
+  const fx = world({ 501: gate('g1-501', 'G1', { host: 'claude-code', session: LOCAL(1), computer: { id: HERE }, active: true }), 510: doc => doc });
+  fx.github.putFile([...fx.github.files.keys()].find(key => key.endsWith('issue-501.json')), '{ not json', 'programme state: issue-501 revision 9 (refresh)');
+  fx.wait(60);
+  const { work } = fx.dry([], { deps: placed }).result;
+  assert.deepEqual([work.unreadable, work.slots.in_use, work.slots.free, work.slots.start], [[501], 1, 8, [510]]);
+  const { TakeoverWork } = require('../../skills/github-program-reconciler/scripts/programme-takeover-work.cjs');
+  const one = new TakeoverWork({ store: fx.other(), transport: fx.github, repository: REPO, now: fx.now() }).read(fx.parentDoc(), { lanes: 1 }).slots;
+  assert.deepEqual([one.lanes_free, one.start], [0, []], 'it may hold the one lane');
+  const text = fx.run(['takeover', '--session', NEW, '--surface', 'test harness', '--next', 'read the map'], placed).result;
+  assert.match(text, /\nOpen gate chats the old controller leaves: none in the documents read\nTask documents that could not be read, so their gates are not listed: #501\nBuild slots: 1 of 9 in use \(#501 not read, counted as in use\), 8 free: start #510 now/);
+  const done = fx.takeover([], { deps: placed });
+  assert.equal(done.error, null, done.error?.message);
+  assert.ok(done.result.done_line.includes('; open gate chats: #501 (not read); build slots: 1 of 9 in use (#501 not read, counted as in use), 8 free: start #510 now; '), done.result.done_line);
+  assert.match(done.result.owed[0], /^#501: its task document could not be read, so its gate is not listed and nothing is started on it: run `node /);
+  assert.equal(done.result.owed.filter(entry => entry.includes('#501')).length, 1, 'and nothing says to start it');
+});
+
+test('another account\'s pull request claims no task and fills no build slot', () => {
+  const fx = world({ 510: doc => doc, 511: doc => doc, 512: doc => doc });
+  const own = fx.dry().result.work.slots;
+  fx.github.addPr(900, { head: 'c'.repeat(40), body: 'Refs #510, #511, #512', author: 'a-stranger', headRepository: 'a-stranger/app' });
+  const { slots } = fx.dry().result.work;
+  assert.deepEqual(slots, own);
+  assert.deepEqual([slots.in_use, slots.start, slots.land], [0, [510, 511, 512], []]);
+  const done = fx.takeover();
+  assert.equal(done.error, null, done.error?.message);
+  assert.doesNotMatch(done.result.owed.join('\n'), /#900/);
+});
+
+test('a gate whose return is in, or that waits on the owner, is read, not asked about, marked seen or replaced', () => {
+  const chat = (n, computer) => ({ host: 'claude-code', session: LOCAL(n), computer: { id: computer }, active: true });
+  const fx = world({ 501: gate('g2-501', 'G2', chat(1, AWAY)), 502: gate('g2-502', 'G2', chat(2, HERE)), 503: gate('g1-503', 'G1', chat(3, AWAY)) });
+  for (const issue of [501, 502]) {
+    const back = fx.run(['return', '--issue', String(issue), '--record', `g2-${issue}-r1`, '--assignment', `g2-${issue}`, '--controller', '--session', controller.session, '--json']);
+    assert.equal(back.error, null, back.error?.message);
+  }
+  fx.task(503, doc => { doc.gate.state = 'WAITING_OWNER'; return doc; });
+  fx.wait(60);
+  const dry = fx.dry([], { deps: placed });
+  assert.deepEqual(plain(dry.result.work.gates).map(entry => [entry.issue, entry.state, entry.route]), [[501, 'SUBMITTED', 'answer'], [502, 'SUBMITTED', 'answer'], [503, 'WAITING_OWNER', 'answer']]);
+  assert.deepEqual(dry.result.asks, [], 'the records answer for them');
+  const done = fx.takeover([], { deps: placed });
+  assert.equal(done.error, null, done.error?.message);
+  assert.ok(done.result.done_line.includes('; open gate chats: #501 g2-501 (its return is in), #502 g2-502 (its return is in), #503 g1-503 (waits on the owner); '), done.result.done_line);
+  const [away, near, waiting] = done.result.owed;
+  for (const [line, issue] of [[away, 501], [near, 502], [waiting, 503]]) {
+    const commands = printed(line);
+    assert.deepEqual([commands.length, commands[0][0], commands[0][2]], [1, 'show', String(issue)], line);
+    const shown = fx.run(commands[0]);
+    assert.equal(shown.error, null, shown.error?.message);
+  }
+  assert.ok(near.endsWith(`; then message it (session ${LOCAL(2)}) that ${NEW} is now its controller and that it detaches itself from the old controller's chat`), near);
+  assert.doesNotMatch(away, /message it/);
+});
+
+test('marking a gate seen is left out of the owed line while an older Toolkit copy would refuse the record', () => {
+  const fx = world({ 501: gate('g1-501', 'G1', { host: 'claude-code', session: LOCAL(1), computer: { id: HERE }, active: true }) });
+  const [line] = fx.takeover([], { deps: placed }).result.owed;
+  assert.ok(line.endsWith("it detaches itself from the old controller's chat"), line);
+});
+
+test('a live gate with no open launch record is listed: asked about, or started again where its chat was closed', () => {
+  const chat = { host: 'claude-code', session: LOCAL(1), computer: { id: HERE }, active: true };
+  const fx = world({ 501: gate('g1-501', 'G1'), 502: gate('g1-502', 'G1', { ...chat, closed: true }), 503: gate('g1-503', 'G1', { active: true }) });
+  // As an older Toolkit issued it: no record of a launch, made or not.
+  fx.task(501, doc => { delete doc.private.gate_sessions; return doc; });
+  fx.wait(60);
+  const { gates } = fx.dry([], { deps: placed }).result.work;
+  assert.deepEqual(plain(gates).map(entry => [entry.issue, entry.place, entry.route]), [[501, 'unknown', 'ask'], [502, 'closed', 'launch'], [503, 'unknown', 'ask']], 'an active gate was started, so it is never "never started"');
+  const done = fx.takeover([], { deps: placed });
+  assert.equal(done.error, null, done.error?.message);
+  assert.ok(done.result.done_line.includes('#502 g1-502 (its chat is closed)'), done.result.done_line);
+  const line = done.result.owed.find(entry => entry.startsWith('#502 '));
+  const again = fx.run([...printed(line, { '<new id>': 'g1-502-b' })[0], '--json']);
+  assert.equal(again.error, null, again.error?.message);
+  assert.equal(fx.aside(() => fx.other().read('child', 502)).doc.gate.assignment.id, 'g1-502-b');
+});
+
+test('a chat kept for fix rounds that nothing here reaches is closed in the records on a no, not assigned again', () => {
+  const chat = { host: 'claude-code', session: LOCAL(1), computer: { id: AWAY }, active: true };
+  const fx = world({ 501: gate('g1-501', 'G1', chat) });
+  // Its review runs now, so the builder's chat is kept, not finished.
+  fx.task(501, doc => state.assignGate(state.recordReturn(doc, { returnId: 'g1-501-r1', assignment: 'g1-501', atHead: 'c'.repeat(40) }), { assignment: 'g2-501', role: 'G2', supersede: true, reason: 'ready for review' }));
+  fx.wait(60);
+  const dry = fx.dry([], { deps: placed });
+  assert.deepEqual(plain(dry.result.work.gates).filter(entry => entry.assignment === 'g1-501').map(entry => [entry.kind, entry.route]), [['kept', 'ask']]);
+  const no = ask(dry, 'gates-elsewhere').options[1].then;
+  const [words] = printed(no);
+  assert.deepEqual(words.slice(0, 6), ['gate-session', '--issue', '501', '--assignment', 'g1-501', '--closed']);
+  assert.doesNotMatch(no, / assign /);
+  assert.equal(fx.takeover([], { deps: placed }).error, null);
+  const closed = fx.run([...words, '--json']);
+  assert.equal(closed.error, null, closed.error?.message);
 });
 
 test('the archive question appears only where this app has no allow line for it', () => {
@@ -226,6 +400,32 @@ test('the archive question appears only where this app has no allow line for it'
   assert.equal(run('codex'), undefined, 'an app with no such permission is asked nothing');
 });
 
+test('an allow line in the project\'s own settings files counts as the archive permission', () => {
+  const { archiveAllowed } = require('../scripts/toolkit-claude-code-archive-allow.cjs');
+  const home = temporary('takeover-home-');
+  for (const name of ['settings.json', 'settings.local.json']) {
+    const root = temporary('takeover-project-');
+    const read = () => archiveAllowed({ home, root, environment: {} });
+    assert.equal(read(), false, name);
+    fs.mkdirSync(path.join(root, '.claude'));
+    fs.writeFileSync(path.join(root, '.claude', name), JSON.stringify({ permissions: { allow: ['mcp__ccd_session_mgmt__archive_session'] } }));
+    assert.equal(read(), true, name);
+  }
+});
+
+test('the live-lane setting this computer already holds limits the starts a takeover names', () => {
+  const settingsModule = require('../scripts/toolkit-controller-settings.cjs');
+  const registryOptions = { testOnly: true, stateDirectory: temporary('takeover-lanes-') };
+  const settingsHome = { repositoryId: 'R_takeover_test', registryOptions };
+  new settingsModule.ControllerSettings({ file: settingsModule.localFile(settingsHome.repositoryId, registryOptions), environment: {} }).set({ repository: REPO, live_lanes: 2 }, { ownerSaid: 'two lanes' });
+  const fx = world({ 510: doc => doc, 511: doc => doc, 512: doc => doc, 513: doc => doc });
+  const { slots } = fx.dry([], { deps: { settingsHome } }).result.work;
+  assert.deepEqual([slots.lanes_free, slots.start], [2, [510, 511]]);
+  const done = fx.takeover([], { deps: { settingsHome } });
+  assert.equal(done.error, null, done.error?.message);
+  assert.match(done.result.done_line, /9 free \(2 live lanes free\): start #510, #511 now/);
+});
+
 test('gate-session --host records this computer and the owner\'s name for it, once every Toolkit copy reads the key', () => {
   const settingsModule = require('../scripts/toolkit-controller-settings.cjs');
   const registryOptions = { testOnly: true, stateDirectory: temporary('takeover-device-') };
@@ -244,6 +444,10 @@ test('gate-session --host records this computer and the owner\'s name for it, on
   assert.deepEqual(record('claude-code', LOCAL(1), { named: false }), { id: HERE });
   assert.equal(record('claude-code-cloud', 'session-00000001'), undefined, 'a cloud gate runs on no computer');
   assert.equal(record('claude-code', LOCAL(1), { ready: false }), undefined, 'not while an older copy may read the record');
+  // Recorded again on a host with no computer, the old launch's computer goes with it.
+  const moved = state.recordGateSession(gate('g1-501', 'G1', { host: 'claude-code', session: LOCAL(1), computer: { id: HERE } })(state.newChild({ repository: REPO, outcome: catalogue([501])[0] })),
+    { assignment: 'g1-501', host: 'claude-code-cloud', session: 'session-00000001', replace: true, reason: 'moved to the cloud' });
+  assert.deepEqual([moved.private.gate_sessions[0].host, 'computer' in moved.private.gate_sessions[0]], ['claude-code-cloud', false]);
 });
 
 test('a gate record takes only a short computer id and a plain name, and only with a launch', () => {

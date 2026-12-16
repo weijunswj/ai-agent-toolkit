@@ -42,11 +42,12 @@ function launchComputer(context, host, deps = {}) {
 }
 
 // The tasks free lanes take next, in pick order, at most `limit`: [{ issue, pr }], pr the task's own open
-// pull request or null. Shared with the turn-end check's cache (programme.cjs laneFacts).
-function lanePicks(parent, docs, board, limit) {
+// pull request or null. `unreadable` tasks are never picked: nothing says whether one is at work. Shared with
+// the turn-end check's cache (programme.cjs laneFacts).
+function lanePicks(parent, docs, board, limit, unreadable = []) {
   const picks = [];
-  const skip = new Set();
-  for (let next = state.freeLanePick(parent, docs, board); next !== null && picks.length < limit; next = state.freeLanePick(parent, docs, board, { skip })) {
+  const skip = new Set(unreadable);
+  for (let next = state.freeLanePick(parent, docs, board, { skip }); next !== null && picks.length < limit; next = state.freeLanePick(parent, docs, board, { skip })) {
     skip.add(next);
     const pr = docs.get(next)?.pr;
     picks.push({ issue: next, pr: pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null });
@@ -55,16 +56,18 @@ function lanePicks(parent, docs, board, limit) {
 }
 
 // One gate chat the old controller left, and what the new one does about it (`route`):
-//   launch    assigned, no launch recorded and no checkpoint: start it now, with the same assignment
+//   answer    its return is in, or it waits on the owner: the records say so, so nothing is asked
+//   launch    no chat is on it (no launch recorded, or its chat recorded closed): start it now
 //   message   reachable here (this computer, or a host in the account): message it, take it over
 //   ask       on another computer, or nothing says where: the owner says whether it still runs
 //   archive   finished, and reachable here: archive it and record the close
-//   leave     finished, on another computer: archive it there
+//   leave     finished, and not reachable here: archive it where it runs
+const ANSWERED = new Map([['SUBMITTED', 'its return is in'], ['WAITING_OWNER', 'waits on the owner']]);
 class OpenGate {
   constructor({ issue, role, assignment, kind, state: gateState, host, session = null, place, computer, seen }) {
     Object.assign(this, { issue, role, assignment, kind, state: gateState, host, session, place, computer, seen });
-    const reachable = place === 'here' || place === 'account';
-    this.route = kind === 'finished' ? (reachable ? 'archive' : 'leave') : place === null ? 'launch' : reachable ? 'message' : 'ask';
+    this.reachable = place === 'here' || place === 'account';
+    this.route = ANSWERED.has(gateState) ? 'answer' : kind === 'finished' ? (this.reachable ? 'archive' : 'leave') : place === null || place === 'closed' ? 'launch' : this.reachable ? 'message' : 'ask';
     Object.freeze(this);
   }
 
@@ -76,24 +79,29 @@ class OpenGate {
 
   // A few words for the public done line: no computer, no session.
   brief() {
-    const words = { launch: 'never started', message: 'message it', ask: 'not reachable here', archive: 'finished, archive it', leave: 'finished, on another computer' }[this.route];
+    const words = { answer: ANSWERED.get(this.state), launch: this.place === 'closed' ? 'its chat is closed' : 'never started', message: 'message it', ask: 'not reachable here', archive: 'finished, archive it', leave: 'finished, not reachable here' }[this.route];
     return `#${this.issue} ${this.assignment} (${words})`;
   }
 
   line() {
     const status = this.kind === 'live' ? this.state : this.kind === 'kept' ? 'kept for fix rounds' : 'finished';
-    return `#${this.issue} ${this.role} ${this.assignment}: ${status}, ${this.route === 'launch' ? 'assigned, never started' : this.where()}${this.seen ? `, last seen ${this.seen}` : ''}`;
+    return `#${this.issue} ${this.role} ${this.assignment}: ${status}, ${this.route === 'answer' ? ANSWERED.get(this.state) : this.route !== 'launch' ? this.where() : this.place === 'closed' ? 'its chat is recorded closed' : 'assigned, never started'}${this.seen ? `, last seen ${this.seen}` : ''}`;
   }
 
-  // What to do about it, once the claim stands: private, like the session it names.
-  step(controller) {
+  // What to do about it, once the claim stands: private, like the session it names. `commands` is
+  // takeoverCommands' answer; `seen` whether every Toolkit copy here reads a gate marked seen.
+  step(controller, commands, seen) {
     const chat = this.session ? ` (session ${this.session})` : '';
-    const record = flag => `gate-session --issue ${this.issue} --assignment ${this.assignment} ${flag}`;
-    return { launch: `start it now with this same assignment, then ${record('--host <host> --host-session <id>')}`,
-      message: `message it${chat} that ${controller} is now its controller and that it detaches itself from the old controller's chat${this.kind === 'live' ? `; once it answers, ${record('--seen')}` : ''}`,
+    const record = flag => commands.write(`gate-session --issue ${this.issue} --assignment ${this.assignment} ${flag}`);
+    const message = `message it${chat} that ${controller} is now its controller and that it detaches itself from the old controller's chat`;
+    return { answer: `act on it: run ${commands.read(`show --issue ${this.issue} --include-private`)}${this.reachable ? `; then ${message}` : ''}`,
+      // A closed entry takes no new launch, so its gate starts again under an assignment of its own.
+      launch: this.place === 'closed' ? `start it again under a new assignment: run ${commands.write(`assign --issue ${this.issue} --role ${this.role} --assignment <new id> --supersede --reason "its chat was closed before the takeover"`)}`
+        : `start it now with this same assignment, then run ${record('--host <host> --host-session <id>')}`,
+      message: `${message}${this.kind === 'live' && seen ? `; once it answers, run ${record('--seen')}` : ''}`,
       ask: 'do what the owner answers: leave it, or replace it',
-      archive: `archive its chat${chat}, then ${record('--closed')}`,
-      leave: `archive its chat${chat} on that computer, then ${record('--closed')}` }[this.route];
+      archive: `archive its chat${chat}, then run ${record('--closed')}`,
+      leave: `archive its chat${chat} where it runs, then run ${record('--closed')}` }[this.route];
   }
 
   // The report: every field but the session, which only the owed lines after the claim name.
@@ -107,19 +115,28 @@ class TakeoverWork {
     Object.assign(this, { store, transport, repository, now, here, records: records || [] });
   }
 
-  // { gates, slots, unreadable } as the records stand now, or { unread } with the reason. A read that fails
-  // never stops a takeover: it is said, and the controller reads it again.
+  // { gates, slots, unreadable } as the records stand now; `unread` holds the reason for each of the two
+  // that could not be read, else null, and `unreadable` the tasks whose document could not. A read that
+  // fails never stops a takeover, and never reads as "none" or "free": it is said, and the controller reads it again.
   read(parent, { lanes = null } = {}) {
+    const work = { unread: { gates: null, slots: null }, unreadable: [], gates: [], slots: null };
+    const reader = new state.BoardFactsReader({ store: this.store, now: this.now });
+    let docs;
+    let board;
     try {
       const snapshot = this.store.readSnapshot();
-      const { docs, unreadable } = require('./programme-handover.cjs').readChildren(parent.outcomes, issue => this.store.snapshotDoc(snapshot, 'child', issue).doc);
-      const reader = new state.BoardFactsReader({ store: this.store, now: this.now });
-      const board = reader.facts(parent, docs);
-      return { unread: null, unreadable: unreadable.map(entry => entry.issue), gates: this.openGates(parent, docs, reader.times), slots: this.slots(parent, docs, board, lanes) };
+      const children = require('./programme-handover.cjs').readChildren(parent.outcomes, issue => this.store.snapshotDoc(snapshot, 'child', issue).doc);
+      docs = children.docs;
+      work.unreadable = children.unreadable.map(entry => entry.issue);
+      board = reader.facts(parent, docs);
     } catch (error) {
       if (!error.code) throw error;
-      return { unread: error.code, unreadable: [], gates: [], slots: null };
+      return { ...work, unread: { gates: error.code, slots: error.code } };
     }
+    work.gates = this.openGates(parent, docs, reader.times);
+    try { work.slots = this.slots(parent, docs, board, lanes, work.unreadable); }
+    catch (error) { if (!error.code) throw error; work.unread.slots = error.code; }
+    return work;
   }
 
   // ---- the gate chats ------------------------------------------------------------------------
@@ -144,7 +161,12 @@ class TakeoverWork {
         else if (entry.host && !hostOf(entry.host)?.ends_with_run) add(entry, due.has(entry) ? 'finished' : 'kept');
       }
       // A live gate with no open entry: one an older Toolkit issued, or whose chat was closed while it ran.
-      if (live && ['ASSIGNED', 'ACTIVE'].includes(gate.state) && !open.some(entry => entry.assignment === live)) add({ assignment: live, role: gate.role }, 'live', times.get(`${outcome.issue}:${live}`));
+      // Nothing says whether the first was ever started, so it is never called unstarted.
+      if (live && ['ASSIGNED', 'ACTIVE'].includes(gate.state) && !open.some(entry => entry.assignment === live)) {
+        const journal = times.get(`${outcome.issue}:${live}`) || null;
+        const place = sessions(doc).some(entry => entry.assignment === live) ? 'closed' : 'unknown';
+        rows.push(new OpenGate({ issue: outcome.issue, role: gate.role, assignment: live, kind: 'live', state: gate.state, host: null, place, computer: null, seen: journal }));
+      }
     }
     return rows.sort((a, b) => a.issue - b.issue);
   }
@@ -162,41 +184,52 @@ class TakeoverWork {
   // ---- the build slots -----------------------------------------------------------------------
 
   // The open task work against the cap, as `assign` counts it (buildLoad), and what to start in the free
-  // slots. A task whose own open pull request is not a draft is named to land, never to start.
-  slots(parent, docs, board, lanes) {
+  // slots. A task whose own open pull request is not a draft is named to land, never to start. A task whose
+  // document could not be read may be building, so it counts as in use, in slots and lanes alike.
+  slots(parent, docs, board, lanes, unreadable) {
     const { OPEN_PR_CAP: cap } = require('./landing-route.cjs');
+    const { recordedOn } = require('./own-account.cjs');
     const reader = new state.ProgrammeGraphReader({ transport: this.transport, repository: this.repository });
     const open = reader.graphPullRequests('open', () => {}).filter(pr => pr.state === 'OPEN');
     const { builds } = state.buildTasks(docs);
-    const load = state.buildLoad({ open, builds, repository: this.repository, account: reader.ownAccount() });
-    const free = Math.max(0, cap - load.count);
-    const lanesUsed = state.lanesInUse(parent, docs, board);
+    const account = reader.ownAccount();
+    const inUse = state.buildLoad({ open, builds, repository: this.repository, account }).count + unreadable.length;
+    const free = Math.max(0, cap - inUse);
+    const lanesUsed = state.lanesInUse(parent, docs, board) + unreadable.length;
     const lanesFree = Number.isInteger(lanes) ? Math.max(0, lanes - lanesUsed) : null;
-    // A task's own pull request: the one its record tracks, or one that claims the task and no pass has recorded yet.
+    // A task's own pull request: the one its record tracks, or one that claims the task and no pass has
+    // recorded yet. Another account's pull request claims none (own-account.cjs).
     const ready = new Set(open.filter(pr => !pr.draft).map(pr => pr.number));
-    const claims = state.referencedIssues(open, { repository: this.repository });
-    const picks = lanePicks(parent, docs, board, cap).map(({ issue, pr }) => ({ issue, pr: [pr, ...(claims.get(issue) || [])].find(number => ready.has(number)) || null }));
+    const claims = state.referencedIssues(open, { repository: this.repository, account, recorded: recordedOn(issue => docs.get(issue)) });
+    const picks = lanePicks(parent, docs, board, cap, unreadable).map(({ issue, pr }) => ({ issue, pr: [pr, ...(claims.get(issue) || [])].find(number => ready.has(number)) || null }));
     const start = picks.filter(pick => !pick.pr).slice(0, lanesFree === null ? free : Math.min(free, lanesFree)).map(pick => pick.issue);
-    return { cap, in_use: load.count, free, lanes_free: lanesFree, start, land: picks.filter(pick => pick.pr) };
+    return { cap, in_use: inUse, unreadable, account_unread: !account.known, free, lanes_free: lanesFree, start, land: picks.filter(pick => pick.pr) };
   }
 }
 
 // The slots in one line for the report and the done line.
-function slotsLine(slots) {
-  const used = `build slots: ${slots.in_use} of ${slots.cap} in use`;
+function slotsLine({ slots, unread }) {
+  if (!slots) return `build slots: not read (${unread.slots})`;
+  const notes = [...(slots.unreadable.length ? [`${refs(slots.unreadable)} not read, counted as in use`] : []), ...(slots.account_unread ? ['your GitHub login was not read, so every open pull request counts'] : [])];
+  const used = `build slots: ${slots.in_use} of ${slots.cap} in use${notes.length ? ` (${notes.join('; ')})` : ''}`;
   if (!slots.free) return used;
   const short = slots.lanes_free !== null && slots.lanes_free < slots.free ? ` (${plural(slots.lanes_free, 'live lane')} free)` : '';
   return `${used}, ${slots.free} free${short}: ${slots.start.length ? `start ${refs(slots.start)} now` : 'the pick order names no task to start'}`;
 }
 
-// The open gate chats in one line for the done line.
-function gatesLine(gates) { return `open gate chats: ${gates.length ? gates.map(gate => gate.brief()).join(', ') : 'none'}`; }
+// The open gate chats in one line for the done line: "none" only when every document was read.
+function gatesLine({ gates, unread, unreadable }) {
+  if (unread.gates) return `open gate chats: not read (${unread.gates})`;
+  return `open gate chats: ${[...unreadable.map(issue => `#${issue} (not read)`), ...gates.map(gate => gate.brief())].join(', ') || 'none'}`;
+}
 
-// What the records say is owed as soon as the claim stands, one line each.
-function owedLines(work, controller) {
-  if (work.unread) return [`The old controller's open gates and the free build slots were not read (${work.unread}): run takeover as a dry run again, or read \`attention\`, before anything else.`];
-  return [...work.unreadable.map(issue => `#${issue}: its task document could not be read, so its gate is not listed: read \`show --issue ${issue}\`.`),
-    ...work.gates.map(gate => `${gate.line()}: ${gate.step(controller)}.`),
+// What the records say is owed as soon as the claim stands, one line each. A takeover's dry run lists
+// nothing once the claim stands, so what was not read names the commands that still show it.
+function owedLines(work, { controller, commands, seen }) {
+  return [...(work.unread.gates ? [`The old controller's open gates were not read (${work.unread.gates}): before any new start, run ${commands.read('status --open')}, and for each task with a gate ${commands.read('show --issue <n> --include-private')}`] : []),
+    ...work.unreadable.map(issue => `#${issue}: its task document could not be read, so its gate is not listed and nothing is started on it: run ${commands.read(`show --issue ${issue} --include-private`)}`),
+    ...work.gates.map(gate => `${gate.line()}: ${gate.step(controller, commands, seen)}`),
+    ...(work.unread.slots ? [`The free build slots were not read (${work.unread.slots}): take the next tasks from ${commands.read('show --parent --queue')} (assign refuses a build past the cap)`] : []),
     ...(work.slots ? work.slots.land.map(pick => `#${pick.issue}: its PR #${pick.pr} is open: land it or give it its next gate before a new build.`) : []),
     ...(work.slots?.start.length ? [`Start ${refs(work.slots.start)} now: ${plural(work.slots.free, 'build slot')} free, and a free slot never waits for an owner message.`] : [])];
 }

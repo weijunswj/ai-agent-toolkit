@@ -594,25 +594,3 @@ test('--here with no file names, for each governance state that is not ENABLED, 
 
 const realWrite = fs.writeFileSync;
 const realRename = fs.renameSync;
-
-// INT-TK421-1696: the setting still held 9 after the owner had said no cap, and nothing said so.
-test('the owner\'s newest recorded words on lanes are checked against the setting, and a mismatch is named with its fix', t => {
-  const said = (lanes, ...words) => {
-    const file = path.join(scratch(t), 'settings.json');
-    words.forEach((text, index) => assert.equal(set(file, [...(index ? [] : FIRST), '--live-lanes', index === words.length - 1 ? lanes : '1', '--owner-said', text], { now: DAY(`2026-11-0${index + 1}`) }).code, 0));
-    return settingsModule.stated({ settings: stored(file), app: 'codex' }).ask;
-  };
-  const fix = value => `--live-lanes ${value} --owner-said "<their words>"`;
-  const uncapped = said('9', 'no cap on lanes please');
-  assert.equal(uncapped, `the owner's newest words on lanes (2026-11-01) say uncapped, and the setting holds 9: save what they said with toolkit-controller-settings.cjs set --here ${fix('uncapped')}`);
-  assert.ok(said('2', 'run five lanes').endsWith(fix('5')));
-  assert.ok(said('uncapped', 'live lanes: 3').endsWith(fix('3')));
-  for (const [lanes, ...words] of [['5', 'five live lanes'], ['uncapped', 'remove the lane cap'], ['3', 'go from 2 lanes to 3 lanes'], ['4', 'yes'], ['5', 'two lanes', 'yes, do that'], ['6', 'PR cap 8, the rest as you like']]) {
-    assert.equal(said(lanes, ...words), null, `${lanes}: ${words.join(' / ')}`);
-  }
-  // Words kept with a later change of another setting count too.
-  const file = path.join(scratch(t), 'settings.json');
-  set(file, [...FIRST, '--live-lanes', '9', '--owner-said', 'nine lanes'], { now: DAY('2026-11-01') });
-  set(file, ['--device', 'work-pc', '--owner-said', 'use work-pc, and lanes are uncapped now'], { now: DAY('2026-11-02') });
-  assert.ok(settingsModule.stated({ settings: stored(file), app: 'codex' }).ask.endsWith(fix('uncapped')));
-});

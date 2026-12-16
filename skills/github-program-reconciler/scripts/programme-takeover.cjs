@@ -35,8 +35,9 @@ const state = require('./programme-state.cjs');
 const { isArchiveComment } = require('./decision-tags.cjs');
 const { INDEX_COMMENT_MARKER } = require('./decision-trace-audit.cjs');
 const { FACTS } = require('./closing-comments.cjs');
-const { STOP_CODES, takeoverAsks, formatAsks } = require('./programme-takeover-asks.cjs');
+const { STOP_CODES, takeoverAsks, takeoverCommands, formatAsks } = require('./programme-takeover-asks.cjs');
 const takeoverWork = require('./programme-takeover-work.cjs');
+const { readersReady } = require('./programme-readers.cjs');
 
 const { ProgrammeError } = state;
 const escapeRegExp = text => String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -126,7 +127,7 @@ function takeoverInput(args) {
   const surface = recordText('--surface', args.surface);
   if (surface.includes(';')) throw usage('--surface may not hold a semicolon: the record separates its parts with them.');
   const ownerStop = args['owner-stop'] === undefined ? null : recordText('--owner-stop', args['owner-stop']).replace(/"/g, '\'');
-  return { session: args.session, surface, next: recordText('--next', args.next).replace(/[.;]+$/, ''), ownerStop, chat: chatCopy(args['session-copy']), copy: args['session-copy'] ?? null };
+  return { session: args.session, surface, next: recordText('--next', args.next).replace(/[.;]+$/, ''), ownerStop, chat: chatCopy(args['session-copy']), copy: args['session-copy'] ?? null, prefix: args.prefix ?? null };
 }
 
 // The version of the Toolkit copy this chat loaded, read from its folder; null when the chat does not
@@ -889,7 +890,7 @@ class TakeoverRun {
 
   asks(facts, work) {
     return takeoverAsks({ holds: facts.holds.map(error => error.code), stop: facts.stop, oldName: facts.oldName, quietAt: facts.stop?.since ? iso(ms(facts.stop.since) + QUIET_MS) : null,
-      input: this.input, parent: this.parent, gates: work.gates, archiveAllowed: this.archiveAllowed() });
+      input: this.input, parent: this.parent, gates: work.gates, archiveAllowed: this.archiveAllowed(), commands: takeoverCommands(this) });
   }
 
   // ---- the two modes ------------------------------------------------------------------------
@@ -964,7 +965,7 @@ class TakeoverRun {
     result.settings = { state: facts.settings.state, text: facts.settings.text };
     // Read after the claim, so a gate the old controller assigned in its last minutes is listed too.
     result.work = this.inherited(back, facts);
-    result.owed = takeoverWork.owedLines(result.work, this.writer.session);
+    result.owed = takeoverWork.owedLines(result.work, { controller: this.writer.session, commands: takeoverCommands(this), seen: readersReady(this.binding) });
     result.done_line = this.doneLine(facts, result);
     return result;
   }
@@ -974,7 +975,7 @@ class TakeoverRun {
     return [`Takeover done: ${this.writer.session} holds #${this.parent} at epoch ${result.parent.epoch} (was ${facts.fence.epoch}${facts.oldName ? `, ${facts.oldName}` : ''})`,
       `record ${result.record.record_id} ${result.record.url}`, `Toolkit main ${short(facts.toolkit.main)}, Controller blob ${short(facts.toolkit.controller_blob)}`,
       facts.versions.line, `latest sweep run: ${facts.sweep.status}`, `controller settings: ${facts.settings.text}`,
-      ...(result.work.unread ? [`open gate chats and build slots: not read (${result.work.unread})`] : [takeoverWork.gatesLine(result.work.gates), takeoverWork.slotsLine(result.work.slots)]), `handover file ${handover}`, `next: ${this.input.next}`].join('; ') + '.';
+      takeoverWork.gatesLine(result.work), takeoverWork.slotsLine(result.work), `handover file ${handover}`, `next: ${this.input.next}`].join('; ') + '.';
   }
 }
 
@@ -1033,10 +1034,11 @@ function takeover(args, context, { attention, git, here, gateRecords } = {}) {
 // The open gate chats and build slots of a dry run.
 function workLines(work) {
   if (!work) return [];
-  if (work.unread) return [`Open gate chats and build slots: not read (${work.unread})`];
-  return [`Open gate chats the old controller leaves: ${work.gates.length || 'none'}`, ...work.gates.map(gate => `- ${gate.line()}`),
-    ...(work.unreadable.length ? [`Task documents that could not be read, so their gates are not listed: ${work.unreadable.map(issue => `#${issue}`).join(', ')}`] : []),
-    `${takeoverWork.slotsLine(work.slots).replace(/^b/, 'B')}`];
+  const { unread, unreadable, gates } = work;
+  return [...(unread.gates ? [`Open gate chats: not read (${unread.gates}): run this dry run again before you ask the owner or apply`]
+    : [`Open gate chats the old controller leaves: ${gates.length || (unreadable.length ? 'none in the documents read' : 'none')}`, ...gates.map(gate => `- ${gate.line()}`),
+      ...(unreadable.length ? [`Task documents that could not be read, so their gates are not listed: ${unreadable.map(issue => `#${issue}`).join(', ')}`] : [])]),
+    takeoverWork.slotsLine(work).replace(/^b/, 'B')];
 }
 
 function formatTakeover(result) {
